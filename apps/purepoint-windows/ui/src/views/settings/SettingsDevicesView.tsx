@@ -55,6 +55,7 @@ import {
 } from '../../model/meshMachines.ts';
 import {
   MESH_ADMIN_TEXTS,
+  MESH_GRANT_NOT_FOUND,
   type MeshMemberGrant,
   meshAdminText,
   meshGrantRequests,
@@ -63,6 +64,7 @@ import {
 import { type SidebarConfirmation, sidebarConfirmation } from '../../model/sidebarMenu.ts';
 import type { MeshAdminRequest } from '../../services/meshStream.ts';
 import { MeshGrantSheet, MeshMemberAdmin } from './MeshMemberAdmin.tsx';
+import { presentMeshError } from '../../model/meshErrors.ts';
 import type { JsonValue } from '../../services/pointguard.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { AddDeviceSheet } from './AddDeviceSheet.tsx';
@@ -151,7 +153,16 @@ export function SettingsDevicesView({
   const runAdmin = (requests: readonly MeshAdminRequest[], name: string) => {
     setAdminError(null);
     void mesh.adminRequests(requests).then((refusal: DaemonRefusal | null) => {
-      if (refusal !== null) setAdminError(refusalMessage(refusal, name, mesh.roster));
+      if (refusal === null) return;
+      // A row's grant had already changed (ruling 19): the roster was just read again; the
+      // mesh-errors table's row says so (a Devices-only code, so the line isn't built for it).
+      const changed =
+        refusal.code === MESH_GRANT_NOT_FOUND ? presentMeshError(refusal.code, name, null) : null;
+      setAdminError(
+        changed === null
+          ? refusalMessage(refusal, name, mesh.roster)
+          : `${changed.title}. ${changed.message}`,
+      );
     });
   };
   // The admin actions under member `memberId`'s row; null when this computer may not, or it is this one.

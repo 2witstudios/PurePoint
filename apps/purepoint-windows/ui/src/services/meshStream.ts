@@ -38,16 +38,12 @@ import {
   type DaemonRefusal,
   meshStreamChangesRoster,
 } from '../model/meshMachines';
-import {
-  type MeshEffectiveGrants,
-  type MeshUngrantRequest,
-  meshEffectiveGrantsFrom,
-} from '../model/meshGrants';
+import { type MeshEffectiveGrants, meshEffectiveGrantsFrom } from '../model/meshGrants';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
-/** What Devices' admin actions send (`mesh_ungrant` isn't in the generated `Request` yet). */
-export type MeshAdminRequest = Request | MeshUngrantRequest;
+/** What Devices' admin actions send. */
+export type MeshAdminRequest = Request;
 
 /** Raised by the backend with each `SubscribeMesh` frame. */
 export const MESH_EVENT = 'mesh-changed';
@@ -92,7 +88,7 @@ export const tauriMeshBackend: MeshBackend = {
   status: () => daemonRequest({ type: 'mesh_status' }),
   effectiveGrants: (member) => daemonRequest({ type: 'mesh_effective_grants', member }),
   // The daemon reads the JSON; `mesh_ungrant` reaches it as sent.
-  request: (request) => daemonRequest(request as Request),
+  request: (request) => daemonRequest(request),
   start: () => invoke<boolean>('subscriptions_start_mesh'),
   stop: () => invoke<boolean>('subscriptions_stop_mesh'),
   onMessage: (handler) =>

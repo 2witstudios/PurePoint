@@ -126,11 +126,18 @@ extension AppState {
         return nil
     }
 
-    /// On an admin: take one of a member's grants away (ruling 16). Nil when the policy was
-    /// re-signed (or nothing matched), else why not.
-    func meshUngrant(_ ungrant: MeshGrants.Ungrant) async -> String? {
+    /// On an admin: remove exactly one of `memberName`'s grants (rulings 16 and 19). Nil when the
+    /// policy was re-signed, else why not. A grant that had already changed (`MESH_GRANT_NOT_FOUND`)
+    /// re-reads the grants and says so in the mesh-errors table's words (a Devices-only row).
+    func meshUngrant(_ ungrant: MeshGrants.Ungrant, memberName: String) async -> String? {
         #if os(macOS)
-        if let failure = await meshAdminRequest(.meshUngrant(ungrant)) { return failure }
+        let reply = await meshAdminReply(.meshUngrant(ungrant))
+        if case .error(let code, let message, _) = reply, code == MeshGrants.grantNotFound {
+            await meshAdminDone()
+            let shown = MeshErrors.present(code: code, computerName: memberName, detail: nil)
+            return shown.map { $0.title + ". " + $0.message } ?? message
+        }
+        if let failure = Self.meshAdminFailure(reply) { return failure }
         await meshAdminDone()
         #endif
         return nil
@@ -146,18 +153,25 @@ extension AppState {
     }
 
     #if os(macOS)
-    /// After an admin change: read the roster again (not with the test seam, which has no daemon).
+    /// After an admin change: read the roster again (with the test seam, count it instead).
     private func meshAdminDone() async {
-        guard meshAdminSendForTesting == nil else { return }
+        guard meshAdminSendForTesting == nil else {
+            meshAdminRefreshesForTesting += 1
+            return
+        }
         await refreshMeshRoster()
     }
 
-    private func meshAdminRequest(_ request: DaemonRequest) async -> String? {
+    private func meshAdminReply(_ request: DaemonRequest) async -> DaemonResponse {
         if let send = meshAdminSendForTesting { return await send(request) }
         guard let line = try? await DaemonEndpoint.local.makeClient().sendRaw(request) else {
-            return "This computer's PurePoint daemon didn't answer."
+            return .error(code: "", message: "This computer's PurePoint daemon didn't answer.")
         }
-        return Self.meshAdminFailure(DaemonClient.parse(line))
+        return DaemonClient.parse(line)
+    }
+
+    private func meshAdminRequest(_ request: DaemonRequest) async -> String? {
+        Self.meshAdminFailure(await meshAdminReply(request))
     }
     #endif
 

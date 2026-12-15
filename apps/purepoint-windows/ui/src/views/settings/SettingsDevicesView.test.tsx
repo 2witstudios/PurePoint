@@ -520,10 +520,63 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         type: 'mesh_ungrant',
         from: 'm-studio',
         to: '*computers',
-        ops: [...MESH_PRESETS.view],
-        projects: [],
+        exact: grant,
       });
     });
+  });
+
+  it('given View then Control on one computer, revoking Control should remove exactly that grant', async () => {
+    const view = { from: 'm-studio', to: 'm-mini', ops: [...MESH_PRESETS.view], projects: null };
+    const control = {
+      from: 'm-studio',
+      to: 'm-mini',
+      ops: [...MESH_PRESETS.control],
+      projects: null,
+      expires_at: null,
+    };
+    const mesh = meshFollower(rosterReply(true, [view, control]));
+    const studio = await studioRow(mesh);
+    fireEvent.click(within(studio).getByRole('button', { name: 'Revoke… Control on m-mini' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Revoke' }),
+    );
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledTimes(1);
+    });
+    // Ruling 19: only the Control grant is named; View (which Control contains) is untouched.
+    expect(mesh.request).toHaveBeenCalledWith({
+      type: 'mesh_ungrant',
+      from: 'm-studio',
+      to: 'm-mini',
+      exact: control,
+    });
+  });
+
+  it('given the grant had already changed, should read the grants again and say so', async () => {
+    const grant = {
+      from: 'm-studio',
+      to: '*computers',
+      ops: [...MESH_PRESETS.view],
+      projects: null,
+      expires_at: null,
+    };
+    const mesh = meshFollower(rosterReply(true, [grant]), () =>
+      Promise.resolve({
+        type: 'error',
+        code: 'MESH_GRANT_NOT_FOUND',
+        message: 'no grant equal to it',
+      } as Response),
+    );
+    const studio = await studioRow(mesh);
+    const reads = mesh.status.mock.calls.length;
+    fireEvent.click(within(studio).getByRole('button', { name: 'Revoke… View on Every computer' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Revoke' }),
+    );
+    expect(await screen.findByTestId('devices-mesh-admin-error')).toHaveTextContent(
+      'This grant already changed. The grant is no longer in the policy. Showing the current grants.',
+    );
+    expect(mesh.status.mock.calls.length).toBeGreaterThan(reads);
   });
 
   it('given the daemon refuses, should show why', async () => {

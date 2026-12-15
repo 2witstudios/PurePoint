@@ -262,7 +262,7 @@ private struct MeshDevicesGroup: View {
         ) { revoke in
             Button(MeshGrants.Text.revokeGrantConfirm, role: .destructive) {
                 revoking = nil
-                Task { adminFailure = await appState.meshUngrant(revoke.grant.ungrant) }
+                Task { adminFailure = await appState.meshUngrant(revoke.grant.ungrant, memberName: revoke.member) }
             }
             Button("Cancel", role: .cancel) { revoking = nil }
         } message: { revoke in

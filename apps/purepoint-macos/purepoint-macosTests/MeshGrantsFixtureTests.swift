@@ -166,7 +166,10 @@ struct MeshGrantsFixtureTests {
         }
         #expect(try json(.meshEffectiveGrants(member: "m-s")) == ["type": "mesh_effective_grants", "member": "m-s"])
         #expect(try json(.meshRevoke(member: "m-s")) == ["type": "mesh_revoke", "member": "m-s"])
-        #expect(try json(.meshUngrant(.init(from: "m-s", to: "*computers", ops: nil, projects: ["p-a"])))
-            == ["type": "mesh_ungrant", "from": "m-s", "to": "*computers", "ops": NSNull(), "projects": ["p-a"]])
+        #expect(try json(.meshUngrant(.init(
+            from: "m-s", to: "*computers", exact: .init(from: "m-s", to: "*computers", ops: ["spawn"]))))
+            == ["type": "mesh_ungrant", "from": "m-s", "to": "*computers", "exact": [
+                "from": "m-s", "to": "*computers", "ops": ["spawn"], "projects": NSNull(), "expires_at": NSNull(),
+            ]])
     }
 }

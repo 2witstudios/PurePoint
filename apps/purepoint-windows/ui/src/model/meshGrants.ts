@@ -237,23 +237,19 @@ export interface MeshMemberGrant {
   readonly label: string;
   readonly projects: readonly string[] | null;
   readonly expiresAt: number | null;
-  /** What its Revoke… sends, after a confirmation (rulings 16 and 18). */
+  /** What its Revoke… sends, after a confirmation (rulings 16 and 19). */
   readonly ungrant: MeshUngrantRequest;
 }
 
 /**
- * `mesh_ungrant` (Rev 2.8.4 rulings 16 and 18): takes `ops` off the grants from `from` on `to`:
- * every one without `projects`, only unscoped ones with `[]`, else only those projects' scoping;
- * answered with `mesh_policy_result`, a no-op included. Not in the
- * generated `Request` yet: the engine lane adds it; until then it is sent as this shape.
+ * A row's `mesh_ungrant` (Rev 2.8.4 rulings 16 and 19): remove exactly `exact`, the one grant equal
+ * to it, so an overlapping grant (View beside Control on the same computer) keeps everything;
+ * nothing equal answers `MESH_GRANT_NOT_FOUND`.
  */
-export interface MeshUngrantRequest {
-  readonly type: 'mesh_ungrant';
-  readonly from: string;
-  readonly to: string;
-  readonly ops: readonly string[];
-  readonly projects: readonly string[] | null;
-}
+export type MeshUngrantRequest = Extract<Request, { type: 'mesh_ungrant' }>;
+
+/** The code a row's Revoke… gets when its grant had already changed (ruling 19). */
+export const MESH_GRANT_NOT_FOUND = 'MESH_GRANT_NOT_FOUND';
 
 /** A policy grant as `mesh_status` sends it (`expires_at` may be left out). */
 export interface MeshPolicyGrant {
@@ -296,13 +292,18 @@ export function meshMemberGrants(
       label: grantLabel(grant),
       projects: grant.projects ?? null,
       expiresAt: grant.expires_at ?? null,
+      // Ruling 19: exactly this grant, as the policy holds it (left-out fields as null).
       ungrant: {
         type: 'mesh_ungrant',
         from: grant.from,
         to: grant.to,
-        ops: [...grant.ops],
-        // Ruling 18: the row's exact scoping; [] limits it to unscoped grants, never another row.
-        projects: grant.projects == null ? [] : [...grant.projects],
+        exact: {
+          from: grant.from,
+          to: grant.to,
+          ops: [...grant.ops],
+          projects: grant.projects == null ? null : [...grant.projects],
+          expires_at: grant.expires_at ?? null,
+        },
       },
     }));
 }

@@ -163,7 +163,7 @@ struct MeshGrantsMenuTests {
         var sent: [DaemonRequest] = []
         app.meshAdminSendForTesting = { request in
             sent.append(request)
-            return nil
+            return .ok
         }
         app.pendingMeshGrant = draft
         // SwiftUI closes the dialog first: its isPresented setter clears the pending draft...
@@ -177,9 +177,50 @@ struct MeshGrantsMenuTests {
         #expect(app.toast == nil)
 
         // A refused grant says why.
-        app.meshAdminSendForTesting = { _ in "Not an admin." }
+        app.meshAdminSendForTesting = { _ in .error(code: "NOT_ADMIN", message: "Not an admin.") }
         await app.confirmMeshGrant(draft)
         #expect(app.toast?.text == "Not an admin.")
+    }
+
+    @Test func givenViewAndControlOnOneComputerRevokingControlShouldRemoveOnlyThatGrant() async throws {
+        let members: [MeshDeviceCatalog.RosterMember] = [
+            .init(id: "m-me", kind: "computer", name: "desk", admin: true),
+            .init(id: "m-studio", kind: "computer", name: "studio", admin: false),
+            .init(id: "m-mini", kind: "computer", name: "mini", admin: false),
+        ]
+        let view = MeshGrants.Grant(from: "m-studio", to: "m-mini", ops: MeshGrants.Preset.view.ops)
+        let control = MeshGrants.Grant(from: "m-studio", to: "m-mini", ops: MeshGrants.Preset.control.ops)
+        var roster = MeshRoster(thisMember: "m-me", members: members, revoked: [])
+        roster.grants = [view, control]
+        let rows = MeshAdminActions(roster: roster).grants(of: "m-studio")
+        // Two rows, each revoking exactly its own grant: Control's never names View's.
+        #expect(rows.map(\.label) == ["View", "Control"])
+        #expect(rows.map(\.ungrant.exact) == [view, control])
+
+        let app = AppState(service: GrantsTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        var sent: [DaemonRequest] = []
+        app.meshAdminSendForTesting = { request in
+            sent.append(request)
+            return .ok
+        }
+        #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio") == nil)
+        guard case .meshUngrant(let ungrant)? = sent.first else {
+            Issue.record("sent \(sent)")
+            return
+        }
+        #expect(ungrant == MeshGrants.Ungrant(from: "m-studio", to: "m-mini", exact: control))
+        #expect(app.meshAdminRefreshesForTesting == 1)
+
+        // The grant had already changed: re-read the grants and say so, not the daemon's code.
+        app.meshAdminSendForTesting = { _ in .error(code: MeshGrants.grantNotFound, message: "no such grant") }
+        #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio")
+            == "This grant already changed. The grant is no longer in the policy. Showing the current grants.")
+        #expect(app.meshAdminRefreshesForTesting == 2)
+
+        // Any other refusal says why and re-reads nothing.
+        app.meshAdminSendForTesting = { _ in .error(code: "NOT_ADMIN", message: "Not an admin.") }
+        #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio") == "Not an admin.")
+        #expect(app.meshAdminRefreshesForTesting == 2)
     }
     #endif
 }

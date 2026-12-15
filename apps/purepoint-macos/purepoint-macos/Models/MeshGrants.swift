@@ -191,24 +191,17 @@ nonisolated enum MeshGrants {
         return grants
     }
 
-    /// A `mesh_ungrant` (Rev 2.8.4 rulings 16 and 18): take `ops` from `from`'s grants on `to`:
-    /// every one when `projects` is nil, only unscoped ones for `[]`, else only those projects' scoping.
-    struct Ungrant: Equatable, Sendable, Encodable {
+    /// A row's `mesh_ungrant` (Rev 2.8.4 rulings 16 and 19): remove exactly `exact`, the one grant
+    /// equal to it, so an overlapping grant (View beside Control on the same computer) keeps
+    /// everything. Nothing equal answers `MESH_GRANT_NOT_FOUND`.
+    struct Ungrant: Equatable, Sendable {
         let from: String
         let to: String
-        let ops: [String]?
-        let projects: [String]?
-
-        func encode(to encoder: Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(from, forKey: .from)
-            try c.encode(to, forKey: .to)
-            try c.encode(ops, forKey: .ops)
-            try c.encode(projects, forKey: .projects)
-        }
-
-        private enum CodingKeys: String, CodingKey { case from, to, ops, projects }
+        let exact: Grant
     }
+
+    /// The code a row's Revoke… gets when its grant had already changed (ruling 19).
+    static let grantNotFound = "MESH_GRANT_NOT_FOUND"
 
     /// One of a member's grants as Devices lists it.
     struct MemberGrant: Equatable, Sendable {
@@ -228,8 +221,7 @@ nonisolated enum MeshGrants {
             MemberGrant(
                 to: grant.to == "*computers" ? Text.everyComputer : names[grant.to] ?? grant.to,
                 label: label(grant), projects: grant.projects, expiresAt: grant.expiresAt,
-                // Ruling 18: the row's exact scoping; [] limits it to unscoped grants, never another row.
-                ungrant: Ungrant(from: member, to: grant.to, ops: grant.ops, projects: grant.projects ?? []))
+                ungrant: Ungrant(from: member, to: grant.to, exact: grant))
         }
     }
 

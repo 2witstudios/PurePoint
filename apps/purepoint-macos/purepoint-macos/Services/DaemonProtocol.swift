@@ -190,7 +190,7 @@ nonisolated enum DaemonRequest: Encodable {
     case meshGrant(MeshGrants.Grant)
     /// On an admin: revoke a member and re-sign the policy (C20).
     case meshRevoke(member: String)
-    /// On an admin: take ops out of a member's grants and re-sign (Rev 2.8.4 ruling 16).
+    /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
     case meshUngrant(MeshGrants.Ungrant)
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
@@ -409,8 +409,7 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("mesh_ungrant", forKey: .key("type"))
             try container.encode(ungrant.from, forKey: .key("from"))
             try container.encode(ungrant.to, forKey: .key("to"))
-            try container.encode(ungrant.ops, forKey: .key("ops"))
-            try container.encode(ungrant.projects, forKey: .key("projects"))
+            try container.encode(ungrant.exact, forKey: .key("exact"))
         case .openMachineHome:
             try container.encode("open_machine_home", forKey: .key("type"))
         case .spawnMachineHome(let scope, let requestId, let launch):
