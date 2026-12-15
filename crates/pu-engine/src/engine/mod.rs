@@ -872,8 +872,12 @@ impl Engine {
                 }
                 health
             }
-            Request::PushRegister { device } => self.handle_push_register(device),
-            Request::PushUnregister { device_id } => self.handle_push_unregister(&device_id),
+            Request::PushRegister { device } => {
+                self.handle_push_register(device, principal.peer_member_id())
+            }
+            Request::PushUnregister { device_id } => {
+                self.handle_push_unregister(&device_id, principal.peer_member_id())
+            }
             Request::PushDevices => self.handle_push_devices(),
             Request::PushTest { device_id } => self.handle_push_test(&device_id).await,
             Request::OpenMachineHome => self.handle_open_machine_home().await,

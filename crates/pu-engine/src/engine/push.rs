@@ -16,10 +16,14 @@ fn invalid(message: String) -> Response {
 }
 
 impl Engine {
-    pub(super) fn handle_push_register(&self, device: PushDeviceRegistration) -> Response {
+    pub(super) fn handle_push_register(
+        &self,
+        device: PushDeviceRegistration,
+        member: Option<&str>,
+    ) -> Response {
         match self
             .push
-            .register(device, chrono::Utc::now().timestamp_millis())
+            .register_as(device, chrono::Utc::now().timestamp_millis(), member)
         {
             Ok(()) => Response::PushDevices {
                 devices: self.push.devices(),
@@ -28,8 +32,8 @@ impl Engine {
         }
     }
 
-    pub(super) fn handle_push_unregister(&self, device_id: &str) -> Response {
-        match self.push.unregister(device_id) {
+    pub(super) fn handle_push_unregister(&self, device_id: &str, member: Option<&str>) -> Response {
+        match self.push.unregister_as(device_id, member) {
             Ok(_) => Response::PushDevices {
                 devices: self.push.devices(),
             },

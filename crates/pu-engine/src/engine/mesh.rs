@@ -112,6 +112,30 @@ impl Engine {
         for id in revoked_members(&policy.revoked, &[&policy]) {
             self.revoke_member(&id).await;
         }
+        self.prune_mesh_push();
+    }
+
+    /// Drop the push registrations of every mesh member the roster in force
+    /// doesn't list (a revocation takes the member off it), and all of them
+    /// once this computer is in no mesh (C45: a revoked phone stops getting
+    /// previews). An unreadable policy keeps them until it reads again.
+    pub(crate) fn prune_mesh_push(&self) {
+        let policy = match self.mesh.get().map(MeshStore::policy) {
+            None | Some(Ok(None)) => None,
+            Some(Ok(Some(policy))) => Some(policy),
+            Some(Err(_)) => return,
+        };
+        let dropped = self.push.retain_members(|member| {
+            policy
+                .as_ref()
+                .is_some_and(|policy| policy.members.iter().any(|entry| entry.id == member))
+        });
+        if dropped > 0 {
+            tracing::info!(
+                dropped,
+                "dropped push devices of members no longer in the mesh"
+            );
+        }
     }
 
     fn refuse_members(&self, members: &[String]) {
@@ -1417,9 +1441,10 @@ impl Engine {
             Err(refusal) => *refusal,
         };
         // A create, join, sign, grant, revoke, leave or apply may have
-        // changed what a session presents.
+        // changed what a session presents, and who may still get pushes.
         if !read_only {
             self.invalidate_mesh_edge();
+            self.prune_mesh_push();
         }
         response
     }
@@ -1789,6 +1814,8 @@ impl Engine {
         for id in &ids {
             self.revoke_member(id).await;
         }
+        // A member the new roster drops loses its push devices too.
+        self.prune_mesh_push();
         policy_result(envelope.clone(), ids)
     }
 

@@ -91,18 +91,46 @@ impl PushService {
         Some(f(state))
     }
 
+    #[cfg(test)]
     pub fn register(
         &self,
         registration: PushDeviceRegistration,
         now_ms: i64,
     ) -> Result<(), String> {
-        self.with_state(|s| s.registry.upsert(registration, now_ms))
+        self.register_as(registration, now_ms, None)
+    }
+
+    /// Register for `member` (a mesh peer or device), or for this
+    /// computer's own client (`None`).
+    pub fn register_as(
+        &self,
+        registration: PushDeviceRegistration,
+        now_ms: i64,
+        member: Option<&str>,
+    ) -> Result<(), String> {
+        self.with_state(|s| s.registry.upsert_as(registration, now_ms, member))
             .unwrap_or_else(|| Err("push notifications need a home directory".into()))
     }
 
     pub fn unregister(&self, device_id: &str) -> Result<bool, String> {
-        self.with_state(|s| s.registry.remove(device_id))
+        self.unregister_as(device_id, None)
+    }
+
+    pub fn unregister_as(&self, device_id: &str, member: Option<&str>) -> Result<bool, String> {
+        self.with_state(|s| s.registry.remove_as(device_id, member))
             .unwrap_or(Ok(false))
+    }
+
+    /// Drop the registrations of every mesh member `keep` rejects.
+    pub fn retain_members(&self, keep: impl Fn(&str) -> bool) -> usize {
+        match self.with_state(|s| s.registry.retain_members(keep)) {
+            Some(Ok(dropped)) => dropped,
+            Some(Err(error)) => {
+                tracing::warn!(%error, "could not drop mesh members' push devices");
+                0
+            }
+            None => 0,
+        }
     }
 
     pub fn devices(&self) -> Vec<PushDeviceSummary> {

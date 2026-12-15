@@ -14,6 +14,12 @@ pub(crate) struct Device {
     pub registered_at_ms: i64,
     #[serde(default)]
     pub last_result: Option<String>,
+    /// The mesh member that registered it over a peer or device session
+    /// (C45); none for this computer's own clients. Its registrations go
+    /// when it is revoked, leaves the roster, or this computer leaves the
+    /// mesh ([`Registry::retain_members`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_member: Option<String>,
 }
 
 impl Device {
@@ -68,12 +74,35 @@ impl Registry {
     }
 
     /// Add or replace a device (same id), keeping its last result.
+    #[cfg(test)]
     pub fn upsert(
         &mut self,
         registration: PushDeviceRegistration,
         now_ms: i64,
     ) -> Result<(), String> {
+        self.upsert_as(registration, now_ms, None)
+    }
+
+    /// [`Self::upsert`] for `member`'s request (`None`: this computer's
+    /// own client). A member may replace only a registration it made.
+    pub fn upsert_as(
+        &mut self,
+        registration: PushDeviceRegistration,
+        now_ms: i64,
+        member: Option<&str>,
+    ) -> Result<(), String> {
         validate(&registration)?;
+        if let Some(member) = member
+            && self
+                .get(&registration.device_id)
+                .is_some_and(|existing| existing.mesh_member.as_deref() != Some(member))
+        {
+            return Err(format!(
+                "push device {} is registered by another client",
+                registration.device_id
+            ));
+        }
+        let mesh_member = member.map(str::to_owned);
         let registration = PushDeviceRegistration {
             label: registration.label.trim().to_owned(),
             ..registration
@@ -85,6 +114,7 @@ impl Registry {
         {
             existing.registration = registration;
             existing.registered_at_ms = now_ms;
+            existing.mesh_member = mesh_member;
         } else {
             if self.devices.len() >= MAX_DEVICES {
                 return Err(format!("at most {MAX_DEVICES} push devices"));
@@ -93,13 +123,30 @@ impl Registry {
                 registration,
                 registered_at_ms: now_ms,
                 last_result: None,
+                mesh_member,
             });
         }
         self.save()
     }
 
     /// Remove a device. Whether it was registered.
+    #[cfg(test)]
     pub fn remove(&mut self, device_id: &str) -> Result<bool, String> {
+        self.remove_as(device_id, None)
+    }
+
+    /// [`Self::remove`] for `member`'s request (`None`: this computer's own
+    /// client). A member may remove only a registration it made.
+    pub fn remove_as(&mut self, device_id: &str, member: Option<&str>) -> Result<bool, String> {
+        if let Some(member) = member
+            && self
+                .get(device_id)
+                .is_some_and(|existing| existing.mesh_member.as_deref() != Some(member))
+        {
+            return Err(format!(
+                "push device {device_id} is registered by another client"
+            ));
+        }
         let before = self.devices.len();
         self.devices
             .retain(|d| d.registration.device_id != device_id);
@@ -107,6 +154,20 @@ impl Registry {
             return Ok(false);
         }
         self.save().map(|()| true)
+    }
+
+    /// Drop every registration a mesh member made unless `keep` holds for
+    /// that member (C45: a revoked or removed member's phone stops getting
+    /// previews). How many went.
+    pub fn retain_members(&mut self, keep: impl Fn(&str) -> bool) -> Result<usize, String> {
+        let before = self.devices.len();
+        self.devices
+            .retain(|d| d.mesh_member.as_deref().is_none_or(&keep));
+        let dropped = before - self.devices.len();
+        if dropped == 0 {
+            return Ok(0);
+        }
+        self.save().map(|()| dropped)
     }
 
     pub fn set_result(&mut self, device_id: &str, result: &str) {
@@ -208,6 +269,27 @@ pub(crate) mod tests {
             kinds: Default::default(),
             previews: true,
         }
+    }
+
+    /// C45: who registered a device is saved with it, so a revocation after
+    /// a restart still finds the phone's registration.
+    #[test]
+    fn given_a_members_registration_should_keep_its_member_across_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("push/devices.json");
+        let mut registry = Registry::load(path.clone());
+        registry
+            .upsert_as(registration("phone-0001"), 1, Some("d-phone"))
+            .unwrap();
+        registry.upsert(registration("local-0001"), 1).unwrap();
+        let mut loaded = Registry::load(path.clone());
+        assert_eq!(
+            loaded.get("phone-0001").unwrap().mesh_member.as_deref(),
+            Some("d-phone")
+        );
+        assert_eq!(loaded.get("local-0001").unwrap().mesh_member, None);
+        assert_eq!(loaded.retain_members(|member| member != "d-phone"), Ok(1));
+        assert_eq!(Registry::load(path).devices().len(), 1);
     }
 
     #[test]
