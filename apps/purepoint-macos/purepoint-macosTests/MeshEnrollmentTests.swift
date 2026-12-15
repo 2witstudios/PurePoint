@@ -261,7 +261,7 @@ final class MeshRedialHintTests: XCTestCase {
         .deletingLastPathComponent()  // purepoint-macos
         .deletingLastPathComponent()  // apps
         .deletingLastPathComponent()  // repository root
-        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial-hints.json")
+        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial.json")
 
     func testGivenTheVectorShouldDeriveTheSameHintFromTheDecodedToken() {
         XCTAssertEqual(MeshEnrollWire.redialHint(token: Self.vector.token), Self.vector.hint)
@@ -277,7 +277,7 @@ final class MeshRedialHintTests: XCTestCase {
 
     func testGivenTheSharedFixtureShouldDeriveEachHint() throws {
         try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
-                          "redial-hints.json arrives with the daemon's MESH-ISSUE.65 change")
+                          "redial.json arrives with the daemon's MESH-ISSUE.65 change")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
         let cases = try XCTUnwrap(object["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
@@ -285,8 +285,13 @@ final class MeshRedialHintTests: XCTestCase {
             let name = row["name"] as? String ?? "?"
             let token = try XCTUnwrap(row["token"] as? String, name), hint = try XCTUnwrap(row["hint"] as? String, name)
             XCTAssertEqual(MeshEnrollWire.redialHint(token: token), hint, name)
-            // The redial's second ALPN entry, after pu-enroll/1.
-            XCTAssertEqual(row["alpn"] as? String, MeshEnrollWire.redialALPN(hint: hint), name)
+            // The redial's ALPN: its `pu-redial/<hint>` entry, or the whole list in order.
+            let redial = MeshEnrollWire.redialALPN(hint: hint)
+            switch row["alpn"] {
+            case let entry as String: XCTAssertEqual(entry, redial, name)
+            case let list as [String]: XCTAssertEqual(list, [MeshEnrollWire.alpn, redial], name)
+            default: XCTFail("\(name): no alpn")
+            }
         }
         // Tokens that give no hint.
         let refused = try XCTUnwrap(object["refused"] as? [[String: Any]])
