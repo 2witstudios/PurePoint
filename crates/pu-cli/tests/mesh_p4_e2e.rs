@@ -559,3 +559,81 @@ async fn given_a_hub_should_meet_c40() {
     })
     .await;
 }
+
+/// C40 for ruling 13 (MESH-ISSUE.48): the new hub's daemon is down for the
+/// whole move, past `HANDOVER_GRACE` (2 s), so the old hub's handover never
+/// reaches it. When it comes back, the first refusal teaches it the move
+/// (from a member that has it, or from the old hub, which hands it on), and
+/// every member links to it within 5 s, with no `pu mesh policy push`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_new_hub_down_for_the_move_should_take_every_link_when_it_returns() {
+    let port = free_port();
+    let b_port = free_port();
+    let h = Daemon::start("hotel", &format!("meshPort: {port}\n"), &[]).await;
+    let a = Daemon::start("alpha", "meshPort: 0\n", &[("PU_MESH_LISTEN", "off")]).await;
+    let mut b = Daemon::start("bravo", &format!("meshPort: {b_port}\n"), &[]).await;
+    h.send(json!({"type": "mesh_create", "name": "home"})).await;
+    join(&h, &a).await;
+    join(&h, &b).await;
+    let hub_address = format!("127.0.0.1:{port}");
+    let on = h
+        .pu(&["mesh", "hub", "on", "--address", &hub_address])
+        .await;
+    assert!(on.ok, "{on:?}");
+    push_policy(&h, &[&a, &b]).await;
+    eventually("A and B link", Duration::from_secs(5), async || {
+        a.linked().await && b.linked().await
+    })
+    .await;
+    let b_id = b.member_id().await;
+    let b_address = b.status().await["listening"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(b_address, format!("127.0.0.1:{b_port}"));
+
+    // B is down; H moves the hub to it, and hands the move to A only.
+    b.stop().await;
+    let moved = h
+        .pu(&["mesh", "hub", "set", "bravo", "--address", &b_address])
+        .await;
+    assert!(moved.ok, "{moved:?}");
+    let version = h.status().await["mesh"]["policy_version"].clone();
+    eventually("A has the move", Duration::from_secs(5), async || {
+        a.status().await["mesh"]["policy_version"] == version
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // B comes back still naming H the hub.
+    b.run().await;
+    eventually(
+        "A and H link to B within 5 s",
+        Duration::from_secs(5),
+        async || {
+            let (a, h) = (a.status().await, h.status().await);
+            a["hub"]["member_id"] == b_id.as_str()
+                && a["hub"]["linked"] == true
+                && h["hub"]["is_hub"] == false
+                && h["hub"]["linked"] == true
+        },
+    )
+    .await;
+    let status = b.status().await;
+    assert_eq!(status["mesh"]["policy_version"], version, "{status}");
+    assert_eq!(status["hub"]["is_hub"], true, "{status}");
+    // The audit is written in batches: wait for the refusal's line.
+    let carried = async || {
+        let learned =
+            std::fs::read_to_string(b.home.join(".pu/mesh/audit.log")).unwrap_or_default();
+        let handed = std::fs::read_to_string(h.home.join(".pu/mesh/audit.log")).unwrap_or_default();
+        learned.contains("NOT_THE_HUB;policy:learned:")
+            || handed.contains("NOT_THE_HUB;policy:handed:")
+    };
+    eventually(
+        "a refusal carried the move (B's or H's audit)",
+        Duration::from_secs(5),
+        carried,
+    )
+    .await;
+}
