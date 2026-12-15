@@ -8,6 +8,10 @@
 //   says how Windows Firewall must allow Point Guard on private networks.
 // - A stopped Point Guard is not started here (REQ-WINAPP-086); this PC's row offers Start /
 //   Retry instead.
+//
+// In a mesh (C44) the computers are the roster's, each with its state from the local daemon's
+// `SubscribeMesh` stream (`services/meshStream.ts`, `model/meshDeviceCatalog.ts`); SSH machines
+// that are a mesh computer show once, as it; the roster's devices are listed under Mesh devices.
 import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import type { AppState, MachineState } from '../../state/appState.ts';
@@ -24,6 +28,20 @@ import {
   type PointGuardServiceState,
 } from '../../state/pointGuardService.ts';
 import { buildDeviceCatalog, routeSummary, type DeviceEntry } from '../../state/deviceCatalog.ts';
+import {
+  buildMeshDeviceCatalog,
+  type MeshComputerRow,
+  type MeshDeviceCatalog,
+  type MeshDeviceRow,
+} from '../../model/meshDeviceCatalog.ts';
+import {
+  meshLabel,
+  meshMembership,
+  meshRowDetails,
+  meshRowState,
+  meshRowTried,
+} from '../../model/meshDeviceText.ts';
+import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
 import { sidebarConfirmation } from '../../model/sidebarMenu.ts';
 import type { JsonValue } from '../../services/pointguard.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
@@ -58,12 +76,19 @@ export function SettingsDevicesView({
   service,
   chat,
   refreshMs = DEVICES_REFRESH_MS,
+  mesh = sharedMeshFollower(),
+  now = () => Date.now() / 1000,
 }: {
   app: AppState;
   service: PointGuardServiceState;
   chat: PiChatModel;
   refreshMs?: number;
+  /** This computer's mesh (C44). */
+  mesh?: MeshFollower;
+  /** Unix seconds, for "last seen" and certificate expiry. */
+  now?: () => number;
 }) {
+  const meshState = useStore(mesh.store);
   const pg = useStore(service.store);
   const machines = useStore(app.store, (state) => state.machines);
   // A machine's own state changing (connected, offline) re-renders its row.
@@ -84,9 +109,38 @@ export function SettingsDevicesView({
     };
   }, [service, refreshMs]);
 
+  // Follow SubscribeMesh while visible (C44); the machines list reads the roster on its own.
+  useEffect(() => {
+    mesh.startStream();
+    return () => {
+      mesh.stopStream();
+    };
+  }, [mesh]);
+
+  const sshMachines = machines.filter((machine) => machine.machine.kind !== 'mesh');
+  const roster = meshState.roster;
+  const meshCatalog: MeshDeviceCatalog | null =
+    roster === null
+      ? null
+      : buildMeshDeviceCatalog({
+          thisMember: roster.thisMember,
+          thisName: pg.hostLabel ?? 'This PC',
+          roster: roster.members,
+          ssh: sshMachines.map((machine) => ({
+            id: machine.machine.id,
+            name: machine.machine.name,
+            host: machine.machine.sshHost,
+            machineId: machine.daemonMachineId ?? null,
+          })),
+          // Legacy LANP phones are listed under Phones & tablets, from Point Guard.
+          lanpPhones: [],
+          entries: meshState.entries,
+        });
+  const nowSeconds = now();
+
   const catalog = buildDeviceCatalog({
     thisComputer: { name: pg.hostLabel ?? 'This PC', endpoints: pg.endpoints },
-    sshComputers: machines.map((machine) => ({
+    sshComputers: sshMachines.map((machine) => ({
       id: machine.machine.id,
       name: machine.machine.name,
       sshHost: machine.machine.sshHost,
@@ -162,16 +216,37 @@ export function SettingsDevicesView({
               </div>
               {reachability !== null && <SettingsCaption>{reachability}</SettingsCaption>}
             </div>
-          ) : (
+          ) : meshCatalog === null ||
+            meshCatalog.computers.some((row) => row.source === 'ssh' && row.id === entry.id) ? (
             <SshComputerRow
               key={entry.id}
               entry={entry}
               machine={machines.find((machine) => machine.machine.id === entry.id)}
               onRemove={setRemoving}
             />
-          ),
+          ) : null,
+        )}
+        {meshCatalog?.computers.map((row) =>
+          row.source === 'mesh' ? (
+            <MeshComputerRowView key={row.id} row={row} nowSeconds={nowSeconds} />
+          ) : null,
         )}
       </SettingsGroup>
+
+      {meshCatalog !== null && meshCatalog.devices.length > 0 && (
+        <SettingsGroup
+          testId="devices-mesh-devices"
+          label={
+            <span className="settings-label-icon">
+              <Icon name="iphone" size={12} /> Mesh devices
+            </span>
+          }
+        >
+          {meshCatalog.devices.map((row) => (
+            <MeshDeviceRowView key={row.id} row={row} nowSeconds={nowSeconds} />
+          ))}
+        </SettingsGroup>
+      )}
 
       <SettingsGroup
         testId="devices-phones"
@@ -245,6 +320,67 @@ export function SettingsDevicesView({
           }}
         />
       )}
+    </div>
+  );
+}
+
+/** A mesh computer (C44): its C30 label, state, route and how it answered. */
+function MeshComputerRowView({ row, nowSeconds }: { row: MeshComputerRow; nowSeconds: number }) {
+  const state = meshRowState(row);
+  const details = meshRowDetails(row, nowSeconds);
+  const tried = meshRowTried(row);
+  const membership = meshMembership(row.admin, row.certNotAfter, nowSeconds);
+  return (
+    <div
+      className="devices-row"
+      data-testid={`devices-mesh-computer-${row.id}`}
+      data-offline={row.offline ? 'true' : undefined}
+    >
+      <div className="settings-row devices-row-top">
+        <div className="devices-label">
+          <span className="devices-icon">
+            <Icon name="desktopcomputer" size={16} />
+          </span>
+          <div className="devices-label-text">
+            <div className="devices-name-row">
+              <span className="devices-name">{row.name}</span>
+            </div>
+            {state !== null && <p className="settings-caption">{state}</p>}
+            {row.memberId !== null && (
+              <p className="devices-detail">{meshLabel(row.name, row.memberId)}</p>
+            )}
+            {details.length > 0 && <p className="devices-detail">{details.join(' · ')}</p>}
+            {tried !== null && <p className="devices-detail">{tried}</p>}
+            {membership !== null && <p className="devices-detail">{membership}</p>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A mesh device (a phone or tablet in the roster): label and membership. */
+function MeshDeviceRowView({ row, nowSeconds }: { row: MeshDeviceRow; nowSeconds: number }) {
+  const membership = meshMembership(row.admin, row.certNotAfter, nowSeconds);
+  return (
+    <div className="devices-row" data-testid={`devices-mesh-device-${row.id}`}>
+      <div className="settings-row devices-row-top">
+        <div className="devices-label">
+          <span className="devices-icon">
+            <Icon name="iphone" size={16} />
+          </span>
+          <div className="devices-label-text">
+            <div className="devices-name-row">
+              <span className="devices-name">{row.name}</span>
+            </div>
+            {row.memberId !== null && (
+              <p className="devices-detail">{meshLabel(row.name, row.memberId)}</p>
+            )}
+            {membership !== null && <p className="devices-detail">{membership}</p>}
+            {row.note !== null && <p className="devices-detail">{row.note}</p>}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

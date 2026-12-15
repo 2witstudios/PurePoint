@@ -7,6 +7,7 @@ import {
   projectKeyId,
   projectName,
 } from './projectKey.ts';
+import { isRemoteProjectKey } from '../state/workspaceRegistry.ts';
 
 // No Swift suite covers ProjectKey directly; these pin the string form the sidebar keys by.
 describe('ProjectKey', () => {
@@ -34,6 +35,20 @@ describe('ProjectKey', () => {
     expect(projectName(projectKey('/tmp/confirm/'))).toBe('confirm');
     expect(lastPathComponent('C:\\Users\\me\\repo')).toBe('repo');
     expect(lastPathComponent('/')).toBe('/');
+  });
+
+  it('givenAMeshComputerKeyShouldReadItsMemberIdAsTheMachine', () => {
+    const key = projectKey('/srv/app', 'm-abcdefghijklmnop');
+    expect(projectKeyId(key)).toBe('machine:m-abcdefghijklmnop:/srv/app');
+    expect(parseProjectKey('machine:m-abcdefghijklmnop:/srv/app')).toEqual(key);
+    expect(isRemoteProjectKey('machine:m-abcdefghijklmnop:/srv/app')).toBe(true);
+    expect(isRemoteProjectKey('machine:d-phone:/srv/app')).toBe(false);
+  });
+
+  it('givenAMeshComputerShouldUseThisDaemonsVirtualSocket', () => {
+    expect(machineEndpoint('m-abcdefghijklmnop', '/home/me/.pu').socketPath).toBe(
+      '/home/me/.pu/mesh/machines/m-abcdefghijklmnop/daemon.sock',
+    );
   });
 
   it('givenAMachineShouldPutItsSocketUnderItsLowercaseDirectory', () => {

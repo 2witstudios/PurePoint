@@ -84,6 +84,15 @@ describe('SidebarMenuModelTests', () => {
       'Connection Log',
       'Remove Machine',
     ]);
+
+    // A mesh computer leaves with the roster: nothing to remove here (C41).
+    const mesh = { ...machine, isMesh: true };
+    const meshTree = buildSidebarTree([project], [mesh], { [project.projectId]: [single] });
+    expect(titles(contextMenu(row(meshTree[2])))).toEqual(['Connect', 'Connection Log…']);
+    expect(machineAccessibilityActions(mesh).map((action) => action.name)).toEqual([
+      'Connect',
+      'Connection Log',
+    ]);
   });
 
   it('givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions', () => {

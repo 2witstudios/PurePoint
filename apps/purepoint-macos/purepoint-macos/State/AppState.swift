@@ -16,8 +16,15 @@ import os
 final class AppState {
     /// Local projects, in sidebar order. Remote projects belong to their machine.
     var projects: [ProjectState] = []
-    /// Machines reachable over SSH, each with the projects its daemon has registered.
+    /// Other computers, each with the projects its daemon has registered: SSH machines from
+    /// `machines.json`, and on macOS the mesh's computers (C41).
     var machines: [MachineState] = []
+    /// This computer's mesh roster (`mesh_status`), the last one the daemon answered (C41).
+    var meshRoster: MeshRoster = .none
+    /// The SubscribeMesh entries by member, while Settings › Devices is shown (C44).
+    var meshEntries: [String: MeshDeviceCatalog.Entry] = [:]
+    /// Whether SubscribeMesh is delivering; false before its first snapshot and after a drop.
+    var meshStreamLive = false
     private(set) var localMachineHome: ProjectState?
     var localMachineName: String {
         #if os(macOS)
@@ -150,6 +157,10 @@ final class AppState {
     /// Wake, network path and app-activation events that make every machine reconnect or
     /// probe at once (MACH-016).
     @ObservationIgnored private var machineNetworkWatcher: MachineNetworkWatcher?
+    @ObservationIgnored var meshRosterTask: Task<Void, Never>?
+    @ObservationIgnored var meshSubscription: MeshSubscription?
+    /// How many Devices views are showing the mesh stream.
+    @ObservationIgnored var meshStreamViewers = 0
     #if os(macOS)
     /// Follows the local daemon's registered projects, which decide this Mac's sidebar.
     @ObservationIgnored private var localProjectsSubscription: DaemonProjectsSubscription?
@@ -1036,19 +1047,21 @@ final class AppState {
         reloadMachines()
         startMachineRegistryWatcher()
         startMachineNetworkWatcher()
+        startMeshRosterRefresh()
     }
 
     /// Re-read `~/.pu/machines.json` and diff against the current machines: connect any new
     /// ones, update existing ones whose name or SSH host changed, and remove any that are no
     /// longer registered. Called at startup and by the registry file watcher.
     func reloadMachines() {
-        let registered: [Machine]
+        var registered: [Machine]
         do {
             registered = try MachineRegistryStore.load()
         } catch {
             reportBackground(error, context: "reading machines from \(MachineRegistryStore.displayPath)")
             return
         }
+        registered += meshMachines()
         for machine in registered {
             if let existing = machines.first(where: { $0.machine.id == machine.id }) {
                 existing.update(from: machine)
@@ -1123,6 +1136,8 @@ final class AppState {
     /// Forget a machine: close its forward and drop it from the shared registry. Its daemon,
     /// projects and agents on the machine are untouched.
     func removeMachine(_ state: MachineState) {
+        // A mesh computer is the roster's, never machines.json's (ruling 6).
+        guard !state.machine.isMesh else { return }
         state.disconnect(forgetting: true)
         machines.removeAll { $0 === state }
         let id = state.machine.id

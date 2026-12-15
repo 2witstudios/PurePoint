@@ -10,6 +10,8 @@
 //!   app's answers are written on the same connection ([`Subscriptions::answer_workspace`]).
 //! - [`projects`]: `subscribe_projects` for the app and for each connected machine, raising
 //!   `projects-changed` (a machine's with its `machineId`); it never gives up while running.
+//! - [`mesh`]: `subscribe_mesh` on the local daemon (C44), raising `mesh-changed` with each raw
+//!   `MeshFrame` for Settings › Devices; it never gives up while running.
 //!
 //! Every stream also raises `subscription-state` (`subscribed`, `retrying`, `daemon_lost`,
 //! `failed`). Stopping a stream aborts its task, which closes its connection.
@@ -25,9 +27,10 @@
 //! Tauri surface (front end: `ui/src/services/subscriptions.ts`): commands
 //! `subscriptions_start_project`, `subscriptions_stop_project`,
 //! `subscriptions_start_projects`, `subscriptions_stop_projects`,
-//! `subscriptions_start_machine_projects`, `subscriptions_stop_machine_projects` and
-//! `subscriptions_answer_workspace`.
+//! `subscriptions_start_machine_projects`, `subscriptions_stop_machine_projects`,
+//! `subscriptions_start_mesh`, `subscriptions_stop_mesh` and `subscriptions_answer_workspace`.
 
+pub mod mesh;
 pub mod projects;
 pub mod status;
 pub mod workspace;
@@ -54,6 +57,7 @@ use crate::daemon::machine::MachineClients;
 pub const STATUS_EVENT: &str = "status-event";
 pub const WORKSPACE_EVENT: &str = "workspace-event";
 pub const PROJECTS_EVENT: &str = "projects-changed";
+pub const MESH_EVENT: &str = "mesh-changed";
 pub const STATE_EVENT: &str = "subscription-state";
 
 /// Reconnect timing, as each Swift subscription hard-codes it.
@@ -118,6 +122,7 @@ pub enum SubscriptionKind {
     Status,
     Workspace,
     Projects,
+    Mesh,
 }
 
 /// A stream's state change.
@@ -181,6 +186,8 @@ pub enum SubscriptionEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         identities: Option<Vec<pu_core::protocol::ProjectIdentityEntry>>,
     },
+    /// `mesh-changed`: one `SubscribeMesh` frame (C44), as the daemon sent it.
+    Mesh(pu_core::protocol::MeshFrame),
     /// `subscription-state`.
     State(StateChange),
     /// Any of the above from a machine's daemon: the event's own fields plus `machineId`.
@@ -222,6 +229,7 @@ impl SubscriptionEvent {
             Self::Status { .. } => STATUS_EVENT,
             Self::Workspace { .. } => WORKSPACE_EVENT,
             Self::Projects { .. } => PROJECTS_EVENT,
+            Self::Mesh(_) => MESH_EVENT,
             Self::State(_) => STATE_EVENT,
             Self::Remote(remote) => remote.name,
         }
@@ -370,6 +378,8 @@ struct Running {
     list: Option<JoinHandle<()>>,
     /// Each machine's projects list, by its lowercased id.
     machine_lists: HashMap<String, JoinHandle<()>>,
+    /// The local daemon's mesh stream (C44).
+    mesh: Option<JoinHandle<()>>,
 }
 
 /// The app's running subscriptions (Tauri state).
@@ -501,6 +511,36 @@ impl Subscriptions {
         task.map(|task| task.abort()).is_some()
     }
 
+    /// Follow the local daemon's mesh stream (C44) unless already following it: `before` runs
+    /// first (the app ensures a daemon). False if it was already running. Must be called inside
+    /// a Tokio runtime.
+    pub fn start_mesh(
+        &self,
+        client: &DaemonClient,
+        before: impl Future<Output = ()> + Send + 'static,
+    ) -> bool {
+        let mut running = self.running();
+        if running
+            .mesh
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return false;
+        }
+        let run = mesh::run(client.clone(), self.policies.projects, self.emit.clone());
+        running.mesh = Some(tokio::spawn(async move {
+            before.await;
+            run.await;
+        }));
+        true
+    }
+
+    /// Stop following the mesh stream; false if it was not running.
+    pub fn stop_mesh(&self) -> bool {
+        let task = self.running().mesh.take();
+        task.map(|task| task.abort()).is_some()
+    }
+
     /// Follow `machine_id`'s registered projects and their identities (C16 upstream included)
     /// on its daemon, through the relay, unless already following them. Its `projects-changed`
     /// events carry the machine's id. False if it was already running. Must be called inside a
@@ -557,7 +597,7 @@ impl Subscriptions {
     /// Stops every project's subscriptions and the projects list (the page that started them
     /// reloaded or its renderer crashed). Returns how many project subscriptions stopped.
     pub fn stop_all(&self) -> usize {
-        let (projects, list, machine_lists) = {
+        let (projects, list, machine_lists, mesh) = {
             let mut running = self.running();
             let projects: Vec<_> = running.projects.drain().collect();
             let machine_lists: Vec<_> = running
@@ -565,10 +605,15 @@ impl Subscriptions {
                 .drain()
                 .map(|(_, task)| task)
                 .collect();
-            (projects, running.list.take(), machine_lists)
+            (
+                projects,
+                running.list.take(),
+                machine_lists,
+                running.mesh.take(),
+            )
         };
-        if let Some(list) = list {
-            list.abort();
+        for task in list.into_iter().chain(mesh) {
+            task.abort();
         }
         for task in machine_lists {
             task.abort();
@@ -635,6 +680,26 @@ pub async fn subscriptions_start_projects(
 #[tauri::command]
 pub fn subscriptions_stop_projects(subscriptions: State<'_, Subscriptions>) -> bool {
     subscriptions.stop_projects()
+}
+
+/// Follow the local daemon's mesh stream (C44), starting the daemon first if needed; false if
+/// already following it.
+#[tauri::command]
+pub async fn subscriptions_start_mesh(
+    daemon: State<'_, DaemonState>,
+    subscriptions: State<'_, Subscriptions>,
+) -> Result<bool, DaemonError> {
+    let lifecycle = daemon.ready_lifecycle().await?;
+    let client = lifecycle.client().clone();
+    Ok(subscriptions.start_mesh(&client, async move {
+        let _ = lifecycle.ensure_daemon().await;
+    }))
+}
+
+/// Stop following the mesh stream.
+#[tauri::command]
+pub fn subscriptions_stop_mesh(subscriptions: State<'_, Subscriptions>) -> bool {
+    subscriptions.stop_mesh()
 }
 
 /// Follow a machine's registered projects and identities on its daemon (through the relay);

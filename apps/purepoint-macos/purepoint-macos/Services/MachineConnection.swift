@@ -538,11 +538,17 @@ actor MachineConnection {
     /// Probe now rather than at the next interval — after Start daemon, for instance.
     func refreshNow() async {
         guard supervisor != nil, FileManager.default.fileExists(atPath: endpoint.socketPath) else { return }
+        if machine.isMesh {
+            _ = recordMesh(await meshProbe())
+            return
+        }
         if let availability = tracker.record(await probe()) { report(.connected(availability)) }
     }
 
-    /// Start the remote daemon over ssh (an explicit user action).
+    /// Start the remote daemon over ssh (an explicit user action). Never over the mesh: a
+    /// virtual socket never starts a daemon (C41, MACH-003).
     func startDaemon() async -> String? {
+        if machine.isMesh { return "\(machine.name) is reached through the mesh, which never starts its daemon." }
         let output = await MachineSSH.run(
             MachineSSH.startDaemonArguments(sshHost: machine.sshHost), timeout: 60, processes: oneShots)
         await refreshNow()
@@ -562,6 +568,10 @@ actor MachineConnection {
     private static let idleWait: TimeInterval = 3600
 
     private func supervise(generation: Int) async {
+        if machine.isMesh {
+            await superviseMesh(generation: generation)
+            return
+        }
         while isCurrent(generation) {
             _ = try? MachinePaths.ensureDirectory(machineId: machine.id)
             guard NetworkPathStatus.shared.isSatisfied else {
@@ -653,6 +663,68 @@ actor MachineConnection {
             afterNudge = await pause(seconds: seconds, generation: generation) { self.process?.isRunning == true }
         }
         return false
+    }
+
+    // MARK: - Mesh (C41)
+
+    /// Failed mesh probes in a row; the row turns offline at `HealthProbeTracker`'s limit.
+    private var meshFailures = 0
+
+    /// A mesh computer: no ssh, no forward, no lock. The local daemon serves its virtual
+    /// socket; `health` there is the target's, relayed, and is the row's state (C41). A refusal
+    /// shows the C43 table's words, and the row is offline only when the table says so.
+    private func superviseMesh(generation: Int) async {
+        meshFailures = 0
+        report(.connecting)
+        while isCurrent(generation) {
+            let conclusive = recordMesh(await meshProbe())
+            guard isCurrent(generation) else { return }
+            await pause(seconds: conclusive ? 10 : 2, generation: generation)
+        }
+    }
+
+    /// Report a mesh probe. Returns false when it changed nothing and should be retried soon.
+    private func recordMesh(_ result: MeshProbe) -> Bool {
+        switch result {
+        case .answered(let version):
+            meshFailures = 0
+            report(.connected(DaemonProtocol.supportsRemote(version) ? .running : .incompatible(version)))
+            return true
+        case .refused(let shown) where shown.offline:
+            meshFailures = 0
+            report(.offline(shown.title + ". " + shown.message, cause: .other))
+            return true
+        case .refused:
+            // Busy, or the hub link is down while direct routes work: up, so keep the last report.
+            return false
+        case .failed:
+            meshFailures += 1
+            guard meshFailures >= HealthProbeTracker.failuresBeforeStopped else { return false }
+            report(.offline(
+                FileManager.default.fileExists(atPath: endpoint.socketPath)
+                    ? "\(machine.name) did not answer through the mesh."
+                    : "This computer's daemon has no mesh endpoint for \(machine.name). Is the daemon running?",
+                cause: .other))
+            return true
+        }
+    }
+
+    /// `health` on the virtual socket, read raw for its `machine_id` and an error's `detail`.
+    private func meshProbe() async -> MeshProbe {
+        guard let member = machine.meshMemberId else { return .failed }
+        let client = endpoint.makeClient()
+        // Whichever ends first: the reply (nil on a failure) or the 8 s deadline (nil).
+        let line = await withTaskGroup(of: Data?.self) { group in
+            group.addTask { try? await client.sendRaw(.health) }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(8))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        return MeshProbe.classify(line, memberId: member, name: machine.name)
     }
 
     /// Probe the forward another instance owns until this one can take the lock (that

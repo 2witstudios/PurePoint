@@ -38,8 +38,10 @@ use serde::Serialize;
 use tauri::State;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+use super::client::Connector;
 use super::client::{DaemonClient, DaemonError, RequestFailure, parse};
 use super::gate;
+use super::mesh::{self, MeshConnector};
 use super::mux::{HandshakeFailure, Session};
 use super::relay::{self, RemoteShell, SSH_CONNECT_FAILED, SshRelayConnector};
 use pu_transport::mux::OpenError;
@@ -86,6 +88,14 @@ pub enum HealthProbe {
         reason: String,
         cause: SshFailureCause,
         summary: String,
+    },
+    /// A mesh computer (C41) is down: its virtual socket answered a mesh refusal (C43) with
+    /// `code`, or nothing serves the socket (`code` absent). Never `Stopped`: a virtual socket
+    /// never starts a daemon (MACH-003).
+    MeshOffline {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        reason: String,
     },
     /// No answer, an error, or the deadline passed: one failure, not yet a verdict.
     Failed {
@@ -417,22 +427,56 @@ pub fn remove(path: &std::path::Path, id: &str) -> Result<bool, String> {
 
 // MARK: - Tauri state and commands
 
+/// How the app reaches a machine: `ssh.exe` for a machines.json entry, or this computer's
+/// daemon for a mesh computer (C41), told apart by the id ([`mesh::is_member_id`]).
+#[derive(Clone)]
+pub enum MachineLink {
+    Ssh(Arc<SshRelayConnector>),
+    Mesh(Arc<MeshConnector>),
+}
+
+impl MachineLink {
+    /// The link for `machine_id`.
+    pub fn for_machine(machine_id: &str) -> Self {
+        if mesh::is_member_id(machine_id) {
+            Self::Mesh(Arc::new(MeshConnector::new(machine_id)))
+        } else {
+            Self::Ssh(Arc::new(SshRelayConnector::new(machine_id)))
+        }
+    }
+
+    pub fn connector(&self) -> Arc<dyn Connector> {
+        match self {
+            Self::Ssh(connector) => connector.clone(),
+            Self::Mesh(connector) => connector.clone(),
+        }
+    }
+
+    /// Probe the machine's daemon with one `health` (never starts it).
+    pub async fn probe(&self) -> HealthProbe {
+        match self {
+            Self::Ssh(connector) => probe(connector).await,
+            Self::Mesh(connector) => mesh::probe(connector).await,
+        }
+    }
+}
+
 /// One daemon client per machine, so the relay's shell probe is made once.
 #[derive(Default)]
 pub struct MachineClients {
-    clients: Mutex<HashMap<String, (Arc<SshRelayConnector>, DaemonClient)>>,
+    clients: Mutex<HashMap<String, (MachineLink, DaemonClient)>>,
 }
 
 impl MachineClients {
-    fn entry(&self, machine_id: &str) -> (Arc<SshRelayConnector>, DaemonClient) {
+    fn entry(&self, machine_id: &str) -> (MachineLink, DaemonClient) {
         let key = machine_id.to_ascii_lowercase();
         let mut clients = self.clients.lock().unwrap_or_else(|p| p.into_inner());
         clients
             .entry(key)
             .or_insert_with(|| {
-                let connector = Arc::new(SshRelayConnector::new(machine_id));
-                let client = DaemonClient::new(connector.clone());
-                (connector, client)
+                let link = MachineLink::for_machine(machine_id);
+                let client = DaemonClient::new(link.connector());
+                (link, client)
             })
             .clone()
     }
@@ -442,7 +486,7 @@ impl MachineClients {
         self.entry(machine_id).1
     }
 
-    fn connector(&self, machine_id: &str) -> Arc<SshRelayConnector> {
+    fn link(&self, machine_id: &str) -> MachineLink {
         self.entry(machine_id).0
     }
 
@@ -454,7 +498,7 @@ impl MachineClients {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&key);
-        if let Some((connector, _)) = removed {
+        if let Some((MachineLink::Ssh(connector), _)) = removed {
             connector.reset();
         }
     }
@@ -493,6 +537,10 @@ pub async fn machines_remove(
     id: String,
 ) -> Result<bool, String> {
     clients.forget(&id);
+    // A mesh computer is never in machines.json (C41 ruling 6): the roster lists it.
+    if mesh::is_member_id(&id) {
+        return Ok(false);
+    }
     let path = registry_path()?;
     tauri::async_runtime::spawn_blocking(move || remove(&path, &id))
         .await
@@ -535,8 +583,7 @@ pub async fn machine_probe(
     clients: State<'_, MachineClients>,
     machine_id: String,
 ) -> Result<HealthProbe, ()> {
-    let connector = clients.connector(&machine_id);
-    Ok(probe(&connector).await)
+    Ok(clients.link(&machine_id).probe().await)
 }
 
 /// The supervisor's verdict on a machine (MACH-014): `reachable` while it reports the machine
@@ -552,8 +599,13 @@ pub async fn machine_start_daemon(
     clients: State<'_, MachineClients>,
     machine_id: String,
 ) -> Result<Option<String>, ()> {
-    let connector = clients.connector(&machine_id);
-    Ok(start_daemon(&connector).await.err())
+    match clients.link(&machine_id) {
+        MachineLink::Ssh(connector) => Ok(start_daemon(&connector).await.err()),
+        // MACH-003: a virtual socket never starts a daemon, and the app never offers to.
+        MachineLink::Mesh(_) => Ok(Some(
+            "A mesh computer's daemon is started on that computer, not from here.".into(),
+        )),
+    }
 }
 
 /// Add Machine's Test Connection: can ssh reach `ssh_host` without prompting?

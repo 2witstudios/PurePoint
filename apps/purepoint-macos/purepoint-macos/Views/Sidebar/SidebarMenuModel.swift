@@ -150,7 +150,8 @@ enum SidebarMenus {
             actions.append(("Dismiss Error", .dismissMachineError))
         }
         actions.append(("Connection Log", .showConnectionLog))
-        actions.append(("Remove Machine", .removeMachine))
+        // A mesh computer comes from the roster, not machines.json: there is nothing to remove.
+        if !machine.machine.isMesh { actions.append(("Remove Machine", .removeMachine)) }
         return actions
     }
 
@@ -172,8 +173,11 @@ enum SidebarMenus {
             entries.append(.action("Dismiss Error", .dismissMachineError))
         }
         entries.append(.action("Connection Log\u{2026}", .showConnectionLog))
-        entries.append(.separator)
-        entries.append(.action("Remove Machine\u{2026}", .removeMachine))
+        // A mesh computer comes from the roster, not machines.json: there is nothing to remove.
+        if !machine.machine.isMesh {
+            entries.append(.separator)
+            entries.append(.action("Remove Machine\u{2026}", .removeMachine))
+        }
         return entries
     }
 

@@ -5,13 +5,22 @@ import Foundation
 nonisolated struct Machine: Identifiable, Hashable, Sendable, Codable {
     let id: UUID
     var name: String
-    /// An `~/.ssh/config` alias or `user@host[:port]`, passed to ssh as one argument.
+    /// An `~/.ssh/config` alias or `user@host[:port]`, passed to ssh as one argument. Empty for a
+    /// mesh computer.
     var sshHost: String
+    /// The roster member this machine is, reached through the local daemon's virtual socket
+    /// (C41); nil for an SSH machine. A mesh computer comes from the roster, never from
+    /// `machines.json`, so it is not encoded.
+    var meshMemberId: String?
 
-    init(id: UUID = UUID(), name: String, sshHost: String) {
+    /// A computer reached through the mesh rather than an SSH forward.
+    var isMesh: Bool { meshMemberId != nil }
+
+    init(id: UUID = UUID(), name: String, sshHost: String, meshMemberId: String? = nil) {
         self.id = id
         self.name = name
         self.sshHost = sshHost
+        self.meshMemberId = meshMemberId
     }
 
     enum CodingKeys: String, CodingKey {

@@ -6,6 +6,7 @@
 //! - `machine`: the machine registry, each machine's daemon client, its health probe and
 //!   Start daemon (WIN-8.14).
 //! - `gate`: each machine's connection gate, which remote retry loops wait on (MACH-014).
+//! - `mesh`: a mesh computer's daemon through this computer's virtual machine socket (C41).
 //!
 //! Tauri surface (front end: `ui/src/services/daemon.ts`): commands `daemon_request`,
 //! `daemon_health` and `daemon_status`, and the `daemon-state` event carrying a
@@ -16,6 +17,7 @@ mod compatibility;
 pub mod gate;
 pub mod lifecycle;
 pub mod machine;
+pub mod mesh;
 pub mod mux;
 pub mod relay;
 pub mod stream;
@@ -148,10 +150,11 @@ impl DaemonGitExec {
         Self { client, runtime }
     }
 
-    /// A machine's daemon, reached through `ssh.exe` on Tauri's runtime.
+    /// A machine's daemon, reached through `ssh.exe` (or, for a mesh computer, its virtual
+    /// machine socket, C41) on Tauri's runtime.
     pub fn for_machine(machine_id: &str) -> Self {
         Self::new(
-            DaemonClient::new(Arc::new(relay::SshRelayConnector::new(machine_id))),
+            DaemonClient::new(machine::MachineLink::for_machine(machine_id).connector()),
             tauri::async_runtime::handle().inner().clone(),
         )
     }

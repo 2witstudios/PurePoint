@@ -770,7 +770,10 @@ class FakeNetwork implements NetworkMonitor {
 }
 
 describe('MachineConnection', () => {
-  function connection(probes: HealthProbe[], options: { random?: () => number } = {}) {
+  function connection(
+    probes: HealthProbe[],
+    options: { random?: () => number; machine?: Machine } = {},
+  ) {
     const states: MachineConnectionState[] = [];
     const delays: number[] = [];
     const gate: boolean[] = [];
@@ -797,7 +800,7 @@ describe('MachineConnection', () => {
     };
     const network = new FakeNetwork();
     const subject = new MachineConnection(
-      MACHINE,
+      options.machine ?? MACHINE,
       (state) => {
         states.push(state);
       },
@@ -1065,6 +1068,52 @@ describe('MachineConnection', () => {
     for (let i = 0; i < 5; i++) await c.step();
     expect(c.states.slice(0, 3)).toEqual([{ kind: 'connecting' }, RUNNING, STOPPED]);
     expect(c.delays.slice(0, 5)).toEqual([10_000, 2_000, 2_000, 2_000, 10_000]);
+    c.subject.disconnect();
+  });
+
+  const MESH: Machine = { id: 'm-abcd', name: 'studio', sshHost: '', kind: 'mesh' };
+
+  it('given a mesh refusal, should report offline with the table title and message (C43)', async () => {
+    const c = connection([{ kind: 'meshOffline', code: 'REVOKED', reason: 'revoked' }], {
+      machine: MESH,
+    });
+    c.subject.connect();
+    await c.step();
+    expect(c.states[1]).toEqual({
+      kind: 'offline',
+      reason: 'revoked',
+      meshCode: 'REVOKED',
+      label: 'Removed from the mesh',
+      summary: 'studio no longer accepts this computer.',
+    });
+    expect(c.delays[0]).toBe(1_000);
+    c.subject.disconnect();
+  });
+
+  it('given a refusal the table keeps online, should change nothing and probe again soon', async () => {
+    const c = connection(
+      [{ kind: 'running' }, { kind: 'meshOffline', code: 'HUB_UNREACHABLE', reason: 'x' }],
+      { machine: MESH },
+    );
+    c.subject.connect();
+    await c.step();
+    await c.step();
+    expect(c.states).toEqual([{ kind: 'connecting' }, RUNNING]);
+    expect(c.delays.slice(0, 2)).toEqual([10_000, 2_000]);
+    c.subject.disconnect();
+  });
+
+  it('given three failed probes of a mesh computer, should report it offline, never stopped (MACH-003)', async () => {
+    const failed: HealthProbe = { kind: 'failed', reason: 'No reply' };
+    const c = connection([{ kind: 'running' }, failed, failed, failed], { machine: MESH });
+    c.subject.connect();
+    for (let i = 0; i < 4; i++) await c.step();
+    expect(c.states[2]).toEqual({
+      kind: 'offline',
+      reason: 'No reply',
+      summary: "This computer's daemon has no route to studio now.",
+    });
+    expect(c.states).not.toContainEqual(STOPPED);
     c.subject.disconnect();
   });
 

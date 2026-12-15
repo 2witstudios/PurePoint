@@ -68,8 +68,15 @@ nonisolated struct DaemonEndpoint: Hashable, Sendable {
         #endif
     }
 
+    /// A machine's endpoint: its SSH forward's socket, or for a mesh computer the local
+    /// daemon's virtual socket for that member (C41).
     static func machine(_ id: UUID) -> DaemonEndpoint {
         DaemonEndpoint(machineId: id, socketPath: MachinePaths.socketPath(machineId: id))
+    }
+
+    /// Whether this endpoint is a mesh computer's virtual socket, served by the local daemon.
+    var isMesh: Bool {
+        MeshMachines.memberId(socketPath: socketPath, puDirectory: MachinePaths.puDirectory) != nil
     }
 
     /// How this endpoint is reached. With no provider installed (macOS) it is the Unix socket
@@ -108,10 +115,13 @@ nonisolated struct DaemonEndpoint: Hashable, Sendable {
 
 nonisolated extension DaemonEndpoint {
     /// The endpoint a socket path names: a machine's when it is `MachinePaths.socketPath` for
-    /// that machine, otherwise the local one (unreachable on iOS).
+    /// that machine (an SSH forward or a mesh computer's virtual socket), otherwise the local one
+    /// (unreachable on iOS).
     init(socketPath: String) {
         let parts = socketPath.split(separator: "/")
-        if parts.count >= 2, parts.last == "daemon.sock", let id = UUID(uuidString: String(parts[parts.count - 2])),
+        if let member = MeshMachines.memberId(socketPath: socketPath, puDirectory: MachinePaths.puDirectory) {
+            self.init(machineId: MeshMachines.uuid(memberId: member), socketPath: socketPath)
+        } else if parts.count >= 2, parts.last == "daemon.sock", let id = UUID(uuidString: String(parts[parts.count - 2])),
             MachinePaths.socketPath(machineId: id) == socketPath
         {
             self.init(machineId: id, socketPath: socketPath)
@@ -145,8 +155,13 @@ nonisolated enum MachinePaths {
         machinesDirectory + "/" + machineId.uuidString.lowercased()
     }
 
+    /// An SSH machine's forward socket, or a mesh computer's virtual socket
+    /// (`~/.pu/mesh/machines/<member-id>/daemon.sock`, C41), which the local daemon creates.
     static func socketPath(machineId: UUID) -> String {
-        directory(machineId: machineId) + "/daemon.sock"
+        if let member = MeshMachines.memberId(for: machineId) {
+            return MeshMachines.socketPath(memberId: member, puDirectory: puDirectory)
+        }
+        return directory(machineId: machineId) + "/daemon.sock"
     }
 
     /// Create `~/.pu/machines/<id>` with both levels at mode 0700.

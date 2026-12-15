@@ -30,6 +30,12 @@ final class MachineState: Identifiable {
     /// The protocol its running daemon reported (`health`), read each time the daemon comes up;
     /// nil while it is not running or has not answered. Gates project placement (C5, C7).
     private(set) var daemonProtocol: Int?
+    /// The `Health.machine_id` its running daemon reported: for an SSH machine, the mesh member
+    /// it is when it is one (R14 merges the two); nil until it answers or from an older daemon.
+    /// Kept across launches, so the merge holds before the machine reconnects.
+    private(set) var reportedMachineId: String? {
+        didSet { UserDefaults.standard.set(reportedMachineId, forKey: Self.reportedIdKey(machineId)) }
+    }
     #if os(iOS)
     /// The host key the last connect refused: one to confirm on first use, or one that
     /// differs from the pin (IPAD-009). Nil once a connect passes the host-key check.
@@ -80,6 +86,7 @@ final class MachineState: Identifiable {
         self.registry = registry
         self.snapshots = snapshots
         hiddenRoots = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey(machine.id)) ?? [])
+        reportedMachineId = UserDefaults.standard.string(forKey: Self.reportedIdKey(machine.id))
         connection = Self.makeConnection(for: self, generation: connectionGeneration)
         seedFromSnapshot()
     }
@@ -207,6 +214,7 @@ final class MachineState: Identifiable {
             savers = removeAllProjects(keepingUnsaved: keepUnsaved)
             snapshots.remove(machineId)
             showsSnapshot = false
+            reportedMachineId = nil
         } else {
             savers = retainAllProjects()
         }
@@ -274,7 +282,8 @@ final class MachineState: Identifiable {
 
     /// Explicit user action: start the daemon on the machine over ssh (MACH-003).
     func startDaemon() {
-        guard !isStartingDaemon else { return }
+        // A mesh computer's daemon is never started from here (C41, MACH-003).
+        guard !isStartingDaemon, !machine.isMesh else { return }
         isStartingDaemon = true
         actionError = nil
         let connection = self.connection!
@@ -467,10 +476,12 @@ final class MachineState: Identifiable {
     /// Asks the running daemon its protocol (`health`); kept only while that daemon still runs.
     private func readDaemonProtocol() async {
         let revision = daemonRunRevision
-        let response = try? await endpoint.makeClient().send(.health)
+        // Raw: the typed reply drops `machine_id`.
+        let line = try? await endpoint.makeClient().sendRaw(.health)
         guard state.isDaemonRunning, revision == daemonRunRevision else { return }
-        if case .healthReport(_, _, let version, _)? = response {
+        if let line, case .health(let version, let machineId) = MeshReply.decode(line) {
             daemonProtocol = version
+            if reportedMachineId != machineId { reportedMachineId = machineId }
         } else {
             daemonProtocol = nil
         }
@@ -698,6 +709,10 @@ final class MachineState: Identifiable {
 
     private static func hiddenKey(_ id: UUID) -> String {
         "PurePointHiddenRemoteProjects." + id.uuidString.lowercased()
+    }
+
+    private static func reportedIdKey(_ id: UUID) -> String {
+        "PurePointMachineReportedId." + id.uuidString.lowercased()
     }
 
     private static let userDisconnectedKey = "PurePointDisconnectedMachines"

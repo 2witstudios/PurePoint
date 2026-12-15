@@ -18,6 +18,9 @@ import { makeTestApp } from '../shell/testApp.ts';
 import { AddDeviceSheet } from './AddDeviceSheet.tsx';
 import { FIREWALL_CAPTION, SettingsDevicesView } from './SettingsDevicesView.tsx';
 import { SettingsView } from './SettingsView.tsx';
+import { type MeshBackend, MeshFollower } from '../../services/meshStream.ts';
+import type { Response } from '../../protocol';
+import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
 
 const STOPPED: PointGuardSnapshot = {
   phase: 'Stopped',
@@ -117,10 +120,41 @@ function machine(id: string, name: string, sshHost: string): MachineState {
   } as unknown as MachineState;
 }
 
-async function renderDevices(snapshot: PointGuardSnapshot = READY, devices: JsonValue[] = []) {
+/** A follower over a fake daemon: `roster` answers `mesh_status`; `send` delivers a frame. */
+function meshFollower(roster: Response = { type: 'mesh_result', mesh: null }) {
+  let handler: ((message: MeshStreamMessage) => void) | null = null;
+  const backend: MeshBackend = {
+    status: () => Promise.resolve(roster),
+    start: () => Promise.resolve(true),
+    stop: () => Promise.resolve(true),
+    onMessage: (listener) => {
+      handler = listener;
+      return () => {
+        handler = null;
+      };
+    },
+  };
+  return {
+    follower: new MeshFollower(backend),
+    send: (message: MeshStreamMessage) => {
+      act(() => {
+        handler?.(message);
+      });
+    },
+  };
+}
+
+async function renderDevices(
+  snapshot: PointGuardSnapshot = READY,
+  devices: JsonValue[] = [],
+  {
+    mesh = meshFollower().follower,
+    machines,
+  }: { mesh?: MeshFollower; machines?: MachineState[] } = {},
+) {
   const app = makeTestApp();
   const box = machine('m-1', 'linux-box', 'jono@box');
-  app.store.setState({ machines: [box] });
+  app.store.setState({ machines: machines ?? [box] });
   const removeMachine = vi.spyOn(app, 'removeMachine').mockImplementation(() => undefined);
   const backend = fake({ devices });
   act(() => {
@@ -128,7 +162,13 @@ async function renderDevices(snapshot: PointGuardSnapshot = READY, devices: Json
   });
   render(
     <AppStateContext.Provider value={app}>
-      <SettingsDevicesView app={app} service={backend.service} chat={backend.chat} />
+      <SettingsDevicesView
+        app={app}
+        service={backend.service}
+        chat={backend.chat}
+        mesh={mesh}
+        now={() => 1_000}
+      />
     </AppStateContext.Provider>,
   );
   if (snapshot.ready)
@@ -140,6 +180,99 @@ async function renderDevices(snapshot: PointGuardSnapshot = READY, devices: Json
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('SettingsDevicesView in a mesh (C44)', () => {
+  const ROSTER = {
+    type: 'mesh_result',
+    mesh: {
+      mesh_id: 'x',
+      name: 'Home',
+      member_id: 'm-this',
+      admin: true,
+      policy_version: 4,
+      cert_expires_at: 1,
+      root_fingerprint: 'aa',
+    },
+    policy: {
+      mesh_id: 'x',
+      name: 'Home',
+      version: 4,
+      issued_at: 1,
+      hub: null,
+      members: [
+        { id: 'm-this', kind: 'computer', name: 'laptop', cert_serial: '1', admin: true },
+        { id: 'm-studio', kind: 'computer', name: 'studio', cert_serial: '2', admin: false },
+        { id: 'm-attic', kind: 'computer', name: 'attic', cert_serial: '3', admin: false },
+        { id: 'd-phone', kind: 'device', name: 'phone', cert_serial: '4', admin: false },
+      ],
+      revoked: [],
+      grants: [],
+    },
+  } as Response;
+
+  function meshMachine(id: string, name: string, daemonMachineId: string | null): MachineState {
+    return { ...machine(id, name, 'jono@' + name), daemonMachineId };
+  }
+
+  it('given the roster and the stream, should list every computer with its state, once', async () => {
+    const mesh = meshFollower(ROSTER);
+    await renderDevices(READY, [], {
+      mesh: mesh.follower,
+      machines: [
+        // The same computer over SSH: shown once, as the mesh computer (R14).
+        meshMachine('ssh-studio', 'studio-ssh', 'm-studio'),
+        meshMachine('ssh-other', 'other-box', null),
+      ],
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('devices-mesh-computer-m-studio')).toBeVisible();
+    });
+    const attic = screen.getByTestId('devices-mesh-computer-m-attic');
+    expect(attic).toHaveTextContent('Checking…');
+    expect(attic).toHaveTextContent('attic:m-attic');
+
+    mesh.send({
+      type: 'snapshot',
+      members: [
+        {
+          member_id: 'm-studio',
+          state: 'ok',
+          route: 'direct',
+          address: '10.0.0.5:7443',
+          rtt_ms: 12,
+          since: 1,
+          daemon_version: '0.9.1',
+          policy_version: 4,
+        },
+        {
+          member_id: 'm-attic',
+          state: 'revoked',
+          since: 1,
+          error: { code: 'REVOKED', message: 'revoked' },
+          last_seen: 700,
+        },
+      ],
+    });
+    const studio = screen.getByTestId('devices-mesh-computer-m-studio');
+    expect(studio).toHaveTextContent('Connected');
+    expect(studio).toHaveTextContent('Direct · 10.0.0.5:7443 · 12 ms · PurePoint 0.9.1 · Policy 4');
+    expect(screen.getByTestId('devices-mesh-computer-m-attic')).toHaveTextContent(
+      'Removed from the mesh',
+    );
+    expect(screen.getByTestId('devices-mesh-computer-m-attic')).toHaveTextContent(
+      'Last seen 5 min ago',
+    );
+    expect(screen.queryByTestId('devices-computer-ssh-studio')).toBeNull();
+    expect(screen.getByTestId('devices-computer-ssh-other')).toHaveTextContent('other-box');
+    expect(screen.getByTestId('devices-mesh-device-d-phone')).toHaveTextContent('phone:d-phone');
+  });
+
+  it('given no mesh, should list SSH computers as before and no mesh devices', async () => {
+    await renderDevices();
+    expect(screen.getByTestId('devices-computer-m-1')).toBeVisible();
+    expect(screen.queryByTestId('devices-mesh-devices')).toBeNull();
+  });
 });
 
 describe('SettingsDevicesView', () => {

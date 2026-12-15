@@ -39,6 +39,8 @@ import {
   nextConnectionLog,
   resumeDelayMs,
 } from '../model/machineConnectionPolicy';
+import { actionErrorMessage, isMemberId, mergeMachineLists } from '../model/meshMachines';
+import { type MeshFollower, sharedMeshFollower } from '../services/meshStream';
 import { type ProjectIdentity, identitiesByRoot } from '../model/projectGroup';
 import {
   type MachineConnectionState,
@@ -123,6 +125,11 @@ export interface MachineStateFields {
    * unknown (not running, or not asked yet). Open at… needs 24 (C5 Rev 2.1, C7).
    */
   readonly daemonProtocol: number | null;
+  /**
+   * The `machine_id` the daemon reported in that `health_report` (its mesh member ID, C10); null
+   * while unknown. A mesh computer listed with this ID is the same computer (decision R14).
+   */
+  readonly daemonMachineId: string | null;
   /** The last drops and recoveries, oldest first (MACH-018). */
   readonly connectionLog: readonly ConnectionLogEntry[];
 }
@@ -277,6 +284,7 @@ export class LiveMachineState implements MachineState {
       hasLoadedProjects: false,
       showsSnapshot: false,
       daemonProtocol: null,
+      daemonMachineId: null,
       connectionLog: [],
     }));
     this.connection = this.newConnection();
@@ -368,6 +376,10 @@ export class LiveMachineState implements MachineState {
     return this.s.daemonProtocol;
   }
 
+  get daemonMachineId(): string | null {
+    return this.s.daemonMachineId;
+  }
+
   get hasLoadedProjects(): boolean {
     return this.s.hasLoadedProjects;
   }
@@ -401,6 +413,7 @@ export class LiveMachineState implements MachineState {
       id: s.machine.id,
       name: s.machine.name,
       sshHost: s.machine.sshHost,
+      ...(s.machine.kind === 'mesh' ? { isMesh: true } : {}),
       state: s.state,
       statusText: this.statusText,
       actionError: s.actionError,
@@ -429,7 +442,9 @@ export class LiveMachineState implements MachineState {
    */
   update(from: Machine): void {
     if (from.id !== this.machine.id) return;
-    const hostChanged = from.sshHost !== this.machine.sshHost;
+    const hostChanged =
+      from.sshHost !== this.machine.sshHost ||
+      (from.kind ?? 'ssh') !== (this.machine.kind ?? 'ssh');
     this.set({ machine: from });
     if (!hostChanged) return;
     const wasActive = this.state.kind !== 'disconnected';
@@ -501,7 +516,8 @@ export class LiveMachineState implements MachineState {
 
   /** Explicit user action: start the daemon on the machine over ssh (MACH-003). */
   startDaemon(): void {
-    if (this.isStartingDaemon) return;
+    // A mesh computer's daemon is started on that computer, never from here (C41).
+    if (this.isStartingDaemon || this.machine.kind === 'mesh') return;
     this.set({ isStartingDaemon: true, actionError: null });
     void this.connection.startDaemon().then((error) => {
       this.set({
@@ -560,6 +576,7 @@ export class LiveMachineState implements MachineState {
     this.daemonRunRevision += 1;
     // A daemon that comes back may be another version: ask it again then.
     if (this.s.daemonProtocol !== null) this.set({ daemonProtocol: null });
+    // The daemon's identity is kept: the merge rule (R14) must not flap while a link drops.
     if (this.refreshStart !== null) clearTimeout(this.refreshStart);
     this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
@@ -616,7 +633,11 @@ export class LiveMachineState implements MachineState {
     const health = await this.client.send({ type: 'health' }).catch(() => null);
     if (!isDaemonRunning(this.state) || revision !== this.daemonRunRevision) return;
     const protocol = health?.type === 'health_report' ? health.protocol_version : null;
-    this.set({ daemonProtocol: protocol });
+    const machineId = health?.type === 'health_report' ? (health.machine_id ?? null) : null;
+    this.set({
+      daemonProtocol: protocol,
+      ...(machineId === null ? {} : { daemonMachineId: machineId.toLowerCase() }),
+    });
     this.followProjectsStream(protocol);
   }
 
@@ -628,7 +649,11 @@ export class LiveMachineState implements MachineState {
       const response = await this.client.send({ type: 'inventory', kind: 'projects' });
       if (!current()) return;
       if (response.type === 'error') {
-        this.actionError = `Could not list projects on ${this.machine.name}: ${response.message}`;
+        this.actionError = actionErrorMessage(
+          response,
+          this.machine.name,
+          `Could not list projects on ${this.machine.name}`,
+        );
       } else if (response.type === 'inventory' && response.project_root === null) {
         this.actionError = null;
         const roots = response.projects.map((entry) => entry.project_root);
@@ -909,21 +934,33 @@ export class LiveMachineState implements MachineState {
 export interface TauriMachineDirectoryOptions {
   readonly storage?: AppStorage | null;
   readonly projectEnvironment?: Partial<ProjectEnvironment>;
+  /** Where the mesh computers come from (default: the app's follower). */
+  readonly mesh?: Pick<MeshFollower, 'machines' | 'onRosterChange' | 'start'>;
+  /** machines.json (default: through the backend). */
+  readonly loadRegistry?: () => Promise<Machine[]>;
 }
 
-/** AppState's machines: `machines.json` through the backend, and live machine states. */
+/**
+ * AppState's machines: `machines.json` through the backend, then the mesh computers from the
+ * roster (C41), and live machine states. A mesh computer is never written to machines.json.
+ */
 export class TauriMachineDirectory implements MachineDirectory {
   readonly displayPath = MACHINE_REGISTRY_DISPLAY_PATH;
   private readonly storage: AppStorage | null;
   private readonly projectEnvironment: Partial<ProjectEnvironment> | undefined;
+  private readonly mesh: Pick<MeshFollower, 'machines' | 'onRosterChange' | 'start'>;
+  private readonly loadRegistry: () => Promise<Machine[]>;
 
   constructor(options: TauriMachineDirectoryOptions = {}) {
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.projectEnvironment = options.projectEnvironment;
+    this.mesh = options.mesh ?? sharedMeshFollower();
+    this.loadRegistry = options.loadRegistry ?? loadMachineRegistry;
   }
 
-  load(): Promise<Machine[]> {
-    return loadMachineRegistry();
+  async load(): Promise<Machine[]> {
+    const [registered, mesh] = await Promise.all([this.loadRegistry(), this.mesh.machines()]);
+    return mergeMachineLists(registered, mesh);
   }
 
   add(name: string, sshHost: string, id?: string): Promise<Machine> {
@@ -931,6 +968,8 @@ export class TauriMachineDirectory implements MachineDirectory {
   }
 
   async remove(id: string): Promise<void> {
+    // A mesh computer leaves with the roster (C41 ruling 6: never in machines.json).
+    if (isMemberId(id)) return;
     await removeMachineFromRegistry(id);
   }
 
@@ -954,6 +993,9 @@ export class TauriMachineDirectory implements MachineDirectory {
   }
 
   watch(onChange: () => void): () => void {
+    // The roster changing (a policy apply, leaving the mesh) reloads the machines too.
+    this.mesh.start();
+    const stopMesh = this.mesh.onRosterChange(onChange);
     let stopped = false;
     let stop: (() => void) | null = null;
     void watchMachineRegistry(onChange).then(
@@ -968,6 +1010,7 @@ export class TauriMachineDirectory implements MachineDirectory {
     return () => {
       stopped = true;
       stop?.();
+      stopMesh();
     };
   }
 }

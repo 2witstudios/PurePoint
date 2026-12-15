@@ -15,6 +15,9 @@
 //   daemon stopped at once, and ssh failing (or no `pu` on the machine) reports offline with the
 //   reason, its cause and the cause's summary (MACH-018). Other failures still count toward
 //   `HealthProbeTracker`'s verdict.
+// - A mesh computer (C41) is probed on its virtual socket. A mesh refusal reports offline with the
+//   shared table's title and message (C43). It is never reported stopped: nothing here starts its
+//   daemon (MACH-003), so the failures that would read as stopped read as offline.
 //
 // Connection hardening (machines.md MACH-014, MACH-016):
 // - Offline retries wait 1, 2, 4, 8, then 15 s, each scaled by a random factor in [0.5, 1].
@@ -44,6 +47,7 @@ import {
   triggerProbesNow,
   type NetworkEvent,
 } from '../model/machineConnectionPolicy';
+import { isOnlineRefusal, meshOfflineState } from '../model/meshMachines';
 import type { DaemonRequester } from './daemonConnection';
 import { type NetworkMonitor, sharedNetworkMonitor } from './networkMonitor';
 import { onMachinesChanged, unwatch, watchMachines } from './watchers';
@@ -350,7 +354,16 @@ export class MachineConnection {
       // A device event during the probe resets the backoff this probe's verdict is paced by.
       if (this.takeBackoffReset()) failures = 0;
       let delay: number;
-      if (probe.kind === 'offline') {
+      if (probe.kind === 'meshOffline' && isOnlineRefusal(probe.code)) {
+        // The table keeps the row online (HUB_UNREACHABLE, NOT_THE_HUB, not_granted): like BUSY,
+        // nothing changes and the probe runs again soon.
+        delay = INCONCLUSIVE_PROBE_INTERVAL_MS;
+      } else if (probe.kind === 'meshOffline') {
+        tracker = new HealthProbeTracker();
+        this.report(meshOfflineState(probe.code, probe.reason, this.machine.name));
+        failures += 1;
+        delay = reconnectDelayMs(failures, this.random);
+      } else if (probe.kind === 'offline') {
         tracker = new HealthProbeTracker();
         this.report({
           kind: 'offline',
@@ -368,6 +381,18 @@ export class MachineConnection {
           availability = { kind: 'stopped' };
         } else {
           availability = tracker.record(probe.kind === 'failed' ? { kind: 'failed' } : probe);
+        }
+        if (availability?.kind === 'stopped' && this.machine.kind === 'mesh') {
+          // MACH-003: no Start daemon on a mesh computer; it is down, not stopped here.
+          availability = null;
+          tracker = new HealthProbeTracker();
+          this.report(
+            meshOfflineState(
+              undefined,
+              probe.kind === 'failed' ? probe.reason : 'No answer',
+              this.machine.name,
+            ),
+          );
         }
         if (availability !== null) this.report({ kind: 'connected', daemon: availability });
         // An inconclusive probe (BUSY, or a failure short of the limit) retries soon.

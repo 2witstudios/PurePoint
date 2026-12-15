@@ -181,6 +181,9 @@ nonisolated enum DaemonRequest: Encodable {
     case health
     /// The mesh this daemon belongs to and its roster (`mesh_status`).
     case meshStatus
+    /// The mesh's per-computer state as a stream of raw frames (C44): a snapshot, then events.
+    /// Any request on the connection ends it.
+    case subscribeMesh
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
     case addGitProject(projectRoot: String, scope: String)
@@ -382,6 +385,8 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("health", forKey: .key("type"))
         case .meshStatus:
             try container.encode("mesh_status", forKey: .key("type"))
+        case .subscribeMesh:
+            try container.encode("subscribe_mesh", forKey: .key("type"))
         case .openMachineHome:
             try container.encode("open_machine_home", forKey: .key("type"))
         case .spawnMachineHome(let scope, let requestId, let launch):
@@ -1103,7 +1108,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .shuttingDown
         case "error":
             let p = try ErrorPayload(from: decoder)
-            self = .error(code: p.code, message: p.message)
+            // A mesh refusal reads as C43's table says, wherever the app shows the message.
+            self = .error(code: p.code, message: MeshErrors.describe(code: p.code, message: p.message, detail: p.detail))
         default:
             self = .unknown(type: type)
         }
@@ -1577,6 +1583,17 @@ private nonisolated struct DeleteWorktreeResultPayload: Decodable {
 private nonisolated struct ErrorPayload: Decodable {
     let code: String
     let message: String
+    /// C43's structured refusal; absent from an older daemon and from non-mesh codes.
+    let detail: MeshErrors.Detail?
+
+    private enum CodingKeys: String, CodingKey { case code, message, detail }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = try c.decode(String.self, forKey: .code)
+        message = try c.decode(String.self, forKey: .message)
+        detail = try? c.decodeIfPresent(MeshErrors.Detail.self, forKey: .detail)
+    }
 }
 
 // MARK: - Helpers

@@ -34,7 +34,7 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
         _ = appState.projectGroupOrderRevision
         vc.projectGroupRenames = appState.projectGroupRenames
         vc.rebuildNodes(
-            projects: appState.projects, machines: appState.machines,
+            projects: appState.projects, machines: appState.sidebarMachines,
             localName: appState.localMachineName, localHome: appState.localMachineHome,
             order: appState.projectGroupOrder.order, filter: locationFilter, localHealth: appState.localDaemonHealth)
 

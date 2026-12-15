@@ -3,6 +3,7 @@
 // RemoteFolderPicker+iOS.swift), which the Windows Open Remote Project picker uses too.
 
 import type { Request, Response } from '../protocol';
+import { refusalMessage } from '../model/meshMachines';
 import { projectKey, projectKeyId } from '../model/projectKey';
 import { isDaemonRunning } from '../model/sidebarItem';
 import type { DaemonRequester } from '../services/daemonConnection';
@@ -88,7 +89,7 @@ export async function openMachineProject(
         await sleep(attempt * 1000);
         continue;
       }
-      throw new MachineOpenProjectError(response.message);
+      throw new MachineOpenProjectError(refusalMessage(response, machine.machine.name));
     }
     throw new MachineOpenProjectError(`${machine.machine.name} did not register ${root}.`);
   }
@@ -117,7 +118,9 @@ export async function removeMachineProject(
     project_root: root,
     suspend_agents: suspendAgents,
   });
-  if (response.type === 'error') throw new MachineOpenProjectError(response.message);
+  if (response.type === 'error') {
+    throw new MachineOpenProjectError(refusalMessage(response, machine.machine.name));
+  }
   if (response.type !== 'project_removed') {
     throw new MachineOpenProjectError(`${machine.machine.name} did not remove ${root}.`);
   }

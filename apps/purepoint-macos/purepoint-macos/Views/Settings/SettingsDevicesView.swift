@@ -22,13 +22,17 @@ private struct DevicesList: View {
     private var catalog: DeviceCatalog {
         DeviceCatalog.build(
             thisComputer: (name: appState.localMachineName, endpoints: service.endpoints),
-            sshComputers: appState.machines.map {
+            // Mesh computers have their own group below; an SSH machine that is one of them (R14)
+            // shows there, on its mesh row.
+            sshComputers: sshMachines.map {
                 DeviceCatalog.SSHComputer(id: $0.id.uuidString.lowercased(), name: $0.machine.name, sshHost: $0.machine.sshHost)
             },
             controllers: service.devices.compactMap { device in
                 device["deviceId"].text.map { DeviceCatalog.Controller(id: $0, name: device["name"].text ?? "Phone") }
             })
     }
+
+    private var sshMachines: [MachineState] { appState.sidebarMachines.filter { !$0.machine.isMesh } }
 
     var body: some View {
         let catalog = catalog
@@ -57,6 +61,10 @@ private struct DevicesList: View {
                 Label("Computers", systemImage: "desktopcomputer")
             }
             .groupBoxStyle(SettingsGroupBoxStyle())
+
+            if appState.meshRoster.thisMember != nil {
+                MeshDevicesGroup(catalog: appState.meshCatalog, live: appState.meshStreamLive)
+            }
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
@@ -90,6 +98,12 @@ private struct DevicesList: View {
                 try? await Task.sleep(for: .seconds(10))
             }
         }
+        // SubscribeMesh only while shown: the daemon probes the roster while anyone listens (C44).
+        .onAppear {
+            appState.meshStreamAppeared()
+            Task { await appState.refreshMeshRoster() }
+        }
+        .onDisappear { appState.meshStreamDisappeared() }
         .sheet(isPresented: $showAdd) { AddDeviceSheet() }
         .confirmationDialog(
             removing.map { SidebarConfirmation.removeMachine($0).title } ?? "",
@@ -154,7 +168,8 @@ private struct DevicesList: View {
             Text(PointGuardPhoneAccess.summary(terminals: level.terminals, workspaceManagement: level.workspaceManagement))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             homeToggle(device, id: id, machineId: "local", name: "this Mac", busy: busy)
-            ForEach(appState.machines) { machine in
+            // Point Guard keys homes by SSH machine; a mesh computer's home is C42's `machine_home`.
+            ForEach(sshMachines) { machine in
                 homeToggle(device, id: id, machineId: machine.id.uuidString.lowercased(), name: machine.machine.name, busy: busy)
             }
         }
@@ -166,6 +181,91 @@ private struct DevicesList: View {
             set: { enabled in Task { await service.setHomeAccess(id, machineId: machineId, enabled: enabled) } }
         ))
         .disabled(busy)
+    }
+}
+
+/// The mesh's members (C44): this computer, every other computer with its state, route and
+/// health from SubscribeMesh, and the member devices. Read-only here; the admin actions come
+/// with C46.
+private struct MeshDevicesGroup: View {
+    let catalog: MeshDeviceCatalog.Catalog
+    let live: Bool
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                if !live {
+                    Text("Waiting for this computer's daemon…").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(Array(catalog.computers.filter { $0.source != .ssh }.enumerated()), id: \.element.id) {
+                    index, row in
+                    if index > 0 { Divider() }
+                    computerRow(row)
+                }
+                if !catalog.devices.filter({ $0.source == .mesh }).isEmpty {
+                    Divider()
+                    ForEach(catalog.devices.filter { $0.source == .mesh }, id: \.id) { row in
+                        deviceRow(row)
+                    }
+                }
+            }
+        } label: {
+            Label("Mesh", systemImage: "point.3.connected.trianglepath.dotted")
+        }
+        .groupBoxStyle(SettingsGroupBoxStyle())
+        .accessibilityIdentifier("devices-mesh")
+    }
+
+    private func computerRow(_ row: MeshDeviceCatalog.ComputerRow) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "desktopcomputer")
+                .foregroundStyle(row.source == .this ? Color.accentColor : .secondary)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(row.name).lineLimit(1)
+                    if let state = MeshDeviceText.state(row) {
+                        Text(state).font(.caption)
+                            .foregroundStyle(row.offline ? Color.red : .secondary)
+                    }
+                }
+                let details = MeshDeviceText.details(row)
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                }
+                if let tried = MeshDeviceText.tried(row) {
+                    Text(tried).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if let membership = MeshDeviceText.membership(admin: row.admin, certNotAfter: row.certNotAfter) {
+                    Text(membership).font(.caption).foregroundStyle(.secondary)
+                }
+                if let member = row.memberId {
+                    Text(MeshDeviceText.label(name: row.name, memberId: member))
+                        .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+                if let host = row.sshHost {
+                    Text("Also added over SSH as \(host)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func deviceRow(_ row: MeshDeviceCatalog.DeviceRow) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "iphone").foregroundStyle(.secondary).frame(width: 20)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.name).lineLimit(1)
+                if let membership = MeshDeviceText.membership(admin: row.admin, certNotAfter: row.certNotAfter) {
+                    Text(membership).font(.caption).foregroundStyle(.secondary)
+                }
+                if let member = row.memberId {
+                    Text(MeshDeviceText.label(name: row.name, memberId: member))
+                        .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+            }
+        }
     }
 }
 #endif

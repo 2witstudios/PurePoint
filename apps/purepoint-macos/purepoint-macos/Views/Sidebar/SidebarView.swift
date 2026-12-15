@@ -14,8 +14,8 @@ struct SidebarView: View {
     /// The location filter, per window and kept across launches (D-H18).
     @SceneStorage("PurePointSidebarLocationFilter") private var locationFilterRaw = SidebarLocationFilter.all.rawValue
     private var locationFilter: SidebarLocationFilter {
-        guard !appState.machines.isEmpty else { return .all }
-        return SidebarLocationFilter(rawValue: locationFilterRaw).resolved(machineIds: appState.machines.map(\.machine.id))
+        guard !appState.sidebarMachines.isEmpty else { return .all }
+        return SidebarLocationFilter(rawValue: locationFilterRaw).resolved(machineIds: appState.sidebarMachines.map(\.machine.id))
     }
     @Environment(AppState.self) private var appState
     @Environment(WorkspaceRegistry.self) private var registry
@@ -74,7 +74,7 @@ struct SidebarView: View {
                 Spacer(minLength: 0)
             } else {
                 // With no other computer there is only one location to show.
-                if !appState.machines.isEmpty {
+                if !appState.sidebarMachines.isEmpty {
                     SidebarLocationFilterMenu(
                         filter: locationFilter, options: SidebarLocationFilterMenu.options(appState: appState)
                     ) { locationFilterRaw = $0.rawValue }
@@ -118,7 +118,7 @@ struct SidebarLocationFilterMenu: View {
         // The iPad has no local checkout (D-H12), so it has no Local either.
         options.append(Option(filter: .local, title: "Local"))
         #endif
-        let machines = appState.machines.sorted {
+        let machines = appState.sidebarMachines.sorted {
             $0.machine.name.localizedStandardCompare($1.machine.name) == .orderedAscending
         }
         options += machines.map { Option(filter: .machine($0.machine.id), title: $0.machine.name) }
