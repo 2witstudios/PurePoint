@@ -130,6 +130,10 @@ final class AppState {
     var pendingFocusAgentId: String?
 
     @ObservationIgnored lazy var pointGuardChat = PiChatModel()
+    #if os(iOS)
+    /// The iPad's mesh membership and its `pu-device/1` sessions (C45, C46).
+    @ObservationIgnored lazy var deviceMesh = IPadMesh()
+    #endif
     /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
     @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
     /// Each worktree's review, so a revisit shows the last result at once (PERF-NAV-4).
@@ -1453,7 +1457,9 @@ final class AppState {
         if phase == .background {
             persistSidebarSelection()
             registry?.saveAll()
+            deviceMesh.connection.setForeground(false)
         } else if returned {
+            deviceMesh.connection.setForeground(true)
             refreshAfterBackground()
         }
     }

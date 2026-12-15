@@ -29,6 +29,16 @@ base64 = "0.23"
 
 # No panic = "abort": the daemon catches panics from blocking tasks and
 # recovers poisoned locks.
+# Debug builds keep line tables only (backtraces still show file:line), and
+# dependencies carry no debug info. Full debug info made each worktree's
+# target 25-40 GB, and with several agents building at once the host ran out
+# of disk.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

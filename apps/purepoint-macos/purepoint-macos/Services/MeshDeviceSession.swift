@@ -133,6 +133,16 @@ nonisolated struct MeshDeviceKeychain: Sendable {
     }
 }
 
+/// What the membership model needs of the device's keys: the keychain in the apps, memory in tests.
+nonisolated protocol MeshDeviceKeyStore: Sendable {
+    func freshKeys(_ provider: MeshKeyProvider) throws -> MeshDeviceKeys
+    func credentials(certificateDER: Data) throws -> MeshDeviceCredentials
+    func storeCertificate(_ der: Data) throws
+    func remove()
+}
+
+extension MeshDeviceKeychain: MeshDeviceKeyStore {}
+
 // MARK: - The dial
 
 /// Opens `pu-device/1` sessions to one computer at a time (C45).
@@ -252,7 +262,7 @@ nonisolated struct MeshDeviceDialer: Sendable {
             do { session.hello = try MeshDeviceHello.parse(first, trust: trust, computer: computer) } catch let failure as MeshDeviceHello.Failure {
                 throw Failure.hello(failure)
             }
-            session.policyIsNewer = session.hello.policyVersion > trust.policyVersion
+            session.policyNotice = MeshPolicyNotice(ours: trust.policyVersion, theirs: session.hello.policyVersion)
             return session
         case nil: throw Failure.closed
         }
@@ -272,15 +282,19 @@ nonisolated final class MeshDeviceSession: @unchecked Sendable {
     fileprivate(set) var hello = MeshDeviceHello(features: [], policyVersion: 0)
     /// The route that worked, to try first next time (C47).
     let route: String
-    /// The computer holds a newer signed policy than the device's cached one, whose revocations
-    /// `verifyComputer` checked. The caller refreshes it (`policy_get`, C46 "After joining") before
-    /// relying on the device's revocation state; a computer revoked since then still passed here.
-    fileprivate(set) var policyIsNewer = false
+    /// Set when the computer holds a newer signed policy than the device's cached one, whose
+    /// revocations `verifyComputer` checked: a computer revoked since then still passed here. The
+    /// device can't fetch the newer policy on a device session yet (#585 serves no `policy_get`),
+    /// so the screens say so.
+    fileprivate(set) var policyNotice: MeshPolicyNotice?
 
-    /// `bytes` is past the upgrade; the first message read is the hello's. Tests drive it directly.
-    init(bytes: any MeshByteStream, route: String) {
+    /// `bytes` is past the upgrade; the first message read is the hello's. Tests drive it
+    /// directly, and give the hello a dial would have read.
+    init(bytes: any MeshByteStream, route: String, hello: MeshDeviceHello? = nil, policyNotice: MeshPolicyNotice? = nil) {
         self.bytes = bytes
         self.route = route
+        if let hello { self.hello = hello }
+        self.policyNotice = policyNotice
     }
 
     func send(_ text: String) async throws {

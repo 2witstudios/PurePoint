@@ -1,0 +1,140 @@
+import Combine
+import Foundation
+
+// One `pu-device/1` session at a time from an iPhone or iPad to a computer in its mesh (C45;
+// MESH-PHONE): opening it over the membership's routes, its state for the screens, the
+// newer-policy notice, and closing it when the app goes to the background or the membership goes.
+// What runs over the session is the owner's: the iPhone drives its agent model through it, the
+// iPad its agent list. Both compile this.
+
+@MainActor final class MeshDeviceConnection: ObservableObject {
+    enum Status: Equatable {
+        case idle
+        case connecting
+        case connected
+        case failed(String)
+    }
+
+    let membership: MeshMembershipModel
+    @Published private(set) var computer: MeshComputer?
+    @Published private(set) var status = Status.idle
+    /// The computer holds a newer signed policy than this device (deferred nit from #591).
+    @Published private(set) var policyNotice: MeshPolicyNotice?
+    /// The route the session came over.
+    @Published private(set) var route: String?
+
+    /// A session opened: `host` names it apart from every other (one per computer per mesh).
+    var onOpen: (_ channel: MeshDeviceChannel, _ host: String) -> Void = { _, _ in }
+    /// The session `host` ended, from either side.
+    var onEnd: (_ host: String) -> Void = { _ in }
+    /// Opens the session; tests replace it.
+    var dial: (MeshComputer) async throws -> MeshDeviceSession
+
+    private var channel: MeshDeviceChannel?
+    private var openTask: Task<Void, Never>?
+    private var foreground = true
+    private var attempt = 0
+    private var host: String?
+    private var watch: AnyCancellable?
+
+    init(membership: MeshMembershipModel) {
+        self.membership = membership
+        dial = { [membership] in try await membership.open($0) }
+        // Leaving the mesh, or a policy that drops the computer, ends what was open on it.
+        watch = membership.$membership.dropFirst().sink { [weak self] next in
+            Task { @MainActor [weak self] in self?.membershipChanged(next) }
+        }
+    }
+
+    var isOpen: Bool { channel?.isOpen ?? false }
+
+    /// Opens a session to `computer`, closing any other first.
+    func open(_ computer: MeshComputer) {
+        close()
+        self.computer = computer
+        connect()
+    }
+
+    /// Ends the session and forgets the computer.
+    func close() {
+        end(reason: nil)
+        computer = nil
+        status = .idle
+    }
+
+    /// Reopens the chosen computer's session after it failed or ended.
+    func retry() {
+        guard computer != nil, channel == nil, openTask == nil else { return }
+        connect()
+    }
+
+    /// Like the paired bridge, a session doesn't outlive the app in the background.
+    func setForeground(_ active: Bool) {
+        guard foreground != active else { return }
+        foreground = active
+        if active { retry() } else { end(reason: nil) }
+    }
+
+    private func membershipChanged(_ next: MeshMembership?) {
+        guard let computer else { return }
+        if next?.computers.contains(computer) != true { close() }
+    }
+
+    private func connect() {
+        guard foreground, let computer, let mesh = membership.membership else { return }
+        attempt += 1
+        let token = attempt
+        status = .connecting
+        policyNotice = nil
+        openTask = Task { [weak self, dial] in
+            do {
+                let session = try await dial(computer)
+                guard let self, token == attempt, !Task.isCancelled else { session.close(); return }
+                openTask = nil
+                adopt(session, computer: computer, mesh: mesh, token: token)
+            } catch {
+                guard let self, token == attempt, !Task.isCancelled else { return }
+                openTask = nil
+                status = .failed(MeshDeviceChannel.describe(error))
+            }
+        }
+    }
+
+    private func adopt(_ session: MeshDeviceSession, computer: MeshComputer, mesh: MeshMembership, token: Int) {
+        guard session.hello.features.contains("terminals") else {
+            session.close()
+            status = .failed("That computer's PurePoint doesn't serve terminals to devices yet. Update it.")
+            return
+        }
+        let channel = MeshDeviceChannel(session: session, memberID: mesh.memberID)
+        channel.onClose = { [weak self] reason in
+            guard let self, token == attempt else { return }
+            end(reason: reason ?? "The computer closed the session.")
+        }
+        let host = "mesh:\(mesh.meshID)/\(computer.id)"
+        self.channel = channel
+        self.host = host
+        route = session.route
+        policyNotice = session.policyNotice
+        status = .connected
+        onOpen(channel, host)
+        channel.start()
+    }
+
+    /// Ends the session, keeping the computer chosen; `reason` shows when it wasn't asked for.
+    private func end(reason: String?) {
+        openTask?.cancel()
+        openTask = nil
+        attempt += 1
+        if let channel {
+            self.channel = nil
+            channel.close()
+        }
+        if let host {
+            self.host = nil
+            onEnd(host)
+        }
+        route = nil
+        if computer != nil { status = reason.map { .failed($0) } ?? .idle }
+    }
+}

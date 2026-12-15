@@ -9,11 +9,12 @@ import VisionKit
 /// Add Machine flow as it is (REQ-IPAD-029, 030, 032).
 struct AddDeviceSheet: View {
     enum Method: String, CaseIterable, Identifiable {
-        case code, ssh
+        case code, mesh, ssh
         var id: String { rawValue }
         var title: String {
             switch self {
             case .code: "Mac with a code"
+            case .mesh: "Join a mesh"
             case .ssh: "Computer over SSH"
             }
         }
@@ -44,6 +45,8 @@ struct AddDeviceSheet: View {
             switch method {
             case .code:
                 MacPairingCodeEntry(chat: appState.pointGuardChat) { dismiss() }
+            case .mesh:
+                MeshInviteEntry(membership: appState.deviceMesh.membership) { dismiss() }
             case .ssh:
                 AddMachineSheet(flow: sshFlow)
             }
@@ -106,8 +109,12 @@ private struct MacPairingCodeEntry: View {
             if awaitingPair { awaitingPair = false; chat.cancelPairing() }
         }
         .sheet(isPresented: $showScanner) {
-            PointGuardPairingScanner { code in
+            DeviceQRScanner(title: "Pair with your Mac") { payload in
+                guard let code = PiEnrollmentCode.parse(DevicePairingText.json(from: payload)) else {
+                    return "This code is expired or unsupported. On your Mac, choose Add device in Settings › Devices for a new code."
+                }
                 showScanner = false; start(code)
+                return nil
             }
             // The camera has no content size, so a fitted sheet collapses it to a sliver; give it a page.
             .font(.body).macControlDefaults().presentationSizing(.page)
