@@ -803,6 +803,41 @@ impl MeshStore {
         self.publish(&root, &policy)
     }
 
+    /// `pu mesh ungrant` on an admin: the next policy without the matching
+    /// grants (`policy::ungrant`), applied here. The roster and the
+    /// revocation list are never touched. Nothing matching is a no-op: the
+    /// current policy, not re-signed.
+    pub fn ungrant(
+        &self,
+        from: &str,
+        to: &str,
+        ops: Option<&[String]>,
+        projects: Option<&[String]>,
+        now: i64,
+    ) -> Result<Envelope, MeshError> {
+        if ops.is_some_and(<[String]>::is_empty) || projects.is_some_and(<[String]>::is_empty) {
+            return Err(MeshError::Policy(
+                "name at least one op or project, or leave the list out".into(),
+            ));
+        }
+        let _lock = self.lock()?;
+        let root = self.require_root()?;
+        let current = self.current_policy()?;
+        let grants = super::policy::ungrant(&current.grants, from, to, ops, projects);
+        if grants == current.grants {
+            return self
+                .envelope()?
+                .ok_or_else(|| MeshError::Policy("this computer has no mesh policy".into()));
+        }
+        let mut policy = current.next(now);
+        policy.grants = grants;
+        self.audit(
+            now,
+            &format!("ungrant from={from} to={to} ops={ops:?} projects={projects:?}"),
+        );
+        self.publish(&root, &policy)
+    }
+
     /// `pu mesh revoke` on an admin: the next policy, with the member's
     /// certificate revoked, applied here. Returns the envelope to distribute
     /// and the revocation. `member` is an ID or a name only one member has.

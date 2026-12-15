@@ -127,6 +127,80 @@ fn given_policies_should_apply_newer_ones_and_refuse_a_rollback() {
     assert_eq!(member.store.policy().unwrap().unwrap().version, 3);
 }
 
+/// Rev 2.8.4 ruling 16: an ungrant re-signs the next version without the
+/// matching grants and leaves the roster and revocations; nothing matching
+/// answers the current policy, not re-signed.
+#[test]
+fn given_an_ungrant_should_re_sign_without_the_grants_or_answer_the_current_policy() {
+    let (admin, member, _) = mesh();
+    let member_id = member.store.own_member(now()).unwrap().unwrap().member_id;
+    let admin_id = admin.store.own_member(now()).unwrap().unwrap().member_id;
+    let scoped = |projects: &[&str]| Grant {
+        from: member_id.clone(),
+        to: admin_id.clone(),
+        ops: vec!["spawn".into()],
+        projects: Some(projects.iter().map(|p| (*p).into()).collect()),
+        expires_at: None,
+    };
+    admin.store.grant(scoped(&["p1", "p2"]), now()).unwrap();
+    let before = admin.store.policy().unwrap().unwrap();
+
+    let p1 = vec!["p1".to_string()];
+    let envelope = admin
+        .store
+        .ungrant(&member_id, &admin_id, None, Some(&p1), now())
+        .unwrap();
+    let after = member.store.apply(&envelope).unwrap();
+    assert_eq!(after.version, before.version + 1);
+    let policy = admin.store.policy().unwrap().unwrap();
+    let defaults: Vec<Grant> = before
+        .grants
+        .iter()
+        .filter(|g| g.from != member_id)
+        .cloned()
+        .collect();
+    assert_eq!(
+        policy.grants,
+        [defaults.clone(), vec![scoped(&["p2"])]].concat()
+    );
+    assert_eq!(policy.members, before.members, "the roster is untouched");
+    assert_eq!(policy.revoked, before.revoked);
+
+    // No-op: the same envelope back, at the same version.
+    let current = admin.store.envelope().unwrap().unwrap();
+    let again = admin
+        .store
+        .ungrant(&member_id, &admin_id, None, Some(&p1), now())
+        .unwrap();
+    assert_eq!(again, current);
+    assert_eq!(
+        admin.store.policy().unwrap().unwrap().version,
+        after.version
+    );
+
+    // The last project's scoping removes the grant.
+    let p2 = vec!["p2".to_string()];
+    admin
+        .store
+        .ungrant(&member_id, &admin_id, None, Some(&p2), now())
+        .unwrap();
+    assert_eq!(admin.store.policy().unwrap().unwrap().grants, defaults);
+
+    // An empty list names nothing, and only an admin re-signs.
+    assert!(
+        admin
+            .store
+            .ungrant(&member_id, &admin_id, Some(&[]), None, now())
+            .is_err()
+    );
+    assert!(
+        member
+            .store
+            .ungrant(&member_id, &admin_id, None, None, now())
+            .is_err()
+    );
+}
+
 #[test]
 fn given_a_revocation_should_report_it_once_and_deny_the_member() {
     let (admin, member, _) = mesh();

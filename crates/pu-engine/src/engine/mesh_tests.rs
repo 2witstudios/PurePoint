@@ -676,6 +676,46 @@ async fn given_effective_grants_should_answer_what_the_member_allows() {
     assert_eq!(shown, pu_core::mesh::policy::DEFAULT_READS, "{shown:?}");
 }
 
+/// Rev 2.8.4 ruling 16: `MeshUngrant` re-signs without the named ops and
+/// answers `MeshPolicyResult`; nothing matching answers the current version.
+#[tokio::test]
+async fn given_an_ungrant_should_answer_the_policy_without_the_ops() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    a.grant(&b, &["input", "kill"]);
+    let ungrant = |ops: &[&str]| Request::MeshUngrant {
+        from: b.member_id.clone(),
+        to: a.member_id.clone(),
+        ops: Some(ops.iter().map(|op| (*op).into()).collect()),
+        projects: None,
+    };
+    let before = a.store.policy().unwrap().unwrap().version;
+
+    let reply = a.engine.handle_request(ungrant(&["kill"])).await;
+    let Response::MeshPolicyResult { version, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(version, before + 1);
+    let ops: Vec<String> = a
+        .store
+        .policy()
+        .unwrap()
+        .unwrap()
+        .grants
+        .into_iter()
+        .filter(|g| g.from == b.member_id)
+        .flat_map(|g| g.ops)
+        .collect();
+    assert_eq!(ops, ["input"]);
+
+    let reply = a.engine.handle_request(ungrant(&["kill"])).await;
+    let Response::MeshPolicyResult { version: again, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(again, version, "a no-op answers the current version");
+}
+
 /// Rev 2.8.2 ruling 9 (code review #1 on #545): with `projects` alone a
 /// peer registers a project only beside one registered here; elsewhere it
 /// needs `machine_home`, and `$HOME`'s dot-directories never.

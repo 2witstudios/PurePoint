@@ -86,6 +86,25 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
+    /// On an admin: take grants away and re-sign. Without --ops or
+    /// --projects, every grant from --from to --to
+    Ungrant {
+        /// A member ID, *computers or *devices
+        #[arg(long)]
+        from: String,
+        /// A member ID or *computers
+        #[arg(long)]
+        to: String,
+        /// Only these operations, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        ops: Option<Vec<String>>,
+        /// Only in these project IDs, comma-separated (a grant left with no
+        /// projects is removed)
+        #[arg(long, value_delimiter = ',')]
+        projects: Option<Vec<String>>,
+        #[arg(long)]
+        json: bool,
+    },
     /// On an admin: revoke a member (by ID or name)
     Revoke {
         member: String,
@@ -445,6 +464,26 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 );
             }
             let reply = reply.expect("at least one grant");
+            print_policy(&reply, json)
+        }
+        MeshAction::Ungrant {
+            from,
+            to,
+            ops,
+            projects,
+            json,
+        } => {
+            let reply = send(
+                socket,
+                Request::MeshUngrant {
+                    from,
+                    to,
+                    ops,
+                    projects,
+                },
+                json,
+            )
+            .await?;
             print_policy(&reply, json)
         }
         MeshAction::Revoke {

@@ -671,3 +671,83 @@ fn given_a_refusal_should_name_only_a_project_the_caller_may_see() {
         &revoked, &none, &two, "m-two", "p-two", 0
     ));
 }
+
+fn grant(from: &str, to: &str, ops: &[&str], projects: Option<&[&str]>) -> Grant {
+    Grant {
+        from: from.into(),
+        to: to.into(),
+        ops: ops.iter().map(|op| (*op).into()).collect(),
+        projects: projects.map(|ps| ps.iter().map(|p| (*p).into()).collect()),
+        expires_at: Some(99),
+    }
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|name| (*name).into()).collect()
+}
+
+/// Rev 2.8.4 ruling 16: only grants from→to change; ops narrow which ops
+/// go, projects narrow where; what is left stays.
+#[test]
+fn given_an_ungrant_should_take_away_only_what_it_names() {
+    let other = grant("m-c", "m-b", &["spawn"], None);
+    let whole = grant("m-a", "m-b", &["spawn", "kill"], None);
+    let scoped = grant("m-a", "m-b", &["spawn", "kill"], Some(&["p1", "p2"]));
+    let grants = vec![other.clone(), whole.clone(), scoped.clone()];
+
+    // Neither: every grant from→to.
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", None, None),
+        vec![other.clone()]
+    );
+
+    // Ops only: those ops, everywhere; the rest of each grant stays.
+    let kill = names(&["kill"]);
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", Some(&kill), None),
+        vec![
+            other.clone(),
+            grant("m-a", "m-b", &["spawn"], None),
+            grant("m-a", "m-b", &["spawn"], Some(&["p1", "p2"])),
+        ]
+    );
+
+    // Projects only: that project's scoping; an unscoped grant covers every
+    // project, so it stays whole.
+    let p1 = names(&["p1"]);
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", None, Some(&p1)),
+        vec![
+            other.clone(),
+            whole.clone(),
+            grant("m-a", "m-b", &["spawn", "kill"], Some(&["p2"])),
+        ]
+    );
+
+    // Both: only kill loses p1, so the grant splits.
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", Some(&kill), Some(&p1)),
+        vec![
+            other.clone(),
+            whole.clone(),
+            grant("m-a", "m-b", &["spawn"], Some(&["p1", "p2"])),
+            grant("m-a", "m-b", &["kill"], Some(&["p2"])),
+        ]
+    );
+
+    // A grant left with no projects is removed.
+    let both = names(&["p1", "p2"]);
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", None, Some(&both)),
+        vec![other.clone(), whole.clone()]
+    );
+
+    // Nothing matching: unchanged.
+    let p9 = names(&["p9"]);
+    let attach = names(&["attach"]);
+    assert_eq!(ungrant(&grants, "m-a", "m-b", None, Some(&p9)), grants);
+    assert_eq!(ungrant(&grants, "m-a", "m-b", Some(&attach), None), grants);
+    assert_eq!(ungrant(&grants, "m-b", "m-a", None, None), grants);
+    let elsewhere = vec![grant("m-a", "m-c", &["spawn"], None)];
+    assert_eq!(ungrant(&elsewhere, "m-a", "m-b", None, None), elsewhere);
+}

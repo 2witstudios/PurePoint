@@ -863,6 +863,19 @@ pub enum Request {
         #[serde(default)]
         admin: Option<String>,
     },
+    /// On an admin: re-sign without the grants from `from` to `to`: with
+    /// `ops` only those ops, with `projects` only those projects' scoping
+    /// (a grant left with none is removed), with neither every one (Rev
+    /// 2.8.4 ruling 16). Nothing matching answers the current policy.
+    /// Answered by `MeshPolicyResult`.
+    MeshUngrant {
+        from: String,
+        to: String,
+        #[serde(default)]
+        ops: Option<Vec<String>>,
+        #[serde(default)]
+        projects: Option<Vec<String>>,
+    },
     /// On an admin: revoke a member (by ID or name) and re-sign.
     MeshRevoke {
         member: String,

@@ -1484,6 +1484,17 @@ impl Engine {
                 })?;
                 policy_result(envelope, Vec::new())?
             }
+            Request::MeshUngrant {
+                from,
+                to,
+                ops,
+                projects,
+            } => {
+                let envelope = store
+                    .ungrant(&from, &to, ops.as_deref(), projects.as_deref(), now)
+                    .map_err(mesh_error)?;
+                policy_result(envelope, Vec::new())?
+            }
             Request::MeshRevoke { member, reason } => {
                 let (envelope, revoked) = store
                     .revoke(&member, reason.as_deref().unwrap_or("revoked"), now)
