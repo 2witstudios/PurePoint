@@ -87,7 +87,12 @@ export const MESH_PRESETS: Readonly<Record<MeshPreset, readonly string[]>> = {
 };
 
 /** Operations that act on the whole computer: never limited to projects (ruling 11). */
-export const MESH_GROUP_OPS: readonly string[] = ['projects', 'machine_home', 'push_register'];
+export const MESH_GROUP_OPS: readonly string[] = [
+  'projects',
+  'machine_home',
+  'push_register',
+  'mesh_join',
+];
 
 const PRESET_TITLES: Readonly<Record<MeshPreset, string>> = {
   view: 'View',
