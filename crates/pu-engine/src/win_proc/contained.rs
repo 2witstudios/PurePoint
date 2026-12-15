@@ -195,6 +195,10 @@ pub(crate) fn contained_attributes(handles: &[HANDLE]) -> io::Result<AttributeLi
 /// Start `launch` suspended, put it in a new kill-on-close job, then run it:
 /// nothing it starts can leave the job, and closing the returned handle ends
 /// everything still in it.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the desktop-app policy and a handle list must be set at creation, which Command cannot do"
+)]
 pub(crate) fn spawn_into_job(launch: Launch<'_>) -> io::Result<(ContainedChild, OwnedHandle)> {
     let mut ours: [Option<OwnedHandle>; 3] = [None, None, None];
     let mut theirs = Vec::with_capacity(3);
