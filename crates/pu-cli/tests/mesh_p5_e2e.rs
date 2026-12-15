@@ -785,8 +785,13 @@ mod device {
         }
     }
 
-    /// A session's answers, or the TLS error that ended it first.
-    pub type Session = Result<tokio::sync::mpsc::UnboundedReceiver<Value>, String>;
+    /// An enrolment session: its answers, and the certificate chain the
+    /// computer presented (DER, member first).
+    #[derive(Debug)]
+    pub struct Session {
+        pub answers: tokio::sync::mpsc::UnboundedReceiver<Value>,
+        pub chain: Vec<Vec<u8>>,
+    }
 
     /// Dial `address` for the invite's computer (by SNI, so a hub splices
     /// it) and send one `enroll` line; the answers stream back.
@@ -796,7 +801,7 @@ mod device {
         address: &str,
         token: Option<&str>,
         request: &SignedJoinRequest,
-    ) -> Session {
+    ) -> Result<Session, String> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -821,6 +826,14 @@ mod device {
         tls.write_all(format!("{line}\n").as_bytes())
             .await
             .map_err(|e| e.to_string())?;
+        let chain = tls
+            .get_ref()
+            .1
+            .peer_certificates()
+            .unwrap_or_default()
+            .iter()
+            .map(|cert| cert.to_vec())
+            .collect();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             let mut lines = BufReader::new(tls).lines();
@@ -830,7 +843,7 @@ mod device {
                 }
             }
         });
-        Ok(rx)
+        Ok(Session { answers: rx, chain })
     }
 
     /// The next answer, within 15 s.
@@ -880,7 +893,7 @@ async fn refused(
             let audits: Vec<String> = audits.iter().map(|d| d.audit()).collect();
             panic!("TLS: {error}\n{}", audits.join("\n---\n"))
         });
-    let answer = device::next(&mut session).await;
+    let answer = device::next(&mut session.answers).await;
     assert_eq!(answer["type"], "join_refused", "{answer}");
     answer["reason"].as_str().unwrap().to_string()
 }
@@ -921,7 +934,15 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
     let mut session = device::enroll(&first, &hub_address, Some(&first.token), &request)
         .await
         .expect("TLS through the hub");
-    let pending = device::next(&mut session).await;
+    // Ruling 27: the computer presents [member, root], and the root is the
+    // one the invite pins.
+    assert_eq!(session.chain.len(), 2, "member and root");
+    assert_eq!(
+        pu_core::mesh::invite::root_sha256(&session.chain[1]),
+        first.root_sha256
+    );
+    let presented_root = session.chain[1].clone();
+    let pending = device::next(&mut session.answers).await;
     assert_eq!(pending["type"], "join_pending", "{pending}");
     let member = pending["member_id"].as_str().unwrap().to_string();
     assert_eq!(member, request.request.member_id);
@@ -948,7 +969,7 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         .await;
     assert!(approved.status.success(), "{approved:?}");
     let answer = loop {
-        let answer = device::next(&mut session).await;
+        let answer = device::next(&mut session.answers).await;
         if answer["type"] != "join_pending" {
             break answer;
         }
@@ -958,6 +979,7 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         pu_core::mesh::root::from_pem("CERTIFICATE", answer["root_cert_pem"].as_str().unwrap())
             .unwrap();
     assert_eq!(pu_core::mesh::invite::root_sha256(&root), first.root_sha256);
+    assert_eq!(root, presented_root, "the root it pinned in TLS");
     let cert =
         pu_core::mesh::root::from_pem("CERTIFICATE", answer["member_cert_pem"].as_str().unwrap())
             .unwrap();

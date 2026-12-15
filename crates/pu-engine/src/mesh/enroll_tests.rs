@@ -298,12 +298,25 @@ async fn given_a_refusal_should_answer_a_redialled_device() {
 #[tokio::test]
 async fn given_a_line_that_is_not_an_enrolment_should_refuse_it_as_malformed() {
     let a = MeshComputer::create();
-    let (mut rx, _keep) = session(&a.engine, "{\"type\":\"health\"}\n".into());
-    assert_eq!(
-        next(&mut rx).await,
-        ToDevice::JoinRefused {
-            reason: "malformed".into()
-        }
+    let request = device(&TestKey::new());
+    invited(&a, "tok");
+    // Ruling 27: a redial has no `token` key at all, never `null`.
+    let null_token = format!(
+        "{}\n",
+        serde_json::json!({"type": "enroll", "token": null, "request": json(&request)})
+    );
+    for line in ["{\"type\":\"health\"}\n".to_string(), null_token] {
+        let (mut rx, _keep) = session(&a.engine, line);
+        assert_eq!(
+            next(&mut rx).await,
+            ToDevice::JoinRefused {
+                reason: "malformed".into()
+            }
+        );
+    }
+    assert!(
+        a.engine.mesh_enrolment().invite_live(now()),
+        "nothing spent"
     );
 }
 

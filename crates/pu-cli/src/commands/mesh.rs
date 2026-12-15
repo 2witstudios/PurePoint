@@ -983,13 +983,17 @@ mod tests {
     fn given_a_preset_with_group_operations_limited_to_projects_should_split_them_out() {
         let manage = presets::ops("manage").unwrap();
         let (groups, rest) = preset_split(&manage, &[], true);
+        // Manage's group operations (an admin's own `mesh_join` is in no
+        // preset).
         assert_eq!(
             groups,
             GROUP_OPS
                 .iter()
+                .filter(|op| manage.iter().any(|m| m == *op))
                 .map(|op| op.to_string())
                 .collect::<Vec<_>>()
         );
+        assert_eq!(groups, ["projects", "machine_home", "push_register"]);
         assert!(rest.iter().all(|op| !GROUP_OPS.contains(&op.as_str())));
         assert_eq!(groups.len() + rest.len(), manage.len());
 

@@ -15,7 +15,11 @@ fn now() -> i64 {
 }
 
 fn device(key: &TestKey) -> SignedJoinRequest {
-    MeshJoinRequest::new(MemberKind::Device, "phone", key.public_key_spki(), now())
+    named(key, "phone")
+}
+
+fn named(key: &TestKey, name: &str) -> SignedJoinRequest {
+    MeshJoinRequest::new(MemberKind::Device, name, key.public_key_spki(), now())
         .unwrap()
         .sign(|bytes| key.sign(bytes))
         .unwrap()
@@ -121,7 +125,7 @@ async fn given_a_delivered_approval_should_hold_only_for_the_pinned_root_and_thi
 
     let (other, _) = a
         .store
-        .approve_device(&device(&TestKey::new()), Vec::new(), now())
+        .approve_device(&named(&TestKey::new(), "tablet"), Vec::new(), now())
         .unwrap();
     refused(&ask(&b, &a, deliver(&member, Some(other))).await);
 
@@ -166,7 +170,20 @@ async fn given_an_announcement_should_be_kept_on_an_admin_only() {
 /// while it lives is `pu-enroll/1` offered.
 #[tokio::test]
 async fn given_an_invite_should_name_this_computer_and_its_root() {
+    use crate::mesh::edge::{Limits, ListenConfig, Listener};
     let a = MeshComputer::create();
+    let listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: std::time::Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    a.engine.set_mesh_listener_for_test(listener);
     assert!(!a.engine.mesh_enrolment().invite_live(now()));
     let reply = a.engine.handle_request(Request::MeshDeviceInvite).await;
     let Response::MeshDeviceInviteResult {
@@ -179,6 +196,7 @@ async fn given_an_invite_should_name_this_computer_and_its_root() {
     let invite = pu_core::mesh::invite::Invite::parse(&payload, now()).unwrap();
     assert_eq!(invite.computer, a.member_id);
     assert_eq!(invite.name, "a");
+    assert_eq!(invite.endpoints, vec![address.to_string()]);
     assert_eq!(invite.expires_at, expires_at);
     assert_eq!(
         invite.root_sha256,

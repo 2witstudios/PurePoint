@@ -109,10 +109,17 @@ impl Reason {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum FromDevice {
     Enroll {
-        #[serde(default)]
+        /// A redial has no `token` key at all; `"token": null` is
+        /// malformed (ruling 27).
+        #[serde(default, deserialize_with = "present")]
         token: Option<String>,
         request: serde_json::Value,
     },
+}
+
+/// A key that is there holds a string: only its absence means `None`.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 /// What the computer answers.
