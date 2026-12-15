@@ -1632,6 +1632,7 @@ mod launch_tests {
                         .handle_request(Request::Resume {
                             project_root: project_root.clone(),
                             agent_id: agent_id.clone(),
+                            op_id: None,
                         })
                         .await;
                     assert!(

@@ -90,6 +90,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
             cols: 80,
             rows: 24,
             cgroup_procs: None,
+            disclaim: false,
         })
         .await
         .unwrap();
@@ -265,6 +266,8 @@ async fn given_agent_with_long_running_grandchildren_should_leave_no_survivors_a
             placement: None,
             fetch_base: false,
             allow_local_base: false,
+            base_commit: None,
+            op_id: None,
         })
         .await;
     let agent_id = match resp {
@@ -345,6 +348,7 @@ async fn given_shutdown_or_drop_should_end_every_agent_tree() {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap()

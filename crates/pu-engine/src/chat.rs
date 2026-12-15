@@ -9347,7 +9347,7 @@ rl.on('line', (line) => {
         let args: Vec<String> = vec!["hello world".into(), "a&echo INJECTED".into()];
 
         // when
-        let output = agent_command(&shim.display().to_string(), &args, &env, dir.path())
+        let output = agent_command(&shim.display().to_string(), &args, &env, dir.path(), false)
             .unwrap()
             .stdin(std::process::Stdio::null())
             .output()
@@ -9407,7 +9407,7 @@ rl.on('line', (line) => {
         .unwrap();
         let env: Vec<(String, String)> = std::env::vars().collect();
         let mut command =
-            agent_command(&shim.display().to_string(), &[], &env, dir.path()).unwrap();
+            agent_command(&shim.display().to_string(), &[], &env, dir.path(), false).unwrap();
         command.env_clear().envs(env.iter().cloned());
         // The same start the chat host uses: suspended, into its job, then run.
         let spawned = Instant::now();
