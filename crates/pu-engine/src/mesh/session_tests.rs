@@ -525,3 +525,92 @@ async fn given_a_revocation_landed_before_its_close_should_not_reuse_the_route()
     assert_eq!(again.err().map(|e| e.code), Some(REVOKED.to_string()));
     assert!(first.session.is_closed(), "the refused route was closed");
 }
+
+/// MESH-ISSUE.54: the last dial records each candidate it skipped and why,
+/// the monitor shows them, and a member's address comes from a direct
+/// session whichever side dialled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_skipped_candidates_should_list_them_and_the_members_address() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    let (_a_listens, a_address) = listen(&a).await;
+    let (_c_listens, c_address) = listen(&c).await;
+    // A candidate that hangs up at once, on every platform (a closed port
+    // takes seconds to be refused on Windows, and the race would be over).
+    let hangs_up = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let closed = hangs_up.local_addr().unwrap();
+    let _hangs_up = tokio::spawn(async move {
+        while let Ok((stream, _)) = hangs_up.accept().await {
+            drop(stream);
+        }
+    });
+    b.engine
+        .mesh_routes()
+        .route(
+            &b.engine,
+            &a.member_id,
+            &[closed, c_address, a_address],
+            DialLimits::default(),
+        )
+        .await
+        .unwrap();
+    let skipped = |candidate: SocketAddr, skipped: &str| pu_core::protocol::TriedRoute {
+        candidate: candidate.to_string(),
+        skipped: skipped.into(),
+        route: Some("direct".into()),
+    };
+    let expected = vec![
+        skipped(closed, "unreachable"),
+        skipped(c_address, "identity"),
+    ];
+    assert_eq!(
+        b.engine.mesh_routes().tried(&a.member_id),
+        Some(expected.clone())
+    );
+
+    let entry = super::monitor::probe(&b.engine, &a.member_id).await;
+    assert_eq!(entry.state.as_deref(), Some("ok"), "{entry:?}");
+    assert_eq!(entry.tried, Some(expected));
+    assert_eq!(entry.address, Some(a_address.to_string()));
+    // A has only B's inbound session, and still knows B's address.
+    let inbound = a.engine.mesh_member_address(&b.member_id);
+    let session = a
+        .engine
+        .mesh_sessions()
+        .list()
+        .into_iter()
+        .find(|s| s.member_id == b.member_id)
+        .unwrap();
+    assert_eq!(session.direction, Direction::Inbound);
+    assert_eq!(inbound, Some(session.address));
+}
+
+/// MESH-ISSUE.54: why a candidate was skipped.
+#[test]
+fn given_a_failed_candidate_should_name_why_it_was_skipped() {
+    for (code, message, skipped) in [
+        (PEER_IDENTITY, "x", "identity"),
+        (REVOKED, "x", "rule"),
+        (CERT_EXPIRED, "x", "rule"),
+        (PEER_VERSION, "x", "version"),
+        (
+            "PEER_UNREACHABLE",
+            "1.2.3.4:1: no handshake within 5s",
+            "timeout",
+        ),
+        (
+            "PEER_UNREACHABLE",
+            "1.2.3.4:1: connection refused",
+            "unreachable",
+        ),
+    ] {
+        assert_eq!(
+            super::route::skip_reason(&PeerError::new(code, message)),
+            skipped,
+            "{code}: {message}"
+        );
+    }
+}

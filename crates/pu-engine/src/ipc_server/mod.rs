@@ -207,13 +207,12 @@ impl IpcServer {
     pub async fn run(mut self) -> Result<(), std::io::Error> {
         let mut signals = signals::ShutdownSignals::new()?;
         // The virtual machine sockets (C41) follow the mesh state for as
-        // long as this server runs.
-        let virtual_sockets = AbortOnDrop(tokio::spawn(machines::serve(
+        // long as this server runs, and are removed when it stops.
+        let _virtual_sockets = machines::VirtualSockets::start(
             self.engine.clone(),
             self.conn_limit.clone(),
             self.peer_allowed,
-        )));
-        let _virtual_sockets = virtual_sockets;
+        );
 
         loop {
             tokio::select! {
@@ -617,14 +616,6 @@ impl IpcServer {
 }
 
 /// A task that ends with its owner.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// Best-effort BUSY reply to a connection over the limit, then close it.
 ///
 /// Unix writes without waiting; a partial or failed write is ignored since

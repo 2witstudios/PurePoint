@@ -1130,13 +1130,22 @@ pub struct MeshMemberState {
     pub error: Option<MeshMemberError>,
 }
 
-/// A route candidate the last dial skipped (C44).
+/// A route candidate the last dial tried and skipped (C44, MESH-ISSUE.54).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TriedRoute {
+    /// The candidate's `ip:port` (for the hub route, the hub's).
     pub candidate: String,
-    /// `identity`, `rule` or `timeout`.
+    /// Why it was skipped: `identity` (it answered as another member, or
+    /// not as a computer), `rule` (the policy refused it: revoked, another
+    /// mesh, an expired certificate), `timeout` (no handshake or hello in
+    /// time), `version` (no common peer protocol) or `unreachable` (any
+    /// other failure, such as a refused connection).
     pub skipped: String,
+    /// `direct` or `hub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub route: Option<String>,
 }
 
 /// Why the last probe failed (C44).

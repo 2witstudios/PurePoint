@@ -527,6 +527,12 @@ impl Engine {
         &self.mesh_sessions
     }
 
+    /// The mesh monitor (tests).
+    #[cfg(test)]
+    pub(crate) fn mesh_monitor_for_test(&self) -> &Arc<crate::mesh::monitor::Monitor> {
+        &self.mesh_monitor
+    }
+
     /// Subscribe to every roster computer's state (C44, `SubscribeMesh`).
     pub(crate) fn subscribe_mesh(self: &Arc<Self>) -> crate::mesh::monitor::Subscription {
         self.mesh_monitor.subscribe(self)
@@ -542,16 +548,26 @@ impl Engine {
         }
     }
 
-    /// The address of this computer's outbound session to `member_id`.
-    pub(crate) fn mesh_outbound_address(&self, member_id: &str) -> Option<String> {
-        self.mesh_sessions
+    /// The member's `address:port` on a direct session with it: this
+    /// computer's outbound one, else one the member dialled in on (C44,
+    /// MESH-ISSUE.54). A session through the hub has no address of the
+    /// member's.
+    pub(crate) fn mesh_member_address(&self, member_id: &str) -> Option<String> {
+        use crate::mesh::sessions::{Direction, RouteKind};
+        let sessions: Vec<_> = self
+            .mesh_sessions
             .list()
             .into_iter()
-            .find(|session| {
-                session.member_id == member_id
-                    && session.direction == crate::mesh::sessions::Direction::Outbound
+            .filter(|session| session.member_id == member_id && session.route == RouteKind::Direct)
+            .collect();
+        [Direction::Outbound, Direction::Inbound]
+            .into_iter()
+            .find_map(|direction| {
+                sessions
+                    .iter()
+                    .find(|session| session.direction == direction)
             })
-            .map(|session| session.address)
+            .map(|session| session.address.clone())
     }
 
     /// The mesh store, when the daemon has one (it may hold no mesh).

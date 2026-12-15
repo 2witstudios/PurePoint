@@ -118,19 +118,75 @@ struct Served {
     accept: tokio::task::JoinHandle<()>,
 }
 
-/// Serve the virtual sockets for as long as the daemon runs, following
-/// every change of the mesh state. Connections share the daemon's
-/// connection cap and peer check.
-pub(crate) async fn serve(
+/// The virtual sockets being served, removed when this is dropped: when
+/// the IPC server stops, every socket file and `machines/<member>/`
+/// directory goes with it (MESH-ISSUE.53), so none is left answering
+/// ECONNREFUSED as if the member were offline.
+pub(crate) struct VirtualSockets {
+    task: tokio::task::JoinHandle<()>,
+    served: Arc<std::sync::Mutex<HashMap<String, Served>>>,
+}
+
+impl VirtualSockets {
+    /// Serve the virtual sockets for as long as this is held, following
+    /// every change of the mesh state. Connections share the daemon's
+    /// connection cap and peer check. Endpoints a previous daemon left
+    /// behind (a crash) are removed first.
+    pub(crate) fn start(
+        engine: Arc<Engine>,
+        conn_limit: Arc<Semaphore>,
+        peer_allowed: PeerCheck,
+    ) -> Self {
+        if let Some(store) = engine.mesh_store_if_any() {
+            sweep(&store.dir().join("machines"));
+        }
+        let served = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let task = tokio::spawn(serve(engine, conn_limit, peer_allowed, served.clone()));
+        Self { task, served }
+    }
+}
+
+impl Drop for VirtualSockets {
+    fn drop(&mut self) {
+        self.task.abort();
+        let mut served = self.served.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, endpoint) in served.drain() {
+            endpoint.accept.abort();
+            remove_files(&endpoint.path);
+        }
+    }
+}
+
+/// Removes every endpoint under `machines/`: the socket file in each
+/// member's directory and the directory. Only this daemon serves them, and
+/// it serves none yet.
+fn sweep(machines: &Path) {
+    let Ok(entries) = std::fs::read_dir(machines) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            tracing::info!(path = %dir.display(), "removing a stale virtual machine socket");
+            remove_files(&dir.join("daemon.sock"));
+        }
+    }
+}
+
+async fn serve(
     engine: Arc<Engine>,
     conn_limit: Arc<Semaphore>,
     peer_allowed: PeerCheck,
+    served: Arc<std::sync::Mutex<HashMap<String, Served>>>,
 ) {
     let mut changes = engine.mesh_changes();
-    let mut served: HashMap<String, Served> = HashMap::new();
     let mut retry = false;
     loop {
-        if let Some(unbound) = reconcile(&engine, &conn_limit, peer_allowed, &mut served) {
+        let unbound = {
+            let mut served = served.lock().unwrap_or_else(|e| e.into_inner());
+            reconcile(&engine, &conn_limit, peer_allowed, &mut served)
+        };
+        if let Some(unbound) = unbound {
             retry = !unbound.is_empty();
             engine.set_unbound_machine_sockets(unbound);
         }
@@ -140,6 +196,7 @@ pub(crate) async fn serve(
         }
     }
     engine.set_unbound_machine_sockets(Vec::new());
+    let mut served = served.lock().unwrap_or_else(|e| e.into_inner());
     for (_, endpoint) in served.drain() {
         remove(endpoint, NOT_IN_MESH);
     }
@@ -247,11 +304,15 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
 fn remove(endpoint: Served, code: &'static str) {
     let _ = endpoint.close.send(Some(code));
     endpoint.accept.abort();
-    #[cfg(unix)]
-    let _ = std::fs::remove_file(&endpoint.path);
-    // `machines/<member-id>/`, on Windows too, where `bind` made it for a
-    // pipe that has no file.
-    if let Some(dir) = endpoint.path.parent() {
+    remove_files(&endpoint.path);
+}
+
+/// Removes an endpoint's socket file and its `machines/<member-id>/`
+/// directory, on Windows too, where `bind` made it for a pipe that has no
+/// file.
+fn remove_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(dir) = path.parent() {
         let _ = std::fs::remove_dir(dir);
     }
 }

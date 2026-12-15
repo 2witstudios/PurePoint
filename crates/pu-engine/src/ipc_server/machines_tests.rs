@@ -33,20 +33,12 @@ async fn listen(computer: &MeshComputer, caller: &MeshComputer) -> MeshListener 
 }
 
 /// Serve `computer`'s virtual sockets until the handle is dropped.
-fn serve_sockets(computer: &MeshComputer) -> AbortOnDrop {
-    AbortOnDrop(tokio::spawn(serve(
+fn serve_sockets(computer: &MeshComputer) -> VirtualSockets {
+    VirtualSockets::start(
         computer.engine.clone(),
         Arc::new(Semaphore::new(64)),
         PeerIdentity::is_same_user,
-    )))
-}
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
+    )
 }
 
 fn path(on: &MeshComputer, member: &str) -> PathBuf {
@@ -445,5 +437,80 @@ async fn given_a_half_written_line_should_close_with_the_error_on_its_own_line()
             .unwrap()
             .unwrap()
             .contains("REVOKED")
+    );
+}
+
+/// MESH-ISSUE.53: stopping the server removes every virtual socket and its
+/// `machines/<member>/` directory, and the next start removes what a crash
+/// left behind, a member no longer in the roster's included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_stop_or_a_crash_should_leave_no_virtual_socket_behind() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let to_a = path(&b, &a.member_id);
+    let sockets = serve_sockets(&b);
+    until_served("A's socket on B", &to_a, true).await;
+    drop(sockets);
+    assert!(gone(&to_a).await, "a clean stop removes it");
+
+    // A crash: the socket A had, and one for a computer that has since
+    // left, are still on disk at the next start.
+    let left = path(&b, "m-leftthemeshxyz");
+    for stale in [&to_a, &left] {
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(stale, b"").unwrap();
+    }
+    let _sockets = serve_sockets(&b);
+    assert!(gone(&left).await, "a member that left is removed at start");
+    until_served("A's socket again", &to_a, true).await;
+}
+
+/// MESH-ISSUE.54: a `SubscribeMesh` client that stops reading is dropped
+/// after a bounded write wait, rather than holding its connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_subscriber_that_stops_reading_should_be_dropped() {
+    use crate::ipc_server::conn::IntoConn as _;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (server, client) = super::super::tests::pair().await;
+    let (read, mut write) = server.into_conn();
+    let engine = b.engine.clone();
+    let line = serde_json::to_string(&Request::SubscribeMesh).unwrap();
+    let served = tokio::spawn(async move {
+        super::super::IpcServer::dispatch_request_as(
+            &line,
+            &mut BufReader::new(read),
+            &mut Vec::new(),
+            &mut write,
+            &engine,
+            &tokio::sync::Notify::new(),
+            &crate::principal::Principal::Local,
+        )
+        .await
+    });
+    // The client never reads. Each change is a large entry, so the
+    // socket's buffer fills.
+    let _client = client;
+    let monitor = b.engine.mesh_monitor_for_test().clone();
+    let member = a.member_id.clone();
+    let flood = tokio::spawn(async move {
+        for n in 0..10_000u32 {
+            monitor.record_for_test(pu_core::protocol::MeshMemberState {
+                member_id: member.clone(),
+                state: Some("error".into()),
+                error: Some(pu_core::protocol::MeshMemberError {
+                    code: "X".into(),
+                    message: format!("{n}{}", "x".repeat(64 * 1024)),
+                }),
+                ..Default::default()
+            });
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    let ended = tokio::time::timeout(Duration::from_secs(10), served).await;
+    flood.abort();
+    assert!(
+        matches!(ended, Ok(Ok(false))),
+        "the stalled stream ends: {ended:?}"
     );
 }
