@@ -888,6 +888,137 @@ fn given_a_peer_registering_a_project_should_place_it_beside_one_or_need_home() 
     }
 }
 
+/// MESH-ISSUE.67: macOS reaches `$HOME` under a second name, a firmlink
+/// (`/System/Volumes/Data/Users/me` is `/Users/me`), which `realpath` keeps.
+/// Named that way, `$HOME`, its ancestors and its dot-directories are still
+/// never a peer's, and never an fs root.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_a_firmlink_name_for_home_should_never_let_a_peer_register_it_or_its_dot_directories() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonical().unwrap();
+    let home = base.join("users/me");
+    let app = home.join("code/app");
+    for dir in [&app, &home.join(".ssh")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    // The data volume's name for a path on the system volume's firmlinks.
+    let alias =
+        |path: &Path| Path::new("/System/Volumes/Data").join(path.strip_prefix("/").unwrap());
+    assert!(
+        alias(&home.join(".ssh")).is_dir(),
+        "{:?} should reach the same folder",
+        alias(&home.join(".ssh"))
+    );
+    let projects = vec![app.to_string_lossy().into_owned()];
+    for never in [
+        alias(&home.join(".ssh")),
+        alias(&home.join(".ssh/keys")),
+        alias(&home.join(".config/x")),
+        alias(&home),
+        alias(&base),
+    ] {
+        assert_eq!(
+            peer_placement(&never.to_string_lossy(), &projects, Some(&home)),
+            PeerPlacement::Never,
+            "{never:?}"
+        );
+    }
+    assert!(is_home_or_above(&alias(&home), Some(&home)));
+    assert!(project_fs_root(&alias(&home), Some(&home)).is_none());
+    // An ordinary folder named through the firmlink is still placed.
+    assert_ne!(
+        peer_placement(
+            &alias(&home.join("code/other")).to_string_lossy(),
+            &projects,
+            Some(&home)
+        ),
+        PeerPlacement::Never
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn given_another_windows_name_for_home_should_never_let_a_peer_register_it_or_its_dot_directories()
+{
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonical().unwrap();
+    let home = base.join("users").join("me");
+    let app = home.join("code").join("app");
+    for dir in [&app, &home.join(".ssh")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let plain = home.to_string_lossy().into_owned();
+    let mut aliases = vec![
+        PathBuf::from(format!(r"\\?\{plain}")),
+        PathBuf::from(format!(r"\\.\{plain}")),
+    ];
+    // The administrative share, when the runner serves it.
+    if let Some((drive, rest)) = plain.split_once(':') {
+        aliases.push(PathBuf::from(format!(r"\\localhost\{drive}${rest}")));
+    }
+    // A junction to home's parent.
+    let junction = base.join("j");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(base.join("users"))
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if made {
+        aliases.push(junction.join("me"));
+    }
+    // The 8.3 short name, when the volume keeps them.
+    let wide: Vec<u16> = home.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0u16; 1024];
+    // SAFETY: both buffers are valid; the length passed is `short`'s.
+    let len = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+            wide.as_ptr(),
+            short.as_mut_ptr(),
+            short.len() as u32,
+        )
+    } as usize;
+    if len > 0 && len < short.len() {
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&short[..len]));
+        if short != home {
+            aliases.push(short);
+        }
+    }
+    let projects = vec![app.to_string_lossy().into_owned()];
+    let mut tried = 0;
+    for alias in aliases.iter().filter(|alias| alias.join(".ssh").is_dir()) {
+        tried += 1;
+        let above = alias.parent().and_then(Path::parent).unwrap();
+        for never in [
+            alias.join(".ssh"),
+            alias.join(".ssh").join("keys"),
+            alias.join(".config").join("x"),
+            alias.clone(),
+            above.to_path_buf(),
+        ] {
+            assert_eq!(
+                peer_placement(&never.to_string_lossy(), &projects, Some(&home)),
+                PeerPlacement::Never,
+                "{never:?}"
+            );
+        }
+        assert!(project_fs_root(alias, Some(&home)).is_none(), "{alias:?}");
+        assert_ne!(
+            peer_placement(
+                &alias.join("code").join("other").to_string_lossy(),
+                &projects,
+                Some(&home)
+            ),
+            PeerPlacement::Never,
+            "{alias:?}"
+        );
+    }
+    // The two prefixed forms always reach it.
+    assert!(tried >= 2, "only {tried} of {aliases:?} reached home");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn given_filesystem_root_should_refuse_init() {
     let engine = Engine::new();
