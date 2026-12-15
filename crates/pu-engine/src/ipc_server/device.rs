@@ -21,11 +21,11 @@ use pu_core::protocol::{Request, Response};
 
 /// The session `session` names, or `REVOKED` for one this daemon doesn't
 /// hold open.
-pub(super) fn bind(engine: &Engine, session: &str) -> Result<Bound, Response> {
+pub(super) fn bind(engine: &Engine, session: &str) -> Result<Bound, Box<Response>> {
     engine
         .mesh_device_sessions()
         .get(session)
-        .ok_or_else(|| ended("this device session is not open"))
+        .ok_or_else(|| Box::new(ended("this device session is not open")))
 }
 
 fn ended(message: &str) -> Response {
