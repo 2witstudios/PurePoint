@@ -261,7 +261,7 @@ final class MeshRedialHintTests: XCTestCase {
         .deletingLastPathComponent()  // purepoint-macos
         .deletingLastPathComponent()  // apps
         .deletingLastPathComponent()  // repository root
-        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial.json")
+        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial-hints.json")
 
     func testGivenTheVectorShouldDeriveTheSameHintFromTheDecodedToken() {
         XCTAssertEqual(MeshEnrollWire.redialHint(token: Self.vector.token), Self.vector.hint)
@@ -277,7 +277,7 @@ final class MeshRedialHintTests: XCTestCase {
 
     func testGivenTheSharedFixtureShouldDeriveEachHint() throws {
         try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
-                          "redial.json arrives with the daemon's MESH-ISSUE.65 change")
+                          "redial-hints.json arrives with the daemon's MESH-ISSUE.65 change")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
         let cases = try XCTUnwrap(object["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
