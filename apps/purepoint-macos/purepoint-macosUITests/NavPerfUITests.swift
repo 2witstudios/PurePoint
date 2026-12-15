@@ -258,10 +258,14 @@ final class NavPerfUITests: XCTestCase {
         app.terminate()
 
         app.launchEnvironment["PP_PERF_SCRIPT"] = steps.joined(separator: ",")
+        let doneFile = PerfUITests.scriptDoneFile()
+        app.launchEnvironment["PP_PERF_DONE_FILE"] = doneFile
+        defer { try? FileManager.default.removeItem(atPath: doneFile) }
         app.launch()
-        // Off the app's main thread until the script is likely done, then rarely.
-        Thread.sleep(forTimeInterval: 8 + Double(steps.count))
-        waitForCount(app, "script.done", timeout: 240)
+        // Off the app's main thread until the script is done (see `PerfUITests.scriptDoneFile`).
+        XCTAssertTrue(
+            PerfUITests.waitForScriptDone(doneFile, timeout: 8 + Double(steps.count) + 240),
+            "The perf script did not finish")
 
         let label = PerfUITests.text(of: app.staticTexts["perf-probe-counts"])
         let counts = PerfUITests.counts(label)
