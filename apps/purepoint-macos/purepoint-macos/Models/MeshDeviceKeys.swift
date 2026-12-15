@@ -8,8 +8,10 @@ import Security
 
 // MARK: - Which outcome
 
-/// Which key arrangement a device enrols with (ruling 20). A device keeps the arrangement it enrolled
-/// with, because its member ID derives from that key; switching applies to the next enrolment.
+/// Which key arrangement a device enrols with (ruling 20). The setting is read only when the device
+/// enrols, and every enrolment starts from fresh keys (`MeshDeviceKeychain.freshKeys`). After that,
+/// the stored certificate decides: with ruling 34's extension it is B2 and sends `device_proof`;
+/// without it, it is A and sends none (`MeshDeviceCredentials`).
 nonisolated enum MeshKeyProvider: String, CaseIterable, Codable, Sendable {
     /// Outcome A: one Secure Enclave key is the member identity, the TLS key and the signer.
     case enclaveIdentity = "a"
@@ -30,7 +32,7 @@ nonisolated enum MeshKeyProvider: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// The keys one device uses, as `MeshDeviceKeychain` loads or makes them for its provider.
+/// The keys a device enrols with, as `MeshDeviceKeychain.freshKeys` makes them for its provider.
 nonisolated struct MeshDeviceKeys: Sendable {
     let provider: MeshKeyProvider
     /// The key in the device's TLS identity (its certificate's key).
@@ -44,9 +46,41 @@ nonisolated struct MeshDeviceKeys: Sendable {
         case .enclaveProof: MeshEnclaveProofJoinSigner(tlsKey: tlsKey, enclaveKey: enclaveKey)
         }
     }
+}
 
-    /// The key that signs each session's `device_proof`: B2 only.
-    var proofKey: (any MeshDeviceKey)? { provider == .enclaveProof ? enclaveKey : nil }
+/// What a device presents on `pu-device/1`: its TLS identity (its member certificate with the
+/// Secure Enclave key under A, the keychain TLS key under B2) and, when its certificate carries
+/// ruling 34's extension, the Secure Enclave key that signs `device_proof`. The certificate decides,
+/// never the provider setting: a certificate without the extension is outcome A and sends no line.
+nonisolated struct MeshDeviceCredentials: @unchecked Sendable {
+    let identity: SecIdentity
+    let proofKey: (any MeshDeviceKey)?
+
+    enum Failure: Error, Equatable {
+        case malformedCertificate
+        /// The certificate names a Secure Enclave key, and the device has none to sign with.
+        case noEnclaveKey
+        /// The device's Secure Enclave key isn't the one its certificate names.
+        case enclaveMismatch
+    }
+
+    /// `enclaveKey` is used only when `certificateDER` names it.
+    init(identity: SecIdentity, certificateDER: Data, enclaveKey: (any MeshDeviceKey)?) throws {
+        guard let certificate = X509(der: certificateDER) else { throw Failure.malformedCertificate }
+        self.identity = identity
+        switch certificate.enclave {
+        case .absent:
+            proofKey = nil
+        case .malformed:
+            throw Failure.malformedCertificate
+        case let .present(spki):
+            guard let enclaveKey else { throw Failure.noEnclaveKey }
+            guard let point = try? enclaveKey.publicKeyX963(), MeshMemberID.p256SPKI(x963: point) == spki else {
+                throw Failure.enclaveMismatch
+            }
+            proofKey = enclaveKey
+        }
+    }
 }
 
 // MARK: - B2's per-session proof

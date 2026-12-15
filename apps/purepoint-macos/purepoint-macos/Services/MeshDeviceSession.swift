@@ -27,20 +27,30 @@ nonisolated struct MeshDeviceKeychain: Sendable {
         case noIdentity
     }
 
-    /// The keys `provider` uses, made the first time when `create` is set; nil when they don't
-    /// exist and `create` isn't.
-    func keys(_ provider: MeshKeyProvider, create: Bool) throws -> MeshDeviceKeys? {
+    /// New keys for a new enrolment under `provider`: whatever the device held before is removed
+    /// first, so no enrolment reuses another's key and its member ID (C46: re-adding needs a new key).
+    func freshKeys(_ provider: MeshKeyProvider) throws -> MeshDeviceKeys {
         guard SecureEnclave.isAvailable else { throw Failure.noSecureEnclave }
-        guard let enclave = try key(tag: enclaveTag, enclave: true, create: create) else { return nil }
+        remove()
+        let enclave = MeshSecKeyDeviceKey(privateKey: try makeKey(tag: enclaveTag, enclave: true))
         switch provider {
         case .enclaveIdentity:
-            return MeshDeviceKeys(provider: provider, tlsKey: MeshSecKeyDeviceKey(privateKey: enclave),
-                                  enclaveKey: MeshSecKeyDeviceKey(privateKey: enclave))
+            return MeshDeviceKeys(provider: provider, tlsKey: enclave, enclaveKey: enclave)
         case .enclaveProof:
-            guard let tls = try key(tag: tlsTag, enclave: false, create: create) else { return nil }
-            return MeshDeviceKeys(provider: provider, tlsKey: MeshSecKeyDeviceKey(privateKey: tls),
-                                  enclaveKey: MeshSecKeyDeviceKey(privateKey: enclave))
+            let tls = MeshSecKeyDeviceKey(privateKey: try makeKey(tag: tlsTag, enclave: false))
+            return MeshDeviceKeys(provider: provider, tlsKey: tls, enclaveKey: enclave)
         }
+    }
+
+    /// What a session presents, from the stored certificate: its identity, and the Secure Enclave
+    /// key only when the certificate names one (ruling 34). The provider setting plays no part.
+    func credentials(certificateDER: Data) throws -> MeshDeviceCredentials {
+        let identity = try identity(certificateDER: certificateDER)
+        var enclave: (any MeshDeviceKey)?
+        if case .present = X509(der: certificateDER)?.enclave {
+            enclave = try findKey(tag: enclaveTag, enclave: true).map { MeshSecKeyDeviceKey(privateKey: $0) }
+        }
+        return try MeshDeviceCredentials(identity: identity, certificateDER: certificateDER, enclaveKey: enclave)
     }
 
     /// Keeps the approved member certificate (C46) so the keychain pairs it with its key.
@@ -89,7 +99,7 @@ nonisolated struct MeshDeviceKeychain: Sendable {
                        kSecUseDataProtectionKeychain: true] as CFDictionary)
     }
 
-    private func key(tag: String, enclave: Bool, create: Bool) throws -> SecKey? {
+    private func findKey(tag: String, enclave: Bool) throws -> SecKey? {
         var found: CFTypeRef?
         var query: [CFString: Any] = [
             kSecClass: kSecClassKey, kSecAttrApplicationTag: Data(tag.utf8), kSecAttrKeyClass: kSecAttrKeyClassPrivate,
@@ -99,7 +109,10 @@ nonisolated struct MeshDeviceKeychain: Sendable {
         let status = SecItemCopyMatching(query as CFDictionary, &found)
         if status == errSecSuccess, let found { return (found as! SecKey) }
         guard status == errSecItemNotFound else { throw Failure.status("SecItemCopyMatching(key)", status) }
-        guard create else { return nil }
+        return nil
+    }
+
+    private func makeKey(tag: String, enclave: Bool) throws -> SecKey {
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                                                            enclave ? .privateKeyUsage : [], &error)
@@ -121,14 +134,6 @@ nonisolated struct MeshDeviceKeychain: Sendable {
 }
 
 // MARK: - The dial
-
-/// What the device presents on `pu-device/1`: its TLS identity (its member certificate with the
-/// Secure Enclave key under A, the keychain TLS key under B2) and, under B2, the key that signs
-/// `device_proof`.
-nonisolated struct MeshDeviceCredentials: @unchecked Sendable {
-    let identity: SecIdentity
-    let proofKey: (any MeshDeviceKey)?
-}
 
 /// Opens `pu-device/1` sessions to one computer at a time (C45).
 nonisolated struct MeshDeviceDialer: Sendable {
@@ -178,11 +183,11 @@ nonisolated struct MeshDeviceDialer: Sendable {
             } onCancel: {
                 bytes.cancel()
             }
-        } catch is CancellationError {
-            bytes.cancel()
-            throw CancellationError()
         } catch {
             bytes.cancel()
+            // Cancelling ends the connection under the pending read or write, which then fails
+            // with whatever the transport says; the caller asked for a cancellation, not a failure.
+            if Task.isCancelled { throw CancellationError() }
             if timer.fired { throw Failure.timedOut }
             throw error as? Failure ?? Failure.connection(String(describing: error))
         }
@@ -247,6 +252,7 @@ nonisolated struct MeshDeviceDialer: Sendable {
             do { session.hello = try MeshDeviceHello.parse(first, trust: trust, computer: computer) } catch let failure as MeshDeviceHello.Failure {
                 throw Failure.hello(failure)
             }
+            session.policyIsNewer = session.hello.policyVersion > trust.policyVersion
             return session
         case nil: throw Failure.closed
         }
@@ -256,7 +262,7 @@ nonisolated struct MeshDeviceDialer: Sendable {
 /// An open `pu-device/1` session after its `device_hello`: the bridge's v1 wire as text messages.
 /// One reader at a time; sends may come from anywhere.
 nonisolated final class MeshDeviceSession: @unchecked Sendable {
-    private let bytes: MeshByteConnection
+    private let bytes: any MeshByteStream
     private let lock = NSLock()
     private var reader = MeshWebSocketReader()
     /// Events a read completed beyond the one returned.
@@ -266,8 +272,13 @@ nonisolated final class MeshDeviceSession: @unchecked Sendable {
     fileprivate(set) var hello = MeshDeviceHello(features: [], policyVersion: 0)
     /// The route that worked, to try first next time (C47).
     let route: String
+    /// The computer holds a newer signed policy than the device's cached one, whose revocations
+    /// `verifyComputer` checked. The caller refreshes it (`policy_get`, C46 "After joining") before
+    /// relying on the device's revocation state; a computer revoked since then still passed here.
+    fileprivate(set) var policyIsNewer = false
 
-    fileprivate init(bytes: MeshByteConnection, route: String) {
+    /// `bytes` is past the upgrade; the first message read is the hello's. Tests drive it directly.
+    init(bytes: any MeshByteStream, route: String) {
         self.bytes = bytes
         self.route = route
     }
@@ -310,7 +321,17 @@ nonisolated final class MeshDeviceSession: @unchecked Sendable {
                 close()
                 return nil
             case nil:
-                guard let chunk = try await bytes.receive() else {
+                let chunk: Data?
+                do {
+                    chunk = try await bytes.receive()
+                } catch {
+                    // A session closed here (a cancelled read, `close()`) cancels the connection under
+                    // this read, which then fails: that is the end of the session, not an error.
+                    if lock.withLock({ closed }) || Task.isCancelled { return nil }
+                    close()
+                    throw error
+                }
+                guard let chunk else {
                     close()
                     return nil
                 }
@@ -331,8 +352,18 @@ nonisolated final class MeshDeviceSession: @unchecked Sendable {
 
 // MARK: - Bytes over a connection
 
+/// A session's bytes. `receive` gives nil at the end of the stream; after `cancel` a pending
+/// receive may end either way, nil or an error, depending on the transport.
+nonisolated protocol MeshByteStream: AnyObject, Sendable {
+    func send(_ data: Data) async throws
+    func receive() async throws -> Data?
+    /// Sends `data`, then cancels once it is written.
+    func sendAndCancel(_ data: Data)
+    func cancel()
+}
+
 /// An `NWConnection` read and written as bytes.
-nonisolated final class MeshByteConnection: @unchecked Sendable {
+nonisolated final class MeshByteConnection: MeshByteStream, @unchecked Sendable {
     private let connection: NWConnection
     private let queue: DispatchQueue
 

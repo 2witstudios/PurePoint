@@ -27,8 +27,9 @@ private nonisolated func verifies(_ signature: String?, by key: SoftwareKey, ove
     return key.key.publicKey.isValidSignature(parsed, for: bytes)
 }
 
-private nonisolated func trust(revokedMembers: Set<String> = [], revokedSerials: Set<String> = []) -> MeshDeviceTrust {
-    MeshDeviceTrust(meshID: F.meshId, memberID: F.device, rootCertDER: F.root, revokedMembers: revokedMembers,
+private nonisolated func trust(member: String = F.device, revokedMembers: Set<String> = [],
+                               revokedSerials: Set<String> = []) -> MeshDeviceTrust {
+    MeshDeviceTrust(meshID: F.meshId, memberID: member, rootCertDER: F.root, revokedMembers: revokedMembers,
                     revokedSerials: revokedSerials, policyVersion: 7)
 }
 
@@ -50,7 +51,6 @@ final class MeshKeyProviderTests: XCTestCase {
     func testGivenOutcomeAOneKeySignsAndNoProofIsSent() throws {
         let enclave = SoftwareKey()
         let keys = MeshDeviceKeys(provider: .enclaveIdentity, tlsKey: enclave, enclaveKey: enclave)
-        XCTAssertNil(keys.proofKey)
         let request = try keys.joinSigner.signedJoinRequest(name: "iphone", issuedAt: 1, nonce: Data(count: 16))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: request.json) as? [String: Any])
         let body = try XCTUnwrap(object["request"] as? [String: Any])
@@ -65,7 +65,6 @@ final class MeshKeyProviderTests: XCTestCase {
     func testGivenB2TheMemberIsTheEnclaveKeyAndBothKeysSign() throws {
         let tls = SoftwareKey(), enclave = SoftwareKey()
         let keys = MeshDeviceKeys(provider: .enclaveProof, tlsKey: tls, enclaveKey: enclave)
-        XCTAssertNotNil(keys.proofKey)
         let request = try keys.joinSigner.signedJoinRequest(name: "iphone", issuedAt: 1_797_000_000, nonce: Data(count: 16))
         let tlsSPKI = try XCTUnwrap(MeshMemberID.p256SPKI(x963: tls.publicKeyX963()))
         let enclaveSPKI = try XCTUnwrap(MeshMemberID.p256SPKI(x963: enclave.publicKeyX963()))
@@ -442,8 +441,12 @@ private nonisolated final class LoopbackDeviceServer: @unchecked Sendable {
     var exporter: Data? { lock.withLock { state.exporter } }
     var request: String? { lock.withLock { state.request } }
 
+    /// Off: the server never answers the device's close frame, as a bridge that is slow or gone.
+    private let answersClose: Bool
+
     init(identity p12: Data = F.computerIdentity, alpn: String = MeshDeviceUpgrade.alpn, expectProof: Bool = false,
-         respond: Respond) throws {
+         answersClose: Bool = true, respond: Respond) throws {
+        self.answersClose = answersClose
         self.respond = respond
         self.expectProof = expectProof
         let (identity, chain) = try importIdentity(p12)
@@ -548,6 +551,7 @@ private nonisolated final class LoopbackDeviceServer: @unchecked Sendable {
             case 1:
                 connection.send(content: serverFrame(1, frame.payload) + serverFrame(1, Data("again".utf8)), completion: .contentProcessed { _ in })
             case 8:
+                guard answersClose else { continue }
                 connection.send(content: serverFrame(8, frame.payload), completion: .contentProcessed { _ in connection.cancel() })
             default: break
             }
@@ -603,6 +607,15 @@ private nonisolated final class RefusingServer: @unchecked Sendable {
 
 private struct TimedOut: Error {}
 
+/// Polls `condition` every 10 ms for up to 5 s.
+private nonisolated func waitFor(_ condition: @escaping @Sendable () -> Bool) async throws {
+    for _ in 0..<500 {
+        if condition() { return }
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    throw TimedOut()
+}
+
 /// `body`, or `TimedOut` after `seconds`: the loser is cancelled, and a session's receive ends
 /// when its task is cancelled, so a missing message fails the test instead of hanging it.
 private nonisolated func bounded<T: Sendable>(_ seconds: Double = 10, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
@@ -618,21 +631,58 @@ private nonisolated func bounded<T: Sendable>(_ seconds: Double = 10, _ body: @e
     }
 }
 
+/// A byte stream whose pending read fails when it is cancelled (or told to fail).
+private nonisolated final class CancellingStream: MeshByteStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: CheckedContinuation<Data?, Error>?
+    private var state = (reading: false, cancelled: false)
+    var reading: Bool { lock.withLock { state.reading } }
+    var cancelled: Bool { lock.withLock { state.cancelled } }
+
+    func send(_ data: Data) async throws {}
+    func receive() async throws -> Data? {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock {
+                pending = continuation
+                state.reading = true
+            }
+        }
+    }
+    func sendAndCancel(_ data: Data) { cancel() }
+    func cancel() {
+        lock.withLock { state.cancelled = true }
+        fail()
+    }
+    func fail() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Data?, Error>? in
+            defer { pending = nil }
+            return pending
+        }
+        continuation?.resume(throwing: POSIXError(.ECANCELED))
+    }
+}
+
 final class MeshDeviceSessionTests: XCTestCase {
-    private func hello(computer: String = F.computer) -> String {
-        #"{"type":"device_hello","versions":[1],"features":["terminals"],"member_id":"\#(F.device)","mesh_id":"\#(F.meshId)","policy_version":8,"computer":"\#(computer)"}"#
+    private func hello(computer: String = F.computer, member: String = F.device, policyVersion: Int = 8) -> String {
+        #"{"type":"device_hello","versions":[1],"features":["terminals"],"member_id":"\#(member)","mesh_id":"\#(F.meshId)","policy_version":\#(policyVersion),"computer":"\#(computer)"}"#
     }
 
-    private func credentials(proof: (any MeshDeviceKey)? = nil) throws -> MeshDeviceCredentials {
-        MeshDeviceCredentials(identity: try importIdentity(F.deviceIdentity).0, proofKey: proof)
+    private static let enclaveKey = SoftwareKey(try! P256.Signing.PrivateKey(rawRepresentation: F.otherDeviceKey))
+
+    /// The fixture device's credentials as the keychain gives them: outcome A's certificate, or B2's
+    /// with the Secure Enclave key its extension names. `enclave` is offered either way; the
+    /// certificate decides whether it signs.
+    private func credentials(b2: Bool = false, enclave: (any MeshDeviceKey)? = nil) throws -> MeshDeviceCredentials {
+        try MeshDeviceCredentials(identity: try importIdentity(b2 ? F.b2DeviceIdentity : F.deviceIdentity).0,
+                                  certificateDER: b2 ? F.b2DeviceCert : F.deviceCert, enclaveKey: enclave)
     }
 
-    private func open(_ port: UInt16, proof: (any MeshDeviceKey)? = nil, helloTimeout: Double = 15,
+    private func open(_ port: UInt16, credentials: MeshDeviceCredentials? = nil, helloTimeout: Double = 15,
                       trust: MeshDeviceTrust = trust()) async throws -> MeshDeviceSession {
         var dialer = MeshDeviceDialer()
         dialer.helloTimeout = helloTimeout
         return try await dialer.open(computer: F.computer, direct: ["127.0.0.1:\(port)"], hub: [], trust: trust,
-                                     credentials: try credentials(proof: proof), now: fixtureNow)
+                                     credentials: try credentials ?? self.credentials(), now: fixtureNow)
     }
 
     private func failure(_ body: () async throws -> MeshDeviceSession) async -> MeshDeviceDialer.Failure? {
@@ -654,6 +704,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         let session = try await open(port)
         defer { session.close() }
         XCTAssertEqual(session.hello, MeshDeviceHello(features: ["terminals"], policyVersion: 8))
+        XCTAssertTrue(session.policyIsNewer, "the hello's policy 8 is newer than the cached 7: the caller refreshes")
         XCTAssertEqual(session.route, "127.0.0.1:\(port)")
         XCTAssertEqual(server.clientCertificate, F.deviceCert, "the device presents its member certificate")
         XCTAssertNil(server.proofSignature)
@@ -682,20 +733,126 @@ final class MeshDeviceSessionTests: XCTestCase {
         XCTAssertNil(after)
     }
 
-    /// B2: the first line is the Secure Enclave key's signature over this session's exporter.
+    /// B2: the first line is the signature, by the Secure Enclave key the certificate names, over
+    /// this session's exporter.
     func testGivenB2TheDeviceShouldProveItsEnclaveKeyOverTheSessionsExporter() async throws {
-        let enclave = SoftwareKey()
-        let server = try LoopbackDeviceServer(expectProof: true, respond: .session(hello: hello()))
+        let server = try LoopbackDeviceServer(expectProof: true, respond: .session(hello: hello(member: F.otherDevice)))
         let port = try await server.start()
         defer { server.stop() }
-        let session = try await open(port, proof: enclave)
+        let session = try await open(port, credentials: try credentials(b2: true, enclave: Self.enclaveKey),
+                                     trust: trust(member: F.otherDevice))
         defer { session.close() }
+        XCTAssertEqual(server.clientCertificate, F.b2DeviceCert)
+        guard case let .present(spki)? = X509(der: try XCTUnwrap(server.clientCertificate))?.enclave else {
+            return XCTFail("the B2 certificate names its Secure Enclave key")
+        }
         let exporter = try XCTUnwrap(server.exporter)
         XCTAssertEqual(exporter.count, 32)
-        let signature = try XCTUnwrap(server.proofSignature)
-        let parsed = try P256.Signing.ECDSASignature(derRepresentation: signature)
-        XCTAssertTrue(enclave.key.publicKey.isValidSignature(parsed, for: exporter), "both ends derive the same exporter")
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: try XCTUnwrap(server.proofSignature))
+        XCTAssertTrue(try P256.Signing.PublicKey(derRepresentation: spki).isValidSignature(signature, for: exporter),
+                      "checked as the computer does: against the key in the certificate, over its own exporter")
         XCTAssertNotNil(server.request, "the upgrade follows the proof")
+    }
+
+    /// Review 1: an outcome A certificate sends no proof, whatever key or setting is around: the
+    /// device that enrolled under A and then had `mesh.keyProvider` set to b2 still reaches the bridge.
+    func testGivenAnOutcomeACertificateNoProofIsSentEvenWithAnEnclaveKeyAtHand() async throws {
+        let server = try LoopbackDeviceServer(respond: .session(hello: hello()))
+        let port = try await server.start()
+        defer { server.stop() }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "pu.test.\(UUID().uuidString)"))
+        MeshKeyProvider.set(.enclaveProof, defaults)
+        let session = try await open(port, credentials: try credentials(b2: false, enclave: Self.enclaveKey))
+        defer { session.close() }
+        XCTAssertNil(server.proofSignature)
+        XCTAssertTrue(try XCTUnwrap(server.request).hasPrefix("GET /v1 HTTP/1.1"), "nothing ahead of the upgrade")
+        XCTAssertTrue(session.policyIsNewer)
+    }
+
+    /// Review 1, the other way: a B2 certificate never dials without its proof, and never with
+    /// another Secure Enclave key.
+    func testGivenAB2CertificateTheCredentialsNeedItsOwnEnclaveKey() throws {
+        XCTAssertNil(try credentials().proofKey)
+        XCTAssertNil(try credentials(enclave: Self.enclaveKey).proofKey)
+        XCTAssertNotNil(try credentials(b2: true, enclave: Self.enclaveKey).proofKey)
+        XCTAssertThrowsError(try credentials(b2: true)) {
+            XCTAssertEqual($0 as? MeshDeviceCredentials.Failure, .noEnclaveKey)
+        }
+        XCTAssertThrowsError(try credentials(b2: true, enclave: SoftwareKey())) {
+            XCTAssertEqual($0 as? MeshDeviceCredentials.Failure, .enclaveMismatch)
+        }
+        let identity = try importIdentity(F.deviceIdentity).0
+        XCTAssertThrowsError(try MeshDeviceCredentials(identity: identity, certificateDER: F.b2MalformedCert, enclaveKey: Self.enclaveKey)) {
+            XCTAssertEqual($0 as? MeshDeviceCredentials.Failure, .malformedCertificate)
+        }
+    }
+
+    /// Review 2: cancelling a dial after the handshake (waiting for the 101 here) is a cancellation,
+    /// not a failed route.
+    func testGivenADialCancelledDuringTheUpgradeShouldThrowCancellation() async throws {
+        let server = try LoopbackDeviceServer(respond: .silent)
+        let port = try await server.start()
+        defer { server.stop() }
+        let dial = Task { try await open(port) }
+        try await waitFor { server.request != nil }
+        dial.cancel()
+        do {
+            let session = try await bounded(5) { try await dial.value }
+            session.close()
+            XCTFail("a cancelled dial opened a session")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("a cancelled dial reported \(error)")
+        }
+    }
+
+    /// Review 3, over a transport whose cancelled read fails (as `NWConnection` can over a real
+    /// network with ECANCELED): the cancelled read still ends with nil, not that error.
+    func testGivenACancelledReadWhoseTransportFailsShouldReturnNil() async throws {
+        let bytes = CancellingStream()
+        let session = MeshDeviceSession(bytes: bytes, route: "test")
+        let reader = Task { try await session.receive() }
+        try await waitFor { bytes.reading }
+        reader.cancel()
+        do {
+            let ended = try await bounded(5) { try await reader.value }
+            XCTAssertNil(ended)
+        } catch {
+            XCTFail("a cancelled read threw \(error)")
+        }
+        XCTAssertTrue(bytes.cancelled)
+        // A transport error on a session nobody closed is still an error.
+        let failing = CancellingStream()
+        let open = MeshDeviceSession(bytes: failing, route: "test")
+        let pending = Task { try await open.receive() }
+        try await waitFor { failing.reading }
+        failing.fail()
+        do {
+            _ = try await bounded(5) { try await pending.value }
+            XCTFail("a transport error on an open session was swallowed")
+        } catch is TimedOut {
+            XCTFail("timed out")
+        } catch {}
+    }
+
+    /// Review 3: a cancelled read ends with nil even when the bridge never answers the close, so the
+    /// read under it is cut off by the connection's own cancel.
+    func testGivenACancelledReadAndASilentBridgeShouldReturnNil() async throws {
+        let server = try LoopbackDeviceServer(answersClose: false, respond: .session(hello: hello()))
+        let port = try await server.start()
+        defer { server.stop() }
+        let session = try await open(port)
+        let reader = Task { try await session.receive() }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        reader.cancel()
+        do {
+            let ended = try await bounded(5) { try await reader.value }
+            XCTAssertNil(ended, "a cancelled read ends the session")
+        } catch {
+            XCTFail("a cancelled read threw \(error)")
+        }
+        let after = try await bounded(5) { try await session.receive() }
+        XCTAssertNil(after)
     }
 
     func testGivenTheBridgeIsBusyTheDeviceShouldBeToldToTryLater() async throws {
@@ -704,6 +861,15 @@ final class MeshDeviceSessionTests: XCTestCase {
         defer { server.stop() }
         let result = await failure { try await open(port) }
         XCTAssertEqual(result, .busy)
+    }
+
+    func testGivenTheCachedPolicyIsCurrentNoRefreshIsAsked() async throws {
+        let server = try LoopbackDeviceServer(respond: .session(hello: hello(policyVersion: 7)))
+        let port = try await server.start()
+        defer { server.stop() }
+        let session = try await open(port)
+        defer { session.close() }
+        XCTAssertFalse(session.policyIsNewer)
     }
 
     func testGivenAHelloForAnotherComputerTheSessionShouldEnd() async throws {
