@@ -141,10 +141,9 @@ pub async fn run(
     };
     // A launch through the mesh names its operation, so a retry after a
     // dropped connection gets the first answer instead of a second agent.
-    let op_id = match &at_member {
-        Some(_) => Some(op_id.unwrap_or_else(|| format!("o-{}", pu_core::id::session_id()))),
-        None => None,
-    };
+    let op_id = at_member
+        .as_ref()
+        .map(|_| op_id.unwrap_or_else(|| format!("o-{}", pu_core::id::session_id())));
     let spawn = Request::Spawn {
         prefer_chat: Default::default(),
         mode,
@@ -241,7 +240,11 @@ async fn place(
     .await?;
     let identity = match output::check_response(here, false)? {
         Response::Inventory(report) => report.projects.into_iter().next().map(|p| p.identity),
-        other => return Err(CliError::Other(format!("unexpected inventory answer: {other:?}"))),
+        other => {
+            return Err(CliError::Other(format!(
+                "unexpected inventory answer: {other:?}"
+            )));
+        }
     }
     .unwrap_or_default();
     let name = crate::address::routed_member().map_or("that computer", |(_, name)| name);
@@ -268,7 +271,11 @@ async fn place(
             .filter(|p| p.identity.project_id.as_deref() == Some(project_id.as_str()))
             .map(|p| p.project_root)
             .collect(),
-        other => return Err(CliError::Other(format!("unexpected inventory answer: {other:?}"))),
+        other => {
+            return Err(CliError::Other(format!(
+                "unexpected inventory answer: {other:?}"
+            )));
+        }
     };
     let Some(root) = checkouts.first().cloned() else {
         let url = identity.remote_url.as_deref().unwrap_or("<remote>");
@@ -278,7 +285,10 @@ async fn place(
         )));
     };
     if checkouts.len() > 1 {
-        eprintln!("{name} has this project at {}; using {root}", checkouts.join(", "));
+        eprintln!(
+            "{name} has this project at {}; using {root}",
+            checkouts.join(", ")
+        );
     }
     if !new_worktree || fetch_base.fetch || fetch_base.allow_local_base {
         return Ok(Placed {

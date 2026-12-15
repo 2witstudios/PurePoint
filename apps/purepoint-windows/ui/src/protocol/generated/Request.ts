@@ -153,6 +153,21 @@ export type Request =
        * `WorktreeFetchFailed`: branch from the local base without fetching.
        */
       allow_local_base?: boolean;
+      /**
+       * Start the new worktree at exactly this commit (MESH-BRIDGE, R2
+       * source preparation): the receiver takes it from its own objects or
+       * fetches it from one of its sources (the identifying remote; later
+       * the hub mirror), verifies it, and otherwise answers
+       * `SOURCE_UNAVAILABLE` and creates nothing. Never a branch tip in
+       * its place. `base` still names the branch the worktree is based on.
+       */
+      base_commit?: string;
+      /**
+       * The caller's operation ID (C11, MESH-BRIDGE): a repeat with the
+       * same request returns the first one's answer instead of launching
+       * again; with another request it is `OP_CONFLICT`.
+       */
+      op_id?: string;
     }
   | { type: 'point_guard_conversation'; authorization: string; session: string; request: Request }
   | {
@@ -273,7 +288,15 @@ export type Request =
   | { type: 'status'; project_root: string; agent_id?: string | null }
   | { type: 'kill'; project_root: string; target: KillTarget; exclude?: Array<string> }
   | { type: 'suspend'; project_root: string; target: SuspendTarget }
-  | { type: 'resume'; project_root: string; agent_id: string }
+  | {
+      type: 'resume';
+      project_root: string;
+      agent_id: string;
+      /**
+       * The caller's operation ID, as on `Spawn` (MESH-BRIDGE).
+       */
+      op_id?: string;
+    }
   | { type: 'logs'; agent_id: string; tail?: number }
   | { type: 'spawn_shell'; cwd: string }
   | { type: 'attach'; agent_id: string; replay?: Replay | null; client_id?: string | null }
@@ -504,6 +527,7 @@ export type Request =
   | { type: 'mesh_join_claim'; member: string }
   | { type: 'mesh_join_deliver'; member: string; bundle?: JoinBundle | null }
   | { type: 'mesh_effective_grants'; member: string }
+  | { type: 'project_locations'; project_root: string; set_default?: string }
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }

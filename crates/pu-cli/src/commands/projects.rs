@@ -196,7 +196,11 @@ pub fn location_lines(report: &pu_core::protocol::ProjectLocationsReport) -> Str
             format!("{} ({})", option.name, option.key)
         };
         let checkout = option.checkout.as_deref().unwrap_or("no checkout");
-        let spawn = if option.can_spawn { "" } else { ", no spawn grant" };
+        let spawn = if option.can_spawn {
+            ""
+        } else {
+            ", no spawn grant"
+        };
         text.push_str(&format!(
             "{mark} {place}  {}  {checkout}{spawn}\n",
             option.state

@@ -49,12 +49,12 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    fn write_default_location(&self, project_id: &str, key: &str) -> Result<(), Response> {
+    fn write_default_location(&self, project_id: &str, key: &str) -> Result<(), Box<Response>> {
         let Some(path) = self.locations_path() else {
-            return Err(Self::inventory_error(
+            return Err(Box::new(Self::inventory_error(
                 "STATE_ERROR",
                 "this daemon keeps no state to remember a location in".into(),
-            ));
+            )));
         };
         let mut all = self.read_default_locations();
         if key == LOCAL_LOCATION {
@@ -67,30 +67,40 @@ impl Engine {
         std::fs::write(&tmp, bytes)
             .and_then(|()| std::fs::rename(&tmp, &path))
             .map_err(|error| {
-                Self::inventory_error("STATE_ERROR", format!("could not save the location: {error}"))
+                Box::new(Self::inventory_error(
+                    "STATE_ERROR",
+                    format!("could not save the location: {error}"),
+                ))
             })
     }
 
     /// `local`, or the member ID `location` names (an ID or roster name)
     /// when it is another computer in the roster.
-    fn location_key(&self, location: &str) -> Result<String, Response> {
+    fn location_key(&self, location: &str) -> Result<String, Box<Response>> {
         if location == LOCAL_LOCATION {
             return Ok(LOCAL_LOCATION.into());
         }
-        let member = self.resolve_member(location).map_err(|refusal| *refusal)?;
-        let me = self.mesh_identity().ok().map(|identity| identity.me.member_id);
+        let member = self.resolve_member(location)?;
+        let me = self
+            .mesh_identity()
+            .ok()
+            .map(|identity| identity.me.member_id);
         if me.as_deref() == Some(member.as_str()) {
             return Ok(LOCAL_LOCATION.into());
         }
         let computer = self
             .mesh_policy()
-            .and_then(|policy| policy.member(&member).map(|entry| entry.kind == MemberKind::Computer))
+            .and_then(|policy| {
+                policy
+                    .member(&member)
+                    .map(|entry| entry.kind == MemberKind::Computer)
+            })
             .unwrap_or(false);
         if !computer {
-            return Err(Self::inventory_error(
+            return Err(Box::new(Self::inventory_error(
                 "INVALID_ARGUMENT",
                 format!("{location} is a device, not a computer: it runs no worktrees"),
-            ));
+            )));
         }
         Ok(member)
     }
@@ -111,10 +121,10 @@ impl Engine {
             };
             let key = match self.location_key(&location) {
                 Ok(key) => key,
-                Err(error) => return error,
+                Err(error) => return *error,
             };
             if let Err(error) = self.write_default_location(id, &key) {
-                return error;
+                return *error;
             }
         }
         let mut locations = vec![LocationOption {
@@ -177,7 +187,9 @@ impl Engine {
                         report
                             .projects
                             .into_iter()
-                            .find(|project| project.identity.project_id.as_deref() == Some(project_id))
+                            .find(|project| {
+                                project.identity.project_id.as_deref() == Some(project_id)
+                            })
                             .map(|project| project.project_root),
                     ),
                     Ok(Ok(Response::Error { code, .. })) => (state_of(&code), None),

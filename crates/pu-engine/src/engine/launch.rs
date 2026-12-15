@@ -100,10 +100,7 @@ impl Engine {
             OpState::Completed
         };
         let result = serde_json::to_value(&response).ok();
-        if let Err(error) = state
-            .finish_operation(&key, &op_id, settled, result)
-            .await
-        {
+        if let Err(error) = state.finish_operation(&key, &op_id, settled, result).await {
             tracing::warn!(%op_id, %error, "could not record a launch's answer");
         }
         response

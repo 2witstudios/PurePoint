@@ -74,6 +74,7 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/pu-ci
           echo $$ | sudo tee /sys/fs/cgroup/pu-ci/cgroup.procs > /dev/null
           cargo test -p pu-engine --test engine_state -- --nocapture
+          cargo test -p pu-cli --test mesh_p7_e2e given_a_remote_spawned_run -- --nocapture
 
   windows:
     name: Windows

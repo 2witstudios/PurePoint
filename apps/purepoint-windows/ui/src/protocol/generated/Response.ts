@@ -29,6 +29,7 @@ import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
+import type { ProjectLocationsReport } from './ProjectLocationsReport';
 import type { PushDeviceSummary } from './PushDeviceSummary';
 import type { ReadReport } from './ReadReport';
 import type { RecoveredRun } from './RecoveredRun';
@@ -437,6 +438,7 @@ export type Response =
       all?: boolean;
       ops: Array<EffectiveOp>;
     }
+  | ({ type: 'project_locations' } & ProjectLocationsReport)
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }

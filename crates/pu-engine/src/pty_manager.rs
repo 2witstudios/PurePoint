@@ -555,12 +555,13 @@ impl NativePtyHost {
         // Prepared before the fork: the child allocates nothing.
         #[cfg(target_os = "macos")]
         let disclaim = if config.disclaim {
-            let exec = crate::guardian::responsibility::DisclaimingExec::new().ok_or_else(|| {
-                std::io::Error::other(
-                    "this macOS refused a spawn that disclaims responsibility, so the run \
+            let exec =
+                crate::guardian::responsibility::DisclaimingExec::new().ok_or_else(|| {
+                    std::io::Error::other(
+                        "this macOS refused a spawn that disclaims responsibility, so the run \
                      could outlive the daemon",
-                )
-            })?;
+                    )
+                })?;
             Some((exec, crate::guardian::responsibility::Argv::new(&c_args)))
         } else {
             None

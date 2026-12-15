@@ -61,7 +61,11 @@ impl Engine {
     /// Make sure `project_root`'s repository holds `commit`: present
     /// already, or fetched from one of its sources and verified. Nothing is
     /// changed but the object store and remote-tracking refs.
-    pub(super) async fn obtain_commit(&self, project_root: &str, commit: &str) -> Result<(), Response> {
+    pub(super) async fn obtain_commit(
+        &self,
+        project_root: &str,
+        commit: &str,
+    ) -> Result<(), Response> {
         if !is_full_commit(commit) {
             return Err(Self::inventory_error(
                 "INVALID_ARGUMENT",
@@ -102,7 +106,14 @@ impl Engine {
             Source::Remote(remote) => {
                 // Our own fetches of this repository take turns (C6).
                 let _fetching = self.lock_repository_fetch(root).await;
-                let by_id = ["fetch", "--no-tags", "--no-write-fetch-head", "--", remote, commit];
+                let by_id = [
+                    "fetch",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--",
+                    remote,
+                    commit,
+                ];
                 if matches!(remote_git_output(&by_id, root).await, Ok(o) if o.status.success()) {
                     return Ok(());
                 }

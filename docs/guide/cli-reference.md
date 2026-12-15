@@ -106,7 +106,11 @@ pu spawn [prompt] [options]
 | `--plan` | Launch in the agent’s plan/architect mode |
 | `--no-trigger` | Disable event triggers for this agent |
 | `--trigger <name>` | Bind an idle trigger to this agent (conflicts with `--no-trigger`) |
+| `--at <location>` | Where to run: `local`, a computer in the mesh (its name or ID), or a registered SSH machine (conflicts with `--machine`) |
+| `--op-id <id>` | Repeat an earlier `--at` spawn by its operation ID: its answer comes back and nothing launches twice |
 | `--json` | Machine-readable output |
+
+With `--at <computer>` the agent runs on that computer, in its own checkout of this project (found by project ID; the project must be registered there), and needs a `spawn` grant there for this project. A new worktree starts at exactly the commit the base names here (`--base`, else the current branch), so the remote run sees what you see. That computer uses the commit if it has it, else fetches it from its own copy of the project's remote. If no source has it, the spawn is refused with `SOURCE_UNAVAILABLE` and nothing is created: push the commit first. It never falls back to a branch tip. A spawn whose connection drops is retried once. If it still gets no answer, the CLI prints the `--op-id` to repeat it with: the computer answers a repeat from its record, and starts nothing twice. Without `--at`, `pu spawn` runs here; the project's default location (see [`pu projects location`](#projects-location)) is what the apps' location picker starts from.
 
 ### Examples
 
@@ -119,7 +123,17 @@ pu spawn --root --agent terminal --command "npm run dev"
 pu spawn --template code-review --var BRANCH=main
 pu spawn --file prompt.md --name task1
 pu spawn "review code" --plan --name review
+pu spawn "fix the flaky test" --at studio --name flaky
 ```
+
+### projects location
+
+```sh
+pu projects location [--json]               # where this project's new worktrees can go
+pu projects location <local|computer>       # set the default location
+```
+
+Lists this computer first, then each computer in the mesh, with its state, its checkout of this project (by project ID), and whether this computer's grants let it spawn there. The default is kept per computer and per project. A default that is no longer listed reads as `local`.
 
 ## status
 

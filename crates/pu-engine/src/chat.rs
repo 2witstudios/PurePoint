@@ -4870,8 +4870,7 @@ pub(crate) fn agent_command(
     // macOS: start through the daemon's trampoline, which becomes the program
     // in place, responsible for itself (C14 Rev 2.2.6).
     #[cfg(target_os = "macos")]
-    if disclaim && let Some(trampoline) = crate::guardian::responsibility::trampoline()
-    {
+    if disclaim && let Some(trampoline) = crate::guardian::responsibility::trampoline() {
         let mut cmd = Command::new(trampoline);
         cmd.args(["responsible-exec", "--"]).arg(program).args(args);
         return Ok(cmd);

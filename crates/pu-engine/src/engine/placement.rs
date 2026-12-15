@@ -398,7 +398,10 @@ impl Engine {
     /// Serializes PurePoint's base fetches of the repository at `root`,
     /// keyed by its git common dir so linked checkouts of one repository
     /// share the lock (their remote-tracking refs are shared).
-    pub(super) async fn lock_repository_fetch(&self, root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn lock_repository_fetch(
+        &self,
+        root: &Path,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
         let key = local_git(
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             root,
