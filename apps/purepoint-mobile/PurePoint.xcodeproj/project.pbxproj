@@ -112,6 +112,7 @@
 		FBAD02122F80000000000000 /* Neon in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01122F80000000000000 /* Neon */; };
 		FBAD020C2F80000000000000 /* TreeSitterYAML in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD010C2F80000000000000 /* TreeSitterYAML */; };
 		CC0500000000000000000002 /* ManagedChatAcceptanceFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500000000000000000001 /* ManagedChatAcceptanceFixture.swift */; };
+		CC0800000000000000000114 /* MeshJoinScanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000014 /* MeshJoinScanTests.swift */; };
 		CC0500000000000000000004 /* ManagedChatHeaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500000000000000000003 /* ManagedChatHeaderTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -218,6 +219,7 @@
 		C35201020000000000000004 /* SyntaxHighlightManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SyntaxHighlightManager.swift"; path = "../purepoint-macos/purepoint-macos/Services/SyntaxHighlightManager.swift"; sourceTree = SOURCE_ROOT; };
 		C35201020000000000000005 /* EditorTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EditorTheme.swift"; path = "../purepoint-macos/purepoint-macos/Theme/EditorTheme.swift"; sourceTree = SOURCE_ROOT; };
 		CC0500000000000000000001 /* ManagedChatAcceptanceFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManagedChatAcceptanceFixture.swift; sourceTree = "<group>"; };
+		CC0800000000000000000014 /* MeshJoinScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshJoinScanTests.swift; sourceTree = "<group>"; };
 		CC0500000000000000000003 /* ManagedChatHeaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManagedChatHeaderTests.swift; sourceTree = "<group>"; };
 		CC0500000000000000000006 /* PurePointUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PurePointUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -390,7 +392,7 @@
 		};
 		CC0500000000000000000005 /* PurePointUITests */ = {
 			isa = PBXGroup;
-			children = (CC0500000000000000000003 /* ManagedChatHeaderTests.swift */,);
+			children = (CC0500000000000000000003 /* ManagedChatHeaderTests.swift */, CC0800000000000000000014 /* MeshJoinScanTests.swift */,);
 			path = PurePointUITests;
 			sourceTree = "<group>";
 		};
@@ -653,7 +655,7 @@
 		CC0500000000000000000008 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (CC0500000000000000000004 /* ManagedChatHeaderTests.swift in Sources */,);
+			files = (CC0500000000000000000004 /* ManagedChatHeaderTests.swift in Sources */, CC0800000000000000000114 /* MeshJoinScanTests.swift in Sources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */

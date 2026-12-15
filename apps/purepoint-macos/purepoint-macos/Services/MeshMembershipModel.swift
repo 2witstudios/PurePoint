@@ -30,22 +30,28 @@ import Foundation
 
     private let store: any MeshMembershipStore
     private let enrollStore: any MeshEnrollStateStore
-    private let keychain: MeshDeviceKeychain
+    private let keychain: any MeshDeviceKeyStore
+    private let transport: any MeshEnrollTransport
+    private let clock: any MeshEnrollClock
     private let defaults: UserDefaults
     private let dialer: MeshDeviceDialer
     private var joinTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
+    private var joinCommit: MeshJoinCommit?
     private var fingerprint: String?
 
     init(store: any MeshMembershipStore = KeychainMembershipStore(),
          enrollStore: any MeshEnrollStateStore = KeychainEnrollStateStore(),
-         keychain: MeshDeviceKeychain = MeshDeviceKeychain(), defaults: UserDefaults = .standard,
-         dialer: MeshDeviceDialer = MeshDeviceDialer()) {
+         keychain: any MeshDeviceKeyStore = MeshDeviceKeychain(), defaults: UserDefaults = .standard,
+         dialer: MeshDeviceDialer = MeshDeviceDialer(), transport: any MeshEnrollTransport = NetworkEnrollTransport(),
+         clock: any MeshEnrollClock = SystemEnrollClock()) {
         self.store = store
         self.enrollStore = enrollStore
         self.keychain = keychain
         self.defaults = defaults
         self.dialer = dialer
+        self.transport = transport
+        self.clock = clock
         do { membership = try store.load() } catch { self.error = "Couldn't read this device's mesh membership: \(error)" }
     }
 
@@ -61,7 +67,8 @@ import Foundation
         let client: MeshEnrollClient?
         do {
             // The saved request is reused exactly as first sent; nothing is signed again.
-            client = try MeshEnrollClient.resuming(signer: ResumedJoinSigner(), stateStore: enrollStore)
+            client = try MeshEnrollClient.resuming(signer: ResumedJoinSigner(), stateStore: enrollStore,
+                                                   transport: transport, clock: clock)
         } catch {
             self.error = "Couldn't resume the waiting join: \(error)"
             return
@@ -81,21 +88,30 @@ import Foundation
             phase = .ended(Self.keyMessage(error))
             return
         }
-        run(MeshEnrollClient(invite: invite, name: name, signer: keys.joinSigner, stateStore: enrollStore), invite: invite)
+        run(MeshEnrollClient(invite: invite, name: name, signer: keys.joinSigner, stateStore: enrollStore,
+                             transport: transport, clock: clock), invite: invite)
     }
 
     /// Stops waiting and forgets the join: the computer keeps it until it expires, but this
-    /// device can't take its answer any more.
+    /// device can't take its answer any more. An approval already stored is the membership, and
+    /// keeps its keys (it is only its `join_received` that hadn't gone yet).
     func cancelJoin() {
         guard membership == nil else { return }
+        let approved = joinCommit?.cancel() ?? false
+        joinCommit = nil
         joinTask?.cancel()
         joinTask = nil
         eventTask?.cancel()
         eventTask = nil
         try? enrollStore.clear()
+        joiningComputer = nil
+        if approved {
+            do { membership = try store.load() } catch { self.error = "Joined, but couldn't read the membership back: \(error)" }
+            phase = .approved
+            return
+        }
         keychain.remove()
         phase = .idle
-        joiningComputer = nil
     }
 
     /// Dismisses a finished join's outcome.
@@ -137,6 +153,9 @@ import Foundation
         phase = .dialing(redial: false)
         fingerprint = nil
         let store = store, keychain = keychain
+        // The approval's storing and Stop waiting exclude each other (see `MeshJoinCommit`).
+        let commit = MeshJoinCommit()
+        joinCommit = commit
         // The client reports from its own task; its events reach the screen in order through this.
         let (events, sink) = AsyncStream.makeStream(of: MeshEnrollClient.Event.self)
         eventTask?.cancel()
@@ -148,8 +167,10 @@ import Foundation
             do {
                 outcome = .success(try await client.run(store: { enrollment in
                     let membership = MeshMembership(enrollment: enrollment, invite: invite)
-                    try keychain.storeCertificate(enrollment.memberCertDER)
-                    try store.save(membership)
+                    try commit.commit {
+                        try keychain.storeCertificate(enrollment.memberCertDER)
+                        try store.save(membership)
+                    }
                 }, onEvent: { sink.yield($0) }))
             } catch {
                 outcome = .failure(error)
@@ -173,6 +194,7 @@ import Foundation
 
     private func finish(_ outcome: Result<MeshEnrollClient.Outcome, Error>) {
         joinTask = nil
+        joinCommit = nil
         switch outcome {
         case .success(.approved):
             do { membership = try store.load() } catch { self.error = "Joined, but couldn't read the membership back: \(error)" }
@@ -201,6 +223,33 @@ import Foundation
             return "This device has no Secure Enclave, so it can't hold a mesh identity."
         }
         return "Couldn't make this device's keys: \(error)"
+    }
+}
+
+/// When a join's approval becomes the membership, kept apart from Stop waiting. Either the approval
+/// is stored whole (certificate, then membership) and stays, keys and all, or the join was
+/// cancelled first and nothing is stored, so its keys can go. A cancel waits for a store under way.
+nonisolated final class MeshJoinCommit: @unchecked Sendable {
+    struct Cancelled: Error {}
+    private let lock = NSLock()
+    private var state = (committed: false, cancelled: false)
+
+    /// Runs `store` unless the join was cancelled, and marks the approval stored once it returns.
+    func commit(_ store: () throws -> Void) throws {
+        try lock.withLock {
+            guard !state.cancelled else { throw Cancelled() }
+            try store()
+            state.committed = true
+        }
+    }
+
+    /// Cancels the join unless its approval is stored; true when it was.
+    func cancel() -> Bool {
+        lock.withLock {
+            if state.committed { return true }
+            state.cancelled = true
+            return false
+        }
     }
 }
 

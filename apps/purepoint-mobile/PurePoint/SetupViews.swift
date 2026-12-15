@@ -78,6 +78,8 @@ struct ConnectionView: View {
     @ObservedObject var mesh: PhoneMesh
     @ObservedObject var membership: MeshMembershipModel
     @State private var joining: MeshJoinTarget?
+    /// The join the scanner read; its sheet opens once the scanner's sheet has closed.
+    @State private var afterScanner: MeshJoinTarget?
     init(model: ChatModel, mesh: PhoneMesh) {
         self.model = model; self.mesh = mesh; membership = mesh.membership
     }
@@ -169,9 +171,12 @@ struct ConnectionView: View {
             } message: {
                 Text("Choose a name to recognize this computer on your iPhone. Up to 60 characters.")
             }
-            .sheet(isPresented: $showScanner) {
+            .sheet(isPresented: $showScanner, onDismiss: {
+                // One sheet can't present while another is dismissing; present the join after.
+                if let next = afterScanner { afterScanner = nil; joining = next }
+            }) {
                 PairingScannerView { scan in
-                    showScanner = false; accept(scan)
+                    showScanner = false; accept(scan, scanned: true)
                 }
             }
             .sheet(item: $joining) { target in
@@ -188,7 +193,7 @@ struct ConnectionView: View {
         case .failure(let failure): model.pairingError = failure.message
         }
     }
-    @MainActor private func accept(_ scan: PhoneScan) {
+    @MainActor private func accept(_ scan: PhoneScan, scanned: Bool = false) {
         switch scan {
         case .pairing(let code): model.pair(code)
         case .meshInvite(let invite):
@@ -196,8 +201,11 @@ struct ConnectionView: View {
                 model.pairingError = "This iPhone is already in a mesh. Leave it first to join another."
                 return
             }
-            guard !membership.isJoining else { joining = MeshJoinTarget(invite: nil); return }
-            membership.acknowledge(); model.pairingError = nil; joining = MeshJoinTarget(invite: invite)
+            model.pairingError = nil
+            // A join already under way is shown, not replaced.
+            let target = MeshJoinTarget(invite: membership.isJoining ? nil : invite)
+            membership.acknowledge()
+            if scanned { afterScanner = target } else { joining = target }
         }
     }
     @MainActor private func pasteFromClipboard() {
@@ -205,6 +213,10 @@ struct ConnectionView: View {
         pairPasted(text)
     }
     @MainActor private func openScanner() async {
+        #if DEBUG
+        // UI tests: the simulator has no camera scanner; `TestScan` stands in for it.
+        if TestScan.payload != nil { showScanner = true; return }
+        #endif
         guard DataScannerViewController.isSupported else { model.pairingError = "QR scanning is unavailable on this device. Tap Paste code or enter the code manually (including in the simulator)."; return }
         requestingCamera = true
         defer { requestingCamera = false }
@@ -221,7 +233,7 @@ private struct PairingScannerView: View {
     let onScan: (PhoneScan) -> Void
     var body: some View {
         NavigationStack {
-            QRScanner(onScan: onScan, onError: { error = $0 })
+            scanner
                 .ignoresSafeArea(edges: .bottom)
                 .overlay {
                     VStack(spacing: 0) {
@@ -240,6 +252,32 @@ private struct PairingScannerView: View {
         }
     }
 }
+
+extension PairingScannerView {
+    @ViewBuilder fileprivate var scanner: some View {
+        #if DEBUG
+        if let payload = TestScan.payload {
+            Button("Scan the test code") {
+                switch PhoneScan.read(payload, from: .scanned) {
+                case .success(let scan): onScan(scan)
+                case .failure(let failure): error = failure.message
+                }
+            }.accessibilityIdentifier("test-scan")
+        } else {
+            QRScanner(onScan: onScan, onError: { error = $0 })
+        }
+        #else
+        QRScanner(onScan: onScan, onError: { error = $0 })
+        #endif
+    }
+}
+
+#if DEBUG
+/// A QR payload a UI test gives in place of the camera (`PUREPOINT_TEST_SCAN`).
+enum TestScan {
+    static var payload: String? { ProcessInfo.processInfo.environment["PUREPOINT_TEST_SCAN"] }
+}
+#endif
 
 /// Four rounded corner brackets marking where to hold the QR code.
 private struct Viewfinder: Shape {

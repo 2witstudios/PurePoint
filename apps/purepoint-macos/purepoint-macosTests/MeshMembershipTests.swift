@@ -586,3 +586,146 @@ final class MeshMembershipModelTests: XCTestCase {
         XCTAssertEqual(model.keyMode, .enclaveProof)
     }
 }
+
+// MARK: - Joining: the approval and Stop waiting (#597 review finding 2)
+
+/// The fixture device's keys in memory, standing in for the keychain.
+private nonisolated final class MemoryKeyStore: MeshDeviceKeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private let key: any MeshDeviceKey
+    private var state = (certificate: Data?.none, removed: 0)
+    init(key: any MeshDeviceKey) { self.key = key }
+    var certificate: Data? { lock.withLock { state.certificate } }
+    var removed: Int { lock.withLock { state.removed } }
+    func freshKeys(_ provider: MeshKeyProvider) throws -> MeshDeviceKeys {
+        MeshDeviceKeys(provider: .enclaveIdentity, tlsKey: key, enclaveKey: key)
+    }
+    func credentials(certificateDER: Data) throws -> MeshDeviceCredentials { throw MeshDeviceKeychain.Failure.noIdentity }
+    func storeCertificate(_ der: Data) throws { lock.withLock { state.certificate = der } }
+    func remove() { lock.withLock { state = (nil, state.removed + 1) } }
+}
+
+/// One `pu-enroll/1` session that answers the join with an approval, then holds the device's
+/// `join_received` until released: the moment after the approval is stored and before the join
+/// ends, when the screen still offers Stop waiting.
+private nonisolated final class ApprovingTransport: MeshEnrollTransport, MeshEnrollStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String]
+    private var closed = false
+    private var waiting: [CheckedContinuation<Data?, Error>] = []
+    private let release = AsyncStream<Void>.makeStream()
+    private(set) var acknowledging = false
+
+    init(reply: String?) { lines = reply.map { [$0] } ?? [] }
+
+    func open(invite: MeshInvite, now: Int64, redialHint: String?, preferredRoute: String?) async throws -> any MeshEnrollStream { self }
+
+    func send(_ data: Data) async throws {
+        guard String(decoding: data, as: UTF8.self).contains("join_received") else { return }
+        lock.withLock { acknowledging = true }
+        for await _ in release.stream { break }
+    }
+
+    func receiveLine() async throws -> Data? {
+        if let line = lock.withLock({ lines.isEmpty ? nil : lines.removeFirst() }) { return Data(line.utf8) }
+        return try await withCheckedThrowingContinuation { continuation in
+            let done = lock.withLock { () -> Bool in
+                if closed { return true }
+                waiting.append(continuation)
+                return false
+            }
+            if done { continuation.resume(returning: nil) }
+        }
+    }
+
+    func close() {
+        let pending = lock.withLock { () -> [CheckedContinuation<Data?, Error>] in
+            closed = true
+            defer { waiting = [] }
+            return waiting
+        }
+        pending.forEach { $0.resume(returning: nil) }
+    }
+
+    func finishAcknowledging() { release.continuation.finish() }
+}
+
+/// The fixture's time; a keep-alive wait lasts until cancelled.
+private nonisolated struct FixedClock: MeshEnrollClock {
+    func now() -> Int64 { MeshEnrollTestKit.now }
+    func sleep(seconds: Double) async throws {
+        if seconds >= 60 { try await Task.sleep(nanoseconds: 600_000_000_000) }
+    }
+}
+
+@MainActor
+final class MeshMembershipJoinTests: XCTestCase {
+    private func model(_ transport: ApprovingTransport, store: MemoryMembershipStore, keys: MemoryKeyStore) -> MeshMembershipModel {
+        MeshMembershipModel(store: store, enrollStore: MemoryEnrollStore(), keychain: keys, transport: transport, clock: FixedClock())
+    }
+
+    func testGivenAnApprovalTheJoinShouldStoreTheMembershipAndKeepTheKeys() async throws {
+        let transport = ApprovingTransport(reply: try MeshEnrollTestKit.approvalLine())
+        let store = MemoryMembershipStore(), keys = MemoryKeyStore(key: try MeshEnrollTestKit.softwareDeviceKey())
+        let model = model(transport, store: store, keys: keys)
+        model.join(invite: MeshEnrollTestKit.meshInvite(), name: "iphone")
+        try await waitUntil { transport.acknowledging }
+        transport.finishAcknowledging()
+        try await waitUntil { model.phase == .approved }
+        XCTAssertEqual(model.membership?.memberID, F.device)
+        XCTAssertEqual(store.stored, model.membership)
+        XCTAssertEqual(keys.certificate, F.deviceCert)
+        XCTAssertEqual(keys.removed, 0, "an approved join removes no keys")
+    }
+
+    func testGivenStopWaitingAfterTheApprovalIsStoredTheMembershipShouldKeepItsKeys() async throws {
+        let transport = ApprovingTransport(reply: try MeshEnrollTestKit.approvalLine())
+        let store = MemoryMembershipStore(), keys = MemoryKeyStore(key: try MeshEnrollTestKit.softwareDeviceKey())
+        let model = model(transport, store: store, keys: keys)
+        model.join(invite: MeshEnrollTestKit.meshInvite(), name: "iphone")
+        // Stored, and the join_received still on its way: the screen still offers Stop waiting.
+        try await waitUntil { transport.acknowledging }
+        XCTAssertTrue(model.isJoining)
+        let removedBefore = keys.removed
+        model.cancelJoin()
+        XCTAssertEqual(keys.removed, removedBefore, "the approved device's keys stay")
+        XCTAssertEqual(keys.certificate, F.deviceCert)
+        XCTAssertNotNil(store.stored)
+        XCTAssertEqual(model.membership, store.stored, "the device is the member it was approved as")
+        XCTAssertEqual(model.phase, .approved)
+        XCTAssertFalse(model.isJoining)
+        transport.finishAcknowledging()
+    }
+
+    func testGivenStopWaitingBeforeAnyApprovalTheKeysShouldGo() async throws {
+        let transport = ApprovingTransport(reply: nil)
+        let store = MemoryMembershipStore(), keys = MemoryKeyStore(key: try MeshEnrollTestKit.softwareDeviceKey())
+        let model = model(transport, store: store, keys: keys)
+        model.join(invite: MeshEnrollTestKit.meshInvite(), name: "iphone")
+        XCTAssertTrue(model.isJoining)
+        let removedBefore = keys.removed
+        model.cancelJoin()
+        XCTAssertEqual(keys.removed, removedBefore + 1)
+        XCTAssertNil(model.membership)
+        XCTAssertNil(store.stored)
+        XCTAssertEqual(model.phase, .idle)
+    }
+
+    func testGivenAStopWaitingFirstALateApprovalShouldNotBeStored() async throws {
+        let gate = MeshJoinCommit()
+        XCTAssertFalse(gate.cancel(), "nothing committed yet")
+        XCTAssertThrowsError(try gate.commit { XCTFail("a cancelled join stores nothing") })
+        let committed = MeshJoinCommit()
+        try committed.commit {}
+        XCTAssertTrue(committed.cancel(), "a committed join stays committed")
+    }
+}
+
+/// The enrolment state in memory.
+private nonisolated final class MemoryEnrollStore: MeshEnrollStateStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: MeshEnrollState?
+    func load() throws -> MeshEnrollState? { lock.withLock { value } }
+    func save(_ state: MeshEnrollState) throws { lock.withLock { value = state } }
+    func clear() throws { lock.withLock { value = nil } }
+}

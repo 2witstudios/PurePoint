@@ -133,6 +133,16 @@ nonisolated struct MeshDeviceKeychain: Sendable {
     }
 }
 
+/// What the membership model needs of the device's keys: the keychain in the apps, memory in tests.
+nonisolated protocol MeshDeviceKeyStore: Sendable {
+    func freshKeys(_ provider: MeshKeyProvider) throws -> MeshDeviceKeys
+    func credentials(certificateDER: Data) throws -> MeshDeviceCredentials
+    func storeCertificate(_ der: Data) throws
+    func remove()
+}
+
+extension MeshDeviceKeychain: MeshDeviceKeyStore {}
+
 // MARK: - The dial
 
 /// Opens `pu-device/1` sessions to one computer at a time (C45).

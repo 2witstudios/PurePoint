@@ -1307,3 +1307,16 @@ final class MeshEnrollNetworkTests: XCTestCase {
         XCTAssertTrue(server.lines.isEmpty)
     }
 }
+
+// MARK: - For other suites
+
+/// What other suites need to run a join against this file's fixtures: the invite, an approval
+/// signed by the fixture root, and the fixture device's key in software.
+enum MeshEnrollTestKit {
+    static let now = fixtureNow
+    static func meshInvite() -> MeshInvite { invite() }
+    static func approvalLine() throws -> String { try approvedLine(envelope: try envelope()) }
+    static func softwareDeviceKey() throws -> any MeshDeviceKey {
+        SoftwareDeviceKey(key: try P256.Signing.PrivateKey(rawRepresentation: F.deviceKey))
+    }
+}

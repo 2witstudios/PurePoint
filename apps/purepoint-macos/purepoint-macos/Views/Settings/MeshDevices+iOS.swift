@@ -209,6 +209,8 @@ struct MeshInviteEntry: View {
     @State private var requestingCamera = false
     @State private var joining: MeshInvite?
     @State private var showJoin = false
+    /// An invite the scanner read; its join sheet opens once the scanner's sheet has closed.
+    @State private var afterScanner: MeshInvite?
     @State private var error: String?
 
     var body: some View {
@@ -233,13 +235,16 @@ struct MeshInviteEntry: View {
             }
         }
         .padding(20)
-        .sheet(isPresented: $showScanner) {
+        .sheet(isPresented: $showScanner, onDismiss: {
+            // One sheet can't present while another is dismissing; present the join after.
+            if let invite = afterScanner { afterScanner = nil; accept(invite) }
+        }) {
             DeviceQRScanner(title: "Scan a mesh invite") { payload in
                 switch MeshInvite.parse(payload, now: Int64(Date().timeIntervalSince1970)) {
                 case let .failure(refusal): return refusal.message
                 case let .success(invite):
+                    afterScanner = invite
                     showScanner = false
-                    accept(invite)
                     return nil
                 }
             }
