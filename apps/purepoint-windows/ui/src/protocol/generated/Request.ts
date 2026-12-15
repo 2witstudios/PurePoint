@@ -13,6 +13,8 @@ import type { InventoryKind } from './InventoryKind';
 import type { JoinBundle } from './JoinBundle';
 import type { KillTarget } from './KillTarget';
 import type { Mention } from './Mention';
+import type { ProjectSettings } from './ProjectSettings';
+import type { ProjectSettingsChange } from './ProjectSettingsChange';
 import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
@@ -503,6 +505,10 @@ export type Request =
   | { type: 'mesh_join_announce'; member_id: string; name: string; at: number; expires_at: number }
   | { type: 'mesh_join_claim'; member: string }
   | { type: 'mesh_join_deliver'; member: string; bundle?: JoinBundle | null }
+  | { type: 'project_settings_update'; change: ProjectSettingsChange }
+  | { type: 'mesh_project_settings_get' }
+  | { type: 'mesh_project_settings_update'; change: ProjectSettingsChange }
+  | { type: 'mesh_project_settings_push'; settings: ProjectSettings }
   | { type: 'mesh_effective_grants'; member: string }
   | { type: 'bind_device_session'; session: string }
   | { type: 'check_grant'; op: string; project_id?: string | null; any_project?: boolean }

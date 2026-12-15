@@ -858,6 +858,9 @@ pub(crate) async fn upkeep(engine: std::sync::Weak<Engine>) {
         sweep(&engine);
         engine.mesh_pending_changed();
         engine.announce_held_joins();
+        // The hub's project settings, for a computer that was away when it
+        // pushed them (MESH-PROJ.6).
+        engine.project_settings_sync().await;
     }
 }
 

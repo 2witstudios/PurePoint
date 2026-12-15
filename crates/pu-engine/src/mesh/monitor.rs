@@ -37,7 +37,8 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt as _;
 use pu_core::mesh::reach::State;
 use pu_core::protocol::{
-    MeshDeviceSession, MeshFrame, MeshMemberError, MeshMemberState, PendingDevice, Response,
+    MeshDeviceSession, MeshFrame, MeshMemberError, MeshMemberState, PendingDevice, ProjectSettings,
+    Response,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
@@ -64,6 +65,8 @@ struct Inner {
     pending: Vec<PendingDevice>,
     /// This computer's device sessions (ruling 33), as last told.
     device_sessions: Vec<MeshDeviceSession>,
+    /// The project settings this computer serves (MESH-PROJ.6).
+    project_settings: ProjectSettings,
     subscribers: usize,
     /// When the last subscriber left.
     idle_since: Option<Instant>,
@@ -81,6 +84,8 @@ pub enum Change {
     Pending(Vec<PendingDevice>),
     /// The whole list of this computer's device sessions, changed.
     DeviceSessions(Vec<MeshDeviceSession>),
+    /// The whole project settings document, changed (MESH-PROJ.6).
+    ProjectSettings(Box<ProjectSettings>),
 }
 
 /// The mesh monitor an engine keeps.
@@ -114,6 +119,8 @@ pub struct Subscription {
     pub pending: Vec<PendingDevice>,
     /// This computer's device sessions when it opened (ruling 33).
     pub device_sessions: Vec<MeshDeviceSession>,
+    /// The project settings when it opened (MESH-PROJ.6).
+    pub project_settings: ProjectSettings,
     pub events: broadcast::Receiver<Change>,
     monitor: Arc<Monitor>,
 }
@@ -123,14 +130,19 @@ impl Subscription {
     /// computers were dropped.
     pub fn resnapshot(&mut self) -> MeshFrame {
         self.events = self.monitor.events.subscribe();
-        let (pending, device_sessions) = {
+        let (pending, device_sessions, project_settings) = {
             let inner = self.monitor.lock();
-            (inner.pending.clone(), inner.device_sessions.clone())
+            (
+                inner.pending.clone(),
+                inner.device_sessions.clone(),
+                inner.project_settings.clone(),
+            )
         };
         MeshFrame::Snapshot {
             members: self.monitor.snapshot(),
             pending,
             device_sessions,
+            project_settings,
         }
     }
 
@@ -143,6 +155,9 @@ impl Subscription {
             Ok(Change::Entry(entry)) => Some(MeshFrame::Event(entry)),
             Ok(Change::Pending(pending)) => Some(MeshFrame::Pending { pending }),
             Ok(Change::DeviceSessions(sessions)) => Some(MeshFrame::DeviceSessions { sessions }),
+            Ok(Change::ProjectSettings(settings)) => Some(MeshFrame::ProjectSettings {
+                settings: *settings,
+            }),
             Ok(Change::Reset) | Err(RecvError::Lagged(_)) => Some(self.resnapshot()),
             Err(RecvError::Closed) => None,
         }
@@ -210,9 +225,13 @@ impl Monitor {
         // Listen before the snapshot is read, so no change falls between.
         let events = self.events.subscribe();
         let snapshot = self.snapshot();
-        let (pending, device_sessions) = {
+        let (pending, device_sessions, project_settings) = {
             let inner = self.lock();
-            (inner.pending.clone(), inner.device_sessions.clone())
+            (
+                inner.pending.clone(),
+                inner.device_sessions.clone(),
+                inner.project_settings.clone(),
+            )
         };
         if start {
             tokio::spawn(run(self.clone(), Arc::downgrade(engine)));
@@ -225,6 +244,7 @@ impl Monitor {
             snapshot,
             pending,
             device_sessions,
+            project_settings,
             events,
             monitor: self.clone(),
         }
@@ -250,6 +270,19 @@ impl Monitor {
         }
         inner.pending = pending.clone();
         let _ = self.events.send(Change::Pending(pending));
+    }
+
+    /// The project settings now: subscribers hear the whole document when
+    /// it differs from the last one told (MESH-PROJ.6).
+    pub fn set_project_settings(&self, settings: &ProjectSettings) {
+        let mut inner = self.lock();
+        if inner.project_settings == *settings {
+            return;
+        }
+        inner.project_settings = settings.clone();
+        let _ = self
+            .events
+            .send(Change::ProjectSettings(Box::new(settings.clone())));
     }
 
     /// Record `entry`, keeping `since` while the state is unchanged, and

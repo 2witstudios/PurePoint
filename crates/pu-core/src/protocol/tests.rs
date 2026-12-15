@@ -3504,20 +3504,24 @@ fn given_device_sessions_frames_should_have_ruling_33s_wire() {
              "since": 1_797_000_000, "address": "127.0.0.1:50000", "via_hub": true},
         ]})
     );
-    let older: MeshFrame =
-        serde_json::from_str(r#"{"type":"snapshot","members":[],"pending":[]}"#).unwrap();
+    let older: MeshFrame = serde_json::from_str(
+        r#"{"type":"snapshot","members":[],"pending":[],"project_settings":{"version":0}}"#,
+    )
+    .unwrap();
     assert_eq!(
         older,
         MeshFrame::Snapshot {
             members: vec![],
             pending: vec![],
             device_sessions: vec![],
+            project_settings: Default::default(),
         }
     );
     let snapshot = MeshFrame::Snapshot {
         members: vec![],
         pending: vec![],
         device_sessions: vec![row(false)],
+        project_settings: Default::default(),
     };
     assert_eq!(
         serde_json::to_value(&snapshot).unwrap()["device_sessions"][0]["member_id"],

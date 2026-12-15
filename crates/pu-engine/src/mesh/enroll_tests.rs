@@ -801,7 +801,9 @@ async fn heard(subscription: &mut crate::mesh::monitor::Subscription) -> Vec<Str
                 ids.sort();
                 return ids;
             }
-            MeshFrame::Event(_) | MeshFrame::DeviceSessions { .. } => {}
+            MeshFrame::Event(_)
+            | MeshFrame::DeviceSessions { .. }
+            | MeshFrame::ProjectSettings { .. } => {}
         }
     }
 }
