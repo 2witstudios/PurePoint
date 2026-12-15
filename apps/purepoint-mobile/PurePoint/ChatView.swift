@@ -16,6 +16,7 @@ struct ChatView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [MobileRoute] = []
     @State private var showConnection = false
+    @State private var devicesClosed = 0
     @State private var showPhotos = false
     @State private var showFiles = false
     @State private var dialogSelection = 0
@@ -54,8 +55,8 @@ struct ChatView: View {
             }
         }
         .tint(Theme.accentText)
-        .sheet(isPresented: $showConnection, onDismiss: presentPendingDialog) { ConnectionView(model: model, mesh: mesh) }
-        .modifier(MeshComputerCover(mesh: mesh))
+        .sheet(isPresented: $showConnection, onDismiss: { devicesClosed += 1; presentPendingDialog() }) { ConnectionView(model: model, mesh: mesh) }
+        .modifier(MeshComputerCover(mesh: mesh, devicesShown: showConnection, devicesClosed: devicesClosed))
         .sheet(item: dialogBinding) { dialog in ExtensionDialogView(model: model, dialog: dialog, selection: dialogSelection) }
         .sheet(item: $actions.review, onDismiss: presentPendingDialog) { launch in LaunchStatusSheet(model: model.agentControl, actions: actions, launch: launch) }
         .onChange(of: model.snapshot?.dialogs.first?.id) { _, _ in

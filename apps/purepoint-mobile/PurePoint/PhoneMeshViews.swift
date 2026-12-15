@@ -6,14 +6,26 @@ import SwiftUI
 
 enum MeshComputerRoute: Hashable { case agent }
 
-/// Covers the app with the chosen mesh computer's screens while one is chosen.
+/// Covers the app with the chosen mesh computer's screens while one is chosen, once Devices (where
+/// it is chosen) has closed: one presentation can't start while another is dismissing.
+/// `devicesClosed` counts Devices' completed dismissals.
 struct MeshComputerCover: ViewModifier {
     @ObservedObject var mesh: PhoneMesh
+    let devicesShown: Bool
+    let devicesClosed: Int
+    @State private var presented = false
+
     func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: Binding(get: { mesh.connection.computer != nil },
-                                                     set: { if !$0 { mesh.connection.close() } })) {
-            MeshComputerScreen(mesh: mesh).preferredColorScheme(.dark)
-        }
+        content
+            .fullScreenCover(isPresented: $presented, onDismiss: { mesh.connection.close() }) {
+                MeshComputerScreen(mesh: mesh).preferredColorScheme(.dark)
+            }
+            .onReceive(mesh.connection.$computer) { computer in
+                if computer == nil { presented = false } else if !devicesShown { presented = true }
+            }
+            .onChange(of: devicesClosed) { _, _ in
+                if mesh.connection.computer != nil { presented = true }
+            }
     }
 }
 

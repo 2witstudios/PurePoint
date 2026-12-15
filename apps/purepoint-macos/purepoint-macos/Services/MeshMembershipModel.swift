@@ -74,6 +74,8 @@ import Foundation
     func join(invite: MeshInvite, name: String) {
         guard membership == nil, joinTask == nil else { return }
         error = nil
+        // New keys void any saved request, which a rescan of the same invite would otherwise reuse.
+        try? enrollStore.clear()
         let keys: MeshDeviceKeys
         do { keys = try keychain.freshKeys(MeshKeyProvider.current(defaults)) } catch {
             phase = .ended(Self.keyMessage(error))
