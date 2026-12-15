@@ -202,6 +202,8 @@ export interface SidebarOutlineCallbacks {
   readonly onDisconnectMachine?: (machineId: string) => void;
   readonly onShowHiddenProjects?: (machineId: string) => void;
   readonly onDismissMachineError?: (machineId: string) => void;
+  /** Grant… on a machine's `not_granted` refusal (ruling 17): confirm, then sign the grant. */
+  readonly onGrantRefusal?: (machineId: string) => void;
   /** A machine's Connection Log… (MACH-018). */
   readonly onShowConnectionLog?: (machineId: string) => void;
   /** Publish… on a checkout with no remote: the Publish sheet (MESH-PROJ.3). */

@@ -355,20 +355,42 @@ mod tests {
     /// window and builds again at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn given_an_agent_exit_on_a_quiet_feed_should_fold_its_second_push_into_the_window() {
-        let (_tmp, root) = project();
+        let (tmp, root) = project();
+        pu_core::manifest::update_manifest(tmp.path(), |mut m| {
+            m.agents.get_mut("ag-root").unwrap().pid = Some(4242);
+            m
+        })
+        .unwrap();
         let engine = Arc::new(Engine::new());
         let mut subs = subscribed(&engine, &root, 1).await;
         let before = latest(&subs[0]);
         let (exit_tx, exit_rx) = watch::channel(None);
         engine.watch_natural_exit(&root, "ag-root", 4242, exit_rx);
+        // The exit's manifest write waits for this lock, so its second push
+        // comes after the first build. Without it, a write that finished
+        // before the feed drained its first push folded both into one build,
+        // and no second frame ever came (Windows CI, run 49546727841).
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(pu_core::paths::manifest_lock_path(tmp.path()))
+            .unwrap();
+        fs4::FileExt::lock(&lock).unwrap();
 
         exit_tx.send(Some(0)).unwrap();
         assert_eq!(next_frame(&mut subs[0]).await.build, before + 1, "at once");
+        fs4::FileExt::unlock(&lock).unwrap();
         let built = tokio::time::Instant::now();
         let second = next_frame(&mut subs[0]).await;
         let waited = built.elapsed();
 
         assert_eq!(second.build, before + 2);
+        let event: serde_json::Value = serde_json::from_slice(&second.line).unwrap();
+        assert_eq!(
+            event["agents"][0]["status"], "broken",
+            "built after the write"
+        );
         assert!(
             waited >= STATUS_COALESCE * 3 / 4,
             "the second push waited out the window: {waited:?}"

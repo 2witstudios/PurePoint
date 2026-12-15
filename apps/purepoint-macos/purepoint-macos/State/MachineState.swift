@@ -36,6 +36,10 @@ final class MachineState: Identifiable {
     private(set) var reportedMachineId: String? {
         didSet { UserDefaults.standard.set(reportedMachineId, forKey: Self.reportedIdKey(machineId)) }
     }
+    /// What this computer may call on the mesh computer by the signed policy (C43), for greying
+    /// actions; nil while unknown (an SSH machine, not read yet, an older daemon).
+    private(set) var meshGrants: MeshGrants.Effective?
+    @ObservationIgnored private var meshGrantsRevision = 0
     #if os(iOS)
     /// The host key the last connect refused: one to confirm on first use, or one that
     /// differs from the pin (IPAD-009). Nil once a connect passes the host-key check.
@@ -304,8 +308,37 @@ final class MachineState: Identifiable {
         guard machine.isMesh else { return }
         let connection = self.connection!
         Task { await connection.policyApplied() }
+        refreshMeshGrants()
+    }
+
+    /// Ask this computer's daemon what it may call on the mesh computer (C43). Any failure,
+    /// an older daemon's PARSE_ERROR included, leaves the grants unknown, so nothing is greyed.
+    func refreshMeshGrants() {
+        guard let member = machine.meshMemberId else { return }
+        meshGrantsRevision += 1
+        let revision = meshGrantsRevision
+        Task {
+            let line = try? await DaemonEndpoint.local.makeClient().sendRaw(.meshEffectiveGrants(member: member))
+            // A later read (a newer policy) wins over a slower earlier one.
+            guard revision == meshGrantsRevision else { return }
+            meshGrants = line.flatMap(MeshGrants.Effective.decode)
+        }
     }
     #endif
+
+    /// Why `action` is greyed on this mesh computer (in `project`), nil when it is allowed, the
+    /// grants aren't known, or this is an SSH machine (C43 "Before acting": a hint only).
+    func meshGate(_ action: MeshGrants.Action, project: ProjectState?) -> MeshGrants.Refusal? {
+        guard machine.isMesh else { return nil }
+        return MeshGrants.gate(meshGrants, action, computerName: machine.name, project: project?.identity?.projectId)
+    }
+
+    /// Test seam: the grants as the daemon would report them.
+    func setMeshGrantsForTesting(_ grants: MeshGrants.Effective?) {
+        // A read already in flight must not overwrite these.
+        meshGrantsRevision += 1
+        meshGrants = grants
+    }
 
     #if os(iOS)
     // MARK: - Host key (IPAD-009)
@@ -376,6 +409,10 @@ final class MachineState: Identifiable {
     /// Every state change goes through here: it keeps the connection log and the state the
     /// machine's streams wait on (`MachineConnectivity`) in step with `state`.
     private func setState(_ newState: MachineConnectionState) {
+        #if os(macOS)
+        // Each time a mesh computer comes up, read what this computer may do there.
+        if machine.isMesh, newState.isDaemonRunning, !state.isDaemonRunning { refreshMeshGrants() }
+        #endif
         state = newState
         MachineConnectivity.shared.setConnected(newState.isDaemonRunning, machineId: machineId)
         let now = Date()

@@ -405,3 +405,36 @@ describe('project drag', () => {
     expect(row(worktreeRowKey(project, 'wt-0'))).not.toHaveAttribute('draggable');
   });
 });
+
+describe('Grant… on a refusal (ruling 17)', () => {
+  it('given a machine error an admin can grant past, should offer Grant… and run its callback', () => {
+    const machine = makeMachine('studio', {
+      state: { kind: 'connected', daemon: { kind: 'running' } },
+      actionError: 'Not allowed on studio. inventory needs a grant from an admin.',
+    });
+    const onGrantRefusal = vi.fn();
+    renderOutline({
+      projects: [],
+      machines: [machine],
+      menuContext: { meshGrantOffer: (machineId) => machineId === machine.id },
+      onGrantRefusal,
+    });
+    const items = openMenu(machineKey(machine.id));
+    expect(items.indexOf('Grant…')).toBe(items.indexOf('Dismiss Error') - 1);
+    choose('Grant…');
+    expect(onGrantRefusal).toHaveBeenCalledWith(machine.id);
+  });
+
+  it('given no grant to offer, should not show Grant…', () => {
+    const machine = makeMachine('studio', {
+      state: { kind: 'connected', daemon: { kind: 'running' } },
+      actionError: 'Failed',
+    });
+    renderOutline({
+      projects: [],
+      machines: [machine],
+      menuContext: { meshGrantOffer: () => false },
+    });
+    expect(openMenu(machineKey(machine.id))).not.toContain('Grant…');
+  });
+});

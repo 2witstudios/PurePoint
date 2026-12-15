@@ -679,6 +679,31 @@ describe('LiveMachineState', () => {
     expect(t.machine.projects.map((project) => project.projectRoot)).toEqual(['/new']);
   });
 
+  it('given a refused project read, should keep the refusal behind the error until it changes (ruling 17)', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.daemon.holdNextInventory = true;
+    const pending = t.machine.refreshProjects();
+    const refusal: Response = {
+      type: 'error',
+      code: 'not_granted',
+      message: 'not granted',
+      detail: { op: 'inventory', member_id: 'm-studio' },
+    };
+    t.daemon.heldInventory?.(refusal);
+    await pending;
+    expect(t.machine.actionError).not.toBeNull();
+    expect(t.machine.actionRefusal).toMatchObject({
+      code: 'not_granted',
+      detail: { op: 'inventory', member_id: 'm-studio' },
+    });
+    t.machine.dismissError();
+    expect(t.machine.actionRefusal).toBeNull();
+  });
+
   it('given start daemon failing, should report it as the action error', async () => {
     const t = setup();
     live.push(t.machine);
@@ -1275,5 +1300,51 @@ describe('MachineConnection', () => {
     expect(states).toEqual([{ kind: 'connecting' }]);
     await expect(subject.startDaemon()).resolves.toBe('no ssh');
     subject.disconnect();
+  });
+});
+
+describe('mesh computer effective grants (C43 greying)', () => {
+  function meshState(kind: Machine['kind']) {
+    const connection = new FakeConnection();
+    const storage = new MemoryStorage();
+    const refreshGrants = vi.fn(() => Promise.resolve());
+    const id = kind === 'mesh' ? 'm-studio' : 'm1';
+    const machine = new LiveMachineState({
+      machine: {
+        id,
+        name: 'studio',
+        sshHost: kind === 'mesh' ? '' : 'studio-mac',
+        ...(kind === undefined ? {} : { kind }),
+      },
+      owner: owner(),
+      storage,
+      snapshots: new MachineCheckoutSnapshotStore(storage),
+      makeClient: () => ({ send: new FakeDaemon().send }),
+      makeConnection: (_machine, onState) => {
+        connection.onState = onState;
+        return connection;
+      },
+      resumeDelayMs: () => 0,
+      meshGrants: { refreshGrants },
+      projectsStream: { start: () => Promise.resolve(true), stop: () => Promise.resolve(true) },
+    });
+    return { machine, connection, refreshGrants };
+  }
+
+  it('given a mesh computer whose daemon comes up, should read what this computer may do there', () => {
+    const { connection, refreshGrants } = meshState('mesh');
+    connection.onState({ kind: 'connecting' });
+    expect(refreshGrants).not.toHaveBeenCalled();
+    connection.onState(RUNNING);
+    expect(refreshGrants).toHaveBeenCalledWith(['m-studio']);
+    // Still up: no second read.
+    connection.onState(RUNNING);
+    expect(refreshGrants).toHaveBeenCalledTimes(1);
+  });
+
+  it('given an SSH machine, should never ask (an SSH machine holds owner authority)', () => {
+    const { connection, refreshGrants } = meshState(undefined);
+    connection.onState(RUNNING);
+    expect(refreshGrants).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,8 @@ import XCTest
 /// The shared mesh-errors table (docs/reference/fixtures/mesh-errors, C43) on the iPhone. The app
 /// compiles the macOS model (purepoint-macos/Models/MeshErrors.swift) as it is, so the phone, the
 /// desktop (MeshErrorsFixtureTests on macOS) and Windows (meshErrorsFixture.test.ts) present a
-/// refusal from one table.
+/// refusal from one table. The fixture's `probe` block is the desktop's health probe of mesh
+/// computers (MeshProbe in MeshMachines.swift), which the phone does not run.
 final class PhoneMeshErrorsFixtureTests: XCTestCase {
     private static let fixtureURL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // PurePointTests
@@ -43,6 +44,7 @@ final class PhoneMeshErrorsFixtureTests: XCTestCase {
             if row.securityEvent { actual["securityEvent"] = true }
             if row.removesMeshRows { actual["removesMeshRows"] = true }
             if let byWhose = row.messageWhose { actual["messageWhose"] = ["self": byWhose.current, "peer": byWhose.peer] }
+            if let ungrantable = row.messageUngrantable { actual["messageUngrantable"] = ungrantable }
             if row.devicesOnly { actual["devicesOnly"] = true }
             XCTAssertEqual(NSDictionary(dictionary: actual), NSDictionary(dictionary: expected), row.code)
         }
@@ -62,7 +64,9 @@ final class PhoneMeshErrorsFixtureTests: XCTestCase {
                 code: code, computerName: presentation["computerName"] as? String, detail: detail
             ).map { shown -> [String: Any] in
                 ["title": shown.title, "message": shown.message, "action": Self.json(shown.action),
-                 "offline": shown.offline, "retry": shown.retry.rawValue]
+                 "offline": shown.offline, "retry": shown.retry.rawValue,
+                 "line": MeshErrors.line(code: code, computerName: presentation["computerName"] as? String, detail: detail)
+                    ?? NSNull()]
             } ?? NSNull()
             XCTAssertEqual(NSArray(array: [actual]), NSArray(array: [presentation["expect"] ?? NSNull()]), name)
         }

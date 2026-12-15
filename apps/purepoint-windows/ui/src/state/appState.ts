@@ -28,6 +28,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
 import type { WorkspaceAnswer } from '../protocol';
 import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
+import type { DaemonRefusal } from '../model/meshMachines';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
 import { makeSignalAlertAgent, type SignalAlertAgent } from '../model/agentSignalPolicy';
 import {
@@ -153,6 +154,10 @@ export type { Machine } from '../model/machine';
  */
 export interface MachineState {
   actionError?: string | null;
+  /** The refusal behind `actionError`, when the daemon sent one (Grant… on a refusal, ruling 17). */
+  readonly actionRefusal?: DaemonRefusal | null;
+  /** Show `message` on the machine row, with the refusal behind it. */
+  failAction?(message: string, refusal: DaemonRefusal | null): void;
   readonly machine: Machine;
   readonly projects: readonly ProjectState[];
   readonly homeWorkspace?: ProjectState | null;
