@@ -742,6 +742,43 @@ fn given_an_ungrant_should_take_away_only_what_it_names() {
         vec![other.clone(), whole.clone()]
     );
 
+    // Ruling 18, the three scopings of `kill`: absent takes it from every
+    // grant; `[]` only from the unscoped one; a list only from that
+    // project's scoping.
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", Some(&kill), None),
+        vec![
+            other.clone(),
+            grant("m-a", "m-b", &["spawn"], None),
+            grant("m-a", "m-b", &["spawn"], Some(&["p1", "p2"])),
+        ],
+        "absent: every grant"
+    );
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", Some(&kill), Some(&[])),
+        vec![
+            other.clone(),
+            grant("m-a", "m-b", &["spawn"], None),
+            scoped.clone(),
+        ],
+        "[]: only the unscoped grant"
+    );
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", Some(&kill), Some(&p1)),
+        vec![
+            other.clone(),
+            whole.clone(),
+            grant("m-a", "m-b", &["spawn"], Some(&["p1", "p2"])),
+            grant("m-a", "m-b", &["kill"], Some(&["p2"])),
+        ],
+        "a list: only that project's scoping"
+    );
+    // `[]` with every op removes the unscoped grant and nothing else.
+    assert_eq!(
+        ungrant(&grants, "m-a", "m-b", None, Some(&[])),
+        vec![other.clone(), scoped.clone()]
+    );
+
     // Nothing matching: unchanged.
     let p9 = names(&["p9"]);
     let attach = names(&["attach"]);

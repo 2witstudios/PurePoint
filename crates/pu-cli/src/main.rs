@@ -1952,6 +1952,17 @@ mod tests {
             } if ops.as_deref() == Some(&["spawn".to_string(), "kill".to_string()][..])
                 && projects.as_deref() == Some(&["p1".to_string()][..])
         ));
+        assert!(matches!(
+            ungrant(&["--unscoped"]).unwrap().command,
+            Commands::Mesh {
+                action: MeshAction::Ungrant {
+                    unscoped: true,
+                    projects: None,
+                    ..
+                }
+            }
+        ));
+        assert!(ungrant(&["--unscoped", "--projects", "p1"]).is_err());
         assert!(
             Cli::try_parse_from(["pu", "mesh", "ungrant", "--from", "m-a"]).is_err(),
             "--to is required"

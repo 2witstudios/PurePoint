@@ -178,6 +178,14 @@ fn given_an_ungrant_should_re_sign_without_the_grants_or_answer_the_current_poli
         after.version
     );
 
+    // `projects: []` touches only unscoped grants (ruling 18): the scoped
+    // grant stays, so nothing changes.
+    let unscoped_only = admin
+        .store
+        .ungrant(&member_id, &admin_id, None, Some(&[]), now())
+        .unwrap();
+    assert_eq!(unscoped_only, current);
+
     // The last project's scoping removes the grant.
     let p2 = vec!["p2".to_string()];
     admin
@@ -186,7 +194,7 @@ fn given_an_ungrant_should_re_sign_without_the_grants_or_answer_the_current_poli
         .unwrap();
     assert_eq!(admin.store.policy().unwrap().unwrap().grants, defaults);
 
-    // An empty list names nothing, and only an admin re-signs.
+    // An empty op list names nothing, and only an admin re-signs.
     assert!(
         admin
             .store

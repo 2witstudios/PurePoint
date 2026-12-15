@@ -655,12 +655,13 @@ pub fn check_grant(grant: &Grant) -> Result<(), MeshError> {
 }
 
 /// `grants` without what `MeshUngrant { from, to, ops?, projects? }` names
-/// (Rev 2.8.4 ruling 16). Only grants from `from` to `to` are touched: of
-/// each, the ops named (every op without `ops`) go, in the projects named
-/// (everywhere without `projects`). What is left of a grant stays, split in
-/// two when only some of its ops lose some of its projects; a grant left
-/// with no ops or no projects is removed. A grant with no project list
-/// covers every project, so naming projects leaves it whole.
+/// (Rev 2.8.4 rulings 16 and 18). Only grants from `from` to `to` are
+/// touched: of each, the ops named (every op without `ops`) go. Without
+/// `projects` they go from every grant, scoped or not; with `projects: []`
+/// only from unscoped grants; with a list only from those projects'
+/// scoping, so an unscoped grant stays whole. What is left of a grant
+/// stays, split in two when only some of its ops lose some of its
+/// projects; a grant left with no ops or no projects is removed.
 pub fn ungrant(
     grants: &[Grant],
     from: &str,
@@ -684,8 +685,8 @@ pub fn ungrant(
             continue;
         }
         let still_scoped = match (projects, &grant.projects) {
-            (None, _) => None,
-            (Some(_), None) => {
+            (None, _) | (Some([]), None) => None,
+            (Some([]), Some(_)) | (Some(_), None) => {
                 left.push(grant.clone());
                 continue;
             }

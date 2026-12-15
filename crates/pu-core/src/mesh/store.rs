@@ -815,9 +815,11 @@ impl MeshStore {
         projects: Option<&[String]>,
         now: i64,
     ) -> Result<Envelope, MeshError> {
-        if ops.is_some_and(<[String]>::is_empty) || projects.is_some_and(<[String]>::is_empty) {
+        // `projects: []` means unscoped grants only (ruling 18); `ops: []`
+        // names nothing.
+        if ops.is_some_and(<[String]>::is_empty) {
             return Err(MeshError::Policy(
-                "name at least one op or project, or leave the list out".into(),
+                "name at least one op, or leave the list out".into(),
             ));
         }
         let _lock = self.lock()?;

@@ -864,9 +864,10 @@ pub enum Request {
         admin: Option<String>,
     },
     /// On an admin: re-sign without the grants from `from` to `to`: with
-    /// `ops` only those ops, with `projects` only those projects' scoping
-    /// (a grant left with none is removed), with neither every one (Rev
-    /// 2.8.4 ruling 16). Nothing matching answers the current policy.
+    /// `ops` only those ops; without `projects` from every grant, with
+    /// `projects: []` only from unscoped grants, with a list only those
+    /// projects' scoping (a grant left with none is removed) (Rev 2.8.4
+    /// rulings 16 and 18). Nothing matching answers the current policy.
     /// Answered by `MeshPolicyResult`.
     MeshUngrant {
         from: String,
