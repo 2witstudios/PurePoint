@@ -237,13 +237,14 @@ export interface MeshMemberGrant {
   readonly label: string;
   readonly projects: readonly string[] | null;
   readonly expiresAt: number | null;
-  /** What its Revoke… sends, after a confirmation (ruling 16). */
+  /** What its Revoke… sends, after a confirmation (rulings 16 and 18). */
   readonly ungrant: MeshUngrantRequest;
 }
 
 /**
- * `mesh_ungrant` (Rev 2.8.4 ruling 16): takes `ops` (limited to `projects` when given) off the
- * grants from `from` on `to`; answered with `mesh_policy_result`, a no-op included. Not in the
+ * `mesh_ungrant` (Rev 2.8.4 rulings 16 and 18): takes `ops` off the grants from `from` on `to`:
+ * every one without `projects`, only unscoped ones with `[]`, else only those projects' scoping;
+ * answered with `mesh_policy_result`, a no-op included. Not in the
  * generated `Request` yet: the engine lane adds it; until then it is sent as this shape.
  */
 export interface MeshUngrantRequest {
@@ -300,7 +301,8 @@ export function meshMemberGrants(
         from: grant.from,
         to: grant.to,
         ops: [...grant.ops],
-        projects: grant.projects == null ? null : [...grant.projects],
+        // Ruling 18: the row's exact scoping; [] limits it to unscoped grants, never another row.
+        projects: grant.projects == null ? [] : [...grant.projects],
       },
     }));
 }

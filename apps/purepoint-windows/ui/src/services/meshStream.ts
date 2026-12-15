@@ -147,6 +147,9 @@ export class MeshFollower {
     }));
   }
 
+  /** The latest `mesh_effective_grants` read started for each member (macOS: `meshGrantsRevision`). */
+  private readonly grantReads = new Map<string, number>();
+
   /** What this computer may do on mesh computer `member`; null when not known (nothing greyed). */
   grantsFor(member: string): MeshEffectiveGrants | null {
     return this.store.getState().grants.get(member) ?? null;
@@ -162,7 +165,11 @@ export class MeshFollower {
     const ids = members ?? meshMachinesFrom(this.roster).map((machine) => machine.id);
     await Promise.all(
       ids.map(async (member) => {
+        // A later read (a newer policy) wins: a reply to an older one that lands after it is dropped.
+        const read = (this.grantReads.get(member) ?? 0) + 1;
+        this.grantReads.set(member, read);
         const grants = await ask(member).then(meshEffectiveGrantsFrom, () => null);
+        if (this.grantReads.get(member) !== read) return;
         const next = new Map(this.store.getState().grants);
         next.set(member, grants);
         this.store.setState({ grants: next });

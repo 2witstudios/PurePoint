@@ -191,8 +191,8 @@ nonisolated enum MeshGrants {
         return grants
     }
 
-    /// A `mesh_ungrant` (Rev 2.8.4 ruling 16): take `ops` from `from`'s grants on `to`, only
-    /// those projects' scoping when `projects` is given.
+    /// A `mesh_ungrant` (Rev 2.8.4 rulings 16 and 18): take `ops` from `from`'s grants on `to`:
+    /// every one when `projects` is nil, only unscoped ones for `[]`, else only those projects' scoping.
     struct Ungrant: Equatable, Sendable, Encodable {
         let from: String
         let to: String
@@ -228,7 +228,8 @@ nonisolated enum MeshGrants {
             MemberGrant(
                 to: grant.to == "*computers" ? Text.everyComputer : names[grant.to] ?? grant.to,
                 label: label(grant), projects: grant.projects, expiresAt: grant.expiresAt,
-                ungrant: Ungrant(from: member, to: grant.to, ops: grant.ops, projects: grant.projects))
+                // Ruling 18: the row's exact scoping; [] limits it to unscoped grants, never another row.
+                ungrant: Ungrant(from: member, to: grant.to, ops: grant.ops, projects: grant.projects ?? []))
         }
     }
 

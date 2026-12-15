@@ -86,7 +86,7 @@ extension AppState {
         for grant in MeshGrants.grants(preset, from: member, to: target, projects: nil) {
             if let failure = await meshAdminRequest(.meshGrant(grant)) { return failure }
         }
-        await refreshMeshRoster()
+        await meshAdminDone()
         return nil
         #else
         return nil
@@ -110,10 +110,10 @@ extension AppState {
         pendingMeshGrant = draft
     }
 
-    /// The admin confirmed the drafted grant: sign it, and say so if the daemon refused.
-    func confirmPendingMeshGrant() async {
-        guard let draft = pendingMeshGrant else { return }
-        pendingMeshGrant = nil
+    /// The admin confirmed `draft`, the one the dialog showed: sign it, and say so if the daemon
+    /// refused. It never reads `pendingMeshGrant`, which the closing dialog has already cleared.
+    func confirmMeshGrant(_ draft: ToastMessage.GrantDraft) async {
+        if pendingMeshGrant == draft { pendingMeshGrant = nil }
         if let failure = await meshGrant(draft.grant) { showError(failure) }
     }
 
@@ -121,7 +121,7 @@ extension AppState {
     func meshGrant(_ grant: MeshGrants.Grant) async -> String? {
         #if os(macOS)
         if let failure = await meshAdminRequest(.meshGrant(grant)) { return failure }
-        await refreshMeshRoster()
+        await meshAdminDone()
         #endif
         return nil
     }
@@ -131,7 +131,7 @@ extension AppState {
     func meshUngrant(_ ungrant: MeshGrants.Ungrant) async -> String? {
         #if os(macOS)
         if let failure = await meshAdminRequest(.meshUngrant(ungrant)) { return failure }
-        await refreshMeshRoster()
+        await meshAdminDone()
         #endif
         return nil
     }
@@ -140,13 +140,20 @@ extension AppState {
     func meshRemoveMember(_ member: String) async -> String? {
         #if os(macOS)
         if let failure = await meshAdminRequest(.meshRevoke(member: member)) { return failure }
-        await refreshMeshRoster()
+        await meshAdminDone()
         #endif
         return nil
     }
 
     #if os(macOS)
+    /// After an admin change: read the roster again (not with the test seam, which has no daemon).
+    private func meshAdminDone() async {
+        guard meshAdminSendForTesting == nil else { return }
+        await refreshMeshRoster()
+    }
+
     private func meshAdminRequest(_ request: DaemonRequest) async -> String? {
+        if let send = meshAdminSendForTesting { return await send(request) }
         guard let line = try? await DaemonEndpoint.local.makeClient().sendRaw(request) else {
             return "This computer's PurePoint daemon didn't answer."
         }

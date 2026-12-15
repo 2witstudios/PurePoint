@@ -155,5 +155,31 @@ struct MeshGrantsMenuTests {
         app.showError("Couldn't rename the agent.")
         #expect(app.toast?.grant == nil)
     }
+
+    @Test func givenTheDialogClearedTheDraftAsItClosedConfirmingShouldStillSignIt() async throws {
+        let draft = ToastMessage.GrantDraft(
+            grant: MeshGrants.Grant(from: "m-me", to: "m-studio", ops: ["kill"]), title: "t", message: "m")
+        let app = AppState(service: GrantsTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        var sent: [DaemonRequest] = []
+        app.meshAdminSendForTesting = { request in
+            sent.append(request)
+            return nil
+        }
+        app.pendingMeshGrant = draft
+        // SwiftUI closes the dialog first: its isPresented setter clears the pending draft...
+        app.pendingMeshGrant = nil
+        // ...and only then does the Grant button's task run, with the draft the dialog showed.
+        await app.confirmMeshGrant(draft)
+        #expect(sent.count == 1)
+        if case .meshGrant(let grant)? = sent.first { #expect(grant == draft.grant) } else {
+            Issue.record("sent \(sent)")
+        }
+        #expect(app.toast == nil)
+
+        // A refused grant says why.
+        app.meshAdminSendForTesting = { _ in "Not an admin." }
+        await app.confirmMeshGrant(draft)
+        #expect(app.toast?.text == "Not an admin.")
+    }
     #endif
 }

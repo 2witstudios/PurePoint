@@ -273,6 +273,28 @@ describe('MeshFollower effective grants (C43 greying)', () => {
     expect(subject.grantsFor('m-attic')).toBeNull();
   });
 
+  it('given an older read answering after a newer one, should keep the newer grants', async () => {
+    // Read A starts (the computer came up), then read B (a policy apply); B answers first.
+    const replies: Array<(reply: Response) => void> = [];
+    const { subject } = withGrants(
+      [roster('m-studio')],
+      () =>
+        new Promise<Response>((resolve) => {
+          replies.push(resolve);
+        }),
+    );
+    const readA = subject.refreshGrants(['m-studio']);
+    const readB = subject.refreshGrants(['m-studio']);
+    replies[1]?.({ ...control, ops: [{ op: 'spawn' }, { op: 'kill' }] });
+    await readB;
+    replies[0]?.(control);
+    await readA;
+    expect(subject.grantsFor('m-studio')).toEqual({
+      all: false,
+      ops: [{ op: 'spawn' }, { op: 'kill' }],
+    });
+  });
+
   it('given a computer leaving the roster, should drop what was known about it', async () => {
     const { subject } = withGrants([roster('m-studio'), versioned(2)], () =>
       Promise.resolve(control),

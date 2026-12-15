@@ -521,7 +521,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         from: 'm-studio',
         to: '*computers',
         ops: [...MESH_PRESETS.view],
-        projects: null,
+        projects: [],
       });
     });
   });

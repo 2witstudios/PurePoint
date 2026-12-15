@@ -97,6 +97,9 @@ final class AppState {
     private(set) var toast: ToastMessage?
     /// A refusal's drafted grant waiting for the admin to confirm it (ruling 17).
     var pendingMeshGrant: ToastMessage.GrantDraft?
+    /// Sends an admin request and answers why it failed; nil (the default) asks the local daemon.
+    /// Tests set it to see what an admin action sends.
+    @ObservationIgnored var meshAdminSendForTesting: (@MainActor (DaemonRequest) async -> String?)?
     var showSettings = false
     /// The section Settings shows next; set by `openSettings(_:)`, cleared once shown.
     var requestedSettingsSection: SettingsSection?

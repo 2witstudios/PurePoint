@@ -185,8 +185,9 @@ struct ContentView: View {
             isPresented: Binding(
                 get: { appState.pendingMeshGrant != nil }, set: { if !$0 { appState.pendingMeshGrant = nil } }),
             presenting: appState.pendingMeshGrant
-        ) { _ in
-            Button(MeshGrants.Text.draftConfirm) { Task { await appState.confirmPendingMeshGrant() } }
+        ) { draft in
+            // The dialog clears `pendingMeshGrant` as it closes: sign the draft it showed.
+            Button(MeshGrants.Text.draftConfirm) { Task { await appState.confirmMeshGrant(draft) } }
             Button("Cancel", role: .cancel) { appState.pendingMeshGrant = nil }
         } message: { draft in
             Text(draft.message)
