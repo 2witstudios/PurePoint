@@ -173,38 +173,3 @@ nonisolated enum MeshDeviceCopy {
         }
     }
 }
-
-/// The `agents` answer on a device session, as the iPad lists it: the computer's machine and its
-/// agents (the device bridge serves only the computer it runs on, `local`).
-nonisolated struct MeshDeviceMachine: Equatable, Identifiable, Sendable {
-    let id: String
-    let name: String
-    let online: Bool
-    let error: String?
-    let agents: [Agent]
-
-    struct Agent: Equatable, Identifiable, Sendable {
-        let id: String
-        let name: String
-        let agentType: String
-        let state: String
-        let phase: String?
-    }
-
-    /// Reads the `agents` receipt's data; nil when it isn't an inventory.
-    static func inventory(_ data: Data) -> [MeshDeviceMachine]? {
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let machines = object["machines"] as? [[String: Any]]
-        else { return nil }
-        return machines.compactMap { machine in
-            guard let id = machine["id"] as? String, let name = machine["name"] as? String else { return nil }
-            let agents = (machine["agents"] as? [[String: Any]] ?? []).compactMap { agent -> Agent? in
-                guard let id = agent["id"] as? String else { return nil }
-                return Agent(id: id, name: agent["name"] as? String ?? id, agentType: agent["agentType"] as? String ?? "",
-                             state: agent["state"] as? String ?? "", phase: agent["phase"] as? String)
-            }
-            return MeshDeviceMachine(id: id, name: name, online: machine["online"] as? Bool ?? false,
-                                     error: machine["error"] as? String, agents: agents)
-        }
-    }
-}

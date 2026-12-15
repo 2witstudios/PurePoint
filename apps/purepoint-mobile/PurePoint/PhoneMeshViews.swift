@@ -10,7 +10,7 @@ enum MeshComputerRoute: Hashable { case agent }
 /// it is chosen) has closed: one presentation can't start while another is dismissing.
 /// `devicesClosed` counts Devices' completed dismissals.
 struct MeshComputerCover: ViewModifier {
-    @ObservedObject var mesh: PhoneMesh
+    @ObservedObject var mesh: DeviceMesh
     let devicesShown: Bool
     let devicesClosed: Int
     @State private var presented = false
@@ -30,12 +30,12 @@ struct MeshComputerCover: ViewModifier {
 }
 
 struct MeshComputerScreen: View {
-    let mesh: PhoneMesh
+    let mesh: DeviceMesh
     @ObservedObject var control: AgentControlModel
     @StateObject private var actions = WorkspaceActions()
     @State private var path: [MeshComputerRoute] = []
 
-    init(mesh: PhoneMesh) {
+    init(mesh: DeviceMesh) {
         self.mesh = mesh
         control = mesh.agentControl
     }
@@ -130,7 +130,7 @@ struct PhoneMeshSections: View {
     @ObservedObject var membership: MeshMembershipModel
     let showJoin: () -> Void
 
-    init(mesh: PhoneMesh, showJoin: @escaping () -> Void) {
+    init(mesh: DeviceMesh, showJoin: @escaping () -> Void) {
         connection = mesh.connection
         membership = mesh.membership
         self.showJoin = showJoin

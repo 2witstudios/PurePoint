@@ -23,3 +23,29 @@ nonisolated enum JSONValue: Codable, Sendable {
     func decode<T: Decodable>(_ type: T.Type) throws -> T { try JSONDecoder().decode(type, from: JSONEncoder().encode(self)) }
 }
 nonisolated struct WireEnvelope: Decodable, Sendable { let type: String; var id: String?; var ok: Bool?; var data: JSONValue?; var error: String?; var text: String?; var streamId: String?; var cols: Int?; var rows: Int?; var reason: String?; var terminals: String?; var workspaceManagement: Bool?; var machineHomes: [String: String]?; var workspace: JSONValue?; var chat: String?; var seq: Int?; var width: Double?; var height: Double?; var tab: JSONValue?; var code: String?; var message: String? }
+
+/// Receipt deadlines per op, the same on every transport. `check-rpc-budgets.py` compares them with the bridge.
+// Fleet inventory has up to eight batches of four machines. Each batch can
+// spend 5s on health, 5s on agents and 5s on parallel project/worktree reads.
+// Allow 30s beyond that 120s schedule for projection and transport. Prompt
+// delivery and workspace spawn independently permit360s dispatch plus overhead.
+// Scoped workspace preflight can spend up to 25s verifying the target and catalog.
+// Short mutations allow 65s at dispatch; read-only workspace calls retain 35s.
+nonisolated enum MobileRPCTiming {
+    static func timeoutNanoseconds(for operation: String) -> UInt64 {
+        switch operation {
+        case "agents": return 150_000_000_000
+        case "agent.prompt": return 390_000_000_000
+        case "workspace.spawn": return 440_000_000_000
+        case "workspace.terminal": return 145_000_000_000
+        case "workspace.selectTab": return 50_000_000_000
+        case "workspace.createWorktree": return 100_000_000_000
+        case "workspace.rename": return 100_000_000_000
+        case "workspace.stop": return 100_000_000_000
+        case "workspace.removeProject": return 100_000_000_000
+        case "workspace.removeWorktreeLocal": return 100_000_000_000
+        case "workspace.reorderProjects": return 100_000_000_000
+        default: return 35_000_000_000
+        }
+    }
+}

@@ -271,15 +271,6 @@ final class MeshDeviceIncomingTests: XCTestCase {
         XCTAssertEqual(MeshDeviceIncoming.parse(#"{"id":"r1"}"#), .malformed, "no type")
         XCTAssertEqual(MeshDeviceIncoming.parse(#"{"type":"receipt","ok":true}"#), .malformed, "a receipt needs its ID")
     }
-
-    func testGivenAnAgentsAnswerTheInventoryShouldBeRead() throws {
-        let answer = #"{"machines":[{"id":"local","name":"studio","online":true,"complete":true,"agents":[{"id":"ag-1","name":"builder","agentType":"claude","state":"running","phase":"working"},{"name":"no id"}]}]}"#
-        let machines = try XCTUnwrap(MeshDeviceMachine.inventory(Data(answer.utf8)))
-        XCTAssertEqual(machines, [MeshDeviceMachine(id: "local", name: "studio", online: true, error: nil, agents: [
-            .init(id: "ag-1", name: "builder", agentType: "claude", state: "running", phase: "working"),
-        ])])
-        XCTAssertNil(MeshDeviceMachine.inventory(Data(#"{"agents":[]}"#.utf8)))
-    }
 }
 
 // MARK: - Requests over a session
@@ -545,6 +536,17 @@ final class MeshDeviceConnectionTests: XCTestCase {
         XCTAssertNil(membership.membership)
     }
 
+    func testGivenARenameTheOpenComputerShouldBeFollowedByIDNotClosed() {
+        var roster = Fixture.roster
+        roster[1]["name"] = "studio-2"
+        let renamed = Fixture.membership(policy: Fixture.policy(members: roster))
+        XCTAssertEqual(MeshDeviceConnection.follow(computer, in: renamed), MeshComputer(id: F.computer, name: "studio-2"),
+                       "a policy rename keeps the session and shows the new name")
+        let removed = Fixture.membership(policy: Fixture.policy(members: roster.filter { $0["id"] as? String != F.computer }))
+        XCTAssertNil(MeshDeviceConnection.follow(computer, in: removed), "a computer that left the roster closes its session")
+        XCTAssertNil(MeshDeviceConnection.follow(computer, in: nil), "leaving the mesh closes it")
+    }
+
     func testGivenNoMembershipNothingShouldDial() {
         let connection = connection(model(nil))
         connection.open(computer)
@@ -729,3 +731,78 @@ private nonisolated final class MemoryEnrollStore: MeshEnrollStateStore, @unchec
     func save(_ state: MeshEnrollState) throws { lock.withLock { value = state } }
     func clear() throws { lock.withLock { value = nil } }
 }
+
+#if os(iOS)
+// MARK: - The device's mesh (apps/shared/AgentControl, the iPhone and iPad targets)
+
+private nonisolated final class DialedStreams: @unchecked Sendable {
+    private let lock = NSLock()
+    private var streams: [ScriptedStream] = []
+    func append(_ stream: ScriptedStream) { lock.withLock { streams.append(stream) } }
+    var all: [ScriptedStream] { lock.withLock { streams } }
+}
+
+@MainActor
+final class DeviceMeshTests: XCTestCase {
+    private func ops(_ stream: ScriptedStream?) -> [String] { stream?.sent.compactMap { object($0)["op"] as? String } ?? [] }
+
+    func testGivenASwitchToAnotherComputerTheFirstSessionsFailureShouldNotShowUnderTheSecond() async throws {
+        let suite = "test.mesh.agents.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let membership = MeshMembershipModel(
+            store: MemoryMembershipStore(Fixture.membership()), enrollStore: EmptyEnrollStore(),
+            keychain: MeshDeviceKeychain(enclaveTag: "test.mesh.enclave", tlsTag: "test.mesh.tls", certificateLabel: "test.mesh.device"))
+        let mesh = DeviceMesh(membership: membership, agentControl: AgentControlModel(defaults: defaults))
+        let dialed = DialedStreams()
+        mesh.connection.dial = { computer in
+            let stream = ScriptedStream()
+            if computer.id == "m-alpha" {
+                answering(stream) { op, id in
+                    switch op {
+                    case "permissions": #"{"type":"receipt","id":"\#(id)","ok":true,"data":{"terminals":"control"}}"#
+                    case "agents": #"{"type":"receipt","id":"\#(id)","ok":true,"data":{"machines":[]}}"#
+                    default: nil
+                    }
+                }
+            }
+            dialed.append(stream)
+            return MeshDeviceSession(bytes: stream, route: Fixture.hub,
+                                     hello: MeshDeviceHello(features: ["terminals"], policyVersion: 7))
+        }
+
+        // The first computer never answers `permissions`.
+        mesh.connection.open(MeshComputer(id: F.computer, name: "studio"))
+        try await waitUntil { self.ops(dialed.all.first).contains("permissions") }
+        mesh.connection.open(MeshComputer(id: "m-alpha", name: "alpha"))
+        try await waitUntil { mesh.agentControl.permission == .control && !mesh.agentControl.loading }
+
+        XCTAssertNil(mesh.agentControl.error, "the abandoned session's failure isn't shown under the newly opened computer")
+        XCTAssertEqual(mesh.agentControl.bridgeIdentity, "mesh:\(F.meshId)/m-alpha")
+        XCTAssertTrue(dialed.all.first?.cancelled == true, "the first session closed")
+    }
+
+    /// The late failure itself: a request on the first computer's session fails only after the
+    /// second computer's session is open (#597 review item 3).
+    func testGivenTheFirstComputersRequestFailingAfterTheSwitchItShouldNotShow() async throws {
+        let suite = "test.mesh.agents.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AgentControlModel(defaults: defaults)
+        var release: CheckedContinuation<Void, Never>?
+        model.transport(host: "mesh:\(F.meshId)/\(F.computer)", connected: true) { _, _ in
+            await withCheckedContinuation { release = $0 }
+            throw AgentControlFailure(message: "the first computer's late failure")
+        }
+        try await waitUntil { release != nil }
+        model.transport(host: "mesh:\(F.meshId)/\(F.computer)", connected: false)
+        model.transport(host: "mesh:\(F.meshId)/m-alpha", connected: true) { op, _ in
+            op == "permissions" ? .object(["terminals": .string("control")]) : .object(["machines": .array([])])
+        }
+        try await waitUntil { model.permission == .control && !model.loading }
+        release?.resume()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(model.error, "a failure from the earlier computer's session isn't shown under the open one")
+    }
+}
+#endif

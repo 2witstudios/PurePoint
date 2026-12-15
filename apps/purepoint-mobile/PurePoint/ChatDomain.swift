@@ -481,27 +481,3 @@ enum IncomingRecord: Sendable {
     }
 }
 
-// Fleet inventory has up to eight batches of four machines. Each batch can
-// spend 5s on health, 5s on agents and 5s on parallel project/worktree reads.
-// Allow 30s beyond that 120s schedule for projection and transport. Prompt
-// delivery and workspace spawn independently permit360s dispatch plus overhead.
-// Scoped workspace preflight can spend up to 25s verifying the target and catalog.
-// Short mutations allow 65s at dispatch; read-only workspace calls retain 35s.
-enum MobileRPCTiming {
-    static func timeoutNanoseconds(for operation: String) -> UInt64 {
-        switch operation {
-        case "agents": return 150_000_000_000
-        case "agent.prompt": return 390_000_000_000
-        case "workspace.spawn": return 440_000_000_000
-        case "workspace.terminal": return 145_000_000_000
-        case "workspace.selectTab": return 50_000_000_000
-        case "workspace.createWorktree": return 100_000_000_000
-        case "workspace.rename": return 100_000_000_000
-        case "workspace.stop": return 100_000_000_000
-        case "workspace.removeProject": return 100_000_000_000
-        case "workspace.removeWorktreeLocal": return 100_000_000_000
-        case "workspace.reorderProjects": return 100_000_000_000
-        default: return 35_000_000_000
-        }
-    }
-}

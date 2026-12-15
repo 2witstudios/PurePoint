@@ -9,7 +9,7 @@ terminals = (bridge / "terminals.js").read_text()
 daemon = (bridge / "daemon.js").read_text()
 workspace = (bridge / "workspace.js").read_text()
 layout = (bridge / "workspace-layout.js").read_text()
-timing = (root / "PurePoint/ChatDomain.swift").read_text().split("enum MobileRPCTiming", 1)[1]
+timing = (root.parent / "shared/AgentControl/BridgeWire.swift").read_text().split("enum MobileRPCTiming", 1)[1]
 fleet = terminals.split('if (r.op === "agents") {', 1)[1].split('if (r.op === "terminal.open"', 1)[0]
 limit = int(re.search(r"machines.length > (\d+)", fleet)[1])
 batch = int(re.search(r"offset \+= (\d+)", fleet)[1])

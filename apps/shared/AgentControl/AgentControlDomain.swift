@@ -1,14 +1,14 @@
 import Foundation
 
-enum AgentTerminalPermission: String, Decodable, Sendable {
+nonisolated enum AgentTerminalPermission: String, Decodable, Sendable {
     case off, view, control
 }
 
-struct AgentInventory: Codable, Sendable {
+nonisolated struct AgentInventory: Codable, Sendable {
     let machines: [AgentMachine]
 }
 
-struct AgentMachine: Codable, Identifiable, Sendable {
+nonisolated struct AgentMachine: Codable, Identifiable, Sendable {
     let id: String
     let name: String
     let online: Bool
@@ -47,13 +47,13 @@ struct AgentMachine: Codable, Identifiable, Sendable {
     }
 }
 
-struct AgentProject: Identifiable, Sendable {
+nonisolated struct AgentProject: Identifiable, Sendable {
     let id: String
     let agents: [ControlledAgent]
     var name: String { id.isEmpty ? "Other agents" : URL(fileURLWithPath: id).lastPathComponent }
 }
 
-struct ControlledAgent: Codable, Identifiable, Sendable {
+nonisolated struct ControlledAgent: Codable, Identifiable, Sendable {
     let id: String
     let name: String
     let agentType: String
@@ -113,7 +113,12 @@ struct ControlledAgent: Codable, Identifiable, Sendable {
     }
 }
 
-struct AgentScope: Hashable, Sendable {
+nonisolated extension ControlledAgent {
+    /// The agent's name, or its ID when it has none.
+    var displayName: String { name.isEmpty ? id : name }
+}
+
+nonisolated struct AgentScope: Hashable, Sendable {
     let host: String
     let machine: String
     let agent: String
@@ -123,7 +128,7 @@ struct AgentScope: Hashable, Sendable {
     }
 }
 
-enum AgentPromptOutcome: String, Decodable, Sendable {
+nonisolated enum AgentPromptOutcome: String, Decodable, Sendable {
     case confirmed, sent, blocked, failed
     var label: String {
         switch self {
@@ -135,22 +140,22 @@ enum AgentPromptOutcome: String, Decodable, Sendable {
     }
 }
 
-struct AgentPromptResult: Decodable, Sendable {
+nonisolated struct AgentPromptResult: Decodable, Sendable {
     let outcome: AgentPromptOutcome
     let reason: String?
 }
 
-struct AgentAttachReply: Decodable, Sendable {
+nonisolated struct AgentAttachReply: Decodable, Sendable {
     let received: Int
     let path: String?
 }
 
-struct AgentSubmission: Equatable, Sendable {
+nonisolated struct AgentSubmission: Equatable, Sendable {
     let id: UUID
     let text: String
 }
 
-struct AgentComposer: Sendable {
+nonisolated struct AgentComposer: Sendable {
     var text = ""
     private(set) var pending: AgentSubmission?
     private(set) var outcome: AgentPromptOutcome?
@@ -185,7 +190,7 @@ struct AgentComposer: Sendable {
     }
 }
 
-enum AgentQuickKey: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum AgentQuickKey: String, CaseIterable, Identifiable, Sendable {
     case escape = "Esc", interrupt = "Ctrl-C", tab = "Tab", enter = "Enter"
     case up = "ArrowUp", down = "ArrowDown", left = "ArrowLeft", right = "ArrowRight", yes = "y", no = "n"
     var id: String { rawValue }
@@ -217,7 +222,7 @@ enum AgentQuickKey: String, CaseIterable, Identifiable, Sendable {
 
 /// Line editing for text already in an agent's input box. Sent as literal
 /// control characters through `terminal.raw`, which every bridge accepts.
-enum AgentEditKey: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum AgentEditKey: String, CaseIterable, Identifiable, Sendable {
     case backspace = "Backspace", clearLine = "Clear line"
     var id: String { rawValue }
     var bytes: [UInt8] {
@@ -229,14 +234,14 @@ enum AgentEditKey: String, CaseIterable, Identifiable, Sendable {
     var text: String { String(decoding: bytes, as: UTF8.self) }
 }
 
-struct AgentTerminalOpen: Decodable, Sendable {
+nonisolated struct AgentTerminalOpen: Decodable, Sendable {
     let streamId: String
     let machine: String
     let agentId: String
     let screenMayBeInexact: Bool
 }
 
-struct AgentTerminalEvent: Decodable, Sendable {
+nonisolated struct AgentTerminalEvent: Decodable, Sendable {
     let type: String
     let streamId: String
     var data: String?
@@ -248,7 +253,7 @@ struct AgentTerminalEvent: Decodable, Sendable {
 
 // Only alive while one open RPC is outstanding. Discarded on every screen,
 // host, connection or permission change; never reused by a later open.
-struct AgentPendingOpen: Sendable {
+nonisolated struct AgentPendingOpen: Sendable {
     private(set) var events: [AgentTerminalEvent] = []
     private(set) var bytes = 0
     private(set) var overflowed = false
@@ -263,7 +268,7 @@ struct AgentPendingOpen: Sendable {
 
 /// A photo or file sent to the agent's machine (bridge `agent.attach`), which the agent
 /// then reads by the path the phone puts in its draft, as Claude Code and Codex take images.
-struct AgentAttachment: Sendable {
+nonisolated struct AgentAttachment: Sendable {
     /// Raw bytes per `agent.attach` request; matches the bridge's chunk limit.
     static let chunkBytes = 128 * 1024
     /// Keeps a single attachment reasonable over a phone connection.
@@ -313,24 +318,24 @@ struct AgentAttachment: Sendable {
     }
 }
 
-enum AgentAttachState: Equatable, Sendable {
+nonisolated enum AgentAttachState: Equatable, Sendable {
     case idle
     case uploading(String)
     case failed(String)
 }
 
-struct AgentControlFailure: LocalizedError, Sendable {
+nonisolated struct AgentControlFailure: LocalizedError, Sendable {
     let message: String
     var errorDescription: String? { message }
 }
 
-enum AgentTerminalUpdate: Sendable {
+nonisolated enum AgentTerminalUpdate: Sendable {
     case output(String)
     case size(Int, Int)
     var text: String? { if case .output(let text) = self { return text }; return nil }
 }
 
-struct AgentPromptRecovery: Codable, Identifiable, Equatable, Sendable {
+nonisolated struct AgentPromptRecovery: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let text: String
     var status: String
@@ -341,7 +346,7 @@ struct AgentPromptRecovery: Codable, Identifiable, Equatable, Sendable {
     var mayHaveReachedAgent: Bool { status != AgentPromptOutcome.blocked.label }
 }
 
-struct AgentNavigationPreferences: Codable, Equatable, Sendable {
+nonisolated struct AgentNavigationPreferences: Codable, Equatable, Sendable {
     private(set) var pins: [String] = []
     private(set) var interactions: [String: Double] = [:]
     private(set) var hidden: Set<String> = []
@@ -361,14 +366,14 @@ struct AgentNavigationPreferences: Codable, Equatable, Sendable {
     }
 }
 
-struct AgentShortcut: Identifiable {
+nonisolated struct AgentShortcut: Identifiable {
     let scope: AgentScope
     let machine: AgentMachine
     let agent: ControlledAgent
     var id: String { scope.storageKey }
 }
 
-extension WorkspaceProject {
+nonisolated extension WorkspaceProject {
     /// `projects` with each report that names no project ID (a failed identity read, or an entry
     /// with no identity fields) replaced by the identity `previous` held for the same root on the
     /// same machine (C1 Rev 2.1.2).
@@ -383,7 +388,7 @@ extension WorkspaceProject {
     }
 }
 
-struct WorkspaceProject: Codable, Identifiable, Sendable {
+nonisolated struct WorkspaceProject: Codable, Identifiable, Sendable {
     let id: String
     let name: String
     let available: Bool
@@ -398,7 +403,7 @@ struct WorkspaceProject: Codable, Identifiable, Sendable {
 
 /// One saved workspace as the bridge summarizes it: each pane's tabs in order, as an agent
 /// ID, `nil` for an empty tab, or `""` for any other tab (a file, a browser).
-struct SavedWorkspace: Codable, Equatable, Sendable {
+nonisolated struct SavedWorkspace: Codable, Equatable, Sendable {
     let id: String
     let worktreeId: String?
     let panes: [[String?]]
@@ -408,7 +413,7 @@ struct SavedWorkspace: Codable, Equatable, Sendable {
 
 /// One sidebar row, as the desktop draws it: a workspace named after its first agent, with
 /// the pane and tab counts when it holds more than one.
-struct WorkspaceSidebarRow: Identifiable {
+nonisolated struct WorkspaceSidebarRow: Identifiable {
     let id: String
     /// The workspace's live agents in tab order; the first names the row and opens on tap.
     /// Empty for a workspace holding only browser tabs, which opens its browser instead.
@@ -459,7 +464,7 @@ struct WorkspaceSidebarRow: Identifiable {
         return rows
     }
 }
-struct WorkspaceWorktree: Codable, Identifiable, Sendable {
+nonisolated struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     let projectId: String
     let id: String
     let name: String
@@ -473,7 +478,7 @@ struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     var gitProjectId: String? = nil
 }
 
-struct WorkspaceWorktreeRow: Identifiable {
+nonisolated struct WorkspaceWorktreeRow: Identifiable {
     let worktree: WorkspaceWorktree
     let ancestors: [String]
     var id: String { worktree.id }
@@ -498,13 +503,13 @@ struct WorkspaceWorktreeRow: Identifiable {
         return rows
     }
 }
-struct WorkspaceInventory: Decodable, Sendable {
+nonisolated struct WorkspaceInventory: Decodable, Sendable {
     let machine: String
     let project: WorkspaceProject
     let agents: [ControlledAgent]
     let worktrees: [WorkspaceWorktree]
 }
-struct WorkspaceCatalog: Decodable, Sendable {
+nonisolated struct WorkspaceCatalog: Decodable, Sendable {
     struct Agent: Decodable, Identifiable, Sendable { let id: String; let name: String; let available: Bool }
     struct Preset: Decodable, Identifiable, Sendable { let id: String; let name: String; let agentType: String; let prompt: String }
     let agents: [Agent]
@@ -513,7 +518,7 @@ struct WorkspaceCatalog: Decodable, Sendable {
     let complete: Bool
 }
 /// The project machine's saved panes in tree order, projected for compact navigation.
-struct AgentWorkspaceLayout: Decodable, Equatable, Sendable {
+nonisolated struct AgentWorkspaceLayout: Decodable, Equatable, Sendable {
     struct Selection: Equatable, Hashable, Sendable {
         let leafId: Int
         let surfaceId: Int
@@ -565,7 +570,7 @@ struct AgentWorkspaceLayout: Decodable, Equatable, Sendable {
     }
 }
 
-struct AgentWorkspacePlacement: Codable, Equatable, Sendable {
+nonisolated struct AgentWorkspacePlacement: Codable, Equatable, Sendable {
     enum Action: String, Codable, Sendable { case tab, splitBelow }
 
     let workspaceId: String
@@ -574,7 +579,7 @@ struct AgentWorkspacePlacement: Codable, Equatable, Sendable {
     let action: Action
 }
 
-struct WorkspaceOperation: Codable, Sendable {
+nonisolated struct WorkspaceOperation: Codable, Sendable {
     /// The base could not be fetched and nothing was created (C6). `localTip` is what the
     /// explicit "Use local <base> at <sha>" retry would start from.
     struct FetchFailure: Codable, Equatable, Sendable { let base: String; let reason: String; let localTip: String? }
@@ -588,7 +593,7 @@ struct WorkspaceOperation: Codable, Sendable {
     let detail: Detail?
 }
 
-struct WorkspaceFormDraft: Codable, Equatable {
+nonisolated struct WorkspaceFormDraft: Codable, Equatable {
     var prompt = ""
     var name = ""
     var base = ""
@@ -609,7 +614,7 @@ struct WorkspaceFormDraft: Codable, Equatable {
     mutating func markUncertain(_ reason: String) { state = "uncertain"; message = reason }
 }
 
-struct WorkspaceLocation: Equatable, Sendable {
+nonisolated struct WorkspaceLocation: Equatable, Sendable {
     let host: String
     let machine: String
     let project: String
@@ -626,7 +631,7 @@ struct WorkspaceLocation: Equatable, Sendable {
     }
 }
 
-struct WorkspaceAgentDestination: Codable, Equatable, Sendable {
+nonisolated struct WorkspaceAgentDestination: Codable, Equatable, Sendable {
     let host: String
     let machine: String
     let project: String
@@ -651,7 +656,7 @@ struct WorkspaceAgentDestination: Codable, Equatable, Sendable {
     }
 }
 
-struct WorkspaceNavigationMemory: Equatable, Sendable {
+nonisolated struct WorkspaceNavigationMemory: Equatable, Sendable {
     var projectAnchors: [String: String] = [:]
     var workspaceAnchors: [String: String] = [:]
     var collapsed: Set<String> = []
@@ -662,7 +667,7 @@ struct WorkspaceNavigationMemory: Equatable, Sendable {
     }
 }
 
-struct MobileOverlayState: Equatable, Sendable {
+nonisolated struct MobileOverlayState: Equatable, Sendable {
     var navigator = false
     var history = false
     private(set) var dialogSelection: Int?
@@ -672,7 +677,7 @@ struct MobileOverlayState: Equatable, Sendable {
     func shouldPresentDialog(selection: Int) -> Bool { dialogSelection == selection && !navigator && !history }
 }
 
-extension AgentInventory {
+nonisolated extension AgentInventory {
     // Treat repeated registry rows as one scoped identity. Keeping the first
     // projection prevents later duplicates from changing associations.
     var normalized: AgentInventory {
@@ -693,7 +698,7 @@ extension AgentInventory {
     }
 }
 
-struct AgentDestinationContext: Equatable, Sendable {
+nonisolated struct AgentDestinationContext: Equatable, Sendable {
     let agentName: String
     let machineName: String
     let projectLabel: String
@@ -820,7 +825,7 @@ nonisolated struct AgentSignalSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-extension ControlledAgent {
+nonisolated extension ControlledAgent {
     enum CodingKeys: String, CodingKey {
         case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode
     }
@@ -843,7 +848,7 @@ extension ControlledAgent {
 
 /// What the person types into the phone's address field, as the http or https URL the bridge
 /// accepts: `localhost:3000` and `example.com/docs` get a scheme; anything else is refused.
-enum PhoneBrowserAddress {
+nonisolated enum PhoneBrowserAddress {
     static func normalized(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains(" ") else { return nil }
@@ -871,7 +876,7 @@ enum PhoneBrowserAddress {
 }
 
 /// Who drives a browser tab, in the phone's words (PHBR-7, PHBR-8).
-enum PhoneBrowserDriver {
+nonisolated enum PhoneBrowserDriver {
     static func label(driver: String, mine: Bool) -> String {
         guard driver == "human" else { return "Agent is driving" }
         return mine ? "You are driving" : "A person is driving"
@@ -882,7 +887,7 @@ enum PhoneBrowserDriver {
 
 /// Pasting into a page the phone drives: there is no edit menu on the canvas, so passwords
 /// and codes copied from another app arrive through the driving bar's Paste button.
-enum PhoneBrowserPaste {
+nonisolated enum PhoneBrowserPaste {
     /// The bridge's limit on one text input (UTF-8 bytes).
     static let maxBytes = 64 * 1024
 
@@ -900,7 +905,7 @@ enum PhoneBrowserPaste {
 }
 
 /// One `browser.*` event from the bridge, for the browser stream it names.
-struct PhoneBrowserEvent: Sendable {
+nonisolated struct PhoneBrowserEvent: Sendable {
     enum Kind: Sendable {
         case frame(seq: Int, data: String, width: Double, height: Double)
         case state(JSONValue)
@@ -948,7 +953,7 @@ struct PhoneBrowserEvent: Sendable {
 
 /// A checkout's git identity, relayed by the bridge in camelCase (plan §9 C1). Every field is
 /// optional and read leniently: a field of the wrong type reads as absent.
-struct PhoneProjectIdentity: Codable, Equatable, Sendable {
+nonisolated struct PhoneProjectIdentity: Codable, Equatable, Sendable {
     var projectId: String?
     var remoteKey: String?
     /// The repository name in its original case (C1 Rev 2.1.2). Older daemons send none.
@@ -1016,7 +1021,7 @@ struct PhoneProjectIdentity: Codable, Equatable, Sendable {
 }
 
 /// A checkout's branch against its upstream (C16), computed by its daemon from local refs only.
-struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
+nonisolated struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
     /// e.g. `origin/main`.
     let upstreamRef: String
     let ahead: Int
@@ -1074,7 +1079,7 @@ struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
 }
 
 /// Where a checkout lives. On a phone every location is a named computer (D-H12).
-struct PhoneCheckoutLocation: Hashable, Sendable {
+nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
     enum Health: Hashable, Sendable {
         case online
         /// Not reachable now: its last-known checkouts stay, greyed, with the reason (D-H23).
@@ -1112,7 +1117,7 @@ struct PhoneCheckoutLocation: Hashable, Sendable {
 }
 
 /// One checkout of a project: a registered root on one computer.
-struct PhoneProjectCheckout: Identifiable {
+nonisolated struct PhoneProjectCheckout: Identifiable {
     let machine: AgentMachine
     let project: WorkspaceProject
     let location: PhoneCheckoutLocation
@@ -1126,7 +1131,7 @@ struct PhoneProjectCheckout: Identifiable {
 
 /// One project: every checkout reporting the same project ID, or the one checkout its
 /// (machine, root) key names when its daemon reports no identity.
-struct PhoneProjectGroup: Identifiable {
+nonisolated struct PhoneProjectGroup: Identifiable {
     let id: String
     let name: String
     let remoteKey: String?
@@ -1158,7 +1163,7 @@ struct PhoneProjectGroup: Identifiable {
     var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(PhoneProjectGrouping.localOnlyPrefix) }
 }
 
-enum PhoneProjectGrouping {
+nonisolated enum PhoneProjectGrouping {
     static let localOnlyPrefix = "l-"
 
     /// The key a checkout groups by: its project ID, else its (machine, root) key, which is
@@ -1217,7 +1222,7 @@ enum PhoneProjectGrouping {
 /// last choice is remembered per project ID on this phone (`lastLocation.<project_id>`, C6)
 /// until the hub keeps it (MESH-PROJ.6); with no history it is the first reachable checkout,
 /// since a phone has no Local (D-H13, D-H12).
-enum PhoneWorktreeLocations {
+nonisolated enum PhoneWorktreeLocations {
     /// Fetch-first worktree creation needs protocol 24 (C6, C7).
     static let fetchFirstProtocol = 24
 

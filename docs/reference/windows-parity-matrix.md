@@ -42,9 +42,12 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentChat/ChatFuzzyMatch.swift` | 59 | `ui/src/model/agentChatComposer.ts`, `ui/src/views/palette/paletteFilter.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/ChatImagePicker.swift` | 97 | `ui/src/services/attachmentImport.ts`, `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/ChatRegexHighlighter.swift` | 220 | `ui/src/views/chat/ChatMarkdown.tsx`, `ui/src/services/codeHighlight.ts` | WIN-8.16 | ported | — |
-| `apps/shared/AgentControl/AgentControlDomain.swift` | 1259 | — | — | excluded | Phone and tablet agent control over the bridge v1 wire (LANP or `pu-device/1`), one model for iPhone and iPad; Windows drives agents through its own daemon client. |
+| `apps/shared/AgentControl/AgentControlDomain.swift` | 1264 | — | — | excluded | Phone and tablet agent control over the bridge v1 wire (LANP or `pu-device/1`), one model for iPhone and iPad; Windows drives agents through its own daemon client. |
 | `apps/shared/AgentControl/AgentControlModel.swift` | 1040 | — | — | excluded | Phone and tablet agent control over the bridge v1 wire (LANP or `pu-device/1`), one model for iPhone and iPad; Windows drives agents through its own daemon client. |
-| `apps/shared/AgentControl/BridgeWire.swift` | 25 | `ui/src/model/piChatDomain.ts` | WIN-9.4 | ported | The bridge v1 JSON value and envelope, shared by the iPhone, iPad and macOS (was `PiJSONValue`/`PiWireEnvelope` in `Models/PiChatDomain.swift`). |
+| `apps/shared/AgentControl/AgentControlView+iOS.swift` | 392 | — | — | excluded | `+iOS` file: the agent terminal screen the iPhone and iPad share. Windows has its own terminal pane. |
+| `apps/shared/AgentControl/AgentTerminalView+iOS.swift` | 302 | — | — | excluded | `+iOS` file: the SwiftTerm terminal on UIKit for the shared agent screen. Windows has its own terminal pane. |
+| `apps/shared/AgentControl/BridgeWire.swift` | 51 | `ui/src/model/piChatDomain.ts` | WIN-9.4 | ported | The bridge v1 JSON value and envelope, shared by the iPhone, iPad and macOS (was `PiJSONValue`/`PiWireEnvelope` in `Models/PiChatDomain.swift`). |
+| `apps/shared/AgentControl/MeshAgentControl.swift` | 65 | — | — | excluded | The phone's and tablet's mesh (`DeviceMesh`): a `pu-device/1` session driving the shared agent model. Windows is a computer in the mesh, not a device (C45). |
 | `apps/shared/AgentControl/PhoneConversation.swift` | 640 | — | — | excluded | Phone and tablet agent control over the bridge v1 wire (LANP or `pu-device/1`), one model for iPhone and iPad; Windows drives agents through its own daemon client. |
 | `apps/shared/Browser/BrowserCanvas+iOS.swift` | 268 | — | — | excluded | `+iOS` file (iPad and iPhone touch and UIKit input). |
 | `apps/shared/Browser/BrowserInput.swift` | 89 | `ui/src/model/browser.ts`, `ui/src/protocol/generated/` | WIN-5.2 | ported | Browser tab info and input events, moved from `Services/DaemonProtocol+Browser.swift`. |
@@ -140,8 +143,8 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/DaemonLifecycle.swift` | 285 | `src-tauri/src/daemon/lifecycle.rs` | WIN-5.3 | ported | — |
 | `Services/DaemonProjectsSubscription.swift` | 69 | `src-tauri/src/subscriptions/projects.rs`, `ui/src/services/subscriptions.ts` | WIN-5.5 | ported | 0.5 s doubling to 10 s, never gives up; `projects-changed {projects}`; `subscriptions_start_projects` ensures the daemon first (`followLocalProjects`) |
 | `Services/MeshDeviceSession.swift` | 410 | — | — | excluded | The phone's pu-device/1 dialer over Network.framework (C45, C47 route race) and its Secure Enclave keychain. Windows is a computer and never dials as a `d-` device (C45/C46). |
-| `Services/MeshDeviceChannel.swift` | 210 | — | — | excluded | Requests, receipts and events over the phone's open pu-device/1 session (C45, #585's device bridge). Windows is a computer; it serves device sessions, never dials them. |
-| `Services/MeshDeviceConnection.swift` | 140 | — | — | excluded | The phone's and tablet's one pu-device/1 session at a time: open, state, newer-policy notice, background close. Windows never dials as a `d-` device (C45/C46). |
+| `Services/MeshDeviceChannel.swift` | 175 | — | — | excluded | Requests, receipts and events over the phone's open pu-device/1 session (C45, #585's device bridge). Windows is a computer; it serves device sessions, never dials them. |
+| `Services/MeshDeviceConnection.swift` | 147 | — | — | excluded | The phone's and tablet's one pu-device/1 session at a time: open, state, newer-policy notice, background close. Windows never dials as a `d-` device (C45/C46). |
 | `Services/MeshEnrollClient.swift` | 476 | — | — | excluded | The phone's pu-enroll/1 client over Network.framework (C46, C47 route race). Windows is a computer and never enrols as a `d-` device (C45/C46). |
 | `Services/MeshMembershipModel.swift` | 210 | — | — | excluded | The phone's and tablet's join (scan, pending with fingerprint, resume, leave) and session opening (C46, rulings 20 and 28). Windows is a computer and never enrols as a `d-` device (C45/C46). |
 | `Services/MeshSubscription.swift` | 65 | `src-tauri/src/subscriptions/mesh.rs`, `ui/src/services/meshStream.ts` | WIN-9.5 | ported | MESH-APP (C44): raw `MeshFrame` lines, `mesh-changed`; followed for the app's lifetime (R18: one stream, no polling) |
@@ -327,7 +330,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Schedule/TimeGridView.swift` | 177 | `ui/src/views/schedule/TimeGridView.tsx` | WIN-8.8 | ported | — |
 | `Views/Schedule/WeekCalendarView.swift` | 55 | `ui/src/views/schedule/WeekCalendarView.tsx` | WIN-8.8 | ported | — |
 | `Views/Settings/AddDeviceSheet+iOS.swift` | 150 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Settings/MeshDevices+iOS.swift` | 287 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Views/Settings/MeshDevices+iOS.swift` | 283 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/AddDeviceSheet.swift` | 123 | `ui/src/views/settings/AddDeviceSheet.tsx` (QR drawn as SVG with `uqr`; Computer over SSH is `AddMachineForm` from `ui/src/views/sidebar/AddMachineSheet.tsx`; a stopped Point Guard is offered Start / Retry, never started) (LANP-15) | WIN-9.5 | ported | — |
 | `Views/Settings/QRCodeImage.swift` | 19 | `uqr` SVG in `ui/src/views/settings/AddDeviceSheet.tsx` and `ui/src/views/settings/MeshDeviceJoin.tsx` | WIN-9.5 | ported | the Core Image QR shared by Add device and the C46 invite |
 | `Views/Settings/DeviceRows.swift` | 64 | `ui/src/views/settings/DeviceRows.tsx` (LANP-15) | WIN-9.5 | ported | — |
@@ -557,6 +560,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `cpu` | `cpu` | `Models/CommandPaletteItem.swift`, `Models/ScheduleEvent.swift`, `Models/SidebarItem.swift` (+3) |
 | `cup.and.saucer` | `coffee` | `Models/EditorTab.swift` |
 | `curlybraces` | `braces` | `Models/EditorTab.swift` |
+| `delete.left` | `delete` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `desktopcomputer` | `monitor` | `State/AppState+LibraryScope+iOS.swift`, `Views/Chat/PointGuardSetupView+iOS.swift`, `Views/Settings/SettingsAgentsView.swift` (+5) |
 | `desktopcomputer.trianglebadge.exclamationmark` | `monitor-x` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `diamond` | `diamond` | `Models/AgentVariant.swift`, `Models/EditorTab.swift` |
@@ -591,6 +595,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `iphone` | `smartphone` | `Views/Chat/PointGuardSetupView.swift` |
 | `key` | `key` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `keyboard` | `keyboard` | `Views/Settings/SettingsSection.swift` |
+| `keyboard.chevron.compact.down` | `keyboard-off` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `laptopcomputer.and.iphone` | `monitor-smartphone` | `Views/Settings/SettingsSection.swift` |
 | `largecircle.fill.circle` | `circle-dot` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `line.3.horizontal.decrease` | `list-filter` | `Views/Sidebar/SidebarView.swift` |
@@ -642,6 +647,8 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `text.alignleft` | `text-align-start` | `Views/Agents/AgentsHubView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
 | `text.bubble` | `message-square-text` | `Models/PointGuardPlays.swift`, `Models/ScheduleEvent.swift`, `Views/Chat/ConversationSidebarView.swift` |
 | `text.cursor` | `text-cursor` | `Views/Triggers/TriggerDetailView.swift` |
+| `tray` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
+| `tray.full` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `waveform.path.ecg` | `activity` | `Models/PointGuardPlays.swift` |
 | `wifi` | `wifi` | `Models/DeviceCatalog.swift` |
 | `xmark` | `x` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/ErrorViews.swift` (+2) |

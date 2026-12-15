@@ -77,7 +77,14 @@ import Foundation
 
     private func membershipChanged(_ next: MeshMembership?) {
         guard let computer else { return }
-        if next?.computers.contains(computer) != true { close() }
+        guard let current = Self.follow(computer, in: next) else { close(); return }
+        if current != computer { self.computer = current }
+    }
+
+    /// The open computer as `next` lists it, or nil when it left the mesh. A computer is its member
+    /// ID: a renamed one keeps its session and shows the new name.
+    nonisolated static func follow(_ computer: MeshComputer, in next: MeshMembership?) -> MeshComputer? {
+        next?.computers.first { $0.id == computer.id }
     }
 
     private func connect() {
