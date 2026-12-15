@@ -5,18 +5,21 @@ import Foundation
 /// yet. Shared fixture: docs/reference/fixtures/mesh-devices/devices.json. Windows:
 /// `ui/src/model/meshDeviceCatalog.ts`.
 nonisolated enum MeshDeviceCatalog {
-    /// C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8).
+    /// C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
+    /// other refusal, with its code alongside (`pu_core::mesh::reach`).
     enum State: String, Sendable {
-        case ok, unreachable, timeout, revoked, identity, version, expired
+        case ok, unreachable, timeout, revoked, identity, version, expired, error
         case notGranted = "not_granted"
         /// This computer.
         case current = "self"
 
-        /// Not granted stays online (C43).
-        var isOffline: Bool {
+        /// Not granted stays online (C43). `error` is offline as its code's mesh-errors row says, and
+        /// offline for a missing or unlisted code.
+        func isOffline(code: String?) -> Bool {
             switch self {
             case .unreachable, .timeout, .revoked, .identity, .version, .expired: true
             case .ok, .notGranted, .current: false
+            case .error: code.flatMap { MeshErrors.row($0)?.offline } ?? true
             }
         }
     }
@@ -131,7 +134,7 @@ nonisolated enum MeshDeviceCatalog {
         /// The candidates skipped, each with its reason.
         var tried: [TriedRoute] = []
         var error: EntryError? = nil
-        var offline: Bool { state?.isOffline ?? false }
+        var offline: Bool { state?.isOffline(code: error?.code) ?? false }
         /// The SSH host of a machines.json entry that is this computer.
         let sshHost: String?
     }

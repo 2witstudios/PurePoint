@@ -1,5 +1,5 @@
 {
-  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps the entries skipped for `identity`, `rule` or `timeout`. `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\".",
+  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps the entries skipped for `identity`, `rule` or `timeout`. `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is offline as the mesh-errors table's row for its error code says, and offline when the code is missing or not in the table. Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\".",
   "cases": [
     {
       "name": "outside a mesh: this computer, SSH machines and paired phones",
@@ -1351,6 +1351,204 @@
             "tried": [],
             "error": null,
             "offline": false,
+            "sshHost": null
+          }
+        ],
+        "devices": []
+      }
+    },
+    {
+      "name": "the error state: offline as its code's table row says, and offline for a code the table lacks",
+      "thisMember": "m-this",
+      "thisName": "",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true,
+          "cert_not_after": 1797000000
+        },
+        {
+          "id": "m-busy",
+          "kind": "computer",
+          "name": "busy",
+          "admin": false
+        },
+        {
+          "id": "m-hubless",
+          "kind": "computer",
+          "name": "hubless",
+          "admin": false
+        },
+        {
+          "id": "m-odd",
+          "kind": "computer",
+          "name": "odd",
+          "admin": false
+        },
+        {
+          "id": "m-bare",
+          "kind": "computer",
+          "name": "bare",
+          "admin": false
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [
+        {
+          "type": "snapshot",
+          "members": [
+            {
+              "member_id": "m-busy",
+              "state": "error",
+              "since": 4,
+              "error": {
+                "code": "PEER_BUSY",
+                "message": "busy"
+              }
+            },
+            {
+              "member_id": "m-hubless",
+              "state": "error",
+              "since": 4,
+              "error": {
+                "code": "HUB_UNREACHABLE",
+                "message": "no hub link"
+              }
+            },
+            {
+              "member_id": "m-odd",
+              "state": "error",
+              "since": 4,
+              "error": {
+                "code": "INTERNAL",
+                "message": "boom"
+              }
+            },
+            {
+              "member_id": "m-bare",
+              "state": "error",
+              "since": 4
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "certNotAfter": 1797000000,
+            "state": "self",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-bare",
+            "memberId": "m-bare",
+            "name": "bare",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "error",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 4,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": null,
+            "offline": true,
+            "sshHost": null
+          },
+          {
+            "id": "m-busy",
+            "memberId": "m-busy",
+            "name": "busy",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "error",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 4,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": {
+              "code": "PEER_BUSY",
+              "message": "busy"
+            },
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-hubless",
+            "memberId": "m-hubless",
+            "name": "hubless",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "error",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 4,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": {
+              "code": "HUB_UNREACHABLE",
+              "message": "no hub link"
+            },
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-odd",
+            "memberId": "m-odd",
+            "name": "odd",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "error",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 4,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": {
+              "code": "INTERNAL",
+              "message": "boom"
+            },
+            "offline": true,
             "sshHost": null
           }
         ],
