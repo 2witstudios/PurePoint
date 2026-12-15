@@ -294,8 +294,27 @@ nonisolated protocol MeshEnrollStateStore: Sendable {
 /// redial can run in the background. It holds the invite's token, spent or not, so it never
 /// syncs or leaves the device.
 nonisolated struct KeychainEnrollStateStore: MeshEnrollStateStore {
-    var service = "dev.purepoint.mesh.enroll"
-    var account = "pending"
+    var record = MeshKeychainRecord(service: "dev.purepoint.mesh.enroll", account: "pending")
+
+    func load() throws -> MeshEnrollState? { try record.load(MeshEnrollState.self) }
+    func save(_ state: MeshEnrollState) throws { try record.save(state) }
+    func clear() throws { try record.clear() }
+}
+
+/// The membership in the keychain, beside the enrolment state and under the same rules.
+nonisolated struct KeychainMembershipStore: MeshMembershipStore {
+    var record = MeshKeychainRecord(service: "dev.purepoint.mesh.membership", account: "current")
+
+    func load() throws -> MeshMembership? { try record.load(MeshMembership.self) }
+    func save(_ membership: MeshMembership) throws { try record.save(membership) }
+    func clear() throws { try record.clear() }
+}
+
+/// One JSON value in a generic-password keychain item: this device only, readable after the
+/// first unlock, never synchronised.
+nonisolated struct MeshKeychainRecord: Sendable {
+    let service: String
+    let account: String
 
     enum Failure: Error, Equatable { case status(OSStatus), unreadable }
 
@@ -304,7 +323,7 @@ nonisolated struct KeychainEnrollStateStore: MeshEnrollStateStore {
          kSecAttrAccount as String: account, kSecUseDataProtectionKeychain as String: true]
     }
 
-    func load() throws -> MeshEnrollState? {
+    func load<Value: Decodable>(_ type: Value.Type) throws -> Value? {
         var query = query
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -313,11 +332,11 @@ nonisolated struct KeychainEnrollStateStore: MeshEnrollStateStore {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw Failure.status(status) }
         guard let data = item as? Data else { throw Failure.unreadable }
-        return try JSONDecoder().decode(MeshEnrollState.self, from: data)
+        return try JSONDecoder().decode(type, from: data)
     }
 
-    func save(_ state: MeshEnrollState) throws {
-        let data = try JSONEncoder().encode(state)
+    func save<Value: Encodable>(_ value: Value) throws {
+        let data = try JSONEncoder().encode(value)
         let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if update == errSecSuccess { return }
         guard update == errSecItemNotFound else { throw Failure.status(update) }

@@ -4,22 +4,24 @@ import UIKit
 import Vision
 import VisionKit
 
-/// Scans a Mac's Point Guard enrollment QR with VisionKit, as the iPhone app does.
-struct PointGuardPairingScanner: View {
+/// Scans a QR code with VisionKit, as the iPhone app does: a Mac's Point Guard enrollment code or a
+/// mesh invite. `read` takes each new payload and returns nil once it has taken one, or what to say.
+struct DeviceQRScanner: View {
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
-    let onPair: (PiEnrollmentCode) -> Void
+    let title: String
+    let read: (String) -> String?
 
     var body: some View {
         NavigationStack {
-            PointGuardQRScanner(onPair: onPair, onError: { error = $0 })
+            PointGuardQRScanner(read: read, onError: { error = $0 })
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .bottom) {
                     if let error {
                         Text(error).font(.callout).padding(20).frame(maxWidth: .infinity).background(.regularMaterial)
                     }
                 }
-                .navigationTitle("Pair with your Mac").navigationBarTitleDisplayMode(.inline)
+                .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -30,11 +32,11 @@ struct PointGuardPairingScanner: View {
 }
 
 private struct PointGuardQRScanner: UIViewControllerRepresentable {
-    let onPair: (PiEnrollmentCode) -> Void
+    let read: (String) -> String?
     let onError: (String) -> Void
 
     func makeUIViewController(context: Context) -> ScannerController {
-        ScannerController(onPair: onPair, onError: onError)
+        ScannerController(read: read, onError: onError)
     }
     func updateUIViewController(_ uiViewController: ScannerController, context: Context) {}
     static func dismantleUIViewController(_ uiViewController: ScannerController, coordinator: ()) {
@@ -46,13 +48,13 @@ private struct PointGuardQRScanner: UIViewControllerRepresentable {
             recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .accurate,
             recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false, isPinchToZoomEnabled: true,
             isGuidanceEnabled: true, isHighlightingEnabled: true)
-        private let onPair: (PiEnrollmentCode) -> Void
+        private let readPayload: (String) -> String?
         private let onError: (String) -> Void
         private var finished = false
         private var lastPayload: String?
 
-        init(onPair: @escaping (PiEnrollmentCode) -> Void, onError: @escaping (String) -> Void) {
-            self.onPair = onPair; self.onError = onError
+        init(read: @escaping (String) -> String?, onError: @escaping (String) -> Void) {
+            self.readPayload = read; self.onError = onError
             super.init(nibName: nil, bundle: nil)
         }
         required init?(coder: NSCoder) { fatalError("Not used") }
@@ -98,11 +100,8 @@ private struct PointGuardQRScanner: UIViewControllerRepresentable {
                 guard case .barcode(let barcode) = item, let payload = barcode.payloadStringValue, payload != lastPayload
                 else { continue }
                 lastPayload = payload
-                guard let code = PiEnrollmentCode.parse(DevicePairingText.json(from: payload)) else {
-                    onError("This code is expired or unsupported. On your Mac, choose Add device in Settings › Devices for a new code.")
-                    continue
-                }
-                finished = true; scanner.stopScanning(); onPair(code); return
+                if let message = readPayload(payload) { onError(message); continue }
+                finished = true; scanner.stopScanning(); return
             }
         }
     }

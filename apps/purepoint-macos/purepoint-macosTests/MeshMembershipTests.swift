@@ -1,0 +1,731 @@
+import Foundation
+import XCTest
+@testable import PurePoint
+
+private typealias F = MeshEnrollmentFixtures
+
+// The phone's and the tablet's mesh after joining (MESH-PHONE wiring): the stored membership, its
+// key mode, the request channel over a `pu-device/1` session, and the session's lifecycle.
+
+private nonisolated enum Fixture {
+    static let hub = "hub.example.net:7443"
+    static let inviteEndpoint = "192.168.1.20:7443"
+
+    static func policy(members: [[String: Any]], revoked: [[String: Any]] = [], hubAddresses: [String] = [hub],
+                       name: String? = "home") -> Data {
+        var policy: [String: Any] = ["mesh_id": F.meshId, "version": 7, "members": members, "revoked": revoked,
+                                     "hub_addresses": hubAddresses]
+        if let name { policy["name"] = name }
+        return try! JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy, "sig": "x"])
+    }
+
+    static let roster: [[String: Any]] = [
+        ["id": "m-zeta", "kind": "computer", "name": "zeta", "cert_serial": "0a"],
+        ["id": F.computer, "kind": "computer", "name": "studio", "cert_serial": "0b"],
+        ["id": "m-alpha", "kind": "computer", "name": "alpha", "cert_serial": "0c"],
+        ["id": "m-gone", "kind": "computer", "name": "gone", "cert_serial": "0d"],
+        ["id": "m-old", "kind": "computer", "name": "old", "cert_serial": "0e"],
+        ["id": F.device, "kind": "device", "name": "phone", "cert_serial": "0f"],
+    ]
+
+    static func invite(hub: [String] = []) -> MeshInvite {
+        MeshInvite(meshID: F.meshId, rootSHA256: String(repeating: "a", count: 64), computer: F.computer, name: "studio",
+                   endpoints: [inviteEndpoint], hub: hub, token: "t", expiresAt: 2_000_000_000)
+    }
+
+    static func membership(cert: Data = F.deviceCert, policy: Data? = nil, hub: [String] = []) -> MeshMembership {
+        let envelope = policy ?? Self.policy(members: roster, revoked: [["id": "m-gone"], ["cert_serial": "0e"]])
+        return MeshMembership(
+            enrollment: MeshEnrollment(meshID: F.meshId, memberID: F.device, memberCertDER: cert, rootCertDER: F.root,
+                                       policyEnvelope: envelope, policyVersion: 7),
+            invite: invite(hub: hub))
+    }
+}
+
+private nonisolated final class MemoryMembershipStore: MeshMembershipStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: MeshMembership?
+    init(_ value: MeshMembership? = nil) { self.value = value }
+    var stored: MeshMembership? { lock.withLock { value } }
+    func load() throws -> MeshMembership? { lock.withLock { value } }
+    func save(_ membership: MeshMembership) throws { lock.withLock { value = membership } }
+    func clear() throws { lock.withLock { value = nil } }
+}
+
+private nonisolated final class EmptyEnrollStore: MeshEnrollStateStore, @unchecked Sendable {
+    func load() throws -> MeshEnrollState? { nil }
+    func save(_ state: MeshEnrollState) throws {}
+    func clear() throws {}
+}
+
+/// The bridge's side of an open session, scripted: what it sends is read by the device, and what
+/// the device sends (masked client frames) is decoded into `sent`.
+private nonisolated final class ScriptedStream: MeshByteStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var inbox: [Data] = []
+    private var waiting: CheckedContinuation<Data?, Error>?
+    private var ended = false
+    private(set) var cancelled = false
+    private var texts: [String] = []
+    /// Called with each text the device sends, on the sending task.
+    var onSend: (@Sendable (String) -> Void)?
+
+    var sent: [String] { lock.withLock { texts } }
+
+    func push(_ text: String) { deliver(Self.serverFrame(0x1, Data(text.utf8))) }
+    func pushClose() { deliver(Self.serverFrame(0x8, Data([0x03, 0xE8]))) }
+
+    /// The bridge ends the stream with no close frame.
+    func finish() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Data?, Error>? in
+            ended = true
+            defer { waiting = nil }
+            return waiting
+        }
+        continuation?.resume(returning: nil)
+    }
+
+    func send(_ data: Data) async throws {
+        guard let text = Self.clientText(data) else { return }
+        lock.withLock { texts.append(text) }
+        onSend?(text)
+    }
+
+    func receive() async throws -> Data? {
+        try await withCheckedThrowingContinuation { continuation in
+            let ready = lock.withLock { () -> Result<Data?, Error>? in
+                if !inbox.isEmpty { return .success(inbox.removeFirst()) }
+                if cancelled { return .failure(POSIXError(.ECANCELED)) }
+                if ended { return .success(nil) }
+                waiting = continuation
+                return nil
+            }
+            if let ready { continuation.resume(with: ready) }
+        }
+    }
+
+    func sendAndCancel(_ data: Data) { cancel() }
+
+    func cancel() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Data?, Error>? in
+            cancelled = true
+            defer { waiting = nil }
+            return waiting
+        }
+        continuation?.resume(throwing: POSIXError(.ECANCELED))
+    }
+
+    private func deliver(_ frame: Data) {
+        let continuation = lock.withLock { () -> CheckedContinuation<Data?, Error>? in
+            guard let waiting else { inbox.append(frame); return nil }
+            self.waiting = nil
+            return waiting
+        }
+        continuation?.resume(returning: frame)
+    }
+
+    private static func serverFrame(_ opcode: UInt8, _ payload: Data) -> Data {
+        var frame = Data([0x80 | opcode])
+        if payload.count < 126 {
+            frame.append(UInt8(payload.count))
+        } else {
+            frame.append(126)
+            frame.append(contentsOf: [UInt8(payload.count >> 8), UInt8(payload.count & 0xFF)])
+        }
+        return frame + payload
+    }
+
+    /// The text of one masked client frame.
+    private static func clientText(_ frame: Data) -> String? {
+        let bytes = [UInt8](frame)
+        guard bytes.count >= 6, bytes[0] == 0x81, bytes[1] & 0x80 != 0 else { return nil }
+        var length = Int(bytes[1] & 0x7F), offset = 2
+        if length == 126 {
+            length = Int(bytes[2]) << 8 | Int(bytes[3])
+            offset = 4
+        }
+        let mask = Array(bytes[offset..<offset + 4])
+        let payload = bytes[(offset + 4)...].enumerated().map { $0.element ^ mask[$0.offset % 4] }
+        guard payload.count == length else { return nil }
+        return String(decoding: payload, as: UTF8.self)
+    }
+}
+
+private nonisolated func object(_ text: String) -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+}
+
+/// Answers every request with `reply(op, id)`.
+private nonisolated func answering(_ stream: ScriptedStream, _ reply: @escaping @Sendable (String, String) -> String?) {
+    stream.onSend = { [weak stream] text in
+        let request = object(text)
+        guard let op = request["op"] as? String, let id = request["id"] as? String, let answer = reply(op, id) else { return }
+        stream?.push(answer)
+    }
+}
+
+private struct TimedOut: Error {}
+
+@MainActor
+private func waitUntil(_ timeout: Double = 5, file: StaticString = #filePath, line: UInt = #line,
+                       _ condition: () -> Bool) async throws {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() {
+        guard Date() < deadline else {
+            XCTFail("timed out waiting", file: file, line: line)
+            throw TimedOut()
+        }
+        try await Task.sleep(nanoseconds: 5_000_000)
+    }
+}
+
+// MARK: - The membership
+
+final class MeshMembershipTests: XCTestCase {
+    func testGivenAPolicyTheComputersShouldBeItsUnrevokedComputersWithTheInvitingOneFirst() {
+        let computers = Fixture.membership().computers
+        XCTAssertEqual(computers.map(\.id), [F.computer, "m-alpha", "m-zeta"],
+                       "devices aren't listed, revoked IDs and serials are dropped, the inviting computer leads")
+        XCTAssertEqual(computers.first?.name, "studio")
+    }
+
+    func testGivenTheInvitingComputerItsRoutesShouldBeTheInvitesAndTheHubs() {
+        let membership = Fixture.membership(hub: ["relay.example.net:7443", Fixture.hub])
+        XCTAssertEqual(membership.routes(to: F.computer),
+                       MeshComputerRoutes(direct: [Fixture.inviteEndpoint], hub: [Fixture.hub, "relay.example.net:7443"],
+                                          preferred: nil),
+                       "the policy's hub addresses, then the invite's, without repeats")
+        XCTAssertEqual(membership.routes(to: "m-alpha").direct, [], "the device knows no other computer's addresses")
+        XCTAssertEqual(membership.routes(to: "m-alpha").hub, [Fixture.hub, "relay.example.net:7443"])
+    }
+
+    func testGivenNoHubOtherComputersShouldHaveNoRoute() {
+        let membership = Fixture.membership(policy: Fixture.policy(members: Fixture.roster, hubAddresses: []))
+        XCTAssertTrue(membership.routes(to: "m-alpha").isEmpty)
+        XCTAssertFalse(membership.routes(to: F.computer).isEmpty)
+    }
+
+    func testGivenALastRouteItShouldBeDialledFirstAndSurviveStorage() throws {
+        var membership = Fixture.membership()
+        membership.lastRoutes[F.computer] = Fixture.hub
+        let stored = try JSONDecoder().decode(MeshMembership.self, from: JSONEncoder().encode(membership))
+        XCTAssertEqual(stored, membership)
+        XCTAssertEqual(stored.routes(to: F.computer).preferred, Fixture.hub)
+        XCTAssertEqual(stored.enrollment.policyVersion, 7)
+        XCTAssertEqual(stored.trust.memberID, F.device)
+    }
+
+    func testGivenTheCertificateTheKeyModeShouldBeRead() {
+        XCTAssertEqual(Fixture.membership(cert: F.deviceCert).keyMode, .enclaveIdentity)
+        XCTAssertEqual(Fixture.membership(cert: F.b2DeviceCert).keyMode, .enclaveProof)
+        XCTAssertEqual(Fixture.membership(cert: F.b2MalformedCert).keyMode, .unreadable)
+        XCTAssertEqual(Fixture.membership(cert: Data([1, 2, 3])).keyMode, .unreadable)
+        XCTAssertEqual(MeshKeyMode.enclaveIdentity.code, "A")
+        XCTAssertEqual(MeshKeyMode.enclaveProof.code, "B2")
+    }
+
+    func testGivenTheSettingTheKeyModeBeforeJoiningShouldFollowIt() {
+        XCTAssertEqual(MeshKeyMode(provider: .enclaveIdentity), .enclaveIdentity)
+        XCTAssertEqual(MeshKeyMode(provider: .enclaveProof), .enclaveProof)
+    }
+
+    func testGivenAMembershipItsNameAndFingerprintShouldShow() {
+        XCTAssertEqual(Fixture.membership().meshName, "home")
+        XCTAssertNil(Fixture.membership(policy: Fixture.policy(members: Fixture.roster, name: nil)).meshName)
+        XCTAssertEqual(Fixture.membership().fingerprint, String(F.device.prefix(8)))
+    }
+
+    func testGivenPolicyVersionsTheNoticeShouldShowOnlyForANewerOne() {
+        XCTAssertNil(MeshPolicyNotice(ours: 7, theirs: 7))
+        XCTAssertNil(MeshPolicyNotice(ours: 7, theirs: 6))
+        let notice = MeshPolicyNotice(ours: 7, theirs: 9)
+        XCTAssertEqual(notice, .newer(ours: 7, theirs: 9))
+        XCTAssertTrue(notice?.message.contains("v9") == true && notice?.message.contains("revoked") == true)
+    }
+}
+
+// MARK: - What the bridge sends
+
+final class MeshDeviceIncomingTests: XCTestCase {
+    func testGivenAReceiptItShouldCarryItsDataAsJSON() throws {
+        guard case let .receipt(id, .success(data)) = MeshDeviceIncoming.parse(#"{"type":"receipt","id":"r1","ok":true,"data":{"terminals":"view"}}"#)
+        else { return XCTFail("not a receipt") }
+        XCTAssertEqual(id, "r1")
+        XCTAssertEqual(object(String(decoding: data, as: UTF8.self))["terminals"] as? String, "view")
+        guard case let .receipt(_, .success(none)) = MeshDeviceIncoming.parse(#"{"type":"receipt","id":"r2","ok":true}"#)
+        else { return XCTFail("not a receipt") }
+        XCTAssertEqual(String(decoding: none, as: UTF8.self), "null")
+    }
+
+    func testGivenARefusalItShouldCarryTheDaemonsCode() {
+        XCTAssertEqual(MeshDeviceIncoming.parse(#"{"type":"receipt","id":"r1","ok":false,"error":"Not granted","code":"not_granted"}"#),
+                       .receipt(id: "r1", result: .failure(MeshDeviceRequestError(message: "Not granted", code: "not_granted"))))
+        XCTAssertEqual(MeshDeviceIncoming.parse(#"{"type":"receipt","id":"r1","ok":false}"#),
+                       .receipt(id: "r1", result: .failure(MeshDeviceRequestError(message: "The computer refused this request.", code: nil))))
+    }
+
+    func testGivenAnythingElseItShouldBeAnEventOrMalformed() {
+        let event = #"{"type":"terminal.output","streamId":"s","data":"aGk="}"#
+        XCTAssertEqual(MeshDeviceIncoming.parse(event), .event(Data(event.utf8)))
+        XCTAssertEqual(MeshDeviceIncoming.parse("not json"), .malformed)
+        XCTAssertEqual(MeshDeviceIncoming.parse(#"{"id":"r1"}"#), .malformed, "no type")
+        XCTAssertEqual(MeshDeviceIncoming.parse(#"{"type":"receipt","ok":true}"#), .malformed, "a receipt needs its ID")
+    }
+
+    func testGivenAnAgentsAnswerTheInventoryShouldBeRead() throws {
+        let answer = #"{"machines":[{"id":"local","name":"studio","online":true,"complete":true,"agents":[{"id":"ag-1","name":"builder","agentType":"claude","state":"running","phase":"working"},{"name":"no id"}]}]}"#
+        let machines = try XCTUnwrap(MeshDeviceMachine.inventory(Data(answer.utf8)))
+        XCTAssertEqual(machines, [MeshDeviceMachine(id: "local", name: "studio", online: true, error: nil, agents: [
+            .init(id: "ag-1", name: "builder", agentType: "claude", state: "running", phase: "working"),
+        ])])
+        XCTAssertNil(MeshDeviceMachine.inventory(Data(#"{"agents":[]}"#.utf8)))
+    }
+}
+
+// MARK: - Requests over a session
+
+@MainActor
+final class MeshDeviceChannelTests: XCTestCase {
+    private func channel(_ stream: ScriptedStream) -> MeshDeviceChannel {
+        MeshDeviceChannel(session: MeshDeviceSession(bytes: stream, route: "r"), memberID: F.device)
+    }
+
+    func testGivenARequestItShouldCarryTheWireFieldsAndGetItsReceipt() async throws {
+        let stream = ScriptedStream()
+        answering(stream) { op, id in
+            #"{"type":"receipt","id":"\#(id)","ok":true,"data":{"op":"\#(op)"}}"#
+        }
+        let channel = channel(stream)
+        channel.start()
+        defer { channel.close() }
+        let data = try await channel.request("terminal.open", fields: ["agentId": "ag-1"])
+        XCTAssertEqual(object(String(decoding: data, as: UTF8.self))["op"] as? String, "terminal.open")
+        let sent = object(try XCTUnwrap(stream.sent.first))
+        XCTAssertEqual(sent["version"] as? Int, 1)
+        XCTAssertEqual(sent["clientId"] as? String, F.device, "the member ID is the client ID")
+        XCTAssertEqual(sent["op"] as? String, "terminal.open")
+        XCTAssertEqual(sent["agentId"] as? String, "ag-1")
+        XCTAssertFalse((sent["id"] as? String ?? "").isEmpty)
+    }
+
+    func testGivenTwoRequestsEachShouldGetItsOwnReceiptWhateverTheOrder() async throws {
+        let stream = ScriptedStream()
+        let channel = channel(stream)
+        channel.start()
+        defer { channel.close() }
+        async let first = channel.request("permissions")
+        async let second = channel.request("agents")
+        while stream.sent.count < 2 { try await Task.sleep(nanoseconds: 2_000_000) }
+        let ids = stream.sent.map { (object($0)["op"] as! String, object($0)["id"] as! String) }
+        for (op, id) in ids.reversed() {
+            stream.push(#"{"type":"receipt","id":"\#(id)","ok":true,"data":"\#(op)"}"#)
+        }
+        let (a, b) = try await (first, second)
+        XCTAssertEqual(String(decoding: a, as: UTF8.self), #""permissions""#)
+        XCTAssertEqual(String(decoding: b, as: UTF8.self), #""agents""#)
+    }
+
+    func testGivenARefusalTheRequestShouldThrowTheDaemonsCode() async throws {
+        let stream = ScriptedStream()
+        answering(stream) { _, id in #"{"type":"receipt","id":"\#(id)","ok":false,"error":"Not granted","code":"not_granted"}"# }
+        let channel = channel(stream)
+        channel.start()
+        defer { channel.close() }
+        do {
+            _ = try await channel.request("terminal.keys")
+            XCTFail("refused")
+        } catch let error as MeshDeviceRequestError {
+            XCTAssertEqual(error, MeshDeviceRequestError(message: "Not granted", code: "not_granted"))
+        }
+    }
+
+    func testGivenEventsTheyShouldReachTheHandlerInOrder() async throws {
+        let stream = ScriptedStream()
+        let channel = channel(stream)
+        var events: [String] = []
+        channel.onEvent = { events.append(String(decoding: $0, as: UTF8.self)) }
+        channel.start()
+        defer { channel.close() }
+        stream.push(#"{"type":"terminal.output","n":1}"#)
+        stream.push(#"{"type":"terminal.output","n":2}"#)
+        try await waitUntil { events.count == 2 }
+        XCTAssertEqual(events.map { object($0)["n"] as? Int }, [1, 2])
+    }
+
+    func testGivenTheBridgeEndsTheSessionPendingRequestsShouldFailAndTheEndBeReported() async throws {
+        let stream = ScriptedStream()
+        let channel = channel(stream)
+        var reasons: [String?] = []
+        channel.onClose = { reasons.append($0) }
+        channel.start()
+        async let pending: Data = channel.request("agents")
+        while stream.sent.isEmpty { try await Task.sleep(nanoseconds: 2_000_000) }
+        stream.pushClose()
+        do {
+            _ = try await pending
+            XCTFail("the session ended")
+        } catch let error as MeshDeviceRequestError {
+            XCTAssertTrue(error.message.contains("ended before it answered"))
+        }
+        XCTAssertEqual(reasons.count, 1)
+        XCTAssertNotNil(reasons.first ?? nil, "the bridge ended it, so there is a reason")
+        XCTAssertFalse(channel.isOpen)
+        do {
+            _ = try await channel.request("agents")
+            XCTFail("closed")
+        } catch {}
+    }
+
+    func testGivenSomethingUnreadableTheSessionShouldEnd() async throws {
+        let stream = ScriptedStream()
+        let channel = channel(stream)
+        var reasons: [String?] = []
+        channel.onClose = { reasons.append($0) }
+        channel.start()
+        stream.push("not json")
+        try await waitUntil { !reasons.isEmpty }
+        XCTAssertTrue(reasons.first??.contains("Update PurePoint") == true)
+        try await waitUntil { stream.cancelled }
+    }
+
+    func testGivenACloseHereTheEndShouldHaveNoReason() async throws {
+        let stream = ScriptedStream()
+        let channel = channel(stream)
+        var reasons: [String?] = []
+        channel.onClose = { reasons.append($0) }
+        channel.start()
+        channel.close()
+        channel.close()
+        XCTAssertEqual(reasons.count, 1)
+        XCTAssertNil(reasons[0])
+        try await waitUntil { stream.cancelled }
+    }
+
+    func testGivenNoAnswerTheRequestShouldTimeOut() async throws {
+        let stream = ScriptedStream()
+        let channel = channel(stream)
+        channel.start()
+        defer { channel.close() }
+        do {
+            _ = try await channel.request("agents", timeout: 0.05)
+            XCTFail("no answer")
+        } catch let error as MeshDeviceRequestError {
+            XCTAssertTrue(error.message.contains("No answer"))
+        }
+        XCTAssertTrue(channel.isOpen, "a timeout ends the request, not the session")
+    }
+}
+
+// MARK: - The session's lifecycle
+
+@MainActor
+final class MeshDeviceConnectionTests: XCTestCase {
+    private var streams: [ScriptedStream] = []
+    private var dials = 0
+
+    private func model(_ membership: MeshMembership? = Fixture.membership()) -> MeshMembershipModel {
+        MeshMembershipModel(store: MemoryMembershipStore(membership), enrollStore: EmptyEnrollStore(),
+                            keychain: MeshDeviceKeychain(enclaveTag: "test.mesh.enclave", tlsTag: "test.mesh.tls",
+                                                         certificateLabel: "test.mesh.device"))
+    }
+
+    private func connection(_ membership: MeshMembershipModel, features: [String] = ["terminals"],
+                            notice: MeshPolicyNotice? = nil, failure: Error? = nil) -> MeshDeviceConnection {
+        let connection = MeshDeviceConnection(membership: membership)
+        connection.dial = { [unowned self] _ in
+            dials += 1
+            if let failure { throw failure }
+            let stream = ScriptedStream()
+            streams.append(stream)
+            return MeshDeviceSession(bytes: stream, route: Fixture.hub,
+                                     hello: MeshDeviceHello(features: features, policyVersion: 9), policyNotice: notice)
+        }
+        return connection
+    }
+
+    private let computer = MeshComputer(id: F.computer, name: "studio")
+
+    func testGivenAComputerItsSessionShouldOpenAndBeHandedOn() async throws {
+        let connection = connection(model(), notice: .newer(ours: 7, theirs: 9))
+        var opened: [String] = []
+        connection.onOpen = { _, host in opened.append(host) }
+        connection.open(computer)
+        XCTAssertEqual(connection.status, .connecting)
+        try await waitUntil { connection.status == .connected }
+        XCTAssertEqual(opened, ["mesh:\(F.meshId)/\(F.computer)"])
+        XCTAssertEqual(connection.route, Fixture.hub)
+        XCTAssertEqual(connection.policyNotice, .newer(ours: 7, theirs: 9), "the deferred policy nit is surfaced")
+        XCTAssertTrue(connection.isOpen)
+    }
+
+    func testGivenNoTerminalsFeatureTheSessionShouldBeRefused() async throws {
+        let connection = connection(model(), features: [])
+        var opened = 0
+        connection.onOpen = { _, _ in opened += 1 }
+        connection.open(computer)
+        try await waitUntil { connection.status != .connecting }
+        guard case let .failed(message) = connection.status else { return XCTFail("\(connection.status)") }
+        XCTAssertTrue(message.contains("doesn't serve terminals"))
+        XCTAssertEqual(opened, 0)
+        XCTAssertTrue(streams[0].cancelled)
+    }
+
+    func testGivenADialFailureItShouldSayWhy() async throws {
+        let connection = connection(model(), failure: MeshDeviceDialer.Failure.busy)
+        connection.open(computer)
+        try await waitUntil { connection.status != .connecting }
+        XCTAssertEqual(connection.status, .failed(MeshDeviceCopy.message(.busy)))
+        connection.retry()
+        try await waitUntil { dials == 2 }
+    }
+
+    func testGivenTheBridgeEndsTheSessionTheEndShouldBeReportedAndRetryReopen() async throws {
+        let connection = connection(model())
+        var ended: [String] = []
+        connection.onEnd = { ended.append($0) }
+        connection.open(computer)
+        try await waitUntil { connection.status == .connected }
+        streams[0].finish()
+        try await waitUntil { !ended.isEmpty }
+        guard case .failed = connection.status else { return XCTFail("\(connection.status)") }
+        XCTAssertEqual(connection.computer, computer, "the computer stays chosen")
+        XCTAssertNil(connection.route)
+        connection.retry()
+        try await waitUntil { connection.status == .connected }
+        XCTAssertEqual(dials, 2)
+    }
+
+    func testGivenTheBackgroundTheSessionShouldEndAndReopenInTheForeground() async throws {
+        let connection = connection(model())
+        var ended = 0
+        connection.onEnd = { _ in ended += 1 }
+        connection.open(computer)
+        try await waitUntil { connection.status == .connected }
+        connection.setForeground(false)
+        XCTAssertEqual(ended, 1)
+        XCTAssertEqual(connection.status, .idle)
+        XCTAssertTrue(streams[0].cancelled)
+        connection.retry()
+        XCTAssertEqual(dials, 1, "nothing opens in the background")
+        connection.setForeground(true)
+        try await waitUntil { connection.status == .connected }
+        XCTAssertEqual(dials, 2)
+    }
+
+    func testGivenACloseDuringTheDialTheLateSessionShouldBeDropped() async throws {
+        let membership = model()
+        let connection = MeshDeviceConnection(membership: membership)
+        let stream = ScriptedStream()
+        let gate = AsyncStream<Void>.makeStream()
+        connection.dial = { _ in
+            for await _ in gate.stream { break }
+            return MeshDeviceSession(bytes: stream, route: Fixture.hub, hello: MeshDeviceHello(features: ["terminals"], policyVersion: 7))
+        }
+        var opened = 0
+        connection.onOpen = { _, _ in opened += 1 }
+        connection.open(computer)
+        connection.close()
+        gate.continuation.yield()
+        try await waitUntil { stream.cancelled }
+        XCTAssertEqual(opened, 0)
+        XCTAssertEqual(connection.status, .idle)
+        XCTAssertNil(connection.computer)
+    }
+
+    func testGivenLeavingTheMeshTheSessionShouldClose() async throws {
+        let membership = model()
+        let connection = connection(membership)
+        var ended = 0
+        connection.onEnd = { _ in ended += 1 }
+        connection.open(computer)
+        try await waitUntil { connection.status == .connected }
+        membership.leave()
+        try await waitUntil { connection.computer == nil }
+        XCTAssertEqual(ended, 1)
+        XCTAssertNil(membership.membership)
+    }
+
+    func testGivenNoMembershipNothingShouldDial() {
+        let connection = connection(model(nil))
+        connection.open(computer)
+        XCTAssertEqual(dials, 0)
+    }
+}
+
+// MARK: - The membership model
+
+@MainActor
+final class MeshMembershipModelTests: XCTestCase {
+    func testGivenAStoredMembershipItShouldLoadAndLeavingShouldForgetIt() throws {
+        let stored = Fixture.membership()
+        let store = MemoryMembershipStore(stored)
+        let model = MeshMembershipModel(store: store, enrollStore: EmptyEnrollStore(),
+                                        keychain: MeshDeviceKeychain(enclaveTag: "test.mesh.enclave", tlsTag: "test.mesh.tls",
+                                                                     certificateLabel: "test.mesh.device"))
+        XCTAssertEqual(model.membership, stored)
+        XCTAssertEqual(model.keyMode, .enclaveIdentity, "a member shows its certificate's mode")
+        model.join(invite: Fixture.invite(), name: "phone")
+        XCTAssertFalse(model.isJoining, "a member can't join another mesh without leaving")
+        model.leave()
+        XCTAssertNil(model.membership)
+        XCTAssertNil(store.stored)
+    }
+
+    func testGivenNoSavedJoinResumingShouldDoNothing() {
+        let model = MeshMembershipModel(store: MemoryMembershipStore(), enrollStore: EmptyEnrollStore())
+        model.resumePendingJoin()
+        XCTAssertFalse(model.isJoining)
+        XCTAssertEqual(model.phase, .idle)
+    }
+
+    func testGivenNoMembershipTheKeyModeShouldFollowTheSetting() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mesh-membership-\(UUID().uuidString)"))
+        let model = MeshMembershipModel(store: MemoryMembershipStore(), enrollStore: EmptyEnrollStore(), defaults: defaults)
+        XCTAssertEqual(model.keyMode, .enclaveIdentity)
+        MeshKeyProvider.set(.enclaveProof, defaults)
+        XCTAssertEqual(model.keyMode, .enclaveProof)
+    }
+}
+
+// MARK: - Joining: the approval and Stop waiting (#597 review finding 2)
+
+/// The fixture device's keys in memory, standing in for the keychain.
+private nonisolated final class MemoryKeyStore: MeshDeviceKeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private let key: any MeshDeviceKey
+    private var state = (certificate: Data?.none, removed: 0)
+    init(key: any MeshDeviceKey) { self.key = key }
+    var certificate: Data? { lock.withLock { state.certificate } }
+    var removed: Int { lock.withLock { state.removed } }
+    func freshKeys(_ provider: MeshKeyProvider) throws -> MeshDeviceKeys {
+        MeshDeviceKeys(provider: .enclaveIdentity, tlsKey: key, enclaveKey: key)
+    }
+    func credentials(certificateDER: Data) throws -> MeshDeviceCredentials { throw MeshDeviceKeychain.Failure.noIdentity }
+    func storeCertificate(_ der: Data) throws { lock.withLock { state.certificate = der } }
+    func remove() { lock.withLock { state = (nil, state.removed + 1) } }
+}
+
+/// One `pu-enroll/1` session that answers the join with an approval, then holds the device's
+/// `join_received` until released: the moment after the approval is stored and before the join
+/// ends, when the screen still offers Stop waiting.
+private nonisolated final class ApprovingTransport: MeshEnrollTransport, MeshEnrollStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String]
+    private var closed = false
+    private var waiting: [CheckedContinuation<Data?, Error>] = []
+    private let release = AsyncStream<Void>.makeStream()
+    private(set) var acknowledging = false
+
+    init(reply: String?) { lines = reply.map { [$0] } ?? [] }
+
+    func open(invite: MeshInvite, now: Int64, redialHint: String?, preferredRoute: String?) async throws -> any MeshEnrollStream { self }
+
+    func send(_ data: Data) async throws {
+        guard String(decoding: data, as: UTF8.self).contains("join_received") else { return }
+        lock.withLock { acknowledging = true }
+        for await _ in release.stream { break }
+    }
+
+    func receiveLine() async throws -> Data? {
+        if let line = lock.withLock({ lines.isEmpty ? nil : lines.removeFirst() }) { return Data(line.utf8) }
+        return try await withCheckedThrowingContinuation { continuation in
+            let done = lock.withLock { () -> Bool in
+                if closed { return true }
+                waiting.append(continuation)
+                return false
+            }
+            if done { continuation.resume(returning: nil) }
+        }
+    }
+
+    func close() {
+        let pending = lock.withLock { () -> [CheckedContinuation<Data?, Error>] in
+            closed = true
+            defer { waiting = [] }
+            return waiting
+        }
+        pending.forEach { $0.resume(returning: nil) }
+    }
+
+    func finishAcknowledging() { release.continuation.finish() }
+}
+
+/// The fixture's time; a keep-alive wait lasts until cancelled.
+private nonisolated struct FixedClock: MeshEnrollClock {
+    func now() -> Int64 { MeshEnrollTestKit.now }
+    func sleep(seconds: Double) async throws {
+        if seconds >= 60 { try await Task.sleep(nanoseconds: 600_000_000_000) }
+    }
+}
+
+@MainActor
+final class MeshMembershipJoinTests: XCTestCase {
+    private func model(_ transport: ApprovingTransport, store: MemoryMembershipStore, keys: MemoryKeyStore) -> MeshMembershipModel {
+        MeshMembershipModel(store: store, enrollStore: MemoryEnrollStore(), keychain: keys, transport: transport, clock: FixedClock())
+    }
+
+    func testGivenAnApprovalTheJoinShouldStoreTheMembershipAndKeepTheKeys() async throws {
+        let transport = ApprovingTransport(reply: try MeshEnrollTestKit.approvalLine())
+        let store = MemoryMembershipStore(), keys = MemoryKeyStore(key: try MeshEnrollTestKit.softwareDeviceKey())
+        let model = model(transport, store: store, keys: keys)
+        model.join(invite: MeshEnrollTestKit.meshInvite(), name: "iphone")
+        try await waitUntil { transport.acknowledging }
+        transport.finishAcknowledging()
+        try await waitUntil { model.phase == .approved }
+        XCTAssertEqual(model.membership?.memberID, F.device)
+        XCTAssertEqual(store.stored, model.membership)
+        XCTAssertEqual(keys.certificate, F.deviceCert)
+        XCTAssertEqual(keys.removed, 0, "an approved join removes no keys")
+    }
+
+    func testGivenStopWaitingAfterTheApprovalIsStoredTheMembershipShouldKeepItsKeys() async throws {
+        let transport = ApprovingTransport(reply: try MeshEnrollTestKit.approvalLine())
+        let store = MemoryMembershipStore(), keys = MemoryKeyStore(key: try MeshEnrollTestKit.softwareDeviceKey())
+        let model = model(transport, store: store, keys: keys)
+        model.join(invite: MeshEnrollTestKit.meshInvite(), name: "iphone")
+        // Stored, and the join_received still on its way: the screen still offers Stop waiting.
+        try await waitUntil { transport.acknowledging }
+        XCTAssertTrue(model.isJoining)
+        let removedBefore = keys.removed
+        model.cancelJoin()
+        XCTAssertEqual(keys.removed, removedBefore, "the approved device's keys stay")
+        XCTAssertEqual(keys.certificate, F.deviceCert)
+        XCTAssertNotNil(store.stored)
+        XCTAssertEqual(model.membership, store.stored, "the device is the member it was approved as")
+        XCTAssertEqual(model.phase, .approved)
+        XCTAssertFalse(model.isJoining)
+        transport.finishAcknowledging()
+    }
+
+    func testGivenStopWaitingBeforeAnyApprovalTheKeysShouldGo() async throws {
+        let transport = ApprovingTransport(reply: nil)
+        let store = MemoryMembershipStore(), keys = MemoryKeyStore(key: try MeshEnrollTestKit.softwareDeviceKey())
+        let model = model(transport, store: store, keys: keys)
+        model.join(invite: MeshEnrollTestKit.meshInvite(), name: "iphone")
+        XCTAssertTrue(model.isJoining)
+        let removedBefore = keys.removed
+        model.cancelJoin()
+        XCTAssertEqual(keys.removed, removedBefore + 1)
+        XCTAssertNil(model.membership)
+        XCTAssertNil(store.stored)
+        XCTAssertEqual(model.phase, .idle)
+    }
+
+    func testGivenAStopWaitingFirstALateApprovalShouldNotBeStored() async throws {
+        let gate = MeshJoinCommit()
+        XCTAssertFalse(gate.cancel(), "nothing committed yet")
+        XCTAssertThrowsError(try gate.commit { XCTFail("a cancelled join stores nothing") })
+        let committed = MeshJoinCommit()
+        try committed.commit {}
+        XCTAssertTrue(committed.cancel(), "a committed join stays committed")
+    }
+}
+
+/// The enrolment state in memory.
+private nonisolated final class MemoryEnrollStore: MeshEnrollStateStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: MeshEnrollState?
+    func load() throws -> MeshEnrollState? { lock.withLock { value } }
+    func save(_ state: MeshEnrollState) throws { lock.withLock { value = state } }
+    func clear() throws { lock.withLock { value = nil } }
+}
