@@ -689,6 +689,7 @@ async fn given_an_ungrant_should_answer_the_policy_without_the_ops() {
         to: a.member_id.clone(),
         ops: Some(ops.iter().map(|op| (*op).into()).collect()),
         projects: None,
+        exact: None,
     };
     let before = a.store.policy().unwrap().unwrap().version;
 
@@ -714,6 +715,77 @@ async fn given_an_ungrant_should_answer_the_policy_without_the_ops() {
         panic!("{reply:?}")
     };
     assert_eq!(again, version, "a no-op answers the current version");
+}
+
+/// Rev 2.8.4 ruling 19: grants between a pair overlap (View, then
+/// Control); revoking Control exactly leaves View whole, and revoking it
+/// again is `MESH_GRANT_NOT_FOUND` with nothing signed.
+#[tokio::test]
+async fn given_overlapping_view_and_control_an_exact_ungrant_should_leave_view_whole() {
+    use crate::test_helpers::MeshComputer;
+    use pu_core::mesh::policy::{Grant, presets};
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let preset = |name: &str| Grant {
+        from: b.member_id.clone(),
+        to: a.member_id.clone(),
+        ops: presets::ops(name).unwrap(),
+        projects: Some(vec!["p-1".into()]),
+        expires_at: Some(4_102_444_800),
+    };
+    let (view, control) = (preset("view"), preset("control"));
+    a.store.grant(view.clone(), now()).unwrap();
+    a.store.grant(control.clone(), now()).unwrap();
+    let pair = |policy: pu_core::mesh::policy::Policy| -> Vec<Grant> {
+        policy
+            .grants
+            .into_iter()
+            .filter(|g| g.from == b.member_id)
+            .collect()
+    };
+    let exact = |grant: &Grant| Request::MeshUngrant {
+        from: grant.from.clone(),
+        to: grant.to.clone(),
+        ops: None,
+        projects: None,
+        exact: Some(grant.clone()),
+    };
+    let before = a.store.policy().unwrap().unwrap().version;
+
+    let reply = a.engine.handle_request(exact(&control)).await;
+    let Response::MeshPolicyResult { version, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(version, before + 1);
+    assert_eq!(pair(a.store.policy().unwrap().unwrap()), vec![view.clone()]);
+
+    let reply = a.engine.handle_request(exact(&control)).await;
+    assert!(
+        matches!(&reply, Response::Error { code, .. } if code == "MESH_GRANT_NOT_FOUND"),
+        "{reply:?}"
+    );
+    assert_eq!(a.store.policy().unwrap().unwrap().version, version);
+
+    // `exact` names the whole grant: its own from and to, no ops or projects.
+    let mut mixed = exact(&view);
+    if let Request::MeshUngrant { ops, .. } = &mut mixed {
+        *ops = Some(vec!["status".into()]);
+    }
+    let reply = a.engine.handle_request(mixed).await;
+    assert!(
+        matches!(&reply, Response::Error { code, .. } if code == "INVALID_ARGUMENT"),
+        "{reply:?}"
+    );
+    let mut elsewhere = exact(&view);
+    if let Request::MeshUngrant { to, .. } = &mut elsewhere {
+        *to = "*computers".into();
+    }
+    let reply = a.engine.handle_request(elsewhere).await;
+    assert!(
+        matches!(&reply, Response::Error { code, .. } if code == "INVALID_ARGUMENT"),
+        "{reply:?}"
+    );
+    assert_eq!(pair(a.store.policy().unwrap().unwrap()), vec![view]);
 }
 
 /// Rev 2.8.2 ruling 9 (code review #1 on #545): with `projects` alone a

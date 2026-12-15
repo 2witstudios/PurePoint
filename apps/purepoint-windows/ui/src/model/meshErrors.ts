@@ -140,6 +140,15 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     action: null,
     devicesOnly: true,
   },
+  {
+    code: 'MESH_GRANT_NOT_FOUND',
+    title: 'This grant already changed',
+    message: 'The grant is no longer in the policy. Showing the current grants.',
+    offline: false,
+    retry: 'none',
+    action: null,
+    devicesOnly: true,
+  },
 ];
 
 const BY_CODE = new Map(MESH_ERRORS.map((row) => [row.code, row]));

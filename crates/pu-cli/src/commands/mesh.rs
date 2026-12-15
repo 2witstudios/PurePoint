@@ -486,6 +486,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                     to,
                     ops,
                     projects,
+                    exact: None,
                 },
                 json,
             )

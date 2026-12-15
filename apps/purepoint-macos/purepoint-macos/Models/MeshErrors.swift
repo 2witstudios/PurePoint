@@ -120,6 +120,9 @@ nonisolated enum MeshErrors {
         Row(code: "NOT_THE_HUB", title: "<name> isn't the hub",
             message: "<name> has a stale hub address. The next policy apply fixes it.", offline: false,
             retry: .policyApply, action: nil, devicesOnly: true),
+        Row(code: "MESH_GRANT_NOT_FOUND", title: "This grant already changed",
+            message: "The grant is no longer in the policy. Showing the current grants.", offline: false,
+            retry: .none, action: nil, devicesOnly: true),
     ]
 
     /// The table's row for a code (matched exactly), or nil for a code it doesn't hold.

@@ -840,6 +840,29 @@ impl MeshStore {
         self.publish(&root, &policy)
     }
 
+    /// `MeshUngrant { exact }` on an admin (Rev 2.8.4 ruling 19): the next
+    /// policy without the one grant equal to `exact` (`MeshGrant` appends,
+    /// so grants between a pair can overlap), applied here. `None` when no
+    /// grant is equal: nothing is signed.
+    pub fn ungrant_exact(&self, exact: &Grant, now: i64) -> Result<Option<Envelope>, MeshError> {
+        let _lock = self.lock()?;
+        let root = self.require_root()?;
+        let current = self.current_policy()?;
+        let Some(at) = current.grants.iter().position(|grant| grant == exact) else {
+            return Ok(None);
+        };
+        let mut policy = current.next(now);
+        policy.grants.remove(at);
+        self.audit(
+            now,
+            &format!(
+                "ungrant exact from={} to={} ops={:?} projects={:?} expires_at={:?}",
+                exact.from, exact.to, exact.ops, exact.projects, exact.expires_at
+            ),
+        );
+        self.publish(&root, &policy).map(Some)
+    }
+
     /// `pu mesh revoke` on an admin: the next policy, with the member's
     /// certificate revoked, applied here. Returns the envelope to distribute
     /// and the revocation. `member` is an ID or a name only one member has.

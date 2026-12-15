@@ -70,6 +70,9 @@ pub mod codes {
     pub const HUB_UNREACHABLE: &str = "HUB_UNREACHABLE";
     /// Hub traffic at a computer the policy in force doesn't name (C37).
     pub const NOT_THE_HUB: &str = "NOT_THE_HUB";
+    /// A `MeshUngrant { exact }` whose grant is not in the policy (Rev
+    /// 2.8.4 ruling 19): the client refreshes.
+    pub const MESH_GRANT_NOT_FOUND: &str = "MESH_GRANT_NOT_FOUND";
 }
 
 /// Limits from C15 that the state layer enforces, read from daemon config

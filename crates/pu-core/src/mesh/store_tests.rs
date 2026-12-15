@@ -209,6 +209,53 @@ fn given_an_ungrant_should_re_sign_without_the_grants_or_answer_the_current_poli
     );
 }
 
+/// Rev 2.8.4 ruling 19: `exact` removes one grant equal to it, even when
+/// another is the same; none equal signs nothing.
+#[test]
+fn given_an_exact_ungrant_should_remove_one_equal_grant() {
+    let (admin, member, _) = mesh();
+    let member_id = member.store.own_member(now()).unwrap().unwrap().member_id;
+    let admin_id = admin.store.own_member(now()).unwrap().unwrap().member_id;
+    let grant = Grant {
+        from: member_id.clone(),
+        to: admin_id,
+        ops: vec!["spawn".into()],
+        projects: None,
+        expires_at: Some(4_102_444_800),
+    };
+    admin.store.grant(grant.clone(), now()).unwrap();
+    admin.store.grant(grant.clone(), now()).unwrap();
+    let theirs = |store: &MeshStore| {
+        store
+            .policy()
+            .unwrap()
+            .unwrap()
+            .grants
+            .into_iter()
+            .filter(|g| g.from == member_id)
+            .count()
+    };
+
+    assert!(admin.store.ungrant_exact(&grant, now()).unwrap().is_some());
+    assert_eq!(theirs(&admin.store), 1);
+    let version = admin.store.policy().unwrap().unwrap().version;
+    let other_expiry = Grant {
+        expires_at: None,
+        ..grant.clone()
+    };
+    assert!(
+        admin
+            .store
+            .ungrant_exact(&other_expiry, now())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(admin.store.policy().unwrap().unwrap().version, version);
+    assert!(admin.store.ungrant_exact(&grant, now()).unwrap().is_some());
+    assert!(admin.store.ungrant_exact(&grant, now()).unwrap().is_none());
+    assert_eq!(theirs(&admin.store), 0);
+}
+
 #[test]
 fn given_a_revocation_should_report_it_once_and_deny_the_member() {
     let (admin, member, _) = mesh();
