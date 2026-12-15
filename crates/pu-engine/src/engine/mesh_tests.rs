@@ -525,6 +525,26 @@ fn given_a_loose_mesh_directory_should_make_it_private_at_start() {
     assert_eq!(mode, 0o700);
 }
 
+/// Review #5 on #545: on Windows a loose mesh directory gets the protected
+/// owner-only DACL back at start, read back as SDDL.
+#[cfg(windows)]
+#[test]
+fn given_a_loose_mesh_directory_should_protect_its_dacl_at_start() {
+    use pu_core::win_security::{check_private, dacl_sddl, loosen_for_test};
+    let home = tempfile::TempDir::new().unwrap();
+    let dir = pu_core::mesh::store::mesh_dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    loosen_for_test(&dir).unwrap();
+    assert!(dacl_sddl(&dir).unwrap().contains(";;;WD)"));
+
+    Engine::new().init_mesh(home.path());
+
+    let sddl = dacl_sddl(&dir).unwrap();
+    assert!(sddl.starts_with("D:P"), "{sddl}");
+    assert!(!sddl.contains(";;;WD)"), "{sddl}");
+    check_private(&dir).unwrap();
+}
+
 /// MESH-ISSUE.46: the audit writer appends every queued line in order, in
 /// batches, and records the lines a full queue dropped.
 #[test]
