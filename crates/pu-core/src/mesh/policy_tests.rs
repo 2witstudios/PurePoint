@@ -473,3 +473,175 @@ fn given_hub_addresses_should_sign_them_and_stay_readable_by_older_members() {
         policy.hub_addresses
     );
 }
+
+/// C42: a group operation acts on the whole computer, so no grant limits
+/// it to projects; any other operation may be.
+#[test]
+fn given_a_group_operation_with_projects_should_refuse_the_grant() {
+    let grant = |op: &str, projects: Option<Vec<String>>| Grant {
+        from: "m-two".into(),
+        to: "m-admin".into(),
+        ops: vec!["spawn".into(), op.into()],
+        projects,
+        expires_at: None,
+    };
+    let scoped = || Some(vec!["p-one".to_string()]);
+    for group in GROUP_OPS {
+        let error = check_grant(&grant(group, scoped())).unwrap_err();
+        assert!(error.to_string().contains(group), "{error}");
+        assert!(check_grant(&grant(group, None)).is_ok());
+    }
+    assert!(check_grant(&grant("input", scoped())).is_ok());
+}
+
+/// Review #3 on #545: what `effective_grants` shows a member is exactly
+/// what `authorize` allows it on a computer with no local denies, for
+/// sampled policies, members, targets, operations, projects and times.
+#[test]
+fn given_any_policy_should_show_exactly_what_authorize_allows() {
+    let mut seed: u64 = 0x5eed;
+    let mut next = |below: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 33) as usize) % below
+    };
+    let froms = ["m-two", "d-phone", "m-admin", ALL_COMPUTERS, ALL_DEVICES];
+    let tos = ["m-two", "m-three", ALL_COMPUTERS];
+    let ops = [
+        "status",
+        "read",
+        "logs",
+        "health",
+        "attach",
+        "input",
+        "spawn",
+        "kill",
+        "fs_write",
+        OP_PROJECTS,
+        OP_MACHINE_HOME,
+    ];
+    let projects = [None, Some(vec!["p-one"]), Some(vec!["p-one", "p-two"])];
+    let members = [
+        peer("m-two", MemberKind::Computer, "02"),
+        // A certificate newer than the policy.
+        peer("m-two", MemberKind::Computer, "99"),
+        peer("d-phone", MemberKind::Device, "03"),
+        peer("m-admin", MemberKind::Computer, "01"),
+        peer("m-unlisted", MemberKind::Computer, "04"),
+        peer("d-unlisted", MemberKind::Device, "05"),
+    ];
+    let scopes = [
+        ProjectScope::None,
+        ProjectScope::Unknown,
+        ProjectScope::Id("p-one"),
+        ProjectScope::Id("p-two"),
+    ];
+    let local = LocalRestrictions::default();
+    let mut checked = 0;
+    for _ in 0..200 {
+        let mut policy = policy();
+        policy.grants.clear();
+        for _ in 0..next(5) {
+            policy.grants.push(Grant {
+                from: froms[next(froms.len())].into(),
+                to: tos[next(tos.len())].into(),
+                ops: (0..1 + next(3))
+                    .map(|_| ops[next(ops.len())].to_string())
+                    .collect(),
+                projects: projects[next(projects.len())]
+                    .as_ref()
+                    .map(|list| list.iter().map(|p| p.to_string()).collect()),
+                expires_at: [None, Some(500)][next(2)],
+            });
+        }
+        if next(4) == 0 {
+            policy.revoked.push(Revoked {
+                id: Some("m-two".into()),
+                cert_serial: Some("02".into()),
+                at: 0,
+                reason: "lost".into(),
+            });
+        }
+        if next(4) == 0 {
+            policy.members[0].admin = false;
+        }
+        for member in &members {
+            for me in ["m-two", "m-three"] {
+                for now in [10, 1_000] {
+                    let shown = effective_grants(&policy, member, me, now);
+                    for op in ops.iter().chain(DEFAULT_READS) {
+                        for scope in scopes {
+                            let allowed = authorize(&policy, &local, member, me, op, scope, now)
+                                == Decision::Allowed;
+                            let covers = shown.as_ref().is_none_or(|shown| {
+                                shown.iter().any(|granted| {
+                                    granted.op == *op
+                                        && granted.projects.as_ref().is_none_or(|projects| {
+                                            matches!(scope, ProjectScope::Id(id) if projects.iter().any(|p| p == id))
+                                        })
+                                })
+                            });
+                            assert_eq!(
+                                allowed, covers,
+                                "{member:?} → {me} {op} {scope:?} at {now}: {shown:?}\n{policy:?}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100_000, "{checked}");
+}
+
+/// Review #4 on #545: a refusal names a project only to a member granted
+/// something there (or everywhere), and never when a local deny names it.
+#[test]
+fn given_a_refusal_should_name_only_a_project_the_caller_may_see() {
+    let mut policy = policy();
+    policy.grants.push(Grant {
+        from: "d-phone".into(),
+        to: "m-two".into(),
+        ops: vec!["status".into()],
+        projects: Some(vec!["p-one".into()]),
+        expires_at: None,
+    });
+    let none = LocalRestrictions::default();
+    let phone = peer("d-phone", MemberKind::Device, "03");
+    let two = peer("m-two", MemberKind::Computer, "02");
+    let admin = peer("m-admin", MemberKind::Computer, "01");
+    let names = |local: &LocalRestrictions, who: &MemberCert, project| {
+        may_name_project(&policy, local, who, "m-two", project, 0)
+    };
+    assert!(names(&none, &phone, "p-one"));
+    assert!(!names(&none, &phone, "p-two"), "no grant there");
+    assert!(
+        names(&none, &two, "p-two"),
+        "the default reads cover every project"
+    );
+    assert!(names(&none, &admin, "p-two"));
+    let deny = LocalRestrictions {
+        deny: vec![Deny {
+            from: Some("d-phone".into()),
+            ops: Some(vec!["status".into()]),
+            projects: Some(vec!["p-one".into()]),
+        }],
+    };
+    assert!(!names(&deny, &phone, "p-one"), "a deny names it");
+    assert!(
+        names(&deny, &two, "p-one"),
+        "the deny is for another member"
+    );
+    let mut revoked = policy.clone();
+    revoked.revoked.push(Revoked {
+        id: Some("m-two".into()),
+        cert_serial: Some("02".into()),
+        at: 0,
+        reason: "lost".into(),
+    });
+    assert!(!may_name_project(
+        &revoked, &none, &two, "m-two", "p-two", 0
+    ));
+}

@@ -393,7 +393,11 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             json,
         } => {
             if let Some(preset) = preset.as_deref() {
-                for op in pu_core::mesh::policy::presets::ops(preset).unwrap_or_default() {
+                let expanded = pu_core::mesh::policy::presets::ops(preset).unwrap_or_default();
+                if projects.is_some() {
+                    preset_scoped(preset, &expanded)?;
+                }
+                for op in expanded {
                     if !ops.contains(&op) {
                         ops.push(op);
                     }
@@ -557,6 +561,28 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
 pub const HUB_UNREACHABLE_NOTE: &str = "not linked (HUB_UNREACHABLE)";
 
 /// `pu mesh hub` (C33, C36).
+/// Refuses a preset limited to projects when it includes a group
+/// operation, which acts on the whole computer (C42). Granting the group
+/// operations unscoped instead would give more than was asked.
+fn preset_scoped(preset: &str, expanded: &[String]) -> Result<(), CliError> {
+    let groups: Vec<&str> = pu_core::mesh::policy::GROUP_OPS
+        .iter()
+        .copied()
+        .filter(|group| expanded.iter().any(|op| op == group))
+        .collect();
+    if groups.is_empty() {
+        return Ok(());
+    }
+    Err(CliError::Other(format!(
+        "--preset {preset} includes {}, which act on the whole computer and can't be \
+         limited to projects. Grant --preset {preset} without --projects, or grant \
+         --preset control --projects … and the computer-wide operations separately \
+         with --ops {}",
+        groups.join(", "),
+        groups.join(",")
+    )))
+}
+
 async fn hub(socket: &Path, action: HubAction) -> Result<(), CliError> {
     let (request, json) = match action {
         HubAction::On { addresses, json } => {
@@ -770,4 +796,25 @@ fn print_json(reply: &Response) -> Result<(), CliError> {
 
 fn unexpected<T>(reply: Response) -> Result<T, CliError> {
     Err(CliError::Other(format!("unexpected reply: {reply:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preset_scoped;
+    use pu_core::mesh::policy::presets;
+
+    /// Review #3 on #545: Manage limited to projects is refused, naming
+    /// its computer-wide operations; View and Control may be limited.
+    #[test]
+    fn given_a_preset_with_group_operations_should_refuse_limiting_it_to_projects() {
+        let error = preset_scoped("manage", &presets::ops("manage").unwrap())
+            .unwrap_err()
+            .to_string();
+        for group in pu_core::mesh::policy::GROUP_OPS {
+            assert!(error.contains(group), "{error}");
+        }
+        for preset in ["view", "control"] {
+            assert!(preset_scoped(preset, &presets::ops(preset).unwrap()).is_ok());
+        }
+    }
 }

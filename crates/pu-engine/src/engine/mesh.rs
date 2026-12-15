@@ -583,22 +583,21 @@ impl Engine {
             Ok(entry) => entry.id.clone(),
             Err(error) => return mesh_error(error),
         };
-        let me = &state.identity.me.member_id;
-        let Some(from) = policy.member(me) else {
-            // A certificate newer than this policy: the default reads.
-            return Response::MeshEffectiveGrantsResult {
-                member_id: target,
-                all: false,
-                ops: pu_core::mesh::policy::DEFAULT_READS
-                    .iter()
-                    .map(|op| pu_core::mesh::policy::EffectiveOp {
-                        op: op.to_string(),
-                        projects: None,
-                    })
-                    .collect(),
-            };
+        // This computer's own certificate, as a session presents it: one
+        // the policy does not list (newer than it) gets what `authorize`
+        // gives it, the default reads.
+        let now = now();
+        let from = match self.mesh.get().map(|store| store.own_member(now)) {
+            Some(Ok(Some(cert))) => cert,
+            Some(Err(error)) => return mesh_error(error),
+            _ => {
+                return Response::error(
+                    crate::engine_state::codes::NOT_IN_MESH,
+                    "this computer is not in a mesh",
+                );
+            }
         };
-        match pu_core::mesh::policy::effective_grants(policy, from, &target, now()) {
+        match pu_core::mesh::policy::effective_grants(policy, &from, &target, now) {
             None => Response::MeshEffectiveGrantsResult {
                 member_id: target,
                 all: true,
@@ -974,20 +973,35 @@ impl Engine {
             return Ok(());
         };
         // What a refusal names (C43): the operation, this computer, and the
-        // project when the channel resolved one.
-        let detail = |me: Option<String>, whose: Option<&str>| ErrorDetail {
-            op: Some(crate::principal::operation_name(request)),
-            member_id: me,
-            project_id: match &peer.project {
-                Some(ResolvedProject::Id(id)) => Some(id.clone()),
+        // project when the channel resolved one and the caller may see it
+        // (review #4: it holds a grant there and no local deny names it).
+        let detail = |grants: Option<&Grants>, me: Option<String>, whose: Option<&str>| {
+            let project_id = match (&peer.project, grants) {
+                (Some(ResolvedProject::Id(id)), Some(grants))
+                    if pu_core::mesh::policy::may_name_project(
+                        &grants.policy,
+                        &grants.local,
+                        &peer.cert,
+                        &grants.me,
+                        id,
+                        grants.now,
+                    ) =>
+                {
+                    Some(id.clone())
+                }
                 _ => None,
-            },
-            grant_hint: None,
-            whose: whose.map(str::to_string),
+            };
+            ErrorDetail {
+                op: Some(crate::principal::operation_name(request)),
+                member_id: me,
+                project_id,
+                grant_hint: None,
+                whose: whose.map(str::to_string),
+            }
         };
         if let Err(refusal) = self.refuse_revoked(principal) {
             let me = self.mesh_identity().ok().map(|id| id.me.member_id);
-            return Err(Box::new(refusal.with_detail(detail(me, None))));
+            return Err(Box::new(refusal.with_detail(detail(None, me, None))));
         }
         let grants = self.peer_grants();
         // The project matters only to a grant or deny that names projects;
@@ -1005,7 +1019,11 @@ impl Engine {
                 // An expired certificate here is the caller's own: `self`
                 // to the client that reads it (ruling 8).
                 let whose = (denied == crate::principal::Denied::CertExpired).then_some("self");
-                Box::new(denied.into_response().with_detail(detail(me, whose)))
+                Box::new(
+                    denied
+                        .into_response()
+                        .with_detail(detail(grants.as_ref(), me, whose)),
+                )
             })
     }
 

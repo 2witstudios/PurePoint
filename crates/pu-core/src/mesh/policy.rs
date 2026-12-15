@@ -424,112 +424,21 @@ impl ProjectScope<'_> {
     }
 }
 
-/// Whether `peer` (its certificate already verified) may call `op` on
-/// `me` (a computer), for `project` where the op has one, at `now`: not
-/// revoked; in the roster with the same certificate, or else only the
-/// default reads (a certificate newer than this policy); and granted by the
-/// policy without a local deny (effective = policy ∩ ¬local).
-pub fn authorize(
-    policy: &Policy,
-    local: &LocalRestrictions,
-    peer: &MemberCert,
-    me: &str,
-    op: &str,
-    project: ProjectScope<'_>,
-    now: i64,
-) -> Decision {
+/// What the signed policy grants `peer` on computer `me` at `now`, before
+/// this computer's local denies: the one source of both [`authorize`] and
+/// [`effective_grants`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Granted {
+    Revoked,
+    /// An admin: every operation.
+    Everything,
+    Ops(Vec<EffectiveOp>),
+}
+
+fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
     if policy.is_revoked(&peer.member_id, &peer.serial) {
-        return Decision::Revoked;
+        return Granted::Revoked;
     }
-    let denied = local.deny.iter().any(|deny| {
-        deny.from
-            .as_deref()
-            .is_none_or(|from| matches_from(from, peer))
-            && deny
-                .ops
-                .as_ref()
-                .is_none_or(|ops| ops.iter().any(|o| o == op))
-            && deny
-                .projects
-                .as_ref()
-                .is_none_or(|projects| project.named_by(projects, true))
-    });
-    if denied {
-        return Decision::NotGranted;
-    }
-    let Some(entry) = policy
-        .member(&peer.member_id)
-        .filter(|entry| entry.cert_serial == peer.serial)
-    else {
-        // Not in this computer's roster (its policy may be stale): the
-        // default reads between computers, nothing more.
-        let read = peer.kind == MemberKind::Computer && DEFAULT_READS.contains(&op);
-        return if read {
-            Decision::Allowed
-        } else {
-            Decision::NotGranted
-        };
-    };
-    if entry.admin {
-        return Decision::Allowed;
-    }
-    // The P3 reads between computers (rulings 6, 12.5), whatever the grants say.
-    if peer.kind == MemberKind::Computer && BASELINE_READS.contains(&op) {
-        return Decision::Allowed;
-    }
-    let granted = policy.grants.iter().any(|grant| {
-        matches_from(&grant.from, peer)
-            && (grant.to == me || grant.to == ALL_COMPUTERS)
-            && grant.ops.iter().any(|o| o == op)
-            && grant
-                .projects
-                .as_ref()
-                .is_none_or(|projects| project.named_by(projects, false))
-            && grant.expires_at.is_none_or(|at| now < at)
-    });
-    if granted {
-        Decision::Allowed
-    } else {
-        Decision::NotGranted
-    }
-}
-
-/// One operation a member may call on another, as the signed policy says
-/// (C43's `MeshEffectiveGrants`). `projects: None` is every project.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct EffectiveOp {
-    pub op: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub projects: Option<Vec<String>>,
-}
-
-/// What `from` may call on computer `to` by the signed policy at `now`: a
-/// hint for clients to grey out actions (C43). The target's `local.json`
-/// may narrow it further, and the target alone decides. `None` means
-/// everything (`from` is an admin); a revoked or unlisted `from` gets
-/// nothing but what an unlisted computer gets.
-pub fn effective_grants(
-    policy: &Policy,
-    from: &RosterEntry,
-    to: &str,
-    now: i64,
-) -> Option<Vec<EffectiveOp>> {
-    if policy.is_revoked(&from.id, &from.cert_serial) {
-        return Some(Vec::new());
-    }
-    if policy.member(&from.id).is_some_and(|entry| entry.admin) {
-        return None;
-    }
-    let peer = MemberCert {
-        member_id: from.id.clone(),
-        kind: from.kind,
-        mesh_id: policy.mesh_id.clone(),
-        serial: from.cert_serial.clone(),
-        spki: Vec::new(),
-        expires_at: i64::MAX,
-    };
     let mut ops: Vec<EffectiveOp> = Vec::new();
     let mut add = |op: &str, projects: Option<&Vec<String>>| match ops
         .iter_mut()
@@ -551,14 +460,32 @@ pub fn effective_grants(
             projects: projects.cloned(),
         }),
     };
-    if from.kind == MemberKind::Computer {
+    let computer = peer.kind == MemberKind::Computer;
+    let Some(entry) = policy
+        .member(&peer.member_id)
+        .filter(|entry| entry.cert_serial == peer.serial)
+    else {
+        // Not in this computer's roster with this certificate (its policy
+        // may be stale): the default reads between computers, nothing more.
+        if computer {
+            for op in DEFAULT_READS {
+                add(op, None);
+            }
+        }
+        return Granted::Ops(ops);
+    };
+    if entry.admin {
+        return Granted::Everything;
+    }
+    // The P3 reads between computers (rulings 6, 12.5), whatever the grants say.
+    if computer {
         for op in BASELINE_READS {
             add(op, None);
         }
     }
     for grant in &policy.grants {
-        if matches_from(&grant.from, &peer)
-            && (grant.to == to || grant.to == ALL_COMPUTERS)
+        if matches_from(&grant.from, peer)
+            && (grant.to == me || grant.to == ALL_COMPUTERS)
             && grant.expires_at.is_none_or(|at| now < at)
         {
             for op in &grant.ops {
@@ -566,19 +493,143 @@ pub fn effective_grants(
             }
         }
     }
-    Some(ops)
+    Granted::Ops(ops)
 }
 
-/// Why a grant can't be signed as given (C42): `projects` is never scoped
-/// by project.
-pub fn check_grant(grant: &Grant) -> Result<(), MeshError> {
-    if grant.projects.is_some() && grant.ops.iter().any(|op| op == OP_PROJECTS) {
-        return Err(MeshError::Policy(format!(
-            "`{OP_PROJECTS}` adds and orders projects, so it can't be limited to projects: \
-             grant it without --projects"
-        )));
+/// Whether `peer` (its certificate already verified) may call `op` on
+/// `me` (a computer), for `project` where the op has one, at `now`: not
+/// revoked; in the roster with the same certificate, or else only the
+/// default reads (a certificate newer than this policy); and granted by the
+/// policy without a local deny (effective = policy ∩ ¬local).
+pub fn authorize(
+    policy: &Policy,
+    local: &LocalRestrictions,
+    peer: &MemberCert,
+    me: &str,
+    op: &str,
+    project: ProjectScope<'_>,
+    now: i64,
+) -> Decision {
+    let granted = granted(policy, peer, me, now);
+    if granted == Granted::Revoked {
+        return Decision::Revoked;
     }
-    Ok(())
+    let denied = local.deny.iter().any(|deny| {
+        deny.from
+            .as_deref()
+            .is_none_or(|from| matches_from(from, peer))
+            && deny
+                .ops
+                .as_ref()
+                .is_none_or(|ops| ops.iter().any(|o| o == op))
+            && deny
+                .projects
+                .as_ref()
+                .is_none_or(|projects| project.named_by(projects, true))
+    });
+    let allowed = !denied
+        && match granted {
+            Granted::Revoked => false,
+            Granted::Everything => true,
+            Granted::Ops(ops) => ops.iter().any(|granted| {
+                granted.op == op
+                    && granted
+                        .projects
+                        .as_ref()
+                        .is_none_or(|projects| project.named_by(projects, false))
+            }),
+        };
+    if allowed {
+        Decision::Allowed
+    } else {
+        Decision::NotGranted
+    }
+}
+
+/// Whether a refusal may name `project` to `peer` (C43): only when the
+/// policy grants it something in that project, or in every project, and no
+/// local deny for it names the project. A refusal never tells a member of
+/// a project it could not otherwise see.
+pub fn may_name_project(
+    policy: &Policy,
+    local: &LocalRestrictions,
+    peer: &MemberCert,
+    me: &str,
+    project: &str,
+    now: i64,
+) -> bool {
+    let denied = local.deny.iter().any(|deny| {
+        deny.from
+            .as_deref()
+            .is_none_or(|from| matches_from(from, peer))
+            && deny
+                .projects
+                .as_ref()
+                .is_some_and(|projects| projects.iter().any(|p| p == project))
+    });
+    !denied
+        && match granted(policy, peer, me, now) {
+            Granted::Revoked => false,
+            Granted::Everything => true,
+            Granted::Ops(ops) => ops.iter().any(|granted| {
+                granted
+                    .projects
+                    .as_ref()
+                    .is_none_or(|projects| projects.iter().any(|p| p == project))
+            }),
+        }
+}
+
+/// One operation a member may call on another, as the signed policy says
+/// (C43's `MeshEffectiveGrants`). `projects: None` is every project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct EffectiveOp {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub projects: Option<Vec<String>>,
+}
+
+/// What `from` (its own certificate) may call on computer `to` by the
+/// signed policy at `now`: exactly what [`authorize`] allows on a computer
+/// with no local denies, as a hint for clients to grey out actions (C43).
+/// The target's `local.json` may narrow it further, and the target alone
+/// decides. `None` means everything (`from` is an admin); a revoked `from`
+/// gets nothing, and one whose certificate the policy does not list gets
+/// the default reads between computers.
+pub fn effective_grants(
+    policy: &Policy,
+    from: &MemberCert,
+    to: &str,
+    now: i64,
+) -> Option<Vec<EffectiveOp>> {
+    match granted(policy, from, to, now) {
+        Granted::Revoked => Some(Vec::new()),
+        Granted::Everything => None,
+        Granted::Ops(ops) => Some(ops),
+    }
+}
+
+/// Why a grant can't be signed as given (C42): a group operation
+/// ([`GROUP_OPS`]) acts on the computer, so it is never scoped by project.
+pub fn check_grant(grant: &Grant) -> Result<(), MeshError> {
+    if grant.projects.is_none() {
+        return Ok(());
+    }
+    let groups: Vec<&str> = GROUP_OPS
+        .iter()
+        .copied()
+        .filter(|group| grant.ops.iter().any(|op| op == group))
+        .collect();
+    if groups.is_empty() {
+        return Ok(());
+    }
+    Err(MeshError::Policy(format!(
+        "`{}` acts on the whole computer, not inside a project, so it can't be limited \
+         to projects: grant it without --projects",
+        groups.join("`, `")
+    )))
 }
 
 fn matches_from(from: &str, peer: &MemberCert) -> bool {

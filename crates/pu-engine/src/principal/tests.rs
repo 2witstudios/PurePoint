@@ -618,14 +618,14 @@ fn given_a_c42_group_grant_should_cover_its_requests_only() {
 /// grant uses (C42): a preset never names an admin request or a typo.
 #[test]
 fn given_the_presets_should_name_only_peer_operations() {
-    let names: BTreeSet<String> = PEER_OPERATIONS
-        .iter()
-        .map(|name| wire_tag(name))
-        .chain(["projects", "machine_home", "push_register"].map(String::from))
-        .collect();
+    // By the name a grant allows: a grouped request's own tag (`init`)
+    // allows nothing, only its group's name (`projects`) does.
     let manage = pu_core::mesh::policy::presets::ops("manage").unwrap();
     for op in &manage {
-        assert!(names.contains(op), "{op} is not a peer operation");
+        assert!(
+            crate::principal::is_grantable(op),
+            "{op} is not a grantable operation"
+        );
     }
     let control = pu_core::mesh::policy::presets::ops("control").unwrap();
     assert!(
@@ -694,4 +694,49 @@ async fn given_a_peer_health_should_list_no_project_roots() {
     };
     assert!(projects.is_empty(), "{response:?}");
     assert!(!serde_json::to_string(&response).unwrap().contains(&root));
+}
+
+/// Review #4 on #545: a refusal names the channel's project only when the
+/// caller may see it; a local deny naming it keeps it out.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_project_the_caller_may_not_see_should_leave_it_out_of_the_refusal() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Engine::new();
+    let Principal::Peer(mut peer) = mesh.peer("bare", &[]) else {
+        unreachable!()
+    };
+    mesh.install(&engine);
+    let project = "p-abcdefghijklmnop";
+    peer.project = Some(ResolvedProject::Id(project.into()));
+    let member = peer.cert.member_id.clone();
+    let peer = Principal::Peer(peer);
+    let input = request(json!({"type": "input", "agent_id": "ag-x", "data": ""}));
+    let refused = || async {
+        match *engine.authorize_request(&peer, &input).await.unwrap_err() {
+            Response::Error {
+                code,
+                detail: Some(detail),
+                ..
+            } => {
+                // Refused by the grants, not for an unreadable policy.
+                assert!(detail.member_id.is_some(), "{code}: {detail:?}");
+                (code, detail.project_id)
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    // The default reads cover every project: it may see this one.
+    let (code, named) = refused().await;
+    assert_eq!(code, NOT_GRANTED);
+    assert_eq!(named.as_deref(), Some(project));
+    pu_core::private_fs::write_private_file(
+        &pu_core::mesh::store::mesh_dir(&mesh.home).join("local.json"),
+        json!({"deny": [{"from": member, "projects": [project]}]})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let (code, named) = refused().await;
+    assert_eq!(code, NOT_GRANTED);
+    assert_eq!(named, None);
 }
