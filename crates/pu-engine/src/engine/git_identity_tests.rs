@@ -4,7 +4,6 @@
 use super::*;
 use crate::engine::projects_push::PUSH_INTERVAL;
 use pu_core::protocol::{InventoryKind, InventoryReport, Request, Response};
-use std::process::Command;
 
 const TOKEN: &str = "ghp_TESTSECRET0123456789";
 
@@ -988,7 +987,10 @@ async fn given_an_upstream_read_that_hangs_the_identity_should_be_read_without_u
     // HEAD and its upstream differ, so the counts need rev-list.
     commit(&app, "local");
     let alternates = app.join(".git/objects/info/alternates");
-    let status = Command::new("mkfifo").arg(&alternates).status().unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(&alternates)
+        .status()
+        .unwrap();
     assert!(status.success());
 
     // The read itself costs one upstream deadline, no more. Timed on its
@@ -1256,7 +1258,7 @@ async fn given_the_same_head_and_upstream_the_counts_should_be_reused_without_re
     );
     let alternates = app.join(".git/objects/info/alternates");
     assert!(
-        Command::new("mkfifo")
+        std::process::Command::new("mkfifo")
             .arg(&alternates)
             .status()
             .unwrap()
