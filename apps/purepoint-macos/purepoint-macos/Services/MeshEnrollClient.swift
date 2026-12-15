@@ -14,7 +14,12 @@ import Security
 ///    after 10 minutes, and a drop or 75 s of silence ends it too. The device then redials with the
 ///    same request bytes and no token (ruling 22), until the pending entry expires.
 /// 4. End on `join_approved` (checked against the pin, `MeshCertificates.verifyBundle`),
-///    `join_refused` or `join_expired`.
+///    `join_refused` or `join_expired`. An approval is handed to `store` first, and only once it is
+///    stored does the device send `join_received` (ruling 30). Until then the computer keeps the
+///    bundle, so a drop or a failed store loses nothing: a redial gets the same bundle.
+///
+/// While it waits the person compares `Event.pending`'s fingerprint with the approving computer
+/// (ruling 28).
 ///
 /// The token is spent once sent. A token never sent (the invite's routes all failed) is retried
 /// until the invite expires.
@@ -28,8 +33,10 @@ nonisolated final class MeshEnrollClient: Sendable {
     enum Event: Equatable, Sendable {
         /// Dialling the invite's routes; `redial` once the token is spent.
         case dialing(redial: Bool)
-        /// The request is held for an admin's approval until `expiresAt`.
-        case pending(expiresAt: Int64)
+        /// The request is held for an admin's approval until `expiresAt`. Show `fingerprint`, the
+        /// first 8 characters of the member ID, and ask the person to check the approving computer
+        /// shows the same (ruling 28).
+        case pending(expiresAt: Int64, fingerprint: String)
         /// The session ended without an answer; the next dial is in `seconds`.
         case waiting(seconds: Double)
     }
@@ -43,6 +50,9 @@ nonisolated final class MeshEnrollClient: Sendable {
         case bundle(MeshCertificateFailure)
         /// The join request couldn't be built or signed.
         case request(String)
+        /// The approval passed its checks but couldn't be stored; it was not acknowledged, so the
+        /// computer still holds it for a redial.
+        case store(String)
     }
 
     struct Timing: Sendable {
@@ -71,7 +81,10 @@ nonisolated final class MeshEnrollClient: Sendable {
         self.timing = timing
     }
 
-    func run(onEvent: @escaping @Sendable (Event) -> Void = { _ in }) async throws -> Outcome {
+    /// `store` keeps a checked approval (the keychain, in the app). It must not return until the
+    /// enrolment is durable: its return is what the device acknowledges.
+    func run(store: @Sendable (MeshEnrollment) async throws -> Void,
+             onEvent: @escaping @Sendable (Event) -> Void = { _ in }) async throws -> Outcome {
         var nonce = Data(count: 16)
         let status = nonce.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
         guard status == errSecSuccess else { throw Failure.request("no randomness") }
@@ -112,12 +125,18 @@ nonisolated final class MeshEnrollClient: Sendable {
                         }
                         deadline = expiresAt
                         failures = 0
-                        onEvent(.pending(expiresAt: expiresAt))
+                        onEvent(.pending(expiresAt: expiresAt, fingerprint: request.fingerprint))
                     case let .approved(bundle):
+                        let enrollment: MeshEnrollment
                         switch MeshCertificates.verifyBundle(bundle, invite: invite, request: request, now: clock.now()) {
-                        case let .success(enrollment): return .approved(enrollment)
+                        case let .success(checked): enrollment = checked
                         case let .failure(failure): throw Failure.bundle(failure)
                         }
+                        do { try await store(enrollment) } catch { throw Failure.store(String(describing: error)) }
+                        // Best effort: the enrolment is stored either way. Unacknowledged, the
+                        // computer drops the bundle when the pending entry expires.
+                        try? await stream.send(MeshEnrollWire.receivedLine)
+                        return .approved(enrollment)
                     case let .refused(refusal):
                         return .refused(refusal)
                     case .expired:

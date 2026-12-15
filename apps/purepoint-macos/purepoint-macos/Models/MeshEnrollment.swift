@@ -57,6 +57,11 @@ nonisolated struct MeshSignedJoinRequest: Equatable, Sendable {
     /// `{"request":{…},"sig":"…"}` exactly as sent. A redial resends these bytes unchanged, which
     /// is how the computer finds the pending entry (ruling 22).
     let json: Data
+
+    /// What the person compares with the approving computer while the join waits (ruling 28): the
+    /// first 8 characters of the member ID, the same 8 the approval sheet and
+    /// `pu mesh device pending` show.
+    var fingerprint: String { String(memberID.prefix(8)) }
 }
 
 /// Builds the device's signed join request. Outcome A is `MeshKeyJoinSigner`. B2 plugs in its own
@@ -97,6 +102,10 @@ nonisolated enum MeshEnrollWire {
     static let alpn = "pu-enroll/1"
     /// The longest line the device reads: an approval carries a signed policy (pu-peer/1's limit).
     static let maxLine = 1 << 20
+    /// The device's acknowledgement once it has stored an approval (ruling 30). Until it arrives,
+    /// or the pending entry's 24 h run out, the computer keeps the bundle, and a redial (no token)
+    /// gets the same one again.
+    static let receivedLine = Data(#"{"type":"join_received"}"#.utf8 + [0x0A])
 
     /// What the computer sends.
     enum Message: Equatable, Sendable {
@@ -144,13 +153,28 @@ nonisolated enum MeshEnrollWire {
     }
 }
 
-/// Why the computer refused a join (the daemon plan §2.3's fixed vocabulary). The copy each shows
-/// comes from the mesh-errors table once its rows land.
+/// Why the computer refused a join (the daemon plan §2.3's fixed vocabulary).
 nonisolated struct MeshJoinRefusal: Equatable, Sendable {
     enum Reason: String, Sendable { case token, proof, time, name, revoked, member, full }
     /// The reason as sent; nil when the computer gave none (an admin refused).
     let reason: String?
     var known: Reason? { reason.flatMap(Reason.init(rawValue:)) }
+
+    /// What the device says. `token` means the invite was already spent, so someone else used it
+    /// and their join is the one waiting (ruling 28).
+    var message: String {
+        switch known {
+        case .token:
+            "Someone else used this invite. On the computer that made it, refuse the other pending join, then make a new invite for this device."
+        case .proof: "The computer couldn't verify this device's key. Make a new invite and try again."
+        case .time: "This device's clock is too far from the computer's. Set the date and time automatically, then try again."
+        case .name: "The computer won't accept this device's name. Choose another name and try again."
+        case .revoked: "This device was removed from the mesh. An admin has to make a new invite."
+        case .member: "This device is already in the mesh."
+        case .full: "The computer has too many joins waiting. Try again later."
+        case nil: "The join was refused."
+        }
+    }
 }
 
 /// What an approval carries, before the device has checked it.

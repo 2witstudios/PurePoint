@@ -197,6 +197,7 @@ final class MeshEnrollWireTests: XCTestCase {
         XCTAssertEqual(try decode(#"{"type":"join_refused"}"#), .refused(MeshJoinRefusal(reason: nil)))
         XCTAssertEqual(MeshJoinRefusal(reason: "full").known, .full)
         XCTAssertNil(MeshJoinRefusal(reason: "later").known)
+        XCTAssertEqual(MeshEnrollWire.receivedLine, Data("{\"type\":\"join_received\"}\n".utf8))
         XCTAssertEqual(try decode(#"{"type":"join_expired"}"#), .expired)
         guard case let .approved(bundle) = try decode(#"{"type":"join_approved","member_cert_pem":"m","root_cert_pem":"r","policy_envelope":{"format":1}}"#)
         else { return XCTFail("not an approval") }
@@ -383,17 +384,21 @@ final class MeshEnrollClientTests: XCTestCase {
         let second = FakeStream([pending(), .line(try approvedLine(envelope: try envelope()))])
         let transport = FakeTransport([.stream(first), .stream(second)])
         let events = EventLog()
-        let outcome = try await client(transport).run { events.append($0) }
+        let outcome = try await client(transport).run(store: { _ in }) { events.append($0) }
         guard case let .approved(enrollment) = outcome else { return XCTFail("\(outcome)") }
         XCTAssertEqual(enrollment.memberID, F.device)
-        XCTAssertEqual(transport.sent.count, 2)
+        // Two enroll lines, then the acknowledgement once the approval is stored (ruling 30).
+        XCTAssertEqual(transport.sent.count, 3)
+        XCTAssertEqual(transport.sent.last, "{\"type\":\"join_received\"}\n")
         let firstLine = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(transport.sent[0].utf8)) as? [String: Any])
         let secondLine = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(transport.sent[1].utf8)) as? [String: Any])
         XCTAssertEqual(firstLine["token"] as? String, invite().token)
         XCTAssertNil(secondLine["token"])
         // The request bytes are identical, so the computer finds its pending entry (ruling 22).
         XCTAssertEqual(transport.sent[0].replacingOccurrences(of: #""token":"\#(invite().token)","#, with: ""), transport.sent[1])
-        XCTAssertEqual(events.values.filter { if case .pending = $0 { true } else { false } }.count, 3)
+        // Every wait shows the same fingerprint, the member ID's first 8 characters (ruling 28).
+        XCTAssertEqual(events.values.compactMap { if case let .pending(_, fingerprint) = $0 { fingerprint } else { nil } },
+                       Array(repeating: String(F.device.prefix(8)), count: 3))
         XCTAssertEqual(events.values.first, .dialing(redial: false))
         XCTAssertTrue(events.values.contains(.dialing(redial: true)))
     }
@@ -402,7 +407,7 @@ final class MeshEnrollClientTests: XCTestCase {
         let first = FakeStream([pending(), .silent])
         let second = FakeStream([.line(#"{"type":"join_refused","reason":"full"}"#)])
         let transport = FakeTransport([.stream(first), .stream(second)])
-        let outcome = try await client(transport).run()
+        let outcome = try await client(transport).run(store: { _ in })
         XCTAssertEqual(outcome, .refused(MeshJoinRefusal(reason: "full")))
         XCTAssertTrue(first.closedByClient)
         XCTAssertEqual(transport.streams.count, 2)
@@ -412,7 +417,7 @@ final class MeshEnrollClientTests: XCTestCase {
         let stream = FakeStream([.line(#"{"type":"join_expired"}"#)])
         let transport = FakeTransport([.fail, .fail, .stream(stream)])
         let clock = FakeClock(fixtureNow)
-        let outcome = try await client(transport, clock: clock).run()
+        let outcome = try await client(transport, clock: clock).run(store: { _ in })
         XCTAssertEqual(outcome, .expired)
         XCTAssertNotNil(try XCTUnwrap(JSONSerialization.jsonObject(with: Data(stream.sent[0].utf8)) as? [String: Any])["token"])
         // MACH-016's backoff with equal jitter: 0.5–1 s, then 1–2 s.
@@ -423,7 +428,7 @@ final class MeshEnrollClientTests: XCTestCase {
     func testGivenNoRouteBeforeTheInviteExpiresShouldGiveUp() async throws {
         let transport = FakeTransport(Array(repeating: .fail, count: 100))
         do {
-            _ = try await client(transport).run()
+            _ = try await client(transport).run(store: { _ in })
             XCTFail("an unreachable computer enrolled")
         } catch let failure as MeshEnrollClient.Failure {
             guard case .unreachable = failure else { return XCTFail("\(failure)") }
@@ -435,7 +440,7 @@ final class MeshEnrollClientTests: XCTestCase {
         let streams = (0..<30).map { _ in FakeTransport.Dial.stream(FakeStream([pending(fixtureNow + 20), .closed])) }
         let transport = FakeTransport(streams)
         let clock = FakeClock(fixtureNow)
-        let outcome = try await client(transport, clock: clock).run()
+        let outcome = try await client(transport, clock: clock).run(store: { _ in })
         XCTAssertEqual(outcome, .expired)
         XCTAssertGreaterThan(transport.streams.count, 1)
         // It stops at the computer's expiry, not after the default 24 hours.
@@ -445,23 +450,69 @@ final class MeshEnrollClientTests: XCTestCase {
     func testGivenAPendingLineForAnotherDeviceShouldStop() async throws {
         let transport = FakeTransport([.stream(FakeStream([pending(member: F.otherDevice)]))])
         do {
-            _ = try await client(transport).run()
+            _ = try await client(transport).run(store: { _ in })
             XCTFail("accepted another device's entry")
         } catch let failure as MeshEnrollClient.Failure {
             guard case .protocolError = failure else { return XCTFail("\(failure)") }
         }
     }
 
+    func testGivenAnApprovalShouldAcknowledgeItOnlyOnceStored() async throws {
+        let stream = FakeStream([pending(), .line(try approvedLine(envelope: try envelope()))])
+        let transport = FakeTransport([.stream(stream)])
+        let stored = EnrollmentLog()
+        let outcome = try await client(transport).run(store: { enrollment in
+            // Nothing is acknowledged before the store returns.
+            XCTAssertEqual(stream.sent.count, 1)
+            stored.append(enrollment)
+        })
+        guard case let .approved(enrollment) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(stored.values, [enrollment])
+        XCTAssertEqual(stream.sent.count, 2)
+        XCTAssertEqual(stream.sent.last, String(decoding: MeshEnrollWire.receivedLine, as: UTF8.self))
+    }
+
+    func testGivenAnApprovalThatCannotBeStoredShouldNotAcknowledgeIt() async throws {
+        struct KeychainFull: Error {}
+        let stream = FakeStream([pending(), .line(try approvedLine(envelope: try envelope()))])
+        let transport = FakeTransport([.stream(stream)])
+        do {
+            _ = try await client(transport).run(store: { _ in throw KeychainFull() })
+            XCTFail("an unstored approval was reported")
+        } catch let failure as MeshEnrollClient.Failure {
+            guard case .store = failure else { return XCTFail("\(failure)") }
+        }
+        // Unacknowledged, the computer keeps the bundle for a redial (ruling 30).
+        XCTAssertEqual(stream.sent.count, 1)
+        XCTAssertFalse(stream.sent.contains { $0.contains("join_received") })
+    }
+
+    func testGivenTheInviteWasAlreadyUsedShouldSaySoAndAskForTheOtherJoinToBeRefused() async throws {
+        let transport = FakeTransport([.stream(FakeStream([.line(#"{"type":"join_refused","reason":"token"}"#)]))])
+        let outcome = try await client(transport).run(store: { _ in XCTFail("stored a refusal") })
+        guard case let .refused(refusal) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(refusal.known, .token)
+        XCTAssertTrue(refusal.message.hasPrefix("Someone else used this invite."), refusal.message)
+        XCTAssertTrue(refusal.message.contains("refuse the other pending join"), refusal.message)
+    }
+
     func testGivenAnApprovalThatFailsThePinShouldStop() async throws {
         let forged = try approvedLine(envelope: try envelope(signer: F.deviceKey))
         let transport = FakeTransport([.stream(FakeStream([pending(), .line(forged)]))])
         do {
-            _ = try await client(transport).run()
+            _ = try await client(transport).run(store: { _ in })
             XCTFail("a forged approval was stored")
         } catch let failure as MeshEnrollClient.Failure {
             guard case .bundle(.policy) = failure else { return XCTFail("\(failure)") }
         }
     }
+}
+
+private nonisolated final class EnrollmentLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [MeshEnrollment] = []
+    var values: [MeshEnrollment] { lock.withLock { stored } }
+    func append(_ enrollment: MeshEnrollment) { lock.withLock { stored.append(enrollment) } }
 }
 
 private nonisolated final class EventLog: @unchecked Sendable {
@@ -566,7 +617,7 @@ final class MeshEnrollNetworkTests: XCTestCase {
         let port = try await server.start()
         let client = MeshEnrollClient(invite: invite(endpoints: ["127.0.0.1:\(port)"]), name: "iphone",
                                       signer: try deviceSigner(), clock: FixtureClock())
-        let outcome = try await client.run()
+        let outcome = try await client.run(store: { _ in })
         guard case let .approved(enrollment) = outcome else { return XCTFail("\(outcome)") }
         XCTAssertEqual(enrollment.memberID, F.device)
         let line = try XCTUnwrap(server.lines.first)
@@ -581,7 +632,7 @@ final class MeshEnrollNetworkTests: XCTestCase {
         let port = try await server.start()
         let client = MeshEnrollClient(invite: invite(endpoints: [], hub: ["127.0.0.1:\(port)"]), name: "iphone",
                                       signer: try deviceSigner(), clock: FixtureClock())
-        let outcome = try await client.run()
+        let outcome = try await client.run(store: { _ in })
         XCTAssertEqual(outcome, .refused(MeshJoinRefusal(reason: "name")))
     }
 
