@@ -289,6 +289,13 @@ async fn project_with_agent(daemon: &Daemon) -> (TempDir, String, String, String
 
 fn git_project() -> TempDir {
     let dir = TempDir::new().unwrap();
+    git_init(dir.path());
+    dir
+}
+
+/// A git repository with one empty commit at `dir`.
+fn git_init(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
     for args in [
         &["init", "-q", "-b", "main"][..],
         &[
@@ -305,12 +312,11 @@ fn git_project() -> TempDir {
     ] {
         let status = std::process::Command::new("git")
             .args(args)
-            .current_dir(dir.path())
+            .current_dir(dir)
             .status()
             .unwrap();
         assert!(status.success());
     }
-    dir
 }
 
 fn root_of(dir: &TempDir) -> String {
@@ -512,8 +518,8 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
 
     // `projects` (C42): adding a project on A is refused until granted, and
     // then allowed only beside a project A has registered (Rev 2.8.2 ruling
-    // 9): the temporary directory holding `root` is above A's home, so a
-    // folder of A's own holds both.
+    // 9). On Linux the temporary directory holding `root` is above A's home,
+    // which places nothing beside `root`, so a folder of A's own holds both.
     let code = TempDir::new().unwrap();
     let code_root = root_of(&code);
     let (mine, other_root) = (format!("{code_root}/mine"), format!("{code_root}/other"));
@@ -527,9 +533,14 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     assert_eq!(refused["code"], "not_granted", "{refused}");
     assert_eq!(refused["detail"]["op"], "projects");
     grant(&a, &b_id, &a_id, &["--ops", "projects"]).await;
-    let elsewhere = git_project();
+    // A folder in A's home, beside none of A's projects. (The temporary
+    // directory itself won't do: on macOS it holds `root` and is not above
+    // A's home, so a folder there is beside `root`.)
+    let elsewhere = a.home.join("elsewhere");
+    git_init(&elsewhere);
+    let elsewhere = pu_core::canon::canonicalize(&elsewhere).unwrap();
     let refused = machine
-        .send(json!({"type": "init", "project_root": root_of(&elsewhere)}))
+        .send(json!({"type": "init", "project_root": elsewhere.to_string_lossy()}))
         .await;
     assert_eq!(refused["code"], "not_granted", "{refused}");
     assert_eq!(refused["detail"]["op"], "machine_home", "{refused}");
