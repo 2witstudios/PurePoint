@@ -225,3 +225,76 @@ async fn given_a_computer_leaving_the_roster_should_send_a_snapshot_without_it()
     }
     assert!(b.engine.subscribe_mesh().snapshot.is_empty());
 }
+
+/// MESH-ISSUE.58: with a subscriber held for good and nothing changing,
+/// rounds back off from 30 s, doubling to 15 min; a new subscriber or a
+/// member opening a session to this computer probes at once.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn given_a_subscriber_held_and_nothing_changing_should_back_off() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    // B knows no address for A: every probe fails at once, the same way.
+    let monitor = b.engine.mesh_monitor_for_test().clone();
+    let start = tokio::time::Instant::now();
+    let _app = b.engine.subscribe_mesh();
+    let rounds_at = |secs: u64| {
+        let monitor = monitor.clone();
+        async move {
+            tokio::time::sleep_until(start + Duration::from_secs(secs)).await;
+            // Let a due round run.
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            monitor.rounds_for_test()
+        }
+    };
+    // Rounds at 0, 30, 90, 210, 450, 930 and 1830 s (the waits double from
+    // 30 s and reach 15 min), where a fixed 30 s cadence runs 61 in 30 min.
+    assert_eq!(rounds_at(1).await, 1);
+    assert_eq!(rounds_at(31).await, 2);
+    assert_eq!(rounds_at(89).await, 2);
+    assert_eq!(rounds_at(91).await, 3);
+    assert_eq!(rounds_at(1831).await, 7);
+    assert_eq!(rounds_at(2729).await, 7, "15 min apart at most");
+    assert_eq!(rounds_at(2731).await, 8);
+
+    // A new subscriber is brought up to date at once.
+    let _other = b.engine.subscribe_mesh();
+    assert_eq!(rounds_at(2732).await, 9);
+    // So is a member that has just come online.
+    let _inbound = b
+        .engine
+        .mesh_sessions()
+        .register_now(
+            &a.member_id,
+            super::sessions::Direction::Inbound,
+            "127.0.0.1:1",
+            0,
+            super::sessions::Caps::default(),
+        )
+        .unwrap();
+    assert_eq!(rounds_at(2733).await, 10);
+    // And after it, the cadence starts again from 30 s.
+    assert_eq!(rounds_at(2760).await, 10);
+    assert_eq!(rounds_at(2764).await, 11);
+}
+
+/// MESH-ISSUE.58: a round trip or a hub sighting alone is no change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_only_a_new_round_trip_should_not_count_as_a_change() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let monitor = b.engine.mesh_monitor_for_test().clone();
+    let _app = b.engine.subscribe_mesh();
+    let entry = |rtt_ms: u64, last_seen: i64, state: &str| MeshMemberState {
+        member_id: a.member_id.clone(),
+        state: Some(state.into()),
+        rtt_ms: Some(rtt_ms),
+        last_seen: Some(last_seen),
+        since: 1,
+        ..MeshMemberState::default()
+    };
+    monitor.record_for_test(entry(5, 100, "ok"));
+    assert!(!monitor.record_for_test(entry(9, 160, "ok")));
+    assert!(monitor.record_for_test(entry(9, 160, "unreachable")));
+}

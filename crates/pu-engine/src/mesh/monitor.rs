@@ -6,9 +6,15 @@
 //!   leaves (R18).
 //! - Each round asks every other roster computer for `Health` over the
 //!   router (the session the router already holds), at most [`PROBES`] at
-//!   once, each within [`DEADLINE`] (C31 ruling 4). A round runs every
-//!   [`EVERY`], and at once on a mesh change (a policy apply), a wake from
-//!   sleep or new interface addresses.
+//!   once, each within [`DEADLINE`] (C31 ruling 4).
+//! - A round runs at once on a mesh change (a policy apply), a wake from
+//!   sleep, new interface addresses, a new subscriber, or a member opening
+//!   a session to this computer (it has just come online). Otherwise the next one comes
+//!   [`EVERY`] after a round that changed something, and twice as long
+//!   after each round that changed nothing, up to [`QUIET_EVERY`]: an app
+//!   that holds the stream for its lifetime costs no steady network or
+//!   battery (MESH-ISSUE.58). Round trips and hub sightings alone are no
+//!   change.
 //! - An entry is the whole of what is known of one computer; a change
 //!   sends the whole entry as an event (no partial merges). Before its
 //!   first probe a computer's `state` is `null` ("Checking…"). A revoked
@@ -29,8 +35,11 @@ use tokio::sync::broadcast;
 
 use crate::engine::Engine;
 
-/// How often the computers are probed while someone watches.
+/// How soon the computers are probed again after a round that changed
+/// something.
 pub const EVERY: Duration = Duration::from_secs(30);
+/// The longest wait between rounds while nothing changes.
+pub const QUIET_EVERY: Duration = Duration::from_secs(15 * 60);
 /// How long the prober outlives its last subscriber.
 pub const IDLE_STOP: Duration = Duration::from_secs(60);
 /// Probes in flight at once.
@@ -60,6 +69,11 @@ pub enum Change {
 pub struct Monitor {
     inner: Mutex<Inner>,
     events: broadcast::Sender<Change>,
+    /// A new subscriber asks for a round at once.
+    kick: tokio::sync::Notify,
+    /// Rounds run (tests).
+    #[cfg(test)]
+    rounds: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Monitor {
@@ -67,6 +81,9 @@ impl Default for Monitor {
         Self {
             inner: Mutex::default(),
             events: broadcast::channel(256).0,
+            kick: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            rounds: Default::default(),
         }
     }
 }
@@ -165,6 +182,10 @@ impl Monitor {
         let snapshot = self.snapshot();
         if start {
             tokio::spawn(run(self.clone(), Arc::downgrade(engine)));
+        } else {
+            // A running prober may be in a long quiet wait: a new
+            // subscriber's snapshot is brought up to date at once.
+            self.kick.notify_one();
         }
         Subscription {
             snapshot,
@@ -174,21 +195,30 @@ impl Monitor {
     }
 
     /// Record `entry`, keeping `since` while the state is unchanged, and
-    /// tell subscribers when anything changed.
-    fn record(&self, mut entry: MeshMemberState) {
+    /// tell subscribers when anything changed. Returns whether it changed
+    /// more than its round trip or hub sighting (which keeps the prober
+    /// backing off).
+    fn record(&self, mut entry: MeshMemberState) -> bool {
         let mut inner = self.lock();
         let Some(old) = inner.entries.get(&entry.member_id) else {
             // Dropped from the roster meanwhile.
-            return;
+            return false;
         };
         if old.state == entry.state {
             entry.since = old.since;
         }
         if *old == entry {
-            return;
+            return false;
         }
+        let telling = |state: &MeshMemberState| MeshMemberState {
+            rtt_ms: None,
+            last_seen: None,
+            ..state.clone()
+        };
+        let changed = telling(old) != telling(&entry);
         inner.entries.insert(entry.member_id.clone(), entry.clone());
         let _ = self.events.send(Change::Entry(Box::new(entry)));
+        changed
     }
 
     /// Whether the prober should stop: nobody has watched for
@@ -207,12 +237,13 @@ impl Monitor {
         stop
     }
 
-    /// How long to wait before the next round.
-    fn wait(&self) -> Duration {
+    /// How long to wait before the next round, `every` while someone
+    /// watches.
+    fn wait(&self, every: Duration) -> Duration {
         let inner = self.lock();
         match (inner.subscribers, inner.idle_since) {
-            (0, Some(since)) => IDLE_STOP.saturating_sub(since.elapsed()).min(EVERY),
-            _ => EVERY,
+            (0, Some(since)) => IDLE_STOP.saturating_sub(since.elapsed()).min(every),
+            _ => every,
         }
     }
 }
@@ -247,10 +278,27 @@ fn roster(engine: &Engine) -> Option<Vec<(String, bool)>> {
     )
 }
 
+/// The wait after a round: [`EVERY`] after one that changed something,
+/// else twice the last, up to [`QUIET_EVERY`].
+fn next_every(every: Duration, changed: bool) -> Duration {
+    if changed {
+        EVERY
+    } else {
+        (every * 2).min(QUIET_EVERY)
+    }
+}
+
 async fn run(monitor: Arc<Monitor>, engine: Weak<Engine>) {
-    let Some(mut changes) = engine.upgrade().map(|engine| engine.mesh_changes()) else {
+    let Some((mut changes, mut inbound)) = engine.upgrade().map(|engine| {
+        (
+            engine.mesh_changes(),
+            engine.mesh_sessions().inbound_changes(),
+        )
+    }) else {
         return;
     };
+    // The first wait after the first round is EVERY.
+    let mut every = EVERY / 2;
     loop {
         if monitor.should_stop() {
             return;
@@ -258,21 +306,35 @@ async fn run(monitor: Arc<Monitor>, engine: Weak<Engine>) {
         let Some(strong) = engine.upgrade() else {
             return;
         };
-        round(&monitor, &strong).await;
+        let changed = round(&monitor, &strong).await;
         drop(strong);
-        let wait = monitor.wait();
-        super::link::wait_to_retry(&mut changes, Some(wait)).await;
+        every = next_every(every, changed);
+        let wait = monitor.wait(every);
+        let woken = tokio::select! {
+            woken = super::link::wait_to_retry(&mut changes, Some(wait)) => woken,
+            opened = inbound.changed() => opened.is_ok(),
+            () = monitor.kick.notified() => true,
+        };
+        if woken {
+            every = EVERY / 2;
+        }
     }
 }
 
-/// Probe every roster computer once.
-async fn round(monitor: &Arc<Monitor>, engine: &Arc<Engine>) {
+/// Probe every roster computer once. Returns whether anything changed
+/// (more than round trips and hub sightings).
+async fn round(monitor: &Arc<Monitor>, engine: &Arc<Engine>) -> bool {
+    #[cfg(test)]
+    monitor
+        .rounds
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let roster = roster(engine);
-    if Monitor::follow(&mut monitor.lock(), roster.as_deref()) {
+    let mut changed = Monitor::follow(&mut monitor.lock(), roster.as_deref());
+    if changed {
         let _ = monitor.events.send(Change::Reset);
     }
     let Some(roster) = roster else {
-        return;
+        return changed;
     };
     let presence = engine.mesh_presence_now();
     futures_util::stream::iter(roster)
@@ -302,10 +364,11 @@ async fn round(monitor: &Arc<Monitor>, engine: &Arc<Engine>) {
         })
         .buffer_unordered(PROBES)
         .for_each(|entry| {
-            monitor.record(entry);
+            changed |= monitor.record(entry);
             std::future::ready(())
         })
         .await;
+    changed
 }
 
 /// One computer's `Health`, over the router, within [`DEADLINE`], with the
@@ -419,12 +482,16 @@ impl Monitor {
         self.should_stop()
     }
 
-    pub(crate) fn wait_for_test(&self) -> Duration {
-        self.wait()
+    pub(crate) fn rounds_for_test(&self) -> usize {
+        self.rounds.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    pub(crate) fn record_for_test(&self, entry: MeshMemberState) {
-        self.record(entry);
+    pub(crate) fn wait_for_test(&self) -> Duration {
+        self.wait(EVERY)
+    }
+
+    pub(crate) fn record_for_test(&self, entry: MeshMemberState) -> bool {
+        self.record(entry)
     }
 
     pub(crate) fn entries_for_test(&self) -> Vec<MeshMemberState> {
