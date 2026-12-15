@@ -185,7 +185,7 @@ nonisolated struct MeshJoinRefusal: Equatable, Sendable {
     var message: String {
         switch known {
         case .token where onRedial:
-            "The computer no longer has this device's join waiting. Ask for a new invite."
+            "This computer no longer has your request; ask for a new invite."
         case .token:
             "Someone else used this invite. On the computer that made it, refuse the other pending join, then make a new invite for this device."
         case .malformed, .kind: "The computer couldn't read this device's request. Update PurePoint, then try a new invite."

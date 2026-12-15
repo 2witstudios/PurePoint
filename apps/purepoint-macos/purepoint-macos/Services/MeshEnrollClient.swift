@@ -33,6 +33,12 @@ nonisolated final class MeshEnrollClient: Sendable {
         case approved(MeshEnrollment)
         case refused(MeshJoinRefusal)
         case expired
+        /// A hinted redial found the computer holds no join for this device any more (ruling
+        /// 32): it forgot it, or never had it. The kept state is gone; only a new invite helps.
+        case notHeld
+
+        /// What the device says when it ends this way.
+        static let notHeldMessage = "This computer no longer has your request; ask for a new invite."
     }
 
     enum Event: Equatable, Sendable {
@@ -69,6 +75,9 @@ nonisolated final class MeshEnrollClient: Sendable {
         var backoff: [Double] = [1, 2, 4, 8, 15]
         /// How long a pending entry lives when the computer hasn't said (C46: 24 h).
         var pendingLifetime: Int64 = 24 * 60 * 60
+        /// Once the token is spent, dials start at least this far apart, which keeps the device
+        /// inside C48's 5 attempts a minute however the backoff runs.
+        var redialFloor: Double = 15
     }
 
     let invite: MeshInvite
@@ -110,6 +119,7 @@ nonisolated final class MeshEnrollClient: Sendable {
         var state = try startOrResume()
         var failures = 0
         var lastError = "no route"
+        var lastDial: Int64?
         while true {
             try Task.checkCancellation()
             if clock.now() >= state.deadline {
@@ -118,10 +128,19 @@ nonisolated final class MeshEnrollClient: Sendable {
                 throw Failure.unreachable(lastError)
             }
             onEvent(.dialing(redial: state.tokenSpent))
+            lastDial = clock.now()
             do {
                 // A tokenless redial names its held join in the ClientHello (ruling 32).
                 let hint = state.tokenSpent ? state.redialHint ?? MeshEnrollWire.redialHint(token: invite.token) : nil
-                let stream = try await transport.open(invite: invite, now: clock.now(), redialHint: hint)
+                let stream: any MeshEnrollStream
+                do {
+                    stream = try await transport.open(invite: invite, now: clock.now(), redialHint: hint,
+                                                      preferredRoute: state.lastRoute)
+                } catch NetworkEnrollTransport.Failure.notHeld where hint != nil {
+                    // Ruling 32: nothing is waiting there, so nothing is left to redial for.
+                    try? stateStore.clear()
+                    return .notHeld
+                }
                 defer { stream.close() }
                 let redial = state.tokenSpent
                 let line = MeshEnrollWire.enrollLine(token: redial ? nil : invite.token, request: state.request)
@@ -143,8 +162,10 @@ nonisolated final class MeshEnrollClient: Sendable {
                         guard memberID == state.request.memberID else {
                             throw Failure.protocolError("join_pending names \(memberID), not this device")
                         }
-                        if expiresAt != state.deadline {
+                        // This route worked: the next redial tries it first.
+                        if expiresAt != state.deadline || (stream.route != nil && stream.route != state.lastRoute) {
                             state.deadline = expiresAt
+                            if let route = stream.route { state.lastRoute = route }
                             try save(state)
                         }
                         failures = 0
@@ -179,7 +200,12 @@ nonisolated final class MeshEnrollClient: Sendable {
                 lastError = String(describing: error)
             }
             let step = timing.backoff.isEmpty ? 1 : timing.backoff[min(failures, timing.backoff.count - 1)]
-            let delay = step / 2 + Double.random(in: 0...(step / 2))
+            var delay = step / 2 + Double.random(in: 0...(step / 2))
+            if state.tokenSpent, let lastDial {
+                // No more than one redial every `redialFloor` seconds, counted from the last dial.
+                let since = Double(clock.now().subtractingReportingOverflow(lastDial).partialValue)
+                delay = max(delay, timing.redialFloor - since)
+            }
             failures += 1
             onEvent(.waiting(seconds: delay))
             try await clock.sleep(seconds: delay)
@@ -204,7 +230,7 @@ nonisolated final class MeshEnrollClient: Sendable {
         }
         // A new invite replaces whatever enrolment was saved before it.
         let state = MeshEnrollState(invite: scanned, name: name, request: request, tokenSpent: false, redialHint: nil,
-                                    deadline: invite.expiresAt)
+                                    lastRoute: nil, deadline: invite.expiresAt)
         try save(state)
         return state
     }
@@ -251,6 +277,8 @@ nonisolated struct MeshEnrollState: Codable, Equatable, Sendable {
     /// `pu-redial/<hint>` on every redial so the holder offers `pu-enroll/1` after the invite
     /// is gone. Optional so state saved before it still reads.
     var redialHint: String?
+    /// The invite address (endpoint or hub) the last answered session came over; dialled first.
+    var lastRoute: String?
     /// Unix seconds: the invite's expiry until the token is spent, then the pending entry's.
     var deadline: Int64
 }
@@ -311,8 +339,10 @@ nonisolated struct KeychainEnrollStateStore: MeshEnrollStateStore {
 /// Opens a verified `pu-enroll/1` stream to the invite's computer.
 nonisolated protocol MeshEnrollTransport: Sendable {
     /// `redialHint`, on a tokenless redial only, adds ALPN `pu-redial/<hint>` after
-    /// `pu-enroll/1` (ruling 32).
-    func open(invite: MeshInvite, now: Int64, redialHint: String?) async throws -> any MeshEnrollStream
+    /// `pu-enroll/1` (ruling 32); the computer refusing the protocol then means it no longer holds
+    /// the join (`NetworkEnrollTransport.Failure.notHeld`). `preferredRoute`, one of the invite's
+    /// addresses, is dialled first, ahead of the race over the rest.
+    func open(invite: MeshInvite, now: Int64, redialHint: String?, preferredRoute: String?) async throws -> any MeshEnrollStream
 }
 
 /// One `pu-enroll/1` connection, read as JSON lines.
@@ -322,6 +352,12 @@ nonisolated protocol MeshEnrollStream: AnyObject, Sendable {
     func receiveLine() async throws -> Data?
     /// Closes the connection; a pending `receiveLine` then ends.
     func close()
+    /// The invite address (endpoint or hub) this stream was dialled on.
+    var route: String? { get }
+}
+
+extension MeshEnrollStream {
+    var route: String? { nil }
 }
 
 nonisolated protocol MeshEnrollClock: Sendable {
@@ -351,6 +387,8 @@ nonisolated struct NetworkEnrollTransport: MeshEnrollTransport {
     var hubDelay: Double = 0.75
     /// The whole setup (TCP and TLS) per candidate.
     var connectTimeout: Double = 10
+    /// How long the route that last worked has on its own before the rest race it.
+    var preferredHeadStart: Double = 1
 
     enum Failure: Error, Equatable, CustomStringConvertible {
         case noRoute
@@ -358,9 +396,13 @@ nonisolated struct NetworkEnrollTransport: MeshEnrollTransport {
         case wrongProtocol(String?)
         case failed(String)
         case timedOut
+        /// A tokenless redial's computer refused `pu-enroll/1`: under ruling 32 it holds no join
+        /// for this hint any more.
+        case notHeld
 
         var description: String {
             switch self {
+            case .notHeld: "the computer no longer holds this join"
             case .noRoute: "the invite names no route"
             case let .refusedIdentity(failure): "the computer's certificate was refused: \(failure)"
             case let .wrongProtocol(alpn): "the computer chose \(alpn ?? "no protocol"), not \(MeshEnrollWire.alpn)"
@@ -370,13 +412,16 @@ nonisolated struct NetworkEnrollTransport: MeshEnrollTransport {
         }
     }
 
-    func open(invite: MeshInvite, now: Int64, redialHint: String? = nil) async throws -> any MeshEnrollStream {
-        let direct = invite.endpoints.compactMap(MeshInvite.host(of:))
-        let hub = invite.hub.compactMap(MeshInvite.host(of:))
+    func open(invite: MeshInvite, now: Int64, redialHint: String? = nil,
+              preferredRoute: String? = nil) async throws -> any MeshEnrollStream {
+        func routes(_ addresses: [String]) -> [Route] {
+            addresses.compactMap { address in MeshInvite.host(of: address).map { Route(address: address, host: $0.host, port: $0.port) } }
+        }
+        let direct = routes(invite.endpoints), hub = routes(invite.hub)
         guard !direct.isEmpty || !hub.isEmpty else { throw Failure.noRoute }
         let race = RouteRace(transport: self, invite: invite, now: now, redialHint: redialHint)
         return try await withTaskCancellationHandler {
-            try await race.run(direct: direct, hub: hub)
+            try await race.run(direct: direct, hub: hub, preferred: preferredRoute)
         } onCancel: {
             race.cancel()
         }
@@ -411,8 +456,16 @@ nonisolated struct NetworkEnrollTransport: MeshEnrollTransport {
     }
 }
 
+/// One of the invite's addresses, as written there and as dialled.
+private nonisolated struct Route: Sendable {
+    let address: String
+    let host: String
+    let port: UInt16
+}
+
 /// One race over an invite's routes: the first connection whose handshake completes with
-/// `pu-enroll/1` wins, and the rest are cancelled.
+/// `pu-enroll/1` wins, and the rest are cancelled. A preferred route (the one that last worked)
+/// goes first on its own; the rest start when it fails or after `preferredHeadStart`.
 private nonisolated final class RouteRace: @unchecked Sendable {
     private let transport: NetworkEnrollTransport
     private let invite: MeshInvite
@@ -422,11 +475,14 @@ private nonisolated final class RouteRace: @unchecked Sendable {
     // Everything below is touched on `queue` only.
     private var continuation: CheckedContinuation<any MeshEnrollStream, Error>?
     private var connections: [NWConnection] = []
-    private var pendingDirect: [(host: String, port: UInt16)] = []
-    private var pendingHub: [(host: String, port: UInt16)] = []
+    private var pendingDirect: [Route] = []
+    private var pendingHub: [Route] = []
     private var directLive = 0
     private var hubLive = false
     private var hubStarted = false
+    /// The preferred route's dial is out on its own; the race over the rest hasn't begun.
+    private var preferredLive = false
+    private var restStarted = false
     private var lastError: Error = NetworkEnrollTransport.Failure.noRoute
     private var finished = false
     /// The result when the race ended before `run` stored its continuation: a cancel that came
@@ -440,7 +496,7 @@ private nonisolated final class RouteRace: @unchecked Sendable {
         self.now = now
     }
 
-    func run(direct: [(host: String, port: UInt16)], hub: [(host: String, port: UInt16)]) async throws -> any MeshEnrollStream {
+    func run(direct: [Route], hub: [Route], preferred: String?) async throws -> any MeshEnrollStream {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 if finished {
@@ -449,11 +505,12 @@ private nonisolated final class RouteRace: @unchecked Sendable {
                 self.continuation = continuation
                 pendingDirect = direct
                 pendingHub = hub
-                if direct.isEmpty {
-                    startHub()
+                if let preferred, let index = pendingDirect.firstIndex(where: { $0.address == preferred }) {
+                    first(pendingDirect.remove(at: index))
+                } else if let preferred, let index = pendingHub.firstIndex(where: { $0.address == preferred }) {
+                    first(pendingHub.remove(at: index))
                 } else {
-                    startDirect()
-                    queue.asyncAfter(deadline: .now() + transport.hubDelay) { [self] in startHub() }
+                    startRest()
                 }
             }
         }
@@ -463,11 +520,30 @@ private nonisolated final class RouteRace: @unchecked Sendable {
         queue.async { [self] in finish(.failure(CancellationError())) }
     }
 
+    /// The route that last worked, alone; the rest follow if it fails or is slow.
+    private func first(_ route: Route) {
+        preferredLive = true
+        dial(route, kind: .preferred)
+        queue.asyncAfter(deadline: .now() + transport.preferredHeadStart) { [self] in startRest() }
+    }
+
+    /// C47's race over the routes not yet tried.
+    private func startRest() {
+        guard !finished, !restStarted else { return }
+        restStarted = true
+        if pendingDirect.isEmpty {
+            startHub()
+        } else {
+            startDirect()
+            queue.asyncAfter(deadline: .now() + transport.hubDelay) { [self] in startHub() }
+        }
+    }
+
     private func startDirect() {
         guard !finished, directLive < transport.directInFlight, !pendingDirect.isEmpty else { return }
         let next = pendingDirect.removeFirst()
         directLive += 1
-        dial(next, hub: false)
+        dial(next, kind: .direct)
         if !pendingDirect.isEmpty {
             queue.asyncAfter(deadline: .now() + transport.directSpacing) { [self] in startDirect() }
         }
@@ -477,20 +553,22 @@ private nonisolated final class RouteRace: @unchecked Sendable {
         hubStarted = true
         guard !finished, !hubLive, !pendingHub.isEmpty else { return finishIfExhausted() }
         hubLive = true
-        dial(pendingHub.removeFirst(), hub: true)
+        dial(pendingHub.removeFirst(), kind: .hub)
     }
 
-    private func dial(_ route: (host: String, port: UInt16), hub: Bool) {
+    private enum Kind { case preferred, direct, hub }
+
+    private func dial(_ route: Route, kind: Kind) {
         let attempt = Attempt()
         let parameters = transport.parameters(invite: invite, now: now, redialHint: redialHint) { attempt.refuse($0) }
         guard let port = NWEndpoint.Port(rawValue: route.port) else {
-            return lost(nil, hub: hub, error: NetworkEnrollTransport.Failure.failed("port \(route.port)"))
+            return lost(nil, kind: kind, error: NetworkEnrollTransport.Failure.failed("port \(route.port)"))
         }
         let connection = NWConnection(host: NWEndpoint.Host(route.host), port: port, using: parameters)
         connections.append(connection)
         queue.asyncAfter(deadline: .now() + transport.connectTimeout) { [self] in
             guard attempt.settle() else { return }
-            lost(connection, hub: hub, error: NetworkEnrollTransport.Failure.timedOut)
+            lost(connection, kind: kind, error: NetworkEnrollTransport.Failure.timedOut)
         }
         connection.stateUpdateHandler = { [self] state in
             switch state {
@@ -499,14 +577,22 @@ private nonisolated final class RouteRace: @unchecked Sendable {
                 let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
                 let alpn = metadata.flatMap { Self.negotiatedProtocol($0.securityProtocolMetadata) }
                 guard alpn == MeshEnrollWire.alpn else {
-                    return lost(connection, hub: hub, error: NetworkEnrollTransport.Failure.wrongProtocol(alpn))
+                    return lost(connection, kind: kind, error: NetworkEnrollTransport.Failure.wrongProtocol(alpn))
                 }
-                won(connection)
+                won(connection, route: route)
             case let .failed(error), let .waiting(error):
                 guard attempt.settle() else { return }
-                let failure = attempt.refusal.map(NetworkEnrollTransport.Failure.refusedIdentity)
-                    ?? NetworkEnrollTransport.Failure.failed(String(describing: error))
-                lost(connection, hub: hub, error: failure)
+                if let refusal = attempt.refusal {
+                    return lost(connection, kind: kind, error: NetworkEnrollTransport.Failure.refusedIdentity(refusal))
+                }
+                // Ruling 32: offered a held join's hint, the computer refused `pu-enroll/1`
+                // (alert 120, which Security reports as a bare fatal alert). It holds no join for
+                // this device any more, on any route: the race ends.
+                if redialHint != nil, case let .tls(status) = error, status == errSSLFatalAlert {
+                    connection.cancel()
+                    return finish(.failure(NetworkEnrollTransport.Failure.notHeld))
+                }
+                lost(connection, kind: kind, error: NetworkEnrollTransport.Failure.failed(String(describing: error)))
             default: break
             }
         }
@@ -524,22 +610,26 @@ private nonisolated final class RouteRace: @unchecked Sendable {
         return (LegacyALPN() as any NegotiatedProtocolReading).negotiatedProtocol(metadata)
     }
 
-    private func won(_ connection: NWConnection) {
+    private func won(_ connection: NWConnection, route: Route) {
         guard !finished else { return connection.cancel() }
         connections.removeAll { $0 === connection }
-        finish(.success(LineStream(connection: connection, queue: queue)))
+        finish(.success(LineStream(connection: connection, queue: queue, route: route.address)))
     }
 
-    private func lost(_ connection: NWConnection?, hub: Bool, error: Error) {
+    private func lost(_ connection: NWConnection?, kind: Kind, error: Error) {
         if let connection {
             connection.cancel()
             connections.removeAll { $0 === connection }
         }
         lastError = error
-        if hub {
+        switch kind {
+        case .preferred:
+            preferredLive = false
+            startRest()
+        case .hub:
             hubLive = false
             if hubStarted { startHub() }
-        } else {
+        case .direct:
             directLive -= 1
             startDirect()
         }
@@ -548,7 +638,7 @@ private nonisolated final class RouteRace: @unchecked Sendable {
 
     private func finishIfExhausted() {
         let hubDone = pendingHub.isEmpty && !hubLive
-        if pendingDirect.isEmpty, directLive == 0, hubDone, hubStarted || pendingHub.isEmpty {
+        if restStarted, !preferredLive, pendingDirect.isEmpty, directLive == 0, hubDone, hubStarted || pendingHub.isEmpty {
             finish(.failure(lastError))
         }
     }
@@ -603,12 +693,14 @@ private nonisolated final class LineStream: MeshEnrollStream, @unchecked Sendabl
     // Touched on `queue` only.
     private var buffer = Data()
     private var closed = false
+    let route: String?
 
     enum Failure: Error { case lineTooLong }
 
-    init(connection: NWConnection, queue: DispatchQueue) {
+    init(connection: NWConnection, queue: DispatchQueue, route: String) {
         self.connection = connection
         self.queue = queue
+        self.route = route
     }
 
     func send(_ data: Data) async throws {

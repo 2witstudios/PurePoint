@@ -528,6 +528,7 @@ private nonisolated final class FakeStream: MeshEnrollStream, @unchecked Sendabl
     private(set) var closedByClient = false
     /// Every send reports an error after its bytes left, as a reset just after the write would.
     var failSends = false
+    var route: String? = "192.168.1.20:47950"
 
     init(_ steps: [Step]) { self.steps = steps }
 
@@ -564,17 +565,24 @@ private nonisolated final class FakeStream: MeshEnrollStream, @unchecked Sendabl
 }
 
 private nonisolated final class FakeTransport: MeshEnrollTransport, @unchecked Sendable {
-    enum Dial { case fail, stream(FakeStream) }
+    /// `notHeld`: the computer refuses `pu-enroll/1` to a hinted redial (ruling 32).
+    enum Dial { case fail, notHeld, stream(FakeStream) }
     private let lock = NSLock()
     private var dials: [Dial]
     private(set) var streams: [FakeStream] = []
-    /// The redial hint each dial offered (nil on a first attempt).
+    /// The redial hint each dial offered (nil on a first attempt), and the route it put first.
     private(set) var hints: [String?] = []
+    private(set) var preferred: [String?] = []
     init(_ dials: [Dial]) { self.dials = dials }
 
-    func open(invite: MeshInvite, now: Int64, redialHint: String?) async throws -> any MeshEnrollStream {
-        lock.withLock { hints.append(redialHint) }
+    func open(invite: MeshInvite, now: Int64, redialHint: String?, preferredRoute: String?) async throws -> any MeshEnrollStream {
+        lock.withLock {
+            hints.append(redialHint)
+            preferred.append(preferredRoute)
+        }
         let dial: Dial? = lock.withLock { dials.isEmpty ? nil : dials.removeFirst() }
+        // As the real transport: only a hinted redial can tell "not held" from any other refusal.
+        if case .notHeld = dial { throw redialHint == nil ? NetworkEnrollTransport.Failure.timedOut : .notHeld }
         guard case let .stream(stream) = dial else { throw NetworkEnrollTransport.Failure.timedOut }
         lock.withLock { streams.append(stream) }
         return stream
@@ -833,6 +841,54 @@ final class MeshEnrollClientTests: XCTestCase {
         XCTAssertTrue(stream.sent.isEmpty)
     }
 
+    // Point-guard follow-ups to #578: the redial floor, the route that last worked, "not held".
+
+    func testGivenFailuresAfterTheTokenIsSpentShouldRedialNoMoreThanOnceEvery15Seconds() async throws {
+        let clock = FakeClock(fixtureNow)
+        let transport = FakeTransport([.stream(FakeStream([pending(), .closed])), .fail, .fail, .fail,
+                                       .stream(FakeStream([.line(#"{"type":"join_expired"}"#)]))])
+        let outcome = try await client(transport, clock: clock).run(store: { _ in })
+        XCTAssertEqual(outcome, .expired)
+        // MACH-016 alone would start at 0.5–1 s; C48 allows 5 attempts a minute.
+        XCTAssertEqual(clock.sleeps.count, 4)
+        XCTAssertTrue(clock.sleeps.allSatisfy { $0 >= 15 }, "\(clock.sleeps)")
+    }
+
+    func testGivenARouteThatAnsweredShouldDialItFirstOnTheRedial() async throws {
+        let answered = FakeStream([pending(), .closed])
+        answered.route = "[fd00::5]:47950"
+        let state = MemoryStateStore()
+        let transport = FakeTransport([.stream(answered), .stream(FakeStream([.line(#"{"type":"join_expired"}"#)]))])
+        _ = try await client(transport, state: state).run(store: { _ in })
+        XCTAssertEqual(transport.preferred, [nil, "[fd00::5]:47950"])
+    }
+
+    func testGivenTheRouteThatAnsweredShouldKeepItForTheNextRun() async throws {
+        let answered = FakeStream([pending(), .line(#"{"type":"bogus"}"#)])
+        answered.route = "[fd00::5]:47950"
+        let state = MemoryStateStore()
+        _ = try? await client(FakeTransport([.stream(answered)]), state: state).run(store: { _ in })
+        XCTAssertEqual(state.value?.lastRoute, "[fd00::5]:47950")
+    }
+
+    func testGivenAHintedRedialTheComputerNoLongerHoldsShouldEndAndForgetTheRequest() async throws {
+        let state = MemoryStateStore()
+        let transport = FakeTransport([.stream(FakeStream([pending(), .closed])), .notHeld, .fail])
+        let outcome = try await client(transport, state: state).run(store: { _ in })
+        XCTAssertEqual(outcome, .notHeld)
+        XCTAssertEqual(transport.hints.count, 2, "it ended at once, without another dial")
+        XCTAssertNil(state.value)
+        XCTAssertEqual(MeshEnrollClient.Outcome.notHeldMessage, "This computer no longer has your request; ask for a new invite.")
+        XCTAssertEqual(MeshJoinRefusal(reason: "token", onRedial: true).message, MeshEnrollClient.Outcome.notHeldMessage)
+    }
+
+    func testGivenAFirstAttemptRefusedTheProtocolShouldKeepTrying() async throws {
+        // Without a hint, a refused protocol says nothing about a held join (the invite may be gone).
+        let transport = FakeTransport([.notHeld, .stream(FakeStream([.line(#"{"type":"join_expired"}"#)]))])
+        let outcome = try await client(transport).run(store: { _ in })
+        XCTAssertEqual(outcome, .expired)
+    }
+
     // Review #2: the token is spent once its line is handed to the connection.
 
     func testGivenASendThatReportsAnErrorShouldRedialWithoutTheToken() async throws {
@@ -1000,6 +1056,45 @@ private nonisolated final class LoopbackEnrollServer: @unchecked Sendable {
     func stop() { listener.cancel() }
 }
 
+/// A TCP server that answers a ClientHello with one plaintext fatal alert, as rustls does when it
+/// refuses the handshake before its ServerHello (alert 120: no_application_protocol).
+private nonisolated final class AlertServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "pu.test.enroll.alert")
+    private let alert: UInt8
+
+    init(alert: UInt8) throws {
+        self.alert = alert
+        listener = try NWListener(using: .tcp, on: .any)
+    }
+
+    func start() async throws -> UInt16 {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt16, Error>) in
+            let once = OnceFlag()
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready:
+                    if once.take() {
+                        if let port = listener.port?.rawValue { continuation.resume(returning: port) }
+                        else { continuation.resume(throwing: NWError.posix(.EADDRNOTAVAIL)) }
+                    }
+                case let .failed(error): if once.take() { continuation.resume(throwing: error) }
+                default: break
+                }
+            }
+            listener.newConnectionHandler = { [self] connection in
+                connection.start(queue: queue)
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] _, _, _, _ in
+                    connection.send(content: Data([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, alert]), completion: .contentProcessed { _ in })
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener.cancel() }
+}
+
 private nonisolated final class OnceFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var taken = false
@@ -1103,6 +1198,59 @@ final class MeshEnrollNetworkTests: XCTestCase {
         let stream = try await NetworkEnrollTransport().open(invite: invite(endpoints: ["127.0.0.1:\(port)"]), now: fixtureNow,
                                                              redialHint: MeshRedialHintTests.vector.hint)
         stream.close()
+    }
+
+    /// Ruling 32: a computer that holds no join for the hint refuses the protocol (alert 120,
+    /// as rustls sends it before its ServerHello); a hinted redial ends there.
+    func testGivenNoApplicationProtocolOnAHintedRedialShouldReportNotHeld() async throws {
+        let server = try AlertServer(alert: 120)
+        defer { server.stop() }
+        let port = try await server.start()
+        let route = invite(endpoints: ["127.0.0.1:\(port)"])
+        do {
+            _ = try await NetworkEnrollTransport().open(invite: route, now: fixtureNow, redialHint: MeshRedialHintTests.vector.hint)
+            XCTFail("the handshake completed")
+        } catch let failure as NetworkEnrollTransport.Failure {
+            XCTAssertEqual(failure, .notHeld)
+        }
+        // A first attempt offers no hint, so the same refusal is only a failed route.
+        do {
+            _ = try await NetworkEnrollTransport().open(invite: route, now: fixtureNow)
+            XCTFail("the handshake completed")
+        } catch let failure as NetworkEnrollTransport.Failure {
+            XCTAssertNotEqual(failure, .notHeld)
+        }
+        // Another alert on a hinted redial is a failed route, not a forgotten join.
+        let other = try AlertServer(alert: 80)
+        defer { other.stop() }
+        let otherPort = try await other.start()
+        do {
+            _ = try await NetworkEnrollTransport().open(invite: invite(endpoints: ["127.0.0.1:\(otherPort)"]), now: fixtureNow,
+                                                        redialHint: MeshRedialHintTests.vector.hint)
+            XCTFail("the handshake completed")
+        } catch let failure as NetworkEnrollTransport.Failure {
+            XCTAssertNotEqual(failure, .notHeld)
+        }
+    }
+
+    func testGivenAPreferredRouteShouldDialItAheadOfTheRace() async throws {
+        let first = try LoopbackEnrollServer(identity: F.computerIdentity, reply: #"{"type":"join_expired"}"#)
+        let second = try LoopbackEnrollServer(identity: F.computerIdentity, reply: #"{"type":"join_expired"}"#)
+        defer { first.stop(); second.stop() }
+        let (a, b) = (try await first.start(), try await second.start())
+        let route = invite(endpoints: ["127.0.0.1:\(a)", "127.0.0.1:\(b)"])
+        // Unpreferred, the first endpoint starts first and wins; preferred, the second goes alone.
+        let plain = try await NetworkEnrollTransport().open(invite: route, now: fixtureNow)
+        XCTAssertEqual(plain.route, "127.0.0.1:\(a)")
+        plain.close()
+        let preferred = try await NetworkEnrollTransport().open(invite: route, now: fixtureNow, preferredRoute: "127.0.0.1:\(b)")
+        XCTAssertEqual(preferred.route, "127.0.0.1:\(b)")
+        preferred.close()
+        // A preferred route that fails hands over to the race at once.
+        let dead = try await NetworkEnrollTransport().open(invite: invite(endpoints: ["127.0.0.1:9", "127.0.0.1:\(b)"]),
+                                                           now: fixtureNow, preferredRoute: "127.0.0.1:9")
+        XCTAssertEqual(dead.route, "127.0.0.1:\(b)")
+        dead.close()
     }
 
     func testGivenAComputerWithoutPuEnrollShouldFailTheHandshake() async throws {
