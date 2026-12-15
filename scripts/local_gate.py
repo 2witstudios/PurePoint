@@ -12,6 +12,7 @@ import argparse
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -162,12 +163,24 @@ NEEDS_LOCK_HELPER = {"macos", "mobile_swift"}
 # ---- Running ----
 
 
-def runner_temp(target):
-    """Scratch kept between runs (SwiftPM checkouts, derived data, logs), in
-    the worktree's own target directory so it goes when the worktree does."""
-    path = Path(target) / "local-gate"
+def runner_temp():
+    """This run's scratch (SwiftPM checkouts, derived data, logs): the
+    directory local-gate.sh made and removes on exit."""
+    scratch = os.environ.get("LOCAL_GATE_SCRATCH")
+    if not scratch:
+        raise SystemExit("local-gate: run scripts/local-gate.sh, which owns the scratch directory")
+    path = Path(scratch)
     (path / "logs").mkdir(parents=True, exist_ok=True)
     return path
+
+
+def tail(log, lines=40):
+    """The end of a step's log, for the summary: the log itself goes with the scratch."""
+    try:
+        text = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    return text[-lines:]
 
 
 def target_dir():
@@ -187,13 +200,26 @@ def run(item, env, log):
     step_env = dict(env, **{k: str(v) for k, v in item["env"].items() if "${{" not in str(v)})
     started = time.monotonic()
     with open(log, "w") as out:
-        code = subprocess.run(
+        # Its own process group, so a stopped gate ends the whole step (npm,
+        # xcodebuild, cargo), not just its shell.
+        proc = subprocess.Popen(
             ["bash", "-eo", "pipefail", "-c", command],
             cwd=ROOT / item["cwd"],
             env=step_env,
             stdout=out,
             stderr=subprocess.STDOUT,
-        ).returncode
+            start_new_session=True,
+        )
+        try:
+            code = proc.wait()
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
     return code, time.monotonic() - started
 
 
@@ -203,6 +229,8 @@ def main():
     parser.add_argument("--lanes", help="comma-separated lanes to run instead of the routed ones: " + ",".join(LANES))
     parser.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
     args = parser.parse_args()
+    # Stopped by local-gate.sh (or Ctrl-C): unwind, so the running step's group is ended.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     paths = changed_paths(args.base)
     routed = lanes_for(paths)
@@ -223,7 +251,7 @@ def main():
         return 0
 
     target = target_dir()
-    temp = runner_temp(target)
+    temp = runner_temp()
     env = dict(os.environ, RUNNER_TEMP=str(temp), CI="true")
     if NEEDS_LOCK_HELPER & set(chosen):
         plan.insert(0, ("setup", local("pu-point-guard-lock helper", LOCK_HELPER)))
@@ -251,8 +279,11 @@ def main():
     for lane in LANES:
         if lane not in chosen:
             print(f"  skip    {lane:13} not routed")
-    for _, label, _, _, log in failed + blocked:
-        print(f"  log: {log}")
+    for lane, label, _, _, log in failed + blocked:
+        print()
+        print(f"--- {lane}: {label} (last lines of its log)")
+        for line in tail(log):
+            print(f"    {line}")
     if blocked:
         print("  BLOCKED: heavy-build.sh refused: under 10 GiB free on this host; rerun once there is room")
     return 1 if failed or blocked else 0
