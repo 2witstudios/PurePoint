@@ -118,6 +118,12 @@ pub struct Sessions {
     before_register: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     in_flight: Mutex<HashMap<String, usize>>,
     next_id: AtomicU64,
+    /// Bumped when a member opens a session to this computer: it has just
+    /// come online, and C44's monitor probes at once (MESH-ISSUE.58).
+    /// Neither this computer's own dials (the monitor's probes make them)
+    /// nor closes count: an idle session's close is no news, and would
+    /// undo the monitor's backoff.
+    inbound: watch::Sender<u64>,
 }
 
 impl std::fmt::Debug for Sessions {
@@ -231,6 +237,10 @@ impl Sessions {
                 close,
             },
         );
+        drop(state);
+        if direction == Direction::Inbound {
+            self.inbound.send_modify(|generation| *generation += 1);
+        }
         Ok(SessionGuard {
             sessions: self.clone(),
             id,
@@ -343,6 +353,11 @@ impl Sessions {
             .unwrap_or_else(|e| e.into_inner())
             .entries
             .remove(&id);
+    }
+
+    /// Told when a member opens a session to this computer.
+    pub fn inbound_changes(&self) -> watch::Receiver<u64> {
+        self.inbound.subscribe()
     }
 }
 
