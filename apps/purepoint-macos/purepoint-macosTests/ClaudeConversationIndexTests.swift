@@ -18,17 +18,38 @@ struct ClaudeConversationIndexTests {
         #expect(ClaudeConversationIndex.locatePurePointProjectRoot(startingAt: root.path, cache: &after) == root.path)
     }
 
+    @Test func givenAWorktreeHomeMarkerShouldResolveItsProject() throws {
+        let tempRoot = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let projectRoot = tempRoot.appendingPathComponent("app", isDirectory: true)
+        let worktree = try Self.makeWorktree(
+            home: tempRoot.appendingPathComponent("worktrees/app-1a2b3c4d", isDirectory: true),
+            id: "wt-a", projectRoot: projectRoot)
+        let inside = worktree.appendingPathComponent("src", isDirectory: true)
+        try Self.createDirectory(inside)
+
+        // The marker names a folder that is not a project yet: no project.
+        var before: [String: String?] = [:]
+        #expect(ClaudeConversationIndex.locatePurePointProjectRoot(startingAt: inside.path, cache: &before) == nil)
+
+        try Self.createDirectory(projectRoot.appendingPathComponent(".pu", isDirectory: true))
+        try Data("{}".utf8).write(to: projectRoot.appendingPathComponent(".pu/manifest-v2.json"))
+        var after: [String: String?] = [:]
+        #expect(ClaudeConversationIndex.locatePurePointProjectRoot(startingAt: inside.path, cache: &after) == projectRoot.path)
+    }
+
     @Test func indexedSessionsUseSummaryAndResolvePurePointRoot() throws {
         let tempRoot = try Self.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let projectRoot = tempRoot.appendingPathComponent("purepoint", isDirectory: true)
-        let worktreePath = projectRoot.appendingPathComponent(".pu/worktrees/wt-dashboard", isDirectory: true)
         let manifestPath = projectRoot.appendingPathComponent(".pu/manifest-v2.json")
 
-        try Self.createDirectory(projectRoot)
-        try Self.createDirectory(worktreePath)
+        try Self.createDirectory(projectRoot.appendingPathComponent(".pu", isDirectory: true))
         try Data("{}".utf8).write(to: manifestPath)
+        let worktreePath = try Self.makeWorktree(
+            home: tempRoot.appendingPathComponent("worktrees/purepoint-1a2b3c4d", isDirectory: true),
+            id: "wt-dashboard", projectRoot: projectRoot)
 
         let claudeBase = tempRoot.appendingPathComponent("claude/projects", isDirectory: true)
         let transcriptDirectory = claudeBase.appendingPathComponent("project-hash", isDirectory: true)
@@ -86,12 +107,13 @@ struct ClaudeConversationIndexTests {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let projectRoot = tempRoot.appendingPathComponent("repo", isDirectory: true)
-        let worktreePath = projectRoot.appendingPathComponent(".pu/worktrees/wt-raw", isDirectory: true)
         let manifestPath = projectRoot.appendingPathComponent(".pu/manifest-v2.json")
 
-        try Self.createDirectory(projectRoot)
-        try Self.createDirectory(worktreePath)
+        try Self.createDirectory(projectRoot.appendingPathComponent(".pu", isDirectory: true))
         try Data("{}".utf8).write(to: manifestPath)
+        let worktreePath = try Self.makeWorktree(
+            home: tempRoot.appendingPathComponent("worktrees/repo-1a2b3c4d", isDirectory: true),
+            id: "wt-raw", projectRoot: projectRoot)
 
         let claudeBase = tempRoot.appendingPathComponent("claude/projects", isDirectory: true)
         let transcriptDirectory = claudeBase.appendingPathComponent("project-hash-raw", isDirectory: true)
@@ -255,6 +277,16 @@ struct ClaudeConversationIndexTests {
 
     private static func createDirectory(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    /// A worktree in a worktree home (outside its project) whose marker names `projectRoot`, as
+    /// the daemon makes it.
+    private static func makeWorktree(home: URL, id: String, projectRoot: URL) throws -> URL {
+        let worktree = home.appendingPathComponent(id, isDirectory: true)
+        try createDirectory(worktree)
+        let marker = try JSONSerialization.data(withJSONObject: ["projectRoot": projectRoot.path, "version": 1])
+        try marker.write(to: home.appendingPathComponent(ClaudeConversationIndex.worktreeHomeMarker))
+        return worktree
     }
 
     private static func writeTranscript(

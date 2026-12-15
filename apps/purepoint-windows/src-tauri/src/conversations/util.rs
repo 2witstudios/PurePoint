@@ -72,8 +72,10 @@ pub fn compact(text: Option<&str>, max_length: usize) -> Option<String> {
     Some(format!("{}...", head.trim_matches(' ')))
 }
 
-/// The nearest ancestor of `path` (itself included) holding `.pu/manifest-v2.json`, memoised in
-/// `cache` because many sessions share a project.
+/// The PurePoint project a session's cwd belongs to, memoised in `cache` because many sessions
+/// share a project: a worktree's project, named by the marker in its worktree home (worktrees
+/// live outside their project), else the nearest ancestor of `path` (itself included) holding
+/// `.pu/manifest-v2.json`.
 pub fn locate_pure_point_project_root(
     path: &str,
     cache: &mut HashMap<String, Option<String>>,
@@ -81,9 +83,15 @@ pub fn locate_pure_point_project_root(
     if let Some(cached) = cache.get(path) {
         return cached.clone();
     }
-    let found = Path::new(path)
-        .ancestors()
-        .find(|dir| !dir.as_os_str().is_empty() && pu_core::paths::manifest_path(dir).is_file())
+    let found = pu_core::worktree_layout::project_for_worktree(Path::new(path))
+        .or_else(|| {
+            Path::new(path)
+                .ancestors()
+                .find(|dir| {
+                    !dir.as_os_str().is_empty() && pu_core::paths::manifest_path(dir).is_file()
+                })
+                .map(Path::to_path_buf)
+        })
         .map(|dir| dir.to_string_lossy().into_owned());
     cache.insert(path.to_string(), found.clone());
     found

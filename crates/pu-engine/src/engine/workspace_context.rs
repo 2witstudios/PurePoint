@@ -284,8 +284,9 @@ mod tests {
     async fn given_concurrent_agents_should_publish_separate_identity_and_project_context() {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("remote project");
-        let work = project.join(".pu/worktrees/wt-feature");
+        let work = temp.path().join("worktrees/wt-feature");
         std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(pu_core::paths::pu_dir(&project)).unwrap();
         let mut first = WorkspaceContext {
             project: project.display().to_string(),
             id: "ag-first".into(),

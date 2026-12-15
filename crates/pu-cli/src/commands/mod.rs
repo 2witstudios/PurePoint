@@ -75,7 +75,8 @@ pub(super) fn project_command(program: &str, directory: &std::path::Path) -> std
 
 /// Resolve the project root directory.
 /// Checks --project first, then PU_PROJECT_ROOT (set for worktree agents),
-/// then the current working directory. With --machine or a mesh address only --project counts:
+/// then the project whose worktree home holds the current working directory
+/// (its marker names it), then the current working directory. With --machine or a mesh address only --project counts:
 /// local paths mean nothing on another machine.
 pub fn project_root_string() -> Result<String, CliError> {
     if let Some(root) = explicit_project() {
@@ -93,7 +94,11 @@ pub fn project_root_string() -> Result<String, CliError> {
     {
         return Ok(root);
     }
-    cwd_string()
+    let cwd = std::env::current_dir()?;
+    if let Some(root) = pu_core::worktree_layout::project_for_worktree(&cwd) {
+        return Ok(root.to_string_lossy().into_owned());
+    }
+    Ok(cwd.to_string_lossy().into_owned())
 }
 
 pub fn remote_project_required(machine: &str) -> CliError {

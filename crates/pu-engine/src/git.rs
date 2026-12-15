@@ -9,8 +9,8 @@ pub(crate) use pu_core::process::HELPER_CREATION_FLAGS;
 /// are the slow case; a held index.lock or a credential prompt is the hang case.
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Worktrees under `.pu/worktrees/<name>` can exceed Windows' 260-character
-/// MAX_PATH, which Git for Windows only crosses with `core.longpaths`.
+/// Paths in a worktree can exceed Windows' 260-character MAX_PATH, which Git
+/// for Windows only crosses with `core.longpaths`.
 const LONGPATHS: &[&str] = if cfg!(windows) {
     &["-c", "core.longpaths=true"]
 } else {
@@ -1347,7 +1347,9 @@ mod tests {
         .await
         .unwrap();
 
-        let wt_path = pu_core::worktree_layout::new_worktree_path(tmp.path(), &"w".repeat(40));
+        crate::test_helpers::isolate_worktrees();
+        let wt_path =
+            pu_core::worktree_layout::new_worktree_path(tmp.path(), &"w".repeat(40)).unwrap();
         let checked_out = wt_path.join(&nested).join(file.file_name().unwrap());
         assert!(
             checked_out.as_os_str().len() > 260,
@@ -1853,7 +1855,7 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_git_repo(&repo);
-        let managed = repo.join(".pu/worktrees");
+        let managed = tmp.path().join("worktrees");
         std::fs::create_dir_all(&managed).unwrap();
         let elsewhere = tmp.path().join("disk");
         std::fs::create_dir_all(&elsewhere).unwrap();
@@ -1904,7 +1906,7 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_git_repo(&repo);
-        let managed = repo.join(".pu/worktrees");
+        let managed = tmp.path().join("worktrees");
         std::fs::create_dir_all(&managed).unwrap();
         let gone = managed.join("wt-gone");
         create_worktree(&repo, &gone, "pu/work", "HEAD")
@@ -1936,7 +1938,7 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_git_repo(&repo);
-        let managed = repo.join(".pu/worktrees");
+        let managed = tmp.path().join("worktrees");
         std::fs::create_dir_all(&managed).unwrap();
         let gone = managed.join("wt-gone");
         create_worktree(&repo, &gone, "pu/work", "HEAD")
@@ -1969,7 +1971,7 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_git_repo(&repo);
-        let managed = repo.join(".pu/worktrees");
+        let managed = tmp.path().join("worktrees");
         std::fs::create_dir_all(&managed).unwrap();
         let elsewhere = tmp.path().join("disk");
         std::fs::create_dir_all(&elsewhere).unwrap();

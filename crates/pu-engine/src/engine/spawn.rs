@@ -114,8 +114,10 @@ impl Engine {
                 if let Some(id) = worktree_id.as_deref() {
                     // Git still registers it; forget this worktree alone.
                     let _git = self.lock_worktree_git(root_path).await;
-                    let gone = WorktreeLayout::for_project(root_path).new_path(id);
-                    let _ = git::unregister_missing_worktree(root_path, &gone).await;
+                    if let Ok(layout) = WorktreeLayout::for_project(root_path) {
+                        let gone = layout.new_path(id);
+                        let _ = git::unregister_missing_worktree(root_path, &gone).await;
+                    }
                 }
                 self.rollback_worktree(
                     root_path,
@@ -833,9 +835,20 @@ impl Engine {
                 Ok(current) => current,
                 Err(error) => return Self::error_response(&error),
             };
-            let located = current.worktrees.get(id).map(|entry| {
-                WorktreeLayout::for_project(root_path).locate(id, Some(Path::new(&entry.path)))
-            });
+            let layout = match WorktreeLayout::for_project(root_path) {
+                Ok(layout) => layout,
+                Err(e) => {
+                    return Response::Error {
+                        code: "CONFIG_ERROR".into(),
+                        message: format!("cannot find the worktree home: {e}"),
+                        detail: None,
+                    };
+                }
+            };
+            let located = current
+                .worktrees
+                .get(id)
+                .map(|entry| layout.locate(id, Some(Path::new(&entry.path))));
             let Some(located) = located.filter(|path| path.is_dir()) else {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),
@@ -878,7 +891,16 @@ impl Engine {
         } else {
             // Create new worktree
             let wt_id = pu_core::id::worktree_id();
-            let wt_path = WorktreeLayout::for_project(root_path).new_path(&wt_id);
+            let wt_path = match WorktreeLayout::for_project(root_path) {
+                Ok(layout) => layout.new_path(&wt_id),
+                Err(e) => {
+                    return Response::Error {
+                        code: "CONFIG_ERROR".into(),
+                        message: format!("cannot place the worktree: {e}"),
+                        detail: None,
+                    };
+                }
+            };
             let branch = format!("pu/{agent_name}");
 
             // C12 step 2: record the worktree before creating it.
@@ -1730,7 +1752,7 @@ mod chat_spawn_tests {
                 project_root: pr.clone(),
             })
             .await;
-        let wt_path = pu_core::worktree_layout::new_worktree_path(&root, "wt-ghost");
+        let wt_path = pu_core::worktree_layout::new_worktree_path(&root, "wt-ghost").unwrap();
         crate::git::create_worktree(&root, &wt_path, "pu/ghost", "HEAD")
             .await
             .unwrap();
@@ -1975,10 +1997,15 @@ mod project_lock_tests {
         assert!(engine.sessions.lock().await.is_empty());
         assert!(agents(&root).is_empty(), "{:?}", agents(&root));
         let worktrees = pu_core::worktree_layout::new_worktree_path(Path::new(&root), "wt")
+            .unwrap()
             .parent()
             .unwrap()
             .to_path_buf();
-        let left = std::fs::read_dir(&worktrees).map_or(0, |dir| dir.count());
+        let left = std::fs::read_dir(&worktrees).map_or(0, |dir| {
+            dir.flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .count()
+        });
         assert_eq!(left, 0, "a worktree was left in {}", worktrees.display());
     }
 }

@@ -196,4 +196,5 @@ export type * from './WorktreeEntry';
 export type * from './WorktreeInventoryEntry';
 export type * from './WorktreePulseEntry';
 export type * from './WorktreeStatus';
+export type * from './WorktreesConfig';
 export type * from './serde_json/JsonValue';
