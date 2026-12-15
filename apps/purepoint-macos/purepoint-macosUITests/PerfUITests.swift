@@ -111,6 +111,9 @@ final class PerfUITests: XCTestCase {
         app.launchEnvironment["PP_PERF_DONE_FILE"] = doneFile
         defer { try? FileManager.default.removeItem(atPath: doneFile) }
         measure(metrics: names.map(signpost), options: iterations(1)) {
+            // `measure` runs this more than once (a warm-up first): a file left by the last run
+            // would end this run's wait at once.
+            try? FileManager.default.removeItem(atPath: doneFile)
             app.launch()
             waitForScript(app, doneFile: doneFile, steps: steps.count)
         }
