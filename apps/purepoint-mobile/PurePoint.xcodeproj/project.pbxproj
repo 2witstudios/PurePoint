@@ -71,6 +71,10 @@
 		CC0800000000000000000104 /* MeshAddressRule.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000004 /* MeshAddressRule.swift */; };
 		CC0800000000000000000105 /* MeshEnrollmentFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000005 /* MeshEnrollmentFixtures.swift */; };
 		CC0800000000000000000106 /* MeshEnrollmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000006 /* MeshEnrollmentTests.swift */; };
+		CC0800000000000000000107 /* MeshDeviceKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000007 /* MeshDeviceKeys.swift */; };
+		CC0800000000000000000108 /* MeshDeviceWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000008 /* MeshDeviceWire.swift */; };
+		CC0800000000000000000109 /* MeshDeviceSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000009 /* MeshDeviceSession.swift */; };
+		CC080000000000000000010A /* MeshDeviceSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC080000000000000000000A /* MeshDeviceSessionTests.swift */; };
 		C35201010000000000000001 /* EditorTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000001 /* EditorTab.swift */; };
 		C35201010000000000000002 /* AppKitShims+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000002 /* AppKitShims+iOS.swift */; };
 		C35201010000000000000003 /* ChatSyntaxHighlighting.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000003 /* ChatSyntaxHighlighting.swift */; };
@@ -186,6 +190,10 @@
 		CC0800000000000000000004 /* MeshAddressRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshAddressRule.swift; sourceTree = "<group>"; };
 		CC0800000000000000000005 /* MeshEnrollmentFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshEnrollmentFixtures.swift; path = "../purepoint-macos/purepoint-macosTests/MeshEnrollmentFixtures.swift"; sourceTree = SOURCE_ROOT; };
 		CC0800000000000000000006 /* MeshEnrollmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshEnrollmentTests.swift; path = "../purepoint-macos/purepoint-macosTests/MeshEnrollmentTests.swift"; sourceTree = SOURCE_ROOT; };
+		CC0800000000000000000007 /* MeshDeviceKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshDeviceKeys.swift; path = "../purepoint-macos/purepoint-macos/Models/MeshDeviceKeys.swift"; sourceTree = SOURCE_ROOT; };
+		CC0800000000000000000008 /* MeshDeviceWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshDeviceWire.swift; path = "../purepoint-macos/purepoint-macos/Models/MeshDeviceWire.swift"; sourceTree = SOURCE_ROOT; };
+		CC0800000000000000000009 /* MeshDeviceSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshDeviceSession.swift; path = "../purepoint-macos/purepoint-macos/Services/MeshDeviceSession.swift"; sourceTree = SOURCE_ROOT; };
+		CC080000000000000000000A /* MeshDeviceSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshDeviceSessionTests.swift; path = "../purepoint-macos/purepoint-macosTests/MeshDeviceSessionTests.swift"; sourceTree = SOURCE_ROOT; };
 		C35201020000000000000001 /* EditorTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EditorTab.swift"; path = "../purepoint-macos/purepoint-macos/Models/EditorTab.swift"; sourceTree = SOURCE_ROOT; };
 		C35201020000000000000002 /* AppKitShims+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppKitShims+iOS.swift"; path = "../purepoint-macos/purepoint-macos/Platform/AppKitShims+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		C35201020000000000000003 /* ChatSyntaxHighlighting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChatSyntaxHighlighting.swift"; path = "../purepoint-macos/purepoint-macos/Services/ChatSyntaxHighlighting.swift"; sourceTree = SOURCE_ROOT; };
@@ -323,6 +331,9 @@
 				CC0800000000000000000001 /* MeshInvite.swift */,
 				CC0800000000000000000002 /* MeshEnrollment.swift */,
 				CC0800000000000000000003 /* MeshEnrollClient.swift */,
+				CC0800000000000000000007 /* MeshDeviceKeys.swift */,
+				CC0800000000000000000008 /* MeshDeviceWire.swift */,
+				CC0800000000000000000009 /* MeshDeviceSession.swift */,
 				CC0800000000000000000004 /* MeshAddressRule.swift */,
 				CC0500000000000000000001 /* ManagedChatAcceptanceFixture.swift */,
 				F7EDD619AA16E0B012865022 /* PurePointApp.swift */,
@@ -345,6 +356,7 @@
 				CC0600000000000000000003 /* MeshModelsTests.swift */,
 				CC0800000000000000000005 /* MeshEnrollmentFixtures.swift */,
 				CC0800000000000000000006 /* MeshEnrollmentTests.swift */,
+				CC080000000000000000000A /* MeshDeviceSessionTests.swift */,
 			);
 			path = PurePointTests;
 			sourceTree = "<group>";
@@ -571,6 +583,9 @@
 				CC0800000000000000000101 /* MeshInvite.swift in Sources */,
 				CC0800000000000000000102 /* MeshEnrollment.swift in Sources */,
 				CC0800000000000000000103 /* MeshEnrollClient.swift in Sources */,
+				CC0800000000000000000107 /* MeshDeviceKeys.swift in Sources */,
+				CC0800000000000000000108 /* MeshDeviceWire.swift in Sources */,
+				CC0800000000000000000109 /* MeshDeviceSession.swift in Sources */,
 				CC0800000000000000000104 /* MeshAddressRule.swift in Sources */,
 
 				CC0500000000000000000002 /* ManagedChatAcceptanceFixture.swift in Sources */,
@@ -595,6 +610,7 @@
 				CC0600000000000000000004 /* MeshModelsTests.swift in Sources */,
 				CC0800000000000000000105 /* MeshEnrollmentFixtures.swift in Sources */,
 				CC0800000000000000000106 /* MeshEnrollmentTests.swift in Sources */,
+				CC080000000000000000010A /* MeshDeviceSessionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
