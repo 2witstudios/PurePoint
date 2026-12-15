@@ -739,6 +739,10 @@ async fn given_no_link_to_the_hub_should_say_hub_unreachable() {
 
 /// C40 step 7, with real splices: 32 sessions spliced through the hub at
 /// once, and the hub's local status p99 within C15's 50 ms meanwhile.
+/// How many `status` calls the C15 p99 is taken over: with fewer than a
+/// hundred, the "p99" is the slowest call.
+const STATUS_SAMPLES: usize = 200;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
     let hub = MeshComputer::create();
@@ -825,8 +829,11 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
         "{} live",
         hub.engine.mesh_splices().live()
     );
+    // A real p99 (MESH-ISSUE.52, as .33 and .43 did): over 30 calls the
+    // "p99" was the slowest one, and one stalled call on a shared Windows
+    // runner failed it (266.8 ms, against 0.5-4.5 ms in every other run).
     let mut samples = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..STATUS_SAMPLES {
         let started = tokio::time::Instant::now();
         let response = hub
             .engine
@@ -841,13 +848,20 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
             "{response:?}"
         );
         assert!(hub.engine.mesh_splices().live() >= 32);
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     samples.sort();
     let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
+    let slowest = &samples[samples.len() - 5..];
     assert!(
         p99 <= Duration::from_millis(50),
-        "the hub's status p99 with 32 splices: {p99:?}"
+        "the hub's status p99 with 32 splices: {p99:?} (slowest {slowest:?})"
+    );
+    // A stall may miss the p99; a hang may not.
+    let max = samples[samples.len() - 1];
+    assert!(
+        max <= Duration::from_secs(1),
+        "the hub's slowest status with 32 splices: {max:?}"
     );
     drop(sessions);
 }

@@ -1838,3 +1838,129 @@ async fn given_two_apps_should_hand_each_command_to_the_longest_subscribed_only(
     }
     handle.abort();
 }
+
+/// MESH-ISSUE.56: a peer whose grant is limited to the attached agent's
+/// project may claim the terminal size on that attachment, though
+/// `claim_size` names no agent or project: the frame is judged in the
+/// project the stream opened on.
+#[tokio::test]
+async fn given_a_project_scoped_grant_should_let_a_peer_claim_the_attached_terminal() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let root = pu_core::canon::canonicalize(&root)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Engine::new();
+    engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    let Response::SpawnResult { agent_id, .. } = engine
+        .handle_request(
+            serde_json::from_value(serde_json::json!({
+                "type": "spawn", "project_root": root, "prompt": "", "agent": "terminal",
+                "root": true, "command": crate::test_helpers::ECHO_COMMAND,
+            }))
+            .unwrap(),
+        )
+        .await
+    else {
+        panic!("spawn")
+    };
+    let attach = Request::Attach {
+        agent_id: agent_id.clone(),
+        replay: None,
+        client_id: None,
+    };
+    let resolved = loop {
+        match engine.project_of(&attach).await {
+            crate::principal::ResolvedProject::Id(id) => break id,
+            _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    };
+    let peer = mesh.peer("scoped", &[]);
+    mesh.grant(
+        &peer,
+        &["attach", "claim_size"],
+        Some(vec![resolved.clone()]),
+    );
+    mesh.install(&engine);
+    // As a channel that has not resolved the stream's project hands it over:
+    // `claim_size` names none, so the stream's own must be used.
+    let principal = peer;
+
+    let engine = std::sync::Arc::new(engine);
+    let (server, client) = pair().await;
+    let (read, mut write) = server.into_conn();
+    let task = tokio::spawn({
+        let engine = engine.clone();
+        let agent_id = agent_id.clone();
+        async move {
+            streams::handle_attach_stream(
+                &mut BufReader::new(read),
+                &mut Vec::new(),
+                &mut write,
+                &engine,
+                &principal,
+                &agent_id,
+                None,
+                Some("peer".into()),
+            )
+            .await;
+        }
+    });
+    let (read, mut writer) = client.into_conn();
+    let mut reader = BufReader::new(read);
+    assert!(matches!(
+        next_response(&mut reader).await,
+        Response::AttachReady { .. }
+    ));
+    let claim = serde_json::to_string(&Request::ClaimSize { cols: 91, rows: 33 }).unwrap();
+    writer
+        .write_all(format!("{claim}\n").as_bytes())
+        .await
+        .unwrap();
+    loop {
+        match next_response(&mut reader).await {
+            Response::PtySize {
+                cols: 91, rows: 33, ..
+            } => break,
+            Response::Error {
+                code,
+                message,
+                detail,
+            } => {
+                panic!("claim refused: {code} {message} {detail:?}")
+            }
+            _ => {}
+        }
+    }
+    task.abort();
+}

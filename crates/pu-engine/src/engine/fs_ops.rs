@@ -176,15 +176,13 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
     let mut roots = Vec::new();
     for project in projects {
         let root = Path::new(project);
-        let Ok(canonical) = root.canonical() else {
-            continue;
-        };
         // However it got registered (legacy registry entry, auto-registration of a
         // directory with a PurePoint manifest such as `$HOME`), a root this broad
-        // would expose the whole home directory: it is never an fs root.
-        if is_too_broad_project_root(&canonical, home) {
+        // would expose the whole home directory: it is never an fs root. Nor is
+        // one swapped for a link into a hidden home directory.
+        let Some(canonical) = project_fs_root(root, home) else {
             continue;
-        }
+        };
         let homes = WorktreeLayout::for_project(root).canonical_homes();
         if let (false, Ok(m)) = (homes.is_empty(), manifest::read_manifest(root)) {
             roots.extend(
@@ -237,10 +235,7 @@ pub(crate) fn containing_project(
         .iter()
         .filter_map(|project| {
             let root = Path::new(project);
-            let canonical = root.canonical().ok()?;
-            if is_too_broad_project_root(&canonical, home) {
-                return None;
-            }
+            let canonical = project_fs_root(root, home)?;
             let mut bases = vec![canonical.clone()];
             let homes = WorktreeLayout::for_project(root).canonical_homes();
             if let (false, Ok(m)) = (homes.is_empty(), manifest::read_manifest(root)) {
@@ -275,6 +270,35 @@ pub(crate) fn is_too_broad_project_root(project_root: &Path, home: Option<&Path>
     })
 }
 
+/// Whether `path` lies in one of `$HOME`'s dot-directories (`~/.ssh`,
+/// `~/.pu`, `~/.config`, …).
+fn in_hidden_home_dir(path: &Path, home: Option<&Path>) -> bool {
+    let Some(home) = home else {
+        return false;
+    };
+    let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
+    path.strip_prefix(&home)
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .is_some_and(|first| first.as_os_str().to_string_lossy().starts_with('.'))
+}
+
+/// The canonical location of registered project `root`, if it may be an fs
+/// root. A root too broad never is. Nor is one that now resolves into a
+/// dot-directory of `$HOME` though it was registered elsewhere (roots are
+/// registered canonical): its folder was replaced by a link since, and
+/// following it would open that directory (MESH-ISSUE.57, ruling 9).
+fn project_fs_root(root: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let canonical = root.canonical().ok()?;
+    if is_too_broad_project_root(&canonical, home) {
+        return None;
+    }
+    if in_hidden_home_dir(&canonical, home) && !in_hidden_home_dir(root, home) {
+        return None;
+    }
+    Some(canonical)
+}
+
 /// Where a peer asks to register a project (Rev 2.8.2 ruling 9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerPlacement {
@@ -306,16 +330,8 @@ pub(crate) fn peer_placement(
     if is_too_broad_project_root(&resolved, home) {
         return PeerPlacement::Never;
     }
-    if let Some(home) = home {
-        let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
-        let hidden = resolved
-            .strip_prefix(&home)
-            .ok()
-            .and_then(|rest| rest.components().next())
-            .is_some_and(|first| first.as_os_str().to_string_lossy().starts_with('.'));
-        if hidden {
-            return PeerPlacement::Never;
-        }
+    if in_hidden_home_dir(&resolved, home) {
+        return PeerPlacement::Never;
     }
     let beside = projects
         .iter()
