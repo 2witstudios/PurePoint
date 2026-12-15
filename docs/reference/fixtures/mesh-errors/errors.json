@@ -1,5 +1,5 @@
 {
-  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8; Rev 2.8.2 ruling 12; Rev 2.8.3 rulings 13 and 14). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone and bridge tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `NOT_IN_MESH` removes every mesh row (SSH machines stay). `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly. On `not_granted`, `detail.grantable: false` means no grant can allow it on that computer (ruling 14): the message is `messageUngrantable`, with no grant hint (even one sent) and no Ask an admin; absent or true keeps the hint or Ask an admin. Each presentation's `line` is the one sentence an error site shows: the title, \". \", the message, then for Grant… \" An admin can run: \" and the hint, for any other action \" \" and its label and \".\", for none nothing; null for a `devicesOnly` code, where the site shows the daemon's own message. The computer's name at an error site is the roster name of `detail.member_id`, else the computer the request was sent to. `probe` is the health probe's table (below).",
+  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8; Rev 2.8.2 ruling 12; Rev 2.8.3 rulings 13 and 14). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone and bridge tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `MESH_GRANT_NOT_FOUND` (Rev 2.8.4 ruling 19) answers a `MeshUngrant` whose `exact` grant is no longer in the policy; it is `devicesOnly`, and Devices refreshes its grants. `NOT_IN_MESH` removes every mesh row (SSH machines stay). `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly. On `not_granted`, `detail.grantable: false` means no grant can allow it on that computer (ruling 14): the message is `messageUngrantable`, with no grant hint (even one sent) and no Ask an admin; absent or true keeps the hint or Ask an admin. Each presentation's `line` is the one sentence an error site shows: the title, \". \", the message, then for Grant… \" An admin can run: \" and the hint, for any other action \" \" and its label and \".\", for none nothing; null for a `devicesOnly` code, where the site shows the daemon's own message. The computer's name at an error site is the roster name of `detail.member_id`, else the computer the request was sent to. `probe` is the health probe's table (below).",
   "codes": [
     {
       "code": "not_granted",
@@ -96,6 +96,15 @@
       "message": "<name> has a stale hub address. The next policy apply fixes it.",
       "offline": false,
       "retry": "policy_apply",
+      "action": null,
+      "devicesOnly": true
+    },
+    {
+      "code": "MESH_GRANT_NOT_FOUND",
+      "title": "This grant already changed",
+      "message": "The grant is no longer in the policy. Showing the current grants.",
+      "offline": false,
+      "retry": "none",
       "action": null,
       "devicesOnly": true
     }
@@ -467,6 +476,20 @@
         "action": null,
         "offline": false,
         "retry": "policy_apply",
+        "line": null
+      }
+    },
+    {
+      "name": "a revoked grant no longer in the policy: Devices refreshes (ruling 19)",
+      "code": "MESH_GRANT_NOT_FOUND",
+      "computerName": null,
+      "detail": null,
+      "expect": {
+        "title": "This grant already changed",
+        "message": "The grant is no longer in the policy. Showing the current grants.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
         "line": null
       }
     },

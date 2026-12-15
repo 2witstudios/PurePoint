@@ -962,6 +962,7 @@ impl Engine {
             | Request::MeshLeave { .. }
             | Request::MeshPolicyApply { .. }
             | Request::MeshGrant { .. }
+            | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }
             | Request::MeshAdminImport { .. }
             | Request::MeshRecover { .. }

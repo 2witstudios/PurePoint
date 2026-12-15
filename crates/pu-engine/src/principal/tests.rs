@@ -115,6 +115,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_policy_apply", "envelope": {
             "format": 1, "alg": "ES256", "policy": {}, "sig": ""}}),
         json!({"type": "mesh_grant"}),
+        json!({"type": "mesh_ungrant", "from": "m-x", "to": "m-y"}),
         json!({"type": "mesh_revoke", "member": "m-x"}),
         json!({"type": "mesh_admin_import", "root_key_b64": ""}),
         json!({"type": "mesh_recover", "recovery_key": ""}),

@@ -472,6 +472,14 @@ export type Request =
   | { type: 'mesh_leave'; forget_root?: boolean }
   | { type: 'mesh_policy_apply'; envelope: Envelope }
   | { type: 'mesh_grant'; grant?: Grant | null; admin?: string | null }
+  | {
+      type: 'mesh_ungrant';
+      from: string;
+      to: string;
+      ops?: Array<string> | null;
+      projects?: Array<string> | null;
+      exact?: Grant | null;
+    }
   | { type: 'mesh_revoke'; member: string; reason?: string | null }
   | { type: 'mesh_admin_import'; root_key_b64: string }
   | { type: 'mesh_recover'; recovery_key: string }

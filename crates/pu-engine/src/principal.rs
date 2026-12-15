@@ -256,6 +256,7 @@ request_classes! {
         MeshLeave,
         MeshPolicyApply,
         MeshGrant,
+        MeshUngrant,
         MeshRevoke,
         MeshAdminImport,
         MeshRecover,

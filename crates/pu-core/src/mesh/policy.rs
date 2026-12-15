@@ -654,6 +654,72 @@ pub fn check_grant(grant: &Grant) -> Result<(), MeshError> {
     )))
 }
 
+/// `grants` without what `MeshUngrant { from, to, ops?, projects? }` names
+/// (Rev 2.8.4 rulings 16 and 18). Only grants from `from` to `to` are
+/// touched: of each, the ops named (every op without `ops`) go. Without
+/// `projects` they go from every grant, scoped or not; with `projects: []`
+/// only from unscoped grants; with a list only from those projects'
+/// scoping, so an unscoped grant stays whole. What is left of a grant
+/// stays, split in two when only some of its ops lose some of its
+/// projects; a grant left with no ops or no projects is removed.
+pub fn ungrant(
+    grants: &[Grant],
+    from: &str,
+    to: &str,
+    ops: Option<&[String]>,
+    projects: Option<&[String]>,
+) -> Vec<Grant> {
+    let mut left = Vec::with_capacity(grants.len());
+    for grant in grants {
+        if grant.from != from || grant.to != to {
+            left.push(grant.clone());
+            continue;
+        }
+        let (named, kept): (Vec<String>, Vec<String>) = grant
+            .ops
+            .iter()
+            .cloned()
+            .partition(|op| ops.is_none_or(|ops| ops.contains(op)));
+        if named.is_empty() {
+            left.push(grant.clone());
+            continue;
+        }
+        let still_scoped = match (projects, &grant.projects) {
+            (None, _) | (Some([]), None) => None,
+            (Some([]), Some(_)) | (Some(_), None) => {
+                left.push(grant.clone());
+                continue;
+            }
+            (Some(names), Some(scoped)) => {
+                let rest: Vec<String> = scoped
+                    .iter()
+                    .filter(|project| !names.contains(project))
+                    .cloned()
+                    .collect();
+                if rest.len() == scoped.len() {
+                    left.push(grant.clone());
+                    continue;
+                }
+                Some(rest)
+            }
+        };
+        if !kept.is_empty() {
+            left.push(Grant {
+                ops: kept,
+                ..grant.clone()
+            });
+        }
+        if let Some(rest) = still_scoped.filter(|rest| !rest.is_empty()) {
+            left.push(Grant {
+                ops: named,
+                projects: Some(rest),
+                ..grant.clone()
+            });
+        }
+    }
+    left
+}
+
 fn matches_from(from: &str, peer: &MemberCert) -> bool {
     from == peer.member_id
         || (from == ALL_COMPUTERS && peer.kind == MemberKind::Computer)
