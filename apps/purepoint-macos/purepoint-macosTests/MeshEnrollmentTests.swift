@@ -636,7 +636,7 @@ private nonisolated final class FakeTransport: MeshEnrollTransport, @unchecked S
 
 /// Backoff sleeps only move the clock. A keep-alive wait takes 50 ms of real time, so a scripted
 /// line always wins it and a silent stream loses it.
-private nonisolated final class FakeClock: MeshEnrollClock, @unchecked Sendable {
+private nonisolated final class EnrollFakeClock: MeshEnrollClock, @unchecked Sendable {
     private let lock = NSLock()
     private var current: Int64
     private(set) var sleeps: [Double] = []
@@ -659,7 +659,7 @@ private nonisolated final class FakeClock: MeshEnrollClock, @unchecked Sendable 
 }
 
 final class MeshEnrollClientTests: XCTestCase {
-    private func client(_ transport: FakeTransport, clock: FakeClock = FakeClock(fixtureNow),
+    private func client(_ transport: FakeTransport, clock: EnrollFakeClock = EnrollFakeClock(fixtureNow),
                         state: MemoryStateStore = MemoryStateStore(), invite: MeshInvite = invite()) throws -> MeshEnrollClient {
         MeshEnrollClient(invite: invite, name: "iphone", signer: try deviceSigner(), stateStore: state, transport: transport, clock: clock)
     }
@@ -711,7 +711,7 @@ final class MeshEnrollClientTests: XCTestCase {
     func testGivenRoutesThatFailBeforeTheTokenIsSentShouldRetryWithTheToken() async throws {
         let stream = FakeStream([.line(#"{"type":"join_expired"}"#)])
         let transport = FakeTransport([.fail, .fail, .stream(stream)])
-        let clock = FakeClock(fixtureNow)
+        let clock = EnrollFakeClock(fixtureNow)
         let outcome = try await client(transport, clock: clock).run(store: { _ in })
         XCTAssertEqual(outcome, .expired)
         XCTAssertNotNil(try XCTUnwrap(JSONSerialization.jsonObject(with: Data(stream.sent[0].utf8)) as? [String: Any])["token"])
@@ -734,7 +734,7 @@ final class MeshEnrollClientTests: XCTestCase {
         // The computer keeps the entry until fixtureNow + 20; the device keeps redialling until then.
         let streams = (0..<30).map { _ in FakeTransport.Dial.stream(FakeStream([pending(fixtureNow + 20), .closed])) }
         let transport = FakeTransport(streams)
-        let clock = FakeClock(fixtureNow)
+        let clock = EnrollFakeClock(fixtureNow)
         let outcome = try await client(transport, clock: clock).run(store: { _ in })
         XCTAssertEqual(outcome, .expired)
         XCTAssertGreaterThan(transport.streams.count, 1)
@@ -833,7 +833,7 @@ final class MeshEnrollClientTests: XCTestCase {
 
     func testGivenARestartAfterTheInviteExpiredShouldResumeFromTheKeptState() async throws {
         let state = MemoryStateStore()
-        let clock = FakeClock(fixtureNow)
+        let clock = EnrollFakeClock(fixtureNow)
         // The first run is cancelled while it waits.
         let waiting = Task { [self] in
             try await client(FakeTransport([.stream(FakeStream([pending(), .silent]))]), clock: clock, state: state)
@@ -844,7 +844,7 @@ final class MeshEnrollClientTests: XCTestCase {
         let stopped = await within(seconds: 5) { _ = await waiting.result }
         XCTAssertTrue(stopped, "the cancelled run kept waiting")
         // An hour on, the invite is long expired; the app has only the keychain.
-        let later = FakeClock(fixtureNow + 3_600)
+        let later = EnrollFakeClock(fixtureNow + 3_600)
         let transport = FakeTransport([.stream(FakeStream([.line(#"{"type":"join_expired"}"#)]))])
         let resumed = try XCTUnwrap(try MeshEnrollClient.resuming(signer: try deviceSigner(), stateStore: state,
                                                                   transport: transport, clock: later))
@@ -887,7 +887,7 @@ final class MeshEnrollClientTests: XCTestCase {
     // Point-guard follow-ups to #578: the redial floor, the route that last worked, "not held".
 
     func testGivenFailuresAfterTheTokenIsSpentShouldRedialNoMoreThanOnceEvery15Seconds() async throws {
-        let clock = FakeClock(fixtureNow)
+        let clock = EnrollFakeClock(fixtureNow)
         let transport = FakeTransport([.stream(FakeStream([pending(), .closed])), .fail, .fail, .fail,
                                        .stream(FakeStream([.line(#"{"type":"join_expired"}"#)]))])
         let outcome = try await client(transport, clock: clock).run(store: { _ in })
@@ -951,7 +951,7 @@ final class MeshEnrollClientTests: XCTestCase {
     func testGivenACancelWhileWaitingOnASilentComputerShouldStopAtOnce() async throws {
         let stream = FakeStream([pending(), .silent])
         let events = EventLog()
-        let clock = FakeClock(fixtureNow, keepAlivesHang: true)
+        let clock = EnrollFakeClock(fixtureNow, keepAlivesHang: true)
         let run = Task { [self] in
             try await client(FakeTransport([.stream(stream)]), clock: clock).run(store: { _ in }) { events.append($0) }
         }
