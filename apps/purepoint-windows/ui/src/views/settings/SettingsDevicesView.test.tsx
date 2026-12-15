@@ -490,7 +490,13 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
         type: 'snapshot',
         members: [],
         device_sessions: [
-          { session: 's-1', member_id: 'd-phone', since: 1_900_000_000, address: '192.168.1.20:5' },
+          {
+            session: 's-1',
+            member_id: 'd-phone',
+            since: 1_900_000_000,
+            address: '192.168.1.20:5',
+            via_hub: false,
+          },
           {
             session: 's-2',
             member_id: 'd-phone',
@@ -498,7 +504,13 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
             address: 'h',
             via_hub: true,
           },
-          { session: 's-9', member_id: 'd-other', since: 1_900_000_000, address: 'x' },
+          {
+            session: 's-9',
+            member_id: 'd-other',
+            since: 1_900_000_000,
+            address: 'x',
+            via_hub: false,
+          },
         ],
       } as unknown as MeshStreamMessage);
     });

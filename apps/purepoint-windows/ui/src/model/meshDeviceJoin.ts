@@ -200,7 +200,9 @@ function deviceSessionFrom(value: unknown): DeviceSession | null {
   if (
     typeof raw.session !== 'string' ||
     typeof raw.member_id !== 'string' ||
-    typeof raw.since !== 'number'
+    typeof raw.since !== 'number' ||
+    // Ruling 33 addendum: always a bool, true through the hub.
+    typeof raw.via_hub !== 'boolean'
   ) {
     return null;
   }
@@ -209,8 +211,7 @@ function deviceSessionFrom(value: unknown): DeviceSession | null {
     memberId: raw.member_id,
     since: raw.since,
     address: typeof raw.address === 'string' ? raw.address : '',
-    // `via_hub` is true, or names the hub; absent or false is direct.
-    viaHub: raw.via_hub === true || (typeof raw.via_hub === 'string' && raw.via_hub !== ''),
+    viaHub: raw.via_hub,
   };
 }
 

@@ -64,7 +64,7 @@ nonisolated enum MeshDeviceJoin {
         let since: Int64
         /// The address it came from (the hub's, through the hub).
         let address: String
-        var viaHub = false
+        let viaHub: Bool
 
         var id: String { session }
 
@@ -74,7 +74,7 @@ nonisolated enum MeshDeviceJoin {
             case viaHub = "via_hub"
         }
 
-        init(session: String, memberId: String, since: Int64, address: String, viaHub: Bool = false) {
+        init(session: String, memberId: String, since: Int64, address: String, viaHub: Bool) {
             self.session = session
             self.memberId = memberId
             self.since = since
@@ -88,12 +88,8 @@ nonisolated enum MeshDeviceJoin {
             memberId = try c.decode(String.self, forKey: .memberId)
             since = try c.decode(Int64.self, forKey: .since)
             address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
-            // `via_hub` is true, or names the hub; absent or false is direct.
-            if let flag = try? c.decodeIfPresent(Bool.self, forKey: .viaHub) {
-                viaHub = flag
-            } else if let hub = try? c.decodeIfPresent(String.self, forKey: .viaHub) {
-                viaHub = !hub.isEmpty
-            }
+            // Through the hub when true (ruling 33 addendum: always a bool).
+            viaHub = try c.decode(Bool.self, forKey: .viaHub)
         }
     }
 

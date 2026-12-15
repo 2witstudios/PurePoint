@@ -111,7 +111,13 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
       sessionsFromFrame({
         type: 'snapshot',
         members: [],
-        device_sessions: [{ session: 's', member_id: 'd', since: 1, via_hub: 'hub:443' }, { x: 1 }],
+        device_sessions: [
+          { session: 's', member_id: 'd', since: 1, via_hub: true },
+          // Ruling 33 addendum: `via_hub` is a bool, always sent; anything else is not read.
+          { session: 'named', member_id: 'd', since: 1, via_hub: 'hub:443' },
+          { session: 'absent', member_id: 'd', since: 1 },
+          { x: 1 },
+        ],
       }),
     ).toEqual([{ session: 's', memberId: 'd', since: 1, address: '', viaHub: true }]);
   });

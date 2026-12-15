@@ -463,6 +463,7 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
       member_id: 'd-aaaaaaaa',
       since: 5,
       address: '10.0.0.2:1',
+      via_hub: false,
     });
     const sessions = () => subject.store.getState().sessions?.map((one) => one.session);
     expect(subject.store.getState().sessions).toBeNull();

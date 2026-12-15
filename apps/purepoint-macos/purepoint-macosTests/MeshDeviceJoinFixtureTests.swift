@@ -105,13 +105,18 @@ struct MeshDeviceJoinFixtureTests {
         let without = try Self.frame(#"{"type":"snapshot","members":[]}"#)
         #expect(MeshDeviceJoin.sessions(after: without, current: [session]) == [session])
         #expect(MeshDeviceJoin.sessions(after: .pending([]), current: [session]) == [session])
-        // `via_hub` naming the hub is through the hub too; absent is direct.
-        let named = try JSONDecoder().decode(
-            MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a","via_hub":"hub.example:443"}"#.utf8))
-        #expect(named.viaHub)
+        // `via_hub` is a bool, always sent (ruling 33 addendum): false is direct, and anything else
+        // is not a session.
         let direct = try JSONDecoder().decode(
-            MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a"}"#.utf8))
+            MeshDeviceJoin.Session.self,
+            from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a","via_hub":false}"#.utf8))
         #expect(!direct.viaHub)
+        for other in [#""via_hub":"hub.example:443""#, #""via_hub":1"#, #""via_hub":null"#, #""x":0"#] {
+            let line = #"{"session":"s","member_id":"d","since":1,"address":"a",\#(other)}"#
+            #expect(throws: (any Error).self) {
+                try JSONDecoder().decode(MeshDeviceJoin.Session.self, from: Data(line.utf8))
+            }
+        }
     }
 
     @Test func givenTheSharedWordsShouldUseThem() throws {
