@@ -183,7 +183,7 @@ private struct DevicesList: View {
         }
     }
 
-    private func controllerRow(_ entry: DeviceEntry, _ device: PiJSONValue) -> some View {
+    private func controllerRow(_ entry: DeviceEntry, _ device: JSONValue) -> some View {
         let id = entry.id
         let busy = service.deviceUpdates.contains(id)
         let manages: Bool = { if case .bool(let allowed) = device["workspaceManagement"] { return allowed }; return false }()
@@ -214,7 +214,7 @@ private struct DevicesList: View {
         }
     }
 
-    private func homeToggle(_ device: PiJSONValue, id: String, machineId: String, name: String, busy: Bool) -> some View {
+    private func homeToggle(_ device: JSONValue, id: String, machineId: String, name: String, busy: Bool) -> some View {
         Toggle("Home on \(name)", isOn: Binding(
             get: { device["machineHomes"][machineId].text != nil },
             set: { enabled in Task { await service.setHomeAccess(id, machineId: machineId, enabled: enabled) } }

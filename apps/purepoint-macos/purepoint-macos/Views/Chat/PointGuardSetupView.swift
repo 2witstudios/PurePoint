@@ -13,9 +13,9 @@ struct PointGuardSetupView: View {
     @State private var model = ""
     @State private var response = ""
     @State private var workingDirectory = ""
-    private var selected: PiJSONValue { service.providers.first { $0["id"].text == provider } ?? .null }
-    private func flag(_ value: PiJSONValue) -> Bool { if case .bool(true) = value { return true }; return false }
-    private func values(_ value: PiJSONValue) -> [PiJSONValue] { if case .array(let result) = value { return result }; return [] }
+    private var selected: JSONValue { service.providers.first { $0["id"].text == provider } ?? .null }
+    private func flag(_ value: JSONValue) -> Bool { if case .bool(true) = value { return true }; return false }
+    private func values(_ value: JSONValue) -> [JSONValue] { if case .array(let result) = value { return result }; return [] }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {

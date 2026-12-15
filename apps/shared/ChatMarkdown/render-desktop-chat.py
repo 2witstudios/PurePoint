@@ -11,7 +11,7 @@ import tempfile
 root = Path(__file__).resolve().parent
 mac = root.parent.parent / 'purepoint-macos/purepoint-macos'
 files = [root / 'ChatMarkdown.swift', root / 'ChatMarkdownView.swift', root / 'ChatBubble.swift', root / 'DesktopChatPreview.swift',
-         mac / 'Views/Chat/PiPointGuardChatView.swift', mac / 'Models/PiChatDomain.swift',
+         mac / 'Views/Chat/PiPointGuardChatView.swift', mac / 'Models/PiChatDomain.swift', root.parent / 'AgentControl/BridgeWire.swift',
          mac / 'State/PiChatModel.swift', mac / 'Services/PiPairingSecret.swift',
          mac / 'Services/PiAttachmentImport.swift', mac / 'Theme/PurePointTheme.swift',
          mac / 'Views/Chat/PointGuardCourtView.swift', mac / 'Models/PointGuardPlays.swift',

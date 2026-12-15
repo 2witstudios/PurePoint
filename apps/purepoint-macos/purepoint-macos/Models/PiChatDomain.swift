@@ -350,49 +350,6 @@ nonisolated struct PiSubmission: Codable, Identifiable, Sendable {
     var originHost: String? = nil
 }
 // Receipts are deliberately independent of transcript rows: acceptance does not imply completion.
-nonisolated enum PiJSONValue: Codable, Sendable {
-    case object([String: PiJSONValue]), array([PiJSONValue]), string(String), number(Double), bool(Bool), null
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() {
-            self = .null
-        } else if let value = try? c.decode(Bool.self) {
-            self = .bool(value)
-        } else if let value = try? c.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? c.decode(Double.self) {
-            self = .number(value)
-        } else if let value = try? c.decode([String: PiJSONValue].self) {
-            self = .object(value)
-        } else {
-            self = .array(try c.decode([PiJSONValue].self))
-        }
-    }
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        switch self {
-        case .null: try c.encodeNil();
-        case .object(let x): try c.encode(x);
-        case .array(let x): try c.encode(x);
-        case .string(let x): try c.encode(x);
-        case .number(let x): try c.encode(x);
-        case .bool(let x): try c.encode(x)
-        }
-    }
-    subscript(_ key: String) -> PiJSONValue { if case .object(let x) = self { return x[key] ?? .null }; return .null }
-    var text: String? { if case .string(let x) = self { return x }; return nil }
-    var strings: [String] { if case .array(let x) = self { return x.compactMap(\.text) }; return [] }
-    func decode<T: Decodable>(_ type: T.Type) throws -> T {
-        try JSONDecoder().decode(type, from: JSONEncoder().encode(self))
-    }
-}
-nonisolated struct PiWireEnvelope: Decodable, Sendable {
-    let type: String; var id: String?; var ok: Bool?; var data: PiJSONValue?; var error: String?; var text: String?
-    /// A paired device's terminals grant, on `permissions` records.
-    var terminals: String?
-    var chat: String?
-}
-
 // A serial utility queue keeps encoding/file IO away from keyboard and rendering.
 // Coalescing replaces older pending values; serial execution prevents stale writes.
 final class PiCoalescedWriter: @unchecked Sendable {
@@ -435,7 +392,7 @@ final class PiCoalescedWriter: @unchecked Sendable {
 }
 nonisolated enum PiIncomingRecord: Sendable {
     case snapshot(PiSnapshot, [PiTranscriptRow])
-    case envelope(PiWireEnvelope)
+    case envelope(WireEnvelope)
     static func decode(_ data: Data) throws -> Self {
         struct Header: Decodable { let type: String }
         let decoder = JSONDecoder()
@@ -443,6 +400,6 @@ nonisolated enum PiIncomingRecord: Sendable {
             let state = try decoder.decode(PiSnapshot.self, from: data)
             return .snapshot(state, PiTranscriptRows.make(messages: state.messages, tools: state.tools))
         }
-        return .envelope(try decoder.decode(PiWireEnvelope.self, from: data))
+        return .envelope(try decoder.decode(WireEnvelope.self, from: data))
     }
 }

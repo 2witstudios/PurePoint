@@ -166,7 +166,7 @@ struct AcpPointGuardChatView: View {
 @MainActor
 @Observable
 private final class AcpPointGuardConversation {
-    typealias Relay = @MainActor (String, [String: Any]) async throws -> PiJSONValue
+    typealias Relay = @MainActor (String, [String: Any]) async throws -> JSONValue
     private struct Delta: Decodable {
         let agent_id: String
         let revision: Int
@@ -216,7 +216,7 @@ private final class AcpPointGuardConversation {
         }
     }
 
-    private func ask(_ op: String, _ fields: [String: Any] = [:]) async throws -> PiJSONValue {
+    private func ask(_ op: String, _ fields: [String: Any] = [:]) async throws -> JSONValue {
         guard let relay, let target else { throw PiChatError("Connect to Point Guard before sending.") }
         let value = try await relay(op, fields)
         guard target == self.target, !Task.isCancelled else { throw CancellationError() }
@@ -226,7 +226,7 @@ private final class AcpPointGuardConversation {
     private func refresh() async {
         do {
             let revision = snapshot?.revision
-            let value: PiJSONValue
+            let value: JSONValue
             if let revision {
                 value = try await ask("poll", ["after_revision": revision, "limit": 200])
             } else {

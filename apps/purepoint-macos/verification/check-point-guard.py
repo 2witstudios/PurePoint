@@ -17,13 +17,14 @@ with tempfile.TemporaryDirectory(prefix='pointguard-checks-', dir='/tmp') as fol
     subprocess.run([
         'swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors',
         source / 'Models/PiChatDomain.swift',
+        root.parent / 'shared/AgentControl/BridgeWire.swift',
         source / 'Services/PiPairingSecret.swift',
         combined,
         mobile / 'PurePoint/ChatDomain.swift',
         mobile / 'PurePoint/PairingSecret.swift',
-        mobile / 'PurePoint/AgentControlDomain.swift',
-        mobile / 'PurePoint/AgentControlModel.swift',
-        mobile / 'PurePoint/PhoneConversation.swift',
+        root.parent / 'shared/AgentControl/AgentControlDomain.swift',
+        root.parent / 'shared/AgentControl/AgentControlModel.swift',
+        root.parent / 'shared/AgentControl/PhoneConversation.swift',
         root.parent / 'shared/AgentChat/AgentConversationControls.swift',
         root.parent / 'shared/AgentChat/AgentChatReviewModel.swift',
         source / 'Models/Conversation.swift',
@@ -54,5 +55,5 @@ with tempfile.TemporaryDirectory(prefix='pointguard-checks-', dir='/tmp') as fol
     checks = (root / 'verification/PiRecoveryChecks.swift').read_text()
     combined = temporary / 'RecoveryModel.swift'
     combined.write_text((source / 'State/PiChatModel.swift').read_text() + '\n' + checks)
-    subprocess.run(['swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors', str(source / 'Models/PiChatDomain.swift'), str(source / 'Services/PiPairingSecret.swift'), str(combined), '-o', str(temporary / 'checks')], check=True)
+    subprocess.run(['swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors', str(source / 'Models/PiChatDomain.swift'), str(root.parent / 'shared/AgentControl/BridgeWire.swift'), str(source / 'Services/PiPairingSecret.swift'), str(combined), '-o', str(temporary / 'checks')], check=True)
     subprocess.run([str(temporary / 'checks')], env=dict(os.environ, CFFIXED_USER_HOME=folder), check=True, timeout=60)
