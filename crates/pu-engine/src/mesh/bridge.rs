@@ -273,7 +273,8 @@ impl Bridge {
 /// closes, so it never outlives the daemon.
 fn spawn(launch: &Launch, socket: &Path) -> std::io::Result<tokio::process::Child> {
     let daemon = pu_core::paths::daemon_socket_path()?;
-    tokio::process::Command::new(&launch.node)
+    // No console window on Windows (`pu_core::process::command`).
+    tokio::process::Command::from(pu_core::process::command(&launch.node))
         .arg(&launch.entry)
         .arg("--device")
         .env("PU_DEVICE_SOCKET", socket)

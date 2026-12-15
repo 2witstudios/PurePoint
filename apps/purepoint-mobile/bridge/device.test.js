@@ -7,6 +7,7 @@ import path from "node:path";
 import WebSocket from "ws";
 import { connectDaemon, daemonRequest } from "./daemon.js";
 import { parseSessionLine, serveDevice } from "./device.js";
+import { daemonEndpoint } from "./pipe-name.js";
 
 const SESSION = "0123456789abcdef0123456789abcdef";
 const sessionLine = (overrides = {}) =>
@@ -72,7 +73,9 @@ async function fakeDaemon(dir) {
     });
     conn.on("error", () => {});
   });
-  await new Promise((resolve) => server.listen(socket, resolve));
+  await new Promise((resolve) =>
+    server.listen(daemonEndpoint(socket), resolve),
+  );
   return {
     socket,
     connections,
@@ -86,7 +89,7 @@ function deviceSocket(socketPath, { line = sessionLine(), headers = {} } = {}) {
     const ws = new WebSocket("ws://device/v1", {
       headers: { "X-PointGuard-Client-ID": "d-phone", ...headers },
       createConnection: () => {
-        const socket = net.createConnection(socketPath);
+        const socket = net.createConnection(daemonEndpoint(socketPath));
         socket.write(line);
         return socket;
       },
