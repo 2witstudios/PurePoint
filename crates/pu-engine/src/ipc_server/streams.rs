@@ -82,7 +82,12 @@ async fn run_attachment(
     exit_rx: &mut tokio::sync::watch::Receiver<Option<i32>>,
 ) -> bool {
     let revoked = engine.revocation_fence(principal);
-    let mut gate = FrameGate::new(engine, principal);
+    let opened = Request::Attach {
+        agent_id: agent_id.to_string(),
+        replay: None,
+        client_id: None,
+    };
+    let mut gate = FrameGate::new(engine, principal, &opened).await;
     let mut watcher = buffer.subscribe();
     let (data, offset, initial_size) = engine
         .attachment_replay(agent_id, &buffer, snapshot, size_rx)
@@ -179,17 +184,30 @@ async fn run_attachment(
 /// The grant check on a frame sent inside an open stream. Each frame is its
 /// own operation (`input`, `resize`, `claim_size`, `answer_workspace`), so a
 /// peer whose grants opened the stream (View's `attach`) cannot also type
-/// into it. The first refused frame is answered with the refusal and its
-/// detail; later refused frames are dropped unanswered, and the stream stays
-/// open. A local principal is never refused.
+/// into it. Every frame is checked in the project the stream opened on,
+/// resolved once here when the channel has not already resolved it, so a
+/// frame that names no agent or project (`claim_size`) is judged there too
+/// (MESH-ISSUE.56). The first refused frame is answered with the refusal
+/// and its detail; later refused frames are dropped unanswered, and the
+/// stream stays open. A local principal is never refused.
 struct FrameGate<'a> {
     engine: &'a Engine,
-    principal: &'a crate::principal::Principal,
+    principal: crate::principal::Principal,
     answered: bool,
 }
 
 impl<'a> FrameGate<'a> {
-    fn new(engine: &'a Engine, principal: &'a crate::principal::Principal) -> Self {
+    async fn new(
+        engine: &'a Engine,
+        principal: &crate::principal::Principal,
+        opened: &Request,
+    ) -> Self {
+        let mut principal = principal.clone();
+        if let crate::principal::Principal::Peer(peer) = &mut principal
+            && peer.project.is_none()
+        {
+            peer.project = Some(engine.project_of(opened).await);
+        }
         Self {
             engine,
             principal,
@@ -201,7 +219,11 @@ impl<'a> FrameGate<'a> {
         if !matches!(self.principal, crate::principal::Principal::Peer(_)) {
             return true;
         }
-        let Err(refusal) = self.engine.authorize_request(self.principal, request).await else {
+        let Err(refusal) = self
+            .engine
+            .authorize_request(&self.principal, request)
+            .await
+        else {
             return true;
         };
         if !self.answered {
@@ -254,7 +276,10 @@ pub(super) async fn handle_workspace_stream(
 ) -> bool {
     let pr = project_root.to_string();
     let revoked = engine.revocation_fence(principal);
-    let mut gate = FrameGate::new(engine, principal);
+    let opened = Request::SubscribeWorkspace {
+        project_root: pr.clone(),
+    };
+    let mut gate = FrameGate::new(engine, principal, &opened).await;
 
     tracing::debug!(project_root, "workspace stream started");
 
