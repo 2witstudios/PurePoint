@@ -236,14 +236,43 @@ pub fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(half + rand::random_range(0..=half))
 }
 
+/// How long after the policy names a new hub a refused link retries every
+/// [`MOVE_RETRY`] rather than backing off (MESH-ISSUE.47). The new hub
+/// refuses links until the move reaches it from the old hub, moments later;
+/// members that heard first would otherwise be seconds into their backoff,
+/// with no change left to wake them, when it can take them.
+pub const MOVE_WINDOW: Duration = Duration::from_secs(10);
+
+/// A refused link's retry within [`MOVE_WINDOW`], with equal jitter.
+const MOVE_RETRY: Duration = Duration::from_millis(250);
+
+/// How long to wait after a failed link, and the next backoff attempt:
+/// a quick retry while a hub move is recent, else MACH-016's backoff.
+fn after_failure(attempt: u32, since_move: Option<Duration>) -> (Duration, u32) {
+    if since_move.is_some_and(|since| since < MOVE_WINDOW) {
+        let half = MOVE_RETRY.as_millis() as u64 / 2;
+        let wait = Duration::from_millis(half + rand::random_range(0..=half));
+        return (wait, attempt);
+    }
+    (backoff(attempt), attempt.saturating_add(1))
+}
+
 /// Keep this member's link to the hub while the engine lives (C35).
 pub async fn run(engine: Weak<Engine>) {
     let mut attempt = 0u32;
+    // The hub the policy named at the last attempt, and when it last moved.
+    let mut named: Option<String> = None;
+    let mut moved_at: Option<tokio::time::Instant> = None;
     loop {
         let Some(strong) = engine.upgrade() else {
             return;
         };
         let mut changed = strong.mesh_changes();
+        let hub = strong.mesh_policy().and_then(|policy| policy.hub.clone());
+        if named.is_some() && hub.is_some() && hub != named {
+            moved_at = Some(tokio::time::Instant::now());
+        }
+        named = hub;
         let target = link_target(&strong);
         let outcome = match target {
             Some((hub, addresses)) => Some(connect_and_serve(&strong, &hub, &addresses).await),
@@ -259,8 +288,8 @@ pub async fn run(engine: Weak<Engine>) {
             }
             Some(Err(error)) => {
                 tracing::debug!(%error, attempt, "the link to the hub failed");
-                let wait = backoff(attempt);
-                attempt = attempt.saturating_add(1);
+                let (wait, next) = after_failure(attempt, moved_at.map(|at| at.elapsed()));
+                attempt = next;
                 Some(wait)
             }
         };
