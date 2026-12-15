@@ -117,8 +117,38 @@ final class MeshInviteTests: XCTestCase {
         XCTAssertEqual(MeshInvite.host(of: "192.168.1.20:47950")?.host, "192.168.1.20")
         XCTAssertEqual(MeshInvite.host(of: "[fd00::5]:47950")?.host, "fd00::5")
         XCTAssertEqual(MeshInvite.host(of: "hub.example.com:443")?.port, 443)
-        for bad in ["fd00::5:47950", "host", "host:0", "host:65536", ":47950", "[fd00::5]47950"] {
+        // Ports are ASCII digits only: `UInt16` alone reads "+80", and Unicode digits are not ports.
+        for bad in ["fd00::5:47950", "host", "host:0", "host:65536", ":47950", "[fd00::5]47950", "host:+80", "host:-1",
+                    "host:８０", "host:٨٠", "host:", "[fd00::5]:", "host:000000080"] {
             XCTAssertNil(MeshInvite.host(of: bad), bad)
+        }
+    }
+
+    func testGivenOutOfRangeIntegersShouldRefuseTheInviteRatherThanWrapThem() {
+        let base = invite().encode()
+        for (field, value, expected) in [
+            ("\"version\":1", "\"version\":4294967296", MeshInvite.Refusal.malformed),
+            ("\"version\":1", "\"version\":18446744073709551617", .malformed),
+            ("\"version\":1", "\"version\":1.0", .malformed),
+            ("\"expires_at\":\(fixtureNow + 120)", "\"expires_at\":9223372036854775808", .malformed),
+            ("\"expires_at\":\(fixtureNow + 120)", "\"expires_at\":18446744073709551615", .malformed),
+            ("\"expires_at\":\(fixtureNow + 120)", "\"expires_at\":-9223372036854775808", .malformed),
+            ("\"expires_at\":\(fixtureNow + 120)", "\"expires_at\":9223372036854775807", .expired),
+        ] {
+            let payload = base.replacingOccurrences(of: field, with: value)
+            XCTAssertNotEqual(payload, base)
+            XCTAssertEqual(MeshInvite.parse(payload, now: fixtureNow), .failure(expected), value)
+        }
+    }
+
+    /// Fuzz-style: thousands of seeded mutations of a valid payload are each refused or read, never a crash.
+    func testGivenMutatedInvitesShouldNeverCrash() {
+        var random = SeededRandom(seed: 46)
+        let base = Array(invite().encode().utf8)
+        for _ in 0..<4_000 {
+            let mutated = random.mutate(base)
+            _ = MeshInvite.parse(String(decoding: mutated, as: UTF8.self), now: fixtureNow)
+            _ = MeshInvite.restore(String(decoding: mutated, as: UTF8.self))
         }
     }
 
@@ -212,6 +242,177 @@ final class MeshEnrollWireTests: XCTestCase {
 
 // MARK: - The pin: the computer's chain and the approval
 
+// MARK: - Review #5 and #6: wire and certificate data never trap
+
+final class MeshUntrustedInputTests: XCTestCase {
+    private func number(_ text: String) throws -> Any {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data("[\(text)]".utf8)) as? [Any]).first as Any
+    }
+
+    func testGivenJSONNumbersShouldReadOnlyExactInt64Integers() throws {
+        for (text, expected) in [("42", Int64(42)), ("-7", -7), ("9223372036854775807", .max), ("-9223372036854775808", .min)] {
+            XCTAssertEqual(MeshJSON.integer(try number(text)), expected, text)
+        }
+        // 2^63 and 2^64 − 1 are unsigned to JSONSerialization; `int64Value` would wrap them to
+        // Int64.min and −1. Past 64 bits it is an NSDecimalNumber.
+        for text in ["9223372036854775808", "18446744073709551615", "18446744073709551616", "1.0", "1e3", "0.5",
+                     "true", "false", "\"1\"", "null"] {
+            XCTAssertNil(MeshJSON.integer(try number(text)), text)
+        }
+    }
+
+    func testGivenIntegersPastJCSsRangeShouldFailClosedRatherThanTrap() throws {
+        for text in ["-9223372036854775808", "9223372036854775808", "18446744073709551615", "18446744073709551616",
+                     "9007199254740992", "-9007199254740992", "1.0", "1e3"] {
+            XCTAssertThrowsError(try MeshJSON.canonical(["n": try number(text)]), text) { error in
+                XCTAssertEqual(error as? MeshJSON.Failure, .number, text)
+            }
+        }
+        XCTAssertEqual(String(decoding: try MeshJSON.canonical(["n": try number("9007199254740991")]), as: UTF8.self),
+                       #"{"n":9007199254740991}"#)
+        XCTAssertEqual(String(decoding: try MeshJSON.canonical(["n": try number("-9007199254740991")]), as: UTF8.self),
+                       #"{"n":-9007199254740991}"#)
+    }
+
+    func testGivenAnApprovalWhosePolicyHoldsInt64MinShouldRefuseIt() throws {
+        let request = try deviceSigner().signedJoinRequest(name: "iphone", issuedAt: fixtureNow, nonce: Data(count: 16))
+        for huge in ["-9223372036854775808", "9223372036854775808", "18446744073709551615"] {
+            let text = String(decoding: try envelope(), as: UTF8.self)
+            let forged = text.replacingOccurrences(of: #""version":7"#, with: #""version":\#(huge)"#)
+            XCTAssertNotEqual(forged, text)
+            let line = try approvedLine(envelope: Data(forged.utf8))
+            guard case let .approved(bundle) = try MeshEnrollWire.decode(Data(line.utf8)) else { return XCTFail(huge) }
+            guard case .failure(.policy) = MeshCertificates.verifyBundle(bundle, invite: invite(), request: request, now: fixtureNow)
+            else { return XCTFail("\(huge): accepted") }
+        }
+    }
+
+    func testGivenOutOfRangeKeepAliveExpiriesShouldBreakTheProtocolNotWrap() {
+        for value in ["9223372036854775808", "18446744073709551615", "1.5", "1e3", "true", "\"1\""] {
+            let line = #"{"type":"join_pending","member_id":"d-x","expires_at":\#(value)}"#
+            XCTAssertThrowsError(try MeshEnrollWire.decode(Data(line.utf8)), value)
+        }
+    }
+
+    func testGivenCertificateTimesInUnicodeDigitsShouldRefuseThemRatherThanCrash() {
+        XCTAssertEqual(X509(der: certificate(notBefore: (0x17, "260101000000Z"), notAfter: (0x18, "21260101000000Z")))?.notBefore,
+                       1_767_225_600)
+        XCTAssertEqual(X509(der: certificate(notBefore: (0x17, "491231235959Z"), notAfter: (0x17, "500101000000Z")))?.notAfter,
+                       -631_152_000)
+        for (tag, time) in [(UInt8(0x17), "２60101000000Z"), (0x17, "٢٦0101000000Z"), (0x17, "²60101000000Z"),
+                            (0x17, "½60101000000Z"), (0x18, "２０２６0101000000Z"), (0x18, "2026010100000٠Z"),
+                            (0x17, "261301000000Z"), (0x17, "260132000000Z"), (0x17, "260431000000Z"), (0x17, "260101240000Z"),
+                            (0x17, "26010100000Z"), (0x17, "2601010000000"), (0x17, "+60101000000Z"), (0x17, " 60101000000Z"),
+                            (0x18, "260101000000Z"), (0x17, ""), (0x17, "Z")] {
+            XCTAssertNil(X509(der: certificate(notBefore: (tag, time), notAfter: (0x18, "21260101000000Z"))), time)
+            XCTAssertNil(X509(der: certificate(notBefore: (0x17, "260101000000Z"), notAfter: (tag, time))), time)
+        }
+    }
+
+    func testGivenAnApprovalWithAUnicodeDigitInItsCertificateShouldRefuseIt() throws {
+        let request = try deviceSigner().signedJoinRequest(name: "iphone", issuedAt: fixtureNow, nonce: Data(count: 16))
+        let crafted = certificate(notBefore: (0x17, "２60101000000Z"), notAfter: (0x18, "21260101000000Z"))
+        let line = try approvedLine(member: crafted, envelope: try envelope())
+        guard case let .approved(bundle) = try MeshEnrollWire.decode(Data(line.utf8)) else { return XCTFail() }
+        guard case .failure = MeshCertificates.verifyBundle(bundle, invite: invite(), request: request, now: fixtureNow) else {
+            return XCTFail("a crafted certificate was accepted")
+        }
+        XCTAssertEqual(MeshCertificates.verifyServer(chain: [crafted, F.root], invite: invite(), now: fixtureNow), .failure(.malformed))
+    }
+
+    /// Fuzz-style: seeded mutations of every fixture certificate (flipped, cut, grown, given Unicode
+    /// digits or long-form lengths) are each read or refused, never a crash, on both paths that see
+    /// a computer's certificates before SecTrust does.
+    func testGivenMutatedCertificatesShouldNeverCrash() throws {
+        var random = SeededRandom(seed: 47)
+        let request = try deviceSigner().signedJoinRequest(name: "iphone", issuedAt: fixtureNow, nonce: Data(count: 16))
+        let envelope = try envelope()
+        for (index, original) in [F.deviceCert, F.computerCert, F.root, F.expiredComputer].enumerated() {
+            let bytes = Array(original)
+            for round in 0..<3_000 {
+                let mutated = Data(random.mutate(bytes))
+                _ = X509(der: mutated)
+                // SecTrust is slower; one in twenty goes through the full checks.
+                guard round % 20 == index else { continue }
+                _ = MeshCertificates.verifyServer(chain: [mutated, F.root], invite: invite(), now: fixtureNow)
+                let line = try approvedLine(member: mutated, envelope: envelope)
+                if case let .approved(bundle) = try MeshEnrollWire.decode(Data(line.utf8)) {
+                    _ = MeshCertificates.verifyBundle(bundle, invite: invite(), request: request, now: fixtureNow)
+                }
+            }
+        }
+    }
+
+    /// Fuzz-style: seeded mutations of every line the computer can send.
+    func testGivenMutatedLinesShouldNeverCrash() throws {
+        var random = SeededRandom(seed: 48)
+        let lines = [
+            #"{"type":"join_pending","member_id":"\#(F.device)","expires_at":1797086400}"#,
+            #"{"type":"join_refused","reason":"token"}"#, #"{"type":"join_expired"}"#,
+            try approvedLine(envelope: try envelope()),
+        ].map { Array($0.utf8) }
+        for line in lines {
+            for _ in 0..<2_000 {
+                let mutated = Data(random.mutate(line))
+                if let value = try? JSONSerialization.jsonObject(with: mutated, options: [.fragmentsAllowed]) {
+                    _ = try? MeshJSON.canonical(value)
+                }
+                _ = try? MeshEnrollWire.decode(mutated)
+            }
+        }
+    }
+}
+
+/// A minimal certificate around the given validity, as X509 reads it (no signature checked).
+private func certificate(notBefore: (UInt8, String), notAfter: (UInt8, String)) -> Data {
+    func tlv(_ tag: UInt8, _ body: [UInt8]) -> [UInt8] {
+        let length: [UInt8] = body.count < 0x80 ? [UInt8(body.count)]
+            : body.count < 0x100 ? [0x81, UInt8(body.count)] : [0x82, UInt8(body.count >> 8), UInt8(body.count & 0xFF)]
+        return [tag] + length + body
+    }
+    let validity = tlv(0x30, tlv(notBefore.0, Array(notBefore.1.utf8)) + tlv(notAfter.0, Array(notAfter.1.utf8)))
+    let tbs = tlv(0x30, tlv(0x02, [1]) + tlv(0x30, []) + tlv(0x30, []) + validity + tlv(0x30, []) + tlv(0x30, []))
+    return Data(tlv(0x30, tbs + tlv(0x30, []) + tlv(0x03, [0])))
+}
+
+/// SplitMix64, so a fuzz failure replays from its seed.
+private struct SeededRandom {
+    private var state: UInt64
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    mutating func below(_ bound: Int) -> Int { bound <= 0 ? 0 : Int(next() % UInt64(bound)) }
+
+    /// One to three edits: a flipped bit, a byte set to an edge value, a cut, a duplicated run, or
+    /// inserted bytes (Unicode digits, long-form DER lengths, out-of-range JSON integers).
+    mutating func mutate(_ input: [UInt8]) -> [UInt8] {
+        var bytes = input
+        let insertions: [[UInt8]] = [Array("２".utf8), Array("٣".utf8), Array("²".utf8), [0x84, 0xFF, 0xFF, 0xFF, 0xFF],
+                                     [0x88, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], Array("9223372036854775808".utf8),
+                                     Array("-9223372036854775808".utf8), Array("18446744073709551616".utf8), Array("1e400".utf8)]
+        for _ in 0...below(3) {
+            let at = below(bytes.count)
+            switch below(5) {
+            case 0 where !bytes.isEmpty: bytes[at] ^= UInt8(1 << below(8))
+            case 1 where !bytes.isEmpty: bytes[at] = [0x00, 0x7F, 0x80, 0xFF][below(4)]
+            case 2: bytes = Array(bytes.prefix(at))
+            case 3 where !bytes.isEmpty:
+                let end = min(bytes.count, at + 1 + below(16))
+                bytes.insert(contentsOf: bytes[at..<end], at: at)
+            default: bytes.insert(contentsOf: insertions[below(insertions.count)], at: at)
+            }
+        }
+        return bytes
+    }
+}
+
 final class MeshEnrollCertificateTests: XCTestCase {
     func testGivenTheInvitesComputerWithItsRootShouldAcceptIt() throws {
         let member = try MeshCertificates.verifyServer(chain: [F.computerCert, F.root], invite: invite(), now: fixtureNow).get()
@@ -302,10 +503,15 @@ private nonisolated final class FakeStream: MeshEnrollStream, @unchecked Sendabl
     private var waiting: CheckedContinuation<Data?, Error>?
     private(set) var sent: [String] = []
     private(set) var closedByClient = false
+    /// Every send reports an error after its bytes left, as a reset just after the write would.
+    var failSends = false
 
     init(_ steps: [Step]) { self.steps = steps }
 
-    func send(_ data: Data) async throws { lock.withLock { sent.append(String(decoding: data, as: UTF8.self)) } }
+    func send(_ data: Data) async throws {
+        lock.withLock { sent.append(String(decoding: data, as: UTF8.self)) }
+        if failSends { throw NWError.posix(.ECONNRESET) }
+    }
 
     func receiveLine() async throws -> Data? {
         let step: Step? = lock.withLock { steps.isEmpty ? nil : steps.removeFirst() }
@@ -357,11 +563,16 @@ private nonisolated final class FakeClock: MeshEnrollClock, @unchecked Sendable 
     private let lock = NSLock()
     private var current: Int64
     private(set) var sleeps: [Double] = []
-    init(_ now: Int64) { current = now }
+    private let keepAlivesHang: Bool
+    init(_ now: Int64, keepAlivesHang: Bool = false) {
+        current = now
+        self.keepAlivesHang = keepAlivesHang
+    }
     func now() -> Int64 { lock.withLock { current } }
     func sleep(seconds: Double) async throws {
         if seconds >= 60 {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            // A keep-alive wait: 50 ms, or (cancellably) far longer than any test.
+            try await Task.sleep(nanoseconds: keepAlivesHang ? 600_000_000_000 : 50_000_000)
         }
         lock.withLock {
             sleeps.append(seconds)
@@ -371,8 +582,13 @@ private nonisolated final class FakeClock: MeshEnrollClock, @unchecked Sendable 
 }
 
 final class MeshEnrollClientTests: XCTestCase {
-    private func client(_ transport: FakeTransport, clock: FakeClock = FakeClock(fixtureNow)) throws -> MeshEnrollClient {
-        MeshEnrollClient(invite: invite(), name: "iphone", signer: try deviceSigner(), transport: transport, clock: clock)
+    private func client(_ transport: FakeTransport, clock: FakeClock = FakeClock(fixtureNow),
+                        state: MemoryStateStore = MemoryStateStore(), invite: MeshInvite = invite()) throws -> MeshEnrollClient {
+        MeshEnrollClient(invite: invite, name: "iphone", signer: try deviceSigner(), stateStore: state, transport: transport, clock: clock)
+    }
+
+    private func json(_ line: String) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
     }
 
     private func pending(_ expiresAt: Int64 = fixtureNow + 86_400, member: String = F.device) -> FakeStream.Step {
@@ -408,7 +624,7 @@ final class MeshEnrollClientTests: XCTestCase {
         let second = FakeStream([.line(#"{"type":"join_refused","reason":"full"}"#)])
         let transport = FakeTransport([.stream(first), .stream(second)])
         let outcome = try await client(transport).run(store: { _ in })
-        XCTAssertEqual(outcome, .refused(MeshJoinRefusal(reason: "full")))
+        XCTAssertEqual(outcome, .refused(MeshJoinRefusal(reason: "full", onRedial: true)))
         XCTAssertTrue(first.closedByClient)
         XCTAssertEqual(transport.streams.count, 2)
     }
@@ -494,6 +710,129 @@ final class MeshEnrollClientTests: XCTestCase {
         XCTAssertEqual(refusal.known, .token)
         XCTAssertTrue(refusal.message.hasPrefix("Someone else used this invite."), refusal.message)
         XCTAssertTrue(refusal.message.contains("refuse the other pending join"), refusal.message)
+        // A refusal is acknowledged too, so the computer can forget the join (#578, ruling 30).
+        XCTAssertEqual(transport.sent.last, String(decoding: MeshEnrollWire.receivedLine, as: UTF8.self))
+    }
+
+    func testGivenATokenRefusalOnARedialShouldNotBlameSomeoneElse() async throws {
+        let first = FakeStream([pending(), .closed])
+        let second = FakeStream([.line(#"{"type":"join_refused","reason":"token"}"#)])
+        let outcome = try await client(FakeTransport([.stream(first), .stream(second)])).run(store: { _ in })
+        guard case let .refused(refusal) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertTrue(refusal.onRedial)
+        XCTAssertFalse(refusal.message.contains("Someone else"), refusal.message)
+        XCTAssertTrue(refusal.message.contains("no longer"), refusal.message)
+    }
+
+    // Review #1: the request and the spent token outlive a run.
+
+    func testGivenAStoreThatFailedShouldRedialTheSameRequestWithoutTheTokenOnTheNextRun() async throws {
+        let state = MemoryStateStore()
+        let approved = FakeStream.Step.line(try approvedLine(envelope: try envelope()))
+        struct KeychainFull: Error {}
+        let firstRun = FakeTransport([.stream(FakeStream([pending(), approved]))])
+        do {
+            _ = try await client(firstRun, state: state).run(store: { _ in throw KeychainFull() })
+            XCTFail("an unstored approval was reported")
+        } catch MeshEnrollClient.Failure.store {}
+        let saved = try XCTUnwrap(state.value)
+        XCTAssertTrue(saved.tokenSpent)
+        // The next run, as after a restart: the same request bytes, no token, and the held bundle.
+        let secondRun = FakeTransport([.stream(FakeStream([pending(), approved]))])
+        let outcome = try await client(secondRun, state: state).run(store: { _ in })
+        guard case .approved = outcome else { return XCTFail("\(outcome)") }
+        let first = try json(firstRun.sent[0]), second = try json(secondRun.sent[0])
+        XCTAssertNotNil(first["token"])
+        XCTAssertNil(second["token"])
+        XCTAssertEqual(NSDictionary(dictionary: first["request"] as? [String: Any] ?? [:]),
+                       NSDictionary(dictionary: second["request"] as? [String: Any] ?? [:]))
+        XCTAssertEqual(firstRun.sent[0].replacingOccurrences(of: #""token":"\#(invite().token)","#, with: ""), secondRun.sent[0])
+        XCTAssertNil(state.value, "an ended enrolment leaves no state behind")
+    }
+
+    func testGivenARestartAfterTheInviteExpiredShouldResumeFromTheKeptState() async throws {
+        let state = MemoryStateStore()
+        let clock = FakeClock(fixtureNow)
+        // The first run is cancelled while it waits.
+        let waiting = Task { [self] in
+            try await client(FakeTransport([.stream(FakeStream([pending(), .silent]))]), clock: clock, state: state)
+                .run(store: { _ in })
+        }
+        while state.value?.tokenSpent != true { try await Task.sleep(nanoseconds: 5_000_000) }
+        waiting.cancel()
+        let stopped = await within(seconds: 5) { _ = await waiting.result }
+        XCTAssertTrue(stopped, "the cancelled run kept waiting")
+        // An hour on, the invite is long expired; the app has only the keychain.
+        let later = FakeClock(fixtureNow + 3_600)
+        let transport = FakeTransport([.stream(FakeStream([.line(#"{"type":"join_expired"}"#)]))])
+        let resumed = try XCTUnwrap(try MeshEnrollClient.resuming(signer: try deviceSigner(), stateStore: state,
+                                                                  transport: transport, clock: later))
+        XCTAssertEqual(resumed.invite, invite())
+        let outcome = try await resumed.run(store: { _ in })
+        XCTAssertEqual(outcome, .expired)
+        XCTAssertNil(try json(transport.sent[0])["token"])
+    }
+
+    func testGivenNoKeptStateShouldResumeNothing() throws {
+        XCTAssertNil(try MeshEnrollClient.resuming(signer: try deviceSigner(), stateStore: MemoryStateStore()))
+    }
+
+    func testGivenANewInviteShouldReplaceTheKeptEnrolment() async throws {
+        let state = MemoryStateStore()
+        let first = FakeTransport([.stream(FakeStream([pending(), .line(#"{"type":"bogus"}"#)]))])
+        _ = try? await client(first, state: state).run(store: { _ in })
+        XCTAssertEqual(state.value?.tokenSpent, true)
+        var other = invite()
+        other = MeshInvite(meshID: other.meshID, rootSHA256: other.rootSHA256, computer: other.computer, name: other.name,
+                           endpoints: other.endpoints, hub: other.hub, token: "AQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+                           expiresAt: other.expiresAt)
+        let second = FakeTransport([.stream(FakeStream([.line(#"{"type":"join_expired"}"#)]))])
+        _ = try await client(second, state: state, invite: other).run(store: { _ in })
+        XCTAssertEqual(try json(second.sent[0])["token"] as? String, other.token)
+    }
+
+    func testGivenStateThatCannotBeSavedShouldSendNothing() async throws {
+        let state = MemoryStateStore()
+        state.failSaves = true
+        let stream = FakeStream([pending()])
+        do {
+            _ = try await client(FakeTransport([.stream(stream)]), state: state).run(store: { _ in })
+            XCTFail("enrolled without saving its state")
+        } catch MeshEnrollClient.Failure.state {}
+        XCTAssertTrue(stream.sent.isEmpty)
+    }
+
+    // Review #2: the token is spent once its line is handed to the connection.
+
+    func testGivenASendThatReportsAnErrorShouldRedialWithoutTheToken() async throws {
+        let reset = FakeStream([.closed])
+        reset.failSends = true
+        let second = FakeStream([pending(), .line(#"{"type":"join_expired"}"#)])
+        let state = MemoryStateStore()
+        let transport = FakeTransport([.stream(reset), .stream(second)])
+        let outcome = try await client(transport, state: state).run(store: { _ in })
+        XCTAssertEqual(outcome, .expired)
+        XCTAssertNotNil(try json(reset.sent[0])["token"])
+        XCTAssertNil(try json(second.sent[0])["token"])
+    }
+
+    // Review #4: a cancel while a line is awaited ends the run at once.
+
+    func testGivenACancelWhileWaitingOnASilentComputerShouldStopAtOnce() async throws {
+        let stream = FakeStream([pending(), .silent])
+        let events = EventLog()
+        let clock = FakeClock(fixtureNow, keepAlivesHang: true)
+        let run = Task { [self] in
+            try await client(FakeTransport([.stream(stream)]), clock: clock).run(store: { _ in }) { events.append($0) }
+        }
+        while !events.values.contains(where: { if case .pending = $0 { true } else { false } }) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        run.cancel()
+        let ended = await within(seconds: 5) { _ = await run.result }
+        XCTAssertTrue(ended, "the cancelled enrolment kept waiting on the silent computer")
+        XCTAssertTrue(stream.closedByClient)
     }
 
     func testGivenAnApprovalThatFailsThePinShouldStop() async throws {
@@ -504,6 +843,39 @@ final class MeshEnrollClientTests: XCTestCase {
             XCTFail("a forged approval was stored")
         } catch let failure as MeshEnrollClient.Failure {
             guard case .bundle(.policy) = failure else { return XCTFail("\(failure)") }
+        }
+    }
+}
+
+/// The enrolment state in memory, as the keychain store keeps it between runs.
+private nonisolated final class MemoryStateStore: MeshEnrollStateStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Data?
+    var failSaves = false
+    var value: MeshEnrollState? { lock.withLock { stored }.flatMap { try? JSONDecoder().decode(MeshEnrollState.self, from: $0) } }
+
+    struct SaveFailed: Error {}
+    func load() throws -> MeshEnrollState? { value }
+    func save(_ state: MeshEnrollState) throws {
+        if lock.withLock({ failSaves }) { throw SaveFailed() }
+        let data = try JSONEncoder().encode(state)  // through Codable, as the keychain store does
+        lock.withLock { stored = data }
+    }
+    func clear() throws { lock.withLock { stored = nil } }
+}
+
+/// True when `body` finished within `seconds`; false when it was still running, which is left
+/// behind rather than awaited (awaiting it is what would hang).
+private func within(seconds: Double, _ body: @escaping @Sendable () async -> Void) async -> Bool {
+    let once = OnceFlag()
+    return await withCheckedContinuation { continuation in
+        Task {
+            await body()
+            if once.take() { continuation.resume(returning: true) }
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if once.take() { continuation.resume(returning: false) }
         }
     }
 }
@@ -616,7 +988,7 @@ final class MeshEnrollNetworkTests: XCTestCase {
         defer { server.stop() }
         let port = try await server.start()
         let client = MeshEnrollClient(invite: invite(endpoints: ["127.0.0.1:\(port)"]), name: "iphone",
-                                      signer: try deviceSigner(), clock: FixtureClock())
+                                      signer: try deviceSigner(), stateStore: MemoryStateStore(), clock: FixtureClock())
         let outcome = try await client.run(store: { _ in })
         guard case let .approved(enrollment) = outcome else { return XCTFail("\(outcome)") }
         XCTAssertEqual(enrollment.memberID, F.device)
@@ -631,7 +1003,7 @@ final class MeshEnrollNetworkTests: XCTestCase {
         defer { server.stop() }
         let port = try await server.start()
         let client = MeshEnrollClient(invite: invite(endpoints: [], hub: ["127.0.0.1:\(port)"]), name: "iphone",
-                                      signer: try deviceSigner(), clock: FixtureClock())
+                                      signer: try deviceSigner(), stateStore: MemoryStateStore(), clock: FixtureClock())
         let outcome = try await client.run(store: { _ in })
         XCTAssertEqual(outcome, .refused(MeshJoinRefusal(reason: "name")))
     }
@@ -651,6 +1023,20 @@ final class MeshEnrollNetworkTests: XCTestCase {
                 XCTAssertTrue(String(describing: failure).hasPrefix(expected), "\(failure)")
             }
             XCTAssertTrue(server.lines.isEmpty, "\(expected): the device sent its request")
+        }
+    }
+
+    // Review #3: a task cancelled before the race starts must not leave `open()` waiting forever.
+    func testGivenATaskAlreadyCancelledShouldEndTheRaceAtOnce() async throws {
+        let open = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await NetworkEnrollTransport().open(invite: invite(endpoints: ["127.0.0.1:9"]), now: fixtureNow)
+        }
+        let ended = await within(seconds: 5) { _ = await open.result }
+        XCTAssertTrue(ended, "open() never returned")
+        if ended {
+            let result = await open.result
+            XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
         }
     }
 

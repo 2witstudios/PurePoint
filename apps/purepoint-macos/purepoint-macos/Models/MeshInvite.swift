@@ -62,6 +62,18 @@ nonisolated struct MeshInvite: Equatable, Sendable {
 
     /// Read and check a scanned payload at `now` (Unix seconds).
     static func parse(_ text: String, now: Int64) -> Result<MeshInvite, Refusal> {
+        decode(text).flatMap { invite in invite.refusal(now: now).map { .failure($0) } ?? .success(invite) }
+    }
+
+    /// An invite this device scanned and kept while its join is pending (`MeshEnrollState`): every
+    /// check but the expiry, which only bounds the first dial.
+    static func restore(_ text: String) -> MeshInvite? {
+        guard case let .success(invite) = decode(text), invite.refusal(now: invite.expiresAt - 1) == nil else { return nil }
+        return invite
+    }
+
+    /// The payload's fields, before any check but its shape.
+    private static func decode(_ text: String) -> Result<MeshInvite, Refusal> {
         guard let data = text.data(using: .utf8),
               let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
         else { return .failure(.malformed) }
@@ -70,7 +82,10 @@ nonisolated struct MeshInvite: Equatable, Sendable {
         let object = value as? [String: Any]
         guard (object?["type"] as? String) == type else { return .failure(.type) }
         guard let object else { return .failure(.type) }
-        guard let version = integer(object["version"]), version >= 0 else { return .failure(.malformed) }
+        // pu-core reads the version as a u32.
+        guard let version = MeshJSON.integer(object["version"]), (0...Int64(UInt32.max)).contains(version) else {
+            return .failure(.malformed)
+        }
         guard version == Int64(Self.version) else { return .failure(.version) }
         guard Set(object.keys).isSubset(of: keys),
               let meshID = object["mesh_id"] as? String,
@@ -79,22 +94,21 @@ nonisolated struct MeshInvite: Equatable, Sendable {
               let name = object["name"] as? String,
               let endpoints = strings(object["endpoints"]),
               let token = object["token"] as? String,
-              let expiresAt = integer(object["expires_at"])
+              let expiresAt = MeshJSON.integer(object["expires_at"]), expiresAt > Int64.min
         else { return .failure(.malformed) }
         var hub: [String] = []
         if let raw = object["hub"] {
             guard let list = strings(raw) else { return .failure(.malformed) }
             hub = list
         }
-        let invite = MeshInvite(meshID: meshID, rootSHA256: rootSHA256, computer: computer, name: name,
-                                endpoints: endpoints, hub: hub, token: token, expiresAt: expiresAt)
-        if let refusal = invite.refusal(now: now) { return .failure(refusal) }
-        return .success(invite)
+        return .success(MeshInvite(meshID: meshID, rootSHA256: rootSHA256, computer: computer, name: name,
+                                   endpoints: endpoints, hub: hub, token: token, expiresAt: expiresAt))
     }
 
     /// Why this invite may not be used at `now`, or nil when it may.
     func refusal(now: Int64) -> Refusal? {
-        if now >= expiresAt || expiresAt - now > Self.ttlSeconds { return .expired }
+        // Compared without subtracting, so no pair of times can overflow.
+        if now >= expiresAt || expiresAt > now.addingReportingOverflow(Self.ttlSeconds).partialValue { return .expired }
         if rootSHA256.utf8.count != 64 || !rootSHA256.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }) {
             return .rootHash
         }
@@ -175,15 +189,11 @@ nonisolated struct MeshInvite: Equatable, Sendable {
             port = address[address.index(after: colon)...]
             if host.contains(":") { return nil }
         }
-        guard !host.isEmpty, let number = UInt16(port), number != 0 else { return nil }
+        // ASCII digits only: `UInt16` alone would take "+80".
+        guard !host.isEmpty, !port.isEmpty, port.utf8.count <= 5, port.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+              let number = UInt16(port), number != 0
+        else { return nil }
         return (String(host), number)
-    }
-
-    private static func integer(_ value: Any?) -> Int64? {
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-        // A JSON fraction or exponent is not an integer field, even when it is whole.
-        guard !CFNumberIsFloatType(number) else { return nil }
-        return number.int64Value
     }
 
     private static func strings(_ value: Any?) -> [String]? {
@@ -200,6 +210,23 @@ nonisolated enum MeshJSON {
 
     /// The largest integer magnitude JCS carries exactly (2^53 − 1).
     static let maxSafeInteger: Int64 = (1 << 53) - 1
+
+    /// A JSON integer read with JSONSerialization, when it is exactly an `Int64`. Nil for a
+    /// boolean, a fraction or an exponent (a float to serde, even when whole), a number too large
+    /// for 64 bits (an `NSDecimalNumber`), and an unsigned value above `Int64.max`, which
+    /// `int64Value` would wrap (2^63 to `Int64.min`, 2^64 − 1 to −1).
+    static func integer(_ value: Any?) -> Int64? {
+        guard let number = value as? NSNumber, !(number is NSDecimalNumber),
+              CFGetTypeID(number) == CFNumberGetTypeID(), !CFNumberIsFloatType(number)
+        else { return nil }
+        switch String(cString: number.objCType) {
+        case "C", "S", "I", "L", "Q":
+            let unsigned = number.uint64Value
+            return unsigned <= UInt64(Int64.max) ? Int64(unsigned) : nil
+        default:
+            return number.int64Value
+        }
+    }
 
     /// A JSON string literal, escaped as JCS and serde_json do: `"`, `\`, and control characters
     /// only (`\b \f \n \r \t`, else `\u00xx`); everything else is written as UTF-8.
@@ -238,9 +265,10 @@ nonisolated enum MeshJSON {
             if CFGetTypeID(number) == CFBooleanGetTypeID() {
                 out += number.boolValue ? "true" : "false"
             } else {
-                // serde_json reads a fraction or an exponent as a float, which JCS here refuses.
-                guard !CFNumberIsFloatType(number), Swift.abs(number.int64Value) <= maxSafeInteger else { throw Failure.number }
-                out += String(number.int64Value)
+                // serde_json reads a fraction or an exponent as a float, which JCS here refuses, and
+                // a magnitude past 2^53 − 1 would sign ambiguously. `.magnitude` never traps.
+                guard let integer = integer(number), integer.magnitude <= UInt64(maxSafeInteger) else { throw Failure.number }
+                out += String(integer)
             }
         case let items as [Any]:
             out += "["
@@ -251,12 +279,12 @@ nonisolated enum MeshJSON {
             out += "]"
         case let object as [String: Any]:
             // Members sorted by their names' UTF-16 code units.
-            let names = object.keys.sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }
+            let members = object.sorted { $0.key.utf16.lexicographicallyPrecedes($1.key.utf16) }
             out += "{"
-            for (index, name) in names.enumerated() {
+            for (index, member) in members.enumerated() {
                 if index > 0 { out += "," }
-                out += quoted(name) + ":"
-                try write(object[name]!, into: &out)
+                out += quoted(member.key) + ":"
+                try write(member.value, into: &out)
             }
             out += "}"
         default: throw Failure.value

@@ -23,13 +23,13 @@ nonisolated protocol MeshDeviceKey: Sendable {
 nonisolated struct MeshSecKeyDeviceKey: MeshDeviceKey, @unchecked Sendable {
     let privateKey: SecKey
 
-    enum Failure: Error, Equatable { case noPublicKey, notP256 }
+    enum Failure: Error, Equatable { case noPublicKey, notP256, security }
 
     func publicKeyX963() throws -> Data {
         guard let publicKey = SecKeyCopyPublicKey(privateKey) else { throw Failure.noPublicKey }
         var error: Unmanaged<CFError>?
         guard let point = SecKeyCopyExternalRepresentation(publicKey, &error) as Data? else {
-            throw error!.takeRetainedValue() as Error
+            throw error?.takeRetainedValue() as Error? ?? Failure.security
         }
         guard point.count == 65, point.first == 0x04 else { throw Failure.notP256 }
         return point
@@ -38,7 +38,7 @@ nonisolated struct MeshSecKeyDeviceKey: MeshDeviceKey, @unchecked Sendable {
     func sign(_ message: Data) throws -> Data {
         var error: Unmanaged<CFError>?
         guard let signature = SecKeyCreateSignature(privateKey, .ecdsaSignatureMessageX962SHA256, message as CFData, &error)
-        else { throw error!.takeRetainedValue() as Error }
+        else { throw error?.takeRetainedValue() as Error? ?? Failure.security }
         return signature as Data
     }
 }
@@ -46,7 +46,7 @@ nonisolated struct MeshSecKeyDeviceKey: MeshDeviceKey, @unchecked Sendable {
 // MARK: - The join request (C17)
 
 /// A signed `MeshJoinRequest` as the device sends it.
-nonisolated struct MeshSignedJoinRequest: Equatable, Sendable {
+nonisolated struct MeshSignedJoinRequest: Codable, Equatable, Sendable {
     /// The device's member ID (`d-…`).
     let memberID: String
     /// The SPKI the device certificate must carry: the key the device presents in TLS.
@@ -134,17 +134,15 @@ nonisolated enum MeshEnrollWire {
         }
         switch object["type"] as? String {
         case "join_pending":
-            guard let expiresAt = object["expires_at"] as? NSNumber, CFGetTypeID(expiresAt) != CFBooleanGetTypeID(),
-                  !CFNumberIsFloatType(expiresAt)
-            else { throw Failure.missing("expires_at") }
-            return .pending(memberID: try string("member_id"), expiresAt: expiresAt.int64Value)
+            guard let expiresAt = MeshJSON.integer(object["expires_at"]) else { throw Failure.missing("expires_at") }
+            return .pending(memberID: try string("member_id"), expiresAt: expiresAt)
         case "join_approved":
             guard let envelope = object["policy_envelope"] as? [String: Any] else { throw Failure.missing("policy_envelope") }
             return .approved(MeshJoinBundle(memberCertPEM: try string("member_cert_pem"),
                                             rootCertPEM: try string("root_cert_pem"),
                                             policyEnvelope: try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])))
         case "join_refused":
-            return .refused(MeshJoinRefusal(reason: object["reason"] as? String))
+            return .refused(MeshJoinRefusal(reason: object["reason"] as? String, onRedial: false))
         case "join_expired":
             return .expired
         case let other:
@@ -153,24 +151,36 @@ nonisolated enum MeshEnrollWire {
     }
 }
 
-/// Why the computer refused a join (the daemon plan §2.3's fixed vocabulary).
+/// Why the computer refused a join (`pu-enroll/1`'s fixed vocabulary, #578).
 nonisolated struct MeshJoinRefusal: Equatable, Sendable {
-    enum Reason: String, Sendable { case token, proof, time, name, revoked, member, full }
-    /// The reason as sent; nil when the computer gave none (an admin refused).
+    enum Reason: String, Sendable { case malformed, token, proof, time, name, kind, revoked, member, full, refused }
+    /// The reason as sent; nil when the computer gave none.
     let reason: String?
+    /// The refusal answered a redial (no token), not the dial that spent the token.
+    var onRedial: Bool
     var known: Reason? { reason.flatMap(Reason.init(rawValue:)) }
 
-    /// What the device says. `token` means the invite was already spent, so someone else used it
-    /// and their join is the one waiting (ruling 28).
+    init(reason: String?, onRedial: Bool = false) {
+        self.reason = reason
+        self.onRedial = onRedial
+    }
+
+    /// What the device says. On the dial that carried the token, `token` means the invite was
+    /// spent already: someone else used it, and theirs is the join waiting (ruling 28). On a redial
+    /// it means the computer holds no join for this request any more.
     var message: String {
         switch known {
+        case .token where onRedial:
+            "The computer no longer has this device's join waiting. Ask for a new invite."
         case .token:
             "Someone else used this invite. On the computer that made it, refuse the other pending join, then make a new invite for this device."
+        case .malformed, .kind: "The computer couldn't read this device's request. Update PurePoint, then try a new invite."
+        case .refused: "An admin refused this device."
         case .proof: "The computer couldn't verify this device's key. Make a new invite and try again."
         case .time: "This device's clock is too far from the computer's. Set the date and time automatically, then try again."
         case .name: "The computer won't accept this device's name. Choose another name and try again."
         case .revoked: "This device was removed from the mesh. An admin has to make a new invite."
-        case .member: "This device is already in the mesh."
+        case .member: "This device is already in the mesh, or already has a join waiting."
         case .full: "The computer has too many joins waiting. Try again later."
         case nil: "The join was refused."
         }
@@ -317,7 +327,7 @@ nonisolated enum MeshCertificates {
     static func verifyPolicy(_ envelope: Data, rootSPKI: Data, meshID: String,
                              member: MeshMemberCertificate) -> Result<Int64, MeshCertificateFailure> {
         guard let object = (try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any],
-              (object["format"] as? NSNumber)?.int64Value == 1, (object["format"] as? NSNumber).map(CFNumberIsFloatType) == false,
+              MeshJSON.integer(object["format"]) == 1,
               object["alg"] as? String == "ES256", let policy = object["policy"] as? [String: Any],
               let sig = (object["sig"] as? String).flatMap({ Data(base64Encoded: $0) })
         else { return .failure(.policy("malformed envelope")) }
@@ -327,7 +337,7 @@ nonisolated enum MeshCertificates {
               key.isValidSignature(signature, for: bytes)
         else { return .failure(.policy("the signature does not verify")) }
         guard policy["mesh_id"] as? String == meshID else { return .failure(.policy("another mesh's policy")) }
-        guard let version = policy["version"] as? NSNumber, !CFNumberIsFloatType(version) else {
+        guard let version = MeshJSON.integer(policy["version"]) else {
             return .failure(.policy("no version"))
         }
         // pu-core's `Policy.members` is the roster.
@@ -339,7 +349,7 @@ nonisolated enum MeshCertificates {
         let revoked = policy["revoked"] as? [[String: Any]] ?? []
         guard !revoked.contains(where: { $0["id"] as? String == member.memberID || $0["cert_serial"] as? String == member.serial })
         else { return .failure(.policy("this device is revoked")) }
-        return .success(version.int64Value)
+        return .success(version)
     }
 
     /// The DER of the first `CERTIFICATE` block in `pem`.
@@ -457,6 +467,8 @@ nonisolated struct X509 {
         guard let first = bytes.first else { return "" }
         var parts = [Int(first) / 40, Int(first) % 40], value = 0
         for byte in bytes.dropFirst() {
+            // An arc past 2^56 is no OID the mesh checks; refuse it rather than wrap.
+            guard value < 1 << 56 else { return "" }
             value = (value << 7) | Int(byte & 0x7F)
             if byte & 0x80 == 0 { parts.append(value); value = 0 }
         }
@@ -465,25 +477,30 @@ nonisolated struct X509 {
 
     /// UTCTime (`YYMMDDHHMMSSZ`, 1950–2049) or GeneralizedTime (`YYYYMMDDHHMMSSZ`), as Unix seconds.
     private static func time(_ element: DERReader.Element) -> Int64? {
-        let text = String(decoding: element.body, as: UTF8.self)
-        let digits: String
-        switch element.tag {
-        case 0x17 where text.count == 13:
-            guard let year = Int(text.prefix(2)) else { return nil }
-            digits = (year < 50 ? "20" : "19") + text.dropLast()
-        case 0x18 where text.count == 15: digits = String(text.dropLast())
+        // Bytes, not Characters: ASCII digits only, then a `Z`. Unicode digits ("１", "٣", "²")
+        // are refused here rather than read.
+        let bytes = element.body
+        guard bytes.last == UInt8(ascii: "Z") else { return nil }
+        var n = bytes.dropLast().map { Int($0) - 0x30 }
+        guard n.allSatisfy({ (0...9).contains($0) }) else { return nil }
+        switch (element.tag, n.count) {
+        case (0x17, 12): n = (n[0] * 10 + n[1] < 50 ? [2, 0] : [1, 9]) + n  // UTCTime: 1950–2049
+        case (0x18, 14): break
         default: return nil
         }
-        guard text.hasSuffix("Z"), digits.count == 14, digits.allSatisfy(\.isNumber) else { return nil }
-        let n = digits.map { Int(String($0))! }
         func value(_ at: Int, _ count: Int) -> Int { n[at..<(at + count)].reduce(0) { $0 * 10 + $1 } }
+        let (month, day, hour, minute, second) = (value(4, 2), value(6, 2), value(8, 2), value(10, 2), value(12, 2))
+        guard (1...12).contains(month), (1...31).contains(day), hour < 24, minute < 60, second < 60 else { return nil }
         var components = DateComponents()
-        (components.year, components.month, components.day) = (value(0, 4), value(4, 2), value(6, 2))
-        (components.hour, components.minute, components.second) = (value(8, 2), value(10, 2), value(12, 2))
+        (components.year, components.month, components.day) = (value(0, 4), month, day)
+        (components.hour, components.minute, components.second) = (hour, minute, second)
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        guard let date = calendar.date(from: components) else { return nil }
-        return Int64(date.timeIntervalSince1970)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
+        // A day past the month's end (31 April) rolls over in `date(from:)`; refuse it instead.
+        guard let date = calendar.date(from: components), calendar.component(.day, from: date) == day,
+              let seconds = Int64(exactly: date.timeIntervalSince1970.rounded())
+        else { return nil }
+        return seconds
     }
 }
 

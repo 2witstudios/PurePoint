@@ -2,8 +2,8 @@ import Foundation
 import Network
 import Security
 
-/// The device's `pu-enroll/1` client (C46; the daemon plan §2.3; rulings 20–23). The iPhone and the
-/// iPad both compile it.
+/// The device's `pu-enroll/1` client (C46; the daemon plan §2.3; rulings 20–23, 28 and 30). The
+/// iPhone and the iPad both compile it.
 ///
 /// One run takes a scanned invite to an outcome:
 /// 1. Dial the invite's endpoints and then its hub (C47's race). TLS 1.3, ALPN `pu-enroll/1`, SNI
@@ -15,14 +15,19 @@ import Security
 ///    same request bytes and no token (ruling 22), until the pending entry expires.
 /// 4. End on `join_approved` (checked against the pin, `MeshCertificates.verifyBundle`),
 ///    `join_refused` or `join_expired`. An approval is handed to `store` first, and only once it is
-///    stored does the device send `join_received` (ruling 30). Until then the computer keeps the
-///    bundle, so a drop or a failed store loses nothing: a redial gets the same bundle.
+///    stored does the device send `join_received` (ruling 30); a refusal is acknowledged the same
+///    way. Until then the computer keeps the outcome, so a drop or a failed store loses nothing.
 ///
 /// While it waits the person compares `Event.pending`'s fingerprint with the approving computer
 /// (ruling 28).
 ///
-/// The token is spent once sent. A token never sent (the invite's routes all failed) is retried
-/// until the invite expires.
+/// **What survives a run.** The signed request and whether the token was spent live in
+/// `MeshEnrollState`, saved through `stateStore` (the keychain, in the app) before anything is
+/// sent. The token counts as spent the moment its line is handed to a connection, whatever the
+/// send reports, since the computer may have read it. A later run (after a restart, a cancel, a
+/// failed store or a dropped network) resumes from the saved state and redials with the same bytes
+/// and no token; `resuming(...)` builds that client without the invite in hand. The state is
+/// cleared once the enrolment ends: approved and stored, refused or expired.
 nonisolated final class MeshEnrollClient: Sendable {
     enum Outcome: Equatable, Sendable {
         case approved(MeshEnrollment)
@@ -51,8 +56,10 @@ nonisolated final class MeshEnrollClient: Sendable {
         /// The join request couldn't be built or signed.
         case request(String)
         /// The approval passed its checks but couldn't be stored; it was not acknowledged, so the
-        /// computer still holds it for a redial.
+        /// computer still holds it for the next run's redial.
         case store(String)
+        /// The enrolment state couldn't be read or saved, so nothing was sent.
+        case state(String)
     }
 
     struct Timing: Sendable {
@@ -67,52 +74,62 @@ nonisolated final class MeshEnrollClient: Sendable {
     let invite: MeshInvite
     let name: String
     let signer: any MeshJoinSigner
+    let stateStore: any MeshEnrollStateStore
     let transport: any MeshEnrollTransport
     let clock: any MeshEnrollClock
     let timing: Timing
 
-    init(invite: MeshInvite, name: String, signer: any MeshJoinSigner, transport: any MeshEnrollTransport = NetworkEnrollTransport(),
-         clock: any MeshEnrollClock = SystemEnrollClock(), timing: Timing = Timing()) {
+    init(invite: MeshInvite, name: String, signer: any MeshJoinSigner, stateStore: any MeshEnrollStateStore,
+         transport: any MeshEnrollTransport = NetworkEnrollTransport(), clock: any MeshEnrollClock = SystemEnrollClock(),
+         timing: Timing = Timing()) {
         self.invite = invite
         self.name = name
         self.signer = signer
+        self.stateStore = stateStore
         self.transport = transport
         self.clock = clock
         self.timing = timing
+    }
+
+    /// A client for the enrolment `stateStore` holds, or nil when it holds none (or one this build
+    /// can't read). Its `run` redials without the token.
+    static func resuming(signer: any MeshJoinSigner, stateStore: any MeshEnrollStateStore,
+                         transport: any MeshEnrollTransport = NetworkEnrollTransport(),
+                         clock: any MeshEnrollClock = SystemEnrollClock(), timing: Timing = Timing()) throws -> MeshEnrollClient? {
+        let saved: MeshEnrollState?
+        do { saved = try stateStore.load() } catch { throw Failure.state(String(describing: error)) }
+        guard let saved, let invite = MeshInvite.restore(saved.invite) else { return nil }
+        return MeshEnrollClient(invite: invite, name: saved.name, signer: signer, stateStore: stateStore,
+                                transport: transport, clock: clock, timing: timing)
     }
 
     /// `store` keeps a checked approval (the keychain, in the app). It must not return until the
     /// enrolment is durable: its return is what the device acknowledges.
     func run(store: @Sendable (MeshEnrollment) async throws -> Void,
              onEvent: @escaping @Sendable (Event) -> Void = { _ in }) async throws -> Outcome {
-        var nonce = Data(count: 16)
-        let status = nonce.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
-        guard status == errSecSuccess else { throw Failure.request("no randomness") }
-        let request: MeshSignedJoinRequest
-        do {
-            request = try signer.signedJoinRequest(name: name, issuedAt: clock.now(), nonce: nonce)
-        } catch {
-            throw Failure.request(String(describing: error))
-        }
-        var token: String? = invite.token
-        var deadline = invite.expiresAt
+        var state = try startOrResume()
         var failures = 0
         var lastError = "no route"
         while true {
             try Task.checkCancellation()
-            if clock.now() >= deadline {
-                if token == nil { return .expired }
+            if clock.now() >= state.deadline {
+                try? stateStore.clear()
+                if state.tokenSpent { return .expired }
                 throw Failure.unreachable(lastError)
             }
-            onEvent(.dialing(redial: token == nil))
+            onEvent(.dialing(redial: state.tokenSpent))
             do {
                 let stream = try await transport.open(invite: invite, now: clock.now())
                 defer { stream.close() }
-                try await stream.send(MeshEnrollWire.enrollLine(token: token, request: request))
-                if token != nil {
-                    token = nil
-                    deadline = clock.now() + timing.pendingLifetime
+                let redial = state.tokenSpent
+                let line = MeshEnrollWire.enrollLine(token: redial ? nil : invite.token, request: state.request)
+                if !redial {
+                    // Spent from here on, whatever the send reports: the computer may have read it.
+                    state.tokenSpent = true
+                    state.deadline = clock.now().addingReportingOverflow(timing.pendingLifetime).partialValue
+                    try save(state)
                 }
+                try await stream.send(line)
                 while let line = try await receive(stream) {
                     let message: MeshEnrollWire.Message
                     do { message = try MeshEnrollWire.decode(line) } catch {
@@ -120,26 +137,33 @@ nonisolated final class MeshEnrollClient: Sendable {
                     }
                     switch message {
                     case let .pending(memberID, expiresAt):
-                        guard memberID == request.memberID else {
+                        guard memberID == state.request.memberID else {
                             throw Failure.protocolError("join_pending names \(memberID), not this device")
                         }
-                        deadline = expiresAt
+                        if expiresAt != state.deadline {
+                            state.deadline = expiresAt
+                            try save(state)
+                        }
                         failures = 0
-                        onEvent(.pending(expiresAt: expiresAt, fingerprint: request.fingerprint))
+                        onEvent(.pending(expiresAt: expiresAt, fingerprint: state.request.fingerprint))
                     case let .approved(bundle):
                         let enrollment: MeshEnrollment
-                        switch MeshCertificates.verifyBundle(bundle, invite: invite, request: request, now: clock.now()) {
+                        switch MeshCertificates.verifyBundle(bundle, invite: invite, request: state.request, now: clock.now()) {
                         case let .success(checked): enrollment = checked
                         case let .failure(failure): throw Failure.bundle(failure)
                         }
                         do { try await store(enrollment) } catch { throw Failure.store(String(describing: error)) }
+                        try? stateStore.clear()
                         // Best effort: the enrolment is stored either way. Unacknowledged, the
                         // computer drops the bundle when the pending entry expires.
                         try? await stream.send(MeshEnrollWire.receivedLine)
                         return .approved(enrollment)
                     case let .refused(refusal):
-                        return .refused(refusal)
+                        try? stateStore.clear()
+                        try? await stream.send(MeshEnrollWire.receivedLine)
+                        return .refused(MeshJoinRefusal(reason: refusal.reason, onRedial: redial))
                     case .expired:
+                        try? stateStore.clear()
                         return .expired
                     }
                 }
@@ -151,7 +175,7 @@ nonisolated final class MeshEnrollClient: Sendable {
             } catch {
                 lastError = String(describing: error)
             }
-            let step = timing.backoff[min(failures, timing.backoff.count - 1)]
+            let step = timing.backoff.isEmpty ? 1 : timing.backoff[min(failures, timing.backoff.count - 1)]
             let delay = step / 2 + Double.random(in: 0...(step / 2))
             failures += 1
             onEvent(.waiting(seconds: delay))
@@ -159,20 +183,118 @@ nonisolated final class MeshEnrollClient: Sendable {
         }
     }
 
+    /// The saved state when it is this invite's, else a new request for it, saved before any dial.
+    private func startOrResume() throws -> MeshEnrollState {
+        let saved: MeshEnrollState?
+        do { saved = try stateStore.load() } catch { throw Failure.state(String(describing: error)) }
+        let scanned = invite.encode()
+        if let saved, saved.invite == scanned { return saved }
+        var nonce = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, nonce.count, &nonce) == errSecSuccess else {
+            throw Failure.request("no randomness")
+        }
+        let request: MeshSignedJoinRequest
+        do {
+            request = try signer.signedJoinRequest(name: name, issuedAt: clock.now(), nonce: Data(nonce))
+        } catch {
+            throw Failure.request(String(describing: error))
+        }
+        // A new invite replaces whatever enrolment was saved before it.
+        let state = MeshEnrollState(invite: scanned, name: name, request: request, tokenSpent: false, deadline: invite.expiresAt)
+        try save(state)
+        return state
+    }
+
+    private func save(_ state: MeshEnrollState) throws {
+        do { try stateStore.save(state) } catch { throw Failure.state(String(describing: error)) }
+    }
+
     /// The next line, or nil when the computer closed the stream or went quiet for longer than a
-    /// keep-alive allows (the stream is then closed).
+    /// keep-alive allows. Either way, and on cancellation, the stream is closed so the read ends
+    /// at once.
     private func receive(_ stream: any MeshEnrollStream) async throws -> Data? {
         let timeout = timing.keepAliveTimeout, clock = clock
-        return try await withThrowingTaskGroup(of: Data?.self) { group in
-            group.addTask { try await stream.receiveLine() }
-            group.addTask {
-                try await clock.sleep(seconds: timeout)
-                stream.close()
-                return nil
+        return try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: Data?.self) { group in
+                group.addTask { try await stream.receiveLine() }
+                group.addTask {
+                    try await clock.sleep(seconds: timeout)
+                    stream.close()
+                    return nil
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? nil
             }
-            defer { group.cancelAll() }
-            return try await group.next() ?? nil
+        } onCancel: {
+            stream.close()
         }
+    }
+}
+
+// MARK: - Enrolment state
+
+/// What a device keeps while a join is in flight, so any later run redials with the same request
+/// and no token (ruling 22): the invite it scanned, the signed request exactly as sent, whether
+/// the token was spent, and when the computer drops the entry.
+nonisolated struct MeshEnrollState: Codable, Equatable, Sendable {
+    /// The invite's payload (`MeshInvite.encode()`).
+    var invite: String
+    var name: String
+    var request: MeshSignedJoinRequest
+    /// The token's line was handed to a connection; every dial since carries no token.
+    var tokenSpent: Bool
+    /// Unix seconds: the invite's expiry until the token is spent, then the pending entry's.
+    var deadline: Int64
+}
+
+/// Where `MeshEnrollState` lives between runs.
+nonisolated protocol MeshEnrollStateStore: Sendable {
+    func load() throws -> MeshEnrollState?
+    func save(_ state: MeshEnrollState) throws
+    func clear() throws
+}
+
+/// The enrolment state in the keychain: this device only, readable after the first unlock so a
+/// redial can run in the background. It holds the invite's token, spent or not, so it never
+/// syncs or leaves the device.
+nonisolated struct KeychainEnrollStateStore: MeshEnrollStateStore {
+    var service = "dev.purepoint.mesh.enroll"
+    var account = "pending"
+
+    enum Failure: Error, Equatable { case status(OSStatus), unreadable }
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+         kSecAttrAccount as String: account, kSecUseDataProtectionKeychain as String: true]
+    }
+
+    func load() throws -> MeshEnrollState? {
+        var query = query
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw Failure.status(status) }
+        guard let data = item as? Data else { throw Failure.unreadable }
+        return try JSONDecoder().decode(MeshEnrollState.self, from: data)
+    }
+
+    func save(_ state: MeshEnrollState) throws {
+        let data = try JSONEncoder().encode(state)
+        let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if update == errSecSuccess { return }
+        guard update == errSecItemNotFound else { throw Failure.status(update) }
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else { throw Failure.status(status) }
+    }
+
+    func clear() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.status(status) }
     }
 }
 
@@ -200,7 +322,11 @@ nonisolated protocol MeshEnrollClock: Sendable {
 
 nonisolated struct SystemEnrollClock: MeshEnrollClock {
     func now() -> Int64 { Int64(Date().timeIntervalSince1970) }
-    func sleep(seconds: Double) async throws { try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000)) }
+    func sleep(seconds: Double) async throws {
+        // Clamped to a day, so no value (NaN or a huge one) can trap in the conversion.
+        let bounded = seconds.isFinite ? min(max(0, seconds), 86_400) : 0
+        try await Task.sleep(nanoseconds: UInt64(bounded * 1_000_000_000))
+    }
 }
 
 // MARK: - Network.framework
@@ -289,6 +415,9 @@ private nonisolated final class RouteRace: @unchecked Sendable {
     private var hubStarted = false
     private var lastError: Error = NetworkEnrollTransport.Failure.noRoute
     private var finished = false
+    /// The result when the race ended before `run` stored its continuation: a cancel that came
+    /// first (an already-cancelled task runs `onCancel` before the operation).
+    private var early: Result<any MeshEnrollStream, Error>?
 
     init(transport: NetworkEnrollTransport, invite: MeshInvite, now: Int64) {
         self.transport = transport
@@ -299,6 +428,9 @@ private nonisolated final class RouteRace: @unchecked Sendable {
     func run(direct: [(host: String, port: UInt16)], hub: [(host: String, port: UInt16)]) async throws -> any MeshEnrollStream {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
+                if finished {
+                    return continuation.resume(with: early ?? .failure(CancellationError()))
+                }
                 self.continuation = continuation
                 pendingDirect = direct
                 pendingHub = hub
@@ -336,8 +468,10 @@ private nonisolated final class RouteRace: @unchecked Sendable {
     private func dial(_ route: (host: String, port: UInt16), hub: Bool) {
         let attempt = Attempt()
         let parameters = transport.parameters(invite: invite, now: now) { attempt.refuse($0) }
-        let connection = NWConnection(host: NWEndpoint.Host(route.host), port: NWEndpoint.Port(rawValue: route.port)!,
-                                      using: parameters)
+        guard let port = NWEndpoint.Port(rawValue: route.port) else {
+            return lost(nil, hub: hub, error: NetworkEnrollTransport.Failure.failed("port \(route.port)"))
+        }
+        let connection = NWConnection(host: NWEndpoint.Host(route.host), port: port, using: parameters)
         connections.append(connection)
         queue.asyncAfter(deadline: .now() + transport.connectTimeout) { [self] in
             guard attempt.settle() else { return }
@@ -381,9 +515,11 @@ private nonisolated final class RouteRace: @unchecked Sendable {
         finish(.success(LineStream(connection: connection, queue: queue)))
     }
 
-    private func lost(_ connection: NWConnection, hub: Bool, error: Error) {
-        connection.cancel()
-        connections.removeAll { $0 === connection }
+    private func lost(_ connection: NWConnection?, hub: Bool, error: Error) {
+        if let connection {
+            connection.cancel()
+            connections.removeAll { $0 === connection }
+        }
         lastError = error
         if hub {
             hubLive = false
@@ -407,8 +543,12 @@ private nonisolated final class RouteRace: @unchecked Sendable {
         finished = true
         connections.forEach { $0.cancel() }
         connections = []
-        continuation?.resume(with: result)
-        continuation = nil
+        guard let continuation else {
+            early = result
+            return
+        }
+        continuation.resume(with: result)
+        self.continuation = nil
     }
 }
 
