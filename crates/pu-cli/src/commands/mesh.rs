@@ -129,6 +129,11 @@ pub enum MeshAction {
         #[command(subcommand)]
         action: AdminAction,
     },
+    /// Phones and tablets: invites and an admin's approvals (C46)
+    Device {
+        #[command(subcommand)]
+        action: DeviceAction,
+    },
     /// Become an admin from the paper recovery key (one line on stdin, not
     /// echoed on a terminal)
     Recover {
@@ -229,6 +234,42 @@ pub enum PolicyAction {
         file: Option<PathBuf>,
         #[arg(long)]
         stdin: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DeviceAction {
+    /// Show a single-use invite for a phone or tablet to scan (5 minutes)
+    Invite {
+        #[arg(long)]
+        json: bool,
+    },
+    /// The device joins waiting for an admin
+    Pending {
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: add a pending device to the mesh
+    Approve {
+        /// The device's member ID (`d-…`)
+        member: String,
+        /// What it may do: view (the default), control or manage
+        #[arg(long, value_parser = ["view", "control", "manage"], conflicts_with = "ops")]
+        preset: Option<String>,
+        /// Operation names instead of a preset, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        ops: Option<Vec<String>>,
+        /// The computer it may use (a member ID); every computer by default
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: refuse a pending device
+    Refuse {
+        member: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -527,6 +568,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 print_policy(&reply, false)
             }
         },
+        MeshAction::Device { action } => device(socket, action).await,
         MeshAction::Admin { action } => match action {
             AdminAction::Add { ssh, json } => {
                 // The root key comes from the daemon, never from disk
@@ -838,6 +880,70 @@ fn print_summary(mesh: &MeshSummary) {
         if mesh.admin { " (admin)" } else { "" }
     );
     println!("  policy version    {}", mesh.policy_version);
+}
+
+async fn device(socket: &Path, action: DeviceAction) -> Result<(), CliError> {
+    let print_pending = |reply: &Response, json: bool| -> Result<(), CliError> {
+        if json {
+            return print_json(reply);
+        }
+        match reply {
+            Response::MeshDevicePendingResult { pending } if pending.is_empty() => {
+                println!("No device is waiting");
+            }
+            Response::MeshDevicePendingResult { pending } => {
+                for device in pending {
+                    println!("{}  {}  via {}", device.member_id, device.name, device.via);
+                }
+            }
+            other => return unexpected(other.clone()),
+        }
+        Ok(())
+    };
+    match action {
+        DeviceAction::Invite { json } => {
+            let reply = send(socket, Request::MeshDeviceInvite, json).await?;
+            if json {
+                return print_json(&reply);
+            }
+            let Response::MeshDeviceInviteResult { payload, .. } = reply else {
+                return unexpected(reply);
+            };
+            let (qr, _) = crate::phone::render_qr(&payload)?;
+            println!("{qr}");
+            println!("Scan it in PurePoint on the phone or tablet within 5 minutes.");
+            println!("Then approve it on an admin: pu mesh device approve <d-…>");
+            Ok(())
+        }
+        DeviceAction::Pending { json } => {
+            let reply = send(socket, Request::MeshDevicePending, json).await?;
+            print_pending(&reply, json)
+        }
+        DeviceAction::Approve {
+            member,
+            preset,
+            ops,
+            to,
+            json,
+        } => {
+            let reply = send(
+                socket,
+                Request::MeshDeviceApprove {
+                    member,
+                    preset,
+                    ops,
+                    to,
+                },
+                json,
+            )
+            .await?;
+            print_policy(&reply, json)
+        }
+        DeviceAction::Refuse { member, json } => {
+            let reply = send(socket, Request::MeshDeviceRefuse { member }, json).await?;
+            print_pending(&reply, json)
+        }
+    }
 }
 
 fn print_policy(reply: &Response, json: bool) -> Result<(), CliError> {

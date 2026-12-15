@@ -4,4 +4,13 @@ import type { MeshJoinRequest } from './MeshJoinRequest';
 /**
  * A join request with the member key's signature (base64 ASN.1 DER).
  */
-export type SignedJoinRequest = { request: MeshJoinRequest; sig: string };
+export type SignedJoinRequest = {
+  request: MeshJoinRequest;
+  sig: string;
+  /**
+   * B2 (ruling 20): the Secure Enclave key's signature over the same
+   * bytes, its proof of possession. Present exactly when
+   * `request.se_spki_der_b64` is.
+   */
+  se_sig?: string;
+};

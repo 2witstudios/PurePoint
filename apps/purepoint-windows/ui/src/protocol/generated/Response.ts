@@ -24,6 +24,7 @@ import type { MeshHubStatus } from './MeshHubStatus';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
 import type { PeerHint } from './PeerHint';
+import type { PendingDevice } from './PendingDevice';
 import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
@@ -427,6 +428,9 @@ export type Response =
        */
       unbound_machine_sockets?: Array<UnboundMachineSocket>;
     }
+  | { type: 'mesh_device_invite_result'; payload: string; expires_at: number }
+  | { type: 'mesh_device_pending_result'; pending: Array<PendingDevice> }
+  | { type: 'mesh_join_claim_result'; request: SignedJoinRequest }
   | {
       type: 'mesh_effective_grants_result';
       member_id: string;

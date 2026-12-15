@@ -6,6 +6,7 @@
 
 pub mod discovery;
 pub mod edge;
+pub mod enroll;
 #[cfg(test)]
 mod hostile_hub_tests;
 pub mod hub;
@@ -42,6 +43,8 @@ pub struct Identity {
 pub(crate) struct EdgeState {
     pub identity: Identity,
     pub server: std::sync::Arc<rustls::ServerConfig>,
+    /// `pu-enroll/1`'s configuration (C46).
+    pub enrol: std::sync::Arc<rustls::ServerConfig>,
     pub expires_at: i64,
     /// The verified policy in force, read with the identity and kept until
     /// the mesh state changes: the front door and the hub read it from

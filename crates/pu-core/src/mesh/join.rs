@@ -32,6 +32,14 @@ pub struct MeshJoinRequest {
     pub nonce: String,
     /// Unix seconds.
     pub issued_at: i64,
+    /// A device whose Secure Enclave key can sign but can't be its TLS
+    /// identity (Rev 2.8.5 ruling 20, outcome B2): that key's
+    /// SubjectPublicKeyInfo, while `spki_der_b64` is the keychain TLS key.
+    /// The member ID then derives from this key. Left out otherwise, so a
+    /// request without it signs the same bytes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub se_spki_der_b64: Option<String>,
 }
 
 /// A join request with the member key's signature (base64 ASN.1 DER).
@@ -40,6 +48,12 @@ pub struct MeshJoinRequest {
 pub struct SignedJoinRequest {
     pub request: MeshJoinRequest,
     pub sig: String,
+    /// B2 (ruling 20): the Secure Enclave key's signature over the same
+    /// bytes, its proof of possession. Present exactly when
+    /// `request.se_spki_der_b64` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub se_sig: Option<String>,
 }
 
 /// What the admin returns: the member's certificate, the root to pin and the
@@ -107,6 +121,7 @@ impl MeshJoinRequest {
             spki_der_b64: b64().encode(spki),
             nonce: b64().encode(nonce),
             issued_at: now,
+            se_spki_der_b64: None,
         })
     }
 
@@ -124,6 +139,7 @@ impl MeshJoinRequest {
         Ok(SignedJoinRequest {
             request: self,
             sig: b64().encode(sig),
+            se_sig: None,
         })
     }
 }
@@ -132,24 +148,60 @@ impl SignedJoinRequest {
     /// The request and its key, if the ID is the key's, the signature holds
     /// and it was issued within ±10 minutes of `now`.
     pub fn verify(&self, now: i64) -> Result<(MeshJoinRequest, Vec<u8>), MeshError> {
-        let request = &self.request;
-        let spki = b64().decode(&request.spki_der_b64).map_err(request_error)?;
-        let point =
-            p256_point(&spki).ok_or_else(|| MeshError::Request("not a P-256 public key".into()))?;
-        if member_id_from_spki(request.kind, &spki) != request.member_id {
-            return Err(MeshError::Request(
-                "the member ID is not derived from its key".into(),
-            ));
-        }
-        let sig = b64().decode(&self.sig).map_err(request_error)?;
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
-            .verify(&request.signed_bytes()?, &sig)
-            .map_err(|_| MeshError::Request("the signature does not verify".into()))?;
-        if (request.issued_at - now).abs() > SKEW_SECONDS {
+        let verified = self.verify_key()?;
+        if (self.request.issued_at - now).abs() > SKEW_SECONDS {
             return Err(MeshError::Request(
                 "issued more than 10 minutes from this computer's clock".into(),
             ));
         }
+        Ok(verified)
+    }
+
+    /// [`Self::verify`] without the clock: the ID, every signature and the
+    /// name. A device join is checked against the clock when it arrives,
+    /// and its proof again when an admin approves it, up to a day later
+    /// (C46).
+    pub fn verify_key(&self) -> Result<(MeshJoinRequest, Vec<u8>), MeshError> {
+        let request = &self.request;
+        let spki = b64().decode(&request.spki_der_b64).map_err(request_error)?;
+        let point =
+            p256_point(&spki).ok_or_else(|| MeshError::Request("not a P-256 public key".into()))?;
+        let bytes = request.signed_bytes()?;
+        let check = |point: &[u8], sig: &str| {
+            let sig = b64().decode(sig).map_err(request_error)?;
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+                .verify(&bytes, &sig)
+                .map_err(|_| MeshError::Request("the signature does not verify".into()))
+        };
+        // B2 (ruling 20): the member ID is the Secure Enclave key's, and
+        // both keys prove possession over the same bytes.
+        let identity = match (&request.se_spki_der_b64, &self.se_sig) {
+            (None, None) => spki.clone(),
+            (Some(se_spki), Some(se_sig)) => {
+                if request.kind != MemberKind::Device {
+                    return Err(MeshError::Request(
+                        "only a device joins with a Secure Enclave key beside its TLS key".into(),
+                    ));
+                }
+                let se_spki = b64().decode(se_spki).map_err(request_error)?;
+                let se_point = p256_point(&se_spki).ok_or_else(|| {
+                    MeshError::Request("the Secure Enclave key is not a P-256 public key".into())
+                })?;
+                check(se_point, se_sig)?;
+                se_spki
+            }
+            _ => {
+                return Err(MeshError::Request(
+                    "a Secure Enclave key and its signature come together".into(),
+                ));
+            }
+        };
+        if member_id_from_spki(request.kind, &identity) != request.member_id {
+            return Err(MeshError::Request(
+                "the member ID is not derived from its key".into(),
+            ));
+        }
+        check(point, &self.sig)?;
         check_member_name(&request.name)?;
         Ok((request.clone(), spki))
     }
@@ -207,6 +259,81 @@ mod tests {
         let mut tampered = signed(&pair, request);
         tampered.request.name = "renamed".into();
         assert!(tampered.verify(0).is_err());
+    }
+
+    /// B2 (ruling 20): a device signs with both keys, and the member ID is
+    /// the Secure Enclave key's.
+    fn b2(
+        tls: &EcdsaKeyPair,
+        tls_spki: &[u8],
+        se: &EcdsaKeyPair,
+        se_spki: &[u8],
+    ) -> SignedJoinRequest {
+        let mut request = MeshJoinRequest::new(MemberKind::Device, "phone", tls_spki, 0).unwrap();
+        request.member_id = member_id_from_spki(MemberKind::Device, se_spki);
+        request.se_spki_der_b64 = Some(b64().encode(se_spki));
+        let bytes = request.signed_bytes().unwrap();
+        let sign = |pair: &EcdsaKeyPair| {
+            b64().encode(pair.sign(&SystemRandom::new(), &bytes).unwrap().as_ref())
+        };
+        SignedJoinRequest {
+            sig: sign(tls),
+            se_sig: Some(sign(se)),
+            request,
+        }
+    }
+
+    #[test]
+    fn given_a_secure_enclave_key_beside_the_tls_key_should_need_both_signatures() {
+        let (tls, tls_spki) = key();
+        let (se, se_spki) = key();
+        let signed = b2(&tls, &tls_spki, &se, &se_spki);
+        let (request, spki) = signed.verify(0).unwrap();
+        assert_eq!(spki, tls_spki, "the certificate is for the TLS key");
+        assert_eq!(
+            request.member_id,
+            member_id_from_spki(MemberKind::Device, &se_spki)
+        );
+
+        // The member ID must be the Secure Enclave key's, not the TLS key's.
+        let mut tls_id = signed.clone();
+        tls_id.request.member_id = member_id_from_spki(MemberKind::Device, &tls_spki);
+        assert!(tls_id.verify(0).is_err());
+        // Each signature is checked.
+        let (other, _) = key();
+        let forged = b2(&tls, &tls_spki, &other, &se_spki);
+        assert!(forged.verify(0).is_err(), "SE signature by another key");
+        let forged = b2(&other, &tls_spki, &se, &se_spki);
+        assert!(forged.verify(0).is_err(), "TLS signature by another key");
+        // The key and its signature come together.
+        let mut no_sig = signed.clone();
+        no_sig.se_sig = None;
+        assert!(no_sig.verify(0).is_err());
+        let mut no_key = signed.clone();
+        no_key.request.se_spki_der_b64 = None;
+        assert!(no_key.verify(0).is_err());
+        // Only a device.
+        let mut computer =
+            MeshJoinRequest::new(MemberKind::Computer, "mini", &tls_spki, 0).unwrap();
+        computer.member_id = member_id_from_spki(MemberKind::Computer, &se_spki);
+        computer.se_spki_der_b64 = Some(b64().encode(&se_spki));
+        let bytes = computer.signed_bytes().unwrap();
+        let computer = SignedJoinRequest {
+            sig: b64().encode(tls.sign(&SystemRandom::new(), &bytes).unwrap().as_ref()),
+            se_sig: Some(b64().encode(se.sign(&SystemRandom::new(), &bytes).unwrap().as_ref())),
+            request: computer,
+        };
+        assert!(computer.verify(0).is_err());
+    }
+
+    /// Outcome A's requests sign the bytes they always did: the B2 fields
+    /// are left out, not `null`.
+    #[test]
+    fn given_no_secure_enclave_key_should_leave_the_b2_fields_out() {
+        let (pair, spki) = key();
+        let request = MeshJoinRequest::new(MemberKind::Device, "phone", &spki, 0).unwrap();
+        let text = serde_json::to_string(&signed(&pair, request)).unwrap();
+        assert!(!text.contains("se_"), "{text}");
     }
 
     #[test]

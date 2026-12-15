@@ -39,7 +39,7 @@ use crate::engine_state::codes::{
 /// The TLS exporter label the splice key comes from (ruling 3).
 pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-pu-splice";
 /// The link's features: presence, policy hand-on, dial-back.
-pub const FEATURES: &[&str] = &["presence", "policy_push", "dial_back"];
+pub const FEATURES: &[&str] = &["presence", "policy_push", "dial_back", "join_pending"];
 /// Reported edge addresses kept per member (C36).
 pub const MAX_ADDRESSES: usize = 8;
 /// Waiting for the other side's `hub_hello`.
@@ -82,6 +82,17 @@ pub enum Control {
     /// it: this is no link, only one policy exchange before it closes
     /// (ruling 13, MESH-ISSUE.48).
     NotTheHub { policy_version: u64 },
+    /// A device join waiting for an admin (C46, Rev 2.8.5 ruling 23).
+    /// Member to hub: one it holds (`via` left out: the hub sets it to the
+    /// link's member). Hub to each linked admin: with `via`, the holder.
+    JoinPending {
+        member_id: String,
+        name: String,
+        at: i64,
+        expires_at: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
+    },
 }
 
 impl Control {
@@ -546,6 +557,8 @@ async fn serve_member(
     let (tx, mut rx) = mpsc::channel::<Control>(64);
     engine.mesh_link().up(&hub.member_id, address, key, tx);
     tracing::info!(hub = %hub.member_id, "linked to the mesh hub");
+    // Joins held here reach admins linked now (ruling 23).
+    engine.announce_held_joins();
     let mut changed = engine.mesh_changes();
     let mut reported = Vec::new();
     let my_version = |engine: &Engine| engine.mesh_policy_version().unwrap_or(0);
@@ -670,7 +683,18 @@ pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Op
             engine.dial_back(splice, source);
             None
         }
-        Control::HubHello { .. }
+        Control::JoinPending {
+            member_id,
+            name,
+            at,
+            expires_at,
+            via: Some(via),
+        } => {
+            engine.join_announced(&member_id, &name, at, expires_at, &via);
+            None
+        }
+        Control::JoinPending { via: None, .. }
+        | Control::HubHello { .. }
         | Control::PresenceUpdate { .. }
         | Control::DialBackRefused { .. }
         | Control::NotTheHub { .. } => None,
@@ -933,6 +957,15 @@ impl HubLinks {
         }
     }
 
+    /// Tell the linked members among `members` `control`.
+    pub fn send_to(&self, members: &[&str], control: &Control) {
+        for (member_id, link) in self.lock().iter() {
+            if members.contains(&member_id.as_str()) {
+                let _ = link.sender.try_send(control.clone());
+            }
+        }
+    }
+
     /// Tell every linked member `control`.
     pub fn broadcast(&self, control: &Control) {
         for link in self.lock().values() {
@@ -1150,6 +1183,29 @@ async fn serve_hub_control(
                     }
                     Control::DialBackRefused { splice, code } => {
                         engine.splice_refused(&splice, &code);
+                        None
+                    }
+                    // A join this member holds (ruling 23): to every linked
+                    // admin, and to the hub itself when it is one. The
+                    // holder is the link's member, never the line's word.
+                    Control::JoinPending { member_id, name, at, expires_at, .. } => {
+                        let relayed = Control::JoinPending {
+                            member_id: member_id.clone(),
+                            name: name.clone(),
+                            at,
+                            expires_at,
+                            via: Some(member.clone()),
+                        };
+                        if let Some(policy) = engine.mesh_policy() {
+                            let admins: Vec<&str> = policy
+                                .members
+                                .iter()
+                                .filter(|m| m.admin && m.id != member)
+                                .map(|m| m.id.as_str())
+                                .collect();
+                            links.send_to(&admins, &relayed);
+                        }
+                        engine.join_announced(&member_id, &name, at, expires_at, &member);
                         None
                     }
                     _ => None,

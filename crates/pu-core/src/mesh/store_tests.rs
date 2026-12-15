@@ -846,3 +846,178 @@ fn given_a_batch_of_audit_lines_should_append_them_in_order() {
         "1 first\n2 second\n3 third\n"
     );
 }
+
+impl Computer {
+    /// A device's join request, signed by this key.
+    fn device_request(&self, name: &str) -> SignedJoinRequest {
+        MeshJoinRequest::new(MemberKind::Device, name, &self.spki, now())
+            .unwrap()
+            .sign(|bytes| {
+                self.key
+                    .sign(&SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            })
+            .unwrap()
+    }
+}
+
+fn pending_for(request: &SignedJoinRequest, via: &str, at: i64) -> PendingJoin {
+    PendingJoin::new(serde_json::to_string(request).unwrap(), request, via, at)
+}
+
+/// C46: a computer holds at most 16 open joins for a day each; the same
+/// request again is no change, another one for the member is refused, and
+/// the first decision wins.
+#[test]
+fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision() {
+    let (_admin, member, _) = mesh();
+    let store = &member.store;
+    let t = now();
+    let phone = computer().device_request("phone");
+    let entry = pending_for(&phone, "m-holder", t);
+    assert_eq!(store.pending_add(&entry, t).unwrap(), Ok(()));
+    assert_eq!(
+        store.pending_add(&entry, t).unwrap(),
+        Ok(()),
+        "the same again"
+    );
+    let mut other = entry.clone();
+    other.request_json = serde_json::to_string(&computer().device_request("phone")).unwrap();
+    assert_eq!(
+        store.pending_add(&other, t).unwrap(),
+        Err(PendingRefusal::Different)
+    );
+    for n in 1..PENDING_MAX {
+        let device = computer().device_request(&format!("phone{n}"));
+        assert_eq!(
+            store
+                .pending_add(&pending_for(&device, "m-holder", t), t)
+                .unwrap(),
+            Ok(())
+        );
+    }
+    let extra = computer().device_request("extra");
+    assert_eq!(
+        store
+            .pending_add(&pending_for(&extra, "m-holder", t), t)
+            .unwrap(),
+        Err(PendingRefusal::Full)
+    );
+    assert_eq!(store.pending_open(t).unwrap().len(), PENDING_MAX);
+
+    // The first decision wins; a decided entry no longer counts as open.
+    let id = &entry.member_id;
+    assert!(
+        store
+            .pending_decide(id, PendingOutcome::Refused, t)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .pending_decide(id, PendingOutcome::Refused, t)
+            .unwrap()
+    );
+    assert_eq!(
+        store.pending_get(id, t).unwrap().unwrap().outcome,
+        Some(PendingOutcome::Refused)
+    );
+    assert_eq!(store.pending_open(t).unwrap().len(), PENDING_MAX - 1);
+    assert_eq!(
+        store
+            .pending_add(&pending_for(&extra, "m-holder", t), t)
+            .unwrap(),
+        Ok(())
+    );
+
+    // Expired after a day, and swept.
+    let later = t + PENDING_TTL;
+    assert!(store.pending_get(id, later).unwrap().is_none());
+    assert!(store.pending_open(later).unwrap().is_empty());
+    store.pending_sweep(later).unwrap();
+    assert_eq!(
+        std::fs::read_dir(store.dir().join("pending"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn given_a_pending_join_should_be_private_and_go_with_leave() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_admin, member, _) = mesh();
+    let store = &member.store;
+    let phone = computer().device_request("phone");
+    let entry = pending_for(&phone, "m-holder", now());
+    store.pending_add(&entry, now()).unwrap().unwrap();
+    let dir = store.dir().join("pending");
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let file = dir.join(format!("{}.json", entry.member_id));
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    store.leave(false, now()).unwrap();
+    assert!(!dir.exists());
+}
+
+/// C46: an approval signs the device's certificate and its preset's grants
+/// in one version; only a device, only grants from it, and not B2 yet.
+#[test]
+fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
+    let (admin, member, _) = mesh();
+    let device = computer();
+    let request = device.device_request("phone");
+    let id = request.request.member_id.clone();
+    let grant = |from: &str| Grant {
+        from: from.into(),
+        to: "*computers".into(),
+        ops: vec!["status".into()],
+        projects: None,
+        expires_at: None,
+    };
+    let before = admin.store.policy().unwrap().unwrap().version;
+    // Approved hours after it was asked (a join waits up to a day): only
+    // the proof is checked again, not the ±10 minutes.
+    let (bundle, entry) = admin
+        .store
+        .approve_device(&request, vec![grant(&id)], now() + 6 * 3600)
+        .unwrap();
+    assert_eq!(entry.kind, MemberKind::Device);
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert_eq!(policy.version, before + 1);
+    assert!(policy.members.iter().any(|m| m.id == id));
+    assert!(policy.grants.contains(&grant(&id)));
+    assert_eq!(
+        member.store.apply(&bundle.policy_envelope).unwrap().version,
+        before + 1
+    );
+
+    assert!(
+        admin
+            .store
+            .approve_device(&computer().request("mini"), vec![], now())
+            .is_err()
+    );
+    assert!(
+        admin
+            .store
+            .approve_device(
+                &computer().device_request("tablet"),
+                vec![grant("m-other")],
+                now()
+            )
+            .is_err()
+    );
+    assert!(
+        member
+            .store
+            .approve_device(&computer().device_request("pad"), vec![], now())
+            .is_err()
+    );
+}

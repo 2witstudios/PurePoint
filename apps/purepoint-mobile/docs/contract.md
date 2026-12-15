@@ -285,3 +285,19 @@ Events: `browser.frame {streamId, seq, data (base64 JPEG), width, height}`, `bro
 - Permission: dropping to View hands any tab this socket drives back to agents; dropping to Off closes the streams with "Terminal permission removed". A closed socket leaves its streams without handing back; the daemon hands the tab back when its last viewer leaves.
 - An older daemon that does not know `browser_attach` gets "Update PurePoint on that computer to view its browser".
 - `workspace.layout` also accepts `workspaceId` with no `agentId`, for a saved workspace that holds only browser tabs. Browser tabs in a layout carry `browserTab` and `url`; saved-workspace summaries carry `browserTabs`.
+
+## Mesh device enrolment, `pu-enroll/1` (Hub mesh C46, Rev 2.8.5)
+
+A phone or tablet joins a mesh by scanning an invite that any computer in it shows (`pu mesh device invite`, or Devices), and an admin approves it. The daemon side is DAEMON-017; this is the wire the app speaks.
+
+- **Invite.** The QR holds the invite JSON (`pu_core::mesh::invite`, checked against `docs/reference/fixtures/mesh-invite/invites.json`): `mesh_id`, `root_sha256`, `computer` (its member ID), `name`, `endpoints`, `hub`, a single-use `token` and `expires_at` (at most 5 minutes). A newer invite replaces the last.
+- **Dial.** TCP to one of `endpoints`, or to a `hub` address (the hub splices by SNI and never sees inside). TLS 1.3, SNI `<computer>.mesh.pu`, ALPN exactly `pu-enroll/1`, no client certificate. The computer offers `pu-enroll/1` only while its invite lives; otherwise the handshake ends with `no_application_protocol`. Too many attempts from one source (5 a minute, before TLS) or 4 in flight close the connection before TLS.
+- **Trust** (Rev 2.8.5 ruling 27). The server sends the chain `[member_cert, root_cert]`. The device hashes the presented root (SHA-256 of its DER, lowercase hex) and compares it to `root_sha256`, then checks that the member certificate chains to that root with both EKUs, carries the URI `pu://<mesh>/computer/<id>`, has an SPKI-derived ID equal to `computer`, is valid within A2's leeway, and that the root's `x-` ID equals `mesh_id` (`pu_core::mesh::root::verify_member` is the reference).
+- **Request.** One line within 10 s, at most 64 KiB: `{"type":"enroll","token":"…","request":SignedJoinRequest}` with `kind: "device"`, a P-256 key and a name that is a valid roster name (not `local`, no `:` or whitespace). Outcome A: the Secure Enclave key is the TLS key, and `se_spki_der_b64`/`se_sig` are left out. Outcome B2 adds both (the member ID then derives from the Secure Enclave key); C46 refuses B2 until C45 lands.
+- **Answers,** one JSON line each:
+  - `{"type":"join_pending","member_id","expires_at"}`, again every 30 s;
+  - `{"type":"join_approved","member_cert_pem","root_cert_pem","policy_envelope"}`, the end of enrolment;
+  - `{"type":"join_refused","reason"}`, where `reason` is `malformed`, `token` (no live invite, a wrong, spent or replaced token, or a redial that matches nothing), `proof`, `time` (more than 10 minutes from the computer's clock), `name`, `kind`, `revoked`, `member` (in the roster already, or another request for this key is held), `full` (16 joins wait already) or `refused` (an admin said no);
+  - `{"type":"join_expired"}`, after 24 h with no decision.
+  The computer then closes. After 10 minutes of `join_pending` it closes too.
+- **Redial.** The token is spent on its first use, even if a later check fails. To wait again, redial the same computer and send `{"type":"enroll","request":…}` with no `token` key at all and the *same* request: it matches the held join only if its canonical form (RFC 8785) is identical, so keep the signed request exactly as first sent.

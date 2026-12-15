@@ -45,5 +45,9 @@ path = "src/bin/point_guard_lock.rs"
 
 [dev-dependencies]
 pu-engine = { path = "../pu-engine" }
+# C49 step 3's test device: a `pu-enroll/1` client (already built for the engine).
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio = { workspace = true, features = ["io-std", "test-util"] }
 tempfile = "3"
