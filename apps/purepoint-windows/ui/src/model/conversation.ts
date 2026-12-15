@@ -19,8 +19,26 @@ import type {
   Turn,
 } from '../protocol';
 
-export function senderLabel(sender: Sender | undefined): string | undefined {
+/** Mesh member ID to computer name, from the daemon's mesh roster (policy members). */
+export type MeshMemberNames = ReadonlyMap<string, string>;
+
+/**
+ * A user message's caption: who sent it, or undefined for the user's own. A message from another
+ * mesh computer (P3 ruling 11) reads "from <computer>": its roster name when known, else the member
+ * ID its daemon verified; the caller's claimed id and name are not shown
+ * (docs/reference/fixtures/sender-labels).
+ */
+export function senderLabel(
+  sender: Sender | null | undefined,
+  meshMemberNames?: MeshMemberNames,
+): string | undefined {
   switch (sender?.source) {
+    case 'mesh_peer': {
+      const machine = sender.machine;
+      if (machine === undefined || machine === '') return 'from another computer';
+      const name = meshMemberNames?.get(machine);
+      return `from ${name === undefined || name === '' ? machine : name}`;
+    }
     case 'managed_agent':
       return sender.name ?? sender.id;
     case 'unresolved_agent':
@@ -32,6 +50,24 @@ export function senderLabel(sender: Sender | undefined): string | undefined {
     default:
       return undefined;
   }
+}
+
+/** A queued message's sender: "You" for the app's own, "Unattributed" when nobody is named. */
+export function queuedSenderLabel(
+  sender: Sender | null | undefined,
+  meshMemberNames?: MeshMemberNames,
+): string {
+  if (sender?.source === 'ui') return 'You';
+  return senderLabel(sender, meshMemberNames) ?? 'Unattributed';
+}
+
+/** The mesh computers that sent these messages, sorted, for loading their names. */
+export function meshPeerMachines(senders: Iterable<Sender | null | undefined>): readonly string[] {
+  const machines = new Set<string>();
+  for (const sender of senders) {
+    if (sender?.source === 'mesh_peer' && sender.machine) machines.add(sender.machine);
+  }
+  return [...machines].sort();
 }
 
 export function deliveryLabel(delivery: Delivery | undefined): string | undefined {

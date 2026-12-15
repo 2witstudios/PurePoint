@@ -179,6 +179,8 @@ nonisolated enum DaemonRequest: Encodable {
     case channelEdit(projectRoot: String, messageId: String, text: String)
     case channelReact(projectRoot: String, messageId: String, active: Bool)
     case health
+    /// The mesh this daemon belongs to and its roster (`mesh_status`).
+    case meshStatus
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
     case addGitProject(projectRoot: String, scope: String)
@@ -378,6 +380,8 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(active, forKey: .key("active"))
         case .health:
             try container.encode("health", forKey: .key("type"))
+        case .meshStatus:
+            try container.encode("mesh_status", forKey: .key("type"))
         case .openMachineHome:
             try container.encode("open_machine_home", forKey: .key("type"))
         case .spawnMachineHome(let scope, let requestId, let launch):
@@ -816,6 +820,8 @@ nonisolated enum DaemonResponse: Decodable {
     case channelHistory(ChannelHistory)
     case channelMessage(ChannelMutation)
     case healthReport(pid: Int, uptimeSeconds: Int, protocolVersion: Int, agentCount: Int)
+    /// `mesh_result`, read only for its roster: member ID to computer name (none outside a mesh).
+    case meshResult(memberNames: [String: String])
     case machineHome(MachineHomeInfo)
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
@@ -1089,6 +1095,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "conversation_sent":
             let p = try ConversationSentPayload(from: decoder)
             self = .conversationSent(agentId: p.agentId, turnId: p.turnId)
+        case "mesh_result":
+            self = .meshResult(memberNames: try MeshResultPayload(from: decoder).memberNames)
         case "ok":
             self = .ok
         case "shutting_down":
@@ -1773,5 +1781,19 @@ private nonisolated struct PtySizePayload: Decodable {
     enum CodingKeys: String, CodingKey {
         case cols, rows
         case ownerClientId = "owner_client_id"
+    }
+}
+
+/// The roster in a `mesh_result` (its policy's members); the rest is not read here.
+nonisolated private struct MeshResultPayload: Decodable {
+    private struct Policy: Decodable { let members: [Member]? }
+    private struct Member: Decodable { let id: String; let name: String }
+    private enum CodingKeys: String, CodingKey { case policy }
+    let memberNames: [String: String]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let members = ((try? c.decodeIfPresent(Policy.self, forKey: .policy)) ?? nil)?.members ?? []
+        memberNames = Dictionary(members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 }

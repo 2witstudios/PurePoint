@@ -54,6 +54,7 @@ import type { PaletteFileEntry } from '../../model/commandPalette.ts';
 import {
   agentProductName,
   isConversationRunning,
+  meshPeerMachines,
   steeringActionLabel,
 } from '../../model/conversation.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
@@ -114,6 +115,7 @@ import {
 } from './AgentChatTranscript.tsx';
 import { useAnnouncer, useNow } from './agentChatParts.tsx';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
+import { useMeshMemberNames } from './useMeshMemberNames.ts';
 import './agentChat.css';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
@@ -339,6 +341,15 @@ export function AgentChatView({
   const { snapshot } = conversation;
   const { announce, region: announcements } = useAnnouncer();
   const items = useMemo(() => snapshot?.items ?? [], [snapshot?.items]);
+  const meshMachines = useMemo(
+    () =>
+      meshPeerMachines([
+        ...items.map((item) => (item.type === 'user_message' ? item.sender : undefined)),
+        ...(snapshot?.queued ?? []).map((message) => message.sender),
+      ]),
+    [items, snapshot?.queued],
+  );
+  const meshMemberNames = useMeshMemberNames(client, meshMachines);
   const requests = snapshot?.requests ?? [];
   const capabilities = snapshot?.capabilities;
   const session = snapshot?.session;
@@ -802,6 +813,7 @@ export function AgentChatView({
   const context: TranscriptContext = {
     agentName: agent,
     agentNames: host.agentNames,
+    meshMemberNames,
     turn: snapshot?.turn,
     deliveriesByMessage: Object.fromEntries(
       Object.values(snapshot?.deliveries ?? {}).map((delivery) => [delivery.message_id, delivery]),
@@ -864,6 +876,7 @@ export function AgentChatView({
         running && snapshot?.thread.driver === 'codex' ? CODEX_AFTER_TURN : undefined
       }
       queued={snapshot?.queued ?? []}
+      meshMemberNames={meshMemberNames}
       deliveriesByMessage={context.deliveriesByMessage}
       queuedSteerLabel={steerLabel === 'Interrupt and send next' ? steerLabel : 'Send now'}
       steering={
