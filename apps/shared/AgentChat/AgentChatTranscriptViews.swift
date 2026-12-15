@@ -712,6 +712,19 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
 // MARK: - Messages
 
 /// The person's message: a right-aligned bubble at most 80% of the column (REQ-CHATUI-003).
+private struct AgentChatMeshMemberNamesKey: EnvironmentKey {
+    static let defaultValue: [String: String] = [:]
+}
+
+extension EnvironmentValues {
+    /// Mesh member ID to computer name, for messages from another computer ("from Studio").
+    /// Hosts that know the mesh roster set it; without it the label shows the member ID.
+    var agentChatMeshMemberNames: [String: String] {
+        get { self[AgentChatMeshMemberNamesKey.self] }
+        set { self[AgentChatMeshMemberNamesKey.self] = newValue }
+    }
+}
+
 struct AgentChatUserBubble: View {
     let item: ConversationItem
     var delivery: ConversationDelivery? = nil
@@ -724,6 +737,7 @@ struct AgentChatUserBubble: View {
     var onFork: (AgentChatForkFromHere) -> Void = { _ in }
 
     @State private var hovering = false
+    @Environment(\.agentChatMeshMemberNames) private var meshMemberNames
     @FocusState private var rewindFocused: Bool
     @FocusState private var forkFocused: Bool
 
@@ -744,7 +758,7 @@ struct AgentChatUserBubble: View {
         let layout = AgentChatTrailingFraction(fraction: 0.8)
         layout {
             VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
-                if let sender = item.sender?.label {
+                if let sender = item.sender?.label(meshMemberNames: meshMemberNames) {
                     Text(sender).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textSecondary)
                 }
                 if let status = delivery?.label {
@@ -788,7 +802,7 @@ struct AgentChatUserBubble: View {
         }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(item.sender?.label ?? "You")
+        .accessibilityLabel(item.sender?.label(meshMemberNames: meshMemberNames) ?? "You")
     }
 
     /// ↺ on hover or keyboard focus: "Rewind to before this message" and the agent's options.

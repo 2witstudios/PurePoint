@@ -75,17 +75,39 @@ async fn occurrences(agent: &Agent, marker: &str, at_least: usize) -> usize {
         .await
         .unwrap()
         .0;
-    let count = || {
-        let text = String::from_utf8_lossy(&buffer.read_from(0).0).into_owned();
-        text.matches(marker).count()
-    };
-    tokio::time::timeout(Duration::from_secs(20), async {
+    let text = || String::from_utf8_lossy(&buffer.read_from(0).0).into_owned();
+    let count = || text().matches(marker).count();
+    if tokio::time::timeout(Duration::from_secs(20), async {
         while count() < at_least {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{marker} appeared fewer than {at_least} times"));
+    .is_err()
+    {
+        // What the terminal did show tells a shell that never started (no
+        // output, or no prompt) from input it dropped (MESH-ISSUE.45).
+        let shown = text();
+        let tail: String = shown
+            .chars()
+            .rev()
+            .take(1500)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        panic!(
+            "{marker} appeared fewer than {at_least} times; the agent's exit code is {:?}; it showed {} bytes, ending {tail:?}",
+            agent
+                .engine
+                .sessions
+                .lock()
+                .await
+                .get(&agent.agent_id)
+                .map(|handle| *handle.exit_rx.borrow()),
+            shown.len()
+        );
+    }
     // Give a duplicate write time to show up if one were made.
     tokio::time::sleep(Duration::from_millis(300)).await;
     count()

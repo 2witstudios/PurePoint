@@ -160,13 +160,29 @@ impl Engine {
         }
     }
 
-    /// One line in the mesh audit log, off the request path (A3).
+    /// One line in the mesh audit log, off the request path (A3): queued
+    /// for the daemon's one audit writer, never a blocking task per line
+    /// (MESH-ISSUE.46).
     pub(crate) fn mesh_audit(&self, line: String) {
-        let Some(store) = self.mesh.get().cloned() else {
+        let Some(store) = self.mesh.get() else {
             return;
         };
-        let now = now();
-        tokio::task::spawn_blocking(move || store.audit(now, &line));
+        self.mesh_audit_writer
+            .get_or_init(|| AuditWriter::start(store.clone()))
+            .push(now(), line);
+    }
+
+    /// Wait, at most `within`, until every audit line queued so far is
+    /// written (shutdown).
+    pub(crate) async fn flush_mesh_audit(&self, within: std::time::Duration) {
+        let Some(writer) = self.mesh_audit_writer.get() else {
+            return;
+        };
+        let (done, written) = std::sync::mpsc::sync_channel(1);
+        if writer.queue.try_send(AuditItem::Flush(done)).is_err() {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(move || written.recv_timeout(within)).await;
     }
 
     /// The version of the policy in force, as the audit names it (`-` when
@@ -1699,4 +1715,78 @@ fn self_accepting(engine: &Arc<Engine>) -> Arc<crate::mesh::edge::Accepting> {
 /// The version an envelope's policy carries (for messages).
 fn policy_version_of(envelope: &Envelope) -> u64 {
     envelope.policy["version"].as_u64().unwrap_or(0)
+}
+
+/// How many audit lines may wait for the writer; past it a line is counted
+/// and dropped, never waited for (A3), and the writer records how many.
+const AUDIT_QUEUE: usize = 64 * 1024;
+
+/// The most lines written with one open of the log.
+const AUDIT_BATCH: usize = 1024;
+
+/// The daemon's one mesh audit writer: a thread that takes every queued
+/// line and appends them in batches, one open of the log per batch
+/// (MESH-ISSUE.46). A blocking task per line held a blocking thread each
+/// while it waited for the log, and on Windows, where an open sets two
+/// DACLs, they fell behind a busy peer and starved the requests that need
+/// a blocking thread, local `status` among them. The thread ends when the
+/// engine drops its sender.
+pub(crate) struct AuditWriter {
+    queue: std::sync::mpsc::SyncSender<AuditItem>,
+    dropped: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl AuditWriter {
+    fn start(store: MeshStore) -> Self {
+        let (queue, lines) = std::sync::mpsc::sync_channel(AUDIT_QUEUE);
+        let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = dropped.clone();
+        let spawned = std::thread::Builder::new()
+            .name("mesh-audit".into())
+            .spawn(move || audit_writer(&store, &lines, &counted));
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "could not start the mesh audit writer");
+        }
+        Self { queue, dropped }
+    }
+
+    fn push(&self, now: i64, line: String) {
+        if self.queue.try_send(AuditItem::Line(now, line)).is_err() {
+            self.dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// What the audit writer's queue carries.
+pub(crate) enum AuditItem {
+    /// A line and its time.
+    Line(i64, String),
+    /// Answered once every line queued before it is written.
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+fn audit_writer(
+    store: &MeshStore,
+    queue: &std::sync::mpsc::Receiver<AuditItem>,
+    dropped: &std::sync::atomic::AtomicU64,
+) {
+    while let Ok(first) = queue.recv() {
+        let mut batch = Vec::new();
+        let mut flushes = Vec::new();
+        for item in std::iter::once(first).chain(queue.try_iter().take(AUDIT_BATCH - 1)) {
+            match item {
+                AuditItem::Line(now, line) => batch.push((now, line)),
+                AuditItem::Flush(done) => flushes.push(done),
+            }
+        }
+        let lost = dropped.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if lost > 0 {
+            batch.push((now(), format!("audit dropped={lost}")));
+        }
+        store.audit_lines(&batch);
+        for done in flushes {
+            let _ = done.try_send(());
+        }
+    }
 }

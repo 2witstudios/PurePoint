@@ -308,13 +308,23 @@ fn resolve_confined(path: &str, roots: &[PathBuf], follow_leaf: bool) -> Result<
 
 #[allow(clippy::result_large_err)]
 fn resolve_existing_prefix(input: &Path) -> Result<PathBuf, Response> {
+    resolve_existing_prefix_with(input, |path| path.canonical())
+}
+
+/// [`resolve_existing_prefix`], with the canonicalization it uses given.
+#[allow(clippy::result_large_err)]
+fn resolve_existing_prefix_with(
+    input: &Path,
+    canonical: impl Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Result<PathBuf, Response> {
     for ancestor in input.ancestors() {
-        let Ok(canonical) = ancestor.canonical() else {
+        let Ok(canonical) = canonical(ancestor) else {
             continue;
         };
         let tail = input
             .strip_prefix(ancestor)
             .map_err(|_| not_allowed(input))?;
+        let names = tail.components().count();
         let mut resolved = canonical;
         for (i, component) in tail.components().enumerate() {
             match component {
@@ -322,15 +332,34 @@ fn resolve_existing_prefix(input: &Path) -> Result<PathBuf, Response> {
                 Component::CurDir => {}
                 _ => return Err(not_allowed(input)),
             }
-            // Only a dangling symlink can exist below the deepest resolvable
-            // ancestor; following it could land anywhere.
-            if i == 0 && std::fs::symlink_metadata(&resolved).is_ok() {
+            // Below the deepest resolvable ancestor an entry that exists is a
+            // dangling link, whose target could be anywhere, or a file or
+            // directory that could not be opened just then (on Windows, one
+            // another writer is creating or deleting, MESH-ISSUE.44). Only a
+            // plain last name is safe to take as is: it names itself.
+            if i == 0
+                && let Ok(meta) = std::fs::symlink_metadata(&resolved)
+                && (is_link(&meta) || names > 1)
+            {
                 return Err(not_allowed(input));
             }
         }
         return Ok(resolved);
     }
     Err(not_allowed(input))
+}
+
+/// A symlink, or on Windows any reparse point (a junction, a mount point).
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
 }
 
 fn targets_point_guard_authority(request: &Request, authority: Option<&Path>) -> bool {

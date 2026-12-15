@@ -37,7 +37,7 @@ import {
   type TranscriptSection,
 } from '../../model/agentChatTranscript.ts';
 import { parseReview } from '../../model/agentChatReview.ts';
-import { deliveryLabel, senderLabel } from '../../model/conversation.ts';
+import { deliveryLabel, senderLabel, type MeshMemberNames } from '../../model/conversation.ts';
 import type { Attachment, Delivery, Item, Turn } from '../../protocol';
 import { AgentChatCodeBlock, DiffTool } from './AgentChatCards.tsx';
 import { AgentChatInlineTool, type InlineToolDisclosures } from './AgentChatInlineTool.tsx';
@@ -62,6 +62,8 @@ const renderCode = (language: string, code: string) => (
 export interface TranscriptContext {
   readonly agentName: string;
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
+  /** Mesh member names, for messages from another computer. */
+  readonly meshMemberNames?: MeshMemberNames | undefined;
   readonly turn: Turn | undefined;
   readonly deliveriesByMessage?: Record<string, Delivery>;
   readonly now: number;
@@ -479,7 +481,7 @@ const Section = memo(function Section({
   switch (section.kind) {
     case 'user': {
       const { item } = section;
-      const sender = senderLabel(item.sender);
+      const sender = senderLabel(item.sender, context.meshMemberNames);
       const delivery = context.deliveriesByMessage?.[item.id];
       const deliveryStatus = deliveryLabel(delivery);
       const images =

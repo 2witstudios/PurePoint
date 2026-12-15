@@ -3,7 +3,11 @@
 // (IME-safe), the `/` menu (Commands, Skills, Saved prompts) and the `@` file menu, attachments as
 // chips, the mode and model chips, queued messages with "Send now" and remove, and Stop. The rules
 // are model/agentChatComposer; every control is drawn only when the agent supports it.
-import { senderLabel, steeringLabel } from '../../model/conversation.ts';
+import {
+  type MeshMemberNames,
+  queuedSenderLabel,
+  steeringLabel,
+} from '../../model/conversation.ts';
 import {
   type ClipboardEvent,
   type ReactNode,
@@ -101,6 +105,8 @@ export interface AgentChatComposerProps {
   /** A new number moves focus to the message field (Keep planning). */
   readonly focusRequest?: number | undefined;
   readonly queued: readonly QueuedMessage[];
+  /** Mesh member names, for queued messages from another computer. */
+  readonly meshMemberNames?: MeshMemberNames | undefined;
   readonly queueCount: number;
   readonly deliveriesByMessage?: Readonly<Record<string, Delivery>> | undefined;
   readonly queuedSteerLabel: string;
@@ -131,17 +137,18 @@ function QueueRow({
   message,
   delivery,
   queuedSteerLabel,
+  meshMemberNames,
   onSendNow,
   onUnqueue,
 }: {
   message: QueuedMessage;
+  meshMemberNames: MeshMemberNames | undefined;
   delivery: Delivery | undefined;
   queuedSteerLabel: string;
   onSendNow?: ((id: string) => void) | undefined;
   onUnqueue?: ((id: string) => void) | undefined;
 }) {
-  const sender =
-    message.sender?.source === 'ui' ? 'You' : (senderLabel(message.sender) ?? 'Unattributed');
+  const sender = queuedSenderLabel(message.sender, meshMemberNames);
   const steering = steeringLabel(delivery);
   const status = steering ?? (message.state === 'handed_over' ? 'Awaiting agent' : 'Queued');
   return (
@@ -181,6 +188,7 @@ function QueueRow({
 
 export function AgentChatQueue({
   queued,
+  meshMemberNames,
   queueCount,
   queueMaxHeight,
   deliveriesByMessage,
@@ -190,6 +198,7 @@ export function AgentChatQueue({
 }: Pick<
   AgentChatComposerProps,
   | 'queued'
+  | 'meshMemberNames'
   | 'queueCount'
   | 'queueMaxHeight'
   | 'deliveriesByMessage'
@@ -226,6 +235,7 @@ export function AgentChatQueue({
                   message={message}
                   delivery={deliveriesByMessage?.[message.id]}
                   queuedSteerLabel={queuedSteerLabel}
+                  meshMemberNames={meshMemberNames}
                   onSendNow={onSendNow}
                   onUnqueue={onUnqueue}
                 />
@@ -741,6 +751,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           {props.queueCount > 0 && (
             <AgentChatQueue
               queued={props.queued}
+              meshMemberNames={props.meshMemberNames}
               queueCount={props.queueCount}
               deliveriesByMessage={props.deliveriesByMessage}
               queuedSteerLabel={props.queuedSteerLabel}

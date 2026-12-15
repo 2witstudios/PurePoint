@@ -2169,3 +2169,52 @@ async fn given_async_tree_kill_should_not_block_the_runtime() {
     assert!(!child.wait().unwrap().success());
     assert!(during > 0, "the runtime was blocked while taskkill ran");
 }
+
+// --- An existing entry that cannot be canonicalized (MESH-ISSUE.44) ---
+
+/// Canonicalizes as the engine does, except that `unopenable` fails as a file
+/// another writer is creating or deleting does on Windows.
+fn canonical_except(unopenable: PathBuf) -> impl Fn(&Path) -> std::io::Result<PathBuf> {
+    move |path| {
+        if path == unopenable {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        } else {
+            path.canonical()
+        }
+    }
+}
+
+#[test]
+fn given_a_file_that_cannot_be_opened_just_then_should_resolve_it_not_refuse_it() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().canonical().unwrap();
+    let file = dir.join("new.txt");
+    std::fs::write(&file, "first").unwrap();
+    let resolved = resolve_existing_prefix_with(&file, canonical_except(file.clone()));
+    assert_eq!(resolved.ok(), Some(file));
+}
+
+#[test]
+fn given_a_directory_that_cannot_be_opened_with_names_below_should_refuse_them() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().canonical().unwrap();
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    // Below an entry that could not be resolved, a later name could be a
+    // link out; only a last name is taken as is.
+    let resolved = resolve_existing_prefix_with(&sub.join("leaf.txt"), canonical_except(sub));
+    assert_error(resolved.unwrap_err(), "path_not_allowed");
+}
+
+#[cfg(unix)]
+#[test]
+fn given_a_dangling_symlink_as_the_last_name_should_refuse_it() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().canonical().unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(dir.join("missing/target"), &link).unwrap();
+    assert_error(
+        resolve_existing_prefix(&link).unwrap_err(),
+        "path_not_allowed",
+    );
+}

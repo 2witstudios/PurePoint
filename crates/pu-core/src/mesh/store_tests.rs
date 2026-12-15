@@ -637,3 +637,19 @@ fn given_hub_set_should_sign_the_hub_and_its_addresses() {
     let off = admin.store.policy().unwrap().unwrap();
     assert_eq!((off.hub, off.hub_addresses), (None, Vec::<String>::new()));
 }
+
+/// MESH-ISSUE.46: a batch of audit lines lands in order with one open.
+#[test]
+fn given_a_batch_of_audit_lines_should_append_them_in_order() {
+    let home = tempfile::TempDir::new().unwrap();
+    let store = MeshStore::new(home.path());
+    store.audit(1, "first");
+
+    store.audit_lines(&[(2, "second".into()), (3, "third".into())]);
+    store.audit_lines(&[]);
+
+    assert_eq!(
+        std::fs::read_to_string(mesh_dir(home.path()).join("audit.log")).unwrap(),
+        "1 first\n2 second\n3 third\n"
+    );
+}
