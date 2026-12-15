@@ -1537,7 +1537,8 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         "{audit}"
     );
 
-    // View: the terminal opens, but a key is refused by A, which says so.
+    // View: the bridge shows what A's grants allow (it asks A), so the
+    // terminal opens but a key is refused before it reaches A.
     let request = |id: &str, op: &str, extra: Value| {
         let mut value = json!({"version": 1, "clientId": member, "id": id, "op": op});
         for (key, field) in extra.as_object().unwrap() {
@@ -1545,6 +1546,13 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         }
         value
     };
+    ws.send(&request("p1", "permissions", json!({}))).await;
+    let permissions = ws.receipt("p1").await;
+    assert_eq!(permissions["data"]["terminals"], "view", "{permissions}");
+    assert_eq!(
+        permissions["data"]["workspaceManagement"], false,
+        "{permissions}"
+    );
     ws.send(&request(
         "o1",
         "terminal.open",
@@ -1560,27 +1568,54 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         json!({"streamId": stream, "key": "Enter"}),
     ))
     .await;
-    let closed = ws.terminal("terminal.closed", &stream).await;
+    let refused = ws.receipt("k1").await;
+    assert_eq!(refused["ok"], false, "{refused}");
     assert!(
-        closed["reason"]
+        refused["error"]
             .as_str()
             .unwrap_or_default()
-            .contains("grant"),
-        "{closed}"
+            .contains("permission"),
+        "{refused}"
     );
-    until("A audits the refused key", || {
+    until("A answers the bridge's grant checks", || {
         a.audit().lines().any(|line| {
             line.contains(&format!("peer={member}"))
-                && line.contains("op=input")
+                && line.contains("op=check_grant")
                 && line.contains("outcome=not_granted")
         })
     })
     .await;
+    assert!(
+        !a.audit()
+            .lines()
+            .any(|line| line.contains(&format!("peer={member}")) && line.contains("op=input")),
+        "View's key never reached A: {}",
+        a.audit()
+    );
     assert_eq!(occurrences(&a, &agent, "c45-view").await, 0);
+    // A device op outside the terminals is refused by the bridge.
+    ws.send(&request(
+        "w1",
+        "agent.prompt",
+        json!({"machine": "local", "agentId": agent, "text": "c45-prompt"}),
+    ))
+    .await;
+    let unavailable = ws.receipt("w1").await;
+    assert_eq!(unavailable["ok"], false, "{unavailable}");
+    assert!(
+        unavailable["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("isn't available"),
+        "{unavailable}"
+    );
 
     // Control: the same keys go through.
     grant(&h, &member, &a_id, &["--preset", "control"]).await;
     sync_policy(&h, &a).await;
+    ws.send(&request("p2", "permissions", json!({}))).await;
+    let permissions = ws.receipt("p2").await;
+    assert_eq!(permissions["data"]["terminals"], "control", "{permissions}");
     ws.send(&request(
         "o2",
         "terminal.open",
@@ -1616,10 +1651,17 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         .audit()
         .lines()
         .filter(|line| {
-            line.contains(&format!("peer={member}")) && line.contains("outcome=not_granted")
+            line.contains(&format!("peer={member}"))
+                && line.contains("outcome=not_granted")
+                && !line.contains("op=check_grant")
         })
         .count();
-    assert_eq!(refusals, 1, "only View's key was refused: {}", a.audit());
+    assert_eq!(
+        refusals,
+        0,
+        "the bridge sends A only what the grants allow: {}",
+        a.audit()
+    );
 
     // A bridge token: refused, the certificate is the device.
     let tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
