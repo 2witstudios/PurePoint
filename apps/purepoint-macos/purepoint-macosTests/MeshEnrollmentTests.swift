@@ -248,29 +248,52 @@ final class MeshRedialHintTests: XCTestCase {
     /// The point guard's vector (MESH-ISSUE.65): the token's 32 decoded bytes are hashed.
     static let vector = (token: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", hint: "fbMSn6hhJ3b_D3rMA-8vJ7")
 
+    /// The mesh lane's vectors (pu_core::mesh::invite::redial_hint), also in the shared fixture.
+    static let vectors = [
+        ("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "Q3evLlANdtas9gg9VmvFCY"),
+        ("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "fbMSn6hhJ3b_D3rMA-8vJ7"),
+        ("__________________________________________8", "HMLPXzBvMsP6R-Q5uCDXSc"),
+    ]
+
     /// The shared table the daemon tests too, added by the mesh lane's MESH-ISSUE.65 change.
     private static let fixtureURL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // purepoint-macosTests
         .deletingLastPathComponent()  // purepoint-macos
         .deletingLastPathComponent()  // apps
         .deletingLastPathComponent()  // repository root
-        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial-hints.json")
+        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial.json")
 
     func testGivenTheVectorShouldDeriveTheSameHintFromTheDecodedToken() {
         XCTAssertEqual(MeshEnrollWire.redialHint(token: Self.vector.token), Self.vector.hint)
         XCTAssertEqual(MeshEnrollWire.redialALPN(hint: Self.vector.hint), "pu-redial/" + Self.vector.hint)
-        XCTAssertNil(MeshEnrollWire.redialHint(token: "not-a-token"))
+        for (token, hint) in Self.vectors {
+            XCTAssertEqual(MeshEnrollWire.redialHint(token: token), hint, token)
+        }
+        // Not a token: no hint, so never a redial ALPN.
+        for token in ["tok", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg"] {
+            XCTAssertNil(MeshEnrollWire.redialHint(token: token), token)
+        }
     }
 
     func testGivenTheSharedFixtureShouldDeriveEachHint() throws {
         try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
-                          "redial-hints.json arrives with the daemon's MESH-ISSUE.65 change")
+                          "redial.json arrives with the daemon's MESH-ISSUE.65 change")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
         let cases = try XCTUnwrap(object["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
         for row in cases {
-            let token = try XCTUnwrap(row["token"] as? String), hint = try XCTUnwrap(row["hint"] as? String)
-            XCTAssertEqual(MeshEnrollWire.redialHint(token: token), hint, token)
+            let name = row["name"] as? String ?? "?"
+            let token = try XCTUnwrap(row["token"] as? String, name), hint = try XCTUnwrap(row["hint"] as? String, name)
+            XCTAssertEqual(MeshEnrollWire.redialHint(token: token), hint, name)
+            // The ALPN list a redial offers, in order.
+            if let alpn = row["alpn"] as? [String] {
+                XCTAssertEqual(alpn, [MeshEnrollWire.alpn, MeshEnrollWire.redialALPN(hint: hint)], name)
+            }
+        }
+        // Tokens that give no hint, listed as strings or as rows with a token.
+        let refused = (object["refused"] as? [Any] ?? []).compactMap { ($0 as? String) ?? ($0 as? [String: Any])?["token"] as? String }
+        for token in refused {
+            XCTAssertNil(MeshEnrollWire.redialHint(token: token), token)
         }
     }
 
