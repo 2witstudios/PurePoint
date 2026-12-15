@@ -542,6 +542,11 @@
   bottom: 16px;
   display: flex;
   justify-content: center;
+  gap: 0.5rem;
+}
+
+.shell-toast .shell-toast-grant {
+  font-weight: 600;
 }
 
 .shell-toast button {

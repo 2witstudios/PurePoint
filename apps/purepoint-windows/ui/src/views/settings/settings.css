@@ -740,3 +740,14 @@
 .devices-pairing-buttons {
   align-self: flex-end;
 }
+
+/* Settings › Devices admin actions on a mesh member (MeshMemberAdmin.tsx). */
+.devices-mesh-admin {
+  padding-left: 28px;
+}
+
+.devices-mesh-grants {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}

@@ -95,6 +95,12 @@ final class AppState {
     /// The failure of an action the user asked for, shown briefly at the bottom of the window.
     /// Everything else that fails is only logged (`reportBackground`).
     private(set) var toast: ToastMessage?
+    /// A refusal's drafted grant waiting for the admin to confirm it (ruling 17).
+    var pendingMeshGrant: ToastMessage.GrantDraft?
+    /// Sends an admin request and answers the daemon's reply; nil (the default) asks the local
+    /// daemon. Tests set it to see what an admin action sends, and count the roster re-reads.
+    @ObservationIgnored var meshAdminSendForTesting: (@MainActor (DaemonRequest) async -> DaemonResponse)?
+    @ObservationIgnored var meshAdminRefreshesForTesting = 0
     var showSettings = false
     /// The section Settings shows next; set by `openSettings(_:)`, cleared once shown.
     var requestedSettingsSection: SettingsSection?
@@ -1567,6 +1573,15 @@ final class AppState {
 nonisolated struct ToastMessage: Equatable, Identifiable, Sendable {
     let id = UUID()
     let text: String
+    /// On an admin, for a mesh refusal a grant can fix: the grant its Grant… offers (ruling 17).
+    var grant: GrantDraft? = nil
+
+    /// A drafted grant and the words of the confirmation the admin sees before it is signed.
+    struct GrantDraft: Equatable, Sendable {
+        let grant: MeshGrants.Grant
+        let title: String
+        let message: String
+    }
 }
 
 extension AppState {
@@ -1594,7 +1609,7 @@ extension AppState {
         if let current = self.toast, current.text == message {
             toast = current
         } else {
-            toast = ToastMessage(text: message)
+            toast = ToastMessage(text: message, grant: meshGrantDraft(for: message))
             self.toast = toast
         }
         DaemonLog.logger.notice("shown to the user: \(message, privacy: .public)")
