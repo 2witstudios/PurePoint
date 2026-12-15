@@ -429,3 +429,60 @@ fn here() -> crate::mesh::device::Where {
         via_hub: None,
     }
 }
+
+/// C46 "After joining": a bound connection answers `MeshPolicyGet` with the
+/// signed policy in force, whatever the device's grants, so the device can
+/// refresh to a newer one (and checks it itself, C19); audited as the
+/// device's. A peer computer still can't call it.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_bound_connection_should_answer_the_signed_policy() {
+    let (mesh, engine, open, _close) = device_session(&[]);
+    let member = engine
+        .mesh_device_sessions()
+        .get(&open.id)
+        .unwrap()
+        .cert
+        .member_id;
+    let mut client = connect(&engine).await;
+    client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+
+    let from_device = client.call(&Request::MeshPolicyGet).await;
+    let from_local = engine.handle_request(Request::MeshPolicyGet).await;
+    let (_, from_peer, _) = super::principal_tests::dispatch_on(
+        engine.clone(),
+        mesh.peer("b", &["health"]),
+        &Request::MeshPolicyGet,
+    )
+    .await;
+
+    let (
+        Response::MeshPolicyResult {
+            envelope, version, ..
+        },
+        Response::MeshPolicyResult {
+            envelope: local,
+            version: local_version,
+            ..
+        },
+    ) = (&from_device, &from_local)
+    else {
+        panic!("{from_device:?} {from_local:?}");
+    };
+    assert_eq!(
+        serde_json::to_value(envelope).unwrap(),
+        serde_json::to_value(local).unwrap()
+    );
+    assert_eq!(version, local_version);
+    assert_eq!(code(&from_peer), Some(NOT_GRANTED), "{from_peer:?}");
+    let audit = audit_of(&mesh, &engine).await;
+    assert!(
+        audit.lines().any(|line| line
+            .contains(&format!("peer={member} session=7 op=mesh_policy_get"))
+            && line.contains(" outcome=ok ")),
+        "{audit}"
+    );
+}

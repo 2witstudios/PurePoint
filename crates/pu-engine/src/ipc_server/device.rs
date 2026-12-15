@@ -101,14 +101,28 @@ pub(super) async fn serve(
             continue;
         };
         let started = std::time::Instant::now();
-        if let Some(Request::CheckGrant {
-            op,
-            project_id,
-            any_project,
-        }) = &request
-        {
+        // What only a bound connection answers for a device, whatever its
+        // grants: a grant check (ruling 25), and the signed policy in force,
+        // which the device refreshes from and checks itself (C46 "After
+        // joining", C19).
+        let answered = match &request {
+            Some(Request::CheckGrant {
+                op,
+                project_id,
+                any_project,
+            }) => Some(engine.check_grant(
+                &Principal::Peer(peer.clone()),
+                op,
+                project_id.as_deref(),
+                *any_project,
+            )),
+            Some(Request::MeshPolicyGet) => {
+                Some(engine.handle_request(Request::MeshPolicyGet).await)
+            }
+            _ => None,
+        };
+        if let Some(response) = answered {
             let principal = Principal::Peer(peer);
-            let response = engine.check_grant(&principal, op, project_id.as_deref(), *any_project);
             audit(engine, &principal, request.as_ref(), &response, 0);
             drop(permit);
             if write_response(writer, &response).await.is_err() {

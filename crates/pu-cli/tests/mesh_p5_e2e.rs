@@ -1671,6 +1671,24 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         permissions["data"]["workspaceManagement"], false,
         "{permissions}"
     );
+    // C46 "After joining": the device refreshes A's signed policy over
+    // its session, which it checks itself (C19).
+    assert!(
+        hello["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("policy")),
+        "{hello}"
+    );
+    ws.send(&request("g1", "policy_get", json!({}))).await;
+    let refreshed = ws.receipt("g1").await;
+    let held = a.send(json!({"type": "mesh_policy_get"})).await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(
+        refreshed["data"]["envelope"], held["envelope"],
+        "{refreshed}"
+    );
+    assert_eq!(refreshed["data"]["version"], hello["policy_version"]);
     ws.send(&request(
         "o1",
         "terminal.open",

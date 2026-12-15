@@ -16,7 +16,8 @@
 // (`bind_device_session`), so the daemon checks each request against the
 // device's own grants (R20), and ends them all when the session ends. What
 // the bridge itself shows (View, Control, management) comes from those
-// grants too (`check_grant`), never assumed. LANP pairing and its flags
+// grants too (`check_grant`), never assumed. `policy_get` answers the
+// signed policy in force, which the device checks itself. LANP pairing and its flags
 // don't apply here.
 import http from "node:http";
 import net from "node:net";
@@ -30,12 +31,14 @@ import { daemonEndpoint } from "./pipe-name.js";
 /** Wire versions this bridge speaks to devices. */
 export const DEVICE_VERSIONS = [1];
 /** What a device session can do through this bridge. */
-export const DEVICE_FEATURES = ["terminals"];
+export const DEVICE_FEATURES = ["terminals", "policy"];
 /**
- * The operations a device session serves (C45: terminals only). Anything
- * else waits for its own ruling and gets the "isn't available" receipt.
+ * The operations a device session serves (C45: terminals; C46 "After
+ * joining": the signed policy). Anything else waits for its own ruling and
+ * gets the "isn't available" receipt.
  */
 export const DEVICE_OPS = Object.freeze([
+  "policy_get",
   "permissions",
   "agents",
   "terminal.open",
@@ -146,6 +149,19 @@ export async function deviceGrants(target) {
   };
 }
 
+/**
+ * The signed policy in force on this computer, asked of the daemon on a
+ * connection bound to the device's session (C46 "After joining"): the
+ * device refreshes to it when it is newer and checks it itself (C19:
+ * signature, mesh, version, no dropped revocation). Any grant may ask.
+ */
+export async function devicePolicy(target) {
+  const reply = await daemonRequest(target, { type: "mesh_policy_get" });
+  if (reply.type !== "mesh_policy_result" || !reply.envelope)
+    throw new Error("Invalid daemon reply");
+  return { envelope: reply.envelope, version: reply.version };
+}
+
 function reject(socket, code) {
   socket.end(
     `HTTP/1.1 ${code} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
@@ -253,8 +269,12 @@ export async function serveDevice({
           );
         if (r.version !== 1 || !id || id.length > 128)
           throw new Error("Terminal request version and ID required");
-        await refresh();
-        const data = await terminal.request(r);
+        let data;
+        if (r.op === "policy_get") data = await devicePolicy(bound);
+        else {
+          await refresh();
+          data = await terminal.request(r);
+        }
         send({ type: "receipt", id, ok: true, data });
       } catch (e) {
         send({

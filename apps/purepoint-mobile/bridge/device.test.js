@@ -42,15 +42,24 @@ function tempDir() {
   );
 }
 
+/** A signed policy as the daemon answers it (the device checks it, C19). */
+const ENVELOPE = Object.freeze({
+  format: 1,
+  alg: "ES256",
+  policy: { mesh_id: "x-mesh", version: 9 },
+  sig: "c2ln",
+});
+
 /**
  * A stand-in daemon. A connection is the device's only once bound to
  * `SESSION` (anything else is REVOKED); an unbound one is refused
  * `not_granted` whatever it asks, as a peer's would be. Bound, it answers by
  * `grants`: `check_grant`, `health`, `inventory` (one agent), `attach`
- * (`attach_ready`) and `input`/`claim_size` (recorded). Records every
- * connection's lines.
+ * (`attach_ready`) and `input`/`claim_size` (recorded), and
+ * `mesh_policy_get` whatever the grants (an error when `policy` is false).
+ * Records every connection's lines.
  */
-async function fakeDaemon(dir, { grants = CONTROL } = {}) {
+async function fakeDaemon(dir, { grants = CONTROL, policy = true } = {}) {
   const socket = path.join(dir, "daemon.sock");
   const connections = [];
   const server = net.createServer((conn) => {
@@ -81,6 +90,19 @@ async function fakeDaemon(dir, { grants = CONTROL } = {}) {
                 message: "this device session is not open",
               };
         } else if (!bound) reply = refused;
+        else if (request.type === "mesh_policy_get")
+          reply = policy
+            ? {
+                type: "mesh_policy_result",
+                envelope: ENVELOPE,
+                version: 9,
+                revoked: [],
+              }
+            : {
+                type: "error",
+                code: "MESH",
+                message: "this computer has no mesh policy",
+              };
         else if (request.type === "check_grant")
           reply =
             request.any_project === true && grants.includes(request.op)
@@ -268,7 +290,7 @@ test("a device gets device_hello first, and its requests reach the daemon bound 
     assert.deepEqual(await next(), {
       type: "device_hello",
       versions: [1],
-      features: ["terminals"],
+      features: ["terminals", "policy"],
       member_id: "d-phone",
       mesh_id: "x-mesh",
       policy_version: 7,
@@ -305,6 +327,7 @@ test("every operation a device may use reaches the daemon only bound to its sess
       ops.add(op);
       return request(op, fields);
     };
+    assert.equal((await send("policy_get")).ok, true);
     assert.equal((await send("permissions")).ok, true);
     assert.equal((await send("agents")).ok, true);
     const opened = await send("terminal.open", {
@@ -335,7 +358,13 @@ test("every operation a device may use reaches the daemon only bound to its sess
     assert.equal((await send("terminal.close", { streamId })).ok, true);
     assert.deepEqual([...ops].sort(), [...DEVICE_OPS].sort(), "every op");
     const sent = b.daemon.connections.flat().map((l) => l.type);
-    for (const type of ["attach", "input", "claim_size", "check_grant"])
+    for (const type of [
+      "mesh_policy_get",
+      "attach",
+      "input",
+      "claim_size",
+      "check_grant",
+    ])
       assert.ok(sent.includes(type), `${type} reached the daemon`);
     for (const lines of b.daemon.connections)
       assert.deepEqual(lines[0], {
@@ -489,5 +518,36 @@ test("a bound daemon connection binds first and ends with the daemon's refusal",
   } finally {
     await daemon.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a device refreshes the signed policy over its session, whatever its grants, and a daemon refusal reaches it", async () => {
+  const b = await bridge(tempDir(), { grants: [] });
+  try {
+    const { ws, next, request } = await deviceSocket(b.handoff);
+    await next();
+    const reply = await request("policy_get");
+    assert.deepEqual(reply.data, { envelope: ENVELOPE, version: 9 });
+    const asked = b.daemon.connections.find((lines) =>
+      lines.some((l) => l.type === "mesh_policy_get"),
+    );
+    assert.deepEqual(asked, [
+      { type: "bind_device_session", session: SESSION },
+      { type: "mesh_policy_get" },
+    ]);
+    ws.close();
+  } finally {
+    await b.close();
+  }
+  const refusing = await bridge(tempDir(), { policy: false });
+  try {
+    const { ws, next, request } = await deviceSocket(refusing.handoff);
+    await next();
+    const reply = await request("policy_get");
+    assert.equal(reply.ok, false);
+    assert.equal(reply.code, "MESH");
+    ws.close();
+  } finally {
+    await refusing.close();
   }
 });
