@@ -102,10 +102,12 @@ nonisolated enum MeshEnrollWire {
     static let alpn = "pu-enroll/1"
 
     /// The redial hint (ruling 32, MESH-ISSUE.65): the first 22 characters of unpadded base64url
-    /// of SHA-256("pu-redial" ‖ 0x00 ‖ token), the token as its base64url text. It names the held
+    /// of SHA-256("pu-redial" ‖ 0x00 ‖ token), over the token's 32 decoded bytes. It names the held
     /// join in the ClientHello without carrying the token; the computer keeps it as `redial_hint`.
-    static func redialHint(token: String) -> String {
-        let digest = SHA256.hash(data: Data("pu-redial".utf8) + [0x00] + Data(token.utf8))
+    /// Nil for a token that isn't 32 bytes of base64url (an invite that parsed never has one).
+    static func redialHint(token: String) -> String? {
+        guard let bytes = MeshInvite.tokenBytes(token) else { return nil }
+        let digest = SHA256.hash(data: Data("pu-redial".utf8) + [0x00] + bytes)
         let base64url = Data(digest).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")

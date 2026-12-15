@@ -245,22 +245,45 @@ final class MeshEnrollWireTests: XCTestCase {
 // MARK: - Ruling 32: the redial hint
 
 final class MeshRedialHintTests: XCTestCase {
-    /// The shared token→hint vector (MESH-ISSUE.65); pu-engine's enrol tests check the same pair.
-    static let vector = (token: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", hint: "qgySUZBQYLKOEmkSHWbm9e")
+    /// The point guard's vector (MESH-ISSUE.65): the token's 32 decoded bytes are hashed.
+    static let vector = (token: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", hint: "fbMSn6hhJ3b_D3rMA-8vJ7")
 
-    func testGivenTheSharedVectorShouldDeriveTheSameHint() {
+    /// The shared table the daemon tests too, added by the mesh lane's MESH-ISSUE.65 change.
+    private static let fixtureURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // purepoint-macosTests
+        .deletingLastPathComponent()  // purepoint-macos
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial-hints.json")
+
+    func testGivenTheVectorShouldDeriveTheSameHintFromTheDecodedToken() {
         XCTAssertEqual(MeshEnrollWire.redialHint(token: Self.vector.token), Self.vector.hint)
         XCTAssertEqual(MeshEnrollWire.redialALPN(hint: Self.vector.hint), "pu-redial/" + Self.vector.hint)
+        XCTAssertNil(MeshEnrollWire.redialHint(token: "not-a-token"))
+    }
+
+    func testGivenTheSharedFixtureShouldDeriveEachHint() throws {
+        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
+                          "redial-hints.json arrives with the daemon's MESH-ISSUE.65 change")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
+        let cases = try XCTUnwrap(object["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for row in cases {
+            let token = try XCTUnwrap(row["token"] as? String), hint = try XCTUnwrap(row["hint"] as? String)
+            XCTAssertEqual(MeshEnrollWire.redialHint(token: token), hint, token)
+        }
     }
 
     func testGivenAnyTokenShouldGive22Base64URLCharacters() {
         var random = SeededRandom(seed: 32)
         let alphabet = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
         for _ in 0..<500 {
-            let token = String((0..<43).map { _ in alphabet.randomElement(using: &random)! })
-            let hint = MeshEnrollWire.redialHint(token: token)
-            XCTAssertEqual(hint.count, 22)
-            XCTAssertTrue(hint.allSatisfy(alphabet.contains), hint)
+            let bytes = (0..<32).map { _ in UInt8.random(in: 0...255, using: &random) }
+            let token = Data(bytes).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            let hint = try? XCTUnwrap(MeshEnrollWire.redialHint(token: token))
+            XCTAssertEqual(hint?.count, 22)
+            XCTAssertTrue(hint?.allSatisfy(alphabet.contains) == true, hint ?? token)
         }
     }
 }
@@ -650,7 +673,7 @@ final class MeshEnrollClientTests: XCTestCase {
         XCTAssertEqual(events.values.compactMap { if case let .pending(_, fingerprint) = $0 { fingerprint } else { nil } },
                        Array(repeating: String(F.device.prefix(8)), count: 3))
         // Ruling 32: the first attempt offers only pu-enroll/1; the redial names its held join.
-        XCTAssertEqual(transport.hints, [nil, MeshEnrollWire.redialHint(token: invite().token)])
+        XCTAssertEqual(transport.hints, [nil, MeshRedialHintTests.vector.hint])
         XCTAssertEqual(events.values.first, .dialing(redial: false))
         XCTAssertTrue(events.values.contains(.dialing(redial: true)))
     }
