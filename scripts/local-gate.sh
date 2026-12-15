@@ -13,8 +13,8 @@
 # mobile_swift (the mobile-swift job, iOS simulator tests included, via the mobile project
 # only). It never builds the macOS app.
 #
-# Like heavy-build.sh it refuses to start under PU_HEAVY_BUILD_MIN_FREE_GIB (10) GiB free,
-# exiting 75 (BLOCKED). Its scratch (SwiftPM checkouts, derived data, logs) is one fresh
+# Like heavy-build.sh, under PU_HEAVY_BUILD_MIN_FREE_GIB (10) GiB free it trims idle
+# worktree targets (scripts/trim_targets.py) and, if still under, refuses with 75 (BLOCKED). Its scratch (SwiftPM checkouts, derived data, logs) is one fresh
 # directory, removed on every exit; failing steps' log tails are printed in the summary.
 set -euo pipefail
 
@@ -25,7 +25,13 @@ done
 
 if [ "$dry_run" = 0 ]; then
   min_free_gib="${PU_HEAVY_BUILD_MIN_FREE_GIB:-10}"
-  free_gib="$(df -Pk "$(dirname "$0")" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }')"
+  free_gib() { df -Pk "$(dirname "$0")" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }'; }
+  free_gib="$(free_gib)"
+  if [ -n "$free_gib" ] && [ "$free_gib" -lt "$min_free_gib" ] 2>/dev/null; then
+    echo "local-gate: ${free_gib} GiB free here (needs ${min_free_gib} GiB); trimming idle worktree targets" >&2
+    python3 "$(dirname "$0")/trim_targets.py" local-gate || true
+    free_gib="$(free_gib)"
+  fi
   case "$free_gib" in
     '' | *[!0-9]*)
       echo "LOCAL GATE BLOCKED: could not read free disk space here" >&2

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One heavy build per host (AOPS-5). Takes the host lock under ~/.pu/, waits while another
-# heavy build holds it, refuses to start with less than 10 GiB free, then runs the command.
+# heavy build holds it, then runs the command. Under 10 GiB free it first trims idle worktree
+# targets (scripts/trim_targets.py, MESH-ISSUE.70) and refuses if that is not enough.
 #
 #   scripts/heavy-build.sh cargo test --workspace
 #
@@ -63,8 +64,15 @@ if ! flock_fd9 try; then
 fi
 printf 'pid %s: %s\n' "$$" "$*" > "$LOCK.holder"
 
-# Checked once the lock is held: the build that held it may have used the space.
-free_gib="$(df -Pk . 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }')"
+# Checked once the lock is held: the build that held it may have used the space. Under the
+# floor, idle worktree targets are trimmed first (never one a cargo or rustc is using).
+free_gib() { df -Pk . 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }'; }
+free_gib="$(free_gib)"
+if [ -n "$free_gib" ] && [ "$free_gib" -lt "$MIN_FREE_GIB" ] 2>/dev/null; then
+  echo "heavy-build: ${free_gib} GiB free here (needs ${MIN_FREE_GIB} GiB); trimming idle worktree targets" >&2
+  python3 "$(dirname "$0")/trim_targets.py" heavy-build || true
+  free_gib="$(free_gib)"
+fi
 case "$free_gib" in
   '' | *[!0-9]*)
     echo "heavy-build: refusing, could not read free disk space here" >&2
