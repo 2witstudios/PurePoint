@@ -1,0 +1,46 @@
+# TEMPORARY (MESH-ISSUE.52): measure the C15 test's status p99 on Windows,
+# before #555 (12bfa4e5) and on main (5604032c). Not for merging.
+name: C15 measure (temporary)
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/c15-measure.yml"
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: C15 p99 ${{ matrix.sha }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sha: [12bfa4e5, 5604032c]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.91"
+      - name: Check out the commit and print the samples
+        run: |
+          git checkout -q ${{ matrix.sha }}
+          printf 'CARGO_TARGET_DIR=%s/c15-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          sed -i 's|^    samples.sort();$|    samples.sort();\n    println!("C15 p99={:?} median={:?}", samples[(samples.len() * 99).div_ceil(100) - 1], samples[samples.len() / 2]);|' crates/pu-engine/src/mesh/link_tests.rs
+          grep -c 'C15 p99' crates/pu-engine/src/mesh/link_tests.rs
+      - run: cargo test -p pu-engine --lib --no-run
+      - name: The test alone, 8 rounds
+        run: |
+          for r in 1 2 3 4 5 6 7 8; do
+            cargo test -q -p pu-engine --lib mesh::link::tests::given_32_concurrent_splices -- --show-output 2>&1 | grep -o 'C15 p99=[^ ]* median=[^ ]*\|panicked.*' | sed "s/^/alone $r /" || true
+          done
+      - name: Inside the whole pu-engine lib suite, 4 rounds
+        run: |
+          for r in 1 2 3 4; do
+            cargo test -q -p pu-engine --lib -- --show-output 2>&1 | grep -o 'C15 p99=[^ ]* median=[^ ]*\|test result.*' | sed "s/^/suite $r /" || true
+          done
