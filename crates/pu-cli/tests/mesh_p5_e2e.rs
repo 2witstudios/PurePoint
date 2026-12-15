@@ -589,7 +589,12 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     assert!(!status.status.success(), "{status:?}");
     assert!(said.contains("PEER_UNREACHABLE"), "{said}");
     assert!(!said.contains("did not start"), "{said}");
+    // A clean stop leaves no virtual socket behind (MESH-ISSUE.53).
     b.stop().await;
+    assert!(
+        !to_a.parent().unwrap().exists(),
+        "B's socket for A is removed at stop"
+    );
 }
 
 /// C49 step 2: revoking B closes B's streams to A with `REVOKED` within a

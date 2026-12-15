@@ -33,20 +33,12 @@ async fn listen(computer: &MeshComputer, caller: &MeshComputer) -> MeshListener 
 }
 
 /// Serve `computer`'s virtual sockets until the handle is dropped.
-fn serve_sockets(computer: &MeshComputer) -> AbortOnDrop {
-    AbortOnDrop(tokio::spawn(serve(
+fn serve_sockets(computer: &MeshComputer) -> VirtualSockets {
+    VirtualSockets::start(
         computer.engine.clone(),
         Arc::new(Semaphore::new(64)),
         PeerIdentity::is_same_user,
-    )))
-}
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
+    )
 }
 
 fn path(on: &MeshComputer, member: &str) -> PathBuf {
@@ -446,4 +438,29 @@ async fn given_a_half_written_line_should_close_with_the_error_on_its_own_line()
             .unwrap()
             .contains("REVOKED")
     );
+}
+
+/// MESH-ISSUE.53: stopping the server removes every virtual socket and its
+/// `machines/<member>/` directory, and the next start removes what a crash
+/// left behind, a member no longer in the roster's included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_stop_or_a_crash_should_leave_no_virtual_socket_behind() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let to_a = path(&b, &a.member_id);
+    let sockets = serve_sockets(&b);
+    until_served("A's socket on B", &to_a, true).await;
+    drop(sockets);
+    assert!(gone(&to_a).await, "a clean stop removes it");
+
+    // A crash: the socket A had, and one for a computer that has since
+    // left, are still on disk at the next start.
+    let left = path(&b, "m-leftthemeshxyz");
+    for stale in [&to_a, &left] {
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(stale, b"").unwrap();
+    }
+    let _sockets = serve_sockets(&b);
+    assert!(gone(&left).await, "a member that left is removed at start");
+    until_served("A's socket again", &to_a, true).await;
 }
