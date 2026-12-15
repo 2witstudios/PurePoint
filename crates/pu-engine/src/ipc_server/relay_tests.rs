@@ -284,6 +284,11 @@ async fn given_a_peer_should_never_relay_a_call_onward() {
 /// before its session closes still ends with the session's code. The agent
 /// exits (the attach channel's EOF reaches B first), then A revokes B
 /// 150 ms later, inside the relay's wait.
+///
+/// Timed from the agent's exit, not from `Kill`'s answer (MESH-ISSUE.50):
+/// `Kill` answers only after its manifest write, which on a slow Windows
+/// disk can put the revocation past the relay's 500 ms wait. A session
+/// closing that long after a clean end rightly isn't the stream's end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its_code() {
     let a = MeshComputer::create();
@@ -357,12 +362,9 @@ async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its
     client_read.read_line(&mut ready).await.unwrap();
     assert!(ready.contains("attach_ready"), "{ready}");
 
+    // The process has exited when this returns: the attach channel ends now.
     a.engine
-        .handle_request(Request::Kill {
-            project_root: root,
-            target: pu_core::protocol::KillTarget::All,
-            exclude: Vec::new(),
-        })
+        .stop_agents_for_test(std::slice::from_ref(&agent_id))
         .await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     a.engine.revoke_now(&b.member_id);

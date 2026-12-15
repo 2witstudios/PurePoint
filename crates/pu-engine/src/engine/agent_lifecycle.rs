@@ -782,6 +782,15 @@ impl Engine {
 
     /// Remove pending inputs and session handles for the given agent IDs, then kill their
     /// PTY processes. Returns the extracted handles (for callers that need exit codes).
+    /// Stop `agent_ids`' processes as `Kill` does, without the manifest write
+    /// and status work after it, which can take hundreds of milliseconds on a
+    /// slow disk: for a test that times something against the agents' exit
+    /// (MESH-ISSUE.50).
+    #[cfg(test)]
+    pub(crate) async fn stop_agents_for_test(&self, agent_ids: &[String]) {
+        self.kill_agents(agent_ids).await;
+    }
+
     pub(super) async fn kill_agents(&self, agent_ids: &[String]) -> Vec<(String, AgentHandle)> {
         let _perf = crate::perf::span("kill");
         {
