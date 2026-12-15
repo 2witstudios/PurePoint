@@ -9303,6 +9303,38 @@ rl.on('line', (line) => {
     #[tokio::test]
     async fn given_a_windows_agent_that_exits_should_end_what_it_started_with_its_job() {
         // given: an agent that starts a long command and exits
+        // when: the process is let go
+        // then
+        if let Err(leak) = leave_a_command_and_let_go().await {
+            panic!("{leak}");
+        }
+    }
+
+    /// The job's active and total process counts.
+    fn job_counts(job: &Containment) -> Option<(u32, u32)> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+            QueryInformationJobObject,
+        };
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is sized for the class and outlives the call.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle() as _,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as *mut _,
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some((info.ActiveProcesses, info.TotalProcesses))
+    }
+
+    /// Start an agent that leaves a long command running and exits, let it
+    /// go, and say what was left if anything outlives it (MESH-ISSUE.59).
+    async fn leave_a_command_and_let_go() -> Result<(), String> {
+        use std::os::windows::io::AsRawHandle as _;
         let dir = tempfile::tempdir().unwrap();
         let shim = dir.path().join("leaves a child.cmd");
         std::fs::write(
@@ -9318,6 +9350,7 @@ rl.on('line', (line) => {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // The same start the chat host uses: suspended, into its job, then run.
+        let spawned = Instant::now();
         let (mut child, job) = spawn_contained(&mut command).unwrap();
         let pid = child.id().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -9329,22 +9362,41 @@ rl.on('line', (line) => {
                 .filter(|p| p.name.eq_ignore_ascii_case("ping.exe"))
                 .collect();
         }
-        assert!(!started.is_empty(), "the agent started its command");
-        child.wait().await.unwrap();
+        if started.is_empty() {
+            return Err("the agent never started its command".into());
+        }
+        let found = started
+            .iter()
+            .map(|p| p.is_in_job(Some(job.as_raw_handle())))
+            .collect::<Vec<_>>();
+        let status = child.wait().await.unwrap();
+        let exited = spawned.elapsed();
+        let kept = started
+            .iter()
+            .map(|p| p.is_in_job(Some(job.as_raw_handle())))
+            .collect::<Vec<_>>();
+        let counts = job_counts(&job);
 
-        // when: the process is let go
         drop(job);
 
-        // then
         let deadline = Instant::now() + Duration::from_secs(5);
         while started.iter().any(|p| p.is_alive()) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            started.iter().all(|p| !p.is_alive()),
-            "a command outlived the agent: {:?}",
-            started.iter().map(|p| p.pid).collect::<Vec<_>>()
-        );
+        if started.iter().all(|p| !p.is_alive()) {
+            return Ok(());
+        }
+        Err(format!(
+            "a command outlived the agent: {:?}; alive {:?}; in its job when found {found:?}, \
+             when the agent exited {kept:?}; in any job now {:?}; the job's active and total \
+             processes {counts:?}; the agent exited {status:?} after {exited:?}",
+            started.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            started.iter().map(|p| p.is_alive()).collect::<Vec<_>>(),
+            started
+                .iter()
+                .map(|p| p.is_in_job(None))
+                .collect::<Vec<_>>(),
+        ))
     }
 }
 

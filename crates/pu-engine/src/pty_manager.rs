@@ -305,6 +305,13 @@ impl DescendantProbe {
     pub(crate) fn is_alive(&self) -> bool {
         self.process.is_alive()
     }
+
+    /// Whether the process is in `job`, or in any job when `job` is `None`.
+    #[cfg(test)]
+    pub(crate) fn is_in_job(&self, job: Option<std::os::windows::io::RawHandle>) -> Option<bool> {
+        self.process
+            .is_in_job(job.unwrap_or(std::ptr::null_mut()) as _)
+    }
 }
 
 /// The live descendants of a process known by pid and creation time, which
