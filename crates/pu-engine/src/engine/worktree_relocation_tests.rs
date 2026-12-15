@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use pu_core::canon::CanonicalPath;
+use pu_core::canon::{CanonicalPath, same_path};
 use pu_core::protocol::{Request, Response};
 use pu_core::types::{AgentEntry, WorktreeEntry, WorktreeStatus};
 
@@ -22,6 +22,16 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// The worktrees git has registered for `root`, as git spells them (`C:/…`
+/// on Windows).
+fn registered(root: &Path) -> Vec<PathBuf> {
+    git(root, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .collect()
 }
 
 struct Fixture {
@@ -183,8 +193,8 @@ async fn given_an_old_worktree_should_move_it_with_its_work_and_conversations() 
     );
     assert_eq!(git(&new, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&new, &["symbolic-ref", "HEAD"]), "refs/heads/pu/wt-a");
-    let listed = git(&f.root, &["worktree", "list", "--porcelain"]);
-    assert!(listed.contains(new.to_str().unwrap()), "{listed}");
+    let listed = registered(&f.root);
+    assert!(listed.iter().any(|p| same_path(p, &new)), "{listed:?}");
     // The old folder and its trash are gone; no project folder is above it.
     assert!(!old_home(&f.root).exists());
     assert!(!old_trash(&f.root).exists());
@@ -300,9 +310,9 @@ async fn given_another_volume_should_copy_repair_and_check_the_worktree() {
         std::fs::read_link(new.join("link")).unwrap(),
         Path::new("dirty.txt")
     );
-    let listed = git(&f.root, &["worktree", "list", "--porcelain"]);
-    assert!(listed.contains(new.to_str().unwrap()), "{listed}");
-    assert!(!listed.contains(old.to_str().unwrap()), "{listed}");
+    let listed = registered(&f.root);
+    assert!(listed.iter().any(|p| same_path(p, &new)), "{listed:?}");
+    assert!(!listed.iter().any(|p| same_path(p, &old)), "{listed:?}");
 }
 
 #[tokio::test]
