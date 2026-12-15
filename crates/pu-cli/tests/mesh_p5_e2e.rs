@@ -1047,14 +1047,17 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         .await
         .expect_err("refused in TLS");
     // B refuses the ALPN; the alert may race the close, so B's audit says
-    // why.
-    let audit = b.audit();
-    assert!(
+    // why. B writes that line after the device already has its error, so
+    // wait for it.
+    let refused_alpn = |audit: &str| {
         audit
             .lines()
-            .any(|line| line.contains("event=refuse") && line.contains("known\\x20protocol")),
-        "{unnamed}\n{audit}"
-    );
+            .any(|line| line.contains("event=refuse") && line.contains("known\\x20protocol"))
+    };
+    until(&format!("B audits the refused ALPN ({unnamed})"), || {
+        refused_alpn(&b.audit())
+    })
+    .await;
     // #578 review 1: the invite is spent and gone, yet the redial (no
     // token, ruling 22, naming its hint) still reaches B through the hub
     // and gets the approval. Unconfirmed, it is answered again (ruling 30).
@@ -1146,7 +1149,10 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
     .await
     .expect_err("refused before TLS");
     assert!(capped.contains("eof"), "{capped}");
-    assert!(h.audit().contains("outcome=error:PEER_BUSY:enrol"));
+    until("the hub audits the capped enrolment", || {
+        h.audit().contains("outcome=error:PEER_BUSY:enrol")
+    })
+    .await;
     let audit = b.audit();
     assert!(
         audit.contains(&format!("event=enrol peer={member}")) && audit.contains("via_hub="),
