@@ -489,6 +489,12 @@ fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
             && grant.expires_at.is_none_or(|at| now < at)
         {
             for op in &grant.ops {
+                // A group operation has no project, so a grant limiting it
+                // to projects (signed before `check_grant` refused one)
+                // allows nothing.
+                if grant.projects.is_some() && GROUP_OPS.contains(&op.as_str()) {
+                    continue;
+                }
                 add(op, grant.projects.as_ref());
             }
         }

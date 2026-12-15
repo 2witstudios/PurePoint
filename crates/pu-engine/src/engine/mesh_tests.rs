@@ -622,3 +622,56 @@ async fn given_queued_audit_lines_flush_should_return_once_they_are_written() {
             .unwrap();
     assert_eq!(log.lines().count(), 100, "{log}");
 }
+
+/// Review #3 on #545: `MeshEffectiveGrants` answers what the member will
+/// allow this computer: its grants and the baseline reads, `all` on an
+/// admin's own view, and only the default reads while this computer's
+/// certificate is newer than the policy it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_effective_grants_should_answer_what_the_member_allows() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    a.grant(&b, &["input"]);
+    let effective = |on: &MeshComputer, member: &str| {
+        let engine = on.engine.clone();
+        let member = member.to_string();
+        async move {
+            match engine
+                .handle_request(Request::MeshEffectiveGrants { member })
+                .await
+            {
+                Response::MeshEffectiveGrantsResult { all, ops, .. } => {
+                    (all, ops.into_iter().map(|g| g.op).collect::<Vec<_>>())
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+
+    let (all, ops) = effective(&b, &a.member_id).await;
+    assert!(!all);
+    for op in ["input", "status", "health"] {
+        assert!(ops.iter().any(|o| o == op), "{op} in {ops:?}");
+    }
+    assert!(!ops.iter().any(|o| o == "kill"), "{ops:?}");
+    let (all, _) = effective(&a, &b.member_id).await;
+    assert!(all, "an admin may do everything");
+
+    // B's certificate reissued; its policy still lists the old serial.
+    let mut policy = b.store.policy().unwrap().unwrap();
+    for entry in &mut policy.members {
+        if entry.id == b.member_id {
+            entry.cert_serial = "00".into();
+        }
+    }
+    let shown = pu_core::mesh::policy::effective_grants(
+        &policy,
+        &b.store.own_member(now()).unwrap().unwrap(),
+        &a.member_id,
+        now(),
+    )
+    .unwrap();
+    let shown: Vec<&str> = shown.iter().map(|g| g.op.as_str()).collect();
+    assert_eq!(shown, pu_core::mesh::policy::DEFAULT_READS, "{shown:?}");
+}

@@ -494,6 +494,32 @@ fn given_a_group_operation_with_projects_should_refuse_the_grant() {
     assert!(check_grant(&grant("input", scoped())).is_ok());
 }
 
+/// Review #3 (a) on #545: a group operation limited to projects in a policy
+/// signed before `check_grant` refused it allows nothing, and Devices shows
+/// nothing for it.
+#[test]
+fn given_a_signed_group_operation_limited_to_projects_should_allow_nothing() {
+    let mut policy = policy();
+    policy.grants.push(Grant {
+        from: "m-two".into(),
+        to: "m-admin".into(),
+        ops: vec![OP_MACHINE_HOME.into(), "spawn".into()],
+        projects: Some(vec!["p-one".into()]),
+        expires_at: None,
+    });
+    let two = peer("m-two", MemberKind::Computer, "02");
+    let local = LocalRestrictions::default();
+    for scope in [ProjectScope::None, ProjectScope::Id("p-one")] {
+        assert_eq!(
+            authorize(&policy, &local, &two, "m-admin", OP_MACHINE_HOME, scope, 0),
+            Decision::NotGranted
+        );
+    }
+    let shown = effective_grants(&policy, &two, "m-admin", 0).unwrap();
+    assert!(!shown.iter().any(|g| g.op == OP_MACHINE_HOME), "{shown:?}");
+    assert!(shown.iter().any(|g| g.op == "spawn"), "{shown:?}");
+}
+
 /// Review #3 on #545: what `effective_grants` shows a member is exactly
 /// what `authorize` allows it on a computer with no local denies, for
 /// sampled policies, members, targets, operations, projects and times.
