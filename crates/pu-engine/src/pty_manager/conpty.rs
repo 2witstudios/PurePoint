@@ -24,7 +24,6 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, IsProcessInJob, TerminateJobObject,
@@ -32,20 +31,15 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess, OpenThread,
-    PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_SUSPEND_RESUME, TerminateProcess,
-    WaitForSingleObject,
+    GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, WaitForSingleObject,
 };
 
 use super::{PtyHandle, SpawnConfig, pump_output};
 use crate::output_buffer::OutputBuffer;
-use crate::win_proc::{AttributeList, create_kill_on_close_job};
-
-/// `PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE`: without it the
-/// MSIX (Store) pwsh creates its children outside the job (WIN-1.1 section 5).
-const DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE: u32 = 2;
+use crate::win_proc::{AttributeList, create_kill_on_close_job, env_block};
 
 /// How long the exit watcher waits for the reader to drain after the
 /// pseudoconsole closes, so the final output lands before the exit is reported.
@@ -185,6 +179,14 @@ pub(super) struct Process {
 impl Process {
     pub(super) fn is_alive(&self) -> bool {
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+
+    /// Whether the process is in `job`, or in any job when `job` is null.
+    #[cfg(test)]
+    pub(super) fn is_in_job(&self, job: HANDLE) -> Option<bool> {
+        let mut in_job = 0;
+        (unsafe { IsProcessInJob(self.handle.as_raw_handle(), job, &mut in_job) } != 0)
+            .then_some(in_job != 0)
     }
 }
 
@@ -406,12 +408,7 @@ pub(super) fn spawn(
         hpc as *const c_void,
         std::mem::size_of::<HPCON>(),
     )?;
-    let policy: u32 = DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE;
-    attrs.update(
-        PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY,
-        &policy as *const u32 as *const c_void,
-        std::mem::size_of::<u32>(),
-    )?;
+    attrs.keep_desktop_apps_in_job()?;
 
     // 4. Null std handles, so a daemon with redirected stdio leaks nothing.
     let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -529,56 +526,6 @@ fn split_program(line: &str) -> Option<(PathBuf, String)> {
     ))
 }
 
-/// Put a running process in a new job that ends every process in it when
-/// the returned handle is closed, so nothing the process starts outlives it.
-pub(super) fn kill_on_close_job_for(process: HANDLE) -> io::Result<OwnedHandle> {
-    let job = create_kill_on_close_job()?;
-    // SAFETY: both handles are valid for the duration of the call.
-    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(job)
-}
-
-/// Resume a process started with `CREATE_SUSPENDED` by someone who no longer
-/// holds its thread handle: a new process has the one thread to resume.
-pub(super) fn resume_suspended(pid: u32) -> io::Result<()> {
-    // SAFETY: a snapshot of every thread; an invalid result is an error.
-    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if raw == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: CreateToolhelp32Snapshot returned a fresh handle.
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut entry = THREADENTRY32 {
-        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
-        ..Default::default()
-    };
-    let mut resumed = 0;
-    // SAFETY: `entry` is sized and lives for both calls.
-    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
-    while more {
-        if entry.th32OwnerProcessID == pid {
-            // SAFETY: OpenThread has no pointer arguments; null is an error.
-            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-            if !thread.is_null() {
-                // SAFETY: OpenThread returned a fresh handle.
-                let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
-                if unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX {
-                    resumed += 1;
-                }
-            }
-        }
-        more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
-    }
-    if resumed == 0 {
-        return Err(io::Error::other(format!(
-            "no thread of process {pid} could be resumed"
-        )));
-    }
-    Ok(())
-}
-
 /// Block until `process` exits; its code as `i32` (`0xC000013A` is
 /// `-1073741510`, a job kill with 137 is 137).
 fn wait_exit_code(process: &OwnedHandle) -> Option<i32> {
@@ -617,34 +564,6 @@ fn env_get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
     env.iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(key))
         .map(|(_, v)| v.as_str())
-}
-
-/// `CREATE_UNICODE_ENVIRONMENT` block: `k=v\0` entries, then a final `\0`.
-fn env_block(env: &[(String, String)]) -> io::Result<Vec<u16>> {
-    let mut block = Vec::new();
-    for (k, v) in env {
-        // A leading `=` is legal (`=C:` drive cwds); one after it is not.
-        // `char_indices` keeps a multi-byte first character from splitting.
-        if k.is_empty()
-            || k.char_indices().skip(1).any(|(_, c)| c == '=')
-            || k.contains('\0')
-            || v.contains('\0')
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid environment variable {k:?}"),
-            ));
-        }
-        block.extend(k.encode_utf16());
-        block.push(u16::from(b'='));
-        block.extend(v.encode_utf16());
-        block.push(0);
-    }
-    if block.is_empty() {
-        block.push(0);
-    }
-    block.push(0);
-    Ok(block)
 }
 
 // --- program resolution and launch forms -------------------------------------

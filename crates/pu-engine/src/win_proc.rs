@@ -26,12 +26,23 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessTimes,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, UpdateProcThreadAttribute,
+    PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROCESS_QUERY_LIMITED_INFORMATION,
+    UpdateProcThreadAttribute,
 };
+
+pub(crate) mod contained;
+
+/// `PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE`: without it a
+/// packaged (MSIX, Store) app such as the Store pwsh creates its children
+/// outside its job (WIN-1.1 section 5, MESH-ISSUE.60).
+const DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE: u32 = 2;
 
 /// A proc-thread attribute list, deleted on drop.
 pub(crate) struct AttributeList {
     buf: Vec<usize>,
+    /// The attributes set, for tests to check.
+    #[cfg(test)]
+    attributes: Vec<u32>,
 }
 
 impl AttributeList {
@@ -44,7 +55,11 @@ impl AttributeList {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { buf })
+        Ok(Self {
+            buf,
+            #[cfg(test)]
+            attributes: Vec::new(),
+        })
     }
 
     pub(crate) fn as_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
@@ -72,8 +87,55 @@ impl AttributeList {
         {
             return Err(io::Error::last_os_error());
         }
+        #[cfg(test)]
+        self.attributes.push(attribute);
         Ok(())
     }
+
+    /// Keep a packaged app started anywhere in the new process's tree, and
+    /// everything it starts, in the tree's job. Every process the engine
+    /// contains in a job is started with this.
+    pub(crate) fn keep_desktop_apps_in_job(&mut self) -> io::Result<()> {
+        static POLICY: u32 = DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE;
+        self.update(
+            PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY,
+            &POLICY as *const u32 as *const c_void,
+            std::mem::size_of::<u32>(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attributes(&self) -> &[u32] {
+        &self.attributes
+    }
+}
+
+/// `CREATE_UNICODE_ENVIRONMENT` block: `k=v\0` entries, then a final `\0`.
+pub(crate) fn env_block(env: &[(String, String)]) -> io::Result<Vec<u16>> {
+    let mut block = Vec::new();
+    for (k, v) in env {
+        // A leading `=` is legal (`=C:` drive cwds); one after it is not.
+        // `char_indices` keeps a multi-byte first character from splitting.
+        if k.is_empty()
+            || k.char_indices().skip(1).any(|(_, c)| c == '=')
+            || k.contains('\0')
+            || v.contains('\0')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid environment variable {k:?}"),
+            ));
+        }
+        block.extend(k.encode_utf16());
+        block.push(u16::from(b'='));
+        block.extend(v.encode_utf16());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
 }
 
 impl Drop for AttributeList {
