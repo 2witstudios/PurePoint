@@ -255,10 +255,21 @@ impl TestMesh {
     /// A computer joined to the mesh as `name`, granted `ops` on this
     /// computer (none: the default reads only).
     pub(crate) fn peer(&self, name: &str, ops: &[&str]) -> crate::principal::Principal {
+        self.member(pu_core::mesh::root::MemberKind::Computer, name, ops)
+    }
+
+    /// A member of `kind` joined to the mesh as `name`, granted `ops` on
+    /// this computer.
+    pub(crate) fn member(
+        &self,
+        kind: pu_core::mesh::root::MemberKind,
+        name: &str,
+        ops: &[&str],
+    ) -> crate::principal::Principal {
         use pu_core::mesh::join::MeshJoinRequest;
-        use pu_core::mesh::root::{MemberKind, from_pem, mesh_id_of_root, verify_member};
+        use pu_core::mesh::root::{from_pem, mesh_id_of_root, verify_member};
         let (pair, spki) = test_key();
-        let request = MeshJoinRequest::new(MemberKind::Computer, name, &spki, unix_now())
+        let request = MeshJoinRequest::new(kind, name, &spki, unix_now())
             .unwrap()
             .sign(|bytes| {
                 pair.sign(&ring::rand::SystemRandom::new(), bytes)

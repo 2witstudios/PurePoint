@@ -532,7 +532,8 @@ async fn given_a_client_offering_no_alpn_should_refuse_its_session() {
 }
 
 /// Review #5: `pu-peer/1` is between computers: a device's certificate,
-/// valid in the mesh, gets no session on it.
+/// valid in the mesh, gets no session on it. Since C45 (ruling 21) it fails
+/// in the handshake itself.
 #[tokio::test]
 async fn given_a_device_certificate_should_refuse_its_session() {
     use pu_core::mesh::root::MemberKind;
@@ -543,8 +544,11 @@ async fn given_a_device_certificate_should_refuse_its_session() {
     let received = handshake_to(&a, address, &device, vec![super::ALPN_PEER.to_vec()]).await;
 
     assert!(received.is_empty(), "no hello: {received:?}");
-    let audit = audit_lines(&a, |text| text.contains("error:not_a_computer")).await;
-    assert!(audit.contains("outcome=error:not_a_computer"), "{audit}");
+    let audit = audit_lines(&a, |text| text.contains("NotValidForName")).await;
+    assert!(
+        audit.contains("event=refuse") && audit.contains("outcome=error:handshake:"),
+        "{audit}"
+    );
     assert!(a.engine.mesh_sessions().list().is_empty());
 }
 

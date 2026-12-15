@@ -27,11 +27,14 @@ type IpcReader = BufReader<conn::ConnReader>;
 type IpcWriter = conn::ConnWriter;
 
 pub(crate) mod conn;
+mod device;
 mod machines;
 mod relay;
 mod signals;
 mod streams;
 
+#[cfg(test)]
+mod device_tests;
 #[cfg(test)]
 mod principal_tests;
 #[cfg(test)]
@@ -279,6 +282,22 @@ impl IpcServer {
                 return;
             }
         };
+        // The bridge binds a connection to a device session with its first
+        // request (C45): every later one is the device's.
+        if let Ok(Frame::Line(line)) = &frame
+            && let Ok(Request::BindDeviceSession { session }) =
+                serde_json::from_str::<Request>(line.trim())
+        {
+            match device::bind(&engine, &session) {
+                Ok(bound) => {
+                    device::serve(bound, &mut reader, &mut pending, &mut writer, &engine).await;
+                }
+                Err(refusal) => {
+                    let _ = write_response(&mut writer, &refusal).await;
+                }
+            }
+            return;
+        }
         loop {
             let line = match frame {
                 Ok(Frame::Line(line)) => line,

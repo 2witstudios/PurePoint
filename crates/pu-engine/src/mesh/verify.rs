@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use pu_core::mesh::root::{MemberCert, verify_session_member};
+use pu_core::mesh::root::{MemberCert, MemberKind, verify_session_member};
 use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -72,11 +72,15 @@ fn unix(now: UnixTime) -> i64 {
     i64::try_from(now.as_secs()).unwrap_or(i64::MAX)
 }
 
-/// The server side's check of a client: any member of this mesh (its
-/// roster, revocation and grants are checked after the handshake, C22).
+/// The server side's check of a client: a member of this mesh of `kind`
+/// (its roster, revocation and grants are checked after the handshake,
+/// C22). A certificate of the other kind fails in the handshake with
+/// `bad_certificate`: a device on `pu-peer/1` or `pu-hub/1`, or a computer
+/// on `pu-device/1` (Rev 2.8.5 ruling 21).
 #[derive(Debug)]
 pub struct ClientVerifier {
     pub(super) trust: Trust,
+    pub(super) kind: MemberKind,
 }
 
 impl ClientCertVerifier for ClientVerifier {
@@ -103,7 +107,21 @@ impl ClientCertVerifier for ClientVerifier {
                 "a mesh certificate has no intermediates".into(),
             ));
         }
-        self.trust.verify(end_entity.as_ref(), unix(now))?;
+        let member = self.trust.verify(end_entity.as_ref(), unix(now))?;
+        if member.kind != self.kind {
+            // Ruling 21: a member of the other kind for the protocol it
+            // offered (a computer on `pu-device/1`, a device on
+            // `pu-peer/1`). rustls sends `bad_certificate` for this error
+            // (`Other` would be `certificate_unknown`).
+            tracing::debug!(
+                member_id = %member.member_id,
+                kind = ?member.kind,
+                "a member certificate of the wrong kind for its protocol"
+            );
+            return Err(Error::InvalidCertificate(
+                rustls::CertificateError::NotValidForName,
+            ));
+        }
         Ok(ClientCertVerified::assertion())
     }
 

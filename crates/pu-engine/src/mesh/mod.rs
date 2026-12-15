@@ -4,6 +4,8 @@
 //! - [`verify`]: peer certificates against the pinned root, both ways (C21).
 //! - [`edge`]: the TLS profile and the listener (C21).
 
+pub mod bridge;
+pub mod device;
 pub mod discovery;
 pub mod edge;
 pub mod enroll;
@@ -45,6 +47,8 @@ pub(crate) struct EdgeState {
     pub server: std::sync::Arc<rustls::ServerConfig>,
     /// `pu-enroll/1`'s configuration (C46).
     pub enrol: std::sync::Arc<rustls::ServerConfig>,
+    /// `pu-device/1`'s configuration (C45).
+    pub device: std::sync::Arc<rustls::ServerConfig>,
     pub expires_at: i64,
     /// The verified policy in force, read with the identity and kept until
     /// the mesh state changes: the front door and the hub read it from
@@ -66,6 +70,9 @@ pub const ALPN_PEER: &[u8] = b"pu-peer/1";
 
 /// The ALPN value of a link to the hub (C35).
 pub const ALPN_HUB: &[u8] = b"pu-hub/1";
+
+/// The ALPN value of a device's session (C45).
+pub const ALPN_DEVICE: &[u8] = b"pu-device/1";
 
 /// The name a member answers to in TLS (SNI and the certificate's
 /// dNSName): `<member-id>.mesh.pu` (C17, C21).

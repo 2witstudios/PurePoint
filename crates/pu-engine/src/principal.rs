@@ -282,6 +282,10 @@ request_classes! {
         MeshDevicePending,
         MeshDeviceApprove,
         MeshDeviceRefuse,
+        // The bridge's connections for a device session (C45): bound
+        // locally, and a grant check answered only on a bound connection.
+        BindDeviceSession,
+        CheckGrant,
         // Removing a project is destructive and no remote flow needs it
         // (Rev 2.8 ruling 2): local only. Adding and ordering projects is
         // the `projects` grant (C42).

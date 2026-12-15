@@ -1,0 +1,118 @@
+//! A daemon connection bound to a device session (C45, R20).
+//!
+//! The bridge opens a connection per device request and binds it first
+//! (`BindDeviceSession`). From then on every request on it is the device's:
+//! a [`Principal::Peer`] for the device's certificate, checked against its
+//! grants as a computer's are, plus `CheckGrant`, which only a bound
+//! connection answers for a device (Rev 2.8.5 ruling 25). When the session
+//! ends (the device left, was revoked, its certificate expired) the
+//! connection gets a final `REVOKED` error and closes, mid-stream or not.
+
+use std::sync::Arc;
+
+use tokio::sync::{Notify, watch};
+
+use super::{IpcReader, IpcServer, IpcWriter, read_frame, write_response};
+use crate::engine::Engine;
+use crate::engine_state::codes::REVOKED;
+use crate::mesh::device::Bound;
+use crate::principal::{PeerContext, Principal, ResolvedProject};
+use pu_core::protocol::{Request, Response};
+
+/// The session `session` names, or `REVOKED` for one this daemon doesn't
+/// hold open.
+pub(super) fn bind(engine: &Engine, session: &str) -> Result<Bound, Response> {
+    engine
+        .mesh_device_sessions()
+        .get(session)
+        .ok_or_else(|| ended("this device session is not open"))
+}
+
+fn ended(message: &str) -> Response {
+    Response::Error {
+        code: REVOKED.into(),
+        message: message.into(),
+        detail: None,
+    }
+}
+
+/// Resolves when the session is told to close or is gone.
+async fn closed(watch: &mut watch::Receiver<Option<String>>) -> String {
+    loop {
+        if let Some(code) = watch.borrow_and_update().clone() {
+            return code;
+        }
+        if watch.changed().await.is_err() {
+            return "ended".into();
+        }
+    }
+}
+
+enum Step<T> {
+    Done(T),
+    Closed(String),
+}
+
+/// Serve the bound connection until it ends or the session does.
+pub(super) async fn serve(
+    bound: Bound,
+    reader: &mut IpcReader,
+    pending: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Arc<Engine>,
+) {
+    if write_response(writer, &Response::Ok).await.is_err() {
+        return;
+    }
+    let mut watch = bound.closed.clone();
+    // A device never shuts the daemon down (an admin request).
+    let shutdown = Notify::new();
+    loop {
+        let frame = tokio::select! {
+            frame = read_frame(reader, pending) => Step::Done(frame),
+            code = closed(&mut watch) => Step::Closed(code),
+        };
+        let line = match frame {
+            Step::Closed(code) => return close(writer, &code).await,
+            Step::Done(Ok(super::Frame::Line(line))) => line,
+            Step::Done(Ok(super::Frame::TooLarge)) => {
+                return super::reject_frame_too_large(writer).await;
+            }
+            Step::Done(_) => return,
+        };
+        let request = serde_json::from_str::<Request>(line.trim()).ok();
+        let mut peer = PeerContext::new(bound.cert.clone());
+        if let Some(Request::CheckGrant { op, project_id }) = &request {
+            let response = engine.check_grant(&Principal::Peer(peer), op, project_id.as_deref());
+            if write_response(writer, &response).await.is_err() {
+                return;
+            }
+            continue;
+        }
+        // The project, resolved once for the authorization (MESH-ISSUE.29).
+        peer.project = Some(match &request {
+            Some(request) => engine.project_of(request).await,
+            None => ResolvedProject::None,
+        });
+        let principal = Principal::Peer(peer);
+        let step = tokio::select! {
+            more = IpcServer::dispatch_request_as(
+                &line, reader, pending, writer, engine, &shutdown, &principal,
+            ) => Step::Done(more),
+            code = closed(&mut watch) => Step::Closed(code),
+        };
+        match step {
+            Step::Done(true) => {}
+            Step::Done(false) => return,
+            Step::Closed(code) => return close(writer, &code).await,
+        }
+    }
+}
+
+async fn close(writer: &mut IpcWriter, code: &str) {
+    let _ = write_response(
+        writer,
+        &ended(&format!("the device session ended ({code})")),
+    )
+    .await;
+}

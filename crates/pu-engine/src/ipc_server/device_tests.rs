@@ -1,0 +1,224 @@
+//! C45 (R20, ruling 25): daemon connections bound to a device session.
+
+use std::time::Duration;
+
+use super::tests::pair;
+use super::*;
+use crate::engine_state::codes::REVOKED;
+use crate::ipc_server::conn::IntoConn as _;
+use crate::mesh::device::Bound;
+use crate::principal::NOT_GRANTED;
+use pu_core::mesh::root::MemberKind;
+use tokio::sync::watch;
+
+struct Client {
+    read: BufReader<conn::ConnReader>,
+    write: conn::ConnWriter,
+}
+
+impl Client {
+    async fn send(&mut self, request: &Request) {
+        let mut line = serde_json::to_vec(request).unwrap();
+        line.push(b'\n');
+        self.write.write_all(&line).await.unwrap();
+    }
+
+    /// The next response, or `None` once the daemon closed the connection.
+    async fn next(&mut self) -> Option<Response> {
+        let mut line = String::new();
+        let read = tokio::time::timeout(Duration::from_secs(5), self.read.read_line(&mut line))
+            .await
+            .expect("an answer or a close")
+            .unwrap();
+        (read > 0).then(|| serde_json::from_str(&line).unwrap())
+    }
+
+    async fn call(&mut self, request: &Request) -> Response {
+        self.send(request).await;
+        self.next().await.expect("an answer")
+    }
+}
+
+/// A daemon connection on `engine`, served as the socket serves one.
+async fn connect(engine: &Arc<Engine>) -> Client {
+    let (server, client) = pair().await;
+    tokio::spawn(IpcServer::handle_connection(
+        server,
+        engine.clone(),
+        Arc::new(Notify::new()),
+        FIRST_LINE_TIMEOUT,
+    ));
+    let (read, write) = client.into_conn();
+    Client {
+        read: BufReader::new(read),
+        write,
+    }
+}
+
+/// An engine in a test mesh, and a device session open on it for a device
+/// granted `ops`: the session ID and the sender that closes it.
+fn device_session(
+    ops: &[&str],
+) -> (
+    crate::test_helpers::TestMesh,
+    Arc<Engine>,
+    crate::mesh::device::Open,
+    watch::Sender<Option<String>>,
+) {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let Principal::Peer(device) = mesh.member(MemberKind::Device, "phone", ops) else {
+        unreachable!()
+    };
+    let (close, closed) = watch::channel(None);
+    let open = engine.mesh_device_sessions().open(Bound {
+        cert: device.cert,
+        closed,
+    });
+    (mesh, engine, open, close)
+}
+
+fn code(response: &Response) -> Option<&str> {
+    match response {
+        Response::Error { code, .. } => Some(code),
+        _ => None,
+    }
+}
+
+/// R20: a session this daemon doesn't hold open binds nothing: `REVOKED`,
+/// and the connection closes.
+#[tokio::test(flavor = "current_thread")]
+async fn given_an_unknown_session_should_answer_revoked_and_close() {
+    let (_mesh, engine, _open, _close) = device_session(&[]);
+    let mut client = connect(&engine).await;
+
+    let response = client
+        .call(&Request::BindDeviceSession {
+            session: "00".repeat(16),
+        })
+        .await;
+
+    assert_eq!(code(&response), Some(REVOKED), "{response:?}");
+    assert!(client.next().await.is_none(), "closed");
+}
+
+/// Ruling 25: on a bound connection `CheckGrant` answers by the device's
+/// grants, with C43's detail when refused.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_bound_connection_should_check_the_devices_grants() {
+    let (_mesh, engine, open, _close) = device_session(&["push_register"]);
+    let mut client = connect(&engine).await;
+    let bound = client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+    assert!(matches!(bound, Response::Ok), "{bound:?}");
+
+    let granted = client
+        .call(&Request::CheckGrant {
+            op: "push_register".into(),
+            project_id: None,
+        })
+        .await;
+    let refused = client
+        .call(&Request::CheckGrant {
+            op: "point_guard".into(),
+            project_id: Some("p-elsewhere".into()),
+        })
+        .await;
+
+    assert!(matches!(granted, Response::Ok), "{granted:?}");
+    let Response::Error { code, detail, .. } = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(code, NOT_GRANTED);
+    let detail = detail.as_ref().unwrap();
+    assert_eq!(detail.op.as_deref(), Some("point_guard"));
+    assert!(detail.member_id.is_some(), "{detail:?}");
+    // Its grant covers every project, so it may see the project named.
+    assert_eq!(detail.project_id.as_deref(), Some("p-elsewhere"));
+}
+
+/// R20: every request on a bound connection is the device's, checked as a
+/// peer's: an admin request (binding again among them) is `not_granted`.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_bound_connection_should_refuse_what_the_device_may_not_call() {
+    let (_mesh, engine, open, _close) = device_session(&[]);
+    let mut client = connect(&engine).await;
+    client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+
+    let again = client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+    let shutdown = client.call(&Request::Shutdown).await;
+    let status = client.call(&Request::MeshStatus).await;
+
+    assert_eq!(code(&again), Some(NOT_GRANTED), "{again:?}");
+    assert_eq!(code(&shutdown), Some(NOT_GRANTED), "{shutdown:?}");
+    assert_eq!(code(&status), Some(NOT_GRANTED), "{status:?}");
+}
+
+/// R20: when the session ends, its bound connections get a final
+/// `REVOKED` and close.
+#[tokio::test(flavor = "current_thread")]
+async fn given_the_session_ending_should_close_its_bound_connections_with_revoked() {
+    let (_mesh, engine, open, close) = device_session(&[]);
+    let mut client = connect(&engine).await;
+    client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+
+    close.send_replace(Some(REVOKED.into()));
+
+    let last = client.next().await.expect("a last line");
+    assert_eq!(code(&last), Some(REVOKED), "{last:?}");
+    assert!(client.next().await.is_none(), "closed");
+}
+
+/// R20: binding is the first request on a connection, or nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_bind_after_another_request_should_refuse_it() {
+    let (_mesh, engine, open, _close) = device_session(&[]);
+    let mut client = connect(&engine).await;
+    client.call(&Request::Health).await;
+
+    let late = client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+
+    assert_eq!(code(&late), Some("INVALID_ARGUMENT"), "{late:?}");
+}
+
+/// Ruling 25: a peer computer never gets a grant check answered; a local
+/// client may call anything.
+#[tokio::test(flavor = "current_thread")]
+async fn given_check_grant_from_a_computer_should_answer_not_granted() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let computer = mesh.peer("b", &["push_register"]);
+    let check = Request::CheckGrant {
+        op: "push_register".into(),
+        project_id: None,
+    };
+
+    let (_, from_peer, _) =
+        super::principal_tests::dispatch_on(engine.clone(), computer, &check).await;
+    let (_, from_local, _) =
+        super::principal_tests::dispatch_on(engine, Principal::Local, &check).await;
+
+    assert_eq!(code(&from_peer), Some(NOT_GRANTED), "{from_peer:?}");
+    assert!(matches!(from_local, Response::Ok), "{from_local:?}");
+}
