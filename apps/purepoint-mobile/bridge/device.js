@@ -1,24 +1,29 @@
 // Device mode (C45, MESH-PHONE; R19–R21): the bridge behind the daemon's
 // `pu-device/1`.
 //
-// The daemon terminates the device's mutual TLS and hands each session to
-// this listener on its private socket (`~/.pu/mesh/device.sock`): first the
-// daemon's `device_session` line, then the device's own bytes, the bridge's
-// v1 WebSocket wire (`GET /v1` upgrade). The device is authenticated by its
-// mesh certificate, never by a bridge token: a request carrying
-// `Authorization` is refused, and its client ID is its member ID.
+// The daemon terminates the device's mutual TLS and owns the hand-off
+// socket (`~/.pu/mesh/device.sock`; on Windows its pipe, owner-only and
+// refusing remote clients, as the daemon's own): this bridge connects to it
+// and parks connections there, and the daemon writes each session down one,
+// first its `device_session` line, then the device's own bytes, the
+// bridge's v1 WebSocket wire (`GET /v1` upgrade). The device is
+// authenticated by its mesh certificate, never by a bridge token: a request
+// carrying `Authorization` is refused, and its client ID is its member ID.
 //
-// Every daemon connection made for the device is bound to its session
+// Only the terminal operations in DEVICE_OPS are served; every other one
+// gets the "isn't available" receipt and reaches no daemon. Every daemon
+// connection made for the device is bound to its session
 // (`bind_device_session`), so the daemon checks each request against the
-// device's own grants (R20), and ends them all when the session ends. LANP
-// pairing and its flags don't apply here.
-import fs from "node:fs";
+// device's own grants (R20), and ends them all when the session ends. What
+// the bridge itself shows (View, Control, management) comes from those
+// grants too (`check_grant`), never assumed. LANP pairing and its flags
+// don't apply here.
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import { WebSocketServer, WebSocket } from "ws";
-import { deviceDaemons } from "./daemon.js";
-import { terminalConnection, terminalOperation } from "./terminals.js";
+import { daemonRequest, deviceDaemons } from "./daemon.js";
+import { terminalConnection } from "./terminals.js";
 import { watchAppLifetime } from "./app-lifetime.js";
 import { daemonEndpoint } from "./pipe-name.js";
 
@@ -26,8 +31,23 @@ import { daemonEndpoint } from "./pipe-name.js";
 export const DEVICE_VERSIONS = [1];
 /** What a device session can do through this bridge. */
 export const DEVICE_FEATURES = ["terminals"];
+/**
+ * The operations a device session serves (C45: terminals only). Anything
+ * else waits for its own ruling and gets the "isn't available" receipt.
+ */
+export const DEVICE_OPS = Object.freeze([
+  "permissions",
+  "agents",
+  "terminal.open",
+  "terminal.close",
+  "terminal.keys",
+  "terminal.raw",
+  "terminal.size",
+]);
+const deviceOperation = (op) => DEVICE_OPS.includes(op);
 const SESSION_LINE_LIMIT = 4096;
-const SESSION_LINE_TIMEOUT = 5000;
+/** Connections this bridge keeps parked at the daemon for sessions. */
+const PARKED = 2;
 
 /** The daemon's `device_session` line, checked; `null` when it isn't one. */
 export function parseSessionLine(line) {
@@ -66,10 +86,12 @@ export function deviceHello(session) {
   };
 }
 
-/** Read the session line, then hand the rest of the stream on. */
+/**
+ * Wait for the daemon's session line on a parked connection (it comes when
+ * a device arrives), then hand the rest of the stream on.
+ */
 function readSessionLine(socket, onSession) {
   let buffered = Buffer.alloc(0);
-  const timer = setTimeout(() => socket.destroy(), SESSION_LINE_TIMEOUT);
   const onData = (chunk) => {
     buffered = Buffer.concat([buffered, chunk]);
     const end = buffered.indexOf(0x0a);
@@ -77,7 +99,6 @@ function readSessionLine(socket, onSession) {
       if (buffered.length > SESSION_LINE_LIMIT) socket.destroy();
       return;
     }
-    clearTimeout(timer);
     socket.removeListener("data", onData);
     socket.pause();
     const session = parseSessionLine(
@@ -92,8 +113,37 @@ function readSessionLine(socket, onSession) {
     onSession(session);
   };
   socket.on("data", onData);
-  socket.on("error", () => clearTimeout(timer));
-  socket.on("close", () => clearTimeout(timer));
+}
+
+/**
+ * What the device's grants allow here, asked of the daemon on a connection
+ * bound to its session (`check_grant`, any project): Control when it may
+ * type (`input`) and watch (`attach`), View when it may only watch, Off
+ * otherwise; management when it may create worktrees. A refusal or an
+ * unreachable daemon is no grant.
+ */
+export async function deviceGrants(target) {
+  const granted = async (op) => {
+    try {
+      const reply = await daemonRequest(target, {
+        type: "check_grant",
+        op,
+        any_project: true,
+      });
+      return reply.type === "ok";
+    } catch {
+      return false;
+    }
+  };
+  const [input, attach, manage] = await Promise.all([
+    granted("input"),
+    granted("attach"),
+    granted("create_worktree"),
+  ]);
+  return {
+    permission: attach ? (input ? "control" : "view") : "off",
+    management: manage,
+  };
 }
 
 function reject(socket, code) {
@@ -102,34 +152,24 @@ function reject(socket, code) {
   );
 }
 
-/** Whether something already takes sessions on `socketPath`. */
-function listening(socketPath) {
-  return new Promise((resolve) => {
-    const probe = net.createConnection(socketPath);
-    probe.once("connect", () => {
-      probe.destroy();
-      resolve(true);
-    });
-    probe.once("error", () => resolve(false));
-  });
-}
-
 /**
- * Take device sessions on `socketPath`, reaching the daemon on
- * `daemonSocket` for each. Refuses to start when another bridge listens.
+ * Take device sessions from the daemon's hand-off socket `socketPath`,
+ * reaching the daemon on `daemonSocket` for each: `parked` connections wait
+ * there at all times, and one taken by a session is replaced at once. A
+ * connection that fails is retried after `retry` ms, doubling to 5 s.
  */
 export async function serveDevice({
   socketPath,
   daemonSocket,
   hostName = os.hostname(),
   connection = terminalConnection,
+  grants = deviceGrants,
+  parked = PARKED,
+  retry = 500,
 }) {
   // Windows: the pipe the daemon's transport names from this path
-  // (WINAPP-003); the daemon checks its owner on connect.
+  // (WINAPP-003), which the daemon creates owner-only.
   const endpoint = daemonEndpoint(socketPath);
-  if (await listening(endpoint))
-    throw new Error("Another bridge already takes device sessions here.");
-  if (process.platform !== "win32") fs.rmSync(socketPath, { force: true });
   const sessions = new WeakMap();
   const devices = new WeakMap();
   const server = http.createServer((req, res) => {
@@ -165,12 +205,14 @@ export async function serveDevice({
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
     };
     send(deviceHello(session));
+    const bound = { path: daemonSocket, bind: session.session };
+    // The device's grants, as last asked; nothing until the first answer.
+    let allowed = { permission: "off", management: false };
     const terminal = connection({
       ws,
       identity: { clientId: session.member_id, deviceId: session.member_id },
-      // The daemon decides each request by the device's grants (R20).
-      permission: () => "control",
-      management: () => true,
+      permission: () => allowed.permission,
+      management: () => allowed.management,
       homeGrants: () => ({}),
       chat: () => "off",
       send,
@@ -183,6 +225,15 @@ export async function serveDevice({
         })
       ),
     });
+    // Asked again before each request, so a grant changed since applies.
+    const refresh = async () => {
+      const now = await grants(bound);
+      const changed =
+        now.permission !== allowed.permission ||
+        now.management !== allowed.management;
+      allowed = now;
+      if (changed) terminal.changed();
+    };
     let outstanding = 0;
     ws.on("message", async (bytes) => {
       if (outstanding >= 16) {
@@ -196,12 +247,13 @@ export async function serveDevice({
         id = typeof r.id === "string" ? r.id : "";
         if (r.clientId !== session.member_id)
           throw new Error("Client identity does not match this connection");
-        if (!terminalOperation(r.op))
+        if (!deviceOperation(r.op))
           throw new Error(
             "This operation isn't available on a device session yet.",
           );
         if (r.version !== 1 || !id || id.length > 128)
           throw new Error("Terminal request version and ID required");
+        await refresh();
         const data = await terminal.request(r);
         send({ type: "receipt", id, ok: true, data });
       } catch (e) {
@@ -219,24 +271,40 @@ export async function serveDevice({
     ws.on("error", () => {});
     ws.on("close", () => terminal.dispose());
   });
-  const listener = net.createServer((socket) => {
+  let stopped = false;
+  const waiting = new Set();
+  const park = (delay = retry) => {
+    if (stopped) return;
+    // Unix: the socket itself. Windows: the daemon's pipe named from it.
+    const socket = new net.Socket();
+    waiting.add(socket);
+    let taken = false;
     socket.on("error", () => {});
+    socket.once("close", () => {
+      waiting.delete(socket);
+      if (taken || stopped) return;
+      // The daemon isn't there (yet): try again, more slowly each time.
+      setTimeout(() => park(Math.min(delay * 2, 5000)), delay).unref();
+    });
+    socket.connect(endpoint);
     readSessionLine(socket, (session) => {
+      taken = true;
+      waiting.delete(socket);
+      park();
       sessions.set(socket, session);
       server.emit("connection", socket);
       socket.resume();
     });
-  });
-  await new Promise((resolve, reject) => {
-    listener.once("error", reject);
-    listener.listen(endpoint, () => resolve(null));
-  });
-  if (process.platform !== "win32") fs.chmodSync(socketPath, 0o600);
+  };
+  for (let i = 0; i < parked; i++) park();
   return {
+    /** Connections parked at the daemon now (tests). */
+    parked: () => waiting.size,
     shutdown: async () => {
+      stopped = true;
+      for (const socket of waiting) socket.destroy();
       for (const ws of wss.clients) ws.terminate();
       await new Promise((resolve) => wss.close(() => resolve(null)));
-      await new Promise((resolve) => listener.close(() => resolve(null)));
       server.close();
     },
   };
