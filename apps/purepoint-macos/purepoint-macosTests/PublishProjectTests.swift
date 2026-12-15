@@ -60,7 +60,7 @@ private func json(_ data: Data) throws -> NSDictionary {
 
 private func titles(_ entries: [SidebarMenuEntry]) -> [String: Bool] {
     var result: [String: Bool] = [:]
-    for case .action(let title, _, let isEnabled) in entries { result[title] = isEnabled }
+    for case .action(let title, _, let isEnabled, _) in entries { result[title] = isEnabled }
     return result
 }
 

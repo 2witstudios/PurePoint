@@ -39,7 +39,12 @@ import {
   nextConnectionLog,
   resumeDelayMs,
 } from '../model/machineConnectionPolicy';
-import { actionErrorMessage, isMemberId, mergeMachineLists } from '../model/meshMachines';
+import {
+  type DaemonRefusal,
+  actionErrorMessage,
+  isMemberId,
+  mergeMachineLists,
+} from '../model/meshMachines';
 import { type MeshFollower, sharedMeshFollower } from '../services/meshStream';
 import { type ProjectIdentity, identitiesByRoot } from '../model/projectGroup';
 import {
@@ -156,6 +161,8 @@ export interface LiveMachineStateOptions {
   readonly now?: () => number;
   /** The machine's `subscribe_projects` stream (default: through the relay, in the backend). */
   readonly projectsStream?: MachineProjectsStream;
+  /** Where a mesh computer's effective grants are read again when it comes up (default: the follower). */
+  readonly meshGrants?: Pick<MeshFollower, 'refreshGrants'>;
 }
 
 /** Starts and stops a machine's `subscribe_projects` stream; its pushes reach `handleProjectsChanged`. */
@@ -284,6 +291,7 @@ export class LiveMachineState implements MachineState {
   /** Bumped when the daemon stops answering, so a late `health` reply can't stamp a newer one. */
   private daemonRunRevision = 0;
   private pendingDisconnect: Promise<void> = Promise.resolve();
+  private readonly meshGrants: Pick<MeshFollower, 'refreshGrants'> | null;
 
   constructor(options: LiveMachineStateOptions) {
     this.owner = options.owner;
@@ -298,6 +306,7 @@ export class LiveMachineState implements MachineState {
     this.resumeDelay = options.resumeDelayMs ?? (() => resumeDelayMs(Math.random));
     this.now = options.now ?? Date.now;
     this.projectsStream = options.projectsStream ?? relayProjectsStream;
+    this.meshGrants = options.meshGrants ?? null;
     this.client = this.makeClient(options.machine.id);
     this.hiddenRoots = new Set(readList(this.storage, hiddenKey(options.machine.id)));
     this.store = createStore<MachineStateFields>()(() => ({
@@ -386,12 +395,25 @@ export class LiveMachineState implements MachineState {
     return this.s.projects;
   }
 
+  private refusal: DaemonRefusal | null = null;
+
   get actionError(): string | null {
     return this.s.actionError;
   }
 
   set actionError(message: string | null) {
+    this.refusal = null;
     this.set({ actionError: message });
+  }
+
+  /** The refusal behind `actionError`, when the daemon sent one (Grant… on a refusal, ruling 17). */
+  get actionRefusal(): DaemonRefusal | null {
+    return this.refusal;
+  }
+
+  failAction(message: string, refusal: DaemonRefusal | null): void {
+    this.actionError = message;
+    this.refusal = refusal;
   }
 
   get isStartingDaemon(): boolean {
@@ -572,7 +594,13 @@ export class LiveMachineState implements MachineState {
     const connectionLog = nextConnectionLog(this.s.connectionLog, this.state, next, this.now());
     this.set({ state: next, ...(connectionLog === this.s.connectionLog ? {} : { connectionLog }) });
     if (isDaemonRunning(next)) {
-      if (!wasRunning) this.startRefreshing();
+      if (!wasRunning) {
+        this.startRefreshing();
+        // What this computer may do there (C43 greying): read again whenever it comes up.
+        if (this.machine.kind === 'mesh') {
+          void (this.meshGrants ?? sharedMeshFollower()).refreshGrants([this.id]).catch(() => {});
+        }
+      }
       return;
     }
     this.stopRefreshing();
@@ -680,11 +708,14 @@ export class LiveMachineState implements MachineState {
       const response = await this.client.send({ type: 'inventory', kind: 'projects' });
       if (!current()) return;
       if (response.type === 'error') {
-        this.actionError = actionErrorMessage(
+        this.failAction(
+          actionErrorMessage(
+            response,
+            this.machine.name,
+            `Could not list projects on ${this.machine.name}`,
+            sharedMeshFollower().roster,
+          ),
           response,
-          this.machine.name,
-          `Could not list projects on ${this.machine.name}`,
-          sharedMeshFollower().roster,
         );
       } else if (response.type === 'inventory' && response.project_root === null) {
         this.actionError = null;

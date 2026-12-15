@@ -137,6 +137,14 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var policyVersion: Int? = nil
     /// The virtual machine sockets the daemon could not bind and is retrying (C41, ruling 15).
     var unboundSockets: [UnboundSocket] = []
+    /// The signed policy's grants, for Devices' admin actions (C44).
+    var grants: [MeshGrants.Grant] = []
+
+    /// Whether this computer is an admin of the mesh: its own roster entry says so (C19).
+    var isAdmin: Bool {
+        guard let thisMember else { return false }
+        return members.contains { $0.id == thisMember && $0.admin }
+    }
 
     struct UnboundSocket: Equatable, Sendable, Decodable {
         let memberId: String
@@ -152,7 +160,7 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     /// Whether going from `old` to this roster is a policy apply: new members, revocations or
     /// policy version. A refusal that waits for one (`retry: policy_apply`) probes again then.
     func isPolicyApply(after old: MeshRoster) -> Bool {
-        members != old.members || revoked != old.revoked || policyVersion != old.policyVersion
+        members != old.members || revoked != old.revoked || policyVersion != old.policyVersion || grants != old.grants
     }
 
     /// Devices' warning rows for the sockets that could not be bound, named from the roster.
@@ -184,7 +192,8 @@ nonisolated struct MeshRoster: Equatable, Sendable {
             },
             revoked: Set((policy?.revoked ?? []).compactMap(\.id)),
             policyVersion: mesh.policyVersion,
-            unboundSockets: reply.unboundMachineSockets ?? [])
+            unboundSockets: reply.unboundMachineSockets ?? [],
+            grants: (policy?.grants ?? []).compactMap(\.grant))
     }
 
     private struct Reply: Decodable {
@@ -210,6 +219,13 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     private struct Policy: Decodable {
         let members: [Member]?
         let revoked: [Revoked]?
+        let grants: [LossyGrant]?
+    }
+
+    /// A grant this build can't read is left out, not the whole roster.
+    private struct LossyGrant: Decodable {
+        let grant: MeshGrants.Grant?
+        init(from decoder: Decoder) throws { grant = try? MeshGrants.Grant(from: decoder) }
     }
 
     private struct Member: Decodable {
@@ -410,6 +426,39 @@ extension MeshErrors {
     /// the reply for structured use (Grant…, greying).
     nonisolated static func describe(code: String, message: String, detail: Detail?) -> String {
         let name = detail?.memberId.flatMap { MeshMachines.name(memberId: $0) }
-        return line(code: code, computerName: name, detail: detail) ?? message
+        guard let line = line(code: code, computerName: name, detail: detail) else { return message }
+        if let detail { MeshRefusals.record(MeshRefusals.Refusal(line: line, code: code, detail: detail)) }
+        return line
+    }
+}
+
+/// The refusals lately decoded, by the line each reads as, so a toast showing one can offer
+/// Grant… (ruling 17): the reply's message travels as text to wherever the app shows it.
+nonisolated enum MeshRefusals {
+    struct Refusal: Equatable, Sendable {
+        let line: String
+        let code: String
+        let detail: MeshErrors.Detail
+    }
+
+    static let capacity = 16
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var recent: [Refusal] = []
+
+    static func record(_ refusal: Refusal) {
+        lock.withLock {
+            recent.removeAll { $0.line == refusal.line }
+            recent.append(refusal)
+            if recent.count > capacity { recent.removeFirst(recent.count - capacity) }
+        }
+    }
+
+    /// The latest refusal whose line `message` shows, alone or inside a longer message.
+    static func find(in message: String) -> Refusal? {
+        lock.withLock { recent.last { message.contains($0.line) } }
+    }
+
+    static func resetForTesting() {
+        lock.withLock { recent = [] }
     }
 }

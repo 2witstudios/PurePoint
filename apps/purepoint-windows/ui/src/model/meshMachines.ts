@@ -7,6 +7,8 @@ import type { Response } from '../protocol';
 import type { Machine } from './machine.ts';
 import type { MeshRosterMember, MeshStreamMessage } from './meshDeviceCatalog.ts';
 import { type MeshErrorDetail, meshErrorLine } from './meshErrors.ts';
+import { recordMeshRefusal } from './meshRefusals.ts';
+import type { MeshPolicyGrant } from './meshGrants.ts';
 import type { MeshProbeOutcome, MeshProbeVerdict } from './meshProbe.ts';
 import type { MachineConnectionState } from './sidebarItem.ts';
 
@@ -28,6 +30,8 @@ export interface MeshRoster {
   readonly policyVersion: number;
   /** Virtual machine sockets the daemon could not bind and is retrying (C41, ruling 15). */
   readonly unboundSockets: readonly { readonly memberId: string; readonly error: string }[];
+  /** The policy's grants, in policy order (Devices lists each member's, C42). */
+  readonly grants: readonly MeshPolicyGrant[];
 }
 
 /**
@@ -54,6 +58,7 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
     revoked: new Set(
       (policy?.revoked ?? []).flatMap((entry) => (entry.id === null ? [] : [entry.id])),
     ),
+    grants: policy?.grants ?? [],
   };
 }
 
@@ -169,6 +174,13 @@ export function meshOfflineState(
   };
 }
 
+/** Whether this computer is a mesh admin: it may grant, revoke and remove (C42, C44). */
+export function meshIsAdmin(roster: MeshRoster | null): boolean {
+  if (roster === null) return false;
+  const me = roster.thisMember.toLowerCase();
+  return roster.members.some((member) => member.id.toLowerCase() === me && member.admin);
+}
+
 /** The roster's name for a member, if it lists one. */
 export function rosterName(
   roster: MeshRoster | null,
@@ -222,7 +234,11 @@ export function meshRefusalMessage(
 ): string | null {
   const detail = meshDetail(error.detail);
   const name = rosterName(roster, detail?.member_id) ?? computerName;
-  return meshErrorLine(error.code, name, detail);
+  const line = meshErrorLine(error.code, name, detail);
+  if (line !== null && detail !== null) {
+    recordMeshRefusal({ line, code: error.code, detail: error.detail });
+  }
+  return line;
 }
 
 /** `Error.detail` as the table reads it; anything that isn't an object is none. */

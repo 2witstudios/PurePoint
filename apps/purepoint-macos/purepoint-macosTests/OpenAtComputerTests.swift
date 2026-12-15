@@ -67,7 +67,7 @@ private func decode(_ text: String) throws -> DaemonResponse {
 }
 
 private func titles(_ entries: [SidebarMenuEntry]) -> [String] {
-    entries.compactMap { if case .action(let title, _, _) = $0 { title } else { nil } }
+    entries.compactMap { if case .action(let title, _, _, _) = $0 { title } else { nil } }
 }
 
 /// A clone stream the test feeds frame by frame.

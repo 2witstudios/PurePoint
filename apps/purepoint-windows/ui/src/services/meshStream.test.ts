@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Response } from '../protocol';
 import type { MeshStreamMessage } from '../model/meshDeviceCatalog';
-import { type MeshBackend, MeshFollower } from './meshStream';
+import { type MeshAdminRequest, type MeshBackend, MeshFollower } from './meshStream';
 import type { SubscriptionStateEvent } from './subscriptions';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -209,5 +209,150 @@ describe('MeshFollower (C41, C44)', () => {
     await settle();
     expect(policy).toHaveBeenCalledTimes(1);
     f.subject.stop();
+  });
+});
+
+describe('MeshFollower effective grants (C43 greying)', () => {
+  function withGrants(statusReplies: Response[], grants: (member: string) => Promise<Response>) {
+    const effectiveGrants = vi.fn(grants);
+    const status = vi.fn(() => Promise.resolve(statusReplies.shift() ?? roster('m-studio')));
+    const backend: MeshBackend = {
+      status,
+      effectiveGrants,
+      start: () => Promise.resolve(true),
+      stop: () => Promise.resolve(true),
+      onMessage: () => () => {},
+    };
+    return { subject: new MeshFollower(backend), effectiveGrants, status };
+  }
+
+  const control: Response = {
+    type: 'mesh_effective_grants_result',
+    member_id: 'm-studio',
+    ops: [{ op: 'spawn' }],
+  };
+
+  it('given the first roster read, should ask what this computer may do on each computer', async () => {
+    const { subject, effectiveGrants } = withGrants([roster('m-studio', 'm-attic')], (member) =>
+      Promise.resolve({ ...control, member_id: member }),
+    );
+    await subject.refreshRoster();
+    await settle();
+    expect(effectiveGrants.mock.calls.map(([member]) => member).sort()).toEqual([
+      'm-attic',
+      'm-studio',
+    ]);
+    expect(subject.grantsFor('m-studio')).toEqual({ all: false, ops: [{ op: 'spawn' }] });
+  });
+
+  it('given a policy apply, should read the grants again; an unchanged roster does not', async () => {
+    const { subject, effectiveGrants } = withGrants(
+      [versioned(1, 'm-studio'), versioned(1, 'm-studio'), versioned(2, 'm-studio')],
+      () => Promise.resolve(control),
+    );
+    await subject.refreshRoster();
+    await settle();
+    expect(effectiveGrants).toHaveBeenCalledTimes(1);
+    await subject.refreshRoster();
+    await settle();
+    expect(effectiveGrants).toHaveBeenCalledTimes(1);
+    await subject.refreshRoster();
+    await settle();
+    expect(effectiveGrants).toHaveBeenCalledTimes(2);
+  });
+
+  it('given an older daemon (PARSE_ERROR) or a failed read, should leave the grants unknown', async () => {
+    const { subject } = withGrants([roster('m-studio', 'm-attic')], (member) =>
+      member === 'm-studio'
+        ? Promise.resolve({ type: 'error', code: 'PARSE_ERROR', message: 'unknown variant' })
+        : Promise.reject(new Error('daemon gone')),
+    );
+    await subject.refreshRoster();
+    await settle();
+    expect(subject.grantsFor('m-studio')).toBeNull();
+    expect(subject.grantsFor('m-attic')).toBeNull();
+  });
+
+  it('given an older read answering after a newer one, should keep the newer grants', async () => {
+    // Read A starts (the computer came up), then read B (a policy apply); B answers first.
+    const replies: Array<(reply: Response) => void> = [];
+    const { subject } = withGrants(
+      [roster('m-studio')],
+      () =>
+        new Promise<Response>((resolve) => {
+          replies.push(resolve);
+        }),
+    );
+    const readA = subject.refreshGrants(['m-studio']);
+    const readB = subject.refreshGrants(['m-studio']);
+    replies[1]?.({ ...control, ops: [{ op: 'spawn' }, { op: 'kill' }] });
+    await readB;
+    replies[0]?.(control);
+    await readA;
+    expect(subject.grantsFor('m-studio')).toEqual({
+      all: false,
+      ops: [{ op: 'spawn' }, { op: 'kill' }],
+    });
+  });
+
+  it('given a computer leaving the roster, should drop what was known about it', async () => {
+    const { subject } = withGrants([roster('m-studio'), versioned(2)], () =>
+      Promise.resolve(control),
+    );
+    await subject.refreshRoster();
+    await settle();
+    expect(subject.grantsFor('m-studio')).not.toBeNull();
+    await subject.refreshRoster();
+    await settle();
+    expect(subject.store.getState().grants.has('m-studio')).toBe(false);
+  });
+});
+
+describe('MeshFollower admin requests (Devices, rulings 16–17)', () => {
+  function withRequests(reply: (request: MeshAdminRequest) => Promise<Response>) {
+    const request = vi.fn(reply);
+    const status = vi.fn(() => Promise.resolve(roster('m-studio')));
+    const backend: MeshBackend = {
+      status,
+      request,
+      start: () => Promise.resolve(true),
+      stop: () => Promise.resolve(true),
+      onMessage: () => () => {},
+    };
+    return { subject: new MeshFollower(backend), request, status };
+  }
+  const grant = (to: string): MeshAdminRequest => ({
+    type: 'mesh_grant',
+    grant: { from: 'm-laptop', to, ops: ['spawn'], projects: null, expires_at: null },
+    admin: null,
+  });
+
+  it('given requests the daemon accepts, should send each in order and read the roster again', async () => {
+    const { subject, request, status } = withRequests(() =>
+      Promise.resolve({ type: 'ok' } as Response),
+    );
+    expect(await subject.adminRequests([grant('m-studio'), grant('m-attic')])).toBeNull();
+    expect(request.mock.calls.map(([sent]) => sent)).toEqual([grant('m-studio'), grant('m-attic')]);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
+  it('given a refusal, should stop there, return it and still read the roster again', async () => {
+    const { subject, request, status } = withRequests(() =>
+      Promise.resolve({ type: 'error', code: 'NOT_ADMIN', message: 'not an admin' } as Response),
+    );
+    expect(await subject.adminRequests([grant('m-studio'), grant('m-attic')])).toEqual({
+      code: 'NOT_ADMIN',
+      message: 'not an admin',
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
+  it('given a failed send, should report it as a refusal with no code', async () => {
+    const { subject } = withRequests(() => Promise.reject(new Error('daemon gone')));
+    expect(await subject.adminRequests([grant('m-studio')])).toEqual({
+      code: '',
+      message: 'daemon gone',
+    });
   });
 });

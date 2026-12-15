@@ -547,11 +547,12 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             switch entry {
             case .separator:
                 menu.addItem(.separator())
-            case .action(let title, let action, let isEnabled):
+            case .action(let title, let action, let isEnabled, let help):
                 let item = NSMenuItem(title: title, action: #selector(menuItemChosen(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = SidebarMenuItemContext(action: action, node: node)
                 item.isEnabled = isEnabled
+                item.toolTip = help
                 menu.addItem(item)
             }
         }

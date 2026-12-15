@@ -143,6 +143,9 @@ export function performSidebarMenuAction(
     case 'dismissMachineError':
       callbacks.onDismissMachineError?.(action.machineId);
       return;
+    case 'grantRefusal':
+      callbacks.onGrantRefusal?.(action.machineId);
+      return;
     case 'showConnectionLog':
       callbacks.onShowConnectionLog?.(action.machineId);
       return;
