@@ -93,12 +93,28 @@ describe('MeshDeviceText (C44)', () => {
       meshRowTried(
         row({
           tried: [
-            { candidate: '10.0.0.9:7443', skipped: 'rule' },
-            { candidate: 'hub', skipped: 'timeout' },
+            { candidate: '10.0.0.9:7443', skipped: 'rule', route: null },
+            { candidate: 'hub', skipped: 'timeout', route: null },
           ],
         }),
       ),
     ).toBe('Tried 10.0.0.9:7443 (not allowed by a rule), hub (timed out)');
+  });
+
+  it('given a reason a newer daemon adds, should show the route generically rather than drop it', () => {
+    expect(
+      meshRowTried(
+        row({
+          tried: [
+            { candidate: '10.0.0.9:7443', skipped: 'version', route: 'direct' },
+            { candidate: '203.0.113.5:7743', skipped: 'unreachable', route: 'hub' },
+            { candidate: '10.0.0.10:7443', skipped: 'constructor', route: null },
+          ],
+        }),
+      ),
+    ).toBe(
+      'Tried 10.0.0.9:7443 (no common protocol), 203.0.113.5:7743 through the hub (unreachable), 10.0.0.10:7443 (skipped)',
+    );
   });
 
   it('given admin and a certificate, should say both', () => {

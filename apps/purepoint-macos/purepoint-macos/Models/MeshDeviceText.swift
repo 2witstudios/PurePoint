@@ -61,11 +61,14 @@ nonisolated enum MeshDeviceText {
         guard !row.tried.isEmpty else { return nil }
         let reasons = row.tried.map { tried -> String in
             let why = switch tried.skipped {
-            case .identity: "wrong identity"
-            case .rule: "not allowed by a rule"
-            case .timeout: "timed out"
+            case "identity": "wrong identity"
+            case "rule": "not allowed by a rule"
+            case "timeout": "timed out"
+            case "version": "no common protocol"
+            case "unreachable": "unreachable"
+            default: "skipped"
             }
-            return "\(tried.candidate) (\(why))"
+            return tried.candidate + (tried.route == .hub ? " through the hub" : "") + " (\(why))"
         }
         return "Tried " + reasons.joined(separator: ", ")
     }

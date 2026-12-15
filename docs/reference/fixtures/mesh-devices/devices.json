@@ -1,5 +1,5 @@
 {
-  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps the entries skipped for `identity`, `rule` or `timeout`. `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\". Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with its reason).",
+  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\". Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
   "cases": [
     {
       "name": "outside a mesh: this computer, SSH machines and paired phones",
@@ -249,7 +249,7 @@
       }
     },
     {
-      "name": "a snapshot then events: each event replaces its member's whole entry",
+      "name": "a snapshot then events: each event replaces its member's whole entry; a skip reason or route a newer daemon sends is kept, the route as null",
       "thisMember": "m-this",
       "thisName": "",
       "roster": [
@@ -331,7 +331,8 @@
             },
             {
               "candidate": "203.0.113.9:7743",
-              "skipped": "sideways"
+              "skipped": "sideways",
+              "route": "relay"
             }
           ]
         },
@@ -412,11 +413,18 @@
             "tried": [
               {
                 "candidate": "10.0.0.4:7743",
-                "skipped": "timeout"
+                "skipped": "timeout",
+                "route": null
               },
               {
                 "candidate": "studio.local:7743",
-                "skipped": "rule"
+                "skipped": "rule",
+                "route": null
+              },
+              {
+                "candidate": "203.0.113.9:7743",
+                "skipped": "sideways",
+                "route": null
               }
             ],
             "error": null,
@@ -469,7 +477,7 @@
               "PurePoint 0.15.1",
               "Policy 7"
             ],
-            "tried": "Tried 10.0.0.4:7743 (timed out), studio.local:7743 (not allowed by a rule)"
+            "tried": "Tried 10.0.0.4:7743 (timed out), studio.local:7743 (not allowed by a rule), 203.0.113.9:7743 (skipped)"
           }
         ]
       }
@@ -1052,9 +1060,7 @@
             "id": "m-attic",
             "state": "Connected",
             "problem": null,
-            "details": [
-              "9 ms"
-            ],
+            "details": ["9 ms"],
             "tried": null
           },
           {
@@ -1593,9 +1599,7 @@
             "id": "m-studio",
             "state": "Connected",
             "problem": null,
-            "details": [
-              "Through the hub"
-            ],
+            "details": ["Through the hub"],
             "tried": null
           }
         ]
@@ -1837,7 +1841,7 @@
       }
     },
     {
-      "name": "row text: route and address, round trip, versions, last seen and the routes tried",
+      "name": "row text: route and address, round trip, versions, last seen and the routes tried, each with its route (#564)",
       "thisMember": "m-this",
       "thisName": "Desk",
       "roster": [
@@ -1887,11 +1891,23 @@
               "tried": [
                 {
                   "candidate": "10.0.0.9:7743",
-                  "skipped": "timeout"
+                  "skipped": "timeout",
+                  "route": "direct"
                 },
                 {
                   "candidate": "attic.local:7743",
-                  "skipped": "identity"
+                  "skipped": "identity",
+                  "route": "direct"
+                },
+                {
+                  "candidate": "10.0.0.9:7744",
+                  "skipped": "version",
+                  "route": "direct"
+                },
+                {
+                  "candidate": "203.0.113.5:7743",
+                  "skipped": "unreachable",
+                  "route": "hub"
                 }
               ],
               "error": {
@@ -1944,11 +1960,23 @@
             "tried": [
               {
                 "candidate": "10.0.0.9:7743",
-                "skipped": "timeout"
+                "skipped": "timeout",
+                "route": "direct"
               },
               {
                 "candidate": "attic.local:7743",
-                "skipped": "identity"
+                "skipped": "identity",
+                "route": "direct"
+              },
+              {
+                "candidate": "10.0.0.9:7744",
+                "skipped": "version",
+                "route": "direct"
+              },
+              {
+                "candidate": "203.0.113.5:7743",
+                "skipped": "unreachable",
+                "route": "hub"
               }
             ],
             "error": {
@@ -1993,12 +2021,8 @@
             "id": "m-attic",
             "state": "Can't reach Attic",
             "problem": "No route to Attic answered.",
-            "details": [
-              "PurePoint 0.15.1",
-              "Policy 6",
-              "Last seen 2 h ago"
-            ],
-            "tried": "Tried 10.0.0.9:7743 (timed out), attic.local:7743 (wrong identity)"
+            "details": ["PurePoint 0.15.1", "Policy 6", "Last seen 2 h ago"],
+            "tried": "Tried 10.0.0.9:7743 (timed out), attic.local:7743 (wrong identity), 10.0.0.9:7744 (no common protocol), 203.0.113.5:7743 through the hub (unreachable)"
           },
           {
             "id": "m-studio",

@@ -25,12 +25,14 @@ nonisolated enum MeshDeviceCatalog {
 
     enum Route: String, Sendable { case direct, hub }
 
-    /// Why a route candidate was skipped.
-    enum SkipReason: String, Sendable { case identity, rule, timeout }
-
+    /// A route candidate the last dial tried and skipped.
     struct TriedRoute: Equatable, Sendable {
         let candidate: String
-        let skipped: SkipReason
+        /// Why, as the daemon said it: `identity`, `rule`, `timeout`, `version`, `unreachable`, or
+        /// a reason a newer daemon adds, which is kept and shown generically rather than dropped.
+        let skipped: String
+        /// Which route the candidate was on; nil from an older daemon or an unknown value.
+        var route: Route? = nil
     }
 
     struct RosterMember: Equatable, Sendable {
@@ -51,6 +53,7 @@ nonisolated enum MeshDeviceCatalog {
     struct EntryTried: Decodable, Equatable, Sendable {
         let candidate: String
         let skipped: String
+        var route: String? = nil
     }
 
     /// One SubscribeMesh entry (C44, ruling 8).
@@ -198,8 +201,8 @@ nonisolated enum MeshDeviceCatalog {
                 certNotAfter: member.certNotAfter, state: state, route: route,
                 address: route == .direct ? known?.address : nil, rttMs: known?.rttMs, since: known?.since,
                 lastSeen: known?.lastSeen, daemonVersion: known?.daemonVersion, policyVersion: known?.policyVersion,
-                tried: (known?.tried ?? []).compactMap { tried in
-                    SkipReason(rawValue: tried.skipped).map { TriedRoute(candidate: tried.candidate, skipped: $0) }
+                tried: (known?.tried ?? []).map { tried in
+                    TriedRoute(candidate: tried.candidate, skipped: tried.skipped, route: tried.route.flatMap(Route.init))
                 },
                 error: known?.error, sshHost: machine?.host))
         }

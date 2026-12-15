@@ -4,7 +4,7 @@
 // Differences from Swift: the certificate date is formatted with `Intl` in the system locale
 // (`date.formatted(.dateTime.year().month(.abbreviated).day())` on the Mac).
 
-import type { MeshComputerRow, MeshSkipReason } from './meshDeviceCatalog.ts';
+import type { MeshComputerRow } from './meshDeviceCatalog.ts';
 import { presentMeshError } from './meshErrors.ts';
 
 /** C30's label for a remote ID: `<name>:<id>`. */
@@ -74,17 +74,30 @@ export function meshRowDetails(row: MeshComputerRow, nowSeconds: number): string
   return parts;
 }
 
-const SKIPPED: Record<MeshSkipReason, string> = {
+/** The words for each skip reason; one a newer daemon adds reads "skipped". */
+const SKIPPED: Readonly<Record<string, string>> = {
   identity: 'wrong identity',
   rule: 'not allowed by a rule',
   timeout: 'timed out',
+  version: 'no common protocol',
+  unreachable: 'unreachable',
 };
+
+function skipReasonWords(reason: string): string {
+  return Object.hasOwn(SKIPPED, reason) ? (SKIPPED[reason] ?? 'skipped') : 'skipped';
+}
 
 /** The routes it tried and why each was skipped. */
 export function meshRowTried(row: MeshComputerRow): string | null {
   if (row.tried.length === 0) return null;
   return (
-    'Tried ' + row.tried.map((tried) => `${tried.candidate} (${SKIPPED[tried.skipped]})`).join(', ')
+    'Tried ' +
+    row.tried
+      .map(
+        (tried) =>
+          `${tried.candidate}${tried.route === 'hub' ? ' through the hub' : ''} (${skipReasonWords(tried.skipped)})`,
+      )
+      .join(', ')
   );
 }
 

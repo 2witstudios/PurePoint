@@ -47,7 +47,9 @@ struct MeshDeviceCatalogFixtureTests {
                     "checking": row.checking, "route": value(row.route?.rawValue), "address": value(row.address),
                     "rttMs": value(row.rttMs), "since": value(row.since), "lastSeen": value(row.lastSeen),
                     "daemonVersion": value(row.daemonVersion), "policyVersion": value(row.policyVersion),
-                    "tried": row.tried.map { ["candidate": $0.candidate, "skipped": $0.skipped.rawValue] },
+                    "tried": row.tried.map {
+                        ["candidate": $0.candidate, "skipped": $0.skipped, "route": value($0.route?.rawValue)]
+                    },
                     "error": value(row.error.map { ["code": $0.code, "message": $0.message] }),
                     "offline": row.offline, "sshHost": value(row.sshHost),
                 ]
