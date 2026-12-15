@@ -174,7 +174,8 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             if let toast = appState.toast {
                 ErrorToast(
-                    message: toast.text, onGrant: toast.grant == nil ? nil : { appState.reviewToastGrant() }
+                    message: toast.text,
+                    grant: toast.grant == nil ? nil : (MeshGrants.Text.grant, { appState.reviewToastGrant() })
                 ) { appState.dismissToast() }
                     .id(toast.id)
             }

@@ -5,7 +5,8 @@ import SwiftUI
 /// (ruling 17).
 struct ErrorToast: View {
     let message: String
-    var onGrant: (() -> Void)? = nil
+    /// Grant…'s label and action, when the toast offers one.
+    var grant: (label: String, action: () -> Void)? = nil
     let onDismiss: () -> Void
 
     var body: some View {
@@ -27,8 +28,8 @@ struct ErrorToast: View {
             .help(message)
             .accessibilityLabel(message)
             .accessibilityHint("Dismiss")
-            if let onGrant {
-                Button(MeshGrants.Text.grant, action: onGrant)
+            if let grant {
+                Button(grant.label, action: grant.action)
                     .buttonStyle(.borderless)
                     .font(.system(size: 12, weight: .medium))
                     .accessibilityIdentifier("toast-grant")
