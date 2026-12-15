@@ -87,6 +87,7 @@ fn fs_error(code: &str, message: impl Into<String>) -> Response {
     Response::Error {
         code: code.into(),
         message: message.into(),
+        detail: None,
     }
 }
 
@@ -272,6 +273,61 @@ pub(crate) fn is_too_broad_project_root(project_root: &Path, home: Option<&Path>
         let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
         home.starts_with(&root)
     })
+}
+
+/// Where a peer asks to register a project (Rev 2.8.2 ruling 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PeerPlacement {
+    /// Inside the parent folder of a project already registered here (one
+    /// whose parent is not `$HOME` or above it): the `projects` grant is enough.
+    BesideAProject,
+    /// Anywhere else a project may be registered: `machine_home` is needed.
+    Elsewhere,
+    /// Never for a peer: too broad (`/`, `$HOME` or an ancestor), inside a
+    /// dot-directory of `$HOME` (`~/.ssh`, `~/.pu`, `~/.config`, …), or a
+    /// path that cannot be resolved safely.
+    Never,
+}
+
+/// Where `root` lies for a peer that asks to register it (ruling 9): a
+/// `projects` grant must not become a way into the home folder.
+pub(crate) fn peer_placement(
+    root: &str,
+    projects: &[String],
+    home: Option<&Path>,
+) -> PeerPlacement {
+    let input = Path::new(root);
+    if !input.is_absolute() {
+        return PeerPlacement::Never;
+    }
+    let Ok(resolved) = resolve_existing_prefix(input) else {
+        return PeerPlacement::Never;
+    };
+    if is_too_broad_project_root(&resolved, home) {
+        return PeerPlacement::Never;
+    }
+    if let Some(home) = home {
+        let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
+        let hidden = resolved
+            .strip_prefix(&home)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .is_some_and(|first| first.as_os_str().to_string_lossy().starts_with('.'));
+        if hidden {
+            return PeerPlacement::Never;
+        }
+    }
+    let beside = projects
+        .iter()
+        .filter_map(|project| Path::new(project).canonical().ok())
+        .filter_map(|project| project.parent().map(Path::to_path_buf))
+        .filter(|parent| !is_too_broad_project_root(parent, home))
+        .any(|parent| resolved != parent && resolved.starts_with(&parent));
+    if beside {
+        PeerPlacement::BesideAProject
+    } else {
+        PeerPlacement::Elsewhere
+    }
 }
 
 /// Resolves `path` to a real path inside `roots`.

@@ -82,6 +82,7 @@ impl BrowserError {
         Response::Error {
             code: self.code.into(),
             message: self.message,
+            detail: None,
         }
     }
 }

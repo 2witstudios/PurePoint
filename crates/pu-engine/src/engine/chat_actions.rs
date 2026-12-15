@@ -103,6 +103,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("could not read the agent's git: {e}"),
+                detail: None,
             },
         }
     }
@@ -255,6 +256,7 @@ impl Engine {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: format!("not a session ID: {session_id:?}"),
+                    detail: None,
                 };
             }
             ConversationAction::OpenSession { session_id } => {
@@ -330,6 +332,7 @@ impl Engine {
             Response::Error {
                 code: "CONFIG_ERROR".into(),
                 message: format!("failed to load config: {e}"),
+                detail: None,
             }
         })?;
         let agent_cfg = pu_core::config::resolve_agent(&cfg, &entry.agent_type)
@@ -337,6 +340,7 @@ impl Engine {
             .ok_or_else(|| Response::Error {
                 code: "INVALID_ARGUMENT".into(),
                 message: format!("unknown agent type: {}", entry.agent_type),
+                detail: None,
             })?;
         let extra_args = self.read_chat_args(&project_root, agent_id, &entry).await?;
         // Claude takes a session ID chosen up front: the opened session's own,
@@ -804,7 +808,7 @@ done
 
         // then: the driver's refusal reaches the caller as is...
         assert!(
-            matches!(&from_message, Response::Error { code, message }
+            matches!(&from_message, Response::Error { code, message, .. }
                 if code == "NOT_SUPPORTED" && message.contains("forking from a message")),
             "{from_message:?}"
         );

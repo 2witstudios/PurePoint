@@ -112,6 +112,7 @@ impl PeerError {
         pu_core::protocol::Response::Error {
             code: self.code,
             message: self.message,
+            detail: None,
         }
     }
 }
@@ -446,8 +447,12 @@ pub struct Outbound {
     /// The server's verified certificate, checked again on route reuse.
     pub peer: MemberCert,
     pub agreed: Agreed,
-    /// The code the session closed with, once it did (by either side).
-    closing: Arc<std::sync::Mutex<Option<String>>>,
+    /// The policy version the peer held when the session opened (its
+    /// hello), for Devices (C44).
+    pub peer_policy_version: u64,
+    /// The code the session closed with, once it did (by either side), and
+    /// whether the server named it (its `session_closing` notice).
+    closing: Arc<std::sync::Mutex<Option<(String, bool)>>>,
     /// Set once the session task has recorded how the session ended.
     ended: tokio::sync::watch::Receiver<bool>,
     _task: tokio::task::JoinHandle<()>,
@@ -485,9 +490,9 @@ impl Outbound {
             let theirs: Hello = serde_json::from_str(line.trim())
                 .map_err(|e| PeerError::new(PEER_VERSION, format!("not a peer hello: {e}")))?;
             let agreed = negotiate(&ours, &theirs, &peer)?;
-            Ok::<_, PeerError>((agreed, control_read, control_write))
+            Ok::<_, PeerError>((agreed, theirs.policy_version, control_read, control_write))
         };
-        let (agreed, mut control_read, control_write) =
+        let (agreed, peer_policy_version, mut control_read, control_write) =
             match tokio::time::timeout(hello_deadline, hello).await {
                 Ok(Ok(done)) => done,
                 Ok(Err(error)) => {
@@ -516,9 +521,9 @@ impl Outbound {
                         .map(|closing| closing.code)
                 };
                 let code = tokio::select! {
-                    line = read_control_line(&mut control_read) => notice(line),
-                    code = guard.closed() => Some(code),
-                    () = tokio::time::sleep(expiry) => Some(CERT_EXPIRED.to_string()),
+                    line = read_control_line(&mut control_read) => notice(line).map(|code| (code, true)),
+                    code = guard.closed() => Some((code, false)),
+                    () = tokio::time::sleep(expiry) => Some((CERT_EXPIRED.to_string(), false)),
                     _ = mux.closed() => None,
                 };
                 // The server's notice may have arrived just before its
@@ -531,7 +536,8 @@ impl Outbound {
                     )
                     .await
                     .ok()
-                    .and_then(notice),
+                    .and_then(notice)
+                    .map(|code| (code, true)),
                 };
                 if let Some(code) = code {
                     *closing.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
@@ -546,6 +552,7 @@ impl Outbound {
             member_id: peer.member_id.clone(),
             peer,
             agreed,
+            peer_policy_version,
             closing,
             ended,
             _task: task,
@@ -562,7 +569,22 @@ impl Outbound {
         self.closing
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .as_ref()
+            .map(|(code, _)| code.clone())
+    }
+
+    /// For a session that ended with `CERT_EXPIRED`, whose certificate
+    /// expired as this computer's client reads it (C43 ruling 8): `self`
+    /// when the server's notice named it (the server ends a session when
+    /// the dialler's certificate expires), `peer` when this side's timer on
+    /// the server's certificate did.
+    pub fn expired_whose(&self) -> Option<&'static str> {
+        match &*self.closing.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some((code, from_server)) if code == CERT_EXPIRED => {
+                Some(if *from_server { "self" } else { "peer" })
+            }
+            _ => None,
+        }
     }
 
     /// The code the session ended with, waiting up to `wait` for it to end

@@ -247,6 +247,7 @@ async fn given_no_tab_should_open_one_on_the_last_page_then_attach_and_stream() 
         .send(&Response::Error {
             code: "BROWSER_NAVIGATION_FAILED".into(),
             message: "net::ERR".into(),
+            detail: None,
         })
         .await;
     assert_eq!(
@@ -284,6 +285,7 @@ async fn given_a_lost_tab_should_open_a_new_one_on_its_last_page() {
         .send(&Response::Error {
             code: "BROWSER_TAB_NOT_FOUND".into(),
             message: "no tab old".into(),
+            detail: None,
         })
         .await;
     assert!(matches!(
@@ -319,6 +321,7 @@ async fn given_a_final_daemon_error_should_fail_with_its_description() {
     open.send(&Response::Error {
         code: "BROWSER_NOT_FOUND".into(),
         message: "no chrome".into(),
+        detail: None,
     })
     .await;
     match next(&mut seen).await {

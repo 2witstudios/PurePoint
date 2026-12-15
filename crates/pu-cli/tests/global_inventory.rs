@@ -569,7 +569,7 @@ async fn given_global_removal_should_notify_two_clients_and_survive_reconnect_an
     legacy.get_mut().write_all(init.as_bytes()).await.unwrap();
     let refusal = read_response(&mut legacy).await;
     assert!(
-        matches!(&refusal, Response::Error { code, message }
+        matches!(&refusal, Response::Error { code, message, .. }
         if code == "PROJECT_REMOVED" && message.contains("updated PurePoint") && message.contains("pu projects add")),
         "{refusal:?}"
     );

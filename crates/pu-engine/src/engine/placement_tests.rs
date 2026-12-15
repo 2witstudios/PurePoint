@@ -243,7 +243,12 @@ async fn given_a_remote_that_rejects_the_push_should_keep_the_remote_and_report_
         .handle_request(publish(&root, &bare.to_string_lossy(), true))
         .await;
 
-    let Response::Error { code, message } = &response else {
+    let Response::Error {
+        code,
+        message,
+        detail: _,
+    } = &response
+    else {
         panic!("{response:?}")
     };
     assert_eq!(code, pu_core::protocol::PUSH_FAILED);

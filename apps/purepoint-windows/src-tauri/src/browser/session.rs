@@ -354,7 +354,7 @@ impl Worker {
             });
             match self.client.request(&open).await {
                 Ok(Response::BrowserTab { tab, .. }) => self.adopt(tab),
-                Ok(Response::Error { code, message }) => return End::Daemon(code, message),
+                Ok(Response::Error { code, message, .. }) => return End::Daemon(code, message),
                 Ok(_) => return retry("Unexpected reply from the daemon".into()),
                 Err(error) => return retry(error.to_string()),
             }
@@ -400,7 +400,7 @@ impl Worker {
                 self.tab_id = None;
                 return retry("Reopening the tab".into());
             }
-            Some(Ok(Response::Error { code, message })) => return End::Daemon(code, message),
+            Some(Ok(Response::Error { code, message, .. })) => return End::Daemon(code, message),
             Some(Ok(_)) => return retry("Unexpected reply from the daemon".into()),
             Some(Err(error)) => return retry(error.to_string()),
             None => return retry(DaemonError::Eof.to_string()),
@@ -460,7 +460,7 @@ impl Worker {
                         Response::BrowserEvalResult { value, .. } => {
                             self.sink.event(BrowserEvent::EvalResult { value });
                         }
-                        Response::Error { code, message } => {
+                        Response::Error { code, message, .. } => {
                             self.sink.event(BrowserEvent::Notice { code, message });
                         }
                         _ => {}

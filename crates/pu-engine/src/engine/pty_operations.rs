@@ -291,12 +291,14 @@ impl Engine {
                 Err(DeliveryError::Io(e)) => Response::Error {
                     code: "IO_ERROR".into(),
                     message: format!("write failed: {e}"),
+                    detail: None,
                 },
                 // Distinct from DELIVERY_FAILED: the text most likely reached the
                 // agent, so callers must not treat it as safe to resend.
                 Err(e @ DeliveryError::Unconfirmed) => Response::Error {
                     code: "DELIVERY_UNCONFIRMED".into(),
                     message: format!("{agent_id}: {e}"),
+                    detail: None,
                 },
                 // Neither delivered nor safely undelivered: the box was not seen
                 // after Enter, or other input may have emptied it, so the text
@@ -305,11 +307,13 @@ impl Engine {
                     Response::Error {
                         code: "DELIVERY_UNKNOWN".into(),
                         message: format!("{agent_id}: {e}"),
+                        detail: None,
                     }
                 }
                 Err(e) => Response::Error {
                     code: "DELIVERY_FAILED".into(),
                     message: format!("text was not delivered to {agent_id}: {e}"),
+                    detail: None,
                 },
             };
         }
@@ -326,6 +330,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("write failed: {e}"),
+                detail: None,
             },
         }
     }
@@ -392,6 +397,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("resize failed: {e}"),
+                detail: None,
             },
         }
     }

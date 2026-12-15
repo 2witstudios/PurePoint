@@ -127,6 +127,7 @@ impl Engine {
             return Response::Error {
                 code: "SPAWN_FAILED".into(),
                 message: format!("{what} does not exist"),
+                detail: None,
             };
         }
         let root_path = Path::new(&project_root);
@@ -168,6 +169,7 @@ impl Engine {
             return Response::Error {
                 code: "SPAWN_FAILED".into(),
                 message: format!("failed to save which session to open: {e}"),
+                detail: None,
             };
         }
         // Until the session is registered, nothing else removes the origin
@@ -242,6 +244,7 @@ impl Engine {
             Response::Error {
                 code: "SPAWN_FAILED".into(),
                 message,
+                detail: None,
             }
         };
         if !extra_args.is_empty()
@@ -337,6 +340,7 @@ impl Engine {
             return Response::Error {
                 code: "SPAWN_FAILED".into(),
                 message,
+                detail: None,
             };
         }
         if prompt.trim().is_empty() {
@@ -403,6 +407,7 @@ impl Engine {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),
                     message: format!("failed to spawn shell: {e}"),
+                    detail: None,
                 };
             }
         };
@@ -475,6 +480,7 @@ impl Engine {
                 return Response::Error {
                     code: "CONFIG_ERROR".into(),
                     message: format!("failed to load config: {e}"),
+                    detail: None,
                 };
             }
         };
@@ -484,6 +490,7 @@ impl Engine {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: format!("unknown agent type: {agent_type}"),
+                    detail: None,
                 };
             }
         };
@@ -499,12 +506,17 @@ impl Engine {
         let health = if !terminal_only && asked != Some(AgentMode::Terminal) {
             match Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &extra_args) {
                 Ok(_) => Some(self.agent_health(&agent_type, &agent_cfg, root_cwd).await),
-                Err(Response::Error { code, message }) if mode == Some(AgentMode::Chat) => {
+                Err(Response::Error {
+                    code,
+                    message,
+                    detail: _,
+                }) if mode == Some(AgentMode::Chat) => {
                     return Response::Error {
                         code,
                         message: format!(
                             "cannot spawn '{agent_type}' as a chat: {message}. Use --terminal."
                         ),
+                        detail: None,
                     };
                 }
                 Err(error) if mode == Some(AgentMode::Chat) => return error,
@@ -546,6 +558,7 @@ impl Engine {
                 message: format!(
                     "cannot spawn '{agent_type}' as a chat: {reason}. Use --terminal to open a terminal."
                 ),
+                detail: None,
             };
         };
 
@@ -606,12 +619,14 @@ impl Engine {
                     return Response::Error {
                         code: "INVALID_TRIGGER".into(),
                         message: format!("trigger '{name}' has empty sequence"),
+                        detail: None,
                     };
                 }
                 None => {
                     return Response::Error {
                         code: "NOT_FOUND".into(),
                         message: format!("trigger '{name}' not found"),
+                        detail: None,
                     };
                 }
             }
@@ -633,6 +648,7 @@ impl Engine {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: "worktree spawn requires a name".into(),
+                    detail: None,
                 };
             };
             let normalized = pu_core::id::normalize_worktree_name(&raw);
@@ -640,6 +656,7 @@ impl Engine {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: "worktree spawn requires a name".into(),
+                    detail: None,
                 };
             }
             normalized
@@ -660,6 +677,7 @@ impl Engine {
             return Response::Error {
                 code: "INVALID_ARGUMENT".into(),
                 message: "plan mode requires a prompt-driven non-terminal agent".into(),
+                detail: None,
             };
         }
 
@@ -743,6 +761,7 @@ impl Engine {
                     return Response::Error {
                         code: "INVALID_ARGUMENT".into(),
                         message: e.to_string(),
+                        detail: None,
                     };
                 }
             };
@@ -807,6 +826,7 @@ impl Engine {
                 return Response::Error {
                     code: "WORKTREE_BUSY".into(),
                     message: format!("worktree {id} is being removed"),
+                    detail: None,
                 };
             };
             let current = match self.read_manifest_async(&project_root).await {
@@ -820,6 +840,7 @@ impl Engine {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),
                     message: format!("worktree {id} does not exist"),
+                    detail: None,
                 };
             };
             existing_worktree_path = Some(located);
@@ -879,6 +900,7 @@ impl Engine {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),
                     message: format!("failed to create worktree: {e}"),
+                    detail: None,
                 };
             }
 
@@ -1025,6 +1047,7 @@ impl Engine {
                 .map_err(|e| Response::Error {
                     code: "SPAWN_FAILED".into(),
                     message: format!("failed to spawn process: {e}"),
+                    detail: None,
                 }),
             Err(error) => Err(error),
         };
@@ -1280,6 +1303,7 @@ impl Engine {
             return Response::Error {
                 code: "SPAWN_FAILED".into(),
                 message: format!("failed to update manifest: {e}"),
+                detail: None,
             };
         }
 
@@ -1304,6 +1328,7 @@ impl Engine {
                     return Response::Error {
                         code: "PROMPT_DELIVERY_FAILED".into(),
                         message: format!("agent {agent_id} exited before its prompt was delivered"),
+                        detail: None,
                     };
                 }
                 Err(e) => {
@@ -1320,6 +1345,7 @@ impl Engine {
                         message: format!(
                             "agent {agent_id} was spawned but its prompt {outcome}: {e}"
                         ),
+                        detail: None,
                     };
                 }
             }

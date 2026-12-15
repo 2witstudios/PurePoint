@@ -27,6 +27,7 @@ fn attach_error(code: &str, message: impl Into<String>) -> Response {
     Response::Error {
         code: code.into(),
         message: message.into(),
+        detail: None,
     }
 }
 

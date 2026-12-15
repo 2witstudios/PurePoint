@@ -309,7 +309,7 @@ pub async fn run(engine: Weak<Engine>) {
 /// Wait `wait` (or forever), ending early on a mesh change, a wake from
 /// sleep or new interface addresses (MACH-016). Returns whether an event
 /// ended it, which resets the backoff.
-async fn wait_to_retry(
+pub(crate) async fn wait_to_retry(
     changed: &mut tokio::sync::watch::Receiver<u64>,
     wait: Option<Duration>,
 ) -> bool {

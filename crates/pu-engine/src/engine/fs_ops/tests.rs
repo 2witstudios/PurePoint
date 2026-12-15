@@ -834,6 +834,60 @@ fn given_root_home_or_home_ancestor_should_be_too_broad_to_register() {
     assert!(!is_too_broad_project_root(&home.join("code"), Some(&home)));
 }
 
+/// Rev 2.8.2 ruling 9: with `projects` alone a peer registers only beside a
+/// registered project (whose parent is not `$HOME` or above); `$HOME`'s
+/// dot-directories, `$HOME`, its ancestors and an unresolvable path never.
+#[test]
+fn given_a_peer_registering_a_project_should_place_it_beside_one_or_need_home() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonical().unwrap();
+    let home = base.join("users/me");
+    let code = home.join("code");
+    let app = code.join("app");
+    let top = home.join("top");
+    for dir in [&app, &top, &home.join(".ssh"), &home.join("Documents")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let place = |root: &Path, projects: &[&Path]| {
+        let projects: Vec<String> = projects
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        peer_placement(&root.to_string_lossy(), &projects, Some(&home))
+    };
+    use PeerPlacement::*;
+    // Beside `~/code/app`, existing or not yet created.
+    assert_eq!(place(&code.join("other"), &[&app]), BesideAProject);
+    assert_eq!(place(&code.join("deep/er"), &[&app]), BesideAProject);
+    assert_eq!(place(&app, &[&app]), BesideAProject);
+    // The parent itself, or outside it: `machine_home`.
+    assert_eq!(place(&code, &[&app]), Elsewhere);
+    assert_eq!(place(&home.join("Documents"), &[&app]), Elsewhere);
+    assert_eq!(place(&code.join("other"), &[]), Elsewhere);
+    // A project straight under `$HOME` opens nothing beside it.
+    assert_eq!(place(&home.join("Documents"), &[&top]), Elsewhere);
+    // Never: `$HOME`'s dot-directories, `$HOME` and above, relative, `..`.
+    for never in [
+        home.join(".ssh"),
+        home.join(".ssh/keys"),
+        home.join(".config/x"),
+        home.clone(),
+        base.clone(),
+        PathBuf::from("/"),
+        PathBuf::from("relative/path"),
+        code.join("../.ssh"),
+    ] {
+        assert_eq!(place(&never, &[&app]), Never, "{never:?}");
+    }
+    #[cfg(unix)]
+    {
+        // A link that resolves into a dot-directory is judged by its target.
+        let link = code.join("keys");
+        std::os::unix::fs::symlink(home.join(".ssh"), &link).unwrap();
+        assert_eq!(place(&link, &[&app]), Never);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn given_filesystem_root_should_refuse_init() {
     let engine = Engine::new();

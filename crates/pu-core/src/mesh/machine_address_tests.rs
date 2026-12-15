@@ -7,6 +7,7 @@ fn computer(id: &str, name: &str) -> RosterEntry {
         name: name.into(),
         cert_serial: "01".into(),
         admin: false,
+        cert_not_after: None,
     }
 }
 

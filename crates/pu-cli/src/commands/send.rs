@@ -65,6 +65,7 @@ pub async fn run(
                     Response::Error {
                         code: "NOT_SUPPORTED".into(),
                         message: "This daemon does not support chat steering receipts.".into(),
+                        detail: None,
                     },
                     json,
                 )
@@ -104,7 +105,11 @@ pub async fn run(
                 }
             }
             response if !steer && !queue && !explicit_id && not_chat(&response) => {}
-            Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
+            Response::Error {
+                code,
+                message,
+                detail: _,
+            } if code == "DELIVERY_STORE_ERROR" => {
                 return Err(reconciliation_error(&message));
             }
             response @ Response::Error { .. } => {
@@ -314,9 +319,11 @@ async fn remote(
                     }
                     print_receipt(agent_id, &delivery, json)
                 }
-                Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
-                    Err(unknown(&message))
-                }
+                Response::Error {
+                    code,
+                    message,
+                    detail: _,
+                } if code == "DELIVERY_STORE_ERROR" => Err(unknown(&message)),
                 // A refusal is definite: nothing was accepted.
                 refusal @ Response::Error { .. } => {
                     output::check_response(refusal, json).map(|_| ())
@@ -360,6 +367,7 @@ async fn mode_unknown(socket: &Path, agent_id: &str) -> Response {
             message: format!(
                 "that computer's daemon is older and does not say whether {agent_id} is a chat or a terminal; update PurePoint there"
             ),
+            detail: None,
         }
     } else {
         Response::Error {
@@ -367,6 +375,7 @@ async fn mode_unknown(socket: &Path, agent_id: &str) -> Response {
             message: format!(
                 "that computer could not say whether {agent_id} is a chat or a terminal, so nothing was sent"
             ),
+            detail: None,
         }
     }
 }
@@ -611,6 +620,7 @@ mod tests {
             _ => Response::Error {
                 code: "not_granted".into(),
                 message: "no grant".into(),
+                detail: None,
             },
         })
         .await;
@@ -689,6 +699,7 @@ mod tests {
             _ => Response::Error {
                 code: "DELIVERY_STORE_ERROR".into(),
                 message: "the receipt store did not answer".into(),
+                detail: None,
             },
         })
         .await;

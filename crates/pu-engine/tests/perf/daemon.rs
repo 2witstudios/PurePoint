@@ -93,7 +93,11 @@ impl Daemon {
     /// One request on its own connection, as the CLI sends it.
     pub async fn request(&self, request: &Request) -> Result<Response> {
         match tokio::time::timeout(Duration::from_secs(120), self.try_request(request)).await {
-            Ok(Ok(Response::Error { code, message })) => Err(format!("{code}: {message}")),
+            Ok(Ok(Response::Error {
+                code,
+                message,
+                detail: _,
+            })) => Err(format!("{code}: {message}")),
             Ok(Ok(response)) => Ok(response),
             Ok(Err(e)) => Err(format!("request failed: {e}")),
             Err(_) => Err("request timed out".into()),

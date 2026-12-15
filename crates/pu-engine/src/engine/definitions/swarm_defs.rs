@@ -38,6 +38,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -73,10 +74,12 @@ impl Engine {
             Ok(None) => Response::Error {
                 code: "NOT_FOUND".into(),
                 message: format!("swarm def '{name}' not found"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -103,6 +106,7 @@ impl Engine {
                 return Response::Error {
                     code: "IO_ERROR".into(),
                     message: msg,
+                    detail: None,
                 };
             }
         };
@@ -128,10 +132,12 @@ impl Engine {
             Ok(Err(e)) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("failed to save swarm def: {e}"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -153,6 +159,7 @@ impl Engine {
                 return Response::Error {
                     code: "IO_ERROR".into(),
                     message: msg,
+                    detail: None,
                 };
             }
         };
@@ -164,10 +171,12 @@ impl Engine {
             Ok(Err(e)) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("failed to delete swarm def: {e}"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -193,12 +202,14 @@ impl Engine {
                 return Response::Error {
                     code: "NOT_FOUND".into(),
                     message: format!("swarm def '{swarm_name}' not found"),
+                    detail: None,
                 };
             }
             Err(e) => {
                 return Response::Error {
                     code: "INTERNAL_ERROR".into(),
                     message: format!("task join error: {e}"),
+                    detail: None,
                 };
             }
         };
@@ -222,12 +233,14 @@ impl Engine {
                             "agent def '{}' referenced by swarm not found",
                             entry.agent_def
                         ),
+                        detail: None,
                     };
                 }
                 Err(e) => {
                     return Response::Error {
                         code: "INTERNAL_ERROR".into(),
                         message: format!("task join error: {e}"),
+                        detail: None,
                     };
                 }
             };
@@ -250,12 +263,14 @@ impl Engine {
                         return Response::Error {
                             code: "NOT_FOUND".into(),
                             message: format!("template '{tpl_name}' not found"),
+                            detail: None,
                         };
                     }
                     Err(e) => {
                         return Response::Error {
                             code: "INTERNAL_ERROR".into(),
                             message: format!("task join error: {e}"),
+                            detail: None,
                         };
                     }
                 }
@@ -289,7 +304,11 @@ impl Engine {
                 Response::CreateWorktreeResult { worktree_id } => {
                     worktrees.push((wt_index, wt_name, worktree_id));
                 }
-                Response::Error { code, message } => {
+                Response::Error {
+                    code,
+                    message,
+                    detail: _,
+                } => {
                     failure = Some((code, message));
                     break;
                 }
@@ -385,7 +404,11 @@ impl Engine {
                 Response::SpawnResult { agent_id, .. } => {
                     spawned.push((worktree_id, terminal, agent_id));
                 }
-                Response::Error { code, message } => {
+                Response::Error {
+                    code,
+                    message,
+                    detail: _,
+                } => {
                     if let Some(agent_id) = published(&worktree_id, &name) {
                         spawned.push((worktree_id, terminal, agent_id));
                     }

@@ -23,17 +23,27 @@ use {
 /// Check a daemon response for errors. On error, print JSON if requested, then return Err.
 pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> {
     match resp {
-        Response::Error { code, message } => {
+        Response::Error {
+            code,
+            message,
+            detail,
+        } => {
             if json {
+                // As sent, with its C43 detail.
                 print_response(
                     &Response::Error {
                         code: code.clone(),
                         message: message.clone(),
+                        detail: detail.clone(),
                     },
                     true,
                 )?;
             }
-            Err(CliError::DaemonError { code, message })
+            Err(CliError::DaemonError {
+                code,
+                message,
+                detail,
+            })
         }
         Response::WorktreeFetchFailed {
             ref base,
@@ -55,6 +65,7 @@ pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> 
             Err(CliError::DaemonError {
                 code: "WORKTREE_FETCH_FAILED".into(),
                 message: format!("could not fetch {base}: {reason}{hint}"),
+                detail: None,
             })
         }
         other => Ok(other),
@@ -350,6 +361,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         // `pu mesh` prints its own replies; anything else gets the JSON.
         Response::MeshResult { .. }
         | Response::MeshPresenceResult { .. }
+        | Response::MeshEffectiveGrantsResult { .. }
         | Response::MeshJoinRequestResult { .. }
         | Response::MeshSigned { .. }
         | Response::MeshPolicyResult { .. }
@@ -364,7 +376,11 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 crate::commands::recover::format_result(agent_id, runs)
             );
         }
-        Response::Error { code, message } => {
+        Response::Error {
+            code,
+            message,
+            detail: _,
+        } => {
             system::print_error(code, message);
         }
         Response::Ok => {}

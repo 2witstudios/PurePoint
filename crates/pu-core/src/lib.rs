@@ -1,6 +1,13 @@
 #![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
 #![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 
+/// The version this build was released as: the tag when the release sets
+/// `PU_RELEASE_VERSION`, else the crate version (as `pu phone` records it).
+pub const VERSION: &str = match option_env!("PU_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub mod agent_def;
 pub mod canon;
 pub mod config;

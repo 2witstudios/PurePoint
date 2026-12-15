@@ -8,9 +8,9 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
-    SetSecurityInfo,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
@@ -240,6 +240,60 @@ pub fn grant_for_test(path: &Path, trustee: &str) -> io::Result<()> {
     let user = current_user_sid()?.to_string_sid()?;
     let sddl = format!("{}(A;;FA;;;{trustee})", private_sddl(&user, false));
     apply_sddl(path, &sddl)
+}
+
+/// Give `path` an unprotected DACL that also lets Everyone in, as a
+/// careless restore or an older build might leave it (tests).
+#[doc(hidden)]
+pub fn loosen_for_test(path: &Path) -> io::Result<()> {
+    let user = current_user_sid()?.to_string_sid()?;
+    apply_sddl(path, &format!("D:(A;OICI;FA;;;{user})(A;OICI;FA;;;WD)"))
+}
+
+/// `path`'s DACL as SDDL (`D:P(…)` when protected from inheritance).
+pub fn dacl_sddl(path: &Path) -> io::Result<String> {
+    let name = wide(path.as_os_str());
+    let mut psd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: out-pointers are valid; psd is freed by Sd.
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut psd,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    let sd = Sd(psd);
+    let mut text: *mut u16 = null_mut();
+    let mut len = 0u32;
+    // SAFETY: sd is a valid descriptor; text receives LocalAlloc'd memory freed below.
+    if unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd.0,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            &mut len,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: text holds len UTF-16 units (with the NUL) until freed.
+    let units = unsafe { std::slice::from_raw_parts(text, len as usize) };
+    let sddl = String::from_utf16_lossy(units)
+        .trim_end_matches('\0')
+        .to_string();
+    // SAFETY: allocated by the call above.
+    unsafe { LocalFree(text as _) };
+    Ok(sddl)
 }
 
 fn denied(path: &Path, why: &str) -> io::Error {

@@ -310,7 +310,13 @@ impl MeshStore {
         // an append.
         static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        create_private_dir(&self.dir)?;
+        // The directory is made private once, when it is missing: never per
+        // line. On Windows that sets a protected DACL, which Windows carries
+        // down the whole mesh tree on every call, and every peer request
+        // writes a line (MESH-ISSUE.46).
+        if !self.dir.is_dir() {
+            create_private_dir(&self.dir)?;
+        }
         let path = self.path("audit.log");
         if std::fs::metadata(&path).is_ok_and(|meta| meta.len() >= AUDIT_ROTATE_BYTES) {
             for n in (1..AUDIT_KEEP).rev() {
@@ -408,6 +414,30 @@ impl MeshStore {
         Ok(local)
     }
 
+    /// The mesh directory (`~/.pu/mesh`).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Check and repair the mesh directory's privacy (on Windows its
+    /// protected DACL), when there is one: once at daemon start. A line of
+    /// the audit never does it (MESH-ISSUE.46), and every mutation does it
+    /// under [`Self::lock`] (create and join among them), so a directory an
+    /// older build, a restore or tampering left loose is private again from
+    /// the next start. Nothing is created when this computer holds no mesh.
+    pub fn secure_dir(&self) -> io::Result<()> {
+        if !self.dir.is_dir() {
+            return Ok(());
+        }
+        create_private_dir(&self.dir)
+    }
+
+    /// Whether this computer keeps the root key (an admin), without
+    /// reading or unsealing it.
+    pub fn holds_root(&self) -> bool {
+        self.path("root.key").exists()
+    }
+
     /// The root, if this computer is an admin.
     pub fn root(&self) -> Result<Option<MeshRoot>, MeshError> {
         let Some(cert) = self.pinned_root()? else {
@@ -488,6 +518,7 @@ impl MeshStore {
                 name: member_name.to_string(),
                 cert_serial: member.serial.clone(),
                 admin: true,
+                cert_not_after: Some(member.expires_at),
             },
             now,
         );
@@ -580,6 +611,7 @@ impl MeshStore {
             name: request.name.clone(),
             cert_serial: member.serial.clone(),
             admin,
+            cert_not_after: Some(member.expires_at),
         };
         policy.members.retain(|existing| existing.id != entry.id);
         policy.members.push(entry.clone());
@@ -756,6 +788,7 @@ impl MeshStore {
 
     /// `pu mesh grant` on an admin.
     pub fn grant(&self, grant: Grant, now: i64) -> Result<Envelope, MeshError> {
+        super::policy::check_grant(&grant)?;
         let _lock = self.lock()?;
         let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);

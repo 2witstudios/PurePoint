@@ -71,8 +71,12 @@ pub enum MeshAction {
         #[arg(long)]
         to: String,
         /// Operation names, comma-separated (e.g. spawn,kill)
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, value_delimiter = ',', required_unless_present = "preset")]
         ops: Vec<String>,
+        /// A preset's operations: view, control or manage (C42); with
+        /// --ops, both
+        #[arg(long, value_parser = ["view", "control", "manage"])]
+        preset: Option<String>,
         /// Project IDs the grant is limited to, comma-separated
         #[arg(long, value_delimiter = ',')]
         projects: Option<Vec<String>>,
@@ -382,27 +386,65 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         MeshAction::Grant {
             from,
             to,
-            ops,
+            mut ops,
+            preset,
             projects,
             expires_at,
             json,
         } => {
-            let grant = Grant {
-                from,
-                to,
+            // A preset's group operations act on the whole computer, so with
+            // --projects they are signed as their own unscoped grant (C42
+            // Rev 2.8.2 ruling 11). A group operation named with --ops stays
+            // in the scoped grant, which the daemon refuses.
+            let mut unscoped = Vec::new();
+            if let Some(preset) = preset.as_deref() {
+                let expanded = pu_core::mesh::policy::presets::ops(preset).unwrap_or_default();
+                let (groups, rest) = preset_split(&expanded, &ops, projects.is_some());
+                for op in rest {
+                    if !ops.contains(&op) {
+                        ops.push(op);
+                    }
+                }
+                unscoped = groups;
+            }
+            let mut grants = vec![Grant {
+                from: from.clone(),
+                to: to.clone(),
                 ops,
                 projects,
                 expires_at,
-            };
-            let reply = send(
-                socket,
-                Request::MeshGrant {
-                    grant: Some(grant),
-                    admin: None,
-                },
-                json,
-            )
-            .await?;
+            }];
+            if !unscoped.is_empty() {
+                grants.push(Grant {
+                    from,
+                    to,
+                    ops: unscoped.clone(),
+                    projects: None,
+                    expires_at,
+                });
+            }
+            let mut reply = None;
+            for grant in grants {
+                reply = Some(
+                    send(
+                        socket,
+                        Request::MeshGrant {
+                            grant: Some(grant),
+                            admin: None,
+                        },
+                        json,
+                    )
+                    .await?,
+                );
+            }
+            if !unscoped.is_empty() {
+                // stderr, so --json stays one document.
+                eprintln!(
+                    "{} act on the whole computer, so they were granted without --projects",
+                    unscoped.join(", ")
+                );
+            }
+            let reply = reply.expect("at least one grant");
             print_policy(&reply, json)
         }
         MeshAction::Revoke {
@@ -545,6 +587,19 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
 pub const HUB_UNREACHABLE_NOTE: &str = "not linked (HUB_UNREACHABLE)";
 
 /// `pu mesh hub` (C33, C36).
+/// Splits preset operations `expanded` into the group operations to grant
+/// unscoped and the rest. Unscoped (no `--projects`), nothing is split. A
+/// group operation already named in `explicit` is left where it was named.
+fn preset_split(
+    expanded: &[String],
+    explicit: &[String],
+    scoped: bool,
+) -> (Vec<String>, Vec<String>) {
+    expanded.iter().cloned().partition(|op| {
+        scoped && pu_core::mesh::policy::GROUP_OPS.contains(&op.as_str()) && !explicit.contains(op)
+    })
+}
+
 async fn hub(socket: &Path, action: HubAction) -> Result<(), CliError> {
     let (request, json) = match action {
         HubAction::On { addresses, json } => {
@@ -628,13 +683,21 @@ async fn call(socket: &Path, member: String, request: &str) -> Result<(), CliErr
     while let Some(line) = lines.next_line().await.map_err(CliError::Io)? {
         println!("{line}");
         if failed.is_none()
-            && let Ok(Response::Error { code, message }) = serde_json::from_str(&line)
+            && let Ok(Response::Error {
+                code,
+                message,
+                detail: _,
+            }) = serde_json::from_str(&line)
         {
             failed = Some((code, message));
         }
     }
     match failed {
-        Some((code, message)) => Err(CliError::DaemonError { code, message }),
+        Some((code, message)) => Err(CliError::DaemonError {
+            code,
+            message,
+            detail: None,
+        }),
         None => Ok(()),
     }
 }
@@ -647,6 +710,7 @@ async fn send(socket: &Path, request: Request, json: bool) -> Result<Response, C
             message: "the daemon is too old for `pu mesh`; restart it with this version of pu \
                       (`pu daemon stop`, then `pu daemon start`)"
                 .into(),
+            detail: None,
         },
         other => other,
     };
@@ -753,4 +817,41 @@ fn print_json(reply: &Response) -> Result<(), CliError> {
 
 fn unexpected<T>(reply: Response) -> Result<T, CliError> {
     Err(CliError::Other(format!("unexpected reply: {reply:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preset_split;
+    use pu_core::mesh::policy::{GROUP_OPS, presets};
+
+    /// Ruling 11 (Rev 2.8.2): a preset limited to projects grants its group
+    /// operations unscoped and the rest scoped; unscoped, nothing splits; a
+    /// group operation named with --ops is not moved out of the scoped grant.
+    #[test]
+    fn given_a_preset_with_group_operations_limited_to_projects_should_split_them_out() {
+        let manage = presets::ops("manage").unwrap();
+        let (groups, rest) = preset_split(&manage, &[], true);
+        assert_eq!(
+            groups,
+            GROUP_OPS
+                .iter()
+                .map(|op| op.to_string())
+                .collect::<Vec<_>>()
+        );
+        assert!(rest.iter().all(|op| !GROUP_OPS.contains(&op.as_str())));
+        assert_eq!(groups.len() + rest.len(), manage.len());
+
+        let (groups, rest) = preset_split(&manage, &[], false);
+        assert!(groups.is_empty());
+        assert_eq!(rest, manage);
+
+        let named = vec!["projects".to_string()];
+        let (groups, _) = preset_split(&manage, &named, true);
+        assert!(!groups.contains(&"projects".to_string()));
+
+        for preset in ["view", "control"] {
+            let (groups, _) = preset_split(&presets::ops(preset).unwrap(), &[], true);
+            assert!(groups.is_empty(), "{preset}");
+        }
+    }
 }

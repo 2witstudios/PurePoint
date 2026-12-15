@@ -27,6 +27,7 @@ type IpcReader = BufReader<conn::ConnReader>;
 type IpcWriter = conn::ConnWriter;
 
 pub(crate) mod conn;
+mod machines;
 mod relay;
 mod signals;
 mod streams;
@@ -120,6 +121,7 @@ async fn reject_frame_too_large(writer: &mut IpcWriter) {
     let resp = Response::Error {
         code: "FRAME_TOO_LARGE".into(),
         message: format!("request exceeds {MAX_MESSAGE_SIZE} bytes without a newline"),
+        detail: None,
     };
     let _ = write_response(writer, &resp).await;
 }
@@ -204,6 +206,14 @@ impl IpcServer {
 
     pub async fn run(mut self) -> Result<(), std::io::Error> {
         let mut signals = signals::ShutdownSignals::new()?;
+        // The virtual machine sockets (C41) follow the mesh state for as
+        // long as this server runs.
+        let virtual_sockets = AbortOnDrop(tokio::spawn(machines::serve(
+            self.engine.clone(),
+            self.conn_limit.clone(),
+            self.peer_allowed,
+        )));
+        let _virtual_sockets = virtual_sockets;
 
         loop {
             tokio::select! {
@@ -404,6 +414,7 @@ impl IpcServer {
                 let resp = Response::Error {
                     code: "PARSE_ERROR".into(),
                     message: e.to_string(),
+                    detail: None,
                 };
                 return write_response(writer, &resp).await.is_ok();
             }
@@ -425,6 +436,9 @@ impl IpcServer {
         } = &request
         {
             return relay::handle_peer_call(reader, pending, writer, engine, member, call).await;
+        }
+        if matches!(request, Request::SubscribeMesh) {
+            return streams::handle_mesh_stream(reader, pending, writer, engine).await;
         }
         if let Request::CloneProject {
             request_id,
@@ -602,6 +616,15 @@ impl IpcServer {
     }
 }
 
+/// A task that ends with its owner.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Best-effort BUSY reply to a connection over the limit, then close it.
 ///
 /// Unix writes without waiting; a partial or failed write is ignored since
@@ -614,6 +637,7 @@ fn reject_busy(stream: Stream) {
     let resp = Response::Error {
         code: "BUSY".into(),
         message: "daemon connection limit reached".into(),
+        detail: None,
     };
     let Ok(mut json) = serde_json::to_vec(&resp) else {
         return;

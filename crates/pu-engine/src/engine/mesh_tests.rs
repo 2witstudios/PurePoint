@@ -508,6 +508,43 @@ async fn given_an_ambiguous_name_peer_remove_should_refuse_and_keep_the_peer() {
     );
 }
 
+/// MESH-ISSUE.46: daemon start makes a loose existing mesh directory private
+/// again (on Windows its protected DACL), once; the audit never does.
+#[cfg(unix)]
+#[test]
+fn given_a_loose_mesh_directory_should_make_it_private_at_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::TempDir::new().unwrap();
+    let dir = pu_core::mesh::store::mesh_dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    Engine::new().init_mesh(home.path());
+
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+}
+
+/// Review #5 on #545: on Windows a loose mesh directory gets the protected
+/// owner-only DACL back at start, read back as SDDL.
+#[cfg(windows)]
+#[test]
+fn given_a_loose_mesh_directory_should_protect_its_dacl_at_start() {
+    use pu_core::win_security::{check_private, dacl_sddl, loosen_for_test};
+    let home = tempfile::TempDir::new().unwrap();
+    let dir = pu_core::mesh::store::mesh_dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    loosen_for_test(&dir).unwrap();
+    assert!(dacl_sddl(&dir).unwrap().contains(";;;WD)"));
+
+    Engine::new().init_mesh(home.path());
+
+    let sddl = dacl_sddl(&dir).unwrap();
+    assert!(sddl.starts_with("D:P"), "{sddl}");
+    assert!(!sddl.contains(";;;WD)"), "{sddl}");
+    check_private(&dir).unwrap();
+}
+
 /// MESH-ISSUE.46: the audit writer appends every queued line in order, in
 /// batches, and records the lines a full queue dropped.
 #[test]
@@ -584,4 +621,126 @@ async fn given_queued_audit_lines_flush_should_return_once_they_are_written() {
         std::fs::read_to_string(pu_core::mesh::store::mesh_dir(home.path()).join("audit.log"))
             .unwrap();
     assert_eq!(log.lines().count(), 100, "{log}");
+}
+
+/// Review #3 on #545: `MeshEffectiveGrants` answers what the member will
+/// allow this computer: its grants and the baseline reads, `all` on an
+/// admin's own view, and only the default reads while this computer's
+/// certificate is newer than the policy it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_effective_grants_should_answer_what_the_member_allows() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    a.grant(&b, &["input"]);
+    let effective = |on: &MeshComputer, member: &str| {
+        let engine = on.engine.clone();
+        let member = member.to_string();
+        async move {
+            match engine
+                .handle_request(Request::MeshEffectiveGrants { member })
+                .await
+            {
+                Response::MeshEffectiveGrantsResult { all, ops, .. } => {
+                    (all, ops.into_iter().map(|g| g.op).collect::<Vec<_>>())
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+
+    let (all, ops) = effective(&b, &a.member_id).await;
+    assert!(!all);
+    for op in ["input", "status", "health"] {
+        assert!(ops.iter().any(|o| o == op), "{op} in {ops:?}");
+    }
+    assert!(!ops.iter().any(|o| o == "kill"), "{ops:?}");
+    let (all, _) = effective(&a, &b.member_id).await;
+    assert!(all, "an admin may do everything");
+
+    // B's certificate reissued; its policy still lists the old serial.
+    let mut policy = b.store.policy().unwrap().unwrap();
+    for entry in &mut policy.members {
+        if entry.id == b.member_id {
+            entry.cert_serial = "00".into();
+        }
+    }
+    let shown = pu_core::mesh::policy::effective_grants(
+        &policy,
+        &b.store.own_member(now()).unwrap().unwrap(),
+        &a.member_id,
+        now(),
+    )
+    .unwrap();
+    let shown: Vec<&str> = shown.iter().map(|g| g.op.as_str()).collect();
+    assert_eq!(shown, pu_core::mesh::policy::DEFAULT_READS, "{shown:?}");
+}
+
+/// Rev 2.8.2 ruling 9 (code review #1 on #545): with `projects` alone a
+/// peer registers a project only beside one registered here; elsewhere it
+/// needs `machine_home`, and `$HOME`'s dot-directories never.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_peer_with_projects_should_register_only_beside_a_registered_project() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let tmp = TempDir::new().unwrap();
+    let home = pu_core::canon::CanonicalPath::canonical(tmp.path()).unwrap();
+    let (app, other, documents, ssh) = (
+        home.join("code/app"),
+        home.join("code/other"),
+        home.join("Documents"),
+        home.join(".ssh"),
+    );
+    for dir in [&app, &other, &documents, &ssh] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut engine = Engine::new();
+    engine.home = Some(home.clone());
+    let init = |root: &std::path::Path| Request::Init {
+        project_root: root.to_string_lossy().into_owned(),
+    };
+    let registered = engine.handle_request(init(&app)).await;
+    assert!(
+        matches!(registered, Response::InitResult { .. }),
+        "{registered:?}"
+    );
+    let projects = mesh.peer("projects", &["projects"]);
+    let both = mesh.peer("both", &["projects", "machine_home"]);
+    mesh.install(&engine);
+    let refused = |response: Response| match response {
+        Response::Error {
+            code,
+            detail: Some(detail),
+            ..
+        } => {
+            assert_eq!(code, crate::principal::NOT_GRANTED);
+            (detail.op.unwrap(), detail.grantable)
+        }
+        other => panic!("{other:?}"),
+    };
+
+    let beside = engine.handle_request_as(&projects, init(&other)).await;
+    assert!(matches!(beside, Response::InitResult { .. }), "{beside:?}");
+    assert_eq!(
+        refused(engine.handle_request_as(&projects, init(&documents)).await),
+        ("machine_home".to_string(), None),
+        "elsewhere: a machine_home grant would allow it"
+    );
+    let added = engine.handle_request_as(&both, init(&documents)).await;
+    assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+    for peer in [&projects, &both] {
+        for never in [&ssh, &home] {
+            assert_eq!(
+                refused(engine.handle_request_as(peer, init(never)).await),
+                ("projects".to_string(), Some(false)),
+                "{never:?}: no grant allows it"
+            );
+        }
+    }
+    assert!(
+        !engine
+            .registered_projects()
+            .iter()
+            .any(|root| root.contains(".ssh")),
+        "never registered"
+    );
 }

@@ -75,11 +75,7 @@ fn admin_samples() -> Vec<Request> {
     [
         json!({"type": "shutdown"}),
         json!({"type": "recover_run", "agent_id": "ag-x", "mark_interrupted": true}),
-        json!({"type": "add_project", "project_root": root, "scope": "s"}),
-        json!({"type": "init", "project_root": root}),
-        json!({"type": "reopen_project", "project_root": root}),
         json!({"type": "remove_project", "project_root": root, "suspend_agents": false}),
-        json!({"type": "reorder_projects", "project_roots": [root]}),
         json!({"type": "get_global_agent_settings"}),
         json!({"type": "update_global_agent_settings"}),
         json!({"type": "update_agent_config", "project_root": root, "agent_name": "claude", "remove": true}),
@@ -102,14 +98,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "save_trigger", "project_root": root, "name": "t", "on": "agent_idle",
                "sequence": [], "variables": {}, "scope": "local"}),
         json!({"type": "delete_trigger", "project_root": root, "name": "t", "scope": "local"}),
-        json!({"type": "push_register", "device": {"device_id": "device-0001", "label": "l",
-               "relay": "https://relay.invalid", "ticket": "t", "preview_key": "k"}}),
-        json!({"type": "push_unregister", "device_id": "device-0001"}),
         json!({"type": "push_devices"}),
         json!({"type": "push_test", "device_id": "device-0001"}),
-        json!({"type": "open_machine_home"}),
-        json!({"type": "spawn_machine_home", "scope": "s", "request_id": "r", "launch": health()}),
-        json!({"type": "spawn_shell", "cwd": "/"}),
         json!({"type": "point_guard_conversation", "authorization": "x", "session": "s",
                "request": health()}),
         json!({"type": "evaluate_hook_gate", "project_root": root, "worktree_path": root,
@@ -136,6 +126,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_peers"}),
         json!({"type": "mesh_hub_set", "member": "m-x", "addresses": ["h:1"]}),
         json!({"type": "mesh_presence"}),
+        json!({"type": "mesh_effective_grants", "member": "m-x"}),
+        json!({"type": "subscribe_mesh"}),
         json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
     ]
     .into_iter()
@@ -159,6 +151,7 @@ fn cert(member_id: &str) -> MemberCert {
 
 fn entry(member_id: &str, admin: bool) -> RosterEntry {
     RosterEntry {
+        cert_not_after: None,
         id: member_id.into(),
         kind: MemberKind::Computer,
         name: member_id.into(),
@@ -215,8 +208,44 @@ fn explicit_grant_samples() -> Vec<Request> {
         json!({"type": "cancel_clone", "request_id": "c1"}),
     ]
     .into_iter()
+    .chain(grouped_samples().into_iter().map(|(sample, _)| sample))
     .map(request)
     .collect()
+}
+
+/// The C42 requests (Rev 2.8 ruling 2) and the group name a grant names.
+fn grouped_samples() -> Vec<(serde_json::Value, &'static str)> {
+    let root = "/nonexistent/mesh-ops";
+    vec![
+        (
+            json!({"type": "add_project", "project_root": root, "scope": "s"}),
+            "projects",
+        ),
+        (json!({"type": "init", "project_root": root}), "projects"),
+        (
+            json!({"type": "reopen_project", "project_root": root}),
+            "projects",
+        ),
+        (
+            json!({"type": "reorder_projects", "project_roots": [root]}),
+            "projects",
+        ),
+        (json!({"type": "open_machine_home"}), "machine_home"),
+        (
+            json!({"type": "spawn_machine_home", "scope": "s", "request_id": "r", "launch": health()}),
+            "machine_home",
+        ),
+        (json!({"type": "spawn_shell", "cwd": "/"}), "machine_home"),
+        (
+            json!({"type": "push_register", "device": {"device_id": "device-0001", "label": "l",
+                   "relay": "https://relay.invalid", "ticket": "t", "preview_key": "k"}}),
+            "push_register",
+        ),
+        (
+            json!({"type": "push_unregister", "device_id": "device-0001"}),
+            "push_register",
+        ),
+    ]
 }
 
 fn assert_not_granted(response: &Response) {
@@ -537,12 +566,168 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
 
 #[test]
 fn given_every_variant_should_name_its_operation_by_its_wire_tag() {
+    let grouped: BTreeSet<String> = grouped_samples()
+        .into_iter()
+        .map(|(sample, _)| sample["type"].as_str().unwrap().to_owned())
+        .collect();
     let samples = admin_samples()
         .into_iter()
         .chain(explicit_grant_samples())
-        .chain([request(health())]);
+        .chain([request(health())])
+        .filter(|sample| !grouped.contains(&tag_of(sample)));
     for sample in samples {
         assert_eq!(operation_name(&sample), tag_of(&sample));
+    }
+}
+
+/// C42 (Rev 2.8 ruling 2): adding and ordering projects, machine Home and
+/// shells, and a client's own push token are each one grant by group name,
+/// which covers its requests and nothing else. Removing a project, listing
+/// push devices and test pushes stay local.
+#[test]
+fn given_a_c42_group_grant_should_cover_its_requests_only() {
+    for (sample, group) in grouped_samples() {
+        let sample = request(sample);
+        assert_eq!(operation_name(&sample), group, "{sample:?}");
+        assert!(ask(&[group], &sample).is_ok(), "{sample:?}");
+        // Its own tag is no grant (unless the group is named after it).
+        if tag_of(&sample) != group {
+            assert_eq!(ask(&[&tag_of(&sample)], &sample), Err(Denied::NotGranted));
+        }
+        let other = ["projects", "machine_home", "push_register"]
+            .into_iter()
+            .filter(|name| *name != group)
+            .collect::<Vec<_>>();
+        assert_eq!(ask(&other, &sample), Err(Denied::NotGranted), "{sample:?}");
+    }
+    for local in [
+        json!({"type": "remove_project", "project_root": "/p", "suspend_agents": false}),
+        json!({"type": "push_devices"}),
+        json!({"type": "push_test", "device_id": "device-0001"}),
+    ] {
+        let local = request(local);
+        assert_eq!(classify(&local), RequestClass::Admin, "{local:?}");
+        assert_eq!(
+            ask(&["projects", "machine_home", "push_register"], &local),
+            Err(Denied::NotGranted)
+        );
+    }
+}
+
+/// Every operation a preset grants is one a peer can call, by the name a
+/// grant uses (C42): a preset never names an admin request or a typo.
+#[test]
+fn given_the_presets_should_name_only_peer_operations() {
+    // By the name a grant allows: a grouped request's own tag (`init`)
+    // allows nothing, only its group's name (`projects`) does.
+    let manage = pu_core::mesh::policy::presets::ops("manage").unwrap();
+    for op in &manage {
+        assert!(
+            crate::principal::is_grantable(op),
+            "{op} is not a grantable operation"
+        );
+    }
+    let control = pu_core::mesh::policy::presets::ops("control").unwrap();
+    assert!(
+        !control.iter().any(|op| op == "machine_home"),
+        "Manage only"
+    );
+    assert!(control.iter().any(|op| op == "input"));
+    let view = pu_core::mesh::policy::presets::ops("view").unwrap();
+    assert!(view.iter().any(|op| op == "attach") && !view.iter().any(|op| op == "input"));
+}
+
+/// Rev 2.8.2 ruling 10: each preset covers every request its user-facing
+/// actions send, in order, and the action one preset up is refused by the
+/// one below it.
+#[test]
+fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
+    use pu_core::mesh::policy::presets;
+    let actions: &[(&str, &str, Vec<serde_json::Value>)] = &[
+        (
+            "view",
+            "watch an agent",
+            vec![
+                json!({"type": "resolve_agent", "agent_id": "ag-1"}),
+                json!({"type": "status", "project_root": "/p"}),
+                json!({"type": "attach", "agent_id": "ag-1"}),
+                json!({"type": "logs", "agent_id": "ag-1"}),
+            ],
+        ),
+        (
+            "view",
+            "browse files",
+            vec![
+                json!({"type": "fs_list", "path": "/p"}),
+                json!({"type": "fs_read", "path": "/p/f", "max_bytes": 10}),
+            ],
+        ),
+        (
+            "control",
+            "pu send --steer",
+            vec![
+                json!({"type": "resolve_agent", "agent_id": "ag-1"}),
+                json!({"type": "conversation_submit_steered", "agent_id": "ag-1", "request_id": "r1", "text": "t"}),
+                json!({"type": "conversation_delivery", "agent_id": "ag-1", "request_id": "r1"}),
+            ],
+        ),
+        (
+            "control",
+            "type into a terminal",
+            vec![
+                json!({"type": "attach", "agent_id": "ag-1"}),
+                json!({"type": "input", "agent_id": "ag-1", "data": ""}),
+                json!({"type": "resize", "agent_id": "ag-1", "cols": 80, "rows": 24}),
+            ],
+        ),
+        (
+            "control",
+            "spawn an agent",
+            vec![json!({"type": "spawn", "project_root": "/p", "prompt": "p", "agent": "claude"})],
+        ),
+        (
+            "manage",
+            "clone a project",
+            vec![
+                json!({"type": "suggest_clone_dir", "remote_url": "u"}),
+                json!({"type": "clone_project", "request_id": "c1", "remote_url": "u", "dest_dir": "/d/r"}),
+            ],
+        ),
+        (
+            "manage",
+            "edit a file",
+            vec![json!({"type": "fs_write", "path": "/p/f", "data_base64": ""})],
+        ),
+        (
+            "manage",
+            "open a shell at home",
+            vec![json!({"type": "open_machine_home"})],
+        ),
+    ];
+    let below = |preset: &str| match preset {
+        "control" => Some("view"),
+        "manage" => Some("control"),
+        _ => None,
+    };
+    for (preset, action, requests) in actions {
+        let ops = presets::ops(preset).unwrap();
+        let ops: Vec<&str> = ops.iter().map(String::as_str).collect();
+        for sample in requests {
+            assert!(
+                ask(&ops, &request(sample.clone())).is_ok(),
+                "{preset}: {action}: {sample}"
+            );
+        }
+        if let Some(lower) = below(preset) {
+            let ops = presets::ops(lower).unwrap();
+            let ops: Vec<&str> = ops.iter().map(String::as_str).collect();
+            assert!(
+                requests
+                    .iter()
+                    .any(|sample| ask(&ops, &request(sample.clone())).is_err()),
+                "{lower} should not {action}"
+            );
+        }
     }
 }
 
@@ -603,4 +788,88 @@ async fn given_a_peer_health_should_list_no_project_roots() {
     };
     assert!(projects.is_empty(), "{response:?}");
     assert!(!serde_json::to_string(&response).unwrap().contains(&root));
+}
+
+/// Review #4 on #545: a refusal names the channel's project only when the
+/// caller may see it; a local deny naming it keeps it out.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_project_the_caller_may_not_see_should_leave_it_out_of_the_refusal() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Engine::new();
+    let Principal::Peer(mut peer) = mesh.peer("bare", &[]) else {
+        unreachable!()
+    };
+    mesh.install(&engine);
+    let project = "p-abcdefghijklmnop";
+    peer.project = Some(ResolvedProject::Id(project.into()));
+    let member = peer.cert.member_id.clone();
+    let peer = Principal::Peer(peer);
+    let input = request(json!({"type": "input", "agent_id": "ag-x", "data": ""}));
+    let refused = || async {
+        match *engine.authorize_request(&peer, &input).await.unwrap_err() {
+            Response::Error {
+                code,
+                detail: Some(detail),
+                ..
+            } => {
+                // Refused by the grants, not for an unreadable policy.
+                assert!(detail.member_id.is_some(), "{code}: {detail:?}");
+                (code, detail.project_id, detail.grantable)
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    // The default reads cover every project: it may see this one, and an
+    // `input` grant would allow it.
+    let (code, named, grantable) = refused().await;
+    assert_eq!(code, NOT_GRANTED);
+    assert_eq!(named.as_deref(), Some(project));
+    assert_eq!(grantable, None);
+    pu_core::private_fs::write_private_file(
+        &pu_core::mesh::store::mesh_dir(&mesh.home).join("local.json"),
+        json!({"deny": [{"from": member, "projects": [project]}]})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let (code, named, grantable) = refused().await;
+    assert_eq!(code, NOT_GRANTED);
+    assert_eq!(named, None);
+    assert_eq!(grantable, Some(false), "a local deny: no grant helps");
+}
+
+/// Ruling 12 on #545 (code review #4): a refusal names the operation that
+/// was refused, the inner one of a nested request whose wrapper is
+/// granted, and says when no grant can allow it here.
+#[test]
+fn given_a_refusal_should_name_the_refused_operation_and_whether_a_grant_helps() {
+    let nested = request(json!({"type": "nested_worktree", "project_root": "/p",
+        "parent_worktree_id": "wt-1",
+        "request": {"type": "create_worktree", "project_root": "/p"}}));
+    let refusal = |ops: &[&str], request: &Request| {
+        peer().refusal(request, Some(&granted(ops)), ProjectScope::None)
+    };
+    assert_eq!(
+        refusal(&["nested_worktree"], &nested),
+        ("create_worktree".to_string(), true),
+        "the inner request is what was refused"
+    );
+    assert_eq!(
+        refusal(&[], &nested),
+        ("nested_worktree".to_string(), true),
+        "the wrapper itself is not granted"
+    );
+    let pulse = request(pulse());
+    assert_eq!(refusal(&[], &pulse), ("pulse".to_string(), true));
+    // No grant allows an admin request, a request under a local deny, or
+    // anything when the policy can't be read.
+    assert!(!refusal(&[], &request(json!({"type": "shutdown"}))).1);
+    let mut denied = granted(&[]);
+    denied.local.deny.push(pu_core::mesh::policy::Deny {
+        from: Some(PEER.into()),
+        ops: Some(vec!["pulse".into()]),
+        projects: None,
+    });
+    assert!(!peer().refusal(&pulse, Some(&denied), ProjectScope::None).1);
+    assert!(!peer().refusal(&pulse, None, ProjectScope::None).1);
 }

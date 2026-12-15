@@ -104,5 +104,6 @@ async fn remote_worktree_project(socket: &Path, id: &str) -> Result<String, CliE
                 "no worktree {id} on {}",
                 crate::address::routed_member().map_or("that computer", |(_, name)| name)
             ),
+            detail: None,
         })
 }

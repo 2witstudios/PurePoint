@@ -31,53 +31,7 @@ pub const DIALS: usize = 8;
 /// Per-computer deadline (ruling 4).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// What one computer's row says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
-    /// This computer, read locally.
-    SelfLocal,
-    Ok,
-    Unreachable,
-    Timeout,
-    NotGranted,
-    Revoked,
-    Identity,
-    Version,
-    Expired,
-    /// Any other refusal or failure, with its code in the row.
-    Error,
-}
-
-impl State {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SelfLocal => "self",
-            Self::Ok => "ok",
-            Self::Unreachable => "unreachable",
-            Self::Timeout => "timeout",
-            Self::NotGranted => "not_granted",
-            Self::Revoked => "revoked",
-            Self::Identity => "identity",
-            Self::Version => "version",
-            Self::Expired => "expired",
-            Self::Error => "error",
-        }
-    }
-
-    /// The state an error code puts a computer in (C25, C26).
-    pub fn of_code(code: &str) -> Self {
-        match code {
-            "PEER_UNREACHABLE" => Self::Unreachable,
-            "not_granted" => Self::NotGranted,
-            "REVOKED" => Self::Revoked,
-            "PEER_IDENTITY" => Self::Identity,
-            // An older daemon there doesn't know the call.
-            "PEER_VERSION" | "PARSE_ERROR" => Self::Version,
-            "CERT_EXPIRED" => Self::Expired,
-            _ => Self::Error,
-        }
-    }
-}
+pub use pu_core::mesh::reach::State;
 
 /// One computer's row.
 #[derive(Debug, Clone)]
@@ -136,9 +90,12 @@ fn settle(
     agents: Result<Response, CliError>,
 ) -> Row {
     let failure = |answer: &Result<Response, CliError>| match answer {
-        Ok(Response::Error { code, message }) | Err(CliError::DaemonError { code, message }) => {
-            Some((code.clone(), message.clone()))
-        }
+        Ok(Response::Error {
+            code,
+            message,
+            detail: _,
+        })
+        | Err(CliError::DaemonError { code, message, .. }) => Some((code.clone(), message.clone())),
         Err(error) => Some(("ERROR".to_string(), error.to_string())),
         Ok(_) => None,
     };
@@ -271,6 +228,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
             name: "this computer".into(),
             cert_serial: String::new(),
             admin: mesh.admin,
+            cert_not_after: None,
         });
     let others: Vec<RosterEntry> = policy
         .members
@@ -286,12 +244,16 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
     });
     let (local, remote) = tokio::join!(local, remote);
     let mut rows: Vec<Row> = std::iter::once(local).chain(remote).collect();
-    // The route of this computer's session to each (C38).
+    // The route of this computer's session to each (C38), and the
+    // virtual sockets this daemon could not bind (C41).
+    let mut unbound = Vec::new();
     if let Ok(Response::MeshResult {
         sessions: Some(sessions),
+        unbound_machine_sockets,
         ..
     }) = client::send_local_request(socket, &Request::MeshStatus).await
     {
+        unbound = unbound_machine_sockets.unwrap_or_default();
         for row in rows.iter_mut().filter(|row| !row.local) {
             // The newest outbound session: an upgraded route (C38).
             row.route = sessions
@@ -302,14 +264,27 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         }
     }
     if json {
-        let value = json!({
+        let mut value = json!({
             "mesh_id": mesh.mesh_id,
             "policy_version": mesh.policy_version,
             "computers": rows.iter().map(row_json).collect::<Vec<_>>(),
         });
+        if !unbound.is_empty() {
+            value["unbound_machine_sockets"] = serde_json::to_value(&unbound)?;
+        }
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         print!("{}", table(&mesh.name, &rows));
+        for socket in &unbound {
+            let name = rows
+                .iter()
+                .find(|row| row.member_id == socket.member_id)
+                .map_or(socket.member_id.as_str(), |row| row.name.as_str());
+            println!(
+                "{name}'s virtual socket could not be bound (retrying): {}",
+                socket.error
+            );
+        }
     }
     match rows.first() {
         Some(row) if row.state == State::SelfLocal => Ok(()),
@@ -343,6 +318,7 @@ async fn not_in_mesh(socket: &Path, json: bool) -> Result<(), CliError> {
         name: "this computer".into(),
         cert_serial: String::new(),
         admin: false,
+        cert_not_after: None,
     };
     let row = local_row(socket, &me).await;
     if json {

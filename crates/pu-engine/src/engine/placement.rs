@@ -211,6 +211,7 @@ impl Engine {
             return Response::Error {
                 code: crate::principal::NOT_GRANTED.into(),
                 message: format!("clone {request_id} was started by another principal"),
+                detail: None,
             };
         }
         let _ = handle.cancel.send(true);

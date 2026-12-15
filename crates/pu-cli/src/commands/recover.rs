@@ -28,16 +28,17 @@ pub async fn run(
 /// parse error.
 fn too_old(resp: Response) -> Response {
     match resp {
-        Response::Error { code, message }
-            if code == "PARSE_ERROR" && message.contains("recover_run") =>
-        {
-            Response::Error {
-                code: "DAEMON_TOO_OLD".into(),
-                message: "the daemon is too old to recover runs; restart it with this \
+        Response::Error {
+            code,
+            message,
+            detail: _,
+        } if code == "PARSE_ERROR" && message.contains("recover_run") => Response::Error {
+            code: "DAEMON_TOO_OLD".into(),
+            message: "the daemon is too old to recover runs; restart it with this \
                           version of pu (`pu daemon stop`, then `pu daemon start`)"
-                    .into(),
-            }
-        }
+                .into(),
+            detail: None,
+        },
         other => other,
     }
 }
@@ -68,8 +69,14 @@ mod tests {
         let old = Response::Error {
             code: "PARSE_ERROR".into(),
             message: "unknown variant `recover_run`, expected one of `health`".into(),
+            detail: None,
         };
-        let Response::Error { code, message } = too_old(old) else {
+        let Response::Error {
+            code,
+            message,
+            detail: _,
+        } = too_old(old)
+        else {
             panic!()
         };
         assert_eq!(code, "DAEMON_TOO_OLD");
@@ -77,6 +84,7 @@ mod tests {
         let other = Response::Error {
             code: "STATE_ERROR".into(),
             message: "x".into(),
+            detail: None,
         };
         assert!(matches!(too_old(other), Response::Error { code, .. } if code == "STATE_ERROR"));
     }

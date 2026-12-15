@@ -22,6 +22,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -38,6 +39,7 @@ impl Engine {
                 None => Response::Error {
                     code: "NOT_FOUND".into(),
                     message: format!("trigger not found: {name}"),
+                    detail: None,
                 },
             }
         })
@@ -45,6 +47,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -69,6 +72,7 @@ impl Engine {
                     return Response::Error {
                         code: "INVALID_ARGUMENT".into(),
                         message: format!("unknown trigger event: {other}"),
+                        detail: None,
                     };
                 }
             };
@@ -93,6 +97,7 @@ impl Engine {
                     return Response::Error {
                         code: "IO_ERROR".into(),
                         message: e,
+                        detail: None,
                     };
                 }
             };
@@ -101,6 +106,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: "IO_ERROR".into(),
                     message: format!("failed to save trigger: {e}"),
+                    detail: None,
                 },
             }
         })
@@ -108,6 +114,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -132,6 +139,7 @@ impl Engine {
                     return Response::Error {
                         code: "IO_ERROR".into(),
                         message: e,
+                        detail: None,
                     };
                 }
             };
@@ -140,10 +148,12 @@ impl Engine {
                 Ok(false) => Response::Error {
                     code: "NOT_FOUND".into(),
                     message: format!("trigger not found: {name}"),
+                    detail: None,
                 },
                 Err(e) => Response::Error {
                     code: "IO_ERROR".into(),
                     message: format!("failed to delete trigger: {e}"),
+                    detail: None,
                 },
             }
         })
@@ -151,6 +161,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -169,6 +180,7 @@ impl Engine {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: format!("unsupported gate event: {other}"),
+                    detail: None,
                 };
             }
         };
@@ -186,6 +198,7 @@ impl Engine {
                     return Response::Error {
                         code: "INTERNAL_ERROR".into(),
                         message: format!("task join error: {e}"),
+                        detail: None,
                     };
                 }
             }

@@ -456,6 +456,136 @@ fn given_an_existing_readable_audit_log_should_make_it_private() {
     );
 }
 
+/// Review #5 on #545: the directory checks of MESH-ISSUE.46 on Windows,
+/// where private is a protected owner-only DACL, read back as SDDL.
+#[cfg(windows)]
+mod windows_dacl {
+    use super::*;
+    use crate::win_security::{check_private, dacl_sddl, loosen_for_test};
+
+    pub(super) fn assert_private(dir: &std::path::Path, when: &str) {
+        let sddl = dacl_sddl(dir).unwrap();
+        assert!(sddl.starts_with("D:P"), "{when}: not protected: {sddl}");
+        assert!(!sddl.contains(";;;WD)"), "{when}: Everyone: {sddl}");
+        check_private(dir).unwrap_or_else(|e| panic!("{when}: {e}: {sddl}"));
+    }
+
+    pub(super) fn assert_loose(dir: &std::path::Path, when: &str) {
+        let sddl = dacl_sddl(dir).unwrap();
+        assert!(sddl.contains(";;;WD)"), "{when}: {sddl}");
+    }
+
+    #[test]
+    fn given_an_audit_line_should_make_only_a_missing_directory_private() {
+        let home = tempfile::tempdir().unwrap();
+        let store = MeshStore::new(home.path());
+        let dir = mesh_dir(home.path());
+
+        store.audit(1, "first");
+        assert_private(&dir, "a missing directory is created private");
+        loosen_for_test(&dir).unwrap();
+        store.audit(2, "second");
+        assert_loose(&dir, "an existing one is left as it is");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("audit.log")).unwrap(),
+            "1 first\n2 second\n"
+        );
+    }
+
+    #[test]
+    fn given_a_loose_mesh_directory_should_be_private_after_start_create_and_join() {
+        let admin = computer();
+        let member = computer();
+        for computer in [&admin, &member] {
+            std::fs::create_dir_all(computer.store.dir()).unwrap();
+            loosen_for_test(computer.store.dir()).unwrap();
+            assert_loose(computer.store.dir(), "loosened");
+        }
+        admin.store.secure_dir().unwrap();
+        assert_private(admin.store.dir(), "at start");
+
+        loosen_for_test(admin.store.dir()).unwrap();
+        admin
+            .store
+            .create(&admin.spki, "admin", Some("home"), now())
+            .unwrap();
+        assert_private(admin.store.dir(), "after create");
+
+        let (bundle, _) = admin
+            .store
+            .sign_join(&member.request("member"), now())
+            .unwrap();
+        member.store.join(&bundle, &member.spki, now()).unwrap();
+        assert_private(member.store.dir(), "after join");
+    }
+}
+
+/// MESH-ISSUE.46: every peer request writes an audit line, so a line never
+/// re-applies the directory's permissions (on Windows a protected DACL,
+/// which Windows carries down the whole mesh tree each time); a missing
+/// directory is still created private.
+#[cfg(unix)]
+#[test]
+fn given_an_audit_line_should_make_only_a_missing_directory_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let store = MeshStore::new(home.path());
+    let dir = mesh_dir(home.path());
+
+    store.audit(1, "first");
+    let created = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+    store.audit(2, "second");
+    let kept = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+
+    assert_eq!(created, 0o700, "a missing directory is created private");
+    assert_eq!(kept, 0o750, "an existing one is left as it is");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("audit.log")).unwrap(),
+        "1 first\n2 second\n"
+    );
+}
+
+/// MESH-ISSUE.46: a mesh directory left loose (an older build, a restore,
+/// tampering) is private again at the next start, and after create or join;
+/// a computer with no mesh gets no directory.
+#[cfg(unix)]
+#[test]
+fn given_a_loose_mesh_directory_should_be_private_after_start_create_and_join() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |dir: &std::path::Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+    let loosen = |dir: &std::path::Path| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap()
+    };
+
+    let empty = tempfile::TempDir::new().unwrap();
+    MeshStore::new(empty.path()).secure_dir().unwrap();
+    assert!(!mesh_dir(empty.path()).exists(), "no mesh, no directory");
+
+    let admin = computer();
+    let member = computer();
+    for computer in [&admin, &member] {
+        std::fs::create_dir_all(computer.store.dir()).unwrap();
+        loosen(computer.store.dir());
+    }
+    admin.store.secure_dir().unwrap();
+    assert_eq!(mode(admin.store.dir()), 0o700, "at start");
+
+    loosen(admin.store.dir());
+    admin
+        .store
+        .create(&admin.spki, "admin", Some("home"), now())
+        .unwrap();
+    assert_eq!(mode(admin.store.dir()), 0o700, "after create");
+
+    let (bundle, _) = admin
+        .store
+        .sign_join(&member.request("member"), now())
+        .unwrap();
+    member.store.join(&bundle, &member.spki, now()).unwrap();
+    assert_eq!(mode(member.store.dir()), 0o700, "after join");
+}
+
 /// MESH-ISSUE.29: a peer request's reads of the policy, this computer's
 /// certificate and the local denies are stats only while the files are
 /// unchanged; a file changed outside the store, a removed one, and one the

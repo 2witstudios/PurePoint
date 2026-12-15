@@ -310,7 +310,9 @@ impl LineReader {
 /// `error` reply is returned for the caller to handle, as the Mac does.
 pub fn parse(line: &[u8]) -> Result<Response, DaemonError> {
     match serde_json::from_slice::<Response>(line) {
-        Ok(Response::Error { code, message }) if code == "BUSY" => Err(DaemonError::Busy(message)),
+        Ok(Response::Error { code, message, .. }) if code == "BUSY" => {
+            Err(DaemonError::Busy(message))
+        }
         Ok(response) => Ok(response),
         Err(error) => {
             let end = line.len().min(200);
@@ -448,6 +450,7 @@ pub(crate) mod tests {
             machine_id: None,
             machine_identity_error: None,
             home_scope: None,
+            daemon_version: None,
         })
         .unwrap()
     }

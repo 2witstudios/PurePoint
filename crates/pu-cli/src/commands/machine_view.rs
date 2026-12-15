@@ -447,13 +447,21 @@ pub(crate) async fn home_agents(
         }
         // An uninitialized or refused Home (older daemon, HOME_SCOPE_REQUIRED)
         // is no section, not a failure of the board.
-        Response::Error { code, message: _ }
-            if code == "HOME_SCOPE_REQUIRED" || code == "NOT_INITIALIZED" =>
-        {
-            Ok(None)
-        }
+        Response::Error {
+            code,
+            message: _,
+            detail: _,
+        } if code == "HOME_SCOPE_REQUIRED" || code == "NOT_INITIALIZED" => Ok(None),
         // Anything else (BUSY, IO, …) is a real failure to observe Home.
-        Response::Error { code, message } => Err(CliError::DaemonError { code, message }),
+        Response::Error {
+            code,
+            message,
+            detail,
+        } => Err(CliError::DaemonError {
+            code,
+            message,
+            detail,
+        }),
         _ => Ok(None),
     }
 }

@@ -491,7 +491,7 @@ impl Worker {
                         Some(Err(error)) => return End::Failed(error.to_string()),
                         None => return End::Failed(DaemonError::Eof.to_string()),
                     };
-                    if let Response::Error { code, message } = &response {
+                    if let Response::Error { code, message, .. } = &response {
                         return if code == "AGENT_NOT_FOUND" {
                             End::AgentGone
                         } else {

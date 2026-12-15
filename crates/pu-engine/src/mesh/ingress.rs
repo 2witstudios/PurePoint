@@ -89,6 +89,12 @@ impl Ingress {
                 Principal::Peer(peer) => self.engine.roster_of(&peer.cert),
                 Principal::Local => Roster::Present,
             },
+            // A shell outside any project names where it starts (Rev 2.8
+            // ruling 2).
+            cwd: match &exchange.request {
+                Some(pu_core::protocol::Request::SpawnShell { cwd }) => Some(cwd.as_str()),
+                _ => None,
+            },
         });
         self.engine.mesh_audit(line);
     }
@@ -112,6 +118,8 @@ pub(crate) struct RequestAudit<'a> {
     pub outcome: &'a str,
     pub ms: u128,
     pub roster: Roster,
+    /// A `SpawnShell`'s working directory.
+    pub cwd: Option<&'a str>,
 }
 
 /// `peer=<member> session=<id> op=<op> project=<p-…|-> agent=<ag-…|->
@@ -135,6 +143,10 @@ pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {
     );
     if audit.roster == Roster::Absent {
         line.push_str(" roster=absent");
+    }
+    if let Some(cwd) = audit.cwd {
+        line.push_str(" cwd=");
+        line.push_str(&field(cwd));
     }
     line
 }
@@ -236,6 +248,7 @@ mod tests {
     #[test]
     fn given_control_characters_and_separators_should_keep_each_field_one_token() {
         let audit = RequestAudit {
+            cwd: None,
             peer: "m-b\nforged=1",
             session: 7,
             op: "status op=x",
@@ -267,6 +280,7 @@ mod tests {
     #[test]
     fn given_a_peer_absent_from_the_roster_should_mark_the_line() {
         let audit = RequestAudit {
+            cwd: None,
             peer: "m-b",
             session: 7,
             op: "status",

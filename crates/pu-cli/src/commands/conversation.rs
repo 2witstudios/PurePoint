@@ -49,7 +49,15 @@ impl Stream {
                 _writer: writer,
                 mirror: Conversation::mirror(*snapshot),
             }),
-            Response::Error { code, message } => Err(CliError::DaemonError { code, message }),
+            Response::Error {
+                code,
+                message,
+                detail,
+            } => Err(CliError::DaemonError {
+                code,
+                message,
+                detail,
+            }),
             other => Err(CliError::Other(format!("unexpected reply: {other:?}"))),
         }
     }
@@ -311,7 +319,7 @@ pub async fn wait_delivery(
 // Protocol 17 predates the receipt routes. Only a parser rejection for this
 // exact route proves that the daemon could not have processed the request.
 pub(super) fn missing_receipt_route(response: &Response, route: &str) -> bool {
-    matches!(response, Response::Error { code, message }
+    matches!(response, Response::Error { code, message, .. }
         if code == "PARSE_ERROR"
             && message.strip_prefix("unknown variant `").and_then(|text| text.split_once('`'))
                 .is_some_and(|(variant, _)| variant == route))
@@ -321,6 +329,7 @@ pub(super) fn unsupported_receipts() -> Response {
     Response::Error {
         code: "TRACKED_DELIVERY_UNSUPPORTED".into(),
         message: "This daemon does not support tracked chat delivery. Use a matching, updated pu and pu-engine pair for receipts.".into(),
+        detail: None,
     }
 }
 

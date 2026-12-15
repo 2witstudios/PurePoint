@@ -140,6 +140,8 @@ pub struct Engine {
     pub(crate) project_resolutions: std::sync::atomic::AtomicUsize,
     /// The mesh listener while this computer is in a mesh (C21).
     mesh_listener: std::sync::Mutex<Option<crate::mesh::edge::Listener>>,
+    /// The virtual machine sockets the last reconcile could not bind (C41).
+    unbound_machine_sockets: std::sync::Mutex<Vec<pu_core::protocol::UnboundMachineSocket>>,
     /// This computer's session identity and TLS server configuration, read
     /// once and kept until the mesh state changes or the certificate
     /// expires (review #3).
@@ -154,6 +156,8 @@ pub struct Engine {
     mesh_changed: tokio::sync::watch::Sender<u64>,
     /// This member's link to the hub (C35).
     mesh_link: crate::mesh::link::LinkState,
+    /// Every roster computer's state for Devices (C44).
+    mesh_monitor: Arc<crate::mesh::monitor::Monitor>,
     /// The links this computer holds while it is the hub (C35).
     mesh_hub_links: crate::mesh::link::HubLinks,
     /// The splices waiting for a dial-back (C34).
@@ -390,11 +394,13 @@ impl Engine {
             #[cfg(test)]
             project_resolutions: Default::default(),
             mesh_listener: std::sync::Mutex::new(None),
+            unbound_machine_sockets: std::sync::Mutex::new(Vec::new()),
             mesh_edge: std::sync::Mutex::new(None),
             mesh_discovery: std::sync::Mutex::new(None),
             mesh_self: std::sync::OnceLock::new(),
             mesh_changed: tokio::sync::watch::channel(0).0,
             mesh_link: Default::default(),
+            mesh_monitor: Default::default(),
             mesh_hub_links: Default::default(),
             mesh_splices: Default::default(),
             mesh_link_task: std::sync::OnceLock::new(),
@@ -966,10 +972,17 @@ impl Engine {
             | Request::MeshPeers
             | Request::MeshHubSet { .. }
             | Request::MeshPresence) => self.handle_mesh(request).await,
+            Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
+            // A stream the connection that sent it serves (ipc_server).
+            Request::SubscribeMesh => Response::error(
+                "INVALID_ARGUMENT",
+                "SubscribeMesh is served over a daemon connection",
+            ),
             // Relayed by the connection that sent it (ipc_server).
             Request::MeshPeerCall { .. } => Response::Error {
                 code: "INVALID_ARGUMENT".into(),
                 message: "MeshPeerCall is relayed over a daemon connection".into(),
+                detail: None,
             },
             Request::RecoverRun {
                 agent_id,
@@ -1264,6 +1277,7 @@ impl Engine {
             Request::ClaimSize { .. } => Response::Error {
                 code: "ATTACH_REQUIRED".into(),
                 message: "claim_size requires an attachment".into(),
+                detail: None,
             },
             Request::Resize {
                 agent_id,
@@ -1628,6 +1642,7 @@ impl Engine {
                 .filter(|handle| handle.exit_rx.borrow().is_none())
                 .count(),
             home_scope,
+            daemon_version: Some(pu_core::VERSION.to_string()),
         }
     }
 
@@ -1712,6 +1727,7 @@ impl Engine {
                 return Response::Error {
                     code: "IO_ERROR".into(),
                     message: format!("failed to write config: {e}"),
+                    detail: None,
                 };
             }
 
@@ -1721,6 +1737,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         });
         // Reconcile may have retired agents a previous daemon left running.
         if matches!(response, Response::InitResult { .. }) {
@@ -1753,6 +1770,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: e.code().into(),
                     message: e.to_string(),
+                    detail: None,
                 },
             }
         })
@@ -1760,6 +1778,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -1774,6 +1793,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: e.code().into(),
                     message: e.to_string(),
+                    detail: None,
                 },
             }
         })
@@ -1781,6 +1801,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 
@@ -1800,6 +1821,7 @@ impl Engine {
                 Err(e) => Response::Error {
                     code: e.code().into(),
                     message: e.to_string(),
+                    detail: None,
                 },
             }
         })
@@ -1807,6 +1829,7 @@ impl Engine {
         .unwrap_or_else(|e| Response::Error {
             code: "INTERNAL_ERROR".into(),
             message: format!("task join error: {e}"),
+            detail: None,
         })
     }
 }

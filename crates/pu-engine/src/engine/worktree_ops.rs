@@ -225,6 +225,7 @@ impl Engine {
                 return Response::Error {
                     code: "CONFIG_ERROR".into(),
                     message: format!("failed to load config: {e}"),
+                    detail: None,
                 };
             }
         };
@@ -234,6 +235,7 @@ impl Engine {
             return Response::Error {
                 code: "INVALID_ARGUMENT".into(),
                 message: "worktree creation requires a name".into(),
+                detail: None,
             };
         };
         let worktree_name = pu_core::id::normalize_worktree_name(&raw);
@@ -241,6 +243,7 @@ impl Engine {
             return Response::Error {
                 code: "INVALID_ARGUMENT".into(),
                 message: "worktree creation requires a name".into(),
+                detail: None,
             };
         }
 
@@ -275,6 +278,7 @@ impl Engine {
             return Response::Error {
                 code: "CREATE_WORKTREE_FAILED".into(),
                 message: format!("failed to create worktree: {e}"),
+                detail: None,
             };
         }
 
@@ -330,6 +334,7 @@ impl Engine {
             return Response::Error {
                 code: "CREATE_WORKTREE_FAILED".into(),
                 message: format!("failed to update manifest: {e}"),
+                detail: None,
             };
         }
 
@@ -360,6 +365,7 @@ impl Engine {
                 return Response::Error {
                     code: "WORKTREE_NOT_FOUND".into(),
                     message: format!("worktree {worktree_id} not found"),
+                    detail: None,
                 };
             }
         };
@@ -1039,7 +1045,7 @@ mod tests {
             let response = engine.handle_request(request).await;
             assert!(
                 matches!(
-                    &response, Response::Error { code, message }
+                    &response, Response::Error { code, message, .. }
                         if code == "SPAWN_FAILED" && message.contains("Usage: /new")
                             && !message.contains("cleanup")
                 ),
@@ -1592,7 +1598,7 @@ mod tests {
             .await;
         engine.kill_all_sessions(Duration::from_millis(50)).await;
         assert!(
-            matches!(&response, Response::Error { code, message }
+            matches!(&response, Response::Error { code, message, .. }
             if code == "SPAWN_FAILED" && message.contains(&worktree_id)),
             "{response:?}"
         );

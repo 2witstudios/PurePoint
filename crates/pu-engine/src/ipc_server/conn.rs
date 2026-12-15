@@ -21,6 +21,13 @@ pub(crate) enum ConnReader {
 pub(crate) enum ConnWriter {
     Local(pu_transport::WriteHalf),
     Peer(PeerWriter),
+    /// A virtual machine socket's client (C41): local, and it records the
+    /// last byte written, so a connection ended mid-line can finish the
+    /// line before its closing `Error`.
+    Machine {
+        half: pu_transport::WriteHalf,
+        last: u8,
+    },
 }
 
 /// The write half of a peer's request channel. It keeps the start of the
@@ -115,10 +122,24 @@ impl ConnWriter {
         })
     }
 
+    /// A virtual machine socket's writer (C41).
+    pub(crate) fn machine(half: pu_transport::WriteHalf) -> Self {
+        Self::Machine { half, last: b'\n' }
+    }
+
+    /// Whether the last byte written ended a line (always, but for a
+    /// virtual machine socket whose write stopped mid-line).
+    pub(crate) fn at_line_start(&self) -> bool {
+        match self {
+            Self::Machine { last, .. } => *last == b'\n',
+            _ => true,
+        }
+    }
+
     /// The start of the first line written (at most 4 KiB), for a peer.
     pub(crate) fn first_line(&self) -> Option<&[u8]> {
         match self {
-            Self::Local(_) => None,
+            Self::Local(_) | Self::Machine { .. } => None,
             Self::Peer(writer) => (!writer.head.is_empty()).then_some(writer.head.as_slice()),
         }
     }
@@ -157,6 +178,13 @@ impl AsyncWrite for ConnWriter {
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Local(half) => Pin::new(half).poll_write(cx, buf),
+            Self::Machine { half, last } => {
+                let written = Pin::new(half).poll_write(cx, buf);
+                if let Poll::Ready(Ok(n @ 1..)) = written {
+                    *last = buf[n - 1];
+                }
+                written
+            }
             Self::Peer(writer) => {
                 let written = Pin::new(&mut writer.half).poll_write(cx, buf);
                 if let Poll::Ready(Ok(n)) = written {
@@ -169,14 +197,14 @@ impl AsyncWrite for ConnWriter {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Local(half) => Pin::new(half).poll_flush(cx),
+            Self::Local(half) | Self::Machine { half, .. } => Pin::new(half).poll_flush(cx),
             Self::Peer(writer) => Pin::new(&mut writer.half).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Local(half) => Pin::new(half).poll_shutdown(cx),
+            Self::Local(half) | Self::Machine { half, .. } => Pin::new(half).poll_shutdown(cx),
             Self::Peer(writer) => Pin::new(&mut writer.half).poll_shutdown(cx),
         }
     }

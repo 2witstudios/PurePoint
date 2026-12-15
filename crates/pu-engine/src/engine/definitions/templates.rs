@@ -30,6 +30,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -59,10 +60,12 @@ impl Engine {
             Ok(None) => Response::Error {
                 code: "NOT_FOUND".into(),
                 message: format!("template '{name}' not found"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -89,6 +92,7 @@ impl Engine {
                 return Response::Error {
                     code: "IO_ERROR".into(),
                     message: msg,
+                    detail: None,
                 };
             }
         };
@@ -105,10 +109,12 @@ impl Engine {
             Ok(Err(e)) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("failed to save template: {e}"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }
@@ -130,6 +136,7 @@ impl Engine {
                 return Response::Error {
                     code: "IO_ERROR".into(),
                     message: msg,
+                    detail: None,
                 };
             }
         };
@@ -141,10 +148,12 @@ impl Engine {
             Ok(Err(e)) => Response::Error {
                 code: "IO_ERROR".into(),
                 message: format!("failed to delete template: {e}"),
+                detail: None,
             },
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("task join error: {e}"),
+                detail: None,
             },
         }
     }

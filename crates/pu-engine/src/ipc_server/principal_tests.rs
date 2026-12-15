@@ -119,3 +119,32 @@ async fn given_a_revoked_peer_should_answer_revoked_and_clone_nothing() {
         "{direct:?}"
     );
 }
+
+/// C43: the target's refusal names the operation and itself, and never a
+/// grant hint (only the caller's admin daemon may add one, ruling 7).
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_peer_outside_its_grants_should_name_the_operation_and_this_computer() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let granted = mesh.peer("peer", &["health"]);
+    let kill = Request::Kill {
+        project_root: "/nonexistent".into(),
+        target: pu_core::protocol::KillTarget::All,
+        exclude: Vec::new(),
+    };
+    let (_, response, _) = dispatch_on(engine, granted, &kill).await;
+    let Response::Error {
+        code,
+        detail: Some(detail),
+        ..
+    } = &response
+    else {
+        panic!("{response:?}");
+    };
+    assert_eq!(code, NOT_GRANTED);
+    assert_eq!(detail.op.as_deref(), Some("kill"));
+    assert_eq!(detail.member_id.as_deref(), Some(mesh.me.as_str()));
+    assert_eq!(detail.grant_hint, None);
+    assert_eq!(detail.whose, None);
+}

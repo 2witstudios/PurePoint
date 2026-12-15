@@ -120,6 +120,7 @@ impl ControlError {
         Response::Error {
             code: self.code().into(),
             message,
+            detail: None,
         }
     }
 }

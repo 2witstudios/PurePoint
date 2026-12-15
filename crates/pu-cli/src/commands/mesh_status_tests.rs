@@ -2,6 +2,7 @@ use super::*;
 
 fn computer(id: &str, name: &str) -> RosterEntry {
     RosterEntry {
+        cert_not_after: None,
         id: id.into(),
         kind: MemberKind::Computer,
         name: name.into(),
@@ -70,10 +71,12 @@ async fn given_slow_and_dead_computers_should_bound_each_without_delaying_the_ot
             "m-gone" => Ok(Response::Error {
                 code: "PEER_UNREACHABLE".into(),
                 message: "no address is known".into(),
+                detail: None,
             }),
             "m-deny" if matches!(request, Request::Inventory { .. }) => Ok(Response::Error {
                 code: "not_granted".into(),
                 message: "no grant".into(),
+                detail: None,
             }),
             _ => Ok(answer(&request)),
         }
@@ -214,6 +217,7 @@ fn given_health_but_a_refused_inventory_should_keep_the_protocol() {
         Ok(Response::Error {
             code: "not_granted".into(),
             message: "no".into(),
+            detail: None,
         }),
     );
     assert_eq!(row.state, State::NotGranted);

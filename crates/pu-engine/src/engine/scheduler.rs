@@ -132,6 +132,7 @@ impl Engine {
                     Response::Error {
                         code: "NOT_FOUND".to_string(),
                         message: format!("agent def '{name}' not found"),
+                        detail: None,
                     }
                 }
             }
@@ -168,7 +169,12 @@ impl Engine {
             }
         };
 
-        if let Response::Error { code, message } = result {
+        if let Response::Error {
+            code,
+            message,
+            detail: _,
+        } = result
+        {
             tracing::warn!(
                 schedule = schedule.name,
                 code,

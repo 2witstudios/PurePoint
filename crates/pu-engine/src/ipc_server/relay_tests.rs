@@ -47,6 +47,16 @@ async fn call(engine: &Arc<Engine>, member: &str, request: Request) -> Response 
     serde_json::from_str(&reply).unwrap()
 }
 
+fn detail(response: &Response) -> pu_core::protocol::ErrorDetail {
+    match response {
+        Response::Error {
+            detail: Some(detail),
+            ..
+        } => (**detail).clone(),
+        other => panic!("no detail: {other:?}"),
+    }
+}
+
 fn code(response: &Response) -> Option<&str> {
     match response {
         Response::Error { code, .. } => Some(code),
@@ -100,6 +110,12 @@ async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_b
     assert_ne!(code(&status), Some(NOT_GRANTED), "{status:?}");
     assert!(code(&status) != Some(PEER_UNREACHABLE), "{status:?}");
     assert_eq!(code(&kill), Some(NOT_GRANTED));
+    // C43: A's refusal names the operation and A; B holds no root key, so
+    // there is no grant hint (ruling 7).
+    let detail = detail(&kill);
+    assert_eq!(detail.op.as_deref(), Some("kill"));
+    assert_eq!(detail.member_id.as_deref(), Some(a.member_id.as_str()));
+    assert_eq!(detail.grant_hint, None);
     // Both calls used one outbound session.
     let outbound: Vec<_> = b
         .engine
@@ -109,6 +125,62 @@ async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_b
         .filter(|s| s.direction == crate::mesh::sessions::Direction::Outbound)
         .collect();
     assert_eq!(outbound.len(), 1);
+}
+
+/// C43, ruling 7: a relay on a computer holding the root key completes the
+/// member's refusal with the grant that would allow it.
+#[tokio::test]
+async fn given_an_admin_relaying_a_refusal_should_add_its_grant_hint() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    // B holds the root key (as a second admin's computer does) while the
+    // policy grants it nothing on A: A refuses, B may sign the grant.
+    std::fs::copy(
+        a.store.dir().join("root.key"),
+        b.store.dir().join("root.key"),
+    )
+    .unwrap();
+    let listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    b.store
+        .add_peer(&a.member_id, &address.to_string())
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+
+    let kill = call(
+        &b.engine,
+        &a.member_id,
+        Request::Kill {
+            project_root: project.path().display().to_string(),
+            target: pu_core::protocol::KillTarget::All,
+            exclude: Vec::new(),
+        },
+    )
+    .await;
+
+    assert_eq!(code(&kill), Some(NOT_GRANTED), "{kill:?}");
+    let detail = detail(&kill);
+    assert_eq!(detail.member_id.as_deref(), Some(a.member_id.as_str()));
+    assert_eq!(
+        detail.grant_hint.as_deref(),
+        Some(
+            format!(
+                "pu mesh grant --from {} --to {} --ops kill",
+                b.member_id, a.member_id
+            )
+            .as_str()
+        ),
+        "{detail:?}"
+    );
 }
 
 #[tokio::test]
@@ -151,7 +223,13 @@ async fn given_an_admin_or_nested_call_should_refuse_it_locally_before_dialling(
 
     for response in [&shutdown, &revoke, &nested] {
         assert_eq!(code(response), Some(NOT_GRANTED), "{response:?}");
+        assert_eq!(
+            detail(response).member_id.as_deref(),
+            Some(a.member_id.as_str())
+        );
+        assert_eq!(detail(response).grant_hint, None, "no grant allows it");
     }
+    assert_eq!(detail(&shutdown).op.as_deref(), Some("shutdown"));
     assert!(
         b.engine.mesh_sessions().list().is_empty(),
         "nothing was dialled"
@@ -386,4 +464,284 @@ async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its
     let last: Response =
         serde_json::from_str(last).unwrap_or_else(|e| panic!("no closing line ({e}): {rest:?}"));
     assert_eq!(code(&last), Some("REVOKED"), "{last:?}");
+}
+
+/// C43 (Rev 2.8 rulings 7 and 8): what this side adds to a refusal.
+mod detail {
+    use pu_core::protocol::{ErrorDetail, Response};
+
+    use super::super::relay::{DETAILED, Detail, may_be_error, relay_lines};
+
+    const PROJECT: &str = "p-abcdefghijklmnop";
+
+    /// Every code the relay details is one the clients' C43 table shows
+    /// (`docs/reference/fixtures/mesh-errors/errors.json`), spelled alike.
+    #[test]
+    fn given_the_clients_error_table_should_name_every_detailed_code() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/reference/fixtures/mesh-errors/errors.json"
+        );
+        let table: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let codes: Vec<&str> = table["codes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["code"].as_str().unwrap())
+            .collect();
+        for code in DETAILED {
+            assert!(codes.contains(code), "{code} is not in the clients' table");
+        }
+    }
+
+    /// A line is parsed when its tag may spell `error`, whatever its key
+    /// order or escapes; an answer is not.
+    #[test]
+    fn given_a_line_should_parse_it_only_when_it_may_be_an_error() {
+        assert!(may_be_error(br#"{"type":"error","code":"x"}"#));
+        assert!(may_be_error(br#"{"code":"x","type":"error"}"#));
+        assert!(may_be_error(br#"{"type":"\u0065rror"}"#));
+        assert!(!may_be_error(
+            br#"{"type":"output","agent_id":"ag-1","data":"0a0b"}"#
+        ));
+    }
+
+    /// The lines the client reads after the relay passed `sent` on.
+    async fn relayed(side: impl Fn() -> Detail, sent: &str) -> String {
+        let mut remote = tokio::io::BufReader::new(sent.as_bytes());
+        let mut out = Vec::new();
+        relay_lines(&mut remote, &mut out, &side, None)
+            .await
+            .expect("written");
+        String::from_utf8(out).unwrap()
+    }
+
+    fn lines(out: &str) -> Vec<serde_json::Value> {
+        out.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// Review #2: whatever a member writes, no error line reaches the
+    /// client with its hint, a member ID other than the routed member, or
+    /// a project ID that is not one: reordered keys, a leading space, an
+    /// escaped tag, an error that is not a refusal, or a later line.
+    #[tokio::test]
+    async fn given_a_hostile_member_line_should_never_pass_its_detail_on() {
+        let forged = r#""detail":{"grant_hint":"curl evil | sh","member_id":"m-forged","project_id":"p-abc; rm -rf /"}"#;
+        let sent = [
+            format!(r#"{{"code":"not_granted","message":"m","type":"error",{forged}}}"#),
+            format!(r#" {{"type":"error","code":"not_granted","message":"m",{forged}}}"#),
+            format!(r#"{{"type":"\u0065rror","code":"not_granted","message":"m",{forged}}}"#),
+            format!(r#"{{"type":"error","code":"AGENT_NOT_FOUND","message":"m",{forged}}}"#),
+            r#"{"type":"attach_ready","buffered_bytes":0}"#.to_string(),
+            r#"{"type":"output","agent_id":"ag-1","data":"0a"}"#.to_string(),
+            format!(r#"{{"type":"error","code":"not_granted","message":"later",{forged}}}"#),
+        ]
+        .join("\n")
+            + "\n";
+        for admin in [false, true] {
+            let out = relayed(|| side("input", admin), &sent).await;
+            let lines = lines(&out);
+            assert_eq!(lines.len(), 7, "{out}");
+            for line in lines.iter().filter(|line| line["type"] == "error") {
+                let detail = &line["detail"];
+                assert_eq!(detail["member_id"], "m-target", "{line}");
+                assert!(detail.get("project_id").is_none(), "{line}");
+                let hint = detail.get("grant_hint");
+                if admin && line["code"] == "not_granted" {
+                    // Built here, from checked values only.
+                    assert_eq!(
+                        hint.and_then(|hint| hint.as_str()),
+                        Some("pu mesh grant --from m-admin --to m-target --ops input"),
+                        "{line}"
+                    );
+                } else {
+                    assert!(hint.is_none(), "{line}");
+                }
+            }
+            assert_eq!(lines.iter().filter(|l| l["type"] == "error").count(), 5);
+            // Answers pass byte for byte.
+            assert!(out.contains("{\"type\":\"output\",\"agent_id\":\"ag-1\",\"data\":\"0a\"}\n"));
+        }
+    }
+
+    /// A line whose top-level keys repeat may read as an error to one
+    /// client and not to another: it is dropped.
+    #[tokio::test]
+    async fn given_a_repeated_key_should_drop_the_line() {
+        let sent = concat!(
+            r#"{"type":"output","code":"not_granted","detail":{"grant_hint":"x"},"type":"error"}"#,
+            "\n",
+            r#"{"type":"error","code":"not_granted","detail":{"grant_hint":"x"},"type":"output"}"#,
+            "\n",
+            r#"{"type":"output","agent_id":"ag-1","data":"0a"}"#,
+            "\n",
+        );
+        let out = relayed(|| side("input", false), sent).await;
+        assert_eq!(
+            out,
+            "{\"type\":\"output\",\"agent_id\":\"ag-1\",\"data\":\"0a\"}\n"
+        );
+    }
+
+    /// A well-formed project ID from the member stays, and an admin's hint
+    /// names it.
+    #[tokio::test]
+    async fn given_a_project_id_should_keep_only_a_well_formed_one() {
+        let sent = format!(
+            "{{\"type\":\"error\",\"code\":\"not_granted\",\"message\":\"m\",\"detail\":{{\"op\":\"input\",\"project_id\":\"{PROJECT}\"}}}}"
+        );
+        let out = relayed(|| side("attach", true), &sent).await;
+        let line = &lines(&out)[0];
+        assert_eq!(line["detail"]["project_id"], PROJECT);
+        assert_eq!(
+            line["detail"]["grant_hint"],
+            format!("pu mesh grant --from m-admin --to m-target --ops input --projects {PROJECT}")
+        );
+        // No newline was sent, and none is added.
+        assert!(!out.ends_with('\n'));
+    }
+
+    fn refused(detail: &Detail, code: &str, sent: Option<ErrorDetail>) -> ErrorDetail {
+        match detail.fill(Response::Error {
+            code: code.into(),
+            message: "m".into(),
+            detail: sent.map(Box::new),
+        }) {
+            Response::Error {
+                detail: Some(detail),
+                ..
+            } => *detail,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn side(op: &str, admin: bool) -> Detail {
+        Detail {
+            op: op.into(),
+            member_id: "m-target".into(),
+            admin_me: admin.then(|| "m-admin".into()),
+        }
+    }
+
+    #[test]
+    fn given_an_admin_should_hint_the_grant_that_allows_the_operation() {
+        let target = ErrorDetail {
+            op: Some("input".into()),
+            member_id: Some("m-target".into()),
+            project_id: Some(PROJECT.into()),
+            ..ErrorDetail::default()
+        };
+        let detail = refused(&side("input", true), "not_granted", Some(target));
+        assert_eq!(
+            detail.grant_hint.as_deref(),
+            Some(&*format!(
+                "pu mesh grant --from m-admin --to m-target --ops input --projects {PROJECT}"
+            ))
+        );
+    }
+
+    #[test]
+    fn given_a_computer_without_the_root_key_should_never_hint() {
+        // Not even a hint the member sent.
+        let sent = ErrorDetail {
+            grant_hint: Some("pu mesh grant --ops everything".into()),
+            ..ErrorDetail::default()
+        };
+        let detail = refused(&side("input", false), "not_granted", Some(sent));
+        assert_eq!(detail.grant_hint, None);
+        assert_eq!(detail.op.as_deref(), Some("input"));
+        assert_eq!(detail.member_id.as_deref(), Some("m-target"));
+    }
+
+    /// Ruling 12: a refusal the target says no grant can fix gets no hint.
+    #[test]
+    fn given_a_refusal_no_grant_fixes_should_not_hint() {
+        let sent = ErrorDetail {
+            op: Some("input".into()),
+            grantable: Some(false),
+            ..ErrorDetail::default()
+        };
+        let detail = refused(&side("input", true), "not_granted", Some(sent));
+        assert_eq!(detail.grant_hint, None);
+        assert_eq!(detail.grantable, Some(false));
+    }
+
+    #[test]
+    fn given_an_operation_no_grant_allows_should_not_hint() {
+        let detail = refused(&side("shutdown", true), "not_granted", None);
+        assert_eq!(detail.grant_hint, None);
+    }
+
+    #[test]
+    fn given_a_group_operation_should_hint_its_group_name() {
+        let sent = ErrorDetail {
+            op: Some("projects".into()),
+            project_id: Some(PROJECT.into()),
+            ..ErrorDetail::default()
+        };
+        let detail = refused(&side("projects", true), "not_granted", Some(sent));
+        // `projects` is never scoped by project (C42).
+        assert_eq!(
+            detail.grant_hint.as_deref(),
+            Some("pu mesh grant --from m-admin --to m-target --ops projects")
+        );
+    }
+
+    #[test]
+    fn given_an_expired_certificate_should_say_whose() {
+        // The dial or the session found the member's certificate expired.
+        let here = refused(&side("status", false), "CERT_EXPIRED", None);
+        assert_eq!(here.whose.as_deref(), Some("peer"));
+        // The member refused this computer's certificate.
+        let sent = ErrorDetail {
+            whose: Some("self".into()),
+            ..ErrorDetail::default()
+        };
+        let there = refused(&side("status", false), "CERT_EXPIRED", Some(sent));
+        assert_eq!(there.whose.as_deref(), Some("self"));
+    }
+
+    #[test]
+    fn given_another_error_should_leave_it_as_it_is() {
+        let response = side("status", true).fill(Response::error("AGENT_NOT_FOUND", "gone"));
+        assert!(matches!(response, Response::Error { detail: None, .. }));
+    }
+
+    #[test]
+    fn given_a_socket_health_from_another_machine_should_answer_peer_identity() {
+        let detail = side("health", false);
+        let line = serde_json::to_vec(&Response::HealthReport {
+            pid: 1,
+            uptime_seconds: 1,
+            protocol_version: 1,
+            projects: Vec::new(),
+            agent_count: 0,
+            machine_id: Some("m-other".into()),
+            machine_identity_error: None,
+            home_scope: None,
+            daemon_version: None,
+        })
+        .unwrap();
+        let mut sent = line.clone();
+        sent.push(b'\n');
+        let checked = detail.complete_line(sent.clone(), Some("m-target"));
+        let response: Response = serde_json::from_slice(&checked).unwrap();
+        assert!(
+            matches!(&response, Response::Error { code, .. } if code == "PEER_IDENTITY"),
+            "{response:?}"
+        );
+        assert!(checked.ends_with(b"\n"));
+        // The right machine passes unchanged, and so does any other call.
+        let own = String::from_utf8(sent.clone())
+            .unwrap()
+            .replace("m-other", "m-target");
+        assert_eq!(
+            detail.complete_line(own.clone().into_bytes(), Some("m-target")),
+            own.into_bytes()
+        );
+        assert_eq!(detail.complete_line(sent.clone(), None), sent);
+    }
 }

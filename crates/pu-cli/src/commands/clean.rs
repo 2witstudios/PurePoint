@@ -161,6 +161,7 @@ async fn remove(
         Response::Error { code, .. } if local_only && code == "PARSE_ERROR" => Response::Error {
             code: "NOT_SUPPORTED".into(),
             message: "Update the daemon to remove worktrees locally only.".into(),
+            detail: None,
         },
         response => response,
     };

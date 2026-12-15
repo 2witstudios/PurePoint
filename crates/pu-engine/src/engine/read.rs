@@ -209,6 +209,7 @@ impl Engine {
                 return Response::Error {
                     code: "READ_UNSUPPORTED_RUNTIME".into(),
                     message: format!("agent type '{agent_type}' has no transcript adapter"),
+                    detail: None,
                 };
             }
         };
@@ -221,6 +222,7 @@ impl Engine {
                     code: "READ_SOURCE_UNAVAILABLE".into(),
                     message: "terminal capture is unavailable after its process has been reaped"
                         .into(),
+                    detail: None,
                 };
             };
             let (text, generation) = buffer.terminal_snapshot();
@@ -300,6 +302,7 @@ impl Engine {
                 return Response::Error {
                     code: "READ_SOURCE_UNAVAILABLE".into(),
                     message: e.to_string(),
+                    detail: None,
                 };
             }
         };
@@ -353,6 +356,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "READ_SOURCE_UNAVAILABLE".into(),
                 message: e.to_string(),
+                detail: None,
             },
         }
     }
@@ -374,6 +378,7 @@ fn read_error(error: SourceError) -> Response {
     Response::Error {
         code: code.into(),
         message: error.to_string(),
+        detail: None,
     }
 }
 

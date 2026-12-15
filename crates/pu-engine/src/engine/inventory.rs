@@ -702,6 +702,7 @@ impl Engine {
         Response::Error {
             code: code.into(),
             message,
+            detail: None,
         }
     }
 
@@ -1341,6 +1342,7 @@ pub(super) fn project_root_not_allowed(root: &str) -> Response {
         message: format!(
             "{root} is /, $HOME or an ancestor of $HOME; register a project directory instead"
         ),
+        detail: None,
     }
 }
 
@@ -2701,7 +2703,7 @@ mod tests {
 
         let failed = engine.handle_remove_project(&root, true).await;
         assert!(
-            matches!(&failed, Response::Error { code, message } if code == "IO_ERROR"
+            matches!(&failed, Response::Error { code, message, .. } if code == "IO_ERROR"
             && message.contains(&format!("suspended [{id}]"))),
             "{failed:?}"
         );
@@ -2841,7 +2843,7 @@ mod tests {
             drop(writer);
             let reply = queued.await;
             assert!(
-                matches!(&reply, Response::Error { code, message } if code == "PROJECT_REMOVAL_PENDING"
+                matches!(&reply, Response::Error { code, message, .. } if code == "PROJECT_REMOVAL_PENDING"
                 && message.contains("remains registered")),
                 "{reply:?}"
             );

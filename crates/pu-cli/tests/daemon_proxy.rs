@@ -65,6 +65,7 @@ impl Env {
 
 fn health_report() -> Response {
     Response::HealthReport {
+        daemon_version: None,
         home_scope: None,
         pid: 4242,
         uptime_seconds: 7,
@@ -91,6 +92,7 @@ fn serve_fake_daemon(socket: &std::path::Path) -> tokio::task::JoinHandle<Vec<St
                 _ => Response::Error {
                     code: "UNEXPECTED".into(),
                     message: line.clone(),
+                    detail: None,
                 },
             };
             let mut out = serde_json::to_string(&response).unwrap();

@@ -557,6 +557,19 @@ pub fn project_id(remote_key: &str) -> String {
     hash_id("p-", remote_key)
 }
 
+/// Whether `id` is a project ID as [`project_id`] or [`local_project_id`]
+/// spells one: `p-` or `l-` and [`PROJECT_ID_HASH_LEN`] lowercase base32
+/// characters.
+pub fn is_project_id(id: &str) -> bool {
+    let Some(hash) = id.strip_prefix("p-").or_else(|| id.strip_prefix("l-")) else {
+        return false;
+    };
+    hash.len() == PROJECT_ID_HASH_LEN
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+}
+
 /// The ID of a repository with no identifying remote (D-H16): `l-` + the same
 /// hash over `"<daemon install id>\n<canonical root>"`, so it is never merged
 /// with another computer's folder of the same name.

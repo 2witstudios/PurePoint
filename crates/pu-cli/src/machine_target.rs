@@ -906,6 +906,9 @@ async fn probe_endpoint(endpoint: &Endpoint) -> MachineState {
     match daemon_ctrl::probe_daemon_health_with_retries(endpoint.socket()).await {
         HealthProbe::Healthy => MachineState::Running,
         HealthProbe::Busy { .. } => MachineState::Busy,
+        HealthProbe::Refused { code, message, .. } => MachineState::Unreachable {
+            detail: format!("[{code}] {message}"),
+        },
         HealthProbe::Incompatible { protocol_version } => {
             MachineState::Incompatible { protocol_version }
         }

@@ -20,7 +20,7 @@ use base64::Engine as _;
 use pu_core::mesh::policy::{Envelope, Policy, Revoked};
 use pu_core::mesh::root::{MemberCert, MeshError};
 use pu_core::mesh::store::MeshStore;
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{ErrorDetail, Request, Response};
 
 use super::Engine;
 use crate::engine_state::codes::REVOKED;
@@ -55,6 +55,7 @@ fn mesh_error(error: MeshError) -> Response {
     Response::Error {
         code: "MESH".into(),
         message: error.to_string(),
+        detail: None,
     }
 }
 
@@ -88,6 +89,10 @@ impl Engine {
     /// finishes their side effects once the engine state is open.
     pub fn init_mesh(&self, pu_dir: &Path) {
         let store = MeshStore::new(pu_dir);
+        // Once per start, never per write (MESH-ISSUE.46).
+        if let Err(error) = store.secure_dir() {
+            tracing::warn!(%error, "the mesh directory cannot be made private");
+        }
         match store.policy() {
             Ok(Some(policy)) => self.refuse_members(&revoked_members(&policy.revoked, &[&policy])),
             Ok(None) => {}
@@ -121,6 +126,7 @@ impl Engine {
             Box::new(Response::Error {
                 code: "MESH".into(),
                 message: "this daemon has no mesh state home".into(),
+                detail: None,
             })
         })
     }
@@ -132,6 +138,7 @@ impl Engine {
                 Err(Box::new(Response::Error {
                     code: REVOKED.into(),
                     message: "this member's mesh certificate is revoked".into(),
+                    detail: None,
                 }))
             }
             _ => Ok(()),
@@ -327,6 +334,7 @@ impl Engine {
                 Box::new(Response::Error {
                     code: crate::engine_state::codes::NOT_IN_MESH.into(),
                     message: "this computer is not in a mesh".into(),
+                    detail: None,
                 })
             })?;
         policy
@@ -469,7 +477,11 @@ impl Engine {
         let member_id = self
             .resolve_member(member)
             .map_err(|refusal| match *refusal {
-                Response::Error { code, message } => crate::mesh::peer::PeerError { code, message },
+                Response::Error {
+                    code,
+                    message,
+                    detail: _,
+                } => crate::mesh::peer::PeerError { code, message },
                 other => crate::mesh::peer::PeerError::new("MESH", format!("{other:?}")),
             })?;
         // A live session needs no candidates, so no DNS (ruling f,
@@ -515,6 +527,90 @@ impl Engine {
         &self.mesh_sessions
     }
 
+    /// Subscribe to every roster computer's state (C44, `SubscribeMesh`).
+    pub(crate) fn subscribe_mesh(self: &Arc<Self>) -> crate::mesh::monitor::Subscription {
+        self.mesh_monitor.subscribe(self)
+    }
+
+    /// Who the hub reports online now, from this computer's link or, on
+    /// the hub, its own links (C36); empty without either.
+    pub(crate) fn mesh_presence_now(&self) -> Vec<pu_core::protocol::PresenceEntry> {
+        if self.is_mesh_hub() {
+            self.mesh_hub_links.presence()
+        } else {
+            self.mesh_link.presence()
+        }
+    }
+
+    /// The address of this computer's outbound session to `member_id`.
+    pub(crate) fn mesh_outbound_address(&self, member_id: &str) -> Option<String> {
+        self.mesh_sessions
+            .list()
+            .into_iter()
+            .find(|session| {
+                session.member_id == member_id
+                    && session.direction == crate::mesh::sessions::Direction::Outbound
+            })
+            .map(|session| session.address)
+    }
+
+    /// The mesh store, when the daemon has one (it may hold no mesh).
+    pub(crate) fn mesh_store_if_any(&self) -> Option<&MeshStore> {
+        self.mesh.get()
+    }
+
+    /// This computer's member ID when it holds the mesh root key (an
+    /// admin), else `None`: only an admin's refusals carry a grant hint
+    /// (C43 ruling 7).
+    pub(crate) fn mesh_admin_member_id(&self) -> Option<String> {
+        if !self.mesh.get()?.holds_root() {
+            return None;
+        }
+        self.mesh_identity()
+            .ok()
+            .map(|identity| identity.me.member_id)
+    }
+
+    /// What this computer may call on `member` by the signed policy in
+    /// force (C43): a hint, never a decision.
+    pub(crate) fn mesh_effective_grants(&self, member: &str) -> Response {
+        let state = match self.mesh_edge_state() {
+            Ok(state) => state,
+            Err(refusal) => return *refusal,
+        };
+        let policy = &state.policy;
+        let target = match policy.resolve_member(member, "name") {
+            Ok(entry) => entry.id.clone(),
+            Err(error) => return mesh_error(error),
+        };
+        // This computer's own certificate, as a session presents it: one
+        // the policy does not list (newer than it) gets what `authorize`
+        // gives it, the default reads.
+        let now = now();
+        let from = match self.mesh.get().map(|store| store.own_member(now)) {
+            Some(Ok(Some(cert))) => cert,
+            Some(Err(error)) => return mesh_error(error),
+            _ => {
+                return Response::error(
+                    crate::engine_state::codes::NOT_IN_MESH,
+                    "this computer is not in a mesh",
+                );
+            }
+        };
+        match pu_core::mesh::policy::effective_grants(policy, &from, &target, now) {
+            None => Response::MeshEffectiveGrantsResult {
+                member_id: target,
+                all: true,
+                ops: Vec::new(),
+            },
+            Some(ops) => Response::MeshEffectiveGrantsResult {
+                member_id: target,
+                all: false,
+                ops,
+            },
+        }
+    }
+
     /// What this computer presents and trusts in a mesh session:
     /// `NOT_IN_MESH` without a membership.
     pub(crate) fn mesh_identity(&self) -> Result<crate::mesh::Identity, Refusal> {
@@ -553,6 +649,7 @@ impl Engine {
             Box::new(Response::Error {
                 code: "MESH".into(),
                 message: format!("the mesh TLS configuration failed: {error}"),
+                detail: None,
             })
         })?;
         let state = crate::mesh::EdgeState {
@@ -701,6 +798,24 @@ impl Engine {
         self.mesh_listening()
     }
 
+    /// The virtual machine sockets that could not be bound (C41).
+    pub(crate) fn unbound_machine_sockets(&self) -> Vec<pu_core::protocol::UnboundMachineSocket> {
+        self.unbound_machine_sockets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_unbound_machine_sockets(
+        &self,
+        unbound: Vec<pu_core::protocol::UnboundMachineSocket>,
+    ) {
+        *self
+            .unbound_machine_sockets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = unbound;
+    }
+
     fn mesh_hub_status(&self) -> Option<pu_core::protocol::MeshHubStatus> {
         let hub = self.mesh_policy()?.hub.clone()?;
         let is_hub = self.is_mesh_hub();
@@ -754,6 +869,7 @@ impl Engine {
             Box::new(Response::Error {
                 code: crate::engine_state::codes::NOT_IN_MESH.into(),
                 message: "this computer is not in a mesh".into(),
+                detail: None,
             })
         };
         let (Some(root_der), Some(cert_der), Some(policy)) = (
@@ -801,12 +917,14 @@ impl Engine {
                 Box::new(Response::Error {
                     code: crate::engine_state::codes::NOT_IN_MESH.into(),
                     message: "this computer is not in a mesh".into(),
+                    detail: None,
                 })
             })?;
         if policy.mesh_id != cert.mesh_id {
             return Err(Box::new(Response::Error {
                 code: crate::engine_state::codes::PEER_IDENTITY.into(),
                 message: "this member certificate belongs to another mesh".into(),
+                detail: None,
             }));
         }
         if policy
@@ -817,6 +935,7 @@ impl Engine {
             return Err(Box::new(Response::Error {
                 code: REVOKED.into(),
                 message: "this mesh certificate is revoked".into(),
+                detail: None,
             }));
         }
         Ok(listed(&policy, cert))
@@ -868,10 +987,48 @@ impl Engine {
         principal: &Principal,
         request: &Request,
     ) -> Result<(), Refusal> {
-        self.refuse_revoked(principal)?;
         let Principal::Peer(peer) = principal else {
             return Ok(());
         };
+        // What a refusal names (C43): the operation, this computer, and the
+        // project when the channel resolved one and the caller may see it
+        // (review #4: it holds a grant there and no local deny names it).
+        let detail = |grants: Option<&Grants>,
+                      me: Option<String>,
+                      whose: Option<&str>,
+                      refused: Option<(String, bool)>| {
+            let project_id = match (&peer.project, grants) {
+                (Some(ResolvedProject::Id(id)), Some(grants))
+                    if pu_core::mesh::policy::may_name_project(
+                        &grants.policy,
+                        &grants.local,
+                        &peer.cert,
+                        &grants.me,
+                        id,
+                        grants.now,
+                    ) =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            };
+            let (op, grantable) = match refused {
+                Some((op, grantable)) => (op, (!grantable).then_some(false)),
+                None => (crate::principal::operation_name(request), None),
+            };
+            ErrorDetail {
+                op: Some(op),
+                member_id: me,
+                project_id,
+                grant_hint: None,
+                whose: whose.map(str::to_string),
+                grantable,
+            }
+        };
+        if let Err(refusal) = self.refuse_revoked(principal) {
+            let me = self.mesh_identity().ok().map(|id| id.me.member_id);
+            return Err(Box::new(refusal.with_detail(detail(None, me, None, None))));
+        }
         let grants = self.peer_grants();
         // The project matters only to a grant or deny that names projects;
         // a peer channel has resolved it already (MESH-ISSUE.29).
@@ -881,9 +1038,79 @@ impl Engine {
             (Some(_), None) => self.project_of(request).await,
             (None, _) => ResolvedProject::None,
         };
-        principal
+        let authorized = principal
             .authorize(request, grants.as_ref(), project.scope())
-            .map_err(|denied| Box::new(denied.into_response()))
+            .map_err(|denied| {
+                let me = grants.as_ref().map(|grants| grants.me.clone());
+                // An expired certificate here is the caller's own: `self`
+                // to the client that reads it (ruling 8).
+                let whose = (denied == crate::principal::Denied::CertExpired).then_some("self");
+                // Only a missing grant gets a hint (ruling 12).
+                let refused = (denied != crate::principal::Denied::Revoked
+                    && denied != crate::principal::Denied::CertExpired)
+                    .then(|| principal.refusal(request, grants.as_ref(), project.scope()));
+                Box::new(denied.into_response().with_detail(detail(
+                    grants.as_ref(),
+                    me,
+                    whose,
+                    refused,
+                )))
+            });
+        authorized?;
+        // Rev 2.8.2 ruling 9: `projects` registers a project only beside one
+        // registered here; anywhere else needs `machine_home`, and `$HOME`'s
+        // dot-directories (and `$HOME` itself) are never a peer's to add.
+        let root = match request {
+            Request::Init { project_root }
+            | Request::AddProject { project_root, .. }
+            | Request::ReopenProject { project_root } => project_root.clone(),
+            _ => return Ok(()),
+        };
+        let (projects, home) = (self.registered_projects(), self.home.clone());
+        let placement = tokio::task::spawn_blocking(move || {
+            super::fs_ops::peer_placement(&root, &projects, home.as_deref())
+        })
+        .await
+        .unwrap_or(super::fs_ops::PeerPlacement::Never);
+        let home_op = Request::OpenMachineHome;
+        let (op, grantable, message) = match placement {
+            super::fs_ops::PeerPlacement::BesideAProject => return Ok(()),
+            super::fs_ops::PeerPlacement::Elsewhere
+                if principal
+                    .authorize(
+                        &home_op,
+                        grants.as_ref(),
+                        pu_core::mesh::policy::ProjectScope::None,
+                    )
+                    .is_ok() =>
+            {
+                return Ok(());
+            }
+            super::fs_ops::PeerPlacement::Elsewhere => (
+                crate::principal::operation_name(&home_op),
+                true,
+                "a project outside the folders of this computer's projects needs the \
+                 machine_home grant",
+            ),
+            super::fs_ops::PeerPlacement::Never => (
+                crate::principal::operation_name(request),
+                false,
+                "a peer cannot register the home folder, a folder above it, or one of \
+                 its hidden folders as a project",
+            ),
+        };
+        let refusal = Response::Error {
+            code: crate::principal::NOT_GRANTED.into(),
+            message: message.into(),
+            detail: None,
+        };
+        let me = grants.as_ref().map(|grants| grants.me.clone());
+        Err(Box::new(refusal.with_detail(detail(
+            grants.as_ref(),
+            me,
+            None,
+            Some((op, grantable)),
+        ))))
     }
 
     /// The signed policy, local denies and this computer's member ID, or
@@ -1018,10 +1245,12 @@ impl Engine {
             Some(Err(error)) => Err(Box::new(Response::Error {
                 code: "MESH".into(),
                 message: format!("no machine identity: {error}"),
+                detail: None,
             })),
             None => Err(Box::new(Response::Error {
                 code: "MESH".into(),
                 message: "no machine identity".into(),
+                detail: None,
             })),
         }
     }
@@ -1086,6 +1315,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             Request::MeshStatus => {
@@ -1100,6 +1330,8 @@ impl Engine {
                     sessions: Some(self.mesh_session_list()),
                     listening: Some(self.mesh_listening()),
                     hub: self.mesh_hub_status(),
+                    unbound_machine_sockets: Some(self.unbound_machine_sockets())
+                        .filter(|unbound| !unbound.is_empty()),
                 }
             }
             Request::MeshPresence => {
@@ -1108,6 +1340,7 @@ impl Engine {
                     Box::new(Response::Error {
                         code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
                         message: "the mesh policy names no hub".into(),
+                        detail: None,
                     })
                 })?;
                 let members = if self.is_mesh_hub() {
@@ -1118,6 +1351,7 @@ impl Engine {
                     return Err(Box::new(Response::Error {
                         code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
                         message: format!("this computer has no link to the hub {hub}"),
+                        detail: None,
                     }));
                 };
                 Response::MeshPresenceResult { hub, members }
@@ -1152,6 +1386,7 @@ impl Engine {
                                 policy_version_of(&envelope),
                                 old_hub.as_deref().unwrap_or("-")
                             ),
+                            detail: None,
                         }));
                     }
                 }
@@ -1197,6 +1432,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             Request::MeshLeave { forget_root } => {
@@ -1213,6 +1449,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
@@ -1227,6 +1464,7 @@ impl Engine {
                 let envelope = envelope.ok_or_else(|| Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: "a grant or an admin is required".into(),
+                    detail: None,
                 })?;
                 policy_result(envelope, Vec::new())?
             }
@@ -1246,6 +1484,7 @@ impl Engine {
                     .map_err(|e| Response::Error {
                         code: "INVALID_ARGUMENT".into(),
                         message: format!("not base64: {e}"),
+                        detail: None,
                     })?;
                 store.import_root(&pkcs8, now).map_err(mesh_error)?;
                 let key = self.member_key()?;
@@ -1256,6 +1495,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             Request::MeshRecover { recovery_key } => {
@@ -1270,6 +1510,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             // The CLI reads the mesh store only through these, so it never
@@ -1329,6 +1570,7 @@ impl Engine {
                 return Err(Box::new(Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: format!("not a mesh request: {other:?}"),
+                    detail: None,
                 }));
             }
         })

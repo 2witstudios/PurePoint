@@ -31,6 +31,18 @@ async fn over_memory(
     hello: Hello,
     limits: InboundLimits,
 ) -> (Result<Outbound, PeerError>, tokio::task::JoinHandle<()>) {
+    over_memory_to(a, b, peer, cert_of(a), hello, limits).await
+}
+
+/// [`over_memory`], with `server` as the certificate `b` verified for `a`.
+async fn over_memory_to(
+    a: &MeshComputer,
+    b: &MeshComputer,
+    peer: MemberCert,
+    server: MemberCert,
+    hello: Hello,
+    limits: InboundLimits,
+) -> (Result<Outbound, PeerError>, tokio::task::JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(256 * 1024);
     let a_identity = a.engine.mesh_identity().unwrap();
     let guard = a
@@ -67,14 +79,7 @@ async fn over_memory(
             Caps::default(),
         )
         .unwrap();
-    let outbound = Outbound::start(
-        client_io,
-        cert_of(a),
-        hello,
-        b_guard,
-        Duration::from_secs(5),
-    )
-    .await;
+    let outbound = Outbound::start(client_io, server, hello, b_guard, Duration::from_secs(5)).await;
     (outbound, served)
 }
 
@@ -187,6 +192,34 @@ async fn given_versions_2_against_1_should_end_with_peer_version() {
         .unwrap();
 }
 
+/// Ruling 12 on #545: the server's certificate expiring under this side's
+/// own timer is the peer's.
+#[tokio::test]
+async fn given_the_servers_certificate_expiring_should_say_it_is_the_peers() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let mut expiring = cert_of(&a);
+    expiring.expires_at = unix_now() + 1;
+    let (session, _served) = over_memory_to(
+        &a,
+        &b,
+        cert_of(&b),
+        expiring,
+        hello_of(&b),
+        Default::default(),
+    )
+    .await;
+    let session = session.unwrap();
+    assert_eq!(
+        session
+            .ended_within(Duration::from_secs(5))
+            .await
+            .as_deref(),
+        Some(CERT_EXPIRED)
+    );
+    assert_eq!(session.expired_whose(), Some("peer"));
+}
+
 #[tokio::test]
 async fn given_a_certificate_past_its_expiry_should_close_the_session_with_cert_expired() {
     let a = MeshComputer::create();
@@ -210,6 +243,8 @@ async fn given_a_certificate_past_its_expiry_should_close_the_session_with_cert_
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(session.closing_code().as_deref(), Some(CERT_EXPIRED));
+    // The server named it: the dialler's own certificate (ruling 12).
+    assert_eq!(session.expired_whose(), Some("self"));
     assert_eq!(
         session.open().await.err().map(|e| e.code),
         Some(CERT_EXPIRED.to_string())

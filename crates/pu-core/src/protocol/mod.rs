@@ -909,6 +909,18 @@ pub enum Request {
     /// Who the hub reports online, and where (C36). `HUB_UNREACHABLE`
     /// without a link to the hub.
     MeshPresence,
+    /// What this computer may call on `member` (an ID or roster name) by the
+    /// signed policy in force (C43): a hint for greying out actions, never
+    /// a decision. Answered by `MeshEffectiveGrantsResult`.
+    MeshEffectiveGrants {
+        member: String,
+    },
+    /// Every roster computer's state, route and health (C44, Rev 2.8.1
+    /// ruling 8): a `MeshFrame::Snapshot`, then a `MeshFrame::Event` each
+    /// time one computer's entry changes. While a subscriber is open the
+    /// daemon probes each computer's `Health` every 30 s, and at once on a
+    /// policy apply. Local only.
+    SubscribeMesh,
     /// Send `request` to `member` over this computer's session to it, and
     /// relay its response lines (and stream, if it opens one) back on this
     /// connection. Errors before the relay starts are this daemon's own:
@@ -1035,6 +1047,17 @@ pub struct MeshSession {
     pub route: Option<String>,
 }
 
+/// A virtual machine socket (C41) this daemon could not bind, in
+/// `MeshStatus`. The daemon retries it every few seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UnboundMachineSocket {
+    /// The computer the socket is for (`m-…`).
+    pub member_id: String,
+    /// Why the last bind failed.
+    pub error: String,
+}
+
 /// This computer's link to the hub (C35), in `MeshStatus`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1049,6 +1072,79 @@ pub struct MeshHubStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub since: Option<i64>,
+}
+
+/// A `SubscribeMesh` frame (C44, Rev 2.8.1 ruling 8): the first is a
+/// snapshot of every roster computer but this one; each event replaces
+/// its member's whole entry (no partial merges).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MeshFrame {
+    Snapshot { members: Vec<MeshMemberState> },
+    Event(Box<MeshMemberState>),
+}
+
+/// One computer as this daemon last found it (C44). Every field but
+/// `member_id` and `since` is optional; `state` is `null` until the first
+/// probe ("Checking…").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshMemberState {
+    pub member_id: String,
+    /// A C31 state: `ok`, `unreachable`, `timeout`, `not_granted`,
+    /// `revoked`, `identity`, `version`, `expired` or `error`.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// `direct` or `hub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub route: Option<String>,
+    /// The direct route's `ip:port`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub address: Option<String>,
+    /// The last probe's round trip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rtt_ms: Option<u64>,
+    /// Unix seconds since `state` last changed.
+    pub since: i64,
+    /// When the hub last saw it (C36), Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last_seen: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub daemon_version: Option<String>,
+    /// The policy version it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub policy_version: Option<u64>,
+    /// Routes the last dial skipped, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub tried: Option<Vec<TriedRoute>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<MeshMemberError>,
+}
+
+/// A route candidate the last dial skipped (C44).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TriedRoute {
+    pub candidate: String,
+    /// `identity`, `rule` or `timeout`.
+    pub skipped: String,
+}
+
+/// Why the last probe failed (C44).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshMemberError {
+    pub code: String,
+    pub message: String,
 }
 
 /// One member as the hub reports it (C36). Addresses are hints, never
@@ -1121,6 +1217,10 @@ pub enum Response {
         /// daemons; machine views use it to scope Home sessions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         home_scope: Option<String>,
+        /// The daemon's release version (C44's `daemon_version`). Absent
+        /// from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        daemon_version: Option<String>,
     },
     MachineHome {
         scope: String,
@@ -1546,6 +1646,21 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         hub: Option<MeshHubStatus>,
+        /// The virtual machine sockets that could not be bound and are
+        /// being retried (`MeshStatus` only, C41); left out when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        unbound_machine_sockets: Option<Vec<UnboundMachineSocket>>,
+    },
+    /// What this computer may call on `member_id` (C43). `all`: this
+    /// computer is an admin, so every operation; `ops` is empty then.
+    MeshEffectiveGrantsResult {
+        member_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        all: bool,
+        #[serde(default)]
+        ops: Vec<crate::mesh::policy::EffectiveOp>,
     },
     /// Who the hub reports online (C36).
     MeshPresenceResult {
@@ -1585,7 +1700,74 @@ pub enum Response {
     Error {
         code: String,
         message: String,
+        /// What was refused and where (C43, Rev 2.8 rulings 7 and 8): on
+        /// `not_granted`, `REVOKED`, `PEER_*`, `CERT_EXPIRED` and
+        /// `NOT_IN_MESH` from a mesh call. Absent from every other error and
+        /// from older daemons, whose clients fall back to the code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        detail: Option<Box<ErrorDetail>>,
     },
+}
+
+/// What a mesh refusal names (C43). Every field is optional; it carries IDs
+/// and operation names only, never a path or content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ErrorDetail {
+    /// The operation name a grant would name (C8, C42), e.g. `input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub op: Option<String>,
+    /// The computer the call was for (`m-…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub member_id: Option<String>,
+    /// The project (`p-…`) when the request has one the target resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_id: Option<String>,
+    /// The exact `pu mesh grant …` an admin would run. Filled only on an
+    /// admin computer (ruling 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub grant_hint: Option<String>,
+    /// On `CERT_EXPIRED`: `self` (the asking computer's certificate) or
+    /// `peer` (the other computer's), as the client reading it sees it
+    /// (ruling 8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub whose: Option<String>,
+    /// On `not_granted`: `false` when no grant can allow it on that
+    /// computer (a local deny there, a policy it cannot read, another
+    /// mesh's certificate, a request only local clients may call), so no
+    /// grant hint is offered. Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub grantable: Option<bool>,
+}
+
+impl Response {
+    /// This response with `detail` set, if it is an error.
+    pub fn with_detail(self, detail: ErrorDetail) -> Self {
+        match self {
+            Self::Error { code, message, .. } => Self::Error {
+                code,
+                message,
+                detail: Some(Box::new(detail)),
+            },
+            other => other,
+        }
+    }
+
+    /// An error without detail.
+    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+            detail: None,
+        }
+    }
 }
 
 impl Request {

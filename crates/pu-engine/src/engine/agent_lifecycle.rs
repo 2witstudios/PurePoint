@@ -32,6 +32,7 @@ impl Engine {
                     return Response::Error {
                         code: "WORKTREE_NOT_FOUND".into(),
                         message: format!("worktree {wt_id} not found"),
+                        detail: None,
                     };
                 }
             },
@@ -154,6 +155,7 @@ impl Engine {
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("rename task failed: {e}"),
+                detail: None,
             },
         }
     }
@@ -183,12 +185,14 @@ impl Engine {
                 return Response::Error {
                     code: "NOT_FOUND".into(),
                     message: format!("trigger '{trigger_name}' not found"),
+                    detail: None,
                 };
             }
             Err(e) => {
                 return Response::Error {
                     code: "INTERNAL_ERROR".into(),
                     message: format!("trigger lookup failed: {e}"),
+                    detail: None,
                 };
             }
         };
@@ -198,6 +202,7 @@ impl Engine {
             return Response::Error {
                 code: "INVALID_TRIGGER".into(),
                 message: format!("trigger '{trigger_name}' has empty sequence"),
+                detail: None,
             };
         }
 
@@ -215,12 +220,14 @@ impl Engine {
                 return Response::Error {
                     code: "NOT_FOUND".into(),
                     message: format!("agent '{agent_id}' not found"),
+                    detail: None,
                 };
             }
             Err(e) => {
                 return Response::Error {
                     code: "INTERNAL_ERROR".into(),
                     message: format!("agent lookup failed: {e}"),
+                    detail: None,
                 };
             }
             Ok(Ok(true)) => {} // proceed
@@ -269,11 +276,13 @@ impl Engine {
             Ok(Ok(false)) => Response::Error {
                 code: "INVALID_STATE".into(),
                 message: "Cannot reassign a trigger while its current step is pending".into(),
+                detail: None,
             },
             Ok(Err(e)) => Self::error_response(&e),
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
                 message: format!("assign trigger task failed: {e}"),
+                detail: None,
             },
         }
     }
@@ -367,6 +376,7 @@ impl Engine {
             return Response::Error {
                 code: "INVALID_STATE".into(),
                 message: format!("agent {agent_id} is already being resumed"),
+                detail: None,
             };
         };
         let _activity = self.lock_project(project_root).await;
@@ -407,6 +417,7 @@ impl Engine {
                     return Response::Error {
                         code: "INVALID_STATE".into(),
                         message: format!("agent {agent_id} is already running"),
+                        detail: None,
                     };
                 }
                 // The exit monitor may not have published the final status yet.
@@ -418,6 +429,7 @@ impl Engine {
                 return Response::Error {
                     code: "INVALID_STATE".into(),
                     message: "agent is not suspended or an ended Home terminal".into(),
+                    detail: None,
                 };
             }
         }
@@ -467,6 +479,7 @@ impl Engine {
                 return Response::Error {
                     code: "CONFIG_ERROR".into(),
                     message: format!("failed to load config: {e}"),
+                    detail: None,
                 };
             }
         };
@@ -476,6 +489,7 @@ impl Engine {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: format!("unknown agent type: {launch_type}"),
+                    detail: None,
                 };
             }
         };
@@ -502,7 +516,7 @@ impl Engine {
                     || agent_entry.session_id.as_deref() != Some(&binding.session_id)
                     || crate::read_source::validate_resume_root(&binding, &env).is_err()
                 {
-                    return Response::Error {code:"READ_IDENTITY_MISMATCH".into(),message:"resume storage differs from its native binding; restore the worker's original storage-root settings".into()};
+                    return Response::Error {code:"READ_IDENTITY_MISMATCH".into(),message:"resume storage differs from its native binding; restore the worker's original storage-root settings".into(),detail:None};
                 }
             }
             Ok(Err(crate::read_source::SourceError::Io(e)))
@@ -511,12 +525,14 @@ impl Engine {
                 return Response::Error {
                     code: "READ_SOURCE_UNAVAILABLE".into(),
                     message: e.to_string(),
+                    detail: None,
                 };
             }
             Err(e) => {
                 return Response::Error {
                     code: "READ_SOURCE_UNAVAILABLE".into(),
                     message: e.to_string(),
+                    detail: None,
                 };
             }
         }
@@ -620,6 +636,7 @@ impl Engine {
                 return Response::Error {
                     code: "RESUME_FAILED".into(),
                     message: format!("failed to spawn process: {e}"),
+                    detail: None,
                 };
             }
         };
@@ -704,6 +721,7 @@ impl Engine {
             return Response::Error {
                 code: "RESUME_FAILED".into(),
                 message: format!("failed to update manifest: {e}"),
+                detail: None,
             };
         }
 
@@ -735,6 +753,7 @@ impl Engine {
             .map_err(|e| Response::Error {
                 code: "INVALID_ARGUMENT".into(),
                 message: e.to_string(),
+                detail: None,
             })?;
         match agent_type {
             "claude" => {
@@ -743,6 +762,7 @@ impl Engine {
                     .ok_or_else(|| Response::Error {
                         code: "RESUME_FAILED".into(),
                         message: "cannot resume Claude agent: no session_id preserved".into(),
+                        detail: None,
                     })?;
                 args.extend(launch_args);
                 args.push("--resume".into());
@@ -754,6 +774,7 @@ impl Engine {
                 args.extend(launch_args);
                 let sid = session_id.filter(|id| crate::read_source::valid_session_id(id)).ok_or_else(|| Response::Error {
                     code: "READ_IDENTITY_UNAVAILABLE".into(), message: "cannot resume without an exact native session; bind it with pu read --session ID".into(),
+                    detail: None,
                 })?;
                 if !args.iter().any(|arg| arg == "--no-daemon") {
                     args.push("--no-daemon".into());
@@ -766,6 +787,7 @@ impl Engine {
                 args.extend(launch_args);
                 let sid = session_id.filter(|id| crate::read_source::valid_session_id(id)).ok_or_else(|| Response::Error {
                     code: "READ_IDENTITY_UNAVAILABLE".into(), message: "cannot resume without an exact native session; bind it with pu read --session ID".into(),
+                    detail: None,
                 })?;
                 args.push("--session".into());
                 args.push(sid.into());

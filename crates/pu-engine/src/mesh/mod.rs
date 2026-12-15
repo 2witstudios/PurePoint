@@ -13,6 +13,9 @@ pub mod ingress;
 #[cfg(test)]
 mod ingress_tests;
 pub mod link;
+pub mod monitor;
+#[cfg(test)]
+mod monitor_tests;
 pub mod peer;
 #[cfg(test)]
 mod peer_tests;

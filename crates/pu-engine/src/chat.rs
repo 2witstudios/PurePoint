@@ -4726,7 +4726,11 @@ pub(crate) type Containment = std::os::windows::io::OwnedHandle;
 /// code (`CAPACITY`, `GUARDIAN_DOWN`, ...).
 fn run_refused(response: pu_core::protocol::Response) -> ChatError {
     match response {
-        pu_core::protocol::Response::Error { code, message } => ChatError::Run { code, message },
+        pu_core::protocol::Response::Error {
+            code,
+            message,
+            detail: _,
+        } => ChatError::Run { code, message },
         other => ChatError::Spawn(format!("{other:?}")),
     }
 }

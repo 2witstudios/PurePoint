@@ -183,10 +183,53 @@ macro_rules! request_classes {
 }
 
 /// The MESH-OPS operation name of `request`: its wire tag (`FsWrite` is
-/// `fs_write`), which is what a grant names.
+/// `fs_write`), which is what a grant names, or for C42's groups the
+/// group's name (`AddProject` is `projects`).
 pub fn operation_name(request: &Request) -> String {
+    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_PROJECTS, OP_PUSH_REGISTER};
+    match request {
+        Request::Init { .. }
+        | Request::AddProject { .. }
+        | Request::ReopenProject { .. }
+        | Request::ReorderProjects { .. } => return OP_PROJECTS.into(),
+        Request::OpenMachineHome
+        | Request::SpawnMachineHome { .. }
+        | Request::SpawnShell { .. } => return OP_MACHINE_HOME.into(),
+        Request::PushRegister { .. } | Request::PushUnregister { .. } => {
+            return OP_PUSH_REGISTER.into();
+        }
+        _ => {}
+    }
+    snake(variant_name(request))
+}
+
+/// The variants C42 grants by group name, never by their own tag.
+const GROUPED: &[&str] = &[
+    "Init",
+    "AddProject",
+    "ReopenProject",
+    "ReorderProjects",
+    "OpenMachineHome",
+    "SpawnMachineHome",
+    "SpawnShell",
+    "PushRegister",
+    "PushUnregister",
+];
+
+/// Whether a grant naming `op` can allow anything: an operation's name, or
+/// one of C42's group names (a grant hint is offered only for these).
+pub fn is_grantable(op: &str) -> bool {
+    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_PROJECTS, OP_PUSH_REGISTER};
+    [OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER].contains(&op)
+        || PEER_OPERATIONS
+            .iter()
+            .any(|name| !GROUPED.contains(name) && snake(name) == op)
+}
+
+/// `FsWrite` → `fs_write`.
+fn snake(variant: &str) -> String {
     let mut name = String::new();
-    for (index, ch) in variant_name(request).char_indices() {
+    for (index, ch) in variant.char_indices() {
         if ch.is_ascii_uppercase() {
             if index > 0 {
                 name.push('_');
@@ -226,12 +269,14 @@ request_classes! {
         // The hub (C33, C36, P4).
         MeshHubSet,
         MeshPresence,
-        // Project registry edits.
-        AddProject,
-        Init,
-        ReopenProject,
+        // What this computer may call elsewhere, and every computer's
+        // state (C43, C44, P5): this computer's own view.
+        MeshEffectiveGrants,
+        SubscribeMesh,
+        // Removing a project is destructive and no remote flow needs it
+        // (Rev 2.8 ruling 2): local only. Adding and ordering projects is
+        // the `projects` grant (C42).
         RemoveProject,
-        ReorderProjects,
         // Configuration: machine-level and project agent settings.
         GetGlobalAgentSettings,
         UpdateGlobalAgentSettings,
@@ -249,14 +294,10 @@ request_classes! {
         DisableSchedule,
         SaveTrigger,
         DeleteTrigger,
-        // Machine management: push devices, machine Home, shells at any path.
-        PushRegister,
-        PushUnregister,
+        // Push devices: listing them and test pushes stay local; a client
+        // registering its own token is the `push_register` grant (C42).
         PushDevices,
         PushTest,
-        OpenMachineHome,
-        SpawnMachineHome,
-        SpawnShell,
         // Local integrations with their own credentials or local paths.
         PointGuardConversation,
         EvaluateHookGate,
@@ -359,6 +400,20 @@ request_classes! {
         PublishProject,
         CloneProject,
         CancelClone,
+        // C42 (Rev 2.8 ruling 2): what the apps do to a computer, granted
+        // by group name only (`operation_name`). `projects`:
+        Init,
+        AddProject,
+        ReopenProject,
+        ReorderProjects,
+        // `machine_home`: a shell with the owner's authority, outside any
+        // project (Manage, never Control).
+        OpenMachineHome,
+        SpawnMachineHome,
+        SpawnShell,
+        // `push_register`: this client's own notification token.
+        PushRegister,
+        PushUnregister,
     ],
 }
 
@@ -409,6 +464,47 @@ impl Principal {
             }
             _ => Ok(()),
         }
+    }
+}
+
+impl Principal {
+    /// What a refusal of `request` names (C43, ruling 12): the operation
+    /// that was refused (a nested request's inner one when its wrapper is
+    /// allowed), and whether a grant could allow it here (no local deny,
+    /// a readable policy of this mesh, an operation a grant can name).
+    pub fn refusal(
+        &self,
+        request: &Request,
+        grants: Option<&Grants>,
+        project: ProjectScope<'_>,
+    ) -> (String, bool) {
+        let op = operation_name(request);
+        let (Principal::Peer(peer), Some(grants)) = (self, grants) else {
+            return (op, false);
+        };
+        let cert = &peer.cert;
+        if classify(request) != RequestClass::Operation
+            || cert.mesh_id != grants.policy.mesh_id
+            || grants.now >= cert.expires_at
+        {
+            return (op, false);
+        }
+        if let Request::NestedWorktree { request: inner, .. } = request
+            && policy::authorize(
+                &grants.policy,
+                &grants.local,
+                cert,
+                &grants.me,
+                &op,
+                project,
+                grants.now,
+            ) == Decision::Allowed
+        {
+            return self.refusal(inner, Some(grants), project);
+        }
+        let grantable =
+            is_grantable(&op) && !policy::denied_locally(&grants.local, cert, &op, project);
+        (op, grantable)
     }
 }
 
@@ -468,6 +564,7 @@ impl Denied {
         Response::Error {
             code: code.into(),
             message: message.into(),
+            detail: None,
         }
     }
 }

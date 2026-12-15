@@ -727,6 +727,7 @@ mod tests {
             machine_id: None,
             machine_identity_error: None,
             home_scope: None,
+            daemon_version: None,
         };
         assert_eq!(
             classify(Ok(report(PROTOCOL_VERSION))),
@@ -760,7 +761,8 @@ mod tests {
         assert_eq!(
             classify(Ok(Response::Error {
                 code: "IO".into(),
-                message: "x".into()
+                message: "x".into(),
+                detail: None,
             })),
             HealthProbe::Failed { reason: "x".into() }
         );
