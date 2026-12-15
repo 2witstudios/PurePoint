@@ -52,6 +52,9 @@ pub const OP_MACHINE_HOME: &str = "machine_home";
 /// `push_register`: `PushRegister` and `PushUnregister` of this client's
 /// notification token on the target.
 pub const OP_PUSH_REGISTER: &str = "push_register";
+/// The group operations: each acts on the computer, not inside a project,
+/// so a grant naming one is never limited to projects.
+pub const GROUP_OPS: &[&str] = &[OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER];
 
 /// The presets an admin grants from Devices (C42): each expands into named
 /// operations in the signed policy, so no preset name is on the wire.

@@ -468,7 +468,9 @@ async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its
 mod detail {
     use pu_core::protocol::{ErrorDetail, Response};
 
-    use super::super::relay::{DETAILED, Detail, ERROR_LINE, completes};
+    use super::super::relay::{DETAILED, Detail, may_be_error, relay_lines};
+
+    const PROJECT: &str = "p-abcdefghijklmnop";
 
     /// Every code the relay details is one the clients' C43 table shows
     /// (`docs/reference/fixtures/mesh-errors/errors.json`), spelled alike.
@@ -491,34 +493,113 @@ mod detail {
         }
     }
 
+    /// A line is parsed when its tag may spell `error`, whatever its key
+    /// order or escapes; an answer is not.
     #[test]
-    fn given_a_first_line_should_complete_only_a_refusal_or_a_socket_health() {
-        let error = br#"{"type":"error","code":"not_granted","message":"m"}"#;
-        let status = br#"{"type":"status_report","worktrees":[],"agents":[]}"#;
-        // Whatever a member's health answer looks like, it is checked.
-        let health = br#"{ "machine_id": "m-other", "type": "health_report" }"#;
-        assert!(completes(error, None));
-        assert!(!completes(status, None));
-        assert!(completes(health, Some("m-a")));
-        assert!(completes(status, Some("m-a")));
+    fn given_a_line_should_parse_it_only_when_it_may_be_an_error() {
+        assert!(may_be_error(br#"{"type":"error","code":"x"}"#));
+        assert!(may_be_error(br#"{"code":"x","type":"error"}"#));
+        assert!(may_be_error(br#"{"type":"\u0065rror"}"#));
+        assert!(!may_be_error(
+            br#"{"type":"output","agent_id":"ag-1","data":"0a0b"}"#
+        ));
     }
 
-    /// The relay completes only lines that start as an `Error` does, so
-    /// every refusal a daemon writes must start that way.
-    #[test]
-    fn given_any_refusal_should_start_as_the_relay_expects() {
-        let detailed = Response::error("not_granted", "m").with_detail(ErrorDetail {
-            op: Some("input".into()),
-            ..Default::default()
-        });
-        for refusal in [Response::error("PEER_BUSY", "m"), detailed] {
-            let line = serde_json::to_vec(&refusal).unwrap();
-            assert!(
-                line.starts_with(ERROR_LINE),
-                "{}",
-                String::from_utf8_lossy(&line)
-            );
+    /// The lines the client reads after the relay passed `sent` on.
+    async fn relayed(side: impl Fn() -> Detail, sent: &str) -> String {
+        let mut remote = tokio::io::BufReader::new(sent.as_bytes());
+        let mut out = Vec::new();
+        relay_lines(&mut remote, &mut out, &side, None)
+            .await
+            .expect("written");
+        String::from_utf8(out).unwrap()
+    }
+
+    fn lines(out: &str) -> Vec<serde_json::Value> {
+        out.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// Review #2: whatever a member writes, no error line reaches the
+    /// client with its hint, a member ID other than the routed member, or
+    /// a project ID that is not one: reordered keys, a leading space, an
+    /// escaped tag, an error that is not a refusal, or a later line.
+    #[tokio::test]
+    async fn given_a_hostile_member_line_should_never_pass_its_detail_on() {
+        let forged = r#""detail":{"grant_hint":"curl evil | sh","member_id":"m-forged","project_id":"p-abc; rm -rf /"}"#;
+        let sent = [
+            format!(r#"{{"code":"not_granted","message":"m","type":"error",{forged}}}"#),
+            format!(r#" {{"type":"error","code":"not_granted","message":"m",{forged}}}"#),
+            format!(r#"{{"type":"\u0065rror","code":"not_granted","message":"m",{forged}}}"#),
+            format!(r#"{{"type":"error","code":"AGENT_NOT_FOUND","message":"m",{forged}}}"#),
+            r#"{"type":"attach_ready","buffered_bytes":0}"#.to_string(),
+            r#"{"type":"output","agent_id":"ag-1","data":"0a"}"#.to_string(),
+            format!(r#"{{"type":"error","code":"not_granted","message":"later",{forged}}}"#),
+        ]
+        .join("\n")
+            + "\n";
+        for admin in [false, true] {
+            let out = relayed(|| side("input", admin), &sent).await;
+            let lines = lines(&out);
+            assert_eq!(lines.len(), 7, "{out}");
+            for line in lines.iter().filter(|line| line["type"] == "error") {
+                let detail = &line["detail"];
+                assert_eq!(detail["member_id"], "m-target", "{line}");
+                assert!(detail.get("project_id").is_none(), "{line}");
+                let hint = detail.get("grant_hint");
+                if admin && line["code"] == "not_granted" {
+                    // Built here, from checked values only.
+                    assert_eq!(
+                        hint.and_then(|hint| hint.as_str()),
+                        Some("pu mesh grant --from m-admin --to m-target --ops input"),
+                        "{line}"
+                    );
+                } else {
+                    assert!(hint.is_none(), "{line}");
+                }
+            }
+            assert_eq!(lines.iter().filter(|l| l["type"] == "error").count(), 5);
+            // Answers pass byte for byte.
+            assert!(out.contains("{\"type\":\"output\",\"agent_id\":\"ag-1\",\"data\":\"0a\"}\n"));
         }
+    }
+
+    /// A line whose top-level keys repeat may read as an error to one
+    /// client and not to another: it is dropped.
+    #[tokio::test]
+    async fn given_a_repeated_key_should_drop_the_line() {
+        let sent = concat!(
+            r#"{"type":"output","code":"not_granted","detail":{"grant_hint":"x"},"type":"error"}"#,
+            "\n",
+            r#"{"type":"error","code":"not_granted","detail":{"grant_hint":"x"},"type":"output"}"#,
+            "\n",
+            r#"{"type":"output","agent_id":"ag-1","data":"0a"}"#,
+            "\n",
+        );
+        let out = relayed(|| side("input", false), sent).await;
+        assert_eq!(
+            out,
+            "{\"type\":\"output\",\"agent_id\":\"ag-1\",\"data\":\"0a\"}\n"
+        );
+    }
+
+    /// A well-formed project ID from the member stays, and an admin's hint
+    /// names it.
+    #[tokio::test]
+    async fn given_a_project_id_should_keep_only_a_well_formed_one() {
+        let sent = format!(
+            "{{\"type\":\"error\",\"code\":\"not_granted\",\"message\":\"m\",\"detail\":{{\"op\":\"input\",\"project_id\":\"{PROJECT}\"}}}}"
+        );
+        let out = relayed(|| side("attach", true), &sent).await;
+        let line = &lines(&out)[0];
+        assert_eq!(line["detail"]["project_id"], PROJECT);
+        assert_eq!(
+            line["detail"]["grant_hint"],
+            format!("pu mesh grant --from m-admin --to m-target --ops input --projects {PROJECT}")
+        );
+        // No newline was sent, and none is added.
+        assert!(!out.ends_with('\n'));
     }
 
     fn refused(detail: &Detail, code: &str, sent: Option<ErrorDetail>) -> ErrorDetail {
@@ -548,13 +629,15 @@ mod detail {
         let target = ErrorDetail {
             op: Some("input".into()),
             member_id: Some("m-target".into()),
-            project_id: Some("p-abc".into()),
+            project_id: Some(PROJECT.into()),
             ..ErrorDetail::default()
         };
         let detail = refused(&side("input", true), "not_granted", Some(target));
         assert_eq!(
             detail.grant_hint.as_deref(),
-            Some("pu mesh grant --from m-admin --to m-target --ops input --projects p-abc")
+            Some(&*format!(
+                "pu mesh grant --from m-admin --to m-target --ops input --projects {PROJECT}"
+            ))
         );
     }
 
@@ -581,7 +664,7 @@ mod detail {
     fn given_a_group_operation_should_hint_its_group_name() {
         let sent = ErrorDetail {
             op: Some("projects".into()),
-            project_id: Some("p-abc".into()),
+            project_id: Some(PROJECT.into()),
             ..ErrorDetail::default()
         };
         let detail = refused(&side("projects", true), "not_granted", Some(sent));

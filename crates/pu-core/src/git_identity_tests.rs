@@ -581,3 +581,22 @@ fn given_a_password_or_token_in_the_userinfo_should_say_the_url_carries_credenti
         assert_eq!(carries_credentials(url), carries, "{url}");
     }
 }
+
+#[test]
+fn given_an_id_should_accept_only_what_a_project_id_spells() {
+    assert!(is_project_id(&project_id("github.com/o/r")));
+    assert!(is_project_id(&local_project_id("install-a", "/work/repo")));
+    for bad in [
+        "",
+        "p-",
+        "p-4oymiquy7qobjgx",
+        "p-4oymiquy7qobjgx3a",
+        "p-4oymiquy7qobjgx1",
+        "p-4OYMIQUY7QOBJGX3",
+        "x-4oymiquy7qobjgx3",
+        "p-abc; rm -rf /    ",
+        "p-4oymiquy7qobjg x3",
+    ] {
+        assert!(!is_project_id(bad), "{bad:?}");
+    }
+}
