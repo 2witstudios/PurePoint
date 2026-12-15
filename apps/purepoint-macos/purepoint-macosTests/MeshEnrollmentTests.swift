@@ -256,12 +256,17 @@ final class MeshRedialHintTests: XCTestCase {
     ]
 
     /// The shared table the daemon tests too, added by the mesh lane's MESH-ISSUE.65 change.
-    private static let fixtureURL = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()  // purepoint-macosTests
-        .deletingLastPathComponent()  // purepoint-macos
-        .deletingLastPathComponent()  // apps
-        .deletingLastPathComponent()  // repository root
-        .appendingPathComponent("docs/reference/fixtures/mesh-invite/redial-hints.json")
+    /// Its name crossed twice in messages; whichever of the two the daemon's change commits is read.
+    private static let fixtureURL: URL = {
+        let folder = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // purepoint-macosTests
+            .deletingLastPathComponent()  // purepoint-macos
+            .deletingLastPathComponent()  // apps
+            .deletingLastPathComponent()  // repository root
+            .appendingPathComponent("docs/reference/fixtures/mesh-invite")
+        let names = ["redial.json", "redial-hints.json"].map { folder.appendingPathComponent($0) }
+        return names.first { FileManager.default.isReadableFile(atPath: $0.path) } ?? names[0]
+    }()
 
     func testGivenTheVectorShouldDeriveTheSameHintFromTheDecodedToken() {
         XCTAssertEqual(MeshEnrollWire.redialHint(token: Self.vector.token), Self.vector.hint)
@@ -277,7 +282,7 @@ final class MeshRedialHintTests: XCTestCase {
 
     func testGivenTheSharedFixtureShouldDeriveEachHint() throws {
         try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
-                          "redial-hints.json arrives with the daemon's MESH-ISSUE.65 change")
+                          "the redial fixture arrives with the daemon's MESH-ISSUE.65 change")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
         let cases = try XCTUnwrap(object["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
