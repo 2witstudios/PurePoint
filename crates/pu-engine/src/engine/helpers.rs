@@ -206,9 +206,16 @@ impl Engine {
         project_root: &str,
     ) -> Result<Manifest, PuError> {
         let pr = project_root.to_string();
-        tokio::task::spawn_blocking(move || manifest::read_manifest(Path::new(&pr)))
-            .await
-            .unwrap_or_else(|e| Err(PuError::Io(std::io::Error::other(e))))
+        let (probe, t) = (crate::m52::on(), std::time::Instant::now());
+        tokio::task::spawn_blocking(move || {
+            crate::m52::mark_if(probe, "manifest.queue", t);
+            let t = std::time::Instant::now();
+            let m = manifest::read_manifest(Path::new(&pr));
+            crate::m52::mark_if(probe, "manifest.run", t);
+            m
+        })
+        .await
+        .unwrap_or_else(|e| Err(PuError::Io(std::io::Error::other(e))))
     }
 
     // --- Scope resolution helper ---

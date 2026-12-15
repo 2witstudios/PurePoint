@@ -29,6 +29,7 @@ impl Engine {
         project_root: &str,
         agent_id: Option<&str>,
     ) -> Response {
+        let t0 = std::time::Instant::now();
         // On the first status call per project, reconcile exactly as init does.
         // A fresh daemon may get status before (or instead of) init, e.g. from the
         // CLI; agents it does not own must be retired or have their orphaned
@@ -38,6 +39,7 @@ impl Engine {
             let mut reaped = self.reaped_projects.lock().unwrap();
             reaped.insert(project_root.to_string())
         }; // MutexGuard dropped here — before any .await
+        crate::m52::mark("reaped.lock", t0);
         if should_reconcile {
             let pr = project_root.to_string();
             let sessions = self.sessions.clone();

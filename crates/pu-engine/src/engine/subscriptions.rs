@@ -299,8 +299,12 @@ impl Engine {
         project_root: &str,
     ) -> Result<(Vec<WorktreeEntry>, Vec<AgentStatusReport>), PuError> {
         let _perf = crate::perf::span("status_compute");
+        let t = std::time::Instant::now();
         let m = self.read_manifest_async(project_root).await?;
+        crate::m52::mark("manifest", t);
+        let t = std::time::Instant::now();
         let sessions = self.sessions.lock().await;
+        crate::m52::mark("sessions.lock", t);
         let mut agents: Vec<AgentStatusReport> = m
             .agents
             .values()

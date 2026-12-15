@@ -761,9 +761,21 @@ impl Engine {
                 }
             }
             let path = PathBuf::from(&*root);
-            if let Ok(Ok(canonical)) = tokio::task::spawn_blocking(move || path.canonical()).await {
+            let (probe, t) = (crate::m52::on(), std::time::Instant::now());
+            if let Ok(Ok(canonical)) = tokio::task::spawn_blocking(move || {
+                crate::m52::mark_if(probe, "canonical.queue", t);
+                let t = std::time::Instant::now();
+                let c = path.canonical();
+                crate::m52::mark_if(probe, "canonical.run", t);
+                c
+            })
+            .await
+            {
                 *root = canonical.to_string_lossy().into_owned();
             }
+            crate::m52::mark("canonical", t);
+            let t = std::time::Instant::now();
+            let _m52_scope = scopeguard_m52(t);
             if self.is_machine_home_state(root) && !(home_operation && self.is_machine_home(root)) {
                 return Err(Self::inventory_error(
                     "HOME_SCOPE_REQUIRED",
@@ -777,7 +789,20 @@ impl Engine {
         }
         Ok(())
     }
+}
 
+/// Logs the home/scope checks' time when it drops.
+fn scopeguard_m52(t: std::time::Instant) -> impl Drop {
+    struct G(std::time::Instant, bool);
+    impl Drop for G {
+        fn drop(&mut self) {
+            crate::m52::mark_if(self.1, "scope", self.0);
+        }
+    }
+    G(t, crate::m52::on())
+}
+
+impl Engine {
     /// The project registry push: every registered root and its git
     /// identity, in registry order. Identities come from the cache; removed
     /// roots drop theirs.

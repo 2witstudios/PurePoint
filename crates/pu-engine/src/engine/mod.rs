@@ -750,12 +750,16 @@ impl Engine {
     pub async fn handle_request_as(&self, principal: &Principal, mut request: Request) -> Response {
         // REVOKED wins over not_granted (C20); a peer is then checked against
         // the signed policy in force (MESH-ISSUE.24).
+        let t = std::time::Instant::now();
         if let Err(refusal) = self.authorize_request(principal, &request).await {
             return *refusal;
         }
+        crate::m52::mark("authorize", t);
+        let t = std::time::Instant::now();
         if let Err(response) = self.prepare_request(&mut request).await {
             return response;
         }
+        crate::m52::mark("prepare", t);
 
         self.handle_prepared_request_as(principal, request).await
     }
@@ -816,9 +820,11 @@ impl Engine {
             }
             request => (request, None),
         };
+        let t = std::time::Instant::now();
         if let Some(response) = self.handle_standalone_request(&request).await {
             return response;
         }
+        crate::m52::mark("standalone", t);
         match request {
             request @ (Request::ChannelRead { .. }
             | Request::ChannelSend { .. }

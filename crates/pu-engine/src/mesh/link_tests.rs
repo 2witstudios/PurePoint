@@ -804,6 +804,7 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
             project_root: root.clone(),
         })
         .await;
+    let baseline = m52_sample(&hub, &root, "idle").await;
     let dials = (0..32).map(|_| {
         let (engine, member) = (b.engine.clone(), a.member_id.clone());
         async move {
@@ -829,27 +830,9 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
         "{} live",
         hub.engine.mesh_splices().live()
     );
-    // A real p99 (MESH-ISSUE.52, as .33 and .43 did): over 30 calls the
-    // "p99" was the slowest one, and one stalled call on a shared Windows
-    // runner failed it (266.8 ms, against 0.5-4.5 ms in every other run).
-    let mut samples = Vec::new();
-    for _ in 0..STATUS_SAMPLES {
-        let started = tokio::time::Instant::now();
-        let response = hub
-            .engine
-            .handle_request(Request::Status {
-                project_root: root.clone(),
-                agent_id: None,
-            })
-            .await;
-        samples.push(started.elapsed());
-        assert!(
-            matches!(response, Response::StatusReport { .. }),
-            "{response:?}"
-        );
-        assert!(hub.engine.mesh_splices().live() >= 32);
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let mut samples = m52_sample(&hub, &root, "spliced").await;
+    assert!(hub.engine.mesh_splices().live() >= 32);
+    let _ = baseline;
     samples.sort();
     let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
     let slowest = &samples[samples.len() - 5..];
@@ -864,6 +847,70 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
         "the hub's slowest status with 32 splices: {max:?}"
     );
     drop(sessions);
+}
+
+/// MESH-ISSUE.52 probe: Status samples with controls, slow ones logged.
+async fn m52_sample(hub: &MeshComputer, root: &str, phase: &str) -> Vec<Duration> {
+    let begun = std::time::Instant::now();
+    let mut samples = Vec::new();
+    let (mut block_max, mut cpu_max, mut tick_max) =
+        (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    for i in 0..STATUS_SAMPLES {
+        let started = tokio::time::Instant::now();
+        let response = crate::m52::ON
+            .scope(
+                (),
+                hub.engine.handle_request(Request::Status {
+                    project_root: root.to_string(),
+                    agent_id: None,
+                }),
+            )
+            .await;
+        let took = started.elapsed();
+        samples.push(took);
+        assert!(
+            matches!(response, Response::StatusReport { .. }),
+            "{response:?}"
+        );
+        // Controls: a blocking-pool round trip, fixed CPU work, a yield.
+        let t = std::time::Instant::now();
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        let block = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut x = 0u64;
+        for k in 0..200_000u64 {
+            x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(k));
+        }
+        std::hint::black_box(x);
+        let cpu = t.elapsed();
+        let t = std::time::Instant::now();
+        tokio::task::yield_now().await;
+        let tick = t.elapsed();
+        block_max = block_max.max(block);
+        cpu_max = cpu_max.max(cpu);
+        tick_max = tick_max.max(tick);
+        if took >= Duration::from_millis(15)
+            || block >= Duration::from_millis(15)
+            || cpu >= Duration::from_millis(15)
+        {
+            eprintln!(
+                "M52 sample {phase} #{i} at {:?}: status {took:?} block {block:?} cpu {cpu:?} tick {tick:?}",
+                begun.elapsed()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut sorted = samples.clone();
+    sorted.sort();
+    eprintln!(
+        "M52 summary {phase}: p50 {:?} p99 {:?} max {:?} slowest {:?} | block max {block_max:?} cpu max {cpu_max:?} tick max {tick_max:?} over {:?}",
+        sorted[sorted.len() / 2],
+        sorted[(sorted.len() * 99).div_ceil(100) - 1],
+        sorted[sorted.len() - 1],
+        &sorted[sorted.len() - 5..],
+        begun.elapsed()
+    );
+    samples
 }
 
 /// MESH-ISSUE.40: a call over a live hub route resolves nothing until its
