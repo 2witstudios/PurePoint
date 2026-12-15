@@ -505,14 +505,29 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // `projects` (C42): adding a project on A is refused until granted.
-    let other = git_project();
-    let other_root = root_of(&other);
+    // `projects` (C42): adding a project on A is refused until granted, and
+    // then allowed only beside a project A has registered (Rev 2.8.2 ruling
+    // 9): the temporary directory holding `root` is above A's home, so a
+    // folder of A's own holds both.
+    let code = TempDir::new().unwrap();
+    let code_root = root_of(&code);
+    let (mine, other_root) = (format!("{code_root}/mine"), format!("{code_root}/other"));
+    for dir in [&mine, &other_root] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let registered = a.send(json!({"type": "init", "project_root": mine})).await;
+    assert_eq!(registered["type"], "init_result", "{registered}");
     let init = json!({"type": "init", "project_root": other_root});
     let refused = machine.send(init.clone()).await;
     assert_eq!(refused["code"], "not_granted", "{refused}");
     assert_eq!(refused["detail"]["op"], "projects");
     grant(&a, &b_id, &a_id, &["--ops", "projects"]).await;
+    let elsewhere = git_project();
+    let refused = machine
+        .send(json!({"type": "init", "project_root": root_of(&elsewhere)}))
+        .await;
+    assert_eq!(refused["code"], "not_granted", "{refused}");
+    assert_eq!(refused["detail"]["op"], "machine_home", "{refused}");
     let added = machine.send(init).await;
     assert_eq!(added["type"], "init_result", "{added}");
     let inventory = a

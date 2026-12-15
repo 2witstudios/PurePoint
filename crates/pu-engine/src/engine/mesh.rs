@@ -1038,7 +1038,7 @@ impl Engine {
             (Some(_), None) => self.project_of(request).await,
             (None, _) => ResolvedProject::None,
         };
-        principal
+        let authorized = principal
             .authorize(request, grants.as_ref(), project.scope())
             .map_err(|denied| {
                 let me = grants.as_ref().map(|grants| grants.me.clone());
@@ -1055,7 +1055,62 @@ impl Engine {
                     whose,
                     refused,
                 )))
-            })
+            });
+        authorized?;
+        // Rev 2.8.2 ruling 9: `projects` registers a project only beside one
+        // registered here; anywhere else needs `machine_home`, and `$HOME`'s
+        // dot-directories (and `$HOME` itself) are never a peer's to add.
+        let root = match request {
+            Request::Init { project_root }
+            | Request::AddProject { project_root, .. }
+            | Request::ReopenProject { project_root } => project_root.clone(),
+            _ => return Ok(()),
+        };
+        let (projects, home) = (self.registered_projects(), self.home.clone());
+        let placement = tokio::task::spawn_blocking(move || {
+            super::fs_ops::peer_placement(&root, &projects, home.as_deref())
+        })
+        .await
+        .unwrap_or(super::fs_ops::PeerPlacement::Never);
+        let home_op = Request::OpenMachineHome;
+        let (op, grantable, message) = match placement {
+            super::fs_ops::PeerPlacement::BesideAProject => return Ok(()),
+            super::fs_ops::PeerPlacement::Elsewhere
+                if principal
+                    .authorize(
+                        &home_op,
+                        grants.as_ref(),
+                        pu_core::mesh::policy::ProjectScope::None,
+                    )
+                    .is_ok() =>
+            {
+                return Ok(());
+            }
+            super::fs_ops::PeerPlacement::Elsewhere => (
+                crate::principal::operation_name(&home_op),
+                true,
+                "a project outside the folders of this computer's projects needs the \
+                 machine_home grant",
+            ),
+            super::fs_ops::PeerPlacement::Never => (
+                crate::principal::operation_name(request),
+                false,
+                "a peer cannot register the home folder, a folder above it, or one of \
+                 its hidden folders as a project",
+            ),
+        };
+        let refusal = Response::Error {
+            code: crate::principal::NOT_GRANTED.into(),
+            message: message.into(),
+            detail: None,
+        };
+        let me = grants.as_ref().map(|grants| grants.me.clone());
+        Err(Box::new(refusal.with_detail(detail(
+            grants.as_ref(),
+            me,
+            None,
+            Some((op, grantable)),
+        ))))
     }
 
     /// The signed policy, local denies and this computer's member ID, or

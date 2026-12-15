@@ -675,3 +675,72 @@ async fn given_effective_grants_should_answer_what_the_member_allows() {
     let shown: Vec<&str> = shown.iter().map(|g| g.op.as_str()).collect();
     assert_eq!(shown, pu_core::mesh::policy::DEFAULT_READS, "{shown:?}");
 }
+
+/// Rev 2.8.2 ruling 9 (code review #1 on #545): with `projects` alone a
+/// peer registers a project only beside one registered here; elsewhere it
+/// needs `machine_home`, and `$HOME`'s dot-directories never.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_peer_with_projects_should_register_only_beside_a_registered_project() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let tmp = TempDir::new().unwrap();
+    let home = pu_core::canon::CanonicalPath::canonical(tmp.path()).unwrap();
+    let (app, other, documents, ssh) = (
+        home.join("code/app"),
+        home.join("code/other"),
+        home.join("Documents"),
+        home.join(".ssh"),
+    );
+    for dir in [&app, &other, &documents, &ssh] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut engine = Engine::new();
+    engine.home = Some(home.clone());
+    let init = |root: &std::path::Path| Request::Init {
+        project_root: root.to_string_lossy().into_owned(),
+    };
+    let registered = engine.handle_request(init(&app)).await;
+    assert!(
+        matches!(registered, Response::InitResult { .. }),
+        "{registered:?}"
+    );
+    let projects = mesh.peer("projects", &["projects"]);
+    let both = mesh.peer("both", &["projects", "machine_home"]);
+    mesh.install(&engine);
+    let refused = |response: Response| match response {
+        Response::Error {
+            code,
+            detail: Some(detail),
+            ..
+        } => {
+            assert_eq!(code, crate::principal::NOT_GRANTED);
+            (detail.op.unwrap(), detail.grantable)
+        }
+        other => panic!("{other:?}"),
+    };
+
+    let beside = engine.handle_request_as(&projects, init(&other)).await;
+    assert!(matches!(beside, Response::InitResult { .. }), "{beside:?}");
+    assert_eq!(
+        refused(engine.handle_request_as(&projects, init(&documents)).await),
+        ("machine_home".to_string(), None),
+        "elsewhere: a machine_home grant would allow it"
+    );
+    let added = engine.handle_request_as(&both, init(&documents)).await;
+    assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+    for peer in [&projects, &both] {
+        for never in [&ssh, &home] {
+            assert_eq!(
+                refused(engine.handle_request_as(peer, init(never)).await),
+                ("projects".to_string(), Some(false)),
+                "{never:?}: no grant allows it"
+            );
+        }
+    }
+    assert!(
+        !engine
+            .registered_projects()
+            .iter()
+            .any(|root| root.contains(".ssh")),
+        "never registered"
+    );
+}
