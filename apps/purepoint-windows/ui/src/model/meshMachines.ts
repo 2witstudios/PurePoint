@@ -47,7 +47,8 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
   return {
     thisMember: response.mesh.member_id,
     policyVersion: policy?.version ?? response.mesh.policy_version,
-    devices: deviceAccessFrom(response.devices),
+    // Read from the raw reply: an older daemon (and the protocol before C45) has no `devices`.
+    devices: deviceAccessFrom('devices' in response ? response.devices : undefined),
     unboundSockets: (response.unbound_machine_sockets ?? []).map((socket) => ({
       memberId: socket.member_id,
       error: socket.error,

@@ -421,7 +421,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     const mesh = meshFollower({
       ...ROSTER,
       devices: { offered: false, reason: 'no device bridge for 0.9.0', sessions: 0 },
-    } as Response);
+    } as unknown as Response);
     await renderDevices(READY, [], { mesh: mesh.follower, machines: [] });
     expect(await screen.findByTestId('devices-mesh-device-access')).toHaveTextContent(
       "Phones and tablets can't connect to this computer: no device bridge for 0.9.0",
@@ -432,7 +432,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     const mesh = meshFollower({
       ...ROSTER,
       devices: { offered: true, sessions: 1 },
-    } as Response);
+    } as unknown as Response);
     await renderDevices(READY, [], { mesh: mesh.follower, machines: [] });
     await screen.findByTestId('devices-mesh-devices');
     expect(screen.queryByTestId('devices-mesh-device-access')).toBeNull();
