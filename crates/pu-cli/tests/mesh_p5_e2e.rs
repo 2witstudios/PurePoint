@@ -1469,19 +1469,6 @@ mod phone {
                 }
             }
         }
-
-        /// The next message of `kind` for terminal `stream`.
-        pub async fn terminal(&mut self, kind: &str, stream: &str) -> Value {
-            loop {
-                let message = self
-                    .next(Duration::from_secs(15))
-                    .await
-                    .expect("the session ended");
-                if message["type"] == kind && message["streamId"] == stream {
-                    return message;
-                }
-            }
-        }
     }
 }
 
