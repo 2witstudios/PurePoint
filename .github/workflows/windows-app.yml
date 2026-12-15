@@ -19,6 +19,9 @@ on:
       - ".github/ci/windows-clippy/**"
       - "rust-toolchain.toml"
       - ".github/workflows/windows-app.yml"
+      # The fixture tests (meshErrorsFixture, meshDeviceCatalogFixture, ...) and the
+      # Tauri mesh module load the cross-client fixtures.
+      - "docs/reference/fixtures/**"
   pull_request:
     paths: *windows-app-paths
   # The installer job (WIN-10.2) runs on pushes and on demand only.
