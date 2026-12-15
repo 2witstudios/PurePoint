@@ -4,8 +4,7 @@ import Testing
 
 struct WorkingTreeDiffTests {
     private func git(_ arguments: [String], at root: String) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        let process = Process.isolatedGit()
         process.arguments = ["-C", root] + arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

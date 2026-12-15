@@ -3076,7 +3076,7 @@ mod tests {
             ],
         ] {
             assert!(
-                std::process::Command::new("git")
+                pu_core::git_env::git()
                     .args(args)
                     .current_dir(&pr)
                     .output()
@@ -3292,7 +3292,7 @@ mod tests {
         // uncommitted file
         let (engine, pr, _tmp) = project().await;
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = pu_core::git_env::git()
                 .args(["-c", "user.name=Test", "-c", "user.email=test@test.com"])
                 .args(args)
                 .current_dir(&pr)
@@ -6028,7 +6028,7 @@ sequence:
                 "init",
             ],
         ] {
-            let output = std::process::Command::new("git")
+            let output = pu_core::git_env::git()
                 .args(args)
                 .current_dir(&pr)
                 .output()

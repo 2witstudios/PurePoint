@@ -25,8 +25,7 @@ private func publishes(_ read: () -> Void, during action: () async throws -> Voi
 #if os(macOS)
 // Real git fixtures: no `Process` on iOS, where every tree is remote.
 private func git(_ args: [String], at path: String) throws {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    let process = Process.isolatedGit()
     process.arguments = ["-C", path] + args
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice

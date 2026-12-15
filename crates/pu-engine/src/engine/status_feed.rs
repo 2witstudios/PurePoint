@@ -148,6 +148,12 @@ async fn run_feed(
             }
         }
         drain(&mut changes);
+        // A hurry that came before this build is answered by it. Its permit,
+        // left stored (nothing was waiting: the feed was quiet or about to
+        // build anyway), would otherwise end the next window before it
+        // starts, and a second change, such as an exit's push after its
+        // manifest write, would build again at once (MESH-ISSUE.55).
+        let _ = futures_util::FutureExt::now_or_never(urgent.notified());
         let Some(engine) = engine.upgrade() else {
             return;
         };
@@ -341,6 +347,34 @@ mod tests {
 
         let waited = built.elapsed();
         assert!(waited < STATUS_COALESCE * 3 / 4, "waited {waited:?}");
+    }
+
+    /// MESH-ISSUE.55: an exit pushes twice (at once, then after its manifest
+    /// write). On a quiet feed the hurry finds no window to cut short; it must
+    /// not leave one cut short in advance, or the second push skips the
+    /// window and builds again at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn given_an_agent_exit_on_a_quiet_feed_should_fold_its_second_push_into_the_window() {
+        let (_tmp, root) = project();
+        let engine = Arc::new(Engine::new());
+        let mut subs = subscribed(&engine, &root, 1).await;
+        let before = latest(&subs[0]);
+        let (exit_tx, exit_rx) = watch::channel(None);
+        engine.watch_natural_exit(&root, "ag-root", 4242, exit_rx);
+
+        exit_tx.send(Some(0)).unwrap();
+        assert_eq!(next_frame(&mut subs[0]).await.build, before + 1, "at once");
+        let built = tokio::time::Instant::now();
+        let second = next_frame(&mut subs[0]).await;
+        let waited = built.elapsed();
+
+        assert_eq!(second.build, before + 2);
+        assert!(
+            waited >= STATUS_COALESCE * 3 / 4,
+            "the second push waited out the window: {waited:?}"
+        );
+        tokio::time::sleep(STATUS_COALESCE * 3).await;
+        assert_eq!(latest(&subs[0]), before + 2, "and nothing more");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

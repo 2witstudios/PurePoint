@@ -56,7 +56,7 @@ async fn setup() -> (Engine, TempDir, PathBuf, PathBuf) {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
+    let status = pu_core::git_env::git()
         .args(args)
         .current_dir(dir)
         .status()
@@ -1461,7 +1461,7 @@ async fn given_stdin_and_failing_command_should_pass_input_and_exit_code() {
             "x",
         ],
     );
-    let head = std::process::Command::new("git")
+    let head = pu_core::git_env::git()
         .args(["rev-parse", "HEAD"])
         .current_dir(&root)
         .output()
@@ -2049,7 +2049,7 @@ fn given_windows_git_should_honor_dev_null_guards_and_no_index_diff() {
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
     let run = |guarded: bool, args: &[&str]| {
-        let mut command = std::process::Command::new("git");
+        let mut command = pu_core::git_env::git();
         if guarded {
             command
                 .args(exec_args("git", strings_of(args)))

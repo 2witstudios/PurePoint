@@ -380,7 +380,7 @@ mod tests {
     use pu_core::types::{Manifest, WorktreeEntry, WorktreeStatus};
 
     fn git(path: &Path, args: &[&str]) {
-        let output = pu_core::process::command("git")
+        let output = pu_core::git_env::git()
             .args([
                 "-c",
                 "user.name=PurePoint",

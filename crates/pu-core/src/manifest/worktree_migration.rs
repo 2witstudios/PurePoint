@@ -261,14 +261,10 @@ fn recorded_branch<'a>(base: &str, refs: &'a HashSet<String>) -> Result<Option<&
 }
 
 fn repository_refs(project_root: &Path) -> HashSet<String> {
-    let mut command = crate::process::command("git");
+    let mut command = crate::git_env::git();
     command
         .args(["for-each-ref", "--format=%(refname)"])
-        .current_dir(project_root)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_NAMESPACE");
+        .current_dir(project_root);
     if let Some(parent) = project_root.parent() {
         command.env("GIT_CEILING_DIRECTORIES", parent);
     }
@@ -291,7 +287,7 @@ mod tests {
     use serde_json::json;
 
     fn git(root: &Path, args: &[&str]) {
-        let out = crate::process::command("git")
+        let out = crate::git_env::git()
             .current_dir(root)
             .args([
                 "-c",

@@ -396,7 +396,7 @@ fn git_ignored(
     use std::os::unix::process::CommandExt as _;
     // The same hardening as `git_exec`: a listing must not run what a planted
     // or cloned bare repository configures (fsmonitor, hooks, ...).
-    let mut command = pu_core::process::command("git");
+    let mut command = pu_core::git_env::git();
     command
         .args(global_excludes_args())
         .args(exec_args(
@@ -1355,7 +1355,7 @@ fn global_excludes_args() -> Vec<String> {
     static EXCLUDES: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     EXCLUDES
         .get_or_init(|| {
-            let mut command = pu_core::process::command("git");
+            let mut command = pu_core::git_env::git();
             command
                 .args(["config", "--global", "--path", "--get", "core.excludesFile"])
                 .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1642,6 +1642,9 @@ impl Engine {
             .map(|(_, v)| v.clone());
 
         let mut command = tokio::process::Command::from(pu_core::process::command(program));
+        // The request's `cwd` names the repository, never a calling Git
+        // process's GIT_DIR or index (a daemon started from a hook).
+        crate::git::clear_hook_git_env(&mut command);
         command.args(excludes);
         command
             .args(exec_args(program, args))

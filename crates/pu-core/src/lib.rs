@@ -7,6 +7,7 @@ pub mod config;
 pub mod env_path;
 pub mod error;
 pub mod fs_retry;
+pub mod git_env;
 pub mod git_hook;
 pub mod git_identity;
 pub mod guidance;

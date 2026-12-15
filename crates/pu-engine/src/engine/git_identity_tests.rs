@@ -9,7 +9,7 @@ use std::process::Command;
 const TOKEN: &str = "ghp_TESTSECRET0123456789";
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = pu_core::git_env::git()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")

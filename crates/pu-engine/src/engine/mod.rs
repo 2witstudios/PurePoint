@@ -2509,7 +2509,7 @@ mod workspace_catalog_tests {
             ],
         ] {
             assert!(
-                std::process::Command::new("git")
+                pu_core::git_env::git()
                     .args(args)
                     .current_dir(&project)
                     .status()

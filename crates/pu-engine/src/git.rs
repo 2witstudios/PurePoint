@@ -1163,12 +1163,12 @@ mod tests {
     }
 
     fn init_git_repo(dir: &std::path::Path) {
-        std::process::Command::new("git")
+        pu_core::git_env::git()
             .args(["init"])
             .current_dir(dir)
             .output()
             .unwrap();
-        let output = std::process::Command::new("git")
+        let output = pu_core::git_env::git()
             .args([
                 "-c",
                 "user.name=Test",
@@ -1428,7 +1428,7 @@ mod tests {
         assert!(result.is_ok(), "delete_local_branch failed: {result:?}");
 
         // Verify branch is gone
-        let output = std::process::Command::new("git")
+        let output = pu_core::git_env::git()
             .args(["branch", "--list", "pu/del-branch"])
             .current_dir(tmp.path())
             .output()
@@ -1484,12 +1484,12 @@ mod tests {
 
         // Make a change in the worktree
         std::fs::write(wt_path.join("test.txt"), "hello\n").unwrap();
-        std::process::Command::new("git")
+        pu_core::git_env::git()
             .args(["add", "test.txt"])
             .current_dir(&wt_path)
             .output()
             .unwrap();
-        std::process::Command::new("git")
+        pu_core::git_env::git()
             .args([
                 "-c",
                 "user.name=Test",
@@ -1513,7 +1513,7 @@ mod tests {
     }
 
     fn commit_as(dir: &std::path::Path, author: &str, message: &str, at: &str) {
-        let output = std::process::Command::new("git")
+        let output = pu_core::git_env::git()
             .args([
                 "-c",
                 &format!("user.name={author}"),
@@ -1654,12 +1654,12 @@ mod tests {
             .unwrap();
 
         std::fs::write(wt_path.join("file.txt"), "content\n").unwrap();
-        std::process::Command::new("git")
+        pu_core::git_env::git()
             .args(["add", "file.txt"])
             .current_dir(&wt_path)
             .output()
             .unwrap();
-        std::process::Command::new("git")
+        pu_core::git_env::git()
             .args([
                 "-c",
                 "user.name=Test",
@@ -1746,7 +1746,7 @@ mod tests {
             std::fs::write(repo.join("f.txt"), message).unwrap();
             git(&repo, &["add", "f.txt"]);
             // Pin hooksPath so a user-level core.hooksPath cannot bypass the hook.
-            std::process::Command::new("git")
+            pu_core::git_env::git()
                 .args([
                     "-c",
                     "user.name=Test",
@@ -1790,7 +1790,7 @@ mod tests {
 
     #[cfg(windows)]
     fn git(dir: &std::path::Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
+        let out = pu_core::git_env::git()
             .args(args)
             .current_dir(dir)
             .output()
@@ -1886,7 +1886,7 @@ mod tests {
     }
 
     fn git_in(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
+        let ok = pu_core::git_env::git()
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)
             .current_dir(dir)

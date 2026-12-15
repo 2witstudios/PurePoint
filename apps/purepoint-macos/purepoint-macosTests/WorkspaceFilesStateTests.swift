@@ -8,8 +8,7 @@ struct WorkspaceFilesStateTests {
         let root = NSTemporaryDirectory() + "WorkspaceFilesStateTests-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: root) }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        let process = Process.isolatedGit()
         process.arguments = ["init", "-q", root]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

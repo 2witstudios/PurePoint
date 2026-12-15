@@ -5,7 +5,7 @@ use pu_core::protocol::{Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn git_output(root: &Path, args: &[&str]) -> std::process::Output {
-    pu_core::process::command("git")
+    pu_core::git_env::git()
         .current_dir(root)
         .args([
             "-c",

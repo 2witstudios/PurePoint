@@ -274,7 +274,7 @@ async fn given_home_is_also_a_git_project_should_keep_its_shell_when_the_project
 }
 
 fn git(folder: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = pu_core::git_env::git()
         .current_dir(folder)
         .args(args)
         .output()

@@ -132,7 +132,7 @@ pub(crate) async fn fake_claude_project(ready_delay_ms: u64) -> (Engine, String,
         &["init", "-q"][..],
         &["commit", "-q", "--allow-empty", "-m", "start"],
     ] {
-        let status = std::process::Command::new("git")
+        let status = pu_core::git_env::git()
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)
             .current_dir(&root)
