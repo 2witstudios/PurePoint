@@ -168,15 +168,13 @@ final class purepoint_macosUITests: XCTestCase {
         let dividerPoint = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         // MESH-ISSUE.38: which element the query found, where the drag presses, and whether a
         // window (a late command palette, whose mouse monitor eats a click) is up. Logged on
-        // every run, not asserted: the nightly of Dec 15 found the real divider with an empty
-        // value in both tests, and a stop there hid whether the drag itself works.
+        // every run, not asserted: XCUITest reads the divider's value as empty even when the
+        // drag works (run 49498109176), so it cannot tell a stand-in element from the divider.
         let dragSetup = "divider frame \(divider.frame), window frame \(window.frame), "
             + "press point \(dividerPoint.screenPoint), divider value \(percentBefore ?? "nil"), "
             + "windows \(app.windows.count)"
         print("MESH-ISSUE.38 drag setup: \(dragSetup)")
         dividerPoint.press(forDuration: 0.1, thenDragTo: dividerPoint.withOffset(CGVector(dx: 0, dy: 48)))
-        // MESH-ISSUE.10: a percent that did not change means the drag never committed; one that
-        // changed while the frame did not means the frame was read before the layout caught up.
         let moved = waitUntil(timeout: 2, { tab(3).frame.minY > unadjusted + 24 })
         print(
             "MESH-ISSUE.38 drag \(moved ? "moved" : "did not move") the split; divider value "
