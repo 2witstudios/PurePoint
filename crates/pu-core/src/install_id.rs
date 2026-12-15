@@ -254,7 +254,9 @@ mod tests {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .open(path)
             .unwrap();
-        let info = FILE_DISPOSITION_INFO { DeleteFile: u8::from(true) };
+        let info = FILE_DISPOSITION_INFO {
+            DeleteFile: u8::from(true),
+        };
         // SAFETY: the handle is open for the call, and `info` is a valid
         // FILE_DISPOSITION_INFO of the size passed.
         let marked = unsafe {
