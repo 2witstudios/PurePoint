@@ -1,0 +1,400 @@
+// Port of apps/purepoint-macos/purepoint-macos/Models/MeshGrants.swift: what this computer may do on
+// a mesh computer before it asks (C43 "Before acting"), a preset's grant requests (C42) and a
+// member's grants as Settings › Devices lists them (C44 actions). One contract for both apps:
+// docs/reference/fixtures/mesh-grants/grants.json.
+
+import type { Grant, Request, Response } from '../protocol';
+import { presentMeshError } from './meshErrors.ts';
+
+/** The presets an admin grants (pu_core `mesh::policy::presets`), each with the ones below it. */
+export type MeshPreset = 'view' | 'control' | 'manage';
+
+const VIEW: readonly string[] = [
+  'status',
+  'read',
+  'logs',
+  'health',
+  'inventory',
+  'resolve_agent',
+  'agent_health',
+  'subscribe_projects',
+  'subscribe_status',
+  'subscribe_workspace',
+  'subscribe_fs',
+  'attach',
+  'conversation_get',
+  'conversation_poll',
+  'conversation_subscribe',
+  'conversation_attachment_read',
+  'diff',
+  'pulse',
+  'fs_list',
+  'fs_stat',
+  'fs_read',
+  'channel_read',
+];
+const CONTROL: readonly string[] = [
+  'input',
+  'resize',
+  'claim_size',
+  'spawn',
+  'kill',
+  'suspend',
+  'resume',
+  'rename',
+  'conversation_send',
+  'conversation_submit',
+  'conversation_submit_steered',
+  'conversation_steer',
+  'conversation_steer_tracked',
+  'conversation_delivery',
+  'conversation_unqueue',
+  'conversation_interrupt',
+  'conversation_respond',
+  'conversation_retry',
+  'conversation_compact',
+  'conversation_set_model',
+  'conversation_set_mode',
+  'conversation_set_effort',
+  'conversation_set_setting',
+  'conversation_action',
+  'channel_send',
+  'channel_edit',
+  'channel_react',
+];
+const MANAGE: readonly string[] = [
+  'projects',
+  'machine_home',
+  'push_register',
+  'fs_write',
+  'fs_delete',
+  'git_exec',
+  'suggest_clone_dir',
+  'clone_project',
+  'cancel_clone',
+  'publish_project',
+  'create_worktree',
+  'nested_worktree',
+  'delete_worktree',
+  'delete_worktree_local',
+  'attach_file',
+];
+
+export const MESH_PRESETS: Readonly<Record<MeshPreset, readonly string[]>> = {
+  view: VIEW,
+  control: [...VIEW, ...CONTROL],
+  manage: [...VIEW, ...CONTROL, ...MANAGE],
+};
+
+/** Operations that act on the whole computer: never limited to projects (ruling 11). */
+export const MESH_GROUP_OPS: readonly string[] = ['projects', 'machine_home', 'push_register'];
+
+const PRESET_TITLES: Readonly<Record<MeshPreset, string>> = {
+  view: 'View',
+  control: 'Control',
+  manage: 'Manage',
+};
+
+// MARK: - Greying
+
+/** An app action and the operation it needs. */
+export interface MeshAction {
+  readonly id: MeshActionId;
+  readonly op: string;
+  /** `project`: a grant limited to projects allows it inside them; `computer`: only an unlimited one. */
+  readonly scope: 'project' | 'computer';
+}
+
+export type MeshActionId =
+  | 'spawnAgent'
+  | 'renameAgent'
+  | 'killAgent'
+  | 'sendMessage'
+  | 'terminalInput'
+  | 'writeFile'
+  | 'createWorktree'
+  | 'deleteWorktree'
+  | 'deleteWorktreeLocal'
+  | 'publishProject'
+  | 'cloneProject'
+  | 'addProject'
+  | 'removeProject'
+  | 'openHome';
+
+export const MESH_ACTIONS: readonly MeshAction[] = [
+  { id: 'spawnAgent', op: 'spawn', scope: 'project' },
+  { id: 'renameAgent', op: 'rename', scope: 'project' },
+  { id: 'killAgent', op: 'kill', scope: 'project' },
+  { id: 'sendMessage', op: 'conversation_send', scope: 'project' },
+  { id: 'terminalInput', op: 'input', scope: 'project' },
+  { id: 'writeFile', op: 'fs_write', scope: 'project' },
+  { id: 'createWorktree', op: 'create_worktree', scope: 'project' },
+  { id: 'deleteWorktree', op: 'delete_worktree', scope: 'project' },
+  { id: 'deleteWorktreeLocal', op: 'delete_worktree_local', scope: 'project' },
+  { id: 'publishProject', op: 'publish_project', scope: 'project' },
+  { id: 'cloneProject', op: 'clone_project', scope: 'computer' },
+  { id: 'addProject', op: 'projects', scope: 'computer' },
+  { id: 'removeProject', op: 'projects', scope: 'computer' },
+  { id: 'openHome', op: 'machine_home', scope: 'computer' },
+];
+
+const ACTION_BY_ID = new Map(MESH_ACTIONS.map((action) => [action.id, action]));
+
+/** A mesh computer's `mesh_effective_grants_result`: everything (`all`), or these ops. */
+export interface MeshEffectiveGrants {
+  readonly all: boolean;
+  readonly ops: readonly { readonly op: string; readonly projects?: readonly string[] | null }[];
+}
+
+/** The grants in a `mesh_effective_grants_result`; null for any other reply (nothing greyed). */
+export function meshEffectiveGrantsFrom(response: Response): MeshEffectiveGrants | null {
+  if (response.type !== 'mesh_effective_grants_result') return null;
+  return {
+    all: response.all === true,
+    ops: response.ops.map((entry) => ({
+      op: entry.op,
+      ...(entry.projects === undefined ? {} : { projects: entry.projects }),
+    })),
+  };
+}
+
+/** Why an action is greyed: the errors table's `not_granted` words for its op. */
+export interface MeshActionGate {
+  readonly title: string;
+  readonly message: string;
+}
+
+/** Whether `grants` allow `action` (on `project`, the checkout's `p-…` ID). Unknown grants allow. */
+export function meshActionAllowed(
+  grants: MeshEffectiveGrants | null,
+  action: MeshAction,
+  project: string | null,
+): boolean {
+  if (grants === null || grants.all) return true;
+  return grants.ops.some((entry) => {
+    if (entry.op !== action.op) return false;
+    const projects = entry.projects ?? null;
+    if (projects === null) return true;
+    return action.scope === 'project' && project !== null && projects.includes(project);
+  });
+}
+
+/**
+ * Null when the action is allowed (or the grants aren't known); else the words to grey it out
+ * with. A hint, never a decision: the computer itself decides, and a refusal shows the errors table.
+ */
+export function meshActionGate(
+  grants: MeshEffectiveGrants | null,
+  actionId: MeshActionId,
+  computerName: string | null,
+  project: string | null,
+): MeshActionGate | null {
+  const action = ACTION_BY_ID.get(actionId);
+  if (action === undefined || meshActionAllowed(grants, action, project)) return null;
+  const shown = presentMeshError('not_granted', computerName, { op: action.op });
+  return shown === null ? null : { title: shown.title, message: shown.message };
+}
+
+// MARK: - Grant requests
+
+/**
+ * Granting `preset` to `from` on `to` (a member ID or `*computers`), as `pu mesh grant --preset`
+ * does: one `mesh_grant` request, limited to `projects` when given, and with projects, the group ops
+ * in a second, unscoped grant (ruling 11).
+ */
+export function meshGrantRequests(
+  preset: MeshPreset,
+  from: string,
+  to: string,
+  projects: readonly string[] | null,
+): Request[] {
+  const expanded = MESH_PRESETS[preset];
+  const scoped = projects !== null;
+  const groups = expanded.filter((op) => scoped && MESH_GROUP_OPS.includes(op));
+  const rest = expanded.filter((op) => !groups.includes(op));
+  const grants: Grant[] = [
+    {
+      from,
+      to,
+      ops: [...rest],
+      projects: projects === null ? null : [...projects],
+      expires_at: null,
+    },
+  ];
+  if (groups.length > 0) {
+    grants.push({ from, to, ops: groups, projects: null, expires_at: null });
+  }
+  return grants.map((grant) => ({ type: 'mesh_grant', grant, admin: null }));
+}
+
+// MARK: - A member's grants
+
+/** One of a member's grants as Devices lists it. */
+export interface MeshMemberGrant {
+  /** "Every computer", the target's roster name, or its ID. */
+  readonly to: string;
+  /** The preset's title, or the ops joined with ", ". */
+  readonly label: string;
+  readonly projects: readonly string[] | null;
+  readonly expiresAt: number | null;
+  /** What its Revoke… sends, after a confirmation (ruling 16). */
+  readonly ungrant: MeshUngrantRequest;
+}
+
+/**
+ * `mesh_ungrant` (Rev 2.8.4 ruling 16): takes `ops` (limited to `projects` when given) off the
+ * grants from `from` on `to`; answered with `mesh_policy_result`, a no-op included. Not in the
+ * generated `Request` yet: the engine lane adds it; until then it is sent as this shape.
+ */
+export interface MeshUngrantRequest {
+  readonly type: 'mesh_ungrant';
+  readonly from: string;
+  readonly to: string;
+  readonly ops: readonly string[];
+  readonly projects: readonly string[] | null;
+}
+
+/** A policy grant as `mesh_status` sends it (`expires_at` may be left out). */
+export interface MeshPolicyGrant {
+  readonly from: string;
+  readonly to: string;
+  readonly ops: readonly string[];
+  readonly projects?: readonly string[] | null;
+  readonly expires_at?: number | null;
+}
+
+function grantLabel(grant: MeshPolicyGrant): string {
+  const ops = new Set(grant.ops);
+  const same = (expected: readonly string[]) =>
+    expected.length === ops.size && expected.every((op) => ops.has(op));
+  for (const preset of ['manage', 'control', 'view'] as const) {
+    const full = MESH_PRESETS[preset];
+    if (
+      same(full) ||
+      ((grant.projects ?? null) !== null && same(full.filter((op) => !MESH_GROUP_OPS.includes(op))))
+    ) {
+      return PRESET_TITLES[preset];
+    }
+  }
+  return grant.ops.join(', ');
+}
+
+/** The grants whose `from` is `member`, in policy order. */
+export function meshMemberGrants(
+  grants: readonly MeshPolicyGrant[],
+  member: string,
+  names: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): MeshMemberGrant[] {
+  const lookup: ReadonlyMap<string, string> =
+    names instanceof Map ? (names as ReadonlyMap<string, string>) : new Map(Object.entries(names));
+  const nameOf = (id: string): string => lookup.get(id) ?? id;
+  return grants
+    .filter((grant) => grant.from === member)
+    .map((grant) => ({
+      to: grant.to === '*computers' ? MESH_ADMIN_TEXTS.everyComputer : nameOf(grant.to),
+      label: grantLabel(grant),
+      projects: grant.projects ?? null,
+      expiresAt: grant.expires_at ?? null,
+      ungrant: {
+        type: 'mesh_ungrant',
+        from: grant.from,
+        to: grant.to,
+        ops: [...grant.ops],
+        projects: grant.projects == null ? null : [...grant.projects],
+      },
+    }));
+}
+
+// MARK: - Grant… on a refusal
+
+/** A grant an admin may confirm after a `not_granted` refusal (ruling 17). */
+export interface MeshGrantDraft {
+  readonly grant: Grant;
+  readonly request: Request;
+}
+
+/**
+ * The grant that would let this computer (`thisMember`) do what `detail` says was refused: one op,
+ * on the refusing member, limited to `detail.project_id` unless the op is a group op. Null when the
+ * refusal isn't `not_granted`, names no member or op, says no grant can fix it (`grantable: false`),
+ * or this computer is in no mesh.
+ */
+export function meshGrantDraft(
+  code: string,
+  detail: unknown,
+  thisMember: string | null,
+): MeshGrantDraft | null {
+  if (code !== 'not_granted' || thisMember === null) return null;
+  if (typeof detail !== 'object' || detail === null) return null;
+  const fields = detail as Record<string, unknown>;
+  const op = fields['op'];
+  const member = fields['member_id'];
+  if (typeof op !== 'string' || typeof member !== 'string') return null;
+  if (fields['grantable'] === false) return null;
+  const project = fields['project_id'];
+  const projects = typeof project === 'string' && !MESH_GROUP_OPS.includes(op) ? [project] : null;
+  const grant: Grant = { from: thisMember, to: member, ops: [op], projects, expires_at: null };
+  return { grant, request: { type: 'mesh_grant', grant, admin: null } };
+}
+
+/** The confirmation's words for a draft: `<op>`, `<name>` and `<projects>` filled in. */
+export function meshGrantDraftTexts(
+  draft: MeshGrantDraft,
+  name: string,
+): { readonly title: string; readonly message: string; readonly confirm: string } {
+  const op = draft.grant.ops.join(', ');
+  const projects =
+    draft.grant.projects === null
+      ? ''
+      : MESH_ADMIN_TEXTS.draftProjects.replaceAll('<projects>', draft.grant.projects.join(', '));
+  const fill = (text: string) =>
+    text.replaceAll('<op>', op).replaceAll('<name>', name).replaceAll('<projects>', projects);
+  return {
+    title: fill(MESH_ADMIN_TEXTS.draftTitle),
+    message: fill(MESH_ADMIN_TEXTS.draftMessage),
+    confirm: MESH_ADMIN_TEXTS.draftConfirm,
+  };
+}
+
+// MARK: - Words
+
+/** The Devices admin actions' words (the fixture's `texts`). `<name>` is the member. */
+export const MESH_ADMIN_TEXTS = {
+  grant: 'Grant…',
+  grantTitle: 'Grant <name> access',
+  grantTarget: 'On',
+  everyComputer: 'Every computer',
+  presets: {
+    view: 'View: read everything, change nothing.',
+    control: 'Control: View, plus driving agents and terminals.',
+    manage: "Manage: Control, plus the computer's projects, files, git and shells.",
+  },
+  revokeGrant: 'Revoke…',
+  revokeGrantTitle: 'Revoke <grant> from <name>?',
+  revokeGrantMessage:
+    '<name> can no longer do these on <target> once the new policy is signed. Its other grants stay.',
+  revokeGrantConfirm: 'Revoke',
+  draftTitle: 'Allow <op> on <name>?',
+  draftMessage:
+    'This signs a new mesh policy that lets this computer run <op> on <name><projects>.',
+  draftProjects: ' in <projects>',
+  draftConfirm: 'Grant',
+  remove: 'Remove from Mesh…',
+  removeTitle: 'Remove <name> from the mesh?',
+  removeMessage:
+    '<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.',
+  removeConfirm: 'Remove',
+  notAdmin: 'Only an admin can change grants or remove members. Ask an admin.',
+} as const;
+
+/** `text` with `<name>` (and any of `fill`'s other `<key>`s) filled in. */
+export function meshAdminText(
+  text: string,
+  name: string,
+  fill: Readonly<Record<string, string>> = {},
+): string {
+  return Object.entries(fill).reduce(
+    (filled, [key, value]) => filled.replaceAll(`<${key}>`, value),
+    text.replaceAll('<name>', name),
+  );
+}

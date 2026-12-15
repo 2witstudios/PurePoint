@@ -299,4 +299,16 @@ struct MeshMachinesTests {
         #expect(MeshDeviceText.tried(studio)
             == "Tried 10.0.0.2:7443 (no common protocol), 203.0.113.5:7743 through the hub (unreachable), 10.0.0.3:7443 (skipped)")
     }
+
+    @Test func givenARefusalDecodedShouldFindItInAMessageShowingItsLineAndNoOther() {
+        MeshRefusals.resetForTesting()
+        let detail = MeshErrors.Detail(op: "kill", memberId: "m-zz-refusal")
+        let line = MeshErrors.describe(code: "not_granted", message: "denied", detail: detail)
+        #expect(MeshRefusals.find(in: "Couldn't stop the agent: " + line)
+            == MeshRefusals.Refusal(line: line, code: "not_granted", detail: detail))
+        #expect(MeshRefusals.find(in: "Couldn't stop the agent.") == nil)
+        // A code outside the table keeps the daemon's message and records nothing.
+        #expect(MeshErrors.describe(code: "PARSE_ERROR", message: "bad", detail: detail) == "bad")
+        #expect(MeshRefusals.find(in: "bad") == nil)
+    }
 }

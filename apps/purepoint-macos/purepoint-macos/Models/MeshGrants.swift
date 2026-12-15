@@ -1,0 +1,311 @@
+import Foundation
+
+/// What this computer may do on a mesh computer before it asks (C43 "Before acting"), and the
+/// grants an admin gives from Settings › Devices (C42 presets, C44 actions). One table with
+/// Windows: `docs/reference/fixtures/mesh-grants/grants.json`; Windows: `ui/src/model/meshGrants.ts`.
+nonisolated enum MeshGrants {
+    // MARK: - Effective grants (MeshEffectiveGrants)
+
+    /// A `mesh_effective_grants_result`: everything (`all`, this computer is an admin) or the ops
+    /// granted, each limited to projects or not. A hint for greying; the target alone decides.
+    struct Effective: Equatable, Sendable {
+        struct Op: Equatable, Sendable, Decodable {
+            let op: String
+            var projects: [String]? = nil
+        }
+
+        var all: Bool
+        var ops: [Op]
+
+        /// The reply line; nil for any other reply (an older daemon's PARSE_ERROR, an error).
+        static func decode(_ line: Data) -> Effective? {
+            struct Reply: Decodable {
+                let type: String
+                let all: Bool?
+                let ops: [Op]?
+            }
+            guard let reply = try? JSONDecoder().decode(Reply.self, from: line),
+                reply.type == "mesh_effective_grants_result"
+            else { return nil }
+            return Effective(all: reply.all ?? false, ops: reply.ops ?? [])
+        }
+    }
+
+    /// Whether an action acts inside a project (so a project-limited grant can allow it) or on the
+    /// whole computer.
+    enum Scope: String, Sendable { case project, computer }
+
+    /// The app actions greyed by the effective grants, with the op each needs (the fixture's
+    /// `actions`).
+    enum Action: String, CaseIterable, Sendable {
+        case spawnAgent, renameAgent, killAgent, sendMessage, terminalInput, writeFile, createWorktree
+        case deleteWorktree, deleteWorktreeLocal, publishProject, cloneProject, addProject, removeProject
+        case openHome
+
+        var op: String {
+            switch self {
+            case .spawnAgent: "spawn"
+            case .renameAgent: "rename"
+            case .killAgent: "kill"
+            case .sendMessage: "conversation_send"
+            case .terminalInput: "input"
+            case .writeFile: "fs_write"
+            case .createWorktree: "create_worktree"
+            case .deleteWorktree: "delete_worktree"
+            case .deleteWorktreeLocal: "delete_worktree_local"
+            case .publishProject: "publish_project"
+            case .cloneProject: "clone_project"
+            case .addProject, .removeProject: "projects"
+            case .openHome: "machine_home"
+            }
+        }
+
+        var scope: Scope {
+            switch self {
+            case .cloneProject, .addProject, .removeProject, .openHome: .computer
+            default: .project
+            }
+        }
+    }
+
+    /// Why an action is greyed: the errors table's `not_granted` title (the tooltip) and message.
+    struct Refusal: Equatable, Sendable {
+        let title: String
+        let message: String
+    }
+
+    /// Nil when `action` is allowed on the computer (and in `project`, its `p-…` ID), or when the
+    /// grants aren't known; else the words to grey it with.
+    static func gate(_ grants: Effective?, _ action: Action, computerName: String?, project: String?) -> Refusal? {
+        guard let grants, !grants.all else { return nil }
+        let allowed = grants.ops.contains { entry in
+            guard entry.op == action.op else { return false }
+            guard let projects = entry.projects else { return true }
+            return action.scope == .project && project.map(projects.contains) == true
+        }
+        guard !allowed,
+            let shown = MeshErrors.present(
+                code: "not_granted", computerName: computerName,
+                detail: MeshErrors.Detail(op: action.op, projectId: project))
+        else { return nil }
+        return Refusal(title: shown.title, message: shown.message)
+    }
+
+    // MARK: - Presets (C42)
+
+    /// pu_core's presets (`mesh::policy::presets`), each including the ones below it.
+    enum Preset: String, CaseIterable, Sendable {
+        case view, control, manage
+
+        var title: String {
+            switch self {
+            case .view: "View"
+            case .control: "Control"
+            case .manage: "Manage"
+            }
+        }
+
+        var ops: [String] {
+            switch self {
+            case .view: MeshGrants.view
+            case .control: MeshGrants.view + MeshGrants.control
+            case .manage: MeshGrants.view + MeshGrants.control + MeshGrants.manage
+            }
+        }
+    }
+
+    /// The operations that act on the whole computer: never limited to projects (ruling 11).
+    static let groupOps = ["projects", "machine_home", "push_register"]
+
+    private static let view = [
+        "status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health", "subscribe_projects",
+        "subscribe_status", "subscribe_workspace", "subscribe_fs", "attach", "conversation_get",
+        "conversation_poll", "conversation_subscribe", "conversation_attachment_read", "diff", "pulse", "fs_list",
+        "fs_stat", "fs_read", "channel_read",
+    ]
+    private static let control = [
+        "input", "resize", "claim_size", "spawn", "kill", "suspend", "resume", "rename", "conversation_send",
+        "conversation_submit", "conversation_submit_steered", "conversation_steer", "conversation_steer_tracked",
+        "conversation_delivery", "conversation_unqueue", "conversation_interrupt", "conversation_respond",
+        "conversation_retry", "conversation_compact", "conversation_set_model", "conversation_set_mode",
+        "conversation_set_effort", "conversation_set_setting", "conversation_action", "channel_send",
+        "channel_edit", "channel_react",
+    ]
+    private static let manage = [
+        "projects", "machine_home", "push_register", "fs_write", "fs_delete", "git_exec", "suggest_clone_dir",
+        "clone_project", "cancel_clone", "publish_project", "create_worktree", "nested_worktree",
+        "delete_worktree", "delete_worktree_local", "attach_file",
+    ]
+
+    // MARK: - Grants (MeshGrant, the policy's grants)
+
+    /// One signed grant: `from` (a member, `*computers` or `*devices`) may call `ops` on `to`.
+    struct Grant: Equatable, Sendable, Codable {
+        let from: String
+        let to: String
+        let ops: [String]
+        var projects: [String]? = nil
+        var expiresAt: Int64? = nil
+
+        private enum CodingKeys: String, CodingKey {
+            case from, to, ops, projects
+            case expiresAt = "expires_at"
+        }
+
+        init(from: String, to: String, ops: [String], projects: [String]? = nil, expiresAt: Int64? = nil) {
+            self.from = from
+            self.to = to
+            self.ops = ops
+            self.projects = projects
+            self.expiresAt = expiresAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            from = try c.decode(String.self, forKey: .from)
+            to = try c.decode(String.self, forKey: .to)
+            ops = try c.decode([String].self, forKey: .ops)
+            projects = try c.decodeIfPresent([String].self, forKey: .projects)
+            expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt)
+        }
+
+        /// Every field, null ones included, as `pu mesh grant` sends it.
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(from, forKey: .from)
+            try c.encode(to, forKey: .to)
+            try c.encode(ops, forKey: .ops)
+            try c.encode(projects, forKey: .projects)
+            try c.encode(expiresAt, forKey: .expiresAt)
+        }
+    }
+
+    /// The `mesh_grant` grants for `preset`, as `pu mesh grant --preset` signs them: one grant,
+    /// limited to `projects` when given, with its group ops in a second, unscoped grant then.
+    static func grants(_ preset: Preset, from: String, to: String, projects: [String]?) -> [Grant] {
+        let scoped = projects != nil
+        let groups = preset.ops.filter { scoped && groupOps.contains($0) }
+        let rest = preset.ops.filter { !groups.contains($0) }
+        var grants = [Grant(from: from, to: to, ops: rest, projects: projects)]
+        if !groups.isEmpty { grants.append(Grant(from: from, to: to, ops: groups)) }
+        return grants
+    }
+
+    /// A `mesh_ungrant` (Rev 2.8.4 ruling 16): take `ops` from `from`'s grants on `to`, only
+    /// those projects' scoping when `projects` is given.
+    struct Ungrant: Equatable, Sendable, Encodable {
+        let from: String
+        let to: String
+        let ops: [String]?
+        let projects: [String]?
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(from, forKey: .from)
+            try c.encode(to, forKey: .to)
+            try c.encode(ops, forKey: .ops)
+            try c.encode(projects, forKey: .projects)
+        }
+
+        private enum CodingKeys: String, CodingKey { case from, to, ops, projects }
+    }
+
+    /// One of a member's grants as Devices lists it.
+    struct MemberGrant: Equatable, Sendable {
+        /// "Every computer", the target's roster name, or its ID.
+        let to: String
+        /// The preset's title, or the ops.
+        let label: String
+        let projects: [String]?
+        let expiresAt: Int64?
+        /// What its Revoke… sends.
+        let ungrant: Ungrant
+    }
+
+    /// The grants whose `from` is `member`, in policy order.
+    static func memberGrants(_ grants: [Grant], member: String, names: [String: String]) -> [MemberGrant] {
+        grants.filter { $0.from == member }.map { grant in
+            MemberGrant(
+                to: grant.to == "*computers" ? Text.everyComputer : names[grant.to] ?? grant.to,
+                label: label(grant), projects: grant.projects, expiresAt: grant.expiresAt,
+                ungrant: Ungrant(from: member, to: grant.to, ops: grant.ops, projects: grant.projects))
+        }
+    }
+
+    /// "Grant…" on a refusal (ruling 17): one grant from this computer to the refusing member
+    /// for the refused op, limited to its project unless the op acts on the whole computer. Nil
+    /// for anything but a `not_granted` naming both, one no grant can fix, or outside a mesh.
+    static func draft(code: String, detail: MeshErrors.Detail?, thisMember: String?) -> Grant? {
+        guard code == "not_granted", let thisMember, let detail, detail.grantable != false,
+            let member = detail.memberId, !member.isEmpty, let op = detail.op, !op.isEmpty
+        else { return nil }
+        let projects = detail.projectId.flatMap { groupOps.contains(op) ? nil : [$0] }
+        return Grant(from: thisMember, to: member, ops: [op], projects: projects)
+    }
+
+    private static func label(_ grant: Grant) -> String {
+        let ops = Set(grant.ops)
+        for preset in Preset.allCases.reversed() {
+            let full = Set(preset.ops)
+            if ops == full || (grant.projects != nil && ops == full.subtracting(groupOps)) { return preset.title }
+        }
+        return grant.ops.joined(separator: ", ")
+    }
+
+    // MARK: - Words (the fixture's `texts`)
+
+    enum Text {
+        static let grant = "Grant\u{2026}"
+        static let grantTitle = "Grant <name> access"
+        static let grantTarget = "On"
+        static let everyComputer = "Every computer"
+        static func preset(_ preset: Preset) -> String {
+            switch preset {
+            case .view: "View: read everything, change nothing."
+            case .control: "Control: View, plus driving agents and terminals."
+            case .manage: "Manage: Control, plus the computer's projects, files, git and shells."
+            }
+        }
+        static let revokeGrant = "Revoke\u{2026}"
+        static let revokeGrantTitle = "Revoke <grant> from <name>?"
+        static let revokeGrantMessage =
+            "<name> can no longer do these on <target> once the new policy is signed. Its other grants stay."
+        static let revokeGrantConfirm = "Revoke"
+        static let draftTitle = "Allow <op> on <name>?"
+        static let draftMessage = "This signs a new mesh policy that lets this computer run <op> on <name><projects>."
+        static let draftProjects = " in <projects>"
+        static let draftConfirm = "Grant"
+        static let remove = "Remove from Mesh\u{2026}"
+        static let removeTitle = "Remove <name> from the mesh?"
+        static let removeMessage =
+            "<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite."
+        static let removeConfirm = "Remove"
+        static let notAdmin = "Only an admin can change grants or remove members. Ask an admin."
+
+        static func named(_ text: String, _ name: String) -> String {
+            text.replacingOccurrences(of: "<name>", with: name)
+        }
+
+        /// The revoke confirmation for `grant`, a grant of `member`'s.
+        static func revoke(_ grant: MemberGrant, member: String) -> (title: String, message: String) {
+            func fill(_ text: String) -> String {
+                named(text, member).replacingOccurrences(of: "<grant>", with: grant.label)
+                    .replacingOccurrences(of: "<target>", with: grant.to)
+            }
+            return (fill(revokeGrantTitle), fill(revokeGrantMessage))
+        }
+
+        /// The confirmation for a drafted grant on the computer named `name`.
+        static func draft(_ grant: Grant, name: String) -> (title: String, message: String) {
+            let op = grant.ops.joined(separator: ", ")
+            let projects = grant.projects.map {
+                draftProjects.replacingOccurrences(of: "<projects>", with: $0.joined(separator: ", "))
+            } ?? ""
+            func fill(_ text: String) -> String {
+                named(text, name).replacingOccurrences(of: "<op>", with: op)
+                    .replacingOccurrences(of: "<projects>", with: projects)
+            }
+            return (fill(draftTitle), fill(draftMessage))
+        }
+    }
+}

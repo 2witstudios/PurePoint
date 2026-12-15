@@ -18,7 +18,12 @@ import { makeTestApp } from '../shell/testApp.ts';
 import { AddDeviceSheet } from './AddDeviceSheet.tsx';
 import { FIREWALL_CAPTION, SettingsDevicesView } from './SettingsDevicesView.tsx';
 import { SettingsView } from './SettingsView.tsx';
-import { type MeshBackend, MeshFollower } from '../../services/meshStream.ts';
+import {
+  type MeshAdminRequest,
+  type MeshBackend,
+  MeshFollower,
+} from '../../services/meshStream.ts';
+import { MESH_PRESETS, meshGrantRequests } from '../../model/meshGrants.ts';
 import type { Response } from '../../protocol';
 import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
 import type { SubscriptionStateEvent } from '../../services/subscriptions.ts';
@@ -122,11 +127,18 @@ function machine(id: string, name: string, sshHost: string): MachineState {
 }
 
 /** A follower over a fake daemon: `roster` answers `mesh_status`; `send` delivers a frame. */
-function meshFollower(roster: Response = { type: 'mesh_result', mesh: null }) {
+function meshFollower(
+  roster: Response = { type: 'mesh_result', mesh: null },
+  reply: (request: MeshAdminRequest) => Promise<Response> = () =>
+    Promise.resolve({ type: 'ok' } as Response),
+) {
+  const request = vi.fn(reply);
+  const status = vi.fn(() => Promise.resolve(roster));
   let handler: ((message: MeshStreamMessage) => void) | null = null;
   let stateHandler: ((state: SubscriptionStateEvent['state']) => void) | null = null;
   const backend: MeshBackend = {
-    status: () => Promise.resolve(roster),
+    status,
+    request,
     start: () => Promise.resolve(true),
     stop: () => Promise.resolve(true),
     onMessage: (listener) => {
@@ -144,6 +156,8 @@ function meshFollower(roster: Response = { type: 'mesh_result', mesh: null }) {
   };
   return {
     follower: new MeshFollower(backend),
+    request,
+    status,
     send: (message: MeshStreamMessage) => {
       act(() => {
         handler?.(message);
@@ -309,7 +323,9 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     });
     const studio = await screen.findByTestId('devices-mesh-computer-m-studio');
     expect(
-      within(screen.getByTestId('devices-mesh-computer-m-attic')).queryByRole('button'),
+      within(screen.getByTestId('devices-mesh-computer-m-attic')).queryByRole('button', {
+        name: 'Remove SSH entry…',
+      }),
     ).toBeNull();
     fireEvent.click(within(studio).getByRole('button', { name: 'Remove SSH entry…' }));
     const confirm = screen.getByRole('alertdialog');
@@ -368,6 +384,164 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     await renderDevices();
     expect(screen.getByTestId('devices-computer-m-1')).toBeVisible();
     expect(screen.queryByTestId('devices-mesh-devices')).toBeNull();
+  });
+});
+
+describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
+  const MEMBERS = [
+    { id: 'm-this', kind: 'computer', name: 'laptop', cert_serial: '1', admin: true },
+    { id: 'm-studio', kind: 'computer', name: 'studio', cert_serial: '2', admin: false },
+    { id: 'm-attic', kind: 'computer', name: 'attic', cert_serial: '3', admin: false },
+    { id: 'd-phone', kind: 'device', name: 'phone', cert_serial: '4', admin: false },
+  ];
+  function rosterReply(thisIsAdmin: boolean, grants: unknown[] = []): Response {
+    return {
+      type: 'mesh_result',
+      mesh: {
+        mesh_id: 'x',
+        name: 'Home',
+        member_id: 'm-this',
+        admin: thisIsAdmin,
+        policy_version: 4,
+        cert_expires_at: 1,
+        root_fingerprint: 'aa',
+      },
+      policy: {
+        mesh_id: 'x',
+        name: 'Home',
+        version: 4,
+        issued_at: 1,
+        hub: null,
+        members: MEMBERS.map((member) =>
+          member.id === 'm-this' ? { ...member, admin: thisIsAdmin } : member,
+        ),
+        revoked: [],
+        grants,
+      },
+    } as Response;
+  }
+
+  async function studioRow(mesh: ReturnType<typeof meshFollower>) {
+    await renderDevices(READY, [], { mesh: mesh.follower, machines: [] });
+    return screen.findByTestId('devices-mesh-computer-m-studio');
+  }
+
+  it('given an admin, should offer Grant… and Remove from Mesh… on each other member', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    const studio = await studioRow(mesh);
+    expect(within(studio).getByRole('button', { name: 'Grant…' })).toBeVisible();
+    expect(within(studio).getByRole('button', { name: 'Remove from Mesh…' })).toBeVisible();
+    expect(
+      within(screen.getByTestId('devices-mesh-device-d-phone')).getByRole('button', {
+        name: 'Grant…',
+      }),
+    ).toBeVisible();
+    expect(screen.queryByTestId('devices-mesh-not-admin')).toBeNull();
+  });
+
+  it('given a computer that is not an admin, should say so and offer no admin action', async () => {
+    const mesh = meshFollower(rosterReply(false));
+    await studioRow(mesh);
+    expect(screen.getByTestId('devices-mesh-not-admin')).toHaveTextContent(
+      'Only an admin can change grants or remove members. Ask an admin.',
+    );
+    expect(screen.queryByRole('button', { name: 'Grant…' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove from Mesh…' })).toBeNull();
+  });
+
+  it('given Grant…, should send the preset on the chosen computer and read the roster again', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    const studio = await studioRow(mesh);
+    const reads = mesh.status.mock.calls.length;
+    fireEvent.click(within(studio).getByRole('button', { name: 'Grant…' }));
+    const sheet = screen.getByRole('dialog', { name: 'Grant studio access' });
+    expect(within(sheet).getByRole('radio', { name: /^View:/ })).toBeChecked();
+    // Every computer, then each computer but the member itself.
+    expect(
+      Array.from(
+        within(sheet).getByRole('combobox', { name: 'On' }).querySelectorAll('option'),
+        (o) => o.textContent,
+      ),
+    ).toEqual(['Every computer', 'laptop', 'attic']);
+    fireEvent.click(within(sheet).getByRole('radio', { name: /^Control:/ }));
+    fireEvent.change(within(sheet).getByRole('combobox', { name: 'On' }), {
+      target: { value: 'm-attic' },
+    });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Grant' }));
+    await waitFor(() => {
+      expect(mesh.status.mock.calls.length).toBeGreaterThan(reads);
+    });
+    expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual(
+      meshGrantRequests('control', 'm-studio', 'm-attic', null),
+    );
+    expect(screen.queryByTestId('devices-mesh-admin-error')).toBeNull();
+  });
+
+  it('given Remove from Mesh…, should ask first and send mesh_revoke only on confirm', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    const studio = await studioRow(mesh);
+    fireEvent.click(within(studio).getByRole('button', { name: 'Remove from Mesh…' }));
+    const asked = screen.getByRole('alertdialog', { name: 'Remove studio from the mesh?' });
+    expect(asked).toHaveTextContent('studio is revoked at once');
+    fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
+    expect(mesh.request).not.toHaveBeenCalled();
+
+    fireEvent.click(within(studio).getByRole('button', { name: 'Remove from Mesh…' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }),
+    );
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({ type: 'mesh_revoke', member: 'm-studio' });
+    });
+  });
+
+  it("given a member's grant, should list it and revoke it after asking", async () => {
+    const grant = {
+      from: 'm-studio',
+      to: '*computers',
+      ops: [...MESH_PRESETS.view],
+      projects: null,
+      expires_at: null,
+    };
+    const mesh = meshFollower(rosterReply(true, [grant]));
+    const studio = await studioRow(mesh);
+    expect(within(studio).getByRole('list', { name: 'Grants of studio' })).toHaveTextContent(
+      'View on Every computer',
+    );
+    fireEvent.click(within(studio).getByRole('button', { name: 'Revoke… View on Every computer' }));
+    const asked = screen.getByRole('alertdialog', { name: 'Revoke View from studio?' });
+    expect(asked).toHaveTextContent(
+      'studio can no longer do these on Every computer once the new policy is signed.',
+    );
+    expect(mesh.request).not.toHaveBeenCalled();
+    fireEvent.click(within(asked).getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({
+        type: 'mesh_ungrant',
+        from: 'm-studio',
+        to: '*computers',
+        ops: [...MESH_PRESETS.view],
+        projects: null,
+      });
+    });
+  });
+
+  it('given the daemon refuses, should show why', async () => {
+    const mesh = meshFollower(rosterReply(true), () =>
+      Promise.resolve({
+        type: 'error',
+        code: 'POLICY',
+        message: 'the policy is locked',
+      } as Response),
+    );
+    const studio = await studioRow(mesh);
+    fireEvent.click(within(studio).getByRole('button', { name: 'Remove from Mesh…' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }),
+    );
+    expect(await screen.findByTestId('devices-mesh-admin-error')).toHaveTextContent(
+      'the policy is locked',
+    );
   });
 });
 

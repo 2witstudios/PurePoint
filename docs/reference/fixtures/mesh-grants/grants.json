@@ -1,0 +1,2993 @@
+{
+  "about": "What an app may do on a mesh computer before it asks (C43 \"Before acting\", C42 presets) and the Devices admin actions (C44). Loaded by the macOS Swift tests (MeshGrantsFixtureTests) and the Windows vitest (meshGrantsFixture.test.ts). `presets` are pu_core's (`mesh::policy::presets`, each including the ones below it) and `groupOps` its GROUP_OPS; the src-tauri tests check both against pu_core. `actions` maps each app action to the operation it needs and its scope. Greying (`cases`): `grants` is the `mesh_effective_grants_result` for the computer (`all`, `ops: [{op, projects?}]`), or null when not known (an SSH machine, not read yet, or an older daemon answering PARSE_ERROR), and then nothing is greyed. With `all`, nothing is greyed. Otherwise an action is allowed when an entry names its op with no `projects`, or, for a `project` action, with `projects` holding the project (`project` is the checkout's `p-…` ID, null when it has none). A greyed action carries the mesh-errors `not_granted` title and message for its op (\"Not allowed on <name>\", \"<op> needs a grant from an admin.\"), the name falling back to \"the other computer\". It is a hint: the target decides, and a refusal is shown with the errors table. Grant requests (`grantCases`, Devices' grant sheet and Grant… on a refusal): a preset for `from` on `to` (a member ID or `*computers`) is one `mesh_grant` request with the preset's ops, limited to `projects` when given; with `projects`, its group ops go in a second, unscoped grant (Rev 2.8.2 ruling 11), as `pu mesh grant --preset` does. Member grants (`memberGrantCases`, over `policy`): the grants whose `from` is the member, in policy order, each with its target (\"Every computer\" for `*computers`, else the roster name, else the ID), `label` (the preset's title when its ops are exactly a preset, or a preset less its group ops when limited to projects; else the ops joined with \", \"), `projects`, `expiresAt` (null when left out) and `ungrant`, the `mesh_ungrant` request its Revoke sends after a confirmation (Rev 2.8.4 ruling 16: those ops, limited to those projects when the grant is). Grant… on a refusal (`grantDraftCases`, ruling 17): on an admin, a `not_granted` refusal whose `detail` names the member and the op, and is not `grantable: false`, drafts one grant from this computer (`thisMember`) to that member for that op, limited to `detail.project_id` unless the op is a group op; the admin confirms it before the `mesh_grant` request is sent. Anything else drafts nothing (null). `texts` are the admin actions' words.",
+  "presets": {
+    "view": [
+      "status",
+      "read",
+      "logs",
+      "health",
+      "inventory",
+      "resolve_agent",
+      "agent_health",
+      "subscribe_projects",
+      "subscribe_status",
+      "subscribe_workspace",
+      "subscribe_fs",
+      "attach",
+      "conversation_get",
+      "conversation_poll",
+      "conversation_subscribe",
+      "conversation_attachment_read",
+      "diff",
+      "pulse",
+      "fs_list",
+      "fs_stat",
+      "fs_read",
+      "channel_read"
+    ],
+    "control": [
+      "status",
+      "read",
+      "logs",
+      "health",
+      "inventory",
+      "resolve_agent",
+      "agent_health",
+      "subscribe_projects",
+      "subscribe_status",
+      "subscribe_workspace",
+      "subscribe_fs",
+      "attach",
+      "conversation_get",
+      "conversation_poll",
+      "conversation_subscribe",
+      "conversation_attachment_read",
+      "diff",
+      "pulse",
+      "fs_list",
+      "fs_stat",
+      "fs_read",
+      "channel_read",
+      "input",
+      "resize",
+      "claim_size",
+      "spawn",
+      "kill",
+      "suspend",
+      "resume",
+      "rename",
+      "conversation_send",
+      "conversation_submit",
+      "conversation_submit_steered",
+      "conversation_steer",
+      "conversation_steer_tracked",
+      "conversation_delivery",
+      "conversation_unqueue",
+      "conversation_interrupt",
+      "conversation_respond",
+      "conversation_retry",
+      "conversation_compact",
+      "conversation_set_model",
+      "conversation_set_mode",
+      "conversation_set_effort",
+      "conversation_set_setting",
+      "conversation_action",
+      "channel_send",
+      "channel_edit",
+      "channel_react"
+    ],
+    "manage": [
+      "status",
+      "read",
+      "logs",
+      "health",
+      "inventory",
+      "resolve_agent",
+      "agent_health",
+      "subscribe_projects",
+      "subscribe_status",
+      "subscribe_workspace",
+      "subscribe_fs",
+      "attach",
+      "conversation_get",
+      "conversation_poll",
+      "conversation_subscribe",
+      "conversation_attachment_read",
+      "diff",
+      "pulse",
+      "fs_list",
+      "fs_stat",
+      "fs_read",
+      "channel_read",
+      "input",
+      "resize",
+      "claim_size",
+      "spawn",
+      "kill",
+      "suspend",
+      "resume",
+      "rename",
+      "conversation_send",
+      "conversation_submit",
+      "conversation_submit_steered",
+      "conversation_steer",
+      "conversation_steer_tracked",
+      "conversation_delivery",
+      "conversation_unqueue",
+      "conversation_interrupt",
+      "conversation_respond",
+      "conversation_retry",
+      "conversation_compact",
+      "conversation_set_model",
+      "conversation_set_mode",
+      "conversation_set_effort",
+      "conversation_set_setting",
+      "conversation_action",
+      "channel_send",
+      "channel_edit",
+      "channel_react",
+      "projects",
+      "machine_home",
+      "push_register",
+      "fs_write",
+      "fs_delete",
+      "git_exec",
+      "suggest_clone_dir",
+      "clone_project",
+      "cancel_clone",
+      "publish_project",
+      "create_worktree",
+      "nested_worktree",
+      "delete_worktree",
+      "delete_worktree_local",
+      "attach_file"
+    ]
+  },
+  "groupOps": ["projects", "machine_home", "push_register"],
+  "actions": [
+    {
+      "id": "spawnAgent",
+      "op": "spawn",
+      "scope": "project"
+    },
+    {
+      "id": "renameAgent",
+      "op": "rename",
+      "scope": "project"
+    },
+    {
+      "id": "killAgent",
+      "op": "kill",
+      "scope": "project"
+    },
+    {
+      "id": "sendMessage",
+      "op": "conversation_send",
+      "scope": "project"
+    },
+    {
+      "id": "terminalInput",
+      "op": "input",
+      "scope": "project"
+    },
+    {
+      "id": "writeFile",
+      "op": "fs_write",
+      "scope": "project"
+    },
+    {
+      "id": "createWorktree",
+      "op": "create_worktree",
+      "scope": "project"
+    },
+    {
+      "id": "deleteWorktree",
+      "op": "delete_worktree",
+      "scope": "project"
+    },
+    {
+      "id": "deleteWorktreeLocal",
+      "op": "delete_worktree_local",
+      "scope": "project"
+    },
+    {
+      "id": "publishProject",
+      "op": "publish_project",
+      "scope": "project"
+    },
+    {
+      "id": "cloneProject",
+      "op": "clone_project",
+      "scope": "computer"
+    },
+    {
+      "id": "addProject",
+      "op": "projects",
+      "scope": "computer"
+    },
+    {
+      "id": "removeProject",
+      "op": "projects",
+      "scope": "computer"
+    },
+    {
+      "id": "openHome",
+      "op": "machine_home",
+      "scope": "computer"
+    }
+  ],
+  "cases": [
+    {
+      "name": "effective grants not known (an SSH machine, not read yet, or an older daemon): nothing greyed",
+      "computerName": "Studio",
+      "project": "p-aaaaaaaaaaaaaaaa",
+      "grants": null,
+      "expect": {
+        "spawnAgent": null,
+        "renameAgent": null,
+        "killAgent": null,
+        "sendMessage": null,
+        "terminalInput": null,
+        "writeFile": null,
+        "createWorktree": null,
+        "deleteWorktree": null,
+        "deleteWorktreeLocal": null,
+        "publishProject": null,
+        "cloneProject": null,
+        "addProject": null,
+        "removeProject": null,
+        "openHome": null
+      }
+    },
+    {
+      "name": "this computer is an admin (all): nothing greyed",
+      "computerName": "Studio",
+      "project": "p-aaaaaaaaaaaaaaaa",
+      "grants": {
+        "all": true,
+        "ops": []
+      },
+      "expect": {
+        "spawnAgent": null,
+        "renameAgent": null,
+        "killAgent": null,
+        "sendMessage": null,
+        "terminalInput": null,
+        "writeFile": null,
+        "createWorktree": null,
+        "deleteWorktree": null,
+        "deleteWorktreeLocal": null,
+        "publishProject": null,
+        "cloneProject": null,
+        "addProject": null,
+        "removeProject": null,
+        "openHome": null
+      }
+    },
+    {
+      "name": "only the default reads: every action greyed, with the not_granted words",
+      "computerName": "Studio",
+      "project": "p-aaaaaaaaaaaaaaaa",
+      "grants": {
+        "all": false,
+        "ops": [
+          {
+            "op": "status"
+          },
+          {
+            "op": "read"
+          },
+          {
+            "op": "logs"
+          },
+          {
+            "op": "health"
+          },
+          {
+            "op": "inventory"
+          },
+          {
+            "op": "resolve_agent"
+          },
+          {
+            "op": "agent_health"
+          }
+        ]
+      },
+      "expect": {
+        "spawnAgent": {
+          "title": "Not allowed on Studio",
+          "message": "spawn needs a grant from an admin."
+        },
+        "renameAgent": {
+          "title": "Not allowed on Studio",
+          "message": "rename needs a grant from an admin."
+        },
+        "killAgent": {
+          "title": "Not allowed on Studio",
+          "message": "kill needs a grant from an admin."
+        },
+        "sendMessage": {
+          "title": "Not allowed on Studio",
+          "message": "conversation_send needs a grant from an admin."
+        },
+        "terminalInput": {
+          "title": "Not allowed on Studio",
+          "message": "input needs a grant from an admin."
+        },
+        "writeFile": {
+          "title": "Not allowed on Studio",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on Studio",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on Studio",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "removeProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "openHome": {
+          "title": "Not allowed on Studio",
+          "message": "machine_home needs a grant from an admin."
+        }
+      }
+    },
+    {
+      "name": "View: reading only, every action greyed",
+      "computerName": "Studio",
+      "project": "p-aaaaaaaaaaaaaaaa",
+      "grants": {
+        "all": false,
+        "ops": [
+          {
+            "op": "status"
+          },
+          {
+            "op": "read"
+          },
+          {
+            "op": "logs"
+          },
+          {
+            "op": "health"
+          },
+          {
+            "op": "inventory"
+          },
+          {
+            "op": "resolve_agent"
+          },
+          {
+            "op": "agent_health"
+          },
+          {
+            "op": "subscribe_projects"
+          },
+          {
+            "op": "subscribe_status"
+          },
+          {
+            "op": "subscribe_workspace"
+          },
+          {
+            "op": "subscribe_fs"
+          },
+          {
+            "op": "attach"
+          },
+          {
+            "op": "conversation_get"
+          },
+          {
+            "op": "conversation_poll"
+          },
+          {
+            "op": "conversation_subscribe"
+          },
+          {
+            "op": "conversation_attachment_read"
+          },
+          {
+            "op": "diff"
+          },
+          {
+            "op": "pulse"
+          },
+          {
+            "op": "fs_list"
+          },
+          {
+            "op": "fs_stat"
+          },
+          {
+            "op": "fs_read"
+          },
+          {
+            "op": "channel_read"
+          }
+        ]
+      },
+      "expect": {
+        "spawnAgent": {
+          "title": "Not allowed on Studio",
+          "message": "spawn needs a grant from an admin."
+        },
+        "renameAgent": {
+          "title": "Not allowed on Studio",
+          "message": "rename needs a grant from an admin."
+        },
+        "killAgent": {
+          "title": "Not allowed on Studio",
+          "message": "kill needs a grant from an admin."
+        },
+        "sendMessage": {
+          "title": "Not allowed on Studio",
+          "message": "conversation_send needs a grant from an admin."
+        },
+        "terminalInput": {
+          "title": "Not allowed on Studio",
+          "message": "input needs a grant from an admin."
+        },
+        "writeFile": {
+          "title": "Not allowed on Studio",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on Studio",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on Studio",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "removeProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "openHome": {
+          "title": "Not allowed on Studio",
+          "message": "machine_home needs a grant from an admin."
+        }
+      }
+    },
+    {
+      "name": "Control: driving agents and terminals, nothing that changes the computer",
+      "computerName": "Studio",
+      "project": "p-aaaaaaaaaaaaaaaa",
+      "grants": {
+        "all": false,
+        "ops": [
+          {
+            "op": "status"
+          },
+          {
+            "op": "read"
+          },
+          {
+            "op": "logs"
+          },
+          {
+            "op": "health"
+          },
+          {
+            "op": "inventory"
+          },
+          {
+            "op": "resolve_agent"
+          },
+          {
+            "op": "agent_health"
+          },
+          {
+            "op": "subscribe_projects"
+          },
+          {
+            "op": "subscribe_status"
+          },
+          {
+            "op": "subscribe_workspace"
+          },
+          {
+            "op": "subscribe_fs"
+          },
+          {
+            "op": "attach"
+          },
+          {
+            "op": "conversation_get"
+          },
+          {
+            "op": "conversation_poll"
+          },
+          {
+            "op": "conversation_subscribe"
+          },
+          {
+            "op": "conversation_attachment_read"
+          },
+          {
+            "op": "diff"
+          },
+          {
+            "op": "pulse"
+          },
+          {
+            "op": "fs_list"
+          },
+          {
+            "op": "fs_stat"
+          },
+          {
+            "op": "fs_read"
+          },
+          {
+            "op": "channel_read"
+          },
+          {
+            "op": "input"
+          },
+          {
+            "op": "resize"
+          },
+          {
+            "op": "claim_size"
+          },
+          {
+            "op": "spawn"
+          },
+          {
+            "op": "kill"
+          },
+          {
+            "op": "suspend"
+          },
+          {
+            "op": "resume"
+          },
+          {
+            "op": "rename"
+          },
+          {
+            "op": "conversation_send"
+          },
+          {
+            "op": "conversation_submit"
+          },
+          {
+            "op": "conversation_submit_steered"
+          },
+          {
+            "op": "conversation_steer"
+          },
+          {
+            "op": "conversation_steer_tracked"
+          },
+          {
+            "op": "conversation_delivery"
+          },
+          {
+            "op": "conversation_unqueue"
+          },
+          {
+            "op": "conversation_interrupt"
+          },
+          {
+            "op": "conversation_respond"
+          },
+          {
+            "op": "conversation_retry"
+          },
+          {
+            "op": "conversation_compact"
+          },
+          {
+            "op": "conversation_set_model"
+          },
+          {
+            "op": "conversation_set_mode"
+          },
+          {
+            "op": "conversation_set_effort"
+          },
+          {
+            "op": "conversation_set_setting"
+          },
+          {
+            "op": "conversation_action"
+          },
+          {
+            "op": "channel_send"
+          },
+          {
+            "op": "channel_edit"
+          },
+          {
+            "op": "channel_react"
+          }
+        ]
+      },
+      "expect": {
+        "spawnAgent": null,
+        "renameAgent": null,
+        "killAgent": null,
+        "sendMessage": null,
+        "terminalInput": null,
+        "writeFile": {
+          "title": "Not allowed on Studio",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on Studio",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on Studio",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "removeProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "openHome": {
+          "title": "Not allowed on Studio",
+          "message": "machine_home needs a grant from an admin."
+        }
+      }
+    },
+    {
+      "name": "Manage: everything",
+      "computerName": "Studio",
+      "project": "p-aaaaaaaaaaaaaaaa",
+      "grants": {
+        "all": false,
+        "ops": [
+          {
+            "op": "status"
+          },
+          {
+            "op": "read"
+          },
+          {
+            "op": "logs"
+          },
+          {
+            "op": "health"
+          },
+          {
+            "op": "inventory"
+          },
+          {
+            "op": "resolve_agent"
+          },
+          {
+            "op": "agent_health"
+          },
+          {
+            "op": "subscribe_projects"
+          },
+          {
+            "op": "subscribe_status"
+          },
+          {
+            "op": "subscribe_workspace"
+          },
+          {
+            "op": "subscribe_fs"
+          },
+          {
+            "op": "attach"
+          },
+          {
+            "op": "conversation_get"
+          },
+          {
+            "op": "conversation_poll"
+          },
+          {
+            "op": "conversation_subscribe"
+          },
+          {
+            "op": "conversation_attachment_read"
+          },
+          {
+            "op": "diff"
+          },
+          {
+            "op": "pulse"
+          },
+          {
+            "op": "fs_list"
+          },
+          {
+            "op": "fs_stat"
+          },
+          {
+            "op": "fs_read"
+          },
+          {
+            "op": "channel_read"
+          },
+          {
+            "op": "input"
+          },
+          {
+            "op": "resize"
+          },
+          {
+            "op": "claim_size"
+          },
+          {
+            "op": "spawn"
+          },
+          {
+            "op": "kill"
+          },
+          {
+            "op": "suspend"
+          },
+          {
+            "op": "resume"
+          },
+          {
+            "op": "rename"
+          },
+          {
+            "op": "conversation_send"
+          },
+          {
+            "op": "conversation_submit"
+          },
+          {
+            "op": "conversation_submit_steered"
+          },
+          {
+            "op": "conversation_steer"
+          },
+          {
+            "op": "conversation_steer_tracked"
+          },
+          {
+            "op": "conversation_delivery"
+          },
+          {
+            "op": "conversation_unqueue"
+          },
+          {
+            "op": "conversation_interrupt"
+          },
+          {
+            "op": "conversation_respond"
+          },
+          {
+            "op": "conversation_retry"
+          },
+          {
+            "op": "conversation_compact"
+          },
+          {
+            "op": "conversation_set_model"
+          },
+          {
+            "op": "conversation_set_mode"
+          },
+          {
+            "op": "conversation_set_effort"
+          },
+          {
+            "op": "conversation_set_setting"
+          },
+          {
+            "op": "conversation_action"
+          },
+          {
+            "op": "channel_send"
+          },
+          {
+            "op": "channel_edit"
+          },
+          {
+            "op": "channel_react"
+          },
+          {
+            "op": "projects"
+          },
+          {
+            "op": "machine_home"
+          },
+          {
+            "op": "push_register"
+          },
+          {
+            "op": "fs_write"
+          },
+          {
+            "op": "fs_delete"
+          },
+          {
+            "op": "git_exec"
+          },
+          {
+            "op": "suggest_clone_dir"
+          },
+          {
+            "op": "clone_project"
+          },
+          {
+            "op": "cancel_clone"
+          },
+          {
+            "op": "publish_project"
+          },
+          {
+            "op": "create_worktree"
+          },
+          {
+            "op": "nested_worktree"
+          },
+          {
+            "op": "delete_worktree"
+          },
+          {
+            "op": "delete_worktree_local"
+          },
+          {
+            "op": "attach_file"
+          }
+        ]
+      },
+      "expect": {
+        "spawnAgent": null,
+        "renameAgent": null,
+        "killAgent": null,
+        "sendMessage": null,
+        "terminalInput": null,
+        "writeFile": null,
+        "createWorktree": null,
+        "deleteWorktree": null,
+        "deleteWorktreeLocal": null,
+        "publishProject": null,
+        "cloneProject": null,
+        "addProject": null,
+        "removeProject": null,
+        "openHome": null
+      }
+    },
+    {
+      "name": "Control on one project, inside it",
+      "computerName": "Studio",
+      "project": "p-aaaaaaaaaaaaaaaa",
+      "grants": {
+        "all": false,
+        "ops": [
+          {
+            "op": "status"
+          },
+          {
+            "op": "read"
+          },
+          {
+            "op": "logs"
+          },
+          {
+            "op": "health"
+          },
+          {
+            "op": "inventory"
+          },
+          {
+            "op": "resolve_agent"
+          },
+          {
+            "op": "agent_health"
+          },
+          {
+            "op": "status",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "logs",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "health",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "inventory",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resolve_agent",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "agent_health",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_projects",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_status",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_workspace",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_fs",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "attach",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_get",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_poll",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_subscribe",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_attachment_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "diff",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "pulse",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_list",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_stat",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "input",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resize",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "claim_size",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "spawn",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "kill",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "suspend",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resume",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "rename",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_send",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_submit",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_submit_steered",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_steer",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_steer_tracked",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_delivery",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_unqueue",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_interrupt",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_respond",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_retry",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_compact",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_model",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_mode",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_effort",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_setting",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_action",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_send",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_edit",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_react",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          }
+        ]
+      },
+      "expect": {
+        "spawnAgent": null,
+        "renameAgent": null,
+        "killAgent": null,
+        "sendMessage": null,
+        "terminalInput": null,
+        "writeFile": {
+          "title": "Not allowed on Studio",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on Studio",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on Studio",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "removeProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "openHome": {
+          "title": "Not allowed on Studio",
+          "message": "machine_home needs a grant from an admin."
+        }
+      }
+    },
+    {
+      "name": "Control on one project, in another project: greyed",
+      "computerName": "Studio",
+      "project": "p-bbbbbbbbbbbbbbbb",
+      "grants": {
+        "all": false,
+        "ops": [
+          {
+            "op": "status"
+          },
+          {
+            "op": "read"
+          },
+          {
+            "op": "logs"
+          },
+          {
+            "op": "health"
+          },
+          {
+            "op": "inventory"
+          },
+          {
+            "op": "resolve_agent"
+          },
+          {
+            "op": "agent_health"
+          },
+          {
+            "op": "status",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "logs",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "health",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "inventory",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resolve_agent",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "agent_health",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_projects",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_status",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_workspace",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_fs",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "attach",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_get",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_poll",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_subscribe",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_attachment_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "diff",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "pulse",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_list",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_stat",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "input",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resize",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "claim_size",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "spawn",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "kill",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "suspend",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resume",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "rename",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_send",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_submit",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_submit_steered",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_steer",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_steer_tracked",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_delivery",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_unqueue",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_interrupt",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_respond",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_retry",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_compact",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_model",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_mode",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_effort",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_setting",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_action",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_send",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_edit",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_react",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          }
+        ]
+      },
+      "expect": {
+        "spawnAgent": {
+          "title": "Not allowed on Studio",
+          "message": "spawn needs a grant from an admin."
+        },
+        "renameAgent": {
+          "title": "Not allowed on Studio",
+          "message": "rename needs a grant from an admin."
+        },
+        "killAgent": {
+          "title": "Not allowed on Studio",
+          "message": "kill needs a grant from an admin."
+        },
+        "sendMessage": {
+          "title": "Not allowed on Studio",
+          "message": "conversation_send needs a grant from an admin."
+        },
+        "terminalInput": {
+          "title": "Not allowed on Studio",
+          "message": "input needs a grant from an admin."
+        },
+        "writeFile": {
+          "title": "Not allowed on Studio",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on Studio",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on Studio",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "removeProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "openHome": {
+          "title": "Not allowed on Studio",
+          "message": "machine_home needs a grant from an admin."
+        }
+      }
+    },
+    {
+      "name": "Control on one project, with no project (a checkout with no project ID): greyed",
+      "computerName": "Studio",
+      "project": null,
+      "grants": {
+        "all": false,
+        "ops": [
+          {
+            "op": "status",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "logs",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "health",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "inventory",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resolve_agent",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "agent_health",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_projects",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_status",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_workspace",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_fs",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "attach",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_get",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_poll",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_subscribe",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_attachment_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "diff",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "pulse",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_list",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_stat",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "input",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resize",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "claim_size",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "spawn",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "kill",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "suspend",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resume",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "rename",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_send",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_submit",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_submit_steered",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_steer",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_steer_tracked",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_delivery",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_unqueue",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_interrupt",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_respond",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_retry",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_compact",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_model",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_mode",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_effort",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_setting",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_action",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_send",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_edit",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_react",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          }
+        ]
+      },
+      "expect": {
+        "spawnAgent": {
+          "title": "Not allowed on Studio",
+          "message": "spawn needs a grant from an admin."
+        },
+        "renameAgent": {
+          "title": "Not allowed on Studio",
+          "message": "rename needs a grant from an admin."
+        },
+        "killAgent": {
+          "title": "Not allowed on Studio",
+          "message": "kill needs a grant from an admin."
+        },
+        "sendMessage": {
+          "title": "Not allowed on Studio",
+          "message": "conversation_send needs a grant from an admin."
+        },
+        "terminalInput": {
+          "title": "Not allowed on Studio",
+          "message": "input needs a grant from an admin."
+        },
+        "writeFile": {
+          "title": "Not allowed on Studio",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on Studio",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on Studio",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "removeProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "openHome": {
+          "title": "Not allowed on Studio",
+          "message": "machine_home needs a grant from an admin."
+        }
+      }
+    },
+    {
+      "name": "Manage on one project (its group ops signed unscoped, ruling 11), in another project: only the computer-wide group actions",
+      "computerName": "Studio",
+      "project": "p-bbbbbbbbbbbbbbbb",
+      "grants": {
+        "all": false,
+        "ops": [
+          {
+            "op": "status",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "logs",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "health",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "inventory",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resolve_agent",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "agent_health",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_projects",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_status",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_workspace",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "subscribe_fs",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "attach",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_get",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_poll",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_subscribe",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_attachment_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "diff",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "pulse",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_list",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_stat",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_read",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "input",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resize",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "claim_size",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "spawn",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "kill",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "suspend",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "resume",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "rename",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_send",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_submit",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_submit_steered",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_steer",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_steer_tracked",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_delivery",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_unqueue",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_interrupt",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_respond",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_retry",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_compact",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_model",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_mode",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_effort",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_set_setting",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "conversation_action",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_send",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_edit",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "channel_react",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_write",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "fs_delete",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "git_exec",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "suggest_clone_dir",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "clone_project",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "cancel_clone",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "publish_project",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "create_worktree",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "nested_worktree",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "delete_worktree",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "delete_worktree_local",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "attach_file",
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          },
+          {
+            "op": "projects"
+          },
+          {
+            "op": "machine_home"
+          },
+          {
+            "op": "push_register"
+          }
+        ]
+      },
+      "expect": {
+        "spawnAgent": {
+          "title": "Not allowed on Studio",
+          "message": "spawn needs a grant from an admin."
+        },
+        "renameAgent": {
+          "title": "Not allowed on Studio",
+          "message": "rename needs a grant from an admin."
+        },
+        "killAgent": {
+          "title": "Not allowed on Studio",
+          "message": "kill needs a grant from an admin."
+        },
+        "sendMessage": {
+          "title": "Not allowed on Studio",
+          "message": "conversation_send needs a grant from an admin."
+        },
+        "terminalInput": {
+          "title": "Not allowed on Studio",
+          "message": "input needs a grant from an admin."
+        },
+        "writeFile": {
+          "title": "Not allowed on Studio",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on Studio",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on Studio",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": null,
+        "removeProject": null,
+        "openHome": null
+      }
+    },
+    {
+      "name": "revoked: nothing",
+      "computerName": "Studio",
+      "project": "p-aaaaaaaaaaaaaaaa",
+      "grants": {
+        "all": false,
+        "ops": []
+      },
+      "expect": {
+        "spawnAgent": {
+          "title": "Not allowed on Studio",
+          "message": "spawn needs a grant from an admin."
+        },
+        "renameAgent": {
+          "title": "Not allowed on Studio",
+          "message": "rename needs a grant from an admin."
+        },
+        "killAgent": {
+          "title": "Not allowed on Studio",
+          "message": "kill needs a grant from an admin."
+        },
+        "sendMessage": {
+          "title": "Not allowed on Studio",
+          "message": "conversation_send needs a grant from an admin."
+        },
+        "terminalInput": {
+          "title": "Not allowed on Studio",
+          "message": "input needs a grant from an admin."
+        },
+        "writeFile": {
+          "title": "Not allowed on Studio",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on Studio",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on Studio",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on Studio",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "removeProject": {
+          "title": "Not allowed on Studio",
+          "message": "projects needs a grant from an admin."
+        },
+        "openHome": {
+          "title": "Not allowed on Studio",
+          "message": "machine_home needs a grant from an admin."
+        }
+      }
+    },
+    {
+      "name": "a computer with no known name",
+      "computerName": null,
+      "project": null,
+      "grants": {
+        "all": false,
+        "ops": []
+      },
+      "expect": {
+        "spawnAgent": {
+          "title": "Not allowed on the other computer",
+          "message": "spawn needs a grant from an admin."
+        },
+        "renameAgent": {
+          "title": "Not allowed on the other computer",
+          "message": "rename needs a grant from an admin."
+        },
+        "killAgent": {
+          "title": "Not allowed on the other computer",
+          "message": "kill needs a grant from an admin."
+        },
+        "sendMessage": {
+          "title": "Not allowed on the other computer",
+          "message": "conversation_send needs a grant from an admin."
+        },
+        "terminalInput": {
+          "title": "Not allowed on the other computer",
+          "message": "input needs a grant from an admin."
+        },
+        "writeFile": {
+          "title": "Not allowed on the other computer",
+          "message": "fs_write needs a grant from an admin."
+        },
+        "createWorktree": {
+          "title": "Not allowed on the other computer",
+          "message": "create_worktree needs a grant from an admin."
+        },
+        "deleteWorktree": {
+          "title": "Not allowed on the other computer",
+          "message": "delete_worktree needs a grant from an admin."
+        },
+        "deleteWorktreeLocal": {
+          "title": "Not allowed on the other computer",
+          "message": "delete_worktree_local needs a grant from an admin."
+        },
+        "publishProject": {
+          "title": "Not allowed on the other computer",
+          "message": "publish_project needs a grant from an admin."
+        },
+        "cloneProject": {
+          "title": "Not allowed on the other computer",
+          "message": "clone_project needs a grant from an admin."
+        },
+        "addProject": {
+          "title": "Not allowed on the other computer",
+          "message": "projects needs a grant from an admin."
+        },
+        "removeProject": {
+          "title": "Not allowed on the other computer",
+          "message": "projects needs a grant from an admin."
+        },
+        "openHome": {
+          "title": "Not allowed on the other computer",
+          "message": "machine_home needs a grant from an admin."
+        }
+      }
+    }
+  ],
+  "grantCases": [
+    {
+      "name": "Control for a computer on every computer",
+      "preset": "control",
+      "from": "m-laptop",
+      "to": "*computers",
+      "projects": null,
+      "expect": [
+        {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "m-laptop",
+            "to": "*computers",
+            "ops": [
+              "status",
+              "read",
+              "logs",
+              "health",
+              "inventory",
+              "resolve_agent",
+              "agent_health",
+              "subscribe_projects",
+              "subscribe_status",
+              "subscribe_workspace",
+              "subscribe_fs",
+              "attach",
+              "conversation_get",
+              "conversation_poll",
+              "conversation_subscribe",
+              "conversation_attachment_read",
+              "diff",
+              "pulse",
+              "fs_list",
+              "fs_stat",
+              "fs_read",
+              "channel_read",
+              "input",
+              "resize",
+              "claim_size",
+              "spawn",
+              "kill",
+              "suspend",
+              "resume",
+              "rename",
+              "conversation_send",
+              "conversation_submit",
+              "conversation_submit_steered",
+              "conversation_steer",
+              "conversation_steer_tracked",
+              "conversation_delivery",
+              "conversation_unqueue",
+              "conversation_interrupt",
+              "conversation_respond",
+              "conversation_retry",
+              "conversation_compact",
+              "conversation_set_model",
+              "conversation_set_mode",
+              "conversation_set_effort",
+              "conversation_set_setting",
+              "conversation_action",
+              "channel_send",
+              "channel_edit",
+              "channel_react"
+            ],
+            "projects": null,
+            "expires_at": null
+          },
+          "admin": null
+        }
+      ]
+    },
+    {
+      "name": "View for a device on one computer",
+      "preset": "view",
+      "from": "d-phone0000000000",
+      "to": "m-studio",
+      "projects": null,
+      "expect": [
+        {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "d-phone0000000000",
+            "to": "m-studio",
+            "ops": [
+              "status",
+              "read",
+              "logs",
+              "health",
+              "inventory",
+              "resolve_agent",
+              "agent_health",
+              "subscribe_projects",
+              "subscribe_status",
+              "subscribe_workspace",
+              "subscribe_fs",
+              "attach",
+              "conversation_get",
+              "conversation_poll",
+              "conversation_subscribe",
+              "conversation_attachment_read",
+              "diff",
+              "pulse",
+              "fs_list",
+              "fs_stat",
+              "fs_read",
+              "channel_read"
+            ],
+            "projects": null,
+            "expires_at": null
+          },
+          "admin": null
+        }
+      ]
+    },
+    {
+      "name": "Manage on one computer for two projects: the group ops are granted unscoped, as the CLI does (ruling 11)",
+      "preset": "manage",
+      "from": "m-laptop",
+      "to": "m-studio",
+      "projects": ["p-aaaaaaaaaaaaaaaa", "p-bbbbbbbbbbbbbbbb"],
+      "expect": [
+        {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "m-laptop",
+            "to": "m-studio",
+            "ops": [
+              "status",
+              "read",
+              "logs",
+              "health",
+              "inventory",
+              "resolve_agent",
+              "agent_health",
+              "subscribe_projects",
+              "subscribe_status",
+              "subscribe_workspace",
+              "subscribe_fs",
+              "attach",
+              "conversation_get",
+              "conversation_poll",
+              "conversation_subscribe",
+              "conversation_attachment_read",
+              "diff",
+              "pulse",
+              "fs_list",
+              "fs_stat",
+              "fs_read",
+              "channel_read",
+              "input",
+              "resize",
+              "claim_size",
+              "spawn",
+              "kill",
+              "suspend",
+              "resume",
+              "rename",
+              "conversation_send",
+              "conversation_submit",
+              "conversation_submit_steered",
+              "conversation_steer",
+              "conversation_steer_tracked",
+              "conversation_delivery",
+              "conversation_unqueue",
+              "conversation_interrupt",
+              "conversation_respond",
+              "conversation_retry",
+              "conversation_compact",
+              "conversation_set_model",
+              "conversation_set_mode",
+              "conversation_set_effort",
+              "conversation_set_setting",
+              "conversation_action",
+              "channel_send",
+              "channel_edit",
+              "channel_react",
+              "fs_write",
+              "fs_delete",
+              "git_exec",
+              "suggest_clone_dir",
+              "clone_project",
+              "cancel_clone",
+              "publish_project",
+              "create_worktree",
+              "nested_worktree",
+              "delete_worktree",
+              "delete_worktree_local",
+              "attach_file"
+            ],
+            "projects": ["p-aaaaaaaaaaaaaaaa", "p-bbbbbbbbbbbbbbbb"],
+            "expires_at": null
+          },
+          "admin": null
+        },
+        {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "m-laptop",
+            "to": "m-studio",
+            "ops": ["projects", "machine_home", "push_register"],
+            "projects": null,
+            "expires_at": null
+          },
+          "admin": null
+        }
+      ]
+    },
+    {
+      "name": "View for one project: no group ops, one grant",
+      "preset": "view",
+      "from": "m-laptop",
+      "to": "m-studio",
+      "projects": ["p-aaaaaaaaaaaaaaaa"],
+      "expect": [
+        {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "m-laptop",
+            "to": "m-studio",
+            "ops": [
+              "status",
+              "read",
+              "logs",
+              "health",
+              "inventory",
+              "resolve_agent",
+              "agent_health",
+              "subscribe_projects",
+              "subscribe_status",
+              "subscribe_workspace",
+              "subscribe_fs",
+              "attach",
+              "conversation_get",
+              "conversation_poll",
+              "conversation_subscribe",
+              "conversation_attachment_read",
+              "diff",
+              "pulse",
+              "fs_list",
+              "fs_stat",
+              "fs_read",
+              "channel_read"
+            ],
+            "projects": ["p-aaaaaaaaaaaaaaaa"],
+            "expires_at": null
+          },
+          "admin": null
+        }
+      ]
+    }
+  ],
+  "policy": {
+    "grants": [
+      {
+        "from": "m-laptop",
+        "to": "*computers",
+        "ops": [
+          "status",
+          "read",
+          "logs",
+          "health",
+          "inventory",
+          "resolve_agent",
+          "agent_health",
+          "subscribe_projects",
+          "subscribe_status",
+          "subscribe_workspace",
+          "subscribe_fs",
+          "attach",
+          "conversation_get",
+          "conversation_poll",
+          "conversation_subscribe",
+          "conversation_attachment_read",
+          "diff",
+          "pulse",
+          "fs_list",
+          "fs_stat",
+          "fs_read",
+          "channel_read",
+          "input",
+          "resize",
+          "claim_size",
+          "spawn",
+          "kill",
+          "suspend",
+          "resume",
+          "rename",
+          "conversation_send",
+          "conversation_submit",
+          "conversation_submit_steered",
+          "conversation_steer",
+          "conversation_steer_tracked",
+          "conversation_delivery",
+          "conversation_unqueue",
+          "conversation_interrupt",
+          "conversation_respond",
+          "conversation_retry",
+          "conversation_compact",
+          "conversation_set_model",
+          "conversation_set_mode",
+          "conversation_set_effort",
+          "conversation_set_setting",
+          "conversation_action",
+          "channel_send",
+          "channel_edit",
+          "channel_react"
+        ],
+        "projects": null,
+        "expires_at": null
+      },
+      {
+        "from": "m-laptop",
+        "to": "m-studio",
+        "ops": [
+          "status",
+          "read",
+          "logs",
+          "health",
+          "inventory",
+          "resolve_agent",
+          "agent_health",
+          "subscribe_projects",
+          "subscribe_status",
+          "subscribe_workspace",
+          "subscribe_fs",
+          "attach",
+          "conversation_get",
+          "conversation_poll",
+          "conversation_subscribe",
+          "conversation_attachment_read",
+          "diff",
+          "pulse",
+          "fs_list",
+          "fs_stat",
+          "fs_read",
+          "channel_read",
+          "input",
+          "resize",
+          "claim_size",
+          "spawn",
+          "kill",
+          "suspend",
+          "resume",
+          "rename",
+          "conversation_send",
+          "conversation_submit",
+          "conversation_submit_steered",
+          "conversation_steer",
+          "conversation_steer_tracked",
+          "conversation_delivery",
+          "conversation_unqueue",
+          "conversation_interrupt",
+          "conversation_respond",
+          "conversation_retry",
+          "conversation_compact",
+          "conversation_set_model",
+          "conversation_set_mode",
+          "conversation_set_effort",
+          "conversation_set_setting",
+          "conversation_action",
+          "channel_send",
+          "channel_edit",
+          "channel_react",
+          "fs_write",
+          "fs_delete",
+          "git_exec",
+          "suggest_clone_dir",
+          "clone_project",
+          "cancel_clone",
+          "publish_project",
+          "create_worktree",
+          "nested_worktree",
+          "delete_worktree",
+          "delete_worktree_local",
+          "attach_file"
+        ],
+        "projects": ["p-aaaaaaaaaaaaaaaa"],
+        "expires_at": 1900000000
+      },
+      {
+        "from": "m-laptop",
+        "to": "m-studio",
+        "ops": ["projects", "machine_home", "push_register"],
+        "projects": null,
+        "expires_at": 1900000000
+      },
+      {
+        "from": "m-laptop",
+        "to": "m-gone",
+        "ops": ["spawn", "kill"],
+        "projects": null,
+        "expires_at": null
+      },
+      {
+        "from": "*computers",
+        "to": "*computers",
+        "ops": ["status"],
+        "projects": null,
+        "expires_at": null
+      },
+      {
+        "from": "m-desk",
+        "to": "m-studio",
+        "ops": [
+          "status",
+          "read",
+          "logs",
+          "health",
+          "inventory",
+          "resolve_agent",
+          "agent_health",
+          "subscribe_projects",
+          "subscribe_status",
+          "subscribe_workspace",
+          "subscribe_fs",
+          "attach",
+          "conversation_get",
+          "conversation_poll",
+          "conversation_subscribe",
+          "conversation_attachment_read",
+          "diff",
+          "pulse",
+          "fs_list",
+          "fs_stat",
+          "fs_read",
+          "channel_read"
+        ],
+        "projects": null
+      }
+    ]
+  },
+  "names": {
+    "m-studio": "Studio",
+    "m-laptop": "Laptop",
+    "m-desk": "Desk"
+  },
+  "grantDraftCases": [
+    {
+      "name": "not granted inside a project: this computer, the refusing member, the op, the project",
+      "code": "not_granted",
+      "detail": {
+        "op": "input",
+        "member_id": "m-studio",
+        "project_id": "p-aaaaaaaaaaaaaaaa"
+      },
+      "thisMember": "m-me",
+      "expect": {
+        "grant": {
+          "from": "m-me",
+          "to": "m-studio",
+          "ops": ["input"],
+          "projects": ["p-aaaaaaaaaaaaaaaa"],
+          "expires_at": null
+        },
+        "request": {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "m-me",
+            "to": "m-studio",
+            "ops": ["input"],
+            "projects": ["p-aaaaaaaaaaaaaaaa"],
+            "expires_at": null
+          },
+          "admin": null
+        }
+      }
+    },
+    {
+      "name": "a group op is never limited to the project (ruling 11)",
+      "code": "not_granted",
+      "detail": {
+        "op": "machine_home",
+        "member_id": "m-studio",
+        "project_id": "p-aaaaaaaaaaaaaaaa"
+      },
+      "thisMember": "m-me",
+      "expect": {
+        "grant": {
+          "from": "m-me",
+          "to": "m-studio",
+          "ops": ["machine_home"],
+          "projects": null,
+          "expires_at": null
+        },
+        "request": {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "m-me",
+            "to": "m-studio",
+            "ops": ["machine_home"],
+            "projects": null,
+            "expires_at": null
+          },
+          "admin": null
+        }
+      }
+    },
+    {
+      "name": "no project: an unscoped grant",
+      "code": "not_granted",
+      "detail": {
+        "op": "spawn",
+        "member_id": "m-studio"
+      },
+      "thisMember": "m-me",
+      "expect": {
+        "grant": {
+          "from": "m-me",
+          "to": "m-studio",
+          "ops": ["spawn"],
+          "projects": null,
+          "expires_at": null
+        },
+        "request": {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "m-me",
+            "to": "m-studio",
+            "ops": ["spawn"],
+            "projects": null,
+            "expires_at": null
+          },
+          "admin": null
+        }
+      }
+    },
+    {
+      "name": "grantable false: no grant can fix it (ruling 14), so nothing to offer",
+      "code": "not_granted",
+      "detail": {
+        "op": "input",
+        "member_id": "m-studio",
+        "grantable": false
+      },
+      "thisMember": "m-me",
+      "expect": null
+    },
+    {
+      "name": "no member named: nothing to offer",
+      "code": "not_granted",
+      "detail": {
+        "op": "input"
+      },
+      "thisMember": "m-me",
+      "expect": null
+    },
+    {
+      "name": "no op named: nothing to offer",
+      "code": "not_granted",
+      "detail": {
+        "member_id": "m-studio"
+      },
+      "thisMember": "m-me",
+      "expect": null
+    },
+    {
+      "name": "another code: nothing to offer",
+      "code": "REVOKED",
+      "detail": {
+        "op": "input",
+        "member_id": "m-studio"
+      },
+      "thisMember": "m-me",
+      "expect": null
+    },
+    {
+      "name": "this computer is in no mesh: nothing to offer",
+      "code": "not_granted",
+      "detail": {
+        "op": "input",
+        "member_id": "m-studio"
+      },
+      "thisMember": null,
+      "expect": null
+    }
+  ],
+  "memberGrantCases": [
+    {
+      "name": "a member with grants: presets by name, ops listed otherwise, an unknown target by ID",
+      "member": "m-laptop",
+      "expect": [
+        {
+          "to": "Every computer",
+          "label": "Control",
+          "projects": null,
+          "expiresAt": null,
+          "ungrant": {
+            "type": "mesh_ungrant",
+            "from": "m-laptop",
+            "to": "*computers",
+            "ops": [
+              "status",
+              "read",
+              "logs",
+              "health",
+              "inventory",
+              "resolve_agent",
+              "agent_health",
+              "subscribe_projects",
+              "subscribe_status",
+              "subscribe_workspace",
+              "subscribe_fs",
+              "attach",
+              "conversation_get",
+              "conversation_poll",
+              "conversation_subscribe",
+              "conversation_attachment_read",
+              "diff",
+              "pulse",
+              "fs_list",
+              "fs_stat",
+              "fs_read",
+              "channel_read",
+              "input",
+              "resize",
+              "claim_size",
+              "spawn",
+              "kill",
+              "suspend",
+              "resume",
+              "rename",
+              "conversation_send",
+              "conversation_submit",
+              "conversation_submit_steered",
+              "conversation_steer",
+              "conversation_steer_tracked",
+              "conversation_delivery",
+              "conversation_unqueue",
+              "conversation_interrupt",
+              "conversation_respond",
+              "conversation_retry",
+              "conversation_compact",
+              "conversation_set_model",
+              "conversation_set_mode",
+              "conversation_set_effort",
+              "conversation_set_setting",
+              "conversation_action",
+              "channel_send",
+              "channel_edit",
+              "channel_react"
+            ],
+            "projects": null
+          }
+        },
+        {
+          "to": "Studio",
+          "label": "Manage",
+          "projects": ["p-aaaaaaaaaaaaaaaa"],
+          "expiresAt": 1900000000,
+          "ungrant": {
+            "type": "mesh_ungrant",
+            "from": "m-laptop",
+            "to": "m-studio",
+            "ops": [
+              "status",
+              "read",
+              "logs",
+              "health",
+              "inventory",
+              "resolve_agent",
+              "agent_health",
+              "subscribe_projects",
+              "subscribe_status",
+              "subscribe_workspace",
+              "subscribe_fs",
+              "attach",
+              "conversation_get",
+              "conversation_poll",
+              "conversation_subscribe",
+              "conversation_attachment_read",
+              "diff",
+              "pulse",
+              "fs_list",
+              "fs_stat",
+              "fs_read",
+              "channel_read",
+              "input",
+              "resize",
+              "claim_size",
+              "spawn",
+              "kill",
+              "suspend",
+              "resume",
+              "rename",
+              "conversation_send",
+              "conversation_submit",
+              "conversation_submit_steered",
+              "conversation_steer",
+              "conversation_steer_tracked",
+              "conversation_delivery",
+              "conversation_unqueue",
+              "conversation_interrupt",
+              "conversation_respond",
+              "conversation_retry",
+              "conversation_compact",
+              "conversation_set_model",
+              "conversation_set_mode",
+              "conversation_set_effort",
+              "conversation_set_setting",
+              "conversation_action",
+              "channel_send",
+              "channel_edit",
+              "channel_react",
+              "fs_write",
+              "fs_delete",
+              "git_exec",
+              "suggest_clone_dir",
+              "clone_project",
+              "cancel_clone",
+              "publish_project",
+              "create_worktree",
+              "nested_worktree",
+              "delete_worktree",
+              "delete_worktree_local",
+              "attach_file"
+            ],
+            "projects": ["p-aaaaaaaaaaaaaaaa"]
+          }
+        },
+        {
+          "to": "Studio",
+          "label": "projects, machine_home, push_register",
+          "projects": null,
+          "expiresAt": 1900000000,
+          "ungrant": {
+            "type": "mesh_ungrant",
+            "from": "m-laptop",
+            "to": "m-studio",
+            "ops": ["projects", "machine_home", "push_register"],
+            "projects": null
+          }
+        },
+        {
+          "to": "m-gone",
+          "label": "spawn, kill",
+          "projects": null,
+          "expiresAt": null,
+          "ungrant": {
+            "type": "mesh_ungrant",
+            "from": "m-laptop",
+            "to": "m-gone",
+            "ops": ["spawn", "kill"],
+            "projects": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a member whose grant leaves expires_at out",
+      "member": "m-desk",
+      "expect": [
+        {
+          "to": "Studio",
+          "label": "View",
+          "projects": null,
+          "expiresAt": null,
+          "ungrant": {
+            "type": "mesh_ungrant",
+            "from": "m-desk",
+            "to": "m-studio",
+            "ops": [
+              "status",
+              "read",
+              "logs",
+              "health",
+              "inventory",
+              "resolve_agent",
+              "agent_health",
+              "subscribe_projects",
+              "subscribe_status",
+              "subscribe_workspace",
+              "subscribe_fs",
+              "attach",
+              "conversation_get",
+              "conversation_poll",
+              "conversation_subscribe",
+              "conversation_attachment_read",
+              "diff",
+              "pulse",
+              "fs_list",
+              "fs_stat",
+              "fs_read",
+              "channel_read"
+            ],
+            "projects": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a member with no grants of its own (a grant from *computers is not listed per member)",
+      "member": "m-studio",
+      "expect": []
+    }
+  ],
+  "texts": {
+    "grant": "Grant…",
+    "grantTitle": "Grant <name> access",
+    "grantTarget": "On",
+    "everyComputer": "Every computer",
+    "presets": {
+      "view": "View: read everything, change nothing.",
+      "control": "Control: View, plus driving agents and terminals.",
+      "manage": "Manage: Control, plus the computer's projects, files, git and shells."
+    },
+    "revokeGrant": "Revoke…",
+    "revokeGrantTitle": "Revoke <grant> from <name>?",
+    "revokeGrantMessage": "<name> can no longer do these on <target> once the new policy is signed. Its other grants stay.",
+    "revokeGrantConfirm": "Revoke",
+    "draftTitle": "Allow <op> on <name>?",
+    "draftMessage": "This signs a new mesh policy that lets this computer run <op> on <name><projects>.",
+    "draftProjects": " in <projects>",
+    "draftConfirm": "Grant",
+    "remove": "Remove from Mesh…",
+    "removeTitle": "Remove <name> from the mesh?",
+    "removeMessage": "<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.",
+    "removeConfirm": "Remove",
+    "notAdmin": "Only an admin can change grants or remove members. Ask an admin."
+  }
+}

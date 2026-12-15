@@ -121,11 +121,14 @@ export function SidebarContextMenu({
         entry.type === 'separator' ? (
           <li key={`separator-${String(index)}`} role="separator" />
         ) : (
-          <li key={`${entry.title}-${String(index)}`} role="none">
+          // A disabled button gets no pointer events, so the reason sits on its row as well.
+          <li key={`${entry.title}-${String(index)}`} role="none" title={entry.tooltip}>
             <button
               type="button"
               role="menuitem"
               disabled={!entry.isEnabled}
+              title={entry.tooltip}
+              aria-description={entry.tooltip}
               onClick={() => {
                 onChoose(entry.action);
               }}

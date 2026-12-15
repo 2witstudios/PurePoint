@@ -12,11 +12,19 @@
 // While the stream is down (`subscription-state` retrying, daemon_lost or failed) the entries are
 // cleared and `live` is false: Devices then waits for this computer's daemon rather than showing
 // states it can no longer vouch for.
+//
+// What this computer may do on each mesh computer (`mesh_effective_grants`, C43 "Before acting")
+// is read for every listed computer on the first roster read, whenever the computers or the policy
+// version change, and when a mesh computer's daemon comes up. An error (an older daemon's
+// PARSE_ERROR included) leaves that computer's grants unknown, and nothing is greyed for it.
+//
+// Devices' admin actions (grant, revoke a grant, remove a member; Grant… on a refusal) go to the
+// local daemon through `adminRequests`, which reads the roster again afterwards.
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { Response } from '../protocol';
+import type { Request, Response } from '../protocol';
 import type { Machine } from '../model/machine';
 import {
   applyMeshStream,
@@ -27,10 +35,19 @@ import {
   type MeshRoster,
   meshMachinesFrom,
   meshRosterFrom,
+  type DaemonRefusal,
   meshStreamChangesRoster,
 } from '../model/meshMachines';
+import {
+  type MeshEffectiveGrants,
+  type MeshUngrantRequest,
+  meshEffectiveGrantsFrom,
+} from '../model/meshGrants';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
+
+/** What Devices' admin actions send (`mesh_ungrant` isn't in the generated `Request` yet). */
+export type MeshAdminRequest = Request | MeshUngrantRequest;
 
 /** Raised by the backend with each `SubscribeMesh` frame. */
 export const MESH_EVENT = 'mesh-changed';
@@ -39,6 +56,10 @@ export const MESH_EVENT = 'mesh-changed';
 export interface MeshBackend {
   /** The local daemon's `mesh_status`. */
   status(): Promise<Response>;
+  /** The local daemon's `mesh_effective_grants` for `member`; absent, nothing is greyed. */
+  effectiveGrants?(member: string): Promise<Response>;
+  /** Send an admin request (`mesh_grant`, `mesh_ungrant`, `mesh_revoke`) to the local daemon. */
+  request?(request: MeshAdminRequest): Promise<Response>;
   /** Follow the local daemon's mesh stream (idempotent). */
   start(): Promise<unknown>;
   stop(): Promise<unknown>;
@@ -69,6 +90,9 @@ function listenFor(event: string, handler: (payload: unknown) => void): () => vo
 
 export const tauriMeshBackend: MeshBackend = {
   status: () => daemonRequest({ type: 'mesh_status' }),
+  effectiveGrants: (member) => daemonRequest({ type: 'mesh_effective_grants', member }),
+  // The daemon reads the JSON; `mesh_ungrant` reaches it as sent.
+  request: (request) => daemonRequest(request as Request),
   start: () => invoke<boolean>('subscriptions_start_mesh'),
   stop: () => invoke<boolean>('subscriptions_stop_mesh'),
   onMessage: (handler) =>
@@ -91,6 +115,11 @@ export interface MeshFollowState {
   readonly entries: ReadonlyMap<string, MeshMemberEntry>;
   /** Whether the mesh stream is up; false while it retries or after it ended. */
   readonly live: boolean;
+  /**
+   * What this computer may do on each mesh computer, by member ID; null (or absent) when not known,
+   * and then nothing is greyed.
+   */
+  readonly grants: ReadonlyMap<string, MeshEffectiveGrants | null>;
 }
 
 function machineIds(roster: MeshRoster | null): string {
@@ -114,7 +143,63 @@ export class MeshFollower {
       loaded: false,
       entries: new Map(),
       live: false,
+      grants: new Map(),
     }));
+  }
+
+  /** What this computer may do on mesh computer `member`; null when not known (nothing greyed). */
+  grantsFor(member: string): MeshEffectiveGrants | null {
+    return this.store.getState().grants.get(member) ?? null;
+  }
+
+  /**
+   * Read what this computer may do on `members` (default: every listed computer). An error leaves
+   * that computer's grants unknown.
+   */
+  async refreshGrants(members?: readonly string[]): Promise<void> {
+    const ask = this.backend.effectiveGrants?.bind(this.backend);
+    if (ask === undefined) return;
+    const ids = members ?? meshMachinesFrom(this.roster).map((machine) => machine.id);
+    await Promise.all(
+      ids.map(async (member) => {
+        const grants = await ask(member).then(meshEffectiveGrantsFrom, () => null);
+        const next = new Map(this.store.getState().grants);
+        next.set(member, grants);
+        this.store.setState({ grants: next });
+      }),
+    );
+  }
+
+  /**
+   * Send admin `requests` to the local daemon in order, stopping at the first refusal, then read
+   * the roster again. Returns that refusal (a failed send reads as one with no code), or null.
+   */
+  async adminRequests(requests: readonly MeshAdminRequest[]): Promise<DaemonRefusal | null> {
+    const send = this.backend.request?.bind(this.backend);
+    let refusal: DaemonRefusal | null = null;
+    if (send === undefined) {
+      refusal = { code: '', message: 'This computer cannot change the mesh.' };
+    } else {
+      for (const request of requests) {
+        try {
+          const response = await send(request);
+          if (response.type === 'error') {
+            refusal = {
+              code: response.code,
+              message: response.message,
+              ...(response.detail == null ? {} : { detail: response.detail }),
+            };
+          }
+        } catch (error) {
+          refusal = { code: '', message: error instanceof Error ? error.message : String(error) };
+        }
+        if (refusal !== null) break;
+      }
+    }
+    // A read already under way may predate the change: wait for it, then read again.
+    await this.reading;
+    await this.refreshRoster();
+    return refusal;
   }
 
   get roster(): MeshRoster | null {
@@ -204,11 +289,20 @@ export class MeshFollower {
     if (response.type === 'error' && response.code !== 'NOT_IN_MESH' && before.loaded) return;
     const roster = meshRosterFrom(response);
     this.store.setState({ roster, loaded: true });
-    if (!before.loaded || machineIds(before.roster) !== machineIds(roster)) {
+    const computersChanged = !before.loaded || machineIds(before.roster) !== machineIds(roster);
+    const policyApplied = before.loaded && before.roster?.policyVersion !== roster?.policyVersion;
+    if (computersChanged) {
       for (const listener of this.rosterListeners) listener();
     }
-    if (before.loaded && before.roster?.policyVersion !== roster?.policyVersion) {
+    if (policyApplied) {
       for (const listener of this.policyListeners) listener();
+    }
+    // A new policy (or new computers) can change what this computer may do on each.
+    if (computersChanged || policyApplied) {
+      const listed = new Set(meshMachinesFrom(roster).map((machine) => machine.id));
+      const kept = new Map([...this.store.getState().grants].filter(([id]) => listed.has(id)));
+      this.store.setState({ grants: kept });
+      void this.refreshGrants();
     }
   }
 

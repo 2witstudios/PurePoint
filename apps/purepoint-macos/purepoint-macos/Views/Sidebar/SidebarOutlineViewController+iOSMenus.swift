@@ -27,7 +27,7 @@ extension SidebarOutlineViewController {
             switch entry {
             case .separator:
                 groups.append([])
-            case .action(let title, let action, let isEnabled):
+            case .action(let title, let action, let isEnabled, _):
                 groups[groups.count - 1].append(
                     UIAction(title: title, attributes: isEnabled ? [] : .disabled) { [weak self] _ in
                         guard let self, let node = self.nodesByKey[key] else { return }

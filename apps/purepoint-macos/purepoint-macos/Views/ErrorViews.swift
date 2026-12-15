@@ -1,35 +1,46 @@
 import SwiftUI
 
 /// A failed action's message: a small pill at the bottom of the window that fades on its own
-/// (`AppState.showError`) or when clicked.
+/// (`AppState.showError`) or when clicked. A mesh refusal an admin can fix also offers Grant…
+/// (ruling 17).
 struct ErrorToast: View {
     let message: String
+    var onGrant: (() -> Void)? = nil
     let onDismiss: () -> Void
 
     var body: some View {
-        Button(action: onDismiss) {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                Text(message)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+        HStack(spacing: 8) {
+            Button(action: onDismiss) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(maxWidth: 520)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
-            .contentShape(Capsule())
+            .buttonStyle(.plain)
+            .help(message)
+            .accessibilityLabel(message)
+            .accessibilityHint("Dismiss")
+            if let onGrant {
+                Button(MeshGrants.Text.grant, action: onGrant)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 12, weight: .medium))
+                    .accessibilityIdentifier("toast-grant")
+            }
         }
-        .buttonStyle(.plain)
-        .help(message)
-        .accessibilityLabel(message)
-        .accessibilityHint("Dismiss")
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(maxWidth: 520)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+        .contentShape(Capsule())
         .padding(.horizontal, 16)
         .padding(.bottom, 16)
         .transition(.move(edge: .bottom).combined(with: .opacity))

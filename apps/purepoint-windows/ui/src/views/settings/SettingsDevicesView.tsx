@@ -12,7 +12,10 @@
 // In a mesh (C44) the computers are the roster's, each with its state from the local daemon's
 // `SubscribeMesh` stream (`services/meshStream.ts`, `model/meshDeviceCatalog.ts`); SSH machines
 // that are a mesh computer show once, as it; the roster's devices are listed under Mesh devices.
-import { useEffect, useState } from 'react';
+// On an admin computer each member (not this one) has the admin actions (`MeshMemberAdmin.tsx`):
+// Grant…, its grants with Revoke…, and Remove from Mesh…; anywhere else Devices says only an admin
+// can.
+import { type ReactNode, useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import type { AppState, MachineState } from '../../state/appState.ts';
 import type { PiChatModel } from '../../state/piChat.ts';
@@ -43,8 +46,23 @@ import {
   meshRowTried,
 } from '../../model/meshDeviceText.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
-import { type MeshRoster, rosterName } from '../../model/meshMachines.ts';
-import { sidebarConfirmation } from '../../model/sidebarMenu.ts';
+import {
+  type DaemonRefusal,
+  type MeshRoster,
+  meshIsAdmin,
+  refusalMessage,
+  rosterName,
+} from '../../model/meshMachines.ts';
+import {
+  MESH_ADMIN_TEXTS,
+  type MeshMemberGrant,
+  meshAdminText,
+  meshGrantRequests,
+  meshMemberGrants,
+} from '../../model/meshGrants.ts';
+import { type SidebarConfirmation, sidebarConfirmation } from '../../model/sidebarMenu.ts';
+import type { MeshAdminRequest } from '../../services/meshStream.ts';
+import { MeshGrantSheet, MeshMemberAdmin } from './MeshMemberAdmin.tsx';
 import type { JsonValue } from '../../services/pointguard.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { AddDeviceSheet } from './AddDeviceSheet.tsx';
@@ -98,6 +116,15 @@ export function SettingsDevicesView({
   const busy = useStore(chat.store, (state) => state.snapshot?.busy === true);
   const [showAdd, setShowAdd] = useState(false);
   const [removing, setRemoving] = useState<MachineState | null>(null);
+  // Admin actions (C44, ruling 16): the member a Grant… sheet is open for, the revoke or removal
+  // waiting for confirmation, and the last one's failure.
+  const [granting, setGranting] = useState<{ id: string; name: string } | null>(null);
+  const [confirming, setConfirming] = useState<{
+    confirmation: SidebarConfirmation;
+    requests: readonly MeshAdminRequest[];
+    name: string;
+  } | null>(null);
+  const [adminError, setAdminError] = useState<string | null>(null);
 
   // Follow the bridge's routes while visible.
   useEffect(() => {
@@ -118,6 +145,52 @@ export function SettingsDevicesView({
 
   const sshMachines = machines.filter((machine) => machine.machine.kind !== 'mesh');
   const roster = meshState.roster;
+  const admin = meshIsAdmin(roster);
+  const names = new Map((roster?.members ?? []).map((member) => [member.id, member.name]));
+  // Send, then read the roster again; a refusal reads as the mesh-errors table says, else as sent.
+  const runAdmin = (requests: readonly MeshAdminRequest[], name: string) => {
+    setAdminError(null);
+    void mesh.adminRequests(requests).then((refusal: DaemonRefusal | null) => {
+      if (refusal !== null) setAdminError(refusalMessage(refusal, name, mesh.roster));
+    });
+  };
+  // The admin actions under member `memberId`'s row; null when this computer may not, or it is this one.
+  const memberAdmin = (memberId: string | null, name: string) => {
+    if (!admin || roster === null || memberId === null) return null;
+    if (memberId.toLowerCase() === roster.thisMember.toLowerCase()) return null;
+    return (
+      <MeshMemberAdmin
+        name={name}
+        grants={meshMemberGrants(roster.grants, memberId, names)}
+        onGrant={() => {
+          setGranting({ id: memberId, name });
+        }}
+        onRevoke={(grant: MeshMemberGrant) => {
+          const fill = { grant: grant.label, target: grant.to };
+          setConfirming({
+            confirmation: {
+              title: meshAdminText(MESH_ADMIN_TEXTS.revokeGrantTitle, name, fill),
+              message: meshAdminText(MESH_ADMIN_TEXTS.revokeGrantMessage, name, fill),
+              confirmTitle: MESH_ADMIN_TEXTS.revokeGrantConfirm,
+            },
+            requests: [grant.ungrant],
+            name,
+          });
+        }}
+        onRemove={() => {
+          setConfirming({
+            confirmation: {
+              title: meshAdminText(MESH_ADMIN_TEXTS.removeTitle, name),
+              message: meshAdminText(MESH_ADMIN_TEXTS.removeMessage, name),
+              confirmTitle: MESH_ADMIN_TEXTS.removeConfirm,
+            },
+            requests: [{ type: 'mesh_revoke', member: memberId }],
+            name,
+          });
+        }}
+      />
+    );
+  };
   const meshCatalog: MeshDeviceCatalog | null =
     roster === null
       ? null
@@ -244,8 +317,19 @@ export function SettingsDevicesView({
               nowSeconds={nowSeconds}
               merged={mergedSsh(row.memberId)}
               onRemove={setRemoving}
+              admin={memberAdmin(row.memberId, row.name)}
             />
           ) : null,
+        )}
+        {roster !== null && !admin && (
+          <p className="settings-caption" data-testid="devices-mesh-not-admin">
+            {MESH_ADMIN_TEXTS.notAdmin}
+          </p>
+        )}
+        {adminError !== null && (
+          <p className="settings-error" role="alert" data-testid="devices-mesh-admin-error">
+            {adminError}
+          </p>
         )}
         {roster !== null && !meshState.live && (
           <p className="settings-caption" data-testid="devices-mesh-waiting">
@@ -274,7 +358,12 @@ export function SettingsDevicesView({
           }
         >
           {meshCatalog.devices.map((row) => (
-            <MeshDeviceRowView key={row.id} row={row} nowSeconds={nowSeconds} />
+            <MeshDeviceRowView
+              key={row.id}
+              row={row}
+              nowSeconds={nowSeconds}
+              admin={memberAdmin(row.memberId, row.name)}
+            />
           ))}
         </SettingsGroup>
       )}
@@ -342,6 +431,40 @@ export function SettingsDevicesView({
           }}
         />
       )}
+      {granting !== null && roster !== null && (
+        <MeshGrantSheet
+          name={granting.name}
+          targets={roster.members
+            .filter(
+              (member) =>
+                member.kind === 'computer' &&
+                member.id !== granting.id &&
+                !roster.revoked.has(member.id),
+            )
+            .map((member) => ({ id: member.id, name: member.name }))}
+          onGrant={(preset, target) => {
+            const { id, name } = granting;
+            setGranting(null);
+            runAdmin(meshGrantRequests(preset, id, target, null), name);
+          }}
+          onCancel={() => {
+            setGranting(null);
+          }}
+        />
+      )}
+      {confirming !== null && (
+        <SidebarConfirmationDialog
+          confirmation={confirming.confirmation}
+          onConfirm={() => {
+            const { requests, name } = confirming;
+            setConfirming(null);
+            runAdmin(requests, name);
+          }}
+          onCancel={() => {
+            setConfirming(null);
+          }}
+        />
+      )}
       {removing !== null && (
         <SidebarConfirmationDialog
           confirmation={sidebarConfirmation.removeMachine(
@@ -393,12 +516,15 @@ function MeshComputerRowView({
   nowSeconds,
   merged,
   onRemove,
+  admin,
 }: {
   row: MeshComputerRow;
   nowSeconds: number;
   /** SSH machines that are this computer (R14): each can still be removed here. */
   merged: readonly MachineState[];
   onRemove: (machine: MachineState) => void;
+  /** The admin actions, on an admin computer. */
+  admin: ReactNode;
 }) {
   const state = meshRowState(row);
   const problem = meshRowProblem(row);
@@ -446,12 +572,22 @@ function MeshComputerRowView({
           </button>
         ))}
       </div>
+      {admin}
     </div>
   );
 }
 
 /** A mesh device (a phone or tablet in the roster): label and membership. */
-function MeshDeviceRowView({ row, nowSeconds }: { row: MeshDeviceRow; nowSeconds: number }) {
+function MeshDeviceRowView({
+  row,
+  nowSeconds,
+  admin,
+}: {
+  row: MeshDeviceRow;
+  nowSeconds: number;
+  /** The admin actions, on an admin computer. */
+  admin: ReactNode;
+}) {
   const membership = meshMembership(row.admin, row.certNotAfter, nowSeconds);
   return (
     <div className="devices-row" data-testid={`devices-mesh-device-${row.id}`}>
@@ -472,6 +608,7 @@ function MeshDeviceRowView({ row, nowSeconds }: { row: MeshDeviceRow; nowSeconds
           </div>
         </div>
       </div>
+      {admin}
     </div>
   );
 }

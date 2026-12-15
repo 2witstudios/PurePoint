@@ -20,6 +20,7 @@ import {
 import { type ProjectGroup, isReachable, unreachableReason } from './projectGroup.ts';
 import { isUnpublished } from './publishProject.ts';
 import type { OpenAtTarget } from './openAtComputer.ts';
+import { MESH_ADMIN_TEXTS, type MeshActionGate, type MeshActionId } from './meshGrants.ts';
 
 /**
  * The device a hidden project stays hidden on — "Mac" on the Mac, "iPad" on the iPad. Windows
@@ -36,6 +37,8 @@ export type SidebarMenuAction =
   | { readonly kind: 'startDaemon'; readonly machineId: string }
   | { readonly kind: 'showHiddenProjects'; readonly machineId: string }
   | { readonly kind: 'dismissMachineError'; readonly machineId: string }
+  /** Grant… on a machine's `not_granted` refusal, on an admin (ruling 17). */
+  | { readonly kind: 'grantRefusal'; readonly machineId: string }
   | { readonly kind: 'showConnectionLog'; readonly machineId: string }
   | { readonly kind: 'removeMachine'; readonly machineId: string }
   | { readonly kind: 'renameWorkspace'; readonly workspaceId: string }
@@ -87,6 +90,8 @@ export type SidebarMenuEntry =
       readonly title: string;
       readonly action: SidebarMenuAction;
       readonly isEnabled: boolean;
+      /** Why it is disabled, when it says more than the title (a mesh grant it lacks, C43). */
+      readonly tooltip?: string;
     }
   | { readonly type: 'separator' };
 
@@ -118,6 +123,82 @@ export interface SidebarMenuContext {
    * running daemon and no checkout of it (`AppState.openAtTargets`).
    */
   readonly openAtTargets?: (group: ProjectGroup) => readonly OpenAtTarget[];
+  /**
+   * Whether this computer may run `action` on mesh computer `machineId` (for the project whose key
+   * is `projectKey`): null to allow, else the words to grey it out with (C43 "Before acting",
+   * `meshActionGate`). Absent, or for any machine it doesn't know, nothing is greyed.
+   */
+  readonly meshActionGate?: (
+    machineId: string,
+    action: MeshActionId,
+    projectKey: string | null,
+  ) => MeshActionGate | null;
+  /**
+   * Whether to offer Grant… for the refusal behind machine `machineId`'s error: this computer is
+   * an admin and the refusal drafts a grant (`meshGrantDraft`, ruling 17).
+   */
+  readonly meshGrantOffer?: (machineId: string) => boolean;
+}
+
+/** The mesh grant an entry's action needs, and on which computer and project (null: none). */
+function meshActionFor(
+  action: SidebarMenuAction,
+): { readonly id: MeshActionId; readonly machineId?: string | null } | null {
+  switch (action.kind) {
+    case 'renameWorkspace':
+      return { id: 'renameAgent' };
+    case 'killWorkspace':
+    case 'killWorktreeAgents':
+    case 'killAllProjectAgents':
+      return { id: 'killAgent' };
+    case 'deleteWorktree':
+      return { id: action.localOnly ? 'deleteWorktreeLocal' : 'deleteWorktree' };
+    case 'publishProject':
+      return { id: 'publishProject' };
+    case 'removeProject':
+      return { id: 'removeProject' };
+    // A clone runs on the chosen computer, before any project of it is there.
+    case 'openAtComputer':
+      return { id: 'cloneProject', machineId: action.machineId };
+    default:
+      return null;
+  }
+}
+
+/**
+ * `entries` with each action this computer's mesh grants don't allow on `machineId` disabled, its
+ * tooltip saying why (C43). A hint: the computer itself decides.
+ */
+export function meshGated(
+  entries: readonly SidebarMenuEntry[],
+  machineId: string | null,
+  projectKey: string | null,
+  context: SidebarMenuContext,
+): SidebarMenuEntry[] {
+  const gateFor = context.meshActionGate;
+  if (gateFor === undefined) return [...entries];
+  return entries.map((entry) => {
+    if (entry.type !== 'action') return entry;
+    const needed = meshActionFor(entry.action);
+    if (needed === null) return entry;
+    const target = needed.machineId === undefined ? machineId : needed.machineId;
+    if (target === null) return entry;
+    const gate = gateFor(target, needed.id, needed.machineId === undefined ? projectKey : null);
+    if (gate === null) return entry;
+    return { ...entry, isEnabled: false, tooltip: `${gate.title}. ${gate.message}` };
+  });
+}
+
+function nodeProjectKey(node: SidebarNode): string | null {
+  switch (node.kind) {
+    case 'workspace':
+    case 'worktree':
+      return node.projectId;
+    case 'project':
+      return node.project.projectId;
+    default:
+      return null;
+  }
 }
 
 /** A row's context menu, top to bottom. Empty for rows without one. */
@@ -137,14 +218,15 @@ export function contextMenu(
       entries = projectMenu(node.project, context);
       break;
     case 'projectGroup':
-      return projectGroupMenu(node.group, context);
+      return meshGated(projectGroupMenu(node.group, context), null, null, context);
     case 'machine':
-      return machineMenu(node.machine);
+      return machineMenu(node.machine, context);
     case 'sectionHeader':
     case 'addProjectPrompt':
       return [];
   }
   const location = node.location ?? null;
+  entries = meshGated(entries, location?.machineId ?? null, nodeProjectKey(node), context);
   const reason = unreachableReason(location);
   const machineId = location?.machineId ?? null;
   if (location === null || reason === null || machineId === null) return entries;
@@ -196,12 +278,20 @@ function projectGroupMenu(group: ProjectGroup, context: SidebarMenuContext): Sid
   const only = group.checkouts.length === 1 ? group.checkouts[0] : undefined;
   if (group.remoteKey === null && only !== undefined && isUnpublished(only.project)) {
     if (entries.length > 0) entries.push(SEPARATOR);
-    // Disabled, like every daemon action, while its computer cannot be reached.
+    // Disabled, like every daemon action, while its computer cannot be reached, and on a mesh
+    // computer whose grants don't allow it (C43).
     entries.push(
-      item(
-        'Publish…',
-        { kind: 'publishProject', projectId: only.project.projectId },
-        isReachable(only.location),
+      ...meshGated(
+        [
+          item(
+            'Publish…',
+            { kind: 'publishProject', projectId: only.project.projectId },
+            isReachable(only.location),
+          ),
+        ],
+        only.location.machineId,
+        only.project.projectId,
+        context,
       ),
     );
   }
@@ -252,7 +342,7 @@ export function machineAccessibilityActions(
   return actions;
 }
 
-function machineMenu(machine: MachineSnapshot): SidebarMenuEntry[] {
+function machineMenu(machine: MachineSnapshot, context: SidebarMenuContext): SidebarMenuEntry[] {
   if (machine.isLocal === true) return [];
   const machineId = machine.id;
   const entries: SidebarMenuEntry[] = [];
@@ -274,6 +364,9 @@ function machineMenu(machine: MachineSnapshot): SidebarMenuEntry[] {
     );
   }
   if (machine.actionError !== null) {
+    if (context.meshGrantOffer?.(machineId) === true) {
+      entries.push(item(MESH_ADMIN_TEXTS.grant, { kind: 'grantRefusal', machineId }));
+    }
     entries.push(item('Dismiss Error', { kind: 'dismissMachineError', machineId }));
   }
   // MACH-018: the last drops and recoveries, and why each happened.

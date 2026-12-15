@@ -66,7 +66,8 @@ private struct DevicesList: View {
                 MeshDevicesGroup(
                     catalog: appState.meshCatalog, live: appState.meshStreamLive,
                     warnings: appState.meshRoster.unboundSocketWarnings,
-                    mergedSSH: appState.mergedSSHMachinesByMember, removing: $removing)
+                    mergedSSH: appState.mergedSSHMachinesByMember, removing: $removing,
+                    admin: MeshAdminActions(roster: appState.meshRoster))
             }
 
             GroupBox {
@@ -193,12 +194,26 @@ private struct MeshDevicesGroup: View {
     /// The SSH machine merged into each mesh computer, by member ID: removed from its mesh row.
     let mergedSSH: [String: MachineState]
     @Binding var removing: MachineState?
+    /// The admin actions (C44): grant a preset, list each member's grants, remove a member.
+    let admin: MeshAdminActions
+    @Environment(AppState.self) private var appState
+    @State private var granting: MeshDeviceCatalog.RosterMember?
+    @State private var removingMember: MeshDeviceCatalog.RosterMember?
+    @State private var revoking: RevokingGrant?
+    @State private var adminFailure: String?
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 if !live {
                     Text("Waiting for this computer's daemon…").font(.caption).foregroundStyle(.secondary)
+                }
+                if !admin.isAdmin {
+                    Text(MeshGrants.Text.notAdmin).font(.caption).foregroundStyle(.secondary)
+                }
+                if let adminFailure {
+                    Text(adminFailure).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
@@ -222,6 +237,63 @@ private struct MeshDevicesGroup: View {
         }
         .groupBoxStyle(SettingsGroupBoxStyle())
         .accessibilityIdentifier("devices-mesh")
+        .sheet(item: $granting) { member in
+            MeshGrantSheet(member: member, targets: admin.targets(for: member)) { preset, target in
+                adminFailure = await appState.meshGrant(preset, member: member.id, target: target)
+            }
+        }
+        .confirmationDialog(
+            removingMember.map { MeshGrants.Text.named(MeshGrants.Text.removeTitle, $0.name) } ?? "",
+            isPresented: Binding(get: { removingMember != nil }, set: { if !$0 { removingMember = nil } }),
+            presenting: removingMember
+        ) { member in
+            Button(MeshGrants.Text.removeConfirm, role: .destructive) {
+                removingMember = nil
+                Task { adminFailure = await appState.meshRemoveMember(member.id) }
+            }
+            Button("Cancel", role: .cancel) { removingMember = nil }
+        } message: { member in
+            Text(MeshGrants.Text.named(MeshGrants.Text.removeMessage, member.name))
+        }
+        .confirmationDialog(
+            revoking.map { MeshGrants.Text.revoke($0.grant, member: $0.member).title } ?? "",
+            isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
+            presenting: revoking
+        ) { revoke in
+            Button(MeshGrants.Text.revokeGrantConfirm, role: .destructive) {
+                revoking = nil
+                Task { adminFailure = await appState.meshUngrant(revoke.grant.ungrant) }
+            }
+            Button("Cancel", role: .cancel) { revoking = nil }
+        } message: { revoke in
+            Text(MeshGrants.Text.revoke(revoke.grant, member: revoke.member).message)
+        }
+    }
+
+    /// The grant whose Revoke… is being confirmed, and its member's name.
+    private struct RevokingGrant {
+        let grant: MeshGrants.MemberGrant
+        let member: String
+    }
+
+    /// Under a member's row on an admin: its grants, then Grant… and Remove from Mesh….
+    @ViewBuilder private func adminControls(memberId: String?) -> some View {
+        if admin.isAdmin, let memberId, memberId != admin.thisMember, let member = admin.member(memberId) {
+            ForEach(Array(admin.grants(of: memberId).enumerated()), id: \.offset) { _, grant in
+                HStack(spacing: 6) {
+                    Text(MeshAdminActions.describe(grant)).font(.caption).foregroundStyle(.secondary)
+                    Button(MeshGrants.Text.revokeGrant, role: .destructive) {
+                        revoking = RevokingGrant(grant: grant, member: member.name)
+                    }
+                    .controlSize(.small)
+                }
+            }
+            HStack(spacing: 8) {
+                Button(MeshGrants.Text.grant) { granting = member }
+                Button(MeshGrants.Text.remove, role: .destructive) { removingMember = member }
+            }
+            .controlSize(.small)
+        }
     }
 
     private func computerRow(_ row: MeshDeviceCatalog.ComputerRow) -> some View {
@@ -258,6 +330,7 @@ private struct MeshDevicesGroup: View {
                 if let host = row.sshHost {
                     Text("Also added over SSH as \(host)").font(.caption).foregroundStyle(.secondary)
                 }
+                adminControls(memberId: row.memberId)
             }
             Spacer()
             if let member = row.memberId, let ssh = mergedSSH[member] {
@@ -279,8 +352,84 @@ private struct MeshDevicesGroup: View {
                         .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 }
+                adminControls(memberId: row.memberId)
             }
         }
+    }
+}
+
+extension MeshDeviceCatalog.RosterMember: Identifiable {}
+
+/// What Devices' admin actions need from the roster (C44): whether this computer is an admin,
+/// each member's grants, and the computers a grant can be on.
+struct MeshAdminActions {
+    let roster: MeshRoster
+
+    var isAdmin: Bool { roster.isAdmin }
+    var thisMember: String? { roster.thisMember }
+
+    func member(_ id: String) -> MeshDeviceCatalog.RosterMember? {
+        roster.members.first { $0.id == id }
+    }
+
+    func grants(of member: String) -> [MeshGrants.MemberGrant] {
+        let names = Dictionary(roster.members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        return MeshGrants.memberGrants(roster.grants, member: member, names: names)
+    }
+
+    /// Every computer, then each roster computer other than the member.
+    func targets(for member: MeshDeviceCatalog.RosterMember) -> [(id: String, name: String)] {
+        [("*computers", MeshGrants.Text.everyComputer)]
+            + roster.members.filter { $0.kind == "computer" && $0.id != member.id && !roster.revoked.contains($0.id) }
+            .map { ($0.id, $0.name) }
+    }
+
+    /// "Control on Every computer", with its projects and end when it has them.
+    static func describe(_ grant: MeshGrants.MemberGrant) -> String {
+        var text = "\(grant.label) on \(grant.to)"
+        if let projects = grant.projects { text += " (\(projects.joined(separator: ", ")))" }
+        if let end = grant.expiresAt {
+            text += ", until " + Date(timeIntervalSince1970: TimeInterval(end)).formatted(date: .abbreviated, time: .omitted)
+        }
+        return text
+    }
+}
+
+/// Grant a member a preset on one computer or every computer (C42).
+private struct MeshGrantSheet: View {
+    let member: MeshDeviceCatalog.RosterMember
+    let targets: [(id: String, name: String)]
+    let grant: (MeshGrants.Preset, String) async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var preset: MeshGrants.Preset = .view
+    @State private var target = "*computers"
+    @State private var sending = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(MeshGrants.Text.named(MeshGrants.Text.grantTitle, member.name)).font(.headline)
+            Picker("", selection: $preset) {
+                ForEach(MeshGrants.Preset.allCases, id: \.self) { Text(MeshGrants.Text.preset($0)).tag($0) }
+            }
+            .pickerStyle(.radioGroup).labelsHidden()
+            Picker(MeshGrants.Text.grantTarget, selection: $target) {
+                ForEach(targets, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(MeshGrants.Text.grant) {
+                    sending = true
+                    Task {
+                        await grant(preset, target)
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.defaultAction).disabled(sending)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
     }
 }
 #endif

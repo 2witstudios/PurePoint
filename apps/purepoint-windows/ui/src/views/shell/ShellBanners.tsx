@@ -1,7 +1,18 @@
 // The banners across the top of the window (ContentView's `DaemonErrorBanner` overlay): the
 // daemon error AppState holds, and the installer's failure (`installer-state`, WIN-10.1).
+import { useState } from 'react';
 import { useStore } from 'zustand';
 import { create } from 'zustand';
+import { meshIsAdmin, refusalMessage, rosterName } from '../../model/meshMachines.ts';
+import {
+  MESH_ADMIN_TEXTS,
+  type MeshGrantDraft,
+  meshGrantDraft,
+  meshGrantDraftTexts,
+} from '../../model/meshGrants.ts';
+import { findMeshRefusal } from '../../model/meshRefusals.ts';
+import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
+import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import {
   installerBannerMessage,
   installerRun,
@@ -53,15 +64,36 @@ export function retryInstall(store = useInstallerBannerStore): void {
     });
 }
 
-export function ShellBanners({ installerStore = useInstallerBannerStore }) {
+export function ShellBanners({
+  installerStore = useInstallerBannerStore,
+  mesh = sharedMeshFollower(),
+}: {
+  readonly installerStore?: typeof useInstallerBannerStore;
+  /** This computer's mesh: the roster and admin requests behind a toast's Grant… (ruling 17). */
+  readonly mesh?: Pick<MeshFollower, 'store' | 'adminRequests'>;
+}) {
   const app = useAppState();
   const toast = useStore(app.store, (state) => state.toast);
+  const roster = useStore(mesh.store, (state) => state.roster);
+  // Grant… on a refusal (ruling 17): the drafted grant waiting for the admin's confirmation.
+  const [drafting, setDrafting] = useState<MeshGrantDraft | null>(null);
+  const refusal = toast === null || !meshIsAdmin(roster) ? null : findMeshRefusal(toast);
+  const draft =
+    refusal === null
+      ? null
+      : meshGrantDraft(refusal.code, refusal.detail, roster?.thisMember ?? null);
+  const draftWords =
+    drafting === null
+      ? null
+      : meshGrantDraftTexts(drafting, rosterName(roster, drafting.grant.to) ?? drafting.grant.to);
   const daemonError = useStore(app.store, (state) => state.daemonError);
   const installer = useStore(installerStore, (state) => state.installer);
   const installerDismissed = useStore(installerStore, (state) => state.dismissed);
   const installerMessage = installerDismissed ? null : installerBannerMessage(installer);
 
-  if (daemonError === null && installerMessage === null && toast === null) return null;
+  if (daemonError === null && installerMessage === null && toast === null && drafting === null) {
+    return null;
+  }
   return (
     <div className="shell-banners">
       {toast !== null && (
@@ -74,7 +106,40 @@ export function ShellBanners({ installerStore = useInstallerBannerStore }) {
           >
             {toast}
           </button>
+          {draft !== null && (
+            <button
+              type="button"
+              className="shell-toast-grant"
+              onClick={() => {
+                app.dismissToast();
+                setDrafting(draft);
+              }}
+            >
+              {MESH_ADMIN_TEXTS.grant}
+            </button>
+          )}
         </div>
+      )}
+      {drafting !== null && draftWords !== null && (
+        <SidebarConfirmationDialog
+          confirmation={{
+            title: draftWords.title,
+            message: draftWords.message,
+            confirmTitle: draftWords.confirm,
+          }}
+          onConfirm={() => {
+            const signing = drafting;
+            setDrafting(null);
+            void mesh.adminRequests([signing.request]).then((failure) => {
+              if (failure !== null) {
+                app.showError(refusalMessage(failure, null, mesh.store.getState().roster));
+              }
+            });
+          }}
+          onCancel={() => {
+            setDrafting(null);
+          }}
+        />
       )}
       {installerMessage !== null && (
         <DaemonErrorBanner

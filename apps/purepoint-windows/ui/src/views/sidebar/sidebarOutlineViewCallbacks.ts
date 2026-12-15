@@ -20,6 +20,7 @@ import {
   openCommandPalette,
   showMachinePalette,
 } from '../palette/openPalette.ts';
+import { MachineOpenProjectError } from '../../state/machineStateOpenProject.ts';
 import { useMachineSheets } from './machineSheets.ts';
 import type {
   SidebarOutlineCallbacks,
@@ -83,7 +84,10 @@ export function wireCallbacks(
         if (project.machineId === null) {
           app.showError(`Could not remove ${project.projectName}: ${errorMessage(error)}`);
         } else if (machine !== null) {
-          machine.actionError = `Could not remove ${project.projectName}: ${errorMessage(error)}`;
+          const message = `Could not remove ${project.projectName}: ${errorMessage(error)}`;
+          const refusal = error instanceof MachineOpenProjectError ? error.refusal : null;
+          if (machine.failAction === undefined) machine.actionError = message;
+          else machine.failAction(message, refusal);
         } else {
           app.reportBackground(error, `removing ${project.projectRoot}`);
         }

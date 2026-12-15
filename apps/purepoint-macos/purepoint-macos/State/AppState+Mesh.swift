@@ -77,6 +77,90 @@ extension AppState {
         #endif
     }
 
+    // MARK: - Admin actions (C44, C42, C20)
+
+    /// On an admin: grant `preset` to `member` on `target` (a computer's member ID or
+    /// `*computers`), as `pu mesh grant --preset` does. Nil when it was granted, else why not.
+    func meshGrant(_ preset: MeshGrants.Preset, member: String, target: String) async -> String? {
+        #if os(macOS)
+        for grant in MeshGrants.grants(preset, from: member, to: target, projects: nil) {
+            if let failure = await meshAdminRequest(.meshGrant(grant)) { return failure }
+        }
+        await refreshMeshRoster()
+        return nil
+        #else
+        return nil
+        #endif
+    }
+
+    /// The grant a toast showing `message` offers: on an admin, for a recorded `not_granted`
+    /// refusal a grant can fix, from this computer to the refusing member (ruling 17).
+    func meshGrantDraft(for message: String) -> ToastMessage.GrantDraft? {
+        guard meshRoster.isAdmin, let refusal = MeshRefusals.find(in: message),
+            let grant = MeshGrants.draft(code: refusal.code, detail: refusal.detail, thisMember: meshRoster.thisMember)
+        else { return nil }
+        let words = MeshGrants.Text.draft(grant, name: MeshMachines.name(memberId: grant.to) ?? grant.to)
+        return .init(grant: grant, title: words.title, message: words.message)
+    }
+
+    /// Grant… on the toast: take it down and ask the admin to confirm its grant.
+    func reviewToastGrant() {
+        guard let draft = toast?.grant else { return }
+        dismissToast()
+        pendingMeshGrant = draft
+    }
+
+    /// The admin confirmed the drafted grant: sign it, and say so if the daemon refused.
+    func confirmPendingMeshGrant() async {
+        guard let draft = pendingMeshGrant else { return }
+        pendingMeshGrant = nil
+        if let failure = await meshGrant(draft.grant) { showError(failure) }
+    }
+
+    /// On an admin: sign one drafted grant (ruling 17's Grant… on a refusal). Nil when signed.
+    func meshGrant(_ grant: MeshGrants.Grant) async -> String? {
+        #if os(macOS)
+        if let failure = await meshAdminRequest(.meshGrant(grant)) { return failure }
+        await refreshMeshRoster()
+        #endif
+        return nil
+    }
+
+    /// On an admin: take one of a member's grants away (ruling 16). Nil when the policy was
+    /// re-signed (or nothing matched), else why not.
+    func meshUngrant(_ ungrant: MeshGrants.Ungrant) async -> String? {
+        #if os(macOS)
+        if let failure = await meshAdminRequest(.meshUngrant(ungrant)) { return failure }
+        await refreshMeshRoster()
+        #endif
+        return nil
+    }
+
+    /// On an admin: revoke `member` (C20). Nil when it was removed, else why not.
+    func meshRemoveMember(_ member: String) async -> String? {
+        #if os(macOS)
+        if let failure = await meshAdminRequest(.meshRevoke(member: member)) { return failure }
+        await refreshMeshRoster()
+        #endif
+        return nil
+    }
+
+    #if os(macOS)
+    private func meshAdminRequest(_ request: DaemonRequest) async -> String? {
+        guard let line = try? await DaemonEndpoint.local.makeClient().sendRaw(request) else {
+            return "This computer's PurePoint daemon didn't answer."
+        }
+        return Self.meshAdminFailure(DaemonClient.parse(line))
+    }
+    #endif
+
+    /// Why an admin request failed, in the errors table's words where it has them (the decode
+    /// already says it as the C43 line); nil for any reply but an error.
+    nonisolated static func meshAdminFailure(_ reply: DaemonResponse) -> String? {
+        guard case .error(_, let message, _) = reply else { return nil }
+        return message
+    }
+
     // MARK: - Settings › Devices (C44)
 
     private func applyMeshFrame(_ frame: MeshDeviceCatalog.StreamMessage?) {

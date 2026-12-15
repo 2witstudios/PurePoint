@@ -184,6 +184,14 @@ nonisolated enum DaemonRequest: Encodable {
     /// The mesh's per-computer state as a stream of raw frames (C44): a snapshot, then events.
     /// Any request on the connection ends it.
     case subscribeMesh
+    /// What this computer may call on `member` by the signed policy (C43): a hint for greying.
+    case meshEffectiveGrants(member: String)
+    /// On an admin: add a grant and re-sign the policy (C42).
+    case meshGrant(MeshGrants.Grant)
+    /// On an admin: revoke a member and re-sign the policy (C20).
+    case meshRevoke(member: String)
+    /// On an admin: take ops out of a member's grants and re-sign (Rev 2.8.4 ruling 16).
+    case meshUngrant(MeshGrants.Ungrant)
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
     case addGitProject(projectRoot: String, scope: String)
@@ -387,6 +395,22 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("mesh_status", forKey: .key("type"))
         case .subscribeMesh:
             try container.encode("subscribe_mesh", forKey: .key("type"))
+        case .meshEffectiveGrants(let member):
+            try container.encode("mesh_effective_grants", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshGrant(let grant):
+            try container.encode("mesh_grant", forKey: .key("type"))
+            try container.encode(grant, forKey: .key("grant"))
+            try container.encodeNil(forKey: .key("admin"))
+        case .meshRevoke(let member):
+            try container.encode("mesh_revoke", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshUngrant(let ungrant):
+            try container.encode("mesh_ungrant", forKey: .key("type"))
+            try container.encode(ungrant.from, forKey: .key("from"))
+            try container.encode(ungrant.to, forKey: .key("to"))
+            try container.encode(ungrant.ops, forKey: .key("ops"))
+            try container.encode(ungrant.projects, forKey: .key("projects"))
         case .openMachineHome:
             try container.encode("open_machine_home", forKey: .key("type"))
         case .spawnMachineHome(let scope, let requestId, let launch):

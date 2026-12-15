@@ -173,9 +173,22 @@ struct ContentView: View {
         }
         .overlay(alignment: .bottom) {
             if let toast = appState.toast {
-                ErrorToast(message: toast.text) { appState.dismissToast() }
+                ErrorToast(
+                    message: toast.text, onGrant: toast.grant == nil ? nil : { appState.reviewToastGrant() }
+                ) { appState.dismissToast() }
                     .id(toast.id)
             }
+        }
+        .confirmationDialog(
+            appState.pendingMeshGrant?.title ?? "",
+            isPresented: Binding(
+                get: { appState.pendingMeshGrant != nil }, set: { if !$0 { appState.pendingMeshGrant = nil } }),
+            presenting: appState.pendingMeshGrant
+        ) { _ in
+            Button(MeshGrants.Text.draftConfirm) { Task { await appState.confirmPendingMeshGrant() } }
+            Button("Cancel", role: .cancel) { appState.pendingMeshGrant = nil }
+        } message: { draft in
+            Text(draft.message)
         }
         .animation(.easeInOut(duration: 0.2), value: appState.toast)
         .overlay {

@@ -328,6 +328,30 @@ mod tests {
         }
     }
 
+    const GRANTS: &str =
+        include_str!("../../../../../docs/reference/fixtures/mesh-grants/grants.json");
+
+    /// The presets both apps grant from Devices are pu_core's, so a preset changed in the daemon
+    /// fails here until the shared fixture (and so both apps) follows it (C42).
+    #[test]
+    fn given_the_grants_fixture_should_hold_pu_cores_presets_and_group_ops() {
+        use pu_core::mesh::policy::{GROUP_OPS, presets};
+        let fixture: serde_json::Value = serde_json::from_str(GRANTS).unwrap();
+        for name in ["view", "control", "manage"] {
+            let expected = serde_json::to_value(presets::ops(name).unwrap()).unwrap();
+            assert_eq!(fixture["presets"][name], expected, "preset {name}");
+        }
+        let presets_listed = fixture["presets"].as_object().unwrap().len();
+        assert_eq!(
+            presets_listed, 3,
+            "the fixture lists exactly pu_core's presets"
+        );
+        assert_eq!(
+            fixture["groupOps"],
+            serde_json::to_value(GROUP_OPS).unwrap()
+        );
+    }
+
     #[test]
     fn given_every_fixture_probe_case_should_name_its_outcome() {
         let fixture: serde_json::Value = serde_json::from_str(ERRORS).unwrap();
