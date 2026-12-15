@@ -17,6 +17,7 @@ import { DaemonFixture } from './fixtures/daemon.ts';
 import { writeFakeSsh } from './fixtures/fakeSsh.ts';
 import { FakeProvider } from './fixtures/fakeProvider.ts';
 import { pairingCredentials, removePairingCredentials } from './fixtures/credentials.ts';
+import { waitForAppPage } from './fixtures/appPage.ts';
 import { workspace } from './fixtures/paths.ts';
 import { TauriDriver } from './fixtures/tauriDriver.ts';
 
@@ -142,6 +143,11 @@ export const config: WebdriverIO.Config = {
       await teardown();
       throw error;
     }
+  },
+
+  // Every spec starts on the app's page, not WebView2's first document (MESH-ISSUE.39).
+  before: async () => {
+    await waitForAppPage();
   },
 
   afterTest: async (test, _context, result) => {
