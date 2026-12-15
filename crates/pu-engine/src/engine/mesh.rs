@@ -47,11 +47,11 @@ fn now() -> i64 {
         .unwrap_or_default()
 }
 
-fn mesh_error_box(error: MeshError) -> Refusal {
+pub(super) fn mesh_error_box(error: MeshError) -> Refusal {
     Box::new(mesh_error(error))
 }
 
-fn mesh_error(error: MeshError) -> Response {
+pub(super) fn mesh_error(error: MeshError) -> Response {
     Response::Error {
         code: "MESH".into(),
         message: error.to_string(),
@@ -535,6 +535,9 @@ impl Engine {
 
     /// Subscribe to every roster computer's state (C44, `SubscribeMesh`).
     pub(crate) fn subscribe_mesh(self: &Arc<Self>) -> crate::mesh::monitor::Subscription {
+        // The snapshot's pending list is read now, not trusted from the
+        // last change (ruling 31).
+        self.mesh_pending_changed();
         self.mesh_monitor.subscribe(self)
     }
 
@@ -644,6 +647,22 @@ impl Engine {
             .map(|state| (state.identity, state.server))
     }
 
+    /// [`Self::mesh_edge`] and `pu-enroll/1`'s configuration (C46).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn mesh_edge_configs(
+        &self,
+    ) -> Result<
+        (
+            crate::mesh::Identity,
+            Arc<rustls::ServerConfig>,
+            Arc<rustls::ServerConfig>,
+        ),
+        Refusal,
+    > {
+        self.mesh_edge_state()
+            .map(|state| (state.identity, state.server, state.enrol))
+    }
+
     fn mesh_edge_state(&self) -> Result<crate::mesh::EdgeState, Refusal> {
         let mut cache = self
             .mesh_edge
@@ -668,9 +687,23 @@ impl Engine {
                 detail: None,
             })
         })?;
+        let enrol = crate::mesh::edge::enrol_config(
+            &identity.trust,
+            &identity.me,
+            crate::mesh::edge::system_clock(),
+        )
+        .map(Arc::new)
+        .map_err(|error| {
+            Box::new(Response::Error {
+                code: "MESH".into(),
+                message: format!("the mesh enrolment TLS configuration failed: {error}"),
+                detail: None,
+            })
+        })?;
         let state = crate::mesh::EdgeState {
             identity,
             server,
+            enrol,
             expires_at,
             policy,
         };
@@ -859,6 +892,7 @@ impl Engine {
                 ));
         }
         tokio::spawn(crate::mesh::link::run(Arc::downgrade(self)));
+        tokio::spawn(crate::mesh::enroll::upkeep(Arc::downgrade(self)));
         // A hub that stops being the hub hands its links the new policy,
         // then closes them (ruling 11).
         let engine = Arc::downgrade(self);
@@ -1454,6 +1488,7 @@ impl Engine {
             Request::MeshLeave { forget_root } => {
                 store.leave(forget_root, now).map_err(mesh_error)?;
                 self.stop_mesh_edge();
+                self.mesh_pending_changed();
                 self.revocations
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1645,6 +1680,8 @@ impl Engine {
         let before = store.policy().ok().flatten();
         let applied = store.apply(envelope).map_err(mesh_error)?;
         self.invalidate_mesh_edge();
+        // A join the new policy lists or revokes leaves the list (ruling 31).
+        self.mesh_pending_changed();
         let after = store.policy().ok().flatten();
         let rosters: Vec<&Policy> = before.iter().chain(after.iter()).collect();
         let ids = revoked_members(&applied.newly_revoked, &rosters);
@@ -1742,7 +1779,7 @@ fn revoked_members(revoked: &[Revoked], rosters: &[&Policy]) -> Vec<String> {
     ids
 }
 
-fn policy_result(envelope: Envelope, revoked: Vec<String>) -> Result<Response, Refusal> {
+pub(super) fn policy_result(envelope: Envelope, revoked: Vec<String>) -> Result<Response, Refusal> {
     let version = envelope
         .policy
         .get("version")

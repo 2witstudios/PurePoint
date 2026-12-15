@@ -37,7 +37,16 @@ pub const DEFAULT_READS: &[&str] = &[
 /// computers, so a mesh signed before P3 needs no re-signing. `status`,
 /// `read` and `logs` are not here: they come only from the signed policy,
 /// so an admin's narrowing of them holds. A local deny removes any read.
-pub const BASELINE_READS: &[&str] = &["health", "inventory", "resolve_agent", "agent_health"];
+/// `mesh_join_announce` (Rev 2.8.5 ruling 23) is here too: any roster
+/// computer may tell an admin of a device join it holds, which only adds
+/// to the admin's list of pending joins.
+pub const BASELINE_READS: &[&str] = &[
+    "health",
+    "inventory",
+    "resolve_agent",
+    "agent_health",
+    "mesh_join_announce",
+];
 
 /// Operation names that cover a group of requests (C42, Rev 2.8 ruling 2).
 /// Each is granted by name only, never by a default.
@@ -52,9 +61,13 @@ pub const OP_MACHINE_HOME: &str = "machine_home";
 /// `push_register`: `PushRegister` and `PushUnregister` of this client's
 /// notification token on the target.
 pub const OP_PUSH_REGISTER: &str = "push_register";
+/// `mesh_join`: an admin claiming and deciding a device join another
+/// computer holds (`MeshJoinClaim`, `MeshJoinDeliver`; Rev 2.8.5 ruling
+/// 23). In no preset: admins hold every grant.
+pub const OP_MESH_JOIN: &str = "mesh_join";
 /// The group operations: each acts on the computer, not inside a project,
 /// so a grant naming one is never limited to projects.
-pub const GROUP_OPS: &[&str] = &[OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER];
+pub const GROUP_OPS: &[&str] = &[OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER, OP_MESH_JOIN];
 
 /// The presets an admin grants from Devices (C42): each expands into named
 /// operations in the signed policy, so no preset name is on the wire.
@@ -636,6 +649,14 @@ pub fn effective_grants(
 /// Why a grant can't be signed as given (C42): a group operation
 /// ([`GROUP_OPS`]) acts on the computer, so it is never scoped by project.
 pub fn check_grant(grant: &Grant) -> Result<(), MeshError> {
+    // Rev 2.8.6 ruling 29: deciding joins is an admin's, never a device's.
+    if (grant.from.starts_with("d-") || grant.from == ALL_DEVICES)
+        && grant.ops.iter().any(|op| op == OP_MESH_JOIN)
+    {
+        return Err(MeshError::Policy(format!(
+            "`{OP_MESH_JOIN}` is never granted to a device: only admins decide joins"
+        )));
+    }
     if grant.projects.is_none() {
         return Ok(());
     }

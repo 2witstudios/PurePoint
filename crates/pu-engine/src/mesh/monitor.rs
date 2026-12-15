@@ -22,6 +22,10 @@
 //! - A computer that leaves the roster, or every computer when this one
 //!   leaves the mesh, is dropped, and each subscriber gets a fresh
 //!   snapshot without it.
+//! - The snapshot carries the pending device joins too, and each change
+//!   to that list sends the whole list (Rev 2.8.6 ruling 31). The engine
+//!   tells the monitor the list after anything that may change it
+//!   ([`Monitor::set_pending`]); an unchanged list sends nothing.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -29,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use pu_core::mesh::reach::State;
-use pu_core::protocol::{MeshFrame, MeshMemberError, MeshMemberState, Response};
+use pu_core::protocol::{MeshFrame, MeshMemberError, MeshMemberState, PendingDevice, Response};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 
@@ -50,6 +54,9 @@ pub const DEADLINE: Duration = Duration::from_secs(3);
 #[derive(Default)]
 struct Inner {
     entries: BTreeMap<String, MeshMemberState>,
+    /// The pending device joins last told (ruling 31); kept while the
+    /// prober stops, since no probe finds them.
+    pending: Vec<PendingDevice>,
     subscribers: usize,
     /// When the last subscriber left.
     idle_since: Option<Instant>,
@@ -63,6 +70,8 @@ pub enum Change {
     Entry(Box<MeshMemberState>),
     /// Computers were dropped: send a fresh snapshot.
     Reset,
+    /// The whole pending list, changed.
+    Pending(Vec<PendingDevice>),
 }
 
 /// The mesh monitor an engine keeps.
@@ -92,6 +101,8 @@ impl Default for Monitor {
 /// the subscriber out.
 pub struct Subscription {
     pub snapshot: Vec<MeshMemberState>,
+    /// The pending device joins when it opened (ruling 31).
+    pub pending: Vec<PendingDevice>,
     pub events: broadcast::Receiver<Change>,
     monitor: Arc<Monitor>,
 }
@@ -99,9 +110,12 @@ pub struct Subscription {
 impl Subscription {
     /// The entries now, for a subscriber that fell behind or whose
     /// computers were dropped.
-    pub fn resnapshot(&mut self) -> Vec<MeshMemberState> {
+    pub fn resnapshot(&mut self) -> MeshFrame {
         self.events = self.monitor.events.subscribe();
-        self.monitor.snapshot()
+        MeshFrame::Snapshot {
+            members: self.monitor.snapshot(),
+            pending: self.monitor.lock().pending.clone(),
+        }
     }
 
     /// The next frame to send: an entry's event, or a fresh snapshot when
@@ -111,9 +125,8 @@ impl Subscription {
         use tokio::sync::broadcast::error::RecvError;
         match self.events.recv().await {
             Ok(Change::Entry(entry)) => Some(MeshFrame::Event(entry)),
-            Ok(Change::Reset) | Err(RecvError::Lagged(_)) => Some(MeshFrame::Snapshot {
-                members: self.resnapshot(),
-            }),
+            Ok(Change::Pending(pending)) => Some(MeshFrame::Pending { pending }),
+            Ok(Change::Reset) | Err(RecvError::Lagged(_)) => Some(self.resnapshot()),
             Err(RecvError::Closed) => None,
         }
     }
@@ -180,6 +193,7 @@ impl Monitor {
         // Listen before the snapshot is read, so no change falls between.
         let events = self.events.subscribe();
         let snapshot = self.snapshot();
+        let pending = self.lock().pending.clone();
         if start {
             tokio::spawn(run(self.clone(), Arc::downgrade(engine)));
         } else {
@@ -189,9 +203,21 @@ impl Monitor {
         }
         Subscription {
             snapshot,
+            pending,
             events,
             monitor: self.clone(),
         }
+    }
+
+    /// The pending device joins now: subscribers hear the whole list when
+    /// it differs from the last one told (ruling 31).
+    pub fn set_pending(&self, pending: Vec<PendingDevice>) {
+        let mut inner = self.lock();
+        if inner.pending == pending {
+            return;
+        }
+        inner.pending = pending.clone();
+        let _ = self.events.send(Change::Pending(pending));
     }
 
     /// Record `entry`, keeping `since` while the state is unchanged, and

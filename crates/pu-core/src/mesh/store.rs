@@ -29,6 +29,12 @@ use crate::private_fs::{
     create_private_dir, open_private_file, replace_file, sync_dir, write_private_file,
 };
 
+#[path = "store_pending.rs"]
+mod pending;
+pub use pending::{
+    PENDING_MAX, PENDING_TTL, PendingJoin, PendingOutcome, PendingRefusal, is_member_id,
+};
+
 /// Addresses kept for one member (`peers.json`, C23): where to dial it.
 /// Unsigned and local, a hint never a trust anchor: the TLS identity check
 /// decides who answers.
@@ -574,9 +580,51 @@ impl MeshStore {
         request: &SignedJoinRequest,
         now: i64,
     ) -> Result<(JoinBundle, RosterEntry), MeshError> {
+        let (request, spki) = request.verify(now)?;
+        self.sign_join_with(request, spki, Vec::new(), now)
+    }
+
+    /// C46 on an admin: sign a device's certificate and add it to the
+    /// roster with `grants` (its preset, each `from` the device), in one
+    /// policy version. The request's proof is checked here, whoever held it.
+    pub fn approve_device(
+        &self,
+        request: &SignedJoinRequest,
+        grants: Vec<Grant>,
+        now: i64,
+    ) -> Result<(JoinBundle, RosterEntry), MeshError> {
+        if request.request.kind != MemberKind::Device {
+            return Err(MeshError::Request("only a device is approved here".into()));
+        }
+        // B2's certificate carries the Secure Enclave key beside the TLS
+        // key, which the C45 edge checks (ruling 20): not issued before it.
+        if request.request.se_spki_der_b64.is_some() {
+            return Err(MeshError::Request(
+                "a device with a separate Secure Enclave key needs a newer PurePoint (C45)".into(),
+            ));
+        }
+        for grant in &grants {
+            if grant.from != request.request.member_id {
+                return Err(MeshError::Request(
+                    "a device's grants are from the device".into(),
+                ));
+            }
+            super::policy::check_grant(grant)?;
+        }
+        // Its clock was checked when it arrived; it may wait a day (C46).
+        let (request, spki) = request.verify_key()?;
+        self.sign_join_with(request, spki, grants, now)
+    }
+
+    fn sign_join_with(
+        &self,
+        request: super::join::MeshJoinRequest,
+        spki: Vec<u8>,
+        grants: Vec<Grant>,
+        now: i64,
+    ) -> Result<(JoinBundle, RosterEntry), MeshError> {
         let _lock = self.lock()?;
         let root = self.require_root()?;
-        let (request, spki) = request.verify(now)?;
         let mut policy = self.current_policy()?.next(now);
         // Names pick a member for `pu mesh revoke <name>`, so one name is
         // one member.
@@ -615,6 +663,12 @@ impl MeshStore {
         };
         policy.members.retain(|existing| existing.id != entry.id);
         policy.members.push(entry.clone());
+        // An approval signed again (a retry) adds no copy of its grants.
+        for grant in grants {
+            if !policy.grants.contains(&grant) {
+                policy.grants.push(grant);
+            }
+        }
         let envelope = self.publish(&root, &policy)?;
         self.audit(
             now,
@@ -700,6 +754,7 @@ impl MeshStore {
         ] {
             self.remove(name)?;
         }
+        self.pending_clear_locked()?;
         self.audit(now, "leave");
         Ok(())
     }
@@ -807,6 +862,33 @@ impl MeshStore {
     /// grants (`policy::ungrant`), applied here. The roster and the
     /// revocation list are never touched. Nothing matching is a no-op: the
     /// current policy, not re-signed.
+    /// Take back a device approval that never reached its holder (#578
+    /// code review 3): the roster entry with certificate `serial` and every
+    /// grant from the device go in the next policy. `None` when the roster
+    /// no longer holds that certificate (a newer approval, or a revoke):
+    /// nothing is signed. Not a revocation, so the device may enrol again.
+    pub fn withdraw_device(
+        &self,
+        member_id: &str,
+        serial: &str,
+        now: i64,
+    ) -> Result<Option<Envelope>, MeshError> {
+        let _lock = self.lock()?;
+        let root = self.require_root()?;
+        let current = self.current_policy()?;
+        let held = current
+            .member(member_id)
+            .is_some_and(|entry| entry.kind == MemberKind::Device && entry.cert_serial == serial);
+        if !held {
+            return Ok(None);
+        }
+        let mut policy = current.next(now);
+        policy.members.retain(|entry| entry.id != member_id);
+        policy.grants.retain(|grant| grant.from != member_id);
+        self.audit(now, &format!("withdraw member={member_id} serial={serial}"));
+        self.publish(&root, &policy).map(Some)
+    }
+
     pub fn ungrant(
         &self,
         from: &str,

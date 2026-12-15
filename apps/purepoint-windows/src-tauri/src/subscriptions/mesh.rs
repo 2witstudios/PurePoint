@@ -116,7 +116,7 @@ mod tests {
     fn given_raw_frames_should_read_snapshots_and_flat_events() {
         let snapshot =
             br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}]}"#;
-        let Line::Frame(MeshFrame::Snapshot { members }) = read_line(snapshot) else {
+        let Line::Frame(MeshFrame::Snapshot { members, .. }) = read_line(snapshot) else {
             panic!("snapshot");
         };
         assert_eq!(members[0].member_id, "m-a");

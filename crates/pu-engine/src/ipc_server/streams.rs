@@ -1115,7 +1115,8 @@ pub(super) async fn handle_mesh_stream(
 
     let mut subscription = engine.subscribe_mesh();
     let members = std::mem::take(&mut subscription.snapshot);
-    if send(writer, &MeshFrame::Snapshot { members })
+    let pending = std::mem::take(&mut subscription.pending);
+    if send(writer, &MeshFrame::Snapshot { members, pending })
         .await
         .is_err()
     {

@@ -760,6 +760,9 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   mesh_peers_result: passthrough(),
   mesh_presence_result: passthrough(),
   mesh_effective_grants_result: passthrough(),
+  mesh_device_invite_result: passthrough(),
+  mesh_device_pending_result: passthrough(),
+  mesh_join_claim_result: passthrough(),
   ok: () => ({ type: 'ok' }),
   shutting_down: () => ({ type: 'shutting_down' }),
   error: (o) => ({

@@ -543,6 +543,30 @@ async fn given_presence_on_a_refusal_should_take_none_of_it() {
     );
 }
 
+/// #578 code review 5: a member's held joins (`join_pending`) before its
+/// policy don't use up the refusal's line budget (MESH-ISSUE.48).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_join_pending_lines_on_a_refusal_should_still_take_the_policy() {
+    let (x, r, m, address) = refusal_mesh().await;
+    let mine = version(&r);
+    let valid = next_policy(&x, |_| {});
+    let mut raw = dial(&m, &r, address, mine + 1).await.unwrap();
+    raw.asked(mine).await;
+    for n in 0..5 {
+        raw.send(&Control::JoinPending {
+            member_id: format!("d-held{n}"),
+            name: "phone".into(),
+            at: crate::mesh::unix_now(),
+            expires_at: crate::mesh::unix_now() + 600,
+            via: None,
+        })
+        .await;
+    }
+    raw.send(&Control::Policy { envelope: valid }).await;
+    until("R learns it", || version(&r) == mine + 1).await;
+    assert!(raw.closed(Duration::from_secs(2)).await);
+}
+
 /// Test 8: rapid refusals from one source stay within its per-minute rate
 /// (C37): 25 links, at most 20 exchanges, the rest refused before TLS.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

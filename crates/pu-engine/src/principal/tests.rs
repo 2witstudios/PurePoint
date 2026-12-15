@@ -127,6 +127,11 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_peers"}),
         json!({"type": "mesh_hub_set", "member": "m-x", "addresses": ["h:1"]}),
         json!({"type": "mesh_presence"}),
+        // Device enrolment (C46): an admin's own invites and approvals.
+        json!({"type": "mesh_device_invite"}),
+        json!({"type": "mesh_device_pending"}),
+        json!({"type": "mesh_device_approve", "member": "d-x"}),
+        json!({"type": "mesh_device_refuse", "member": "d-x"}),
         json!({"type": "mesh_effective_grants", "member": "m-x"}),
         json!({"type": "subscribe_mesh"}),
         json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
@@ -245,6 +250,15 @@ fn grouped_samples() -> Vec<(serde_json::Value, &'static str)> {
         (
             json!({"type": "push_unregister", "device_id": "device-0001"}),
             "push_register",
+        ),
+        // Rev 2.8.5 ruling 23: an admin claims and answers a held join.
+        (
+            json!({"type": "mesh_join_claim", "member": "d-x"}),
+            "mesh_join",
+        ),
+        (
+            json!({"type": "mesh_join_deliver", "member": "d-x"}),
+            "mesh_join",
         ),
     ]
 }
@@ -595,7 +609,7 @@ fn given_a_c42_group_grant_should_cover_its_requests_only() {
         if tag_of(&sample) != group {
             assert_eq!(ask(&[&tag_of(&sample)], &sample), Err(Denied::NotGranted));
         }
-        let other = ["projects", "machine_home", "push_register"]
+        let other = ["projects", "machine_home", "push_register", "mesh_join"]
             .into_iter()
             .filter(|name| *name != group)
             .collect::<Vec<_>>();

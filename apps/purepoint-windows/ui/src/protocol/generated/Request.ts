@@ -490,6 +490,19 @@ export type Request =
   | { type: 'mesh_peers' }
   | { type: 'mesh_hub_set'; member?: string | null; addresses: Array<string> }
   | { type: 'mesh_presence' }
+  | { type: 'mesh_device_invite' }
+  | { type: 'mesh_device_pending' }
+  | {
+      type: 'mesh_device_approve';
+      member: string;
+      preset?: string | null;
+      ops?: Array<string> | null;
+      to?: string | null;
+    }
+  | { type: 'mesh_device_refuse'; member: string }
+  | { type: 'mesh_join_announce'; member_id: string; name: string; at: number; expires_at: number }
+  | { type: 'mesh_join_claim'; member: string }
+  | { type: 'mesh_join_deliver'; member: string; bundle?: JoinBundle | null }
   | { type: 'mesh_effective_grants'; member: string }
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }

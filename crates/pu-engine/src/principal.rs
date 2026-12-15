@@ -186,8 +186,11 @@ macro_rules! request_classes {
 /// `fs_write`), which is what a grant names, or for C42's groups the
 /// group's name (`AddProject` is `projects`).
 pub fn operation_name(request: &Request) -> String {
-    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_PROJECTS, OP_PUSH_REGISTER};
+    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_MESH_JOIN, OP_PROJECTS, OP_PUSH_REGISTER};
     match request {
+        Request::MeshJoinClaim { .. } | Request::MeshJoinDeliver { .. } => {
+            return OP_MESH_JOIN.into();
+        }
         Request::Init { .. }
         | Request::AddProject { .. }
         | Request::ReopenProject { .. }
@@ -274,6 +277,11 @@ request_classes! {
         // state (C43, C44, P5): this computer's own view.
         MeshEffectiveGrants,
         SubscribeMesh,
+        // Device sign-in (C46): invites and an admin's decisions.
+        MeshDeviceInvite,
+        MeshDevicePending,
+        MeshDeviceApprove,
+        MeshDeviceRefuse,
         // Removing a project is destructive and no remote flow needs it
         // (Rev 2.8 ruling 2): local only. Adding and ordering projects is
         // the `projects` grant (C42).
@@ -388,6 +396,9 @@ request_classes! {
         // Project placement (PF-2, C5): a destination suggestion reads nothing
         // but the target's home and registry.
         SuggestCloneDir,
+        // A device join a roster computer holds, told to an admin (C46,
+        // Rev 2.8.5 ruling 23): a baseline op between roster computers.
+        MeshJoinAnnounce,
     ],
     // Operations that change disk or the registry on the target: a peer needs
     // a grant naming each one (C8).
@@ -415,6 +426,10 @@ request_classes! {
         // `push_register`: this client's own notification token.
         PushRegister,
         PushUnregister,
+        // `mesh_join` (ruling 23): an admin claiming and deciding a device
+        // join another computer holds. Admins hold every grant.
+        MeshJoinClaim,
+        MeshJoinDeliver,
     ],
 }
 

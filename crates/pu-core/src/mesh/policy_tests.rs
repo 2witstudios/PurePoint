@@ -494,6 +494,23 @@ fn given_a_group_operation_with_projects_should_refuse_the_grant() {
     assert!(check_grant(&grant("input", scoped())).is_ok());
 }
 
+/// Rev 2.8.6 ruling 29: deciding joins is never granted to a device.
+#[test]
+fn given_mesh_join_for_a_device_should_refuse_the_grant() {
+    let grant = |from: &str| Grant {
+        from: from.into(),
+        to: ALL_COMPUTERS.into(),
+        ops: vec!["status".into(), OP_MESH_JOIN.into()],
+        projects: None,
+        expires_at: None,
+    };
+    for device in ["d-phone", ALL_DEVICES] {
+        let error = check_grant(&grant(device)).unwrap_err();
+        assert!(error.to_string().contains(OP_MESH_JOIN), "{error}");
+    }
+    assert!(check_grant(&grant("m-two")).is_ok());
+}
+
 /// Review #3 (a) on #545: a group operation limited to projects in a policy
 /// signed before `check_grant` refused it allows nothing, and Devices shows
 /// nothing for it.
