@@ -1,0 +1,127 @@
+import Foundation
+
+/// Adding a phone or tablet to the mesh from Devices (C46): the invite a computer shows, the joins
+/// waiting for an admin, and the words, all from the shared table
+/// `docs/reference/fixtures/mesh-device-join/join.json` (Windows: `meshDeviceJoin.ts`).
+nonisolated enum MeshDeviceJoin {
+    /// `mesh_device_invite_result`: the QR's compact JSON and when it stops working.
+    struct Invite: Equatable, Sendable {
+        let payload: String
+        /// Unix seconds.
+        let expiresAt: Int64
+
+        static func decode(_ line: Data) -> Invite? {
+            guard let reply = try? JSONDecoder().decode(InviteReply.self, from: line),
+                reply.type == "mesh_device_invite_result"
+            else { return nil }
+            return Invite(payload: reply.payload, expiresAt: reply.expires_at)
+        }
+
+        private struct InviteReply: Decodable {
+            let type: String
+            let payload: String
+            let expires_at: Int64
+        }
+    }
+
+    /// A device join waiting for an admin (`PendingDevice`).
+    struct Pending: Equatable, Sendable, Decodable, Identifiable {
+        let memberId: String
+        let name: String
+        /// When the invite was used, Unix seconds.
+        let at: Int64
+        let expiresAt: Int64
+        /// The computer holding the request.
+        let via: String
+
+        var id: String { memberId }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, at, via
+            case memberId = "member_id"
+            case expiresAt = "expires_at"
+        }
+    }
+
+    /// The pending joins after one SubscribeMesh frame (ruling 31: the stream is their only
+    /// source). A snapshot carrying them or a pending frame replaces the list; a snapshot without
+    /// them, and an event, keep it.
+    static func pending(after frame: MeshDeviceCatalog.StreamMessage, current: [Pending]) -> [Pending] {
+        switch frame {
+        case .snapshot(_, let pending): pending ?? current
+        case .pending(let pending): pending
+        case .event: current
+        }
+    }
+
+    /// What the phone shows while it waits, for the admin to compare (rulings 28 and 31): the ID's
+    /// first 8 characters, `d-` included, ungrouped.
+    static func fingerprint(_ memberId: String) -> String {
+        String(memberId.prefix(8))
+    }
+
+    /// A pending join as Devices lists it.
+    struct Row: Equatable, Sendable, Identifiable {
+        let memberId: String
+        let name: String
+        let fingerprint: String
+        /// The computer holding it, by roster name (else its ID); nil when it is this one.
+        let via: String?
+        let at: Int64
+
+        var id: String { memberId }
+    }
+
+    static func rows(_ pending: [Pending], thisMember: String?, names: [String: String]) -> [Row] {
+        pending.map {
+            Row(memberId: $0.memberId, name: $0.name, fingerprint: fingerprint($0.memberId),
+                via: $0.via == thisMember ? nil : names[$0.via] ?? $0.via, at: $0.at)
+        }
+    }
+
+    /// Local `HH:mm` for a Unix-seconds time, the `<time>` in the words.
+    static func time(_ seconds: Int64, timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+    }
+
+    enum Text {
+        static let addDevice = "Add a phone or tablet\u{2026}"
+        static let inviteTitle = "Add a phone or tablet"
+        static let inviteHelp =
+            "On the phone or tablet, open PurePoint and scan this code. It works once, within 5 minutes. An admin then approves it here in Devices."
+        static let inviteExpires = "Expires at <time>"
+        static let inviteExpired = "This code has expired. Choose New code."
+        static let inviteNew = "New code"
+        static let inviteDone = "Done"
+        static let pendingHeader = "Waiting to join"
+        static let usedAt = "Invite used at <time>"
+        static let via = "via <computer>"
+        static let pendingNotAdmin = "An admin approves it in Settings \u{203A} Devices on their computer."
+        static let approve = "Approve\u{2026}"
+        static let approveTitle = "Add <name> to the mesh?"
+        static let approveCompare =
+            "Check that the phone shows <fingerprint> before you approve. Invite used at <time>."
+        static let approveConfirm = "Approve"
+        static let refuse = "Refuse\u{2026}"
+        static let refuseTitle = "Refuse <name>?"
+        static let refuseMessage = "<name> won't join the mesh, and the phone is told its request was refused."
+        static let refuseConfirm = "Refuse"
+
+        /// `text` with its placeholders filled.
+        static func fill(
+            _ text: String, name: String? = nil, fingerprint: String? = nil, time: String? = nil,
+            computer: String? = nil
+        ) -> String {
+            var result = text
+            if let name { result = result.replacingOccurrences(of: "<name>", with: name) }
+            if let fingerprint { result = result.replacingOccurrences(of: "<fingerprint>", with: fingerprint) }
+            if let time { result = result.replacingOccurrences(of: "<time>", with: time) }
+            if let computer { result = result.replacingOccurrences(of: "<computer>", with: computer) }
+            return result
+        }
+    }
+}

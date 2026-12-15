@@ -1,0 +1,131 @@
+{
+  "about": "Devices' C46 device join on macOS and Windows, checked by MeshDeviceJoinFixtureTests (Swift) and meshDeviceJoinFixture.test.ts (vitest). Invite: MeshDeviceInvite answers {payload, expires_at}; the sheet shows payload as a QR and 'Expires at <time>' (local HH:MM). Pending (ruling 31): read only from SubscribeMesh: the snapshot's pending: [PendingDevice {member_id, name, at, expires_at, via}], then a {type: pending, pending} frame with the full list on every change. fingerprintCases (Rev 2.8.5 rulings 28 and 31): the member ID's first 8 characters, 'd-' included, ungrouped, as the phone shows them. pendingCases: each row's name, fingerprint and 'via' (null when this computer holds it, else the holder's roster name, else its ID). approveCases: the request Approve… sends after the admin compares the fingerprint: {type: mesh_device_approve, member, preset, to}, preset view|control|manage, to '*computers' (Every computer) or one computer (ruling 17). Refuse… sends {type: mesh_device_refuse, member} after a confirmation. texts: <name> the device's name, <fingerprint>, <time> local HH:MM, <computer> a roster name.",
+  "fingerprintCases": [
+    {
+      "memberId": "d-kzvwo7abcdefghij",
+      "expect": "d-kzvwo7"
+    },
+    {
+      "memberId": "d-abcdefgh23456712",
+      "expect": "d-abcdef"
+    },
+    {
+      "memberId": "d-short",
+      "expect": "d-short"
+    }
+  ],
+  "names": {
+    "m-desk": "Desk",
+    "m-studio": "Studio"
+  },
+  "thisMember": "m-desk",
+  "pendingCases": [
+    {
+      "name": "held here: no via",
+      "pending": {
+        "member_id": "d-abcdefgh23456712",
+        "name": "Jo's iPhone",
+        "at": 1900000000,
+        "expires_at": 1900086400,
+        "via": "m-desk"
+      },
+      "expect": {
+        "memberId": "d-abcdefgh23456712",
+        "name": "Jo's iPhone",
+        "fingerprint": "d-abcdef",
+        "via": null
+      }
+    },
+    {
+      "name": "announced by another computer: via its roster name",
+      "pending": {
+        "member_id": "d-q7k2m4p9zzzzzzzz",
+        "name": "iPad",
+        "at": 1900000000,
+        "expires_at": 1900086400,
+        "via": "m-studio"
+      },
+      "expect": {
+        "memberId": "d-q7k2m4p9zzzzzzzz",
+        "name": "iPad",
+        "fingerprint": "d-q7k2m4",
+        "via": "Studio"
+      }
+    },
+    {
+      "name": "announced by a computer the roster doesn't name: via its ID",
+      "pending": {
+        "member_id": "d-zzzzzzzz22222222",
+        "name": "Pixel",
+        "at": 1900000000,
+        "expires_at": 1900086400,
+        "via": "m-gone"
+      },
+      "expect": {
+        "memberId": "d-zzzzzzzz22222222",
+        "name": "Pixel",
+        "fingerprint": "d-zzzzzz",
+        "via": "m-gone"
+      }
+    }
+  ],
+  "approveCases": [
+    {
+      "name": "the default: View on every computer",
+      "member": "d-abcdefgh23456712",
+      "preset": "view",
+      "to": "*computers",
+      "expect": {
+        "type": "mesh_device_approve",
+        "member": "d-abcdefgh23456712",
+        "preset": "view",
+        "to": "*computers"
+      }
+    },
+    {
+      "name": "Control on one computer",
+      "member": "d-abcdefgh23456712",
+      "preset": "control",
+      "to": "m-studio",
+      "expect": {
+        "type": "mesh_device_approve",
+        "member": "d-abcdefgh23456712",
+        "preset": "control",
+        "to": "m-studio"
+      }
+    },
+    {
+      "name": "Manage on every computer",
+      "member": "d-q7k2m4p9zzzzzzzz",
+      "preset": "manage",
+      "to": "*computers",
+      "expect": {
+        "type": "mesh_device_approve",
+        "member": "d-q7k2m4p9zzzzzzzz",
+        "preset": "manage",
+        "to": "*computers"
+      }
+    }
+  ],
+  "texts": {
+    "addDevice": "Add a phone or tablet…",
+    "inviteTitle": "Add a phone or tablet",
+    "inviteHelp": "On the phone or tablet, open PurePoint and scan this code. It works once, within 5 minutes. An admin then approves it here in Devices.",
+    "inviteExpires": "Expires at <time>",
+    "inviteExpired": "This code has expired. Choose New code.",
+    "inviteNew": "New code",
+    "inviteDone": "Done",
+    "pendingHeader": "Waiting to join",
+    "usedAt": "Invite used at <time>",
+    "via": "via <computer>",
+    "pendingNotAdmin": "An admin approves it in Settings › Devices on their computer.",
+    "approve": "Approve…",
+    "approveTitle": "Add <name> to the mesh?",
+    "approveCompare": "Check that the phone shows <fingerprint> before you approve. Invite used at <time>.",
+    "approveConfirm": "Approve",
+    "refuse": "Refuse…",
+    "refuseTitle": "Refuse <name>?",
+    "refuseMessage": "<name> won't join the mesh, and the phone is told its request was refused.",
+    "refuseConfirm": "Refuse"
+  }
+}

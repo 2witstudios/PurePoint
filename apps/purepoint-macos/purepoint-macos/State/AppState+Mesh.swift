@@ -162,10 +162,15 @@ extension AppState {
         await refreshMeshRoster()
     }
 
-    private func meshAdminReply(_ request: DaemonRequest) async -> DaemonResponse {
+    /// The local daemon's reply line to `request`; nil when it didn't answer.
+    private func meshAdminLine(_ request: DaemonRequest) async -> Data? {
         if let send = meshAdminSendForTesting { return await send(request) }
-        guard let line = try? await DaemonEndpoint.local.makeClient().sendRaw(request) else {
-            return .error(code: "", message: "This computer's PurePoint daemon didn't answer.")
+        return try? await DaemonEndpoint.local.makeClient().sendRaw(request)
+    }
+
+    private func meshAdminReply(_ request: DaemonRequest) async -> DaemonResponse {
+        guard let line = await meshAdminLine(request) else {
+            return .error(code: "", message: Self.meshDaemonSilent)
         }
         return DaemonClient.parse(line)
     }
@@ -174,6 +179,48 @@ extension AppState {
         Self.meshAdminFailure(await meshAdminReply(request))
     }
     #endif
+
+    nonisolated static let meshDaemonSilent = "This computer's PurePoint daemon didn't answer."
+
+    // MARK: - Phones and tablets (C46)
+
+    enum MeshInviteOutcome: Equatable {
+        case invite(MeshDeviceJoin.Invite)
+        case failure(String)
+    }
+
+    /// A new phone or tablet invite (C46), replacing the last one.
+    func meshDeviceInvite() async -> MeshInviteOutcome {
+        #if os(macOS)
+        guard let line = await meshAdminLine(.meshDeviceInvite) else { return .failure(Self.meshDaemonSilent) }
+        if let invite = MeshDeviceJoin.Invite.decode(line) { return .invite(invite) }
+        return .failure(Self.meshAdminFailure(DaemonClient.parse(line)) ?? Self.meshDaemonSilent)
+        #else
+        return .failure(Self.meshDaemonSilent)
+        #endif
+    }
+
+    /// On an admin: add a pending device with `preset` on `target` (C46, ruling 17). Nil when it
+    /// joined, else why not. The pending list follows the stream (ruling 31).
+    func meshApproveDevice(_ member: String, preset: MeshGrants.Preset, target: String) async -> String? {
+        #if os(macOS)
+        if let failure = await meshAdminRequest(.meshDeviceApprove(member: member, preset: preset, to: target)) {
+            return failure
+        }
+        await meshAdminDone()
+        #endif
+        return nil
+    }
+
+    /// On an admin: refuse a pending device (C46). Nil when refused, else why not; the pending list
+    /// follows the stream (ruling 31), not this reply.
+    func meshRefuseDevice(_ member: String) async -> String? {
+        #if os(macOS)
+        return await meshAdminRequest(.meshDeviceRefuse(member: member))
+        #else
+        return nil
+        #endif
+    }
 
     /// Why an admin request failed, in the errors table's words where it has them (the decode
     /// already says it as the C43 line); nil for any reply but an error.
@@ -184,14 +231,18 @@ extension AppState {
 
     // MARK: - Settings › Devices (C44)
 
-    private func applyMeshFrame(_ frame: MeshDeviceCatalog.StreamMessage?) {
+    /// One SubscribeMesh frame; nil when the stream ended, which clears what it showed.
+    func applyMeshFrame(_ frame: MeshDeviceCatalog.StreamMessage?) {
         guard let frame else {
             meshStreamLive = false
             meshEntries = [:]
+            meshPendingDevices = []
             return
         }
         meshStreamLive = true
         meshEntries = MeshDeviceCatalog.apply(frame, to: meshEntries)
+        let pending = MeshDeviceJoin.pending(after: frame, current: meshPendingDevices)
+        if pending != meshPendingDevices { meshPendingDevices = pending }
         if MeshMachines.rosterMayHaveChanged(
             frame, listed: Set(meshRoster.members.map(\.id)), policyVersion: meshRoster.policyVersion)
         {

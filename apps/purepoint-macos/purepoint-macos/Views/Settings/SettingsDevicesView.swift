@@ -201,6 +201,10 @@ private struct MeshDevicesGroup: View {
     @State private var removingMember: MeshDeviceCatalog.RosterMember?
     @State private var revoking: RevokingGrant?
     @State private var adminFailure: String?
+    /// C46: the invite sheet, and the pending join being approved or refused.
+    @State private var inviting = false
+    @State private var approving: MeshDeviceJoin.Row?
+    @State private var refusing: MeshDeviceJoin.Row?
 
     var body: some View {
         GroupBox {
@@ -215,6 +219,11 @@ private struct MeshDevicesGroup: View {
                     Text(adminFailure).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if admin.thisMember != nil {
+                    Button(MeshDeviceJoin.Text.addDevice) { inviting = true }
+                        .accessibilityIdentifier("devices-mesh-add-device")
+                }
+                pendingJoins
                 ForEach(warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -255,6 +264,27 @@ private struct MeshDevicesGroup: View {
         } message: { member in
             Text(MeshGrants.Text.named(MeshGrants.Text.removeMessage, member.name))
         }
+        .sheet(isPresented: $inviting) {
+            MeshInviteSheet { await appState.meshDeviceInvite() }
+        }
+        .sheet(item: $approving) { row in
+            MeshApproveSheet(row: row, targets: admin.targets(excluding: row.memberId)) { preset, target in
+                adminFailure = await appState.meshApproveDevice(row.memberId, preset: preset, target: target)
+            }
+        }
+        .confirmationDialog(
+            refusing.map { MeshDeviceJoin.Text.fill(MeshDeviceJoin.Text.refuseTitle, name: $0.name) } ?? "",
+            isPresented: Binding(get: { refusing != nil }, set: { if !$0 { refusing = nil } }),
+            presenting: refusing
+        ) { row in
+            Button(MeshDeviceJoin.Text.refuseConfirm, role: .destructive) {
+                refusing = nil
+                Task { adminFailure = await appState.meshRefuseDevice(row.memberId) }
+            }
+            Button("Cancel", role: .cancel) { refusing = nil }
+        } message: { row in
+            Text(MeshDeviceJoin.Text.fill(MeshDeviceJoin.Text.refuseMessage, name: row.name))
+        }
         .confirmationDialog(
             revoking.map { MeshGrants.Text.revoke($0.grant, member: $0.member).title } ?? "",
             isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
@@ -274,6 +304,43 @@ private struct MeshDevicesGroup: View {
     private struct RevokingGrant {
         let grant: MeshGrants.MemberGrant
         let member: String
+    }
+
+    /// The phone and tablet joins waiting for an admin (C46): Approve… and Refuse… on an admin.
+    @ViewBuilder private var pendingJoins: some View {
+        let rows = MeshDeviceJoin.rows(
+            appState.meshPendingDevices, thisMember: admin.thisMember, names: admin.names)
+        if !rows.isEmpty {
+            Divider()
+            Text(MeshDeviceJoin.Text.pendingHeader).font(.headline)
+            if !admin.isAdmin {
+                Text(MeshDeviceJoin.Text.pendingNotAdmin).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(rows) { row in
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "iphone").foregroundStyle(.secondary).frame(width: 20)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(row.name).lineLimit(1)
+                            Text(row.fingerprint).font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        Text(MeshDeviceJoin.Text.fill(MeshDeviceJoin.Text.usedAt, time: MeshDeviceJoin.time(row.at))
+                            + (row.via.map { " \u{00B7} " + MeshDeviceJoin.Text.fill(MeshDeviceJoin.Text.via, computer: $0) }
+                                ?? ""))
+                            .font(.caption).foregroundStyle(.secondary)
+                        if admin.isAdmin {
+                            HStack(spacing: 8) {
+                                Button(MeshDeviceJoin.Text.approve) { approving = row }
+                                Button(MeshDeviceJoin.Text.refuse, role: .destructive) { refusing = row }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("devices-mesh-pending-\(row.memberId)")
+            }
+        }
     }
 
     /// Under a member's row on an admin: its grants, then Grant… and Remove from Mesh….
@@ -379,9 +446,19 @@ struct MeshAdminActions {
 
     /// Every computer, then each roster computer other than the member.
     func targets(for member: MeshDeviceCatalog.RosterMember) -> [(id: String, name: String)] {
+        targets(excluding: member.id)
+    }
+
+    /// Every computer, then each roster computer still in the mesh other than `memberId`.
+    func targets(excluding memberId: String) -> [(id: String, name: String)] {
         [("*computers", MeshGrants.Text.everyComputer)]
-            + roster.members.filter { $0.kind == "computer" && $0.id != member.id && !roster.revoked.contains($0.id) }
+            + roster.members.filter { $0.kind == "computer" && $0.id != memberId && !roster.revoked.contains($0.id) }
             .map { ($0.id, $0.name) }
+    }
+
+    /// Each roster member's name, by ID.
+    var names: [String: String] {
+        Dictionary(roster.members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// "Control on Every computer", with its projects and end when it has them.
@@ -430,6 +507,97 @@ private struct MeshGrantSheet: View {
         }
         .padding(20)
         .frame(width: 400)
+    }
+}
+
+/// Add a phone or tablet (C46): this computer's single-use invite as a QR, until it expires.
+private struct MeshInviteSheet: View {
+    let makeInvite: () async -> AppState.MeshInviteOutcome
+    @Environment(\.dismiss) private var dismiss
+    @State private var outcome: AppState.MeshInviteOutcome?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Text(MeshDeviceJoin.Text.inviteTitle).font(.headline)
+            Text(MeshDeviceJoin.Text.inviteHelp).font(.callout).fixedSize(horizontal: false, vertical: true)
+            switch outcome {
+            case nil:
+                ProgressView()
+            case .failure(let message)?:
+                Text(message).foregroundStyle(.red).textSelection(.enabled)
+            case .invite(let invite)?:
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    if context.date.timeIntervalSince1970 >= TimeInterval(invite.expiresAt) {
+                        Text(MeshDeviceJoin.Text.inviteExpired)
+                    } else if let image = QRCodeImage.make(invite.payload) {
+                        Image(nsImage: image).interpolation(.none).resizable().frame(width: 240, height: 240)
+                            .padding(14).background(.white)
+                            .accessibilityLabel("Mesh invite QR code")
+                        Text(MeshDeviceJoin.Text.fill(
+                            MeshDeviceJoin.Text.inviteExpires, time: MeshDeviceJoin.time(invite.expiresAt)))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button(MeshDeviceJoin.Text.inviteNew) { Task { await load() } }
+                Button(MeshDeviceJoin.Text.inviteDone) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(20)
+        .frame(width: 380)
+        .task { await load() }
+    }
+
+    private func load() async {
+        outcome = nil
+        outcome = await makeInvite()
+    }
+}
+
+/// Approve a pending phone or tablet (C46): compare the fingerprint the phone shows (ruling 28),
+/// then pick a preset and where it applies (ruling 17).
+private struct MeshApproveSheet: View {
+    let row: MeshDeviceJoin.Row
+    let targets: [(id: String, name: String)]
+    let approve: (MeshGrants.Preset, String) async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var preset: MeshGrants.Preset = .view
+    @State private var target = "*computers"
+    @State private var sending = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(MeshDeviceJoin.Text.fill(MeshDeviceJoin.Text.approveTitle, name: row.name)).font(.headline)
+            Text(row.fingerprint).font(.system(.title2, design: .monospaced)).textSelection(.enabled)
+                .accessibilityIdentifier("mesh-approve-fingerprint")
+            Text(MeshDeviceJoin.Text.fill(
+                MeshDeviceJoin.Text.approveCompare, fingerprint: row.fingerprint, time: MeshDeviceJoin.time(row.at)))
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("", selection: $preset) {
+                ForEach(MeshGrants.Preset.allCases, id: \.self) { Text(MeshGrants.Text.preset($0)).tag($0) }
+            }
+            .pickerStyle(.radioGroup).labelsHidden()
+            Picker(MeshGrants.Text.grantTarget, selection: $target) {
+                ForEach(targets, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(MeshDeviceJoin.Text.approveConfirm) {
+                    sending = true
+                    Task {
+                        await approve(preset, target)
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.defaultAction).disabled(sending)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }
 #endif
