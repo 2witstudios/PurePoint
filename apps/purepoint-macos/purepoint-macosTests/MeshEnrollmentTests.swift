@@ -276,8 +276,6 @@ final class MeshRedialHintTests: XCTestCase {
     }
 
     func testGivenTheSharedFixtureShouldDeriveEachHint() throws {
-        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
-                          "the shared fixture is only readable from the source tree (simulator)")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
         let cases = try XCTUnwrap(object["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
