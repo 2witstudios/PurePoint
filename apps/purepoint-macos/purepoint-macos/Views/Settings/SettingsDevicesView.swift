@@ -18,6 +18,9 @@ private struct DevicesList: View {
     @ObservedObject var chat: PiChatModel
     @State private var showAdd = false
     @State private var removing: MachineState?
+    /// The SSH machine being enrolled, and the last enrolment or trust failure, by machine.
+    @State private var enrolling: UUID?
+    @State private var sshFailure: (machine: UUID, message: String)?
 
     private var catalog: DeviceCatalog {
         DeviceCatalog.build(
@@ -134,11 +137,48 @@ private struct DevicesList: View {
             }
         default:
             if let machine = appState.machines.first(where: { $0.id.uuidString.lowercased() == entry.id }) {
-                HStack(alignment: .top) {
-                    DeviceRowLabel(entry: entry, caption: machine.deviceStatus)
-                    Spacer()
-                    Button("Remove…", role: .destructive) { removing = machine }
+                sshRow(entry, machine)
+            }
+        }
+    }
+
+    /// An SSH computer (MESH-SSH): Enrol puts it in the mesh, where it is reached under the mesh
+    /// policy with SSH as one route; Trusted SSH forwards its daemon socket with full authority.
+    private func sshRow(_ entry: DeviceEntry, _ machine: MachineState) -> some View {
+        let id = machine.machine.id
+        let busy = enrolling == id
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top) {
+                DeviceRowLabel(entry: entry, caption: machine.deviceStatus)
+                Spacer()
+                if machine.machine.enrolledMemberId == nil && appState.meshRoster.isAdmin {
+                    Button(busy ? "Enrolling…" : "Enrol in mesh") {
+                        enrolling = id
+                        sshFailure = nil
+                        Task {
+                            if let failure = await appState.meshEnrolMachine(machine) {
+                                sshFailure = (id, failure)
+                            }
+                            enrolling = nil
+                        }
+                    }
+                    .disabled(busy)
+                    .accessibilityIdentifier("devices-enrol-\(machine.machine.name)")
                 }
+                Button("Remove…", role: .destructive) { removing = machine }
+            }
+            Toggle("Trusted SSH", isOn: Binding(
+                get: { machine.machine.trusted },
+                set: { on in
+                    if let failure = appState.setTrustedSSH(machine, on) { sshFailure = (id, failure) }
+                }
+            ))
+            .disabled(busy)
+            Text("Forwards this computer's PurePoint daemon over SSH with full authority, as if you were at it. "
+                 + "Without it, the computer is reached only through the mesh, under the mesh's access rules.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let failure = sshFailure, failure.machine == id {
+                Text(failure.message).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
         }
     }

@@ -12,20 +12,43 @@ nonisolated struct Machine: Identifiable, Hashable, Sendable, Codable {
     /// (C41); nil for an SSH machine. A mesh computer comes from the roster, never from
     /// `machines.json`, so it is not encoded.
     var meshMemberId: String?
+    /// The mesh member this SSH machine was enrolled as (`member_id`, MESH-SSH): it is that roster
+    /// computer, reached through the mesh, with SSH as one route (R14).
+    var enrolledMemberId: String?
+    /// Trusted SSH (`trusted`, D-H5): reach its daemon by a raw forward of the owner socket, with
+    /// full authority. Off unless set; an SSH machine that is neither trusted nor enrolled is not
+    /// connected.
+    var trusted: Bool
 
     /// A computer reached through the mesh rather than an SSH forward.
     var isMesh: Bool { meshMemberId != nil }
 
-    init(id: UUID = UUID(), name: String, sshHost: String, meshMemberId: String? = nil) {
+    /// Whether the app opens this machine's own SSH connection: trusted SSH on a Mac. The iPad
+    /// reaches every machine by its exec relay (MACH-009, MACH-020).
+    var usesSSHConnection: Bool {
+        #if os(macOS)
+        !isMesh && trusted
+        #else
+        !isMesh
+        #endif
+    }
+
+    init(
+        id: UUID = UUID(), name: String, sshHost: String, meshMemberId: String? = nil,
+        enrolledMemberId: String? = nil, trusted: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.sshHost = sshHost
         self.meshMemberId = meshMemberId
+        self.enrolledMemberId = enrolledMemberId
+        self.trusted = trusted
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name
+        case id, name, trusted
         case sshHost = "ssh_host"
+        case enrolledMemberId = "member_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -37,6 +60,8 @@ nonisolated struct Machine: Identifiable, Hashable, Sendable, Codable {
         self.id = id
         name = try container.decode(String.self, forKey: .name)
         sshHost = try container.decode(String.self, forKey: .sshHost)
+        enrolledMemberId = try container.decodeIfPresent(String.self, forKey: .enrolledMemberId)
+        trusted = try container.decodeIfPresent(Bool.self, forKey: .trusted) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -45,12 +70,16 @@ nonisolated struct Machine: Identifiable, Hashable, Sendable, Codable {
         try container.encode(id.uuidString.lowercased(), forKey: .id)
         try container.encode(name, forKey: .name)
         try container.encode(sshHost, forKey: .sshHost)
+        // As the CLI writes them: absent until set.
+        try container.encodeIfPresent(enrolledMemberId, forKey: .enrolledMemberId)
+        if trusted { try container.encode(true, forKey: .trusted) }
     }
 }
 
 nonisolated enum MachineRegistryError: LocalizedError, Equatable {
     case unsupportedVersion(Int)
     case invalidName(String)
+    case reservedName(String)
     case invalidHost(String)
     case duplicateName(String)
 
@@ -60,6 +89,8 @@ nonisolated enum MachineRegistryError: LocalizedError, Equatable {
             "Unsupported machine registry version \(version) (expected 1) — update PurePoint."
         case .invalidName:
             "Use 1–64 letters, digits, '.', '_' or '-', starting with a letter or digit."
+        case .reservedName(let name):
+            "\"\(name)\" always means this computer; pick another name."
         case .invalidHost:
             "Use an ~/.ssh/config alias or user@host[:port], without spaces."
         case .duplicateName(let name):
@@ -69,7 +100,7 @@ nonisolated enum MachineRegistryError: LocalizedError, Equatable {
 }
 
 /// `~/.pu/machines.json`, shared with the CLI (`crates/pu-core/src/machines.rs`):
-/// `{ "version": 1, "machines": [ { "id", "name", "ssh_host" } ] }`.
+/// `{ "version": 1, "machines": [ { "id", "name", "ssh_host", "member_id"?, "trusted"? } ] }`.
 nonisolated enum MachineRegistryStore {
     static let version = 1
 
@@ -144,6 +175,7 @@ nonisolated enum MachineRegistryStore {
     /// exist before the machine is saved.
     static func add(name: String, sshHost: String, id: UUID = UUID(), to machines: inout [Machine]) throws -> Machine {
         try validate(name: name)
+        if name == MachineAddress.local { throw MachineRegistryError.reservedName(name) }
         try validate(sshHost: sshHost)
         if let existing = machines.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             throw MachineRegistryError.duplicateName(existing.name)
@@ -160,6 +192,17 @@ nonisolated enum MachineRegistryStore {
             CharacterSet.alphanumerics.contains(first), first.isASCII,
             name.unicodeScalars.allSatisfy({ allowed.contains($0) })
         else { throw MachineRegistryError.invalidName(name) }
+    }
+
+    /// Record that the machine `id` is mesh member `memberID` (R14). Another machine holding that
+    /// ID loses it: one computer is one machine. Mirrors `MachineRegistry::set_member`.
+    static func setEnrolledMember(_ memberID: String, for id: UUID, in machines: inout [Machine]) {
+        for index in machines.indices where machines[index].enrolledMemberId == memberID {
+            machines[index].enrolledMemberId = nil
+        }
+        if let index = machines.firstIndex(where: { $0.id == id }) {
+            machines[index].enrolledMemberId = memberID
+        }
     }
 
     /// Passed to ssh as one argument, so it must not look like an option.

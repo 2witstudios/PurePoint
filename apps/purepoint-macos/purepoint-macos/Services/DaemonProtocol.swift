@@ -190,6 +190,8 @@ nonisolated enum DaemonRequest: Encodable {
     case meshGrant(MeshGrants.Grant)
     /// On an admin: revoke a member and re-sign the policy (C20).
     case meshRevoke(member: String)
+    /// On an admin: enrol the registered SSH machine `machine` into the mesh (MESH-SSH).
+    case meshJoinSSH(machine: String)
     /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
     case meshUngrant(MeshGrants.Ungrant)
     /// Show a phone or tablet invite (C46): a new single-use token for 5 minutes.
@@ -411,6 +413,9 @@ nonisolated enum DaemonRequest: Encodable {
         case .meshRevoke(let member):
             try container.encode("mesh_revoke", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
+        case .meshJoinSSH(let machine):
+            try container.encode("mesh_join_ssh", forKey: .key("type"))
+            try container.encode(machine, forKey: .key("machine"))
         case .meshDeviceInvite:
             try container.encode("mesh_device_invite", forKey: .key("type"))
         case .meshDeviceApprove(let member, let preset, let to):

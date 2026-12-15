@@ -16,28 +16,29 @@ extension AppState {
         #endif
     }
 
-    /// The sidebar's machines: an SSH machine whose daemon reported a listed mesh member's ID is
-    /// that computer, reached through the mesh instead (R14), so it is left out.
+    /// The sidebar's machines: an SSH machine enrolled as a listed mesh member is that computer,
+    /// reached through the mesh instead (R14), so it is left out.
     var sidebarMachines: [MachineState] {
         let members = Set(machines.compactMap(\.machine.meshMemberId))
         guard !members.isEmpty else { return machines }
-        var reported: [UUID: String] = [:]
-        for state in machines where !state.machine.isMesh {
-            if let id = state.reportedMachineId { reported[state.machine.id] = id }
-        }
-        let merged = MeshMachines.mergedSSHMachines(sshMachineIds: reported, meshMemberIds: members)
+        let merged = MeshMachines.mergedSSHMachines(sshMachineIds: enrolledMembers, meshMemberIds: members)
         return merged.isEmpty ? machines : machines.filter { !merged.contains($0.machine.id) }
     }
 
     /// The SSH machine merged into each mesh computer, by member ID (R14).
     var mergedSSHMachinesByMember: [String: MachineState] {
         let members = Set(machines.compactMap(\.machine.meshMemberId))
-        var reported: [UUID: String] = [:]
-        for state in machines where !state.machine.isMesh {
-            if let id = state.reportedMachineId { reported[state.machine.id] = id }
-        }
-        let ids = MeshMachines.mergedSSHMachinesByMember(sshMachineIds: reported, meshMemberIds: members)
+        let ids = MeshMachines.mergedSSHMachinesByMember(sshMachineIds: enrolledMembers, meshMemberIds: members)
         return ids.compactMapValues { id in machines.first { $0.machine.id == id } }
+    }
+
+    /// Each SSH machine's enrolled member ID (`machines.json` `member_id`).
+    private var enrolledMembers: [UUID: String] {
+        var enrolled: [UUID: String] = [:]
+        for state in machines where !state.machine.isMesh {
+            if let id = state.machine.enrolledMemberId { enrolled[state.machine.id] = id }
+        }
+        return enrolled
     }
 
     /// Read the roster and follow SubscribeMesh for as long as the app runs (C44, R18: one daemon
@@ -150,6 +151,35 @@ extension AppState {
         if let failure = await meshAdminRequest(.meshRevoke(member: member)) { return failure }
         await meshAdminDone()
         #endif
+        return nil
+    }
+
+    /// On an admin: enrol the SSH machine into the mesh (MESH-SSH). The daemon logs in over SSH,
+    /// signs the machine's own join request and records its member ID in `machines.json`, which
+    /// the watcher reloads: the machine then shows as its mesh computer (R14). Nil on success,
+    /// else why not.
+    func meshEnrolMachine(_ machine: MachineState) async -> String? {
+        #if os(macOS)
+        if let failure = await meshAdminRequest(.meshJoinSSH(machine: machine.machine.name)) { return failure }
+        await meshAdminDone()
+        reloadMachines()
+        #endif
+        return nil
+    }
+
+    /// Turn Trusted SSH on or off for an SSH machine (D-H5): on, the app forwards its daemon's
+    /// owner socket, with full authority; off, it is reached only through the mesh. Nil on
+    /// success, else why not.
+    func setTrustedSSH(_ machine: MachineState, _ trusted: Bool) -> String? {
+        let id = machine.machine.id
+        do {
+            try MachineRegistryStore.update { machines in
+                if let index = machines.firstIndex(where: { $0.id == id }) { machines[index].trusted = trusted }
+            }
+        } catch {
+            return error.localizedDescription
+        }
+        reloadMachines()
         return nil
     }
 
@@ -278,12 +308,12 @@ extension AppState {
     }
 
     /// Settings › Devices' mesh rows: the roster, the stream's entries, and the SSH machines
-    /// merged by the machine ID their daemons reported.
+    /// merged by the member ID they were enrolled as (R14).
     var meshCatalog: MeshDeviceCatalog.Catalog {
         let ssh = machines.filter { !$0.machine.isMesh }.map {
             MeshDeviceCatalog.SSHMachine(
                 id: $0.id.uuidString.lowercased(), name: $0.machine.name, host: $0.machine.sshHost,
-                machineId: $0.reportedMachineId)
+                machineId: $0.machine.enrolledMemberId)
         }
         return MeshDeviceCatalog.build(
             thisMember: meshRoster.thisMember, thisName: localMachineName, roster: meshRoster.members, ssh: ssh,
