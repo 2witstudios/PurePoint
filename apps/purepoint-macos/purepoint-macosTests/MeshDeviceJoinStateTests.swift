@@ -62,6 +62,22 @@ struct MeshDeviceJoinStateTests {
         #expect(await app.meshDeviceInvite() == .failure("This computer's PurePoint daemon didn't answer."))
     }
 
+    @Test func givenNewCodeBeforeTheLastAnswerLandsShouldShowOnlyTheLatestInvite() async {
+        // Each invite replaces the daemon's last one: an older answer landing late is a dead code.
+        var waiting: [CheckedContinuation<AppState.MeshInviteOutcome, Never>] = []
+        let loader = AppState.MeshInviteLoader { await withCheckedContinuation { waiting.append($0) } }
+        let first = Task { await loader.load() }
+        while waiting.count < 1 { await Task.yield() }
+        let second = Task { await loader.load() }
+        while waiting.count < 2 { await Task.yield() }
+        let newer = MeshDeviceJoin.Invite(payload: "B", expiresAt: 1_900_000_600)
+        waiting[1].resume(returning: .invite(newer))
+        await second.value
+        waiting[0].resume(returning: .invite(.init(payload: "A", expiresAt: 1_900_000_300)))
+        await first.value
+        #expect(loader.outcome == .invite(newer))
+    }
+
     @Test func givenApproveShouldSendThePresetAndTargetThenReadTheRosterAgain() async {
         let app = app()
         app.applyMeshFrame(.pending([Self.ipad]))

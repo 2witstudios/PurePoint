@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// The mesh's computers as machines (C41) and Settings › Devices over SubscribeMesh (C44), followed
 /// for the app's lifetime.
@@ -187,6 +188,29 @@ extension AppState {
     enum MeshInviteOutcome: Equatable {
         case invite(MeshDeviceJoin.Invite)
         case failure(String)
+    }
+
+    /// The invite sheet's code. Each new invite replaces the daemon's last one, so only the answer
+    /// to the latest request is shown: an older one landing after it is a code the daemon no longer
+    /// accepts (New code clicked before the first answer, or twice quickly).
+    @MainActor @Observable final class MeshInviteLoader {
+        /// Nil while the latest request waits.
+        private(set) var outcome: MeshInviteOutcome?
+        @ObservationIgnored private var latest = 0
+        @ObservationIgnored private let makeInvite: () async -> MeshInviteOutcome
+
+        init(_ makeInvite: @escaping () async -> MeshInviteOutcome) {
+            self.makeInvite = makeInvite
+        }
+
+        func load() async {
+            latest += 1
+            let request = latest
+            outcome = nil
+            let answer = await makeInvite()
+            guard request == latest else { return }
+            outcome = answer
+        }
     }
 
     /// A new phone or tablet invite (C46), replacing the last one.

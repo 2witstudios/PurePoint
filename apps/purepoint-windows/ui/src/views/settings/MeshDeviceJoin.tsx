@@ -39,23 +39,26 @@ export function MeshInviteSheet({
   const [failure, setFailure] = useState<string | null>(null);
   const [nowSeconds, setNowSeconds] = useState(now);
 
-  // Each answer replaces what is shown; one that lands after the sheet closed is dropped.
+  // Each new invite replaces the daemon's last one, so only the answer to the latest request is
+  // shown: an older one landing after it is a code the daemon no longer accepts. One that lands
+  // after the sheet closed is dropped too.
   const open = useRef(true);
-  const fetchInvite = useCallback(
-    () =>
-      invite().then((answer) => {
-        if (!open.current) return;
-        if ('payload' in answer) {
-          setShown(answer);
-          setFailure(null);
-        } else {
-          setShown(null);
-          setFailure(answer.message);
-        }
-        setNowSeconds(now());
-      }),
-    [invite, now],
-  );
+  const latest = useRef(0);
+  const fetchInvite = useCallback(() => {
+    latest.current += 1;
+    const request = latest.current;
+    return invite().then((answer) => {
+      if (!open.current || request !== latest.current) return;
+      if ('payload' in answer) {
+        setShown(answer);
+        setFailure(null);
+      } else {
+        setShown(null);
+        setFailure(answer.message);
+      }
+      setNowSeconds(now());
+    });
+  }, [invite, now]);
 
   useEffect(() => {
     open.current = true;

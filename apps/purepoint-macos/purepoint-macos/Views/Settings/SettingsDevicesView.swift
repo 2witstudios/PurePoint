@@ -512,15 +512,18 @@ private struct MeshGrantSheet: View {
 
 /// Add a phone or tablet (C46): this computer's single-use invite as a QR, until it expires.
 private struct MeshInviteSheet: View {
-    let makeInvite: () async -> AppState.MeshInviteOutcome
+    @State private var loader: AppState.MeshInviteLoader
     @Environment(\.dismiss) private var dismiss
-    @State private var outcome: AppState.MeshInviteOutcome?
+
+    init(makeInvite: @escaping () async -> AppState.MeshInviteOutcome) {
+        _loader = State(initialValue: AppState.MeshInviteLoader(makeInvite))
+    }
 
     var body: some View {
         VStack(spacing: 14) {
             Text(MeshDeviceJoin.Text.inviteTitle).font(.headline)
             Text(MeshDeviceJoin.Text.inviteHelp).font(.callout).fixedSize(horizontal: false, vertical: true)
-            switch outcome {
+            switch loader.outcome {
             case nil:
                 ProgressView()
             case .failure(let message)?:
@@ -541,19 +544,14 @@ private struct MeshInviteSheet: View {
             }
             HStack {
                 Spacer()
-                Button(MeshDeviceJoin.Text.inviteNew) { Task { await load() } }
+                Button(MeshDeviceJoin.Text.inviteNew) { Task { await loader.load() } }
                 Button(MeshDeviceJoin.Text.inviteDone) { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
         .multilineTextAlignment(.center)
         .padding(20)
         .frame(width: 380)
-        .task { await load() }
-    }
-
-    private func load() async {
-        outcome = nil
-        outcome = await makeInvite()
+        .task { await loader.load() }
     }
 }
 

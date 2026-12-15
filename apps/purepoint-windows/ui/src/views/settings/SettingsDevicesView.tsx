@@ -172,9 +172,12 @@ export function SettingsDevicesView({
           member.kind === 'computer' && member.id !== except && !roster?.revoked.has(member.id),
       )
       .map((member) => ({ id: member.id, name: member.name }));
-  // A device decision's refusal, as the other admin actions show theirs.
-  const showRefusal = (refusal: DaemonRefusal | null, name: string) => {
-    if (refusal !== null) setAdminError(refusalMessage(refusal, name, mesh.roster));
+  const thisName = pg.hostLabel ?? 'This PC';
+  // A device decision's refusal, as the other admin actions show theirs. The computer it names is
+  // the one holding the join (`via`, else this one), never the device: a holder that can't be
+  // reached answers with no detail, so the name given is the one the line says.
+  const showRefusal = (refusal: DaemonRefusal | null, row: PendingRow) => {
+    if (refusal !== null) setAdminError(refusalMessage(refusal, row.via ?? thisName, mesh.roster));
   };
   // Send, then read the roster again; a refusal reads as the mesh-errors table says, else as sent.
   const runAdmin = (requests: readonly MeshAdminRequest[], name: string) => {
@@ -234,7 +237,7 @@ export function SettingsDevicesView({
       ? null
       : buildMeshDeviceCatalog({
           thisMember: roster.thisMember,
-          thisName: pg.hostLabel ?? 'This PC',
+          thisName,
           roster: roster.members,
           ssh: sshMachines.map((machine) => ({
             id: machine.machine.id,
@@ -535,10 +538,10 @@ export function SettingsDevicesView({
           row={approving}
           targets={computerTargets(null)}
           onApprove={(preset, target) => {
-            const { memberId, name } = approving;
+            const row = approving;
             setApproving(null);
-            void mesh.approveDevice(memberId, preset, target).then((refusal) => {
-              showRefusal(refusal, name);
+            void mesh.approveDevice(row.memberId, preset, target).then((refusal) => {
+              showRefusal(refusal, row);
             });
           }}
           onCancel={() => {
@@ -554,10 +557,10 @@ export function SettingsDevicesView({
             confirmTitle: MESH_DEVICE_JOIN_TEXTS.refuseConfirm,
           }}
           onConfirm={() => {
-            const { memberId, name } = refusing;
+            const row = refusing;
             setRefusing(null);
-            void mesh.refuseDevice(memberId).then((refusal) => {
-              showRefusal(refusal, name);
+            void mesh.refuseDevice(row.memberId).then((refusal) => {
+              showRefusal(refusal, row);
             });
           }}
           onCancel={() => {

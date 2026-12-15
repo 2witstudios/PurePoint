@@ -682,6 +682,36 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       expect(screen.queryByTestId('devices-mesh-invite-expired')).toBeNull();
     });
 
+    it('given New code before the last answer lands, should show only the latest invite', async () => {
+      // Each invite replaces the daemon's last one: an older answer landing late is a dead code.
+      const answers: ((invite: { payload: string; expiresAt: number }) => void)[] = [];
+      const invite = vi.fn(
+        () =>
+          new Promise<{ payload: string; expiresAt: number }>((resolve) => {
+            answers.push(resolve);
+          }),
+      );
+      render(<MeshInviteSheet invite={invite} onDone={() => undefined} now={() => USED} />);
+      await waitFor(() => {
+        expect(answers).toHaveLength(1);
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'New code' }));
+      await waitFor(() => {
+        expect(answers).toHaveLength(2);
+      });
+      await act(async () => {
+        answers[1]?.({ payload: 'B', expiresAt: EXPIRES + 600 });
+        await Promise.resolve();
+      });
+      await act(async () => {
+        answers[0]?.({ payload: 'A', expiresAt: EXPIRES });
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('devices-mesh-invite-expires')).toHaveTextContent(
+        `Expires at ${localTime(EXPIRES + 600)}`,
+      );
+    });
+
     it('given waiting joins, should list each with its fingerprint, when its invite was used and via', async () => {
       const mesh = joinsFollower(true);
       await withJoins(mesh);
@@ -777,6 +807,27 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       expect(await screen.findByTestId('devices-mesh-admin-error')).toHaveTextContent(
         'the invite expired',
       );
+    });
+
+    it('given the computer holding a join is unreachable, should name that computer, not the device', async () => {
+      // A holder that can't be reached answers with no detail (PeerError::into_response).
+      const mesh = joinsFollower(true, () =>
+        Promise.resolve({
+          type: 'error',
+          code: 'PEER_UNREACHABLE',
+          message: 'no route',
+        } as Response),
+      );
+      await withJoins(mesh);
+      fireEvent.click(screen.getByRole('button', { name: 'Approve… iPad' }));
+      fireEvent.click(
+        within(screen.getByRole('dialog', { name: 'Add iPad to the mesh?' })).getByRole('button', {
+          name: 'Approve',
+        }),
+      );
+      const error = await screen.findByTestId('devices-mesh-admin-error');
+      expect(error).toHaveTextContent("Can't reach studio");
+      expect(error).not.toHaveTextContent('iPad');
     });
 
     it('given a computer that is not an admin, should list the joins with no buttons and say who approves', async () => {
