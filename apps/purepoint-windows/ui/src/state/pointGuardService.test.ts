@@ -7,14 +7,7 @@ import type {
   PointGuardBackend,
   PointGuardSnapshot,
 } from '../services/pointguard';
-import {
-  lanNeedsRestart,
-  phoneAccessLevel,
-  phoneAccessSteps,
-  phoneAccessSummary,
-  phoneReachabilityMessage,
-  PointGuardServiceState,
-} from './pointGuardService';
+import { lanNeedsRestart, PointGuardServiceState } from './pointGuardService';
 
 const STOPPED: PointGuardSnapshot = {
   phase: 'Stopped',
@@ -102,8 +95,6 @@ function standard(extra: Handler = () => ({})): Handler {
         return STATUS;
       case 'providers':
         return { providers: [{ id: 'anthropic', name: 'Anthropic' }] };
-      case 'devices.list':
-        return { devices: [{ deviceId: 'd1', terminals: 'view', workspaceManagement: true }] };
       default:
         return extra(operation, fields);
     }
@@ -130,61 +121,13 @@ async function readyState(handler: Handler, options = {}) {
   return { state, fake, connections, disconnects: () => disconnects };
 }
 
-describe('PointGuardPhoneAccess', () => {
-  it('maps stored grants to one level', () => {
-    expect(phoneAccessLevel('control', true)).toBe('full');
-    expect(phoneAccessLevel('control', false)).toBe('terminals');
-    expect(phoneAccessLevel('view', true)).toBe('view');
-    expect(phoneAccessLevel('nope', false)).toBe('off');
-  });
-
-  it('orders writes so workspace management never outlives Control', () => {
-    expect(phoneAccessSteps('control', true, 'view')).toEqual([
-      { kind: 'workspaceManagement', allowed: false },
-      { kind: 'terminals', terminals: 'view' },
-    ]);
-    expect(phoneAccessSteps('off', false, 'full')).toEqual([
-      { kind: 'terminals', terminals: 'control' },
-      { kind: 'workspaceManagement', allowed: true },
-    ]);
-    // A legacy management grant hidden under View is still cleared.
-    expect(phoneAccessSteps('view', true, 'view')).toEqual([
-      { kind: 'workspaceManagement', allowed: false },
-    ]);
-    expect(phoneAccessSteps('control', true, 'full')).toEqual([]);
-  });
-
-  it('describes grants for this PC', () => {
-    expect(phoneAccessSummary('control', true)).toContain('on this PC');
-    expect(phoneAccessSummary('off', false)).toBe(
-      'No access to agents, terminals or Point Guard chat.',
-    );
-  });
-});
-
-// DevicesTests.swift (PointGuardPhoneNetwork): restart and reachability rules.
+// DevicesTests.swift (PointGuardPhoneNetwork): the restart rule.
 describe('PointGuardPhoneNetwork', () => {
   it('testChangingAllowPhonesRestartsOnlyWhenTheRunningLaunchUsedTheOtherValue', () => {
     expect(lanNeedsRestart(null, false)).toBe(false);
     expect(lanNeedsRestart(true, true)).toBe(false);
     expect(lanNeedsRestart(true, false)).toBe(true);
     expect(lanNeedsRestart(false, true)).toBe(true);
-  });
-
-  it('testReachabilityMentionsTailscaleOnlyWhenTailnetOnly', () => {
-    const base = { ready: true, endpoints: [] as string[], recovery: null, allowsLAN: true };
-    expect(phoneReachabilityMessage({ ...base, ready: false })).toBeNull();
-    expect(
-      phoneReachabilityMessage({ ...base, endpoints: ['wss://192.168.1.20:8787/v1'] }),
-    ).toBeNull();
-    expect(phoneReachabilityMessage({ ...base, recovery: 'Port busy. Restart.' })).toBe(
-      'Port busy. Restart.',
-    );
-    expect(phoneReachabilityMessage(base)).toContain('No Wi-Fi or wired network address');
-    expect(phoneReachabilityMessage(base)).not.toContain('Mac');
-    const off = phoneReachabilityMessage({ ...base, allowsLAN: false });
-    expect(off).toContain('Phones on this network are turned off');
-    expect(off).toContain('Tailscale');
   });
 });
 
@@ -202,9 +145,8 @@ describe('PointGuardServiceState', () => {
     expect(s.remoteRecovery).toBe('Connect Tailscale. Then restart.');
     expect(s.remoteEndpoint).toBe('wss://100.100.1.2:8787/v1');
     expect(s.providers).toHaveLength(1);
-    expect(s.devices).toHaveLength(1);
     expect(connections).toEqual([{ endpoint: 'ws://127.0.0.1:1/v1', clientId: 'c' }]);
-    expect(fake.sent.map((r) => r.operation)).toEqual(['status', 'providers', 'devices.list']);
+    expect(fake.sent.map((r) => r.operation)).toEqual(['status', 'providers']);
   });
 
   it('shows backend errors and refuses requests while stopped', async () => {
@@ -262,106 +204,6 @@ describe('PointGuardServiceState', () => {
     expect(fake.sent.filter((r) => r.operation === 'auth.cancel')).toHaveLength(2);
   });
 
-  it('pairs a phone only on the actual tailnet endpoint and revokes a replaced code', async () => {
-    let n = 0;
-    const { state, fake } = await readyState(
-      standard((operation) => {
-        if (operation === 'pairing.create') return { enrollmentId: `e${String(++n)}`, code: 'x' };
-        if (operation === 'pairing.status') return { status: 'consumed' };
-        return {};
-      }),
-    );
-    await state.createPairingCode();
-    expect(state.store.getState().enrollmentStatus).toBe('pending');
-    expect(fake.sent.at(-1)).toEqual({
-      operation: 'pairing.create',
-      fields: {},
-    });
-    await state.createPairingCode();
-    expect(fake.sent.map((r) => r.operation)).toContain('pairing.revoke');
-    await state.refreshEnrollment();
-    expect(state.store.getState().enrollmentStatus).toBe('consumed');
-    await state.closeEnrollment();
-    expect(state.store.getState().enrollment).toBeNull();
-  });
-
-  it('given a pairing code, should poll its status only until it expires', async () => {
-    let clock = 1_000_000;
-    const { state, fake } = await readyState(
-      standard((operation) => {
-        if (operation === 'pairing.create')
-          return { enrollmentId: 'e1', code: 'x', expiresAt: clock + 2500 };
-        if (operation === 'pairing.status') {
-          clock += 1000;
-          return { status: 'pending' };
-        }
-        return {};
-      }),
-    );
-    await state.createPairingCode();
-    await state.pollEnrollment(
-      () => false,
-      0,
-      () => clock,
-    );
-    // Asked at +0, +1000 and +2000 (each answer moves the clock on); then the code has expired.
-    expect(fake.sent.filter((r) => r.operation === 'pairing.status')).toHaveLength(3);
-    expect(state.store.getState().enrollmentStatus).toBe('pending');
-    const before = fake.sent.length;
-    await state.pollEnrollment(
-      () => false,
-      0,
-      () => clock,
-    );
-    expect(fake.sent.length).toBe(before);
-  });
-
-  it('given a cancelled or consumed poll, should stop asking', async () => {
-    const { state, fake } = await readyState(
-      standard((operation) => {
-        if (operation === 'pairing.create')
-          return { enrollmentId: 'e1', code: 'x', expiresAt: Date.now() + 60_000 };
-        if (operation === 'pairing.status') return { status: 'consumed' };
-        return {};
-      }),
-    );
-    await state.createPairingCode();
-    await state.pollEnrollment(() => true, 0);
-    expect(fake.sent.filter((r) => r.operation === 'pairing.status')).toHaveLength(0);
-    await state.pollEnrollment(() => false, 0);
-    expect(fake.sent.filter((r) => r.operation === 'pairing.status')).toHaveLength(1);
-    expect(state.store.getState().enrollmentStatus).toBe('consumed');
-  });
-
-  it('lets the runtime choose the routes even before an address is advertised', async () => {
-    const fake = fakeBackend(standard());
-    const state = new PointGuardServiceState({ backend: fake.backend });
-    await state.attach();
-    fake.emit(ready('run-1', null));
-    await state.createPairingCode();
-    expect(fake.sent.find((r) => r.operation === 'pairing.create')).toEqual({
-      operation: 'pairing.create',
-      fields: {},
-    });
-  });
-
-  it('changes device access in order and holds the row while it runs', async () => {
-    const { state, fake } = await readyState(standard());
-    const pending = state.setAccess('d1', 'full');
-    expect(state.store.getState().deviceUpdates.has('d1')).toBe(true);
-    await state.setAccess('d1', 'off'); // ignored while d1 is updating
-    await pending;
-    expect(state.store.getState().deviceUpdates.has('d1')).toBe(false);
-    const writes = fake.sent.filter(
-      (r) => r.operation.startsWith('devices.') && r.operation !== 'devices.list',
-    );
-    expect(writes).toEqual([
-      { operation: 'devices.terminals', fields: { deviceId: 'd1', terminals: 'control' } },
-    ]);
-    await state.revokeDevice('d1');
-    expect(fake.sent.some((r) => r.operation === 'devices.revoke')).toBe(true);
-  });
-
   it('applies a folder now when ready and to the next launch when stopped', async () => {
     const { state, fake } = await readyState(standard());
     await state.configure('C:\\other');
@@ -383,14 +225,9 @@ describe('PointGuardServiceState', () => {
   });
 
   it('resets the run state when the owned runtime exits or is replaced', async () => {
-    const { state, fake, disconnects } = await readyState(
-      standard((operation) => (operation === 'pairing.create' ? { enrollmentId: 'e1' } : {})),
-    );
-    await state.createPairingCode();
-    expect(state.store.getState().enrollment).not.toBeNull();
+    const { state, fake, disconnects } = await readyState(standard());
     fake.emit({ ...STOPPED, phase: 'Point Guard stopped', error: 'Point Guard exited (7).' });
     const s = state.store.getState();
-    expect(s.enrollment).toBeNull();
     expect(s.activeCwd).toBe('');
     expect(s.ready).toBe(false);
     expect(s.error).toBe('Point Guard exited (7).');
@@ -407,16 +244,6 @@ describe('PointGuardServiceState', () => {
     expect(fake.mocks.restart).not.toHaveBeenCalled();
     await state.restart(false);
     expect(fake.mocks.restart).toHaveBeenCalledWith(undefined);
-  });
-
-  it('reads every route from the bridge status and drops them when the run ends', async () => {
-    const routes = ['wss://studio.local:8787/v1', 'wss://100.100.1.2:8787/v1'];
-    const { state, fake } = await readyState((operation, fields) =>
-      operation === 'status' ? { ...STATUS, endpoints: routes } : standard()(operation, fields),
-    );
-    expect(state.store.getState().endpoints).toEqual(routes);
-    fake.emit(STOPPED);
-    expect(state.store.getState().endpoints).toEqual([]);
   });
 
   it('given LAN changed while running idle, should save it and restart once', async () => {
@@ -484,7 +311,7 @@ describe('PointGuardServiceState', () => {
     expect(state.store.getState().restartRequired).toBe(false);
   });
 
-  it('given overlapping refreshes finishing out of order, should keep the newest routes', async () => {
+  it('given overlapping refreshes finishing out of order, should keep the newest status', async () => {
     const answers: ((value: JsonValue) => void)[] = [];
     let hold = false;
     const { state } = await readyState((operation, fields) =>
@@ -496,11 +323,11 @@ describe('PointGuardServiceState', () => {
     const older = state.refresh();
     const newer = state.refresh();
     await flush();
-    answers[1]?.({ ...STATUS, endpoints: ['wss://new.local:8787/v1'] });
+    answers[1]?.({ ...STATUS, hostLabel: 'New' });
     await newer;
-    answers[0]?.({ ...STATUS, endpoints: ['wss://old.local:8787/v1'] });
+    answers[0]?.({ ...STATUS, hostLabel: 'Old' });
     await older;
-    expect(state.store.getState().endpoints).toEqual(['wss://new.local:8787/v1']);
+    expect(state.store.getState().hostLabel).toBe('New');
   });
 
   it('testAllowPhonesOnThisNetworkDefaultsOnAndPersists: given no running bridge, should save LAN for the next start without restarting', async () => {

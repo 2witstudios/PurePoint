@@ -1,6 +1,6 @@
 // Settings › Point Guard (WIN-8.11, WIN-9.5). The Mac pane is `PointGuardSetupView` (providers,
-// model, working folder, Allow phones on this network): agent options only; devices and their
-// access are in Settings › Devices (LANP-12/13, LANP-15), which `onOpenDevices` opens. Given the
+// model, working folder): agent options only; devices and their access are in Settings › Devices
+// (mesh only, C47), which `onOpenDevices` opens. Given the
 // app's chat, this pane hosts it (WIN-9.5) beside what Windows adds:
 // - the owned runtime's connection status, with Start / Stop / Restart (state/pointGuardService.ts);
 // - importing a pairing (a pasted pairing code, or an address and secret) through the

@@ -76,11 +76,7 @@ export function SettingsView({
         <QuietScrollLayer axis="y" />
         {section === 'general' && <SettingsGeneralView app={app} />}
         {section === 'devices' && (
-          <SettingsDevicesView
-            app={app}
-            service={pointGuardSessionFor(app).service}
-            chat={pointGuardSessionFor(app).chat}
-          />
+          <SettingsDevicesView app={app} service={pointGuardSessionFor(app).service} />
         )}
         {section === 'pointGuard' && (
           <SettingsPointGuardView

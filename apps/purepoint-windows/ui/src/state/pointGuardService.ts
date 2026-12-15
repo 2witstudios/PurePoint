@@ -1,7 +1,8 @@
 // Port of apps/purepoint-macos/purepoint-macos/State/PointGuardServiceModel.swift (WIN-9.3).
 //
-// The setup side of Point Guard: providers and sign-in, model choice, the working folder,
-// phone pairing and paired devices, all as owner admin requests to the app-owned bridge.
+// The setup side of Point Guard: providers and sign-in, model choice and the working folder, all
+// as owner admin requests to the app-owned bridge. Phones and tablets are mesh devices (C46);
+// LANP phone pairing and paired devices are gone (C47).
 // The process side (launch, readiness, stop, the Quit wait) lives in the backend
 // (`src-tauri/src/pointguard/service.rs`); this state mirrors its `pointguard-state`
 // snapshots and resets everything tied to a run when the owned runtime exits, as the
@@ -34,29 +35,18 @@ export interface PointGuardServiceFields {
   readonly layout: PointGuardLayout | null;
   readonly providers: readonly JsonValue[];
   readonly auth: JsonValue;
-  readonly enrollment: JsonValue;
-  readonly devices: readonly JsonValue[];
-  /** Devices with an access change or revoke in flight; their row stays disabled until it lands. */
-  readonly deviceUpdates: ReadonlySet<string>;
   readonly restartRequired: boolean;
   /** A saved "Allow phones on this network" the running bridge has not picked up yet. */
   readonly lanRestartPending: boolean;
   readonly hasPendingAuthCleanup: boolean;
-  readonly hasPendingEnrollmentCleanup: boolean;
   readonly cwd: string;
   /** The owned Pi process's folder; a saved configuration change applies only after restart. */
   readonly activeCwd: string;
   readonly selectedProvider: string;
   readonly selectedModel: string;
-  readonly enrollmentStatus: string;
   readonly remoteRecovery: string | null;
   readonly remoteEndpoint: string | null;
-  /**
-   * Every route phones and tablets can reach this PC on, as the bridge reports them (`.local`
-   * name, LAN addresses, then tailnet). Empty when nothing listens.
-   */
-  readonly endpoints: readonly string[];
-  /** This PC's name as the bridge shows it to phones (`hostLabel`), once ready. */
+  /** This PC's name as the bridge reports it (`hostLabel`), once ready. */
   readonly hostLabel: string | null;
   /** "Allow phones on this network" (LANP-7). Read at each launch of the bridge. */
   readonly allowsLAN: boolean;
@@ -70,21 +60,15 @@ const INITIAL: PointGuardServiceFields = {
   layout: null,
   providers: [],
   auth: null,
-  enrollment: null,
-  devices: [],
-  deviceUpdates: new Set(),
   restartRequired: false,
   lanRestartPending: false,
   hasPendingAuthCleanup: false,
-  hasPendingEnrollmentCleanup: false,
   cwd: '',
   activeCwd: '',
   selectedProvider: '',
   selectedModel: '',
-  enrollmentStatus: '',
   remoteRecovery: null,
   remoteEndpoint: null,
-  endpoints: [],
   hostLabel: null,
   allowsLAN: true,
 };
@@ -108,116 +92,13 @@ export function values(value: JsonValue | undefined): JsonValue[] {
   return Array.isArray(value) ? value : [];
 }
 
-/** The array's string elements, or none. */
-export function strings(value: JsonValue | undefined): string[] {
-  return values(value).filter((item): item is string => typeof item === 'string');
-}
-
 function describeError(error: unknown): string {
   if (typeof error === 'string') return error;
   if (error instanceof Error) return error.message;
   return String(error);
 }
 
-// MARK: - Phone access (the Swift PointGuardPhoneAccess)
-
-/** The device grants as one choice. New devices pair with full access. */
-export type PhoneAccessLevel = 'full' | 'terminals' | 'view' | 'off';
-export const PHONE_ACCESS_LEVELS: readonly PhoneAccessLevel[] = [
-  'full',
-  'terminals',
-  'view',
-  'off',
-];
-
-export function phoneAccessLevel(
-  terminals: string,
-  workspaceManagement: boolean,
-): PhoneAccessLevel {
-  switch (terminals) {
-    case 'control':
-      return workspaceManagement ? 'full' : 'terminals';
-    case 'view':
-      return 'view';
-    default:
-      return 'off';
-  }
-}
-
-export function levelTerminals(level: PhoneAccessLevel): string {
-  return level === 'full' || level === 'terminals' ? 'control' : level;
-}
-
-export function levelWorkspaceManagement(level: PhoneAccessLevel): boolean {
-  return level === 'full';
-}
-
-export function levelTitle(level: PhoneAccessLevel): string {
-  return {
-    full: 'Full access',
-    terminals: 'Terminals only',
-    view: 'View only',
-    off: 'No access',
-  }[level];
-}
-
-export type PhoneAccessStep =
-  { kind: 'workspaceManagement'; allowed: boolean } | { kind: 'terminals'; terminals: string };
-
-/**
- * The grant writes that move a device's stored grants to `level`. Works from the raw stored
- * values, so a legacy management grant hidden under View or Off is still cleared. Workspace
- * management requires Control, so it is dropped before terminals change and added after.
- */
-export function phoneAccessSteps(
-  terminals: string,
-  workspaceManagement: boolean,
-  level: PhoneAccessLevel,
-): PhoneAccessStep[] {
-  const steps: PhoneAccessStep[] = [];
-  const wanted = levelWorkspaceManagement(level);
-  if (workspaceManagement && !wanted) steps.push({ kind: 'workspaceManagement', allowed: false });
-  if (terminals !== levelTerminals(level))
-    steps.push({ kind: 'terminals', terminals: levelTerminals(level) });
-  if (!workspaceManagement && wanted) steps.push({ kind: 'workspaceManagement', allowed: true });
-  return steps;
-}
-
-export function phoneAccessSummary(terminals: string, workspaceManagement: boolean): string {
-  if (terminals === 'control' && workspaceManagement)
-    return 'Full control: agents, terminals, workspaces and chatting with Point Guard, which can run commands and manage agents on this PC.';
-  if (terminals === 'control')
-    return 'Controls agent terminals and reads Point Guard chat. Sending to Point Guard also needs Workspace management.';
-  if (terminals === 'view')
-    return 'Views agents and terminals and reads Point Guard chat. Cannot type, manage workspaces or send to Point Guard.';
-  return 'No access to agents, terminals or Point Guard chat.';
-}
-
 // MARK: - Phone network (the Swift PointGuardPhoneNetwork)
-
-/**
- * Why phones and tablets cannot reach this PC right now, or null when they can (or the bridge has
- * not reported yet). The bridge's own recovery wins; without one, LAN off and no tailnet is the
- * only case that mentions Tailscale.
- */
-export function phoneReachabilityMessage({
-  ready,
-  endpoints,
-  recovery,
-  allowsLAN,
-}: {
-  ready: boolean;
-  endpoints: readonly string[];
-  recovery: string | null;
-  allowsLAN: boolean;
-}): string | null {
-  if (!ready) return null;
-  if (recovery !== null && recovery !== '') return recovery;
-  if (endpoints.length > 0) return null;
-  return allowsLAN
-    ? 'No Wi-Fi or wired network address is available on this PC. Join a network or connect Tailscale; phone access starts automatically.'
-    : 'Phones on this network are turned off, and Tailscale is not connected. Connect Tailscale, or turn on Allow phones on this network in Point Guard settings.';
-}
 
 /**
  * Whether changing the setting to `allowed` needs a restart: only when a launch already passed a
@@ -258,10 +139,8 @@ export class PointGuardServiceState {
   private runtimeGeneration = 0;
   private refreshSequence = 0;
   private authGeneration = 0;
-  private enrollmentGeneration = 0;
   private activeAttemptId: string | null = null;
   private readonly pendingAuthCleanup = new Set<string>();
-  private readonly pendingEnrollmentCleanup = new Set<string>();
   private launchCwd: string | null = null;
   private snapshot: PointGuardSnapshot | null = null;
   private unlisten: (() => void) | null = null;
@@ -407,8 +286,6 @@ export class PointGuardServiceState {
         activeCwd,
         cwd: activeCwd,
         remoteRecovery: remoteRecovery === '' ? null : remoteRecovery,
-        // Routes change while running (the bridge rebinds when addresses change).
-        endpoints: strings(field(status, 'endpoints')),
         hostLabel: text(field(status, 'hostLabel')),
         selectedProvider: text(field(status, 'provider')) ?? '',
         selectedModel: text(field(status, 'model')) ?? '',
@@ -416,9 +293,6 @@ export class PointGuardServiceState {
       const providers = values(field(await this.request('providers'), 'providers'));
       if (!current()) return;
       this.set({ providers });
-      const devices = values(field(await this.request('devices.list'), 'devices'));
-      if (!current()) return;
-      this.set({ devices });
     } catch (error) {
       if (current()) this.error = describeError(error);
     }
@@ -593,17 +467,6 @@ export class PointGuardServiceState {
     }
   }
 
-  /** Why phones and tablets cannot reach this PC now, for Devices; null when they can. */
-  get reachabilityMessage(): string | null {
-    const s = this.s;
-    return phoneReachabilityMessage({
-      ready: s.ready,
-      endpoints: s.endpoints,
-      recovery: s.remoteRecovery,
-      allowsLAN: s.allowsLAN,
-    });
-  }
-
   /**
    * Saves "Allow phones on this network" and applies it: a running, idle service restarts now;
    * a busy or starting one asks for Apply and restart; a stopped one uses it next start.
@@ -630,155 +493,6 @@ export class PointGuardServiceState {
     await this.restart(chatBusy);
   }
 
-  /**
-   * Creates a one-time pairing code for a phone or tablet (Devices › Add device). The bridge puts
-   * every listening route in it; with none it answers with recovery copy.
-   */
-  async createPairingCode(): Promise<void> {
-    const generation = ++this.enrollmentGeneration;
-    const lifetime = this.runtimeGeneration;
-    const oldId = text(field(this.s.enrollment, 'enrollmentId'));
-    this.set({ enrollment: null, enrollmentStatus: '' });
-    if (oldId !== null) this.pendingEnrollmentCleanup.add(oldId);
-    if (!(await this.retryEnrollmentCleanup()) || generation !== this.enrollmentGeneration) return;
-    try {
-      // The runtime chooses every route it listens on (LANP-3); with none it answers
-      // with its own recovery copy, so the code never pins one advertised address.
-      const result = await this.request('pairing.create', {});
-      if (lifetime !== this.runtimeGeneration) return;
-      if (generation !== this.enrollmentGeneration) {
-        const id = text(field(result, 'enrollmentId'));
-        if (id !== null) this.pendingEnrollmentCleanup.add(id);
-        await this.retryEnrollmentCleanup();
-        return;
-      }
-      this.set({ enrollment: result, enrollmentStatus: 'pending' });
-    } catch (error) {
-      if (generation === this.enrollmentGeneration) this.error = describeError(error);
-    }
-  }
-
-  /**
-   * The Add device sheet's status poll: refresh the pending pairing code every `intervalMs`
-   * until it is used, closed or replaced, `cancelled()` says so, or the code expires (`expiresAt`,
-   * ms since the epoch) - an expired code can never be consumed, so asking is pointless.
-   */
-  async pollEnrollment(
-    cancelled: () => boolean,
-    intervalMs = 1000,
-    now: () => number = Date.now,
-  ): Promise<void> {
-    const live = () => {
-      if (cancelled() || this.s.enrollmentStatus !== 'pending') return false;
-      const expiresAt = field(this.s.enrollment, 'expiresAt');
-      return typeof expiresAt === 'number' && now() < expiresAt;
-    };
-    while (live()) {
-      await this.refreshEnrollment();
-      if (!live()) return;
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
-    }
-  }
-
-  async refreshEnrollment(): Promise<void> {
-    const id = text(field(this.s.enrollment, 'enrollmentId'));
-    if (id === null) return;
-    try {
-      const status = await this.request('pairing.status', { enrollmentId: id });
-      if (text(field(this.s.enrollment, 'enrollmentId')) !== id) return;
-      const enrollmentStatus = text(field(status, 'status')) ?? 'unknown';
-      this.set({ enrollmentStatus });
-      if (enrollmentStatus === 'consumed') await this.refresh();
-    } catch (error) {
-      this.error = describeError(error);
-    }
-  }
-
-  async retryEnrollmentCleanup(): Promise<boolean> {
-    const lifetime = this.runtimeGeneration;
-    for (const id of [...this.pendingEnrollmentCleanup].sort()) {
-      try {
-        await this.request('pairing.revoke', { enrollmentId: id });
-        if (lifetime !== this.runtimeGeneration) return false;
-        this.pendingEnrollmentCleanup.delete(id);
-      } catch {
-        if (lifetime !== this.runtimeGeneration) return false;
-        this.set({
-          hasPendingEnrollmentCleanup: true,
-          error:
-            'Pairing-code revocation could not be confirmed. The code may remain valid until expiry. Retry pending revocations when Point Guard is reachable.',
-        });
-        return false;
-      }
-    }
-    const pending = this.pendingEnrollmentCleanup.size > 0;
-    this.set({ hasPendingEnrollmentCleanup: pending });
-    return !pending;
-  }
-
-  async closeEnrollment(): Promise<void> {
-    this.enrollmentGeneration++;
-    const id = text(field(this.s.enrollment, 'enrollmentId'));
-    if (id !== null) this.pendingEnrollmentCleanup.add(id);
-    this.set({ enrollment: null, enrollmentStatus: '' });
-    await this.retryEnrollmentCleanup();
-  }
-
-  private markUpdating(id: string, updating: boolean): void {
-    const next = new Set(this.s.deviceUpdates);
-    if (updating) next.add(id);
-    else next.delete(id);
-    this.set({ deviceUpdates: next });
-  }
-
-  /** Moves a device to `level` from its stored grants. One change per device at a time. */
-  async setAccess(id: string, level: PhoneAccessLevel): Promise<void> {
-    const device = this.s.devices.find((d) => text(field(d, 'deviceId')) === id);
-    if (this.s.deviceUpdates.has(id) || device === undefined) return;
-    this.markUpdating(id, true);
-    try {
-      const stored = field(device, 'workspaceManagement') === true;
-      const terminals = text(field(device, 'terminals')) ?? 'off';
-      for (const step of phoneAccessSteps(terminals, stored, level)) {
-        if (step.kind === 'workspaceManagement')
-          await this.request('devices.workspaceManagement', {
-            deviceId: id,
-            workspaceManagement: step.allowed,
-          });
-        else await this.request('devices.terminals', { deviceId: id, terminals: step.terminals });
-      }
-    } catch (error) {
-      this.error = describeError(error);
-    }
-    await this.refresh();
-    this.markUpdating(id, false);
-  }
-
-  async setHomeAccess(id: string, machineId: string, enabled: boolean): Promise<void> {
-    if (this.s.deviceUpdates.has(id)) return;
-    this.markUpdating(id, true);
-    try {
-      await this.request('devices.machineHome', { deviceId: id, machineId, enabled });
-      await this.refresh();
-    } catch (error) {
-      this.error = describeError(error);
-    } finally {
-      this.markUpdating(id, false);
-    }
-  }
-
-  async revokeDevice(id: string): Promise<void> {
-    if (this.s.deviceUpdates.has(id)) return;
-    this.markUpdating(id, true);
-    try {
-      await this.request('devices.revoke', { deviceId: id });
-      await this.refresh();
-    } catch (error) {
-      this.error = describeError(error);
-    }
-    this.markUpdating(id, false);
-  }
-
   /** Restart to apply saved changes; refused while the chat is busy (the Swift `chat.busy`). */
   async restart(chatBusy = false): Promise<void> {
     if (chatBusy) {
@@ -803,23 +517,17 @@ export class PointGuardServiceState {
     }
   }
 
-  /** Only the exact owned child exit invalidates its ephemeral provider/enrollment IDs. */
+  /** Only the exact owned child exit invalidates its ephemeral provider IDs. */
   private ownedRuntimeExited(): void {
     this.runtimeGeneration++;
     this.authGeneration++;
-    this.enrollmentGeneration++;
     this.activeAttemptId = null;
     this.pendingAuthCleanup.clear();
-    this.pendingEnrollmentCleanup.clear();
     this.set({
       activeCwd: '',
       remoteRecovery: null,
-      endpoints: [],
       auth: null,
-      enrollment: null,
-      enrollmentStatus: '',
       hasPendingAuthCleanup: false,
-      hasPendingEnrollmentCleanup: false,
     });
     this.onDisconnect?.();
   }

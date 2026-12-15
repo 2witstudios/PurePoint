@@ -44,6 +44,10 @@ relaunch. If recovery already ran, you're done.
 - The agent chat header stays on one line at every pane width. As the pane narrows, the status pill keeps only its dot (and a running turn's timer), "Limit 87%" becomes "87%" and then its clock icon, and the plan, background shells and cost move into the ⋯ menu, under Usage…. Only the title shortens; no pill wraps its text onto two lines. On Mac, iPad, iPhone and Windows.
 - How full the context is now shows as the header's bottom border: a line that fills from left to right, green with room, amber and then red as it nears the point where the agent compacts, with a red mark at that point. Hover over it for the numbers ("110k of 200k · compacts at 167k (57k left)"), or click it to open Usage. The mark appears only where the agent reports its compaction point: Claude Code does; Codex and ACP agents don't, so their line has no mark rather than a guessed one. The context ring chip is gone.
 
+### Removed
+
+- Pairing a phone or tablet with a one-time code is gone from the macOS and Windows apps. Phones and tablets now join your mesh from Settings › Devices (**Add a phone or tablet…**), and Devices lists them only in its Mesh section. The old Phones & tablets list, its access menu, Revoke and Home toggles, and the pairing QR from the sidebar's Add device button are removed. On the Mac that button now adds a computer over SSH.
+
 ## [0.15.1] — 2026-12-14
 
 ### Added
