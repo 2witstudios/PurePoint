@@ -936,7 +936,7 @@ async fn heard_sessions(
 
 /// Ruling 33: SubscribeMesh's snapshot lists this computer's device
 /// sessions, and every open or close (a revocation's too) sends the whole
-/// list: `{session, member_id, since, address}`, no `via_hub` direct.
+/// list: `{session, member_id, since, address, via_hub}`.
 #[tokio::test]
 async fn given_device_sessions_should_tell_subscribers_each_open_and_close() {
     let a = MeshComputer::create();
@@ -962,7 +962,7 @@ async fn given_device_sessions_should_tell_subscribers_each_open_and_close() {
         heard[0].address,
         first.get_ref().0.local_addr().unwrap().to_string()
     );
-    assert_eq!(heard[0].via_hub, None);
+    assert!(!heard[0].via_hub);
     assert!((before..=unix_now()).contains(&heard[0].since), "{heard:?}");
 
     let mut second = connect(&a, address, &tablet, crate::mesh::ALPN_DEVICE)

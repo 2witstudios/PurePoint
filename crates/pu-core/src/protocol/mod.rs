@@ -1239,10 +1239,8 @@ pub struct MeshDeviceSession {
     /// The device's `ip:port` as this computer saw it (the hub's, through
     /// the hub).
     pub address: String,
-    /// The hub it came through, `m-…`; absent for a direct session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub via_hub: Option<String>,
+    /// Whether it came through the hub (ruling 33's addendum: a bool).
+    pub via_hub: bool,
 }
 
 /// One computer as this daemon last found it (C44). Every field but

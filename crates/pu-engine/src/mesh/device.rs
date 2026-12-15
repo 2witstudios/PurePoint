@@ -174,7 +174,7 @@ impl DeviceSessions {
                 member_id: bound.cert.member_id.clone(),
                 since: bound.from.since,
                 address: bound.from.address.clone(),
-                via_hub: bound.from.via_hub.clone(),
+                via_hub: bound.from.via_hub.is_some(),
             })
             .collect();
         sessions.sort_by(|a, b| (a.since, &a.session).cmp(&(b.since, &b.session)));

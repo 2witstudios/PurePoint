@@ -3480,28 +3480,28 @@ fn given_check_grant_should_carry_any_project_only_when_asked() {
     );
 }
 
-/// Ruling 33's wire: `device_sessions` frames carry the whole list, a row
-/// names its hub only through one, and an older daemon's snapshot (no
+/// Ruling 33's wire: `device_sessions` frames carry the whole list, each
+/// row says whether it came through the hub, and an older daemon's snapshot (no
 /// `device_sessions`) reads as none.
 #[test]
 fn given_device_sessions_frames_should_have_ruling_33s_wire() {
-    let row = |via_hub: Option<&str>| MeshDeviceSession {
+    let row = |via_hub: bool| MeshDeviceSession {
         session: "0123456789abcdef0123456789abcdef".into(),
         member_id: "d-abcdefghijklmnop".into(),
         since: 1_797_000_000,
         address: "127.0.0.1:50000".into(),
-        via_hub: via_hub.map(Into::into),
+        via_hub,
     };
     let frame = MeshFrame::DeviceSessions {
-        sessions: vec![row(None), row(Some("m-hubhubhubhubhubh"))],
+        sessions: vec![row(false), row(true)],
     };
     assert_eq!(
         serde_json::to_value(&frame).unwrap(),
         serde_json::json!({"type": "device_sessions", "sessions": [
             {"session": "0123456789abcdef0123456789abcdef", "member_id": "d-abcdefghijklmnop",
-             "since": 1_797_000_000, "address": "127.0.0.1:50000"},
+             "since": 1_797_000_000, "address": "127.0.0.1:50000", "via_hub": false},
             {"session": "0123456789abcdef0123456789abcdef", "member_id": "d-abcdefghijklmnop",
-             "since": 1_797_000_000, "address": "127.0.0.1:50000", "via_hub": "m-hubhubhubhubhubh"},
+             "since": 1_797_000_000, "address": "127.0.0.1:50000", "via_hub": true},
         ]})
     );
     let older: MeshFrame =
@@ -3517,7 +3517,7 @@ fn given_device_sessions_frames_should_have_ruling_33s_wire() {
     let snapshot = MeshFrame::Snapshot {
         members: vec![],
         pending: vec![],
-        device_sessions: vec![row(None)],
+        device_sessions: vec![row(false)],
     };
     assert_eq!(
         serde_json::to_value(&snapshot).unwrap()["device_sessions"][0]["member_id"],

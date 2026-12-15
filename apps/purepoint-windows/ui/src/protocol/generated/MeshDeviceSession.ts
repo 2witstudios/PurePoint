@@ -24,7 +24,7 @@ export type MeshDeviceSession = {
    */
   address: string;
   /**
-   * The hub it came through, `m-…`; absent for a direct session.
+   * Whether it came through the hub (ruling 33's addendum: a bool).
    */
-  via_hub?: string;
+  via_hub: boolean;
 };

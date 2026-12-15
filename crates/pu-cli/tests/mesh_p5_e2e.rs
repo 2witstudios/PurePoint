@@ -1644,7 +1644,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let sessions = device_sessions(&mut watching).await;
     assert_eq!(sessions.as_array().map(Vec::len), Some(1), "{sessions}");
     assert_eq!(sessions[0]["member_id"], member.as_str(), "{sessions}");
-    assert_eq!(sessions[0]["via_hub"], h_id.as_str(), "{sessions}");
+    assert_eq!(sessions[0]["via_hub"], true, "{sessions}");
     let session = sessions[0]["session"].as_str().unwrap().to_string();
     assert_eq!(session.len(), 32);
     let mut later = Machine::connect(&a.socket).await;
