@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tokio::io::BufReader;
+use tokio::io::{AsyncWriteExt as _, BufReader};
 use tokio::sync::{Semaphore, watch};
 
 use pu_core::protocol::{Request, Response};
@@ -313,7 +313,7 @@ async fn handle_connection(
 ) {
     let (reader, writer) = stream.into_split();
     let mut reader: IpcReader = BufReader::new(conn::ConnReader::Local(reader));
-    let mut writer: IpcWriter = conn::ConnWriter::Local(writer);
+    let mut writer: IpcWriter = conn::ConnWriter::machine(writer);
     let mut pending = Vec::new();
     let mut first = true;
     loop {
@@ -369,8 +369,12 @@ async fn handle_connection(
     }
 }
 
-/// The last line of a connection whose endpoint was removed.
+/// The last line of a connection whose endpoint was removed, on a line of
+/// its own: a relay dropped mid-line has its line ended first.
 async fn end(writer: &mut IpcWriter, member: &str, code: &'static str) {
+    if !writer.at_line_start() && writer.write_all(b"\n").await.is_err() {
+        return;
+    }
     let message = if code == REVOKED {
         format!("{member} is revoked, or this computer is: its virtual socket is closed")
     } else {

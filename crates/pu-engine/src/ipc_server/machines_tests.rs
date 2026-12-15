@@ -400,3 +400,50 @@ async fn given_a_peer_should_refuse_subscribe_mesh() {
     .await;
     assert_eq!(refusal(&response).0, NOT_GRANTED);
 }
+
+/// Code review #5 on #545: an endpoint removed while a relayed line is
+/// half written ends that line before its closing `Error`, so the client
+/// can still read why.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_half_written_line_should_close_with_the_error_on_its_own_line() {
+    let (server, client) = crate::ipc_server::tests::pair().await;
+    let (_, write) = server.into_split();
+    let mut writer = conn::ConnWriter::machine(write);
+    assert!(writer.at_line_start());
+    writer
+        .write_all(b"{\"type\":\"output\",\"da")
+        .await
+        .unwrap();
+    assert!(!writer.at_line_start());
+    end(&mut writer, "m-x", REVOKED).await;
+    drop(writer);
+
+    let (read, _) = client.into_split();
+    let mut lines = BufReader::new(read).lines();
+    assert_eq!(
+        lines.next_line().await.unwrap().as_deref(),
+        Some("{\"type\":\"output\",\"da")
+    );
+    let last: Response = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(refusal(&last).0, REVOKED);
+    assert_eq!(lines.next_line().await.unwrap(), None);
+
+    // A whole line needs no newline of its own.
+    let (server, client) = crate::ipc_server::tests::pair().await;
+    let (_, write) = server.into_split();
+    let mut writer = conn::ConnWriter::machine(write);
+    writer.write_all(b"{}\n").await.unwrap();
+    end(&mut writer, "m-x", REVOKED).await;
+    drop(writer);
+    let (read, _) = client.into_split();
+    let mut lines = BufReader::new(read).lines();
+    assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("{}"));
+    assert!(
+        lines
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("REVOKED")
+    );
+}
