@@ -15,7 +15,7 @@
 // On an admin computer each member (not this one) has the admin actions (`MeshMemberAdmin.tsx`):
 // Grant…, its grants with Revoke…, and Remove from Mesh…; anywhere else Devices says only an admin
 // can.
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import type { AppState, MachineState } from '../../state/appState.ts';
 import type { PiChatModel } from '../../state/piChat.ts';
@@ -64,6 +64,13 @@ import {
 import { type SidebarConfirmation, sidebarConfirmation } from '../../model/sidebarMenu.ts';
 import type { MeshAdminRequest } from '../../services/meshStream.ts';
 import { MeshGrantSheet, MeshMemberAdmin } from './MeshMemberAdmin.tsx';
+import { MeshApproveSheet, MeshInviteSheet, MeshPendingJoins } from './MeshDeviceJoin.tsx';
+import {
+  MESH_DEVICE_JOIN_TEXTS,
+  type PendingRow,
+  deviceJoinText,
+  pendingRows,
+} from '../../model/meshDeviceJoin.ts';
 import { presentMeshError } from '../../model/meshErrors.ts';
 import type { JsonValue } from '../../services/pointguard.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
@@ -127,6 +134,12 @@ export function SettingsDevicesView({
     name: string;
   } | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
+  // Device joins (C46): the invite sheet, and the join being approved or refused.
+  const [inviting, setInviting] = useState(false);
+  const [approving, setApproving] = useState<PendingRow | null>(null);
+  const [refusing, setRefusing] = useState<PendingRow | null>(null);
+  // Stable, so the sheet asks for one invite when it opens (and again only on New code).
+  const inviteDevice = useCallback(() => mesh.invite(), [mesh]);
 
   // Follow the bridge's routes while visible.
   useEffect(() => {
@@ -149,6 +162,20 @@ export function SettingsDevicesView({
   const roster = meshState.roster;
   const admin = meshIsAdmin(roster);
   const names = new Map((roster?.members ?? []).map((member) => [member.id, member.name]));
+  const joins =
+    roster === null ? [] : pendingRows(meshState.pending ?? [], roster.thisMember, names);
+  // A grant's or an approval's target: every computer, then each roster computer still in the mesh.
+  const computerTargets = (except: string | null) =>
+    (roster?.members ?? [])
+      .filter(
+        (member) =>
+          member.kind === 'computer' && member.id !== except && !roster?.revoked.has(member.id),
+      )
+      .map((member) => ({ id: member.id, name: member.name }));
+  // A device decision's refusal, as the other admin actions show theirs.
+  const showRefusal = (refusal: DaemonRefusal | null, name: string) => {
+    if (refusal !== null) setAdminError(refusalMessage(refusal, name, mesh.roster));
+  };
   // Send, then read the roster again; a refusal reads as the mesh-errors table says, else as sent.
   const runAdmin = (requests: readonly MeshAdminRequest[], name: string) => {
     setAdminError(null);
@@ -357,7 +384,46 @@ export function SettingsDevicesView({
             {unboundSocketWarning(socket, roster)}
           </p>
         ))}
+        {roster !== null && (
+          <div className="settings-row">
+            <span className="settings-spacer" />
+            <button
+              type="button"
+              className="settings-button"
+              data-testid="devices-mesh-add-device"
+              onClick={() => {
+                setInviting(true);
+              }}
+            >
+              {MESH_DEVICE_JOIN_TEXTS.addDevice}
+            </button>
+          </div>
+        )}
       </SettingsGroup>
+
+      {joins.length > 0 && (
+        <SettingsGroup
+          testId="devices-mesh-joins"
+          label={
+            <span className="settings-label-icon">
+              <Icon name="iphone" size={12} /> {MESH_DEVICE_JOIN_TEXTS.pendingHeader}
+            </span>
+          }
+        >
+          <MeshPendingJoins
+            rows={joins}
+            admin={admin}
+            onApprove={(row) => {
+              setAdminError(null);
+              setApproving(row);
+            }}
+            onRefuse={(row) => {
+              setAdminError(null);
+              setRefusing(row);
+            }}
+          />
+        </SettingsGroup>
+      )}
 
       {meshCatalog !== null && meshCatalog.devices.length > 0 && (
         <SettingsGroup
@@ -445,14 +511,7 @@ export function SettingsDevicesView({
       {granting !== null && roster !== null && (
         <MeshGrantSheet
           name={granting.name}
-          targets={roster.members
-            .filter(
-              (member) =>
-                member.kind === 'computer' &&
-                member.id !== granting.id &&
-                !roster.revoked.has(member.id),
-            )
-            .map((member) => ({ id: member.id, name: member.name }))}
+          targets={computerTargets(granting.id)}
           onGrant={(preset, target) => {
             const { id, name } = granting;
             setGranting(null);
@@ -460,6 +519,49 @@ export function SettingsDevicesView({
           }}
           onCancel={() => {
             setGranting(null);
+          }}
+        />
+      )}
+      {inviting && (
+        <MeshInviteSheet
+          invite={inviteDevice}
+          onDone={() => {
+            setInviting(false);
+          }}
+        />
+      )}
+      {approving !== null && (
+        <MeshApproveSheet
+          row={approving}
+          targets={computerTargets(null)}
+          onApprove={(preset, target) => {
+            const { memberId, name } = approving;
+            setApproving(null);
+            void mesh.approveDevice(memberId, preset, target).then((refusal) => {
+              showRefusal(refusal, name);
+            });
+          }}
+          onCancel={() => {
+            setApproving(null);
+          }}
+        />
+      )}
+      {refusing !== null && (
+        <SidebarConfirmationDialog
+          confirmation={{
+            title: deviceJoinText(MESH_DEVICE_JOIN_TEXTS.refuseTitle, { name: refusing.name }),
+            message: deviceJoinText(MESH_DEVICE_JOIN_TEXTS.refuseMessage, { name: refusing.name }),
+            confirmTitle: MESH_DEVICE_JOIN_TEXTS.refuseConfirm,
+          }}
+          onConfirm={() => {
+            const { memberId, name } = refusing;
+            setRefusing(null);
+            void mesh.refuseDevice(memberId).then((refusal) => {
+              showRefusal(refusal, name);
+            });
+          }}
+          onCancel={() => {
+            setRefusing(null);
           }}
         />
       )}

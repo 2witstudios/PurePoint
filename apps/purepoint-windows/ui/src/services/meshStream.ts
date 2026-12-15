@@ -20,11 +20,15 @@
 //
 // Devices' admin actions (grant, revoke a grant, remove a member; Grant… on a refusal) go to the
 // local daemon through `adminRequests`, which reads the roster again afterwards.
+//
+// Device joins (C46, ruling 31): `invite` asks for a new QR. The joins waiting for an admin come
+// only from the stream: the snapshot's `pending`, then a `pending` frame with the full list on every
+// change (Approve and Refuse included). Nothing reads them by request.
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { Request, Response } from '../protocol';
+import type { PendingDevice, Request, Response } from '../protocol';
 import type { Machine } from '../model/machine';
 import {
   applyMeshStream,
@@ -39,6 +43,15 @@ import {
   meshStreamChangesRoster,
 } from '../model/meshMachines';
 import { type MeshEffectiveGrants, meshEffectiveGrantsFrom } from '../model/meshGrants';
+import {
+  type MeshDeviceInvite,
+  approveRequest,
+  inviteFrom,
+  isPendingFrame,
+  pendingFromFrame,
+  refuseRequest,
+} from '../model/meshDeviceJoin';
+import type { MeshPreset } from '../model/meshGrants';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
@@ -116,6 +129,8 @@ export interface MeshFollowState {
    * and then nothing is greyed.
    */
   readonly grants: ReadonlyMap<string, MeshEffectiveGrants | null>;
+  /** The device joins waiting for an admin (C46), from the stream; null when not known (none listed). */
+  readonly pending: readonly PendingDevice[] | null;
 }
 
 function machineIds(roster: MeshRoster | null): string {
@@ -140,7 +155,47 @@ export class MeshFollower {
       entries: new Map(),
       live: false,
       grants: new Map(),
+      pending: null,
     }));
+  }
+
+  /** A new device invite (C46): the QR's payload and expiry, or why not. */
+  async invite(): Promise<MeshDeviceInvite | DaemonRefusal> {
+    const reply = await this.send({ type: 'mesh_device_invite' });
+    if (reply.refusal !== null) return reply.refusal;
+    return inviteFrom(reply.response) ?? { code: '', message: 'The daemon sent no invite.' };
+  }
+
+  /** Approve… : sign the device in with `preset` on `to`; the stream then drops it from the list. */
+  approveDevice(member: string, preset: MeshPreset, to: string): Promise<DaemonRefusal | null> {
+    return this.adminRequests([approveRequest(member, preset, to)]);
+  }
+
+  /** Refuse… : the phone is told; the stream then drops it from the list. */
+  async refuseDevice(member: string): Promise<DaemonRefusal | null> {
+    return (await this.send(refuseRequest(member))).refusal;
+  }
+
+  /** One request to the local daemon: its reply, or a refusal (a failed send has no code). */
+  private async send(
+    request: MeshAdminRequest,
+  ): Promise<{ response: Response; refusal: null } | { response: null; refusal: DaemonRefusal }> {
+    const refused = (refusal: DaemonRefusal) => ({ response: null, refusal });
+    const send = this.backend.request?.bind(this.backend);
+    if (send === undefined) {
+      return refused({ code: '', message: 'This computer cannot change the mesh.' });
+    }
+    try {
+      const response = await send(request);
+      if (response.type !== 'error') return { response, refusal: null };
+      return refused({
+        code: response.code,
+        message: response.message,
+        ...(response.detail == null ? {} : { detail: response.detail }),
+      });
+    } catch (error) {
+      return refused({ code: '', message: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   /** The latest `mesh_effective_grants` read started for each member (macOS: `meshGrantsRevision`). */
@@ -240,7 +295,7 @@ export class MeshFollower {
   stop(): void {
     this.stopListening?.();
     this.stopListening = null;
-    this.store.setState({ entries: new Map(), live: false });
+    this.store.setState({ entries: new Map(), live: false, pending: null });
     void this.backend.stop().catch(() => false);
   }
 
@@ -309,19 +364,26 @@ export class MeshFollower {
     }
   }
 
-  /** The mesh stream's state (exposed for tests): down clears the entries. */
+  /** The mesh stream's state (exposed for tests): down clears the entries and the waiting joins. */
   handleStreamState(state: SubscriptionStateEvent['state']): void {
     if (state === 'subscribed') {
       this.store.setState({ live: true });
       return;
     }
-    this.store.setState({ entries: new Map(), live: false });
+    this.store.setState({ entries: new Map(), live: false, pending: null });
   }
 
   /** One stream frame (exposed for tests). */
   handle(message: MeshStreamMessage): void {
+    // A frame is a stream that is up. Its joins, if it carries them, replace the list (ruling 31).
+    const pending = pendingFromFrame(message);
+    if (pending !== undefined) this.store.setState({ pending });
+    // A `pending` frame names no member and changes no roster.
+    if (isPendingFrame(message)) {
+      this.store.setState({ live: true });
+      return;
+    }
     const state = this.store.getState();
-    // A frame is a stream that is up.
     this.store.setState({ entries: applyMeshStream(state.entries, message), live: true });
     const listed = new Set((state.roster?.members ?? []).map((member) => member.id));
     if (meshStreamChangesRoster(message, listed)) void this.refreshRoster();

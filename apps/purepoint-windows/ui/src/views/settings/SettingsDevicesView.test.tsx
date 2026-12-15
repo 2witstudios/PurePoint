@@ -16,6 +16,8 @@ import { PointGuardServiceState } from '../../state/pointGuardService.ts';
 import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
 import { AddDeviceSheet } from './AddDeviceSheet.tsx';
+import { MeshInviteSheet } from './MeshDeviceJoin.tsx';
+import { approveRequest, localTime } from '../../model/meshDeviceJoin.ts';
 import { FIREWALL_CAPTION, SettingsDevicesView } from './SettingsDevicesView.tsx';
 import { SettingsView } from './SettingsView.tsx';
 import {
@@ -595,6 +597,197 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
     expect(await screen.findByTestId('devices-mesh-admin-error')).toHaveTextContent(
       'the policy is locked',
     );
+  });
+
+  describe('device joins (C46, rulings 17, 28 and 31)', () => {
+    const USED = 1_900_000_000;
+    const EXPIRES = 1_900_000_300;
+    const INVITE = '{"type":"pu-mesh-invite","v":1}';
+    const join = (member: string, name: string, via: string) => ({
+      member_id: member,
+      name,
+      at: USED,
+      expires_at: USED + 86_400,
+      via,
+    });
+    // The joins come only from the stream (ruling 31): a snapshot's `pending`.
+    const snapshotWith = (...pending: ReturnType<typeof join>[]) =>
+      ({ type: 'snapshot', members: [], pending }) as unknown as MeshStreamMessage;
+    const PHONE = join('d-abcdefgh23456712', "Jo's iPhone", 'm-this');
+    const TABLET = join('d-q7k2m4p9zzzzzzzz', 'iPad', 'm-studio');
+
+    function joinsFollower(
+      admin: boolean,
+      reply?: (request: MeshAdminRequest) => Promise<Response>,
+    ) {
+      return meshFollower(
+        rosterReply(admin),
+        reply ??
+          ((request) =>
+            Promise.resolve(
+              (request.type === 'mesh_device_invite'
+                ? { type: 'mesh_device_invite_result', payload: INVITE, expires_at: EXPIRES }
+                : { type: 'ok' }) as Response,
+            )),
+      );
+    }
+
+    async function withJoins(mesh: ReturnType<typeof meshFollower>) {
+      await studioRow(mesh);
+      mesh.send(snapshotWith(PHONE, TABLET));
+      return screen.findByTestId('devices-mesh-joins');
+    }
+
+    it('given Add a phone or tablet…, should show the invite QR and when it expires', async () => {
+      const mesh = joinsFollower(true);
+      await studioRow(mesh);
+      fireEvent.click(screen.getByRole('button', { name: 'Add a phone or tablet…' }));
+      const sheet = await screen.findByTestId('devices-mesh-invite');
+      expect(await within(sheet).findByRole('img', { name: 'Pairing QR code' })).toBeVisible();
+      expect(within(sheet).getByTestId('devices-mesh-invite-expires')).toHaveTextContent(
+        `Expires at ${localTime(EXPIRES)}`,
+      );
+      expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
+        { type: 'mesh_device_invite' },
+      ]);
+    });
+
+    it('given New code, should ask for another invite', async () => {
+      const mesh = joinsFollower(true);
+      await studioRow(mesh);
+      fireEvent.click(screen.getByRole('button', { name: 'Add a phone or tablet…' }));
+      const sheet = await screen.findByTestId('devices-mesh-invite');
+      await within(sheet).findByRole('img', { name: 'Pairing QR code' });
+      fireEvent.click(within(sheet).getByRole('button', { name: 'New code' }));
+      await waitFor(() => {
+        expect(mesh.request).toHaveBeenCalledTimes(2);
+      });
+      expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
+        { type: 'mesh_device_invite' },
+        { type: 'mesh_device_invite' },
+      ]);
+    });
+
+    it('given an invite past its expiry, should say so until New code', async () => {
+      let expiresAt = EXPIRES;
+      const invite = vi.fn(() => Promise.resolve({ payload: INVITE, expiresAt }));
+      render(<MeshInviteSheet invite={invite} onDone={() => undefined} now={() => EXPIRES + 1} />);
+      expect(await screen.findByTestId('devices-mesh-invite-expired')).toHaveTextContent(
+        'This code has expired. Choose New code.',
+      );
+      expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull();
+      expiresAt = EXPIRES + 600;
+      fireEvent.click(screen.getByRole('button', { name: 'New code' }));
+      expect(await screen.findByRole('img', { name: 'Pairing QR code' })).toBeVisible();
+      expect(screen.queryByTestId('devices-mesh-invite-expired')).toBeNull();
+    });
+
+    it('given waiting joins, should list each with its fingerprint, when its invite was used and via', async () => {
+      const mesh = joinsFollower(true);
+      await withJoins(mesh);
+      const phone = screen.getByTestId(`devices-mesh-pending-${PHONE.member_id}`);
+      expect(phone).toHaveTextContent("Jo's iPhone");
+      expect(phone).toHaveTextContent('d-abcdef');
+      expect(phone).toHaveTextContent(`Invite used at ${localTime(USED)}`);
+      // Held by this computer: no "via".
+      expect(phone).not.toHaveTextContent('via');
+      const tablet = screen.getByTestId(`devices-mesh-pending-${TABLET.member_id}`);
+      expect(tablet).toHaveTextContent('d-q7k2m4');
+      expect(tablet).toHaveTextContent('via studio');
+    });
+
+    it('given Approve…, should show the compare text and send View on every computer by default', async () => {
+      const mesh = joinsFollower(true);
+      await withJoins(mesh);
+      fireEvent.click(screen.getByRole('button', { name: "Approve… Jo's iPhone" }));
+      const sheet = screen.getByRole('dialog', { name: "Add Jo's iPhone to the mesh?" });
+      expect(sheet).toHaveTextContent(
+        `Check that the phone shows d-abcdef before you approve. Invite used at ${localTime(USED)}.`,
+      );
+      expect(within(sheet).getByRole('radio', { name: /^View:/ })).toBeChecked();
+      expect(within(sheet).getByRole('combobox', { name: 'On' })).toHaveValue('*computers');
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Approve' }));
+      await waitFor(() => {
+        expect(mesh.request).toHaveBeenCalled();
+      });
+      expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
+        approveRequest(PHONE.member_id, 'view', '*computers'),
+      ]);
+      expect(screen.queryByRole('dialog', { name: "Add Jo's iPhone to the mesh?" })).toBeNull();
+    });
+
+    it('given Approve… with Control on one computer, should send exactly that', async () => {
+      const mesh = joinsFollower(true);
+      await withJoins(mesh);
+      fireEvent.click(screen.getByRole('button', { name: 'Approve… iPad' }));
+      const sheet = screen.getByRole('dialog', { name: 'Add iPad to the mesh?' });
+      expect(
+        Array.from(
+          within(sheet).getByRole('combobox', { name: 'On' }).querySelectorAll('option'),
+          (o) => o.textContent,
+        ),
+      ).toEqual(['Every computer', 'laptop', 'studio', 'attic']);
+      fireEvent.click(within(sheet).getByRole('radio', { name: /^Control:/ }));
+      fireEvent.change(within(sheet).getByRole('combobox', { name: 'On' }), {
+        target: { value: 'm-studio' },
+      });
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Approve' }));
+      await waitFor(() => {
+        expect(mesh.request).toHaveBeenCalled();
+      });
+      expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
+        approveRequest(TABLET.member_id, 'control', 'm-studio'),
+      ]);
+    });
+
+    it('given Refuse…, should ask first and send mesh_device_refuse only on confirm', async () => {
+      const mesh = joinsFollower(true);
+      await withJoins(mesh);
+      fireEvent.click(screen.getByRole('button', { name: 'Refuse… iPad' }));
+      const asked = screen.getByRole('alertdialog', { name: 'Refuse iPad?' });
+      expect(asked).toHaveTextContent(
+        "iPad won't join the mesh, and the phone is told its request was refused.",
+      );
+      fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
+      expect(mesh.request).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Refuse… iPad' }));
+      fireEvent.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Refuse' }),
+      );
+      await waitFor(() => {
+        expect(mesh.request).toHaveBeenCalledWith({
+          type: 'mesh_device_refuse',
+          member: TABLET.member_id,
+        });
+      });
+    });
+
+    it('given the daemon refuses an approval, should show why on the admin error line', async () => {
+      const mesh = joinsFollower(true, () =>
+        Promise.resolve({ type: 'error', code: 'X', message: 'the invite expired' } as Response),
+      );
+      await withJoins(mesh);
+      fireEvent.click(screen.getByRole('button', { name: 'Approve… iPad' }));
+      fireEvent.click(
+        within(screen.getByRole('dialog', { name: 'Add iPad to the mesh?' })).getByRole('button', {
+          name: 'Approve',
+        }),
+      );
+      expect(await screen.findByTestId('devices-mesh-admin-error')).toHaveTextContent(
+        'the invite expired',
+      );
+    });
+
+    it('given a computer that is not an admin, should list the joins with no buttons and say who approves', async () => {
+      const mesh = joinsFollower(false);
+      const joins = await withJoins(mesh);
+      expect(within(joins).getByTestId(`devices-mesh-pending-${PHONE.member_id}`)).toBeVisible();
+      expect(within(joins).queryAllByRole('button')).toEqual([]);
+      expect(screen.getByTestId('devices-mesh-pending-not-admin')).toHaveTextContent(
+        'An admin approves it in Settings › Devices on their computer.',
+      );
+    });
   });
 });
 

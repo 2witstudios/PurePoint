@@ -43,6 +43,7 @@ function renderBanners(admin: boolean, refused: { code: string; message: string 
       entries: new Map(),
       live: true,
       grants: new Map(),
+      pending: null,
     })),
     adminRequests,
   } as unknown as Pick<MeshFollower, 'store' | 'adminRequests'>;
