@@ -1,9 +1,10 @@
 // scripts/heavy-build.sh: a nested call under the held lock runs straight through, and a stale
-// marker never bypasses the lock. Run with `node --test scripts/heavy-build.test.mjs`.
+// marker never bypasses the lock; under the floor it trims idle worktree targets before
+// refusing. Run with `node --test scripts/heavy-build.test.mjs`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,8 @@ function env(dir, extra = {}) {
     ...process.env,
     PU_HEAVY_BUILD_LOCK: join(dir, "heavy.lock"),
     PU_HEAVY_BUILD_MIN_FREE_GIB: "0",
+    // Never the host's real worktrees.
+    PU_TRIM_WORKTREES: join(dir, "worktrees"),
   };
   delete base.PU_HEAVY_BUILD_HELD;
   return { ...base, ...extra };
@@ -104,5 +107,33 @@ test("given a live heavy-build.sh marker but its lock not held, should take the 
   });
   assert.equal(run.status, 75, run.stderr);
   assert.match(run.stderr, /heavy-build: refusing/);
+  assert.doesNotMatch(run.stdout ?? "", /should not run/);
+});
+
+test("given less free disk than the floor, should trim idle worktree targets, say so and still refuse", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "heavy-build-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const debug = join(dir, "worktrees", "wt-idle", "target", "debug");
+  mkdirSync(join(debug, "incremental", "crate-1"), { recursive: true });
+  writeFileSync(join(debug, "incremental", "crate-1", "query.bin"), "x".repeat(8192));
+  mkdirSync(join(debug, "deps"), { recursive: true });
+  const old = join(debug, "deps", "libold.rlib");
+  const fresh = join(debug, "deps", "libfresh.rlib");
+  writeFileSync(old, "x");
+  writeFileSync(fresh, "x");
+  const sevenHoursAgo = (Date.now() - 7 * 3600 * 1000) / 1000;
+  utimesSync(old, sevenHoursAgo, sevenHoursAgo);
+  const run = spawnSync("bash", [script, "echo", "should not run"], {
+    env: env(dir, { PU_HEAVY_BUILD_MIN_FREE_GIB: "999999999" }),
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  assert.equal(run.status, 75, run.stderr);
+  assert.match(run.stderr, /heavy-build: trimmed wt-idle\/target/);
+  assert.match(run.stderr, /heavy-build: freed .* GiB from idle worktree targets/);
+  assert.match(run.stderr, /heavy-build: refusing/);
+  assert.equal(existsSync(join(debug, "incremental")), false);
+  assert.equal(existsSync(old), false);
+  assert.equal(existsSync(fresh), true);
   assert.doesNotMatch(run.stdout ?? "", /should not run/);
 });

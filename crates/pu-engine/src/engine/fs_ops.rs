@@ -270,6 +270,61 @@ pub(crate) fn is_too_broad_project_root(project_root: &Path, home: Option<&Path>
     })
 }
 
+/// [`is_too_broad_project_root`], with `$HOME` and its ancestors also
+/// recognised under another name (see [`file_id`]). For project fs roots and
+/// peer placement (ruling 9): it opens each ancestor of `$HOME`, which the
+/// scope check every request runs must not pay for (MESH-ISSUE.52).
+fn is_home_or_above(root: &Path, home: Option<&Path>) -> bool {
+    if is_too_broad_project_root(root, home) {
+        return true;
+    }
+    let (Some(home), Some(id)) = (home, file_id(root)) else {
+        return false;
+    };
+    let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
+    home.ancestors()
+        .any(|ancestor| file_id(ancestor) == Some(id))
+}
+
+/// An existing file's identity (Unix: device and inode; Windows: volume
+/// serial and file index). A canonical path does not name a folder uniquely:
+/// on macOS a firmlink names it twice (`/System/Volumes/Data/Users/me` is
+/// `/Users/me`) and `realpath` keeps either name; on Windows an
+/// administrative share (`\\localhost\C$\Users\me`) reaches the profile by a
+/// path the drive letter's never matches. So `$HOME` is recognised by
+/// identity, not only by its spelling (MESH-ISSUE.67).
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(path: &Path) -> Option<(u32, u32, u32)> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+    };
+    // No access asked for: only the identity is read. Backup semantics opens
+    // a directory.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    // SAFETY: the struct is plain integers, for which all zeroes is valid.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is an open handle and `info` outlives the call.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    (ok != 0).then_some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
 /// Whether `path` lies in one of `$HOME`'s dot-directories (`~/.ssh`,
 /// `~/.pu`, `~/.config`, …).
 fn in_hidden_home_dir(path: &Path, home: Option<&Path>) -> bool {
@@ -277,9 +332,16 @@ fn in_hidden_home_dir(path: &Path, home: Option<&Path>) -> bool {
         return false;
     };
     let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
-    path.strip_prefix(&home)
-        .ok()
-        .and_then(|rest| rest.components().next())
+    // `$HOME` by its spelling, or else by identity under another name (see
+    // `file_id`).
+    let rest = path.strip_prefix(&home).ok().or_else(|| {
+        let id = file_id(&home)?;
+        path.ancestors()
+            .skip(1)
+            .find(|ancestor| file_id(ancestor) == Some(id))
+            .and_then(|ancestor| path.strip_prefix(ancestor).ok())
+    });
+    rest.and_then(|rest| rest.components().next())
         .is_some_and(|first| first.as_os_str().to_string_lossy().starts_with('.'))
 }
 
@@ -290,7 +352,7 @@ fn in_hidden_home_dir(path: &Path, home: Option<&Path>) -> bool {
 /// following it would open that directory (MESH-ISSUE.57, ruling 9).
 fn project_fs_root(root: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let canonical = root.canonical().ok()?;
-    if is_too_broad_project_root(&canonical, home) {
+    if is_home_or_above(&canonical, home) {
         return None;
     }
     if in_hidden_home_dir(&canonical, home) && !in_hidden_home_dir(root, home) {
@@ -327,7 +389,7 @@ pub(crate) fn peer_placement(
     let Ok(resolved) = resolve_existing_prefix(input) else {
         return PeerPlacement::Never;
     };
-    if is_too_broad_project_root(&resolved, home) {
+    if is_home_or_above(&resolved, home) {
         return PeerPlacement::Never;
     }
     if in_hidden_home_dir(&resolved, home) {
@@ -337,7 +399,7 @@ pub(crate) fn peer_placement(
         .iter()
         .filter_map(|project| Path::new(project).canonical().ok())
         .filter_map(|project| project.parent().map(Path::to_path_buf))
-        .filter(|parent| !is_too_broad_project_root(parent, home))
+        .filter(|parent| !is_home_or_above(parent, home))
         .any(|parent| resolved != parent && resolved.starts_with(&parent));
     if beside {
         PeerPlacement::BesideAProject

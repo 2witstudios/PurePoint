@@ -325,6 +325,17 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         let strip = NSRect(x: sidebar.minX, y: sidebar.maxY - 90, width: sidebar.width, height: 90)
         let rect = host.convert(strip, from: nil)
         let bitmap = host.bitmapImageRepForCachingDisplay(in: rect)!
+        // From macOS 27 the view cache draws the whole strip: the SwiftUI header and the scroll
+        // surface below it, clipped. Rendering the layer tree there misses the header and leaves
+        // the scroll content unclipped beneath it (MESH-ISSUE.68).
+        if ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) {
+            host.cacheDisplay(in: rect, to: bitmap)
+            if let prefix = evidence {
+                try! bitmap.representation(using: .png, properties: [:])!
+                    .write(to: URL(fileURLWithPath: "\(prefix)-\(name).png"))
+            }
+            return bitmap
+        }
         // On macOS 26 the view cache can omit the entire embedded scroll surface.
         // Render the hosting layer tree so the bitmap includes the scroll surface and its ancestor masks.
         host.displayIfNeeded()
@@ -406,7 +417,22 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
             .environment(appState).defaultAppStorage(defaults)
         settle()
         precondition(abs(inspector.frame.width - width) < 1, "Fixture did not adopt the requested width")
-        return snapshot("header-\(Int(width))-\(count)")
+        let image = snapshot("header-\(Int(width))-\(count)")
+        precondition(hasHeaderInk(image), "The header snapshot at \(width) for \(count) changes caught no selector")
+        return image
+    }
+
+    /// Whether the selector's leading area holds anything but the header's own background, so
+    /// the comparisons below can't pass on two captures that drew nothing there.
+    func hasHeaderInk(_ image: NSBitmapImageRep) -> Bool {
+        let scale = CGFloat(image.pixelsHigh) / 90
+        let background = image.colorAt(x: Int(4 * scale), y: Int(2 * scale))
+        for y in Int(4 * scale)..<Int((PaneTabBar.height - 4) * scale) {
+            for x in Int(10 * scale)..<Int(40 * scale) where image.colorAt(x: x, y: y) != background {
+                return true
+            }
+        }
+        return false
     }
 
     func leadingHeaderPixels(_ image: NSBitmapImageRep, width: CGFloat) -> Data {

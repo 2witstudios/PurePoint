@@ -18,7 +18,7 @@ import Foundation
 ///   roster computer by member ID or roster name (exact, no case folding; never a device); an SSH
 ///   machine of that name; otherwise `UNKNOWN_MACHINE`, naming where it looked. A roster computer
 ///   wins over an SSH machine of the same name.
-struct MachineAddress: Equatable, Sendable {
+nonisolated struct MachineAddress: Equatable, Sendable {
     enum Kind: String, Sendable { case agent, worktree }
 
     /// The machine name that always means this computer.
@@ -54,7 +54,7 @@ struct MachineAddress: Equatable, Sendable {
 }
 
 /// A member of the mesh roster as `MeshStatus` reports it.
-struct MeshRosterMember: Equatable, Sendable {
+nonisolated struct MeshRosterMember: Equatable, Sendable {
     enum Kind: String, Sendable { case computer, device }
     let id: String
     let kind: Kind
@@ -63,7 +63,7 @@ struct MeshRosterMember: Equatable, Sendable {
 
 /// Where an address can lead from this computer: its mesh, when it is in one, and its
 /// registered SSH machines.
-struct MachinePlaces: Equatable, Sendable {
+nonisolated struct MachinePlaces: Equatable, Sendable {
     /// This computer's place in the mesh: its member ID and the roster.
     struct Mesh: Equatable, Sendable {
         let me: String
@@ -75,7 +75,7 @@ struct MachinePlaces: Equatable, Sendable {
 }
 
 /// The computer an address resolved to.
-enum MachineTarget: Equatable, Sendable {
+nonisolated enum MachineTarget: Equatable, Sendable {
     /// This computer.
     case local
     /// A roster computer; `shadowsSSH` when an SSH machine of the same name lost to it.
@@ -91,12 +91,12 @@ enum MachineTarget: Equatable, Sendable {
 }
 
 /// Why an address resolved nowhere.
-struct MachineUnresolved: Error, Equatable, Sendable {
+nonisolated struct MachineUnresolved: Error, Equatable, Sendable {
     let code: String
     let message: String
 }
 
-extension MachineAddress {
+nonisolated extension MachineAddress {
     /// Resolve `machine` in `places` (C28's order).
     static func resolve(_ machine: String, in places: MachinePlaces) -> Result<MachineTarget, MachineUnresolved> {
         if machine == local { return .success(.local) }
@@ -142,7 +142,7 @@ extension MachineAddress {
 /// Mesh IDs derived from a P-256 public key (C17): a prefix plus the first 16 lowercase RFC 4648
 /// base32 characters of SHA-256 over the key's SubjectPublicKeyInfo DER, the same scheme as `m-`
 /// machine IDs and `p-` project IDs. The phone is a `d-` member (C45).
-enum MeshMemberID {
+nonisolated enum MeshMemberID {
     enum Prefix: String, Sendable { case computer = "m-", device = "d-", mesh = "x-" }
 
     /// The DER prefix of a P-256 SubjectPublicKeyInfo (id-ecPublicKey, prime256v1, a 66-byte
@@ -188,7 +188,7 @@ enum MeshMemberID {
 /// Whether a name may be a roster name, the rule the computer checks when a device enrols (C46):
 /// printable and not empty, not `local` in any case, and without `:` or whitespace, so
 /// `<name>:<id>` is one word. Mirrors `pu_core::mesh::join::check_member_name`.
-enum MeshMemberName {
+nonisolated enum MeshMemberName {
     enum Problem: Equatable, Sendable { case empty, reserved, colon, whitespace }
 
     /// Why `name` is refused, or nil when it is a valid roster name.

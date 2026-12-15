@@ -8,12 +8,33 @@ from unittest.mock import patch
 
 from pathlib import Path
 
-from ci import CHECKS, MACOS_RUNNER_COMPONENTS, changed_paths, components, detect, require_checks
+from ci import (
+    CHECKS, MACOS_RUNNER_COMPONENTS, MOBILE_SHARED_MAC, changed_paths, components, detect, mobile_shared_mac,
+    require_checks,
+)
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "macos.yml"
 
 
 class RoutingTests(unittest.TestCase):
+    def test_the_iphone_projects_shared_macos_files_are_read_from_its_pbxproj(self):
+        sample = (
+            'A /* X.swift */ = {isa = PBXFileReference; path = "../purepoint-macos/purepoint-macos/Models/X.swift"; sourceTree = SOURCE_ROOT; };\n'
+            'B /* Y.swift */ = {isa = PBXFileReference; path = ../purepoint-macos/purepoint-macosTests/Y.swift; sourceTree = SOURCE_ROOT; };\n'
+            'C /* Z.swift */ = {isa = PBXFileReference; path = Z.swift; sourceTree = "<group>"; };\n'
+        )
+        self.assertEqual(mobile_shared_mac(sample), {
+            "apps/purepoint-macos/purepoint-macos/Models/X.swift",
+            "apps/purepoint-macos/purepoint-macosTests/Y.swift",
+        })
+        # Every shared file the real project names exists, so a rename can't silently drop one.
+        root = Path(__file__).resolve().parents[2]
+        self.assertTrue(MOBILE_SHARED_MAC)
+        for path in MOBILE_SHARED_MAC:
+            with self.subTest(path=path):
+                self.assertTrue((root / path).is_file())
+                self.assertTrue(components([path])["mobile_swift"])
+
     def test_docs_mobile_macos_rust_and_workflow_changes(self):
         routed = ("macos", "mobile", "mobile_swift", "packaging")
         for paths, expected in (
@@ -21,7 +42,10 @@ class RoutingTests(unittest.TestCase):
             (["apps/shared/ChatMarkdown/ChatMarkdown.swift"], routed),
             (["apps/shared/AgentChat/AgentChatView.swift"], routed),
             (["apps/purepoint-macos/purepoint-macos/Models/Conversation.swift"], ("macos", "mobile_swift")),
+            # Shared with the iPhone project (C43, C46): routed from its pbxproj references.
             (["apps/purepoint-macos/purepoint-macos/Models/MeshErrors.swift"], ("macos", "mobile_swift")),
+            (["apps/purepoint-macos/purepoint-macos/Services/MeshEnrollClient.swift"], ("macos", "mobile_swift")),
+            (["apps/purepoint-macos/purepoint-macosTests/MeshEnrollmentTests.swift"], ("macos", "mobile_swift")),
             (["apps/purepoint-macos/purepoint-macos/Models/MeshDeviceCatalog.swift"], ("macos",)),
             (["docs/reference/fixtures/mesh-errors/errors.json"], ("macos", "mobile", "mobile_swift")),
             (["docs/reference/fixtures/mesh-devices/devices.json"], ("macos", "mobile", "mobile_swift")),

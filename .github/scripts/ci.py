@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,15 +14,22 @@ MOBILE = "apps/purepoint-mobile/"
 # Cross-client fixtures (C43 mesh errors, mesh devices, machine addresses, ...).
 # The macOS, iPhone and bridge tests load them, so a change to one runs them all.
 FIXTURES = "docs/reference/fixtures/"
-# macOS sources the iPhone app also compiles (CHAT-3.1: the conversation model;
-# C43: the mesh-errors table).
-MOBILE_SHARED_MAC = {
-    "apps/purepoint-macos/purepoint-macos/" + path for path in (
-        "Models/Conversation.swift", "Models/EditorTab.swift", "Models/MeshErrors.swift",
-        "Platform/AppKitShims+iOS.swift",
-        "Services/ChatSyntaxHighlighting.swift", "Services/SyntaxHighlightManager.swift", "Theme/EditorTheme.swift",
-    )
-}
+# macOS files the iPhone project compiles (CHAT-3.1: the conversation model;
+# C43 and C46: the mesh models, errors, invite and enrolment, and their
+# tests), read from its `../purepoint-macos/` references so a new shared
+# file is routed without a second list to keep in step.
+MOBILE_PROJECT = Path(__file__).resolve().parents[2] / MOBILE / "PurePoint.xcodeproj" / "project.pbxproj"
+
+
+def mobile_shared_mac(pbxproj_text):
+    """Repository paths of the `../purepoint-macos/` files a pbxproj references."""
+    return {
+        "apps/purepoint-macos/" + path
+        for path in re.findall(r'path = "?\.\./purepoint-macos/([^";]+)"?;', pbxproj_text)
+    }
+
+
+MOBILE_SHARED_MAC = mobile_shared_mac(MOBILE_PROJECT.read_text())
 RUNTIME_TARGETS = [
     {"runner": "macos-26", "architecture": "arm64"},
     {"runner": "macos-26-intel", "architecture": "x64"},
