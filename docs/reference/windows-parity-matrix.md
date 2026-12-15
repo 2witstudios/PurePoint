@@ -84,6 +84,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/MeshAddressRule+Desktop.swift` | 5 | — | — | excluded | A typealias of `PiConnectionAddress` (ported as `ui/src/model/piChatDomain.ts`) so the shared mesh models compile on macOS and iPad; the iPhone aliases its own `ConnectionAddress`. |
 | `Models/MeshDeviceKeys.swift` | 71 | — | — | excluded | The device's key arrangement (C45, ruling 20): outcome A or B2 and B2's `device_proof` line (ruling 34). Windows is a computer and never holds a `d-` device key (C45/C46). |
 | `Models/MeshDeviceWire.swift` | 268 | — | — | excluded | The phone's side of pu-device/1 above TLS (C45): the computer checked against the pinned root and cached policy, the v1 WebSocket upgrade and frames, `device_hello`. Windows is a computer; it serves device sessions in the daemon and bridge, never dials them. |
+| `Models/MeshMembership.swift` | 180 | — | — | excluded | What an enrolled phone or tablet keeps of its mesh (C45, C46): the approval, the invite's routes, the roster's computers and the key mode read from its certificate. Windows is a computer and never joins as a `d-` device (C45/C46). |
 | `Models/MeshEnrollment.swift` | 504 | — | — | excluded | The phone's side of pu-enroll/1 (C46): its device key, signed join request and the checks on the computer's certificate and the approved bundle. Windows is a computer and never enrols as a `d-` device (C45/C46). |
 | `Models/MeshErrors.swift` | 159 | `ui/src/model/meshErrors.ts` | WIN-9.5 | ported | MESH-APP (C43): the shared `docs/reference/fixtures/mesh-errors` table |
 | `Models/MeshGrants.swift` | 311 | `ui/src/model/meshGrants.ts`, `ui/src/services/meshStream.ts` (effective grants per mesh computer, admin requests), `ui/src/views/settings/MeshMemberAdmin.tsx` | WIN-9.5 | ported | MESH-APP (C42–C44, rulings 16–17): presets, greying, grant and ungrant requests, Grant… on a refusal; the shared `docs/reference/fixtures/mesh-grants` table |
@@ -135,7 +136,10 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/DaemonLifecycle.swift` | 285 | `src-tauri/src/daemon/lifecycle.rs` | WIN-5.3 | ported | — |
 | `Services/DaemonProjectsSubscription.swift` | 69 | `src-tauri/src/subscriptions/projects.rs`, `ui/src/services/subscriptions.ts` | WIN-5.5 | ported | 0.5 s doubling to 10 s, never gives up; `projects-changed {projects}`; `subscriptions_start_projects` ensures the daemon first (`followLocalProjects`) |
 | `Services/MeshDeviceSession.swift` | 410 | — | — | excluded | The phone's pu-device/1 dialer over Network.framework (C45, C47 route race) and its Secure Enclave keychain. Windows is a computer and never dials as a `d-` device (C45/C46). |
+| `Services/MeshDeviceChannel.swift` | 210 | — | — | excluded | Requests, receipts and events over the phone's open pu-device/1 session (C45, #585's device bridge). Windows is a computer; it serves device sessions, never dials them. |
+| `Services/MeshDeviceConnection.swift` | 140 | — | — | excluded | The phone's and tablet's one pu-device/1 session at a time: open, state, newer-policy notice, background close. Windows never dials as a `d-` device (C45/C46). |
 | `Services/MeshEnrollClient.swift` | 476 | — | — | excluded | The phone's pu-enroll/1 client over Network.framework (C46, C47 route race). Windows is a computer and never enrols as a `d-` device (C45/C46). |
+| `Services/MeshMembershipModel.swift` | 210 | — | — | excluded | The phone's and tablet's join (scan, pending with fingerprint, resume, leave) and session opening (C46, rulings 20 and 28). Windows is a computer and never enrols as a `d-` device (C45/C46). |
 | `Services/MeshSubscription.swift` | 65 | `src-tauri/src/subscriptions/mesh.rs`, `ui/src/services/meshStream.ts` | WIN-9.5 | ported | MESH-APP (C44): raw `MeshFrame` lines, `mesh-changed`; followed for the app's lifetime (R18: one stream, no polling) |
 | `Services/DaemonProtocol+Browser.swift` | 189 | `ui/src/protocol/generated/` | WIN-5.2 | ported | Browser operations and events use generated protocol types. |
 | `Services/DaemonProtocol+Workspace.swift` | 243 | `ui/src/protocol/generated/` | WIN-5.2 | ported | Workspace commands, answers and snapshots use generated protocol types. |
@@ -255,6 +259,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Chat/PointGuardPaneControls.swift` | 86 | `ui/src/views/chat/PointGuardPaneControls.tsx` | WIN-8.13 | ported | — |
 | `Views/Chat/PointGuardSetupView+iOS.swift` | 152 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Chat/PointGuardSetupView+iOSScanner.swift` | 110 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Views/Mesh/MeshMembershipViews+iOS.swift` | 234 | — | — | excluded | `+iOS` file (iPhone and iPad builds only) |
 | `Views/Chat/PointGuardSetupView.swift` | 240 | `ui/src/views/chat/PointGuardSetupView.tsx` (agent options and Allow phones on this network; pairing and devices are in Settings › Devices) | WIN-9.5 | ported | — |
 | `Views/Chat/PointGuardView.swift` | 84 | `ui/src/views/chat/PointGuardView.tsx` | WIN-8.13 | ported | — |
 | `Views/CommandPalette/CommandPalettePanel+iOS.swift` | 195 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -318,6 +323,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Schedule/TimeGridView.swift` | 177 | `ui/src/views/schedule/TimeGridView.tsx` | WIN-8.8 | ported | — |
 | `Views/Schedule/WeekCalendarView.swift` | 55 | `ui/src/views/schedule/WeekCalendarView.tsx` | WIN-8.8 | ported | — |
 | `Views/Settings/AddDeviceSheet+iOS.swift` | 150 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Views/Settings/MeshDevices+iOS.swift` | 287 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/AddDeviceSheet.swift` | 123 | `ui/src/views/settings/AddDeviceSheet.tsx` (QR drawn as SVG with `uqr`; Computer over SSH is `AddMachineForm` from `ui/src/views/sidebar/AddMachineSheet.tsx`; a stopped Point Guard is offered Start / Retry, never started) (LANP-15) | WIN-9.5 | ported | — |
 | `Views/Settings/QRCodeImage.swift` | 19 | `uqr` SVG in `ui/src/views/settings/AddDeviceSheet.tsx` and `ui/src/views/settings/MeshDeviceJoin.tsx` | WIN-9.5 | ported | the Core Image QR shared by Add device and the C46 invite |
 | `Views/Settings/DeviceRows.swift` | 64 | `ui/src/views/settings/DeviceRows.tsx` (LANP-15) | WIN-9.5 | ported | — |
@@ -446,6 +452,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MeshDeviceSessionTests.swift` | all | — | — | excluded | Tests `MeshDeviceKeys`, `MeshDeviceWire` and `MeshDeviceSession`, excluded device-session files. |
 | `MeshEnrollmentFixtures.swift` | all | — | — | excluded | Certificates and keys for `MeshEnrollmentTests.swift`, which tests excluded device-enrolment files. |
 | `MeshEnrollmentTests.swift` | all | — | — | excluded | Tests `MeshInvite`, `MeshEnrollment` and `MeshEnrollClient`, excluded device-enrolment files. |
+| `MeshMembershipTests.swift` | all | — | — | excluded | Tests `MeshMembership`, `MeshDeviceChannel`, `MeshDeviceConnection` and `MeshMembershipModel`, excluded device files. |
 | `MeshErrorsFixtureTests.swift` | all | `ui/src/model/meshErrorsFixture.test.ts` | WIN-9.5 | ported | MESH-APP (C43): the shared `docs/reference/fixtures/mesh-errors` table, also loaded by the iPhone and bridge tests in the mobile lane |
 | `MeshGrantsFixtureTests.swift` | all | `ui/src/model/meshGrantsFixture.test.ts`, `src-tauri/src/daemon/mesh.rs` (`#[cfg(test)]`, presets and group ops against pu_core) | WIN-9.5 | ported | MESH-APP (C42–C44): the shared `docs/reference/fixtures/mesh-grants` table |
 | `MeshGrantsMenuTests.swift` | all | `ui/src/model/sidebarMenu.test.ts`, `ui/src/views/sidebar/sidebarMenus.test.tsx`, `ui/src/views/sidebar/SidebarOutlineView.test.tsx`, `ui/src/views/settings/SettingsDevicesView.test.tsx` | WIN-9.5 | ported | MESH-APP (C43 greying, ruling 17 Grant… on a refusal, C44 admin actions) |

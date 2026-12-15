@@ -11,6 +11,7 @@ enum MobileRoute: Hashable { case pointGuard, history, agent, browser(PhoneBrows
 struct ChatView: View {
     @StateObject private var model: ChatModel
     @StateObject private var actions = WorkspaceActions()
+    @StateObject private var mesh = PhoneMesh()
     @MainActor init(model: ChatModel? = nil) { _model = StateObject(wrappedValue: model ?? ChatModel()) }
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [MobileRoute] = []
@@ -53,7 +54,8 @@ struct ChatView: View {
             }
         }
         .tint(Theme.accentText)
-        .sheet(isPresented: $showConnection, onDismiss: presentPendingDialog) { ConnectionView(model: model) }
+        .sheet(isPresented: $showConnection, onDismiss: presentPendingDialog) { ConnectionView(model: model, mesh: mesh) }
+        .modifier(MeshComputerCover(mesh: mesh))
         .sheet(item: dialogBinding) { dialog in ExtensionDialogView(model: model, dialog: dialog, selection: dialogSelection) }
         .sheet(item: $actions.review, onDismiss: presentPendingDialog) { launch in LaunchStatusSheet(model: model.agentControl, actions: actions, launch: launch) }
         .onChange(of: model.snapshot?.dialogs.first?.id) { _, _ in
@@ -84,7 +86,7 @@ struct ChatView: View {
             updateInventoryVisibility()
         }
         // Only a real background pauses; .inactive (Notification Center, sheets, app switcher) keeps the agent open.
-        .onChange(of: scenePhase) { _, phase in guard phase != .inactive else { return }; model.setForeground(phase == .active); model.agentControl.setInventoryForeground(phase == .active) }
+        .onChange(of: scenePhase) { _, phase in guard phase != .inactive else { return }; setForeground(phase == .active) }
         .task {
             while !Task.isCancelled {
                 model.agentControl.updateSignalBadge()
@@ -94,6 +96,7 @@ struct ChatView: View {
         .onAppear {
             LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility()
             if !model.demo {
+                mesh.membership.resumePendingJoin()
                 PhonePush.shared.model = model
                 model.onAgentsConnected = { computerID, request in PhonePush.shared.connected(computerID: computerID, request: request) }
                 PhonePush.shared.start()
@@ -102,6 +105,9 @@ struct ChatView: View {
         .task { guard !model.demo else { return }; if model.endpoint.isEmpty { showConnection = true } else { model.connect() } }
     }
 
+    private func setForeground(_ active: Bool) {
+        model.setForeground(active); model.agentControl.setInventoryForeground(active); mesh.setForeground(active)
+    }
     // Inventory polls while the sidebar or an agent is on screen, not under Point Guard.
     private func updateInventoryVisibility() { model.agentControl.setInventoryVisible(path.last == nil || path.last == .agent) }
     private func openAgent(_ machine: AgentMachine, _ agent: ControlledAgent) {
