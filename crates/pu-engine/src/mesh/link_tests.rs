@@ -665,6 +665,11 @@ async fn given_a_non_hub_admin_moving_or_ending_the_hub_should_reach_everyone() 
         a.engine.mesh_hub_links().is_linked(&hub.member_id)
     })
     .await;
+    // X too: hub off goes up X's link to A, so X must have one.
+    until("X links to A", || {
+        a.engine.mesh_hub_links().is_linked(&x.member_id)
+    })
+    .await;
     assert!(!hub.engine.is_mesh_hub());
     // Hub off, from X again: it goes up X's link to A and on to everyone.
     let off = x
@@ -898,4 +903,26 @@ async fn given_a_candidate_stalling_its_hello_should_lose_to_one_that_completes(
         .await
         .unwrap();
     assert!(line.contains("health_report"), "{line}");
+}
+
+/// MESH-ISSUE.47: a link refused just after the hub moved retries within
+/// a quarter-second, without growing the backoff; past the window, or with
+/// no move, it backs off as MACH-016 says.
+#[test]
+fn given_a_recent_hub_move_should_retry_a_refused_link_at_once() {
+    use super::{MOVE_WINDOW, after_failure};
+    for attempt in [0, 3, 9] {
+        let (wait, next) = after_failure(attempt, Some(Duration::from_secs(1)));
+        assert!(
+            wait >= Duration::from_millis(125) && wait <= Duration::from_millis(250),
+            "{wait:?}"
+        );
+        assert_eq!(next, attempt, "a quick retry does not grow the backoff");
+    }
+    let (wait, next) = after_failure(3, Some(MOVE_WINDOW));
+    assert!(wait >= Duration::from_secs(4), "{wait:?}");
+    assert_eq!(next, 4);
+    let (wait, next) = after_failure(0, None);
+    assert!(wait >= Duration::from_millis(500), "{wait:?}");
+    assert_eq!(next, 1);
 }
