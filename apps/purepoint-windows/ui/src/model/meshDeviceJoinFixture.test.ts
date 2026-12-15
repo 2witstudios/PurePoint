@@ -12,6 +12,8 @@ import {
   deviceAccessFrom,
   deviceAccessWarning,
   deviceFingerprint,
+  sessionLines,
+  sessionsFromFrame,
   deviceJoinText,
   inviteFrom,
   isPendingFrame,
@@ -32,6 +34,12 @@ const fixture = JSON.parse(fixtureText) as {
   }[];
   approveCases: { name: string; member: string; preset: string; to: string; expect: unknown }[];
   accessCases: { name: string; devices: unknown; expect: string | null }[];
+  sessionCases: {
+    name: string;
+    member: string;
+    sessions: unknown[];
+    expect: { session: string; since: number; text: string }[];
+  }[];
   texts: Record<string, string>;
 };
 
@@ -87,6 +95,25 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
     }
     // A devices value this build can't read is left out, not the roster.
     expect(deviceAccessFrom({ offered: 'maybe' })).toBeNull();
+  });
+
+  it("given this computer's sessions, should list each phone's like macOS (C45, ruling 33)", () => {
+    expect(fixture.sessionCases.length).toBeGreaterThan(0);
+    for (const test of fixture.sessionCases) {
+      const sessions =
+        sessionsFromFrame({ type: 'device_sessions', sessions: test.sessions }) ?? [];
+      expect(sessionLines(sessions, test.member), test.name).toEqual(test.expect);
+    }
+    // Only a snapshot's `device_sessions` or a `device_sessions` frame carries them; absent keeps.
+    expect(sessionsFromFrame({ type: 'snapshot', members: [] })).toBeUndefined();
+    expect(sessionsFromFrame({ type: 'pending', pending: [] })).toBeUndefined();
+    expect(
+      sessionsFromFrame({
+        type: 'snapshot',
+        members: [],
+        device_sessions: [{ session: 's', member_id: 'd', since: 1, via_hub: 'hub:443' }, { x: 1 }],
+      }),
+    ).toEqual([{ session: 's', memberId: 'd', since: 1, address: '', viaHub: true }]);
   });
 
   it('given the shared texts, should use the same words', () => {

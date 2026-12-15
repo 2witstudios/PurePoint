@@ -47,6 +47,22 @@ struct MeshDeviceJoinStateTests {
         #expect(sent.isEmpty)
     }
 
+    @Test func givenSessionFramesShouldListThisComputersSessionsAndClearThemWhenTheStreamEnds() {
+        let app = app()
+        let session = MeshDeviceJoin.Session(session: "s-1", memberId: "d-a", since: 5, address: "10.0.0.2:1")
+        app.applyMeshFrame(.deviceSessions([session]))
+        #expect(app.meshDeviceSessions == [session])
+        #expect(app.meshStreamLive)
+        // A revoke's close arrives as the next full list (ruling 33).
+        app.applyMeshFrame(.deviceSessions([]))
+        #expect(app.meshDeviceSessions.isEmpty)
+        app.applyMeshFrame(.deviceSessions([session]))
+        app.applyMeshFrame(.pending([]))
+        #expect(app.meshDeviceSessions == [session])
+        app.applyMeshFrame(nil)
+        #expect(app.meshDeviceSessions.isEmpty)
+    }
+
     @Test func givenAnInviteShouldShowItAndGivenARefusalSayWhy() async {
         let app = app()
         var sent: [DaemonRequest] = []

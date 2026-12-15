@@ -33,6 +33,8 @@ export const MESH_DEVICE_JOIN_TEXTS = {
   refuseConfirm: 'Refuse',
   accessNotOffered: "Phones and tablets can't connect to this computer: <reason>",
   accessDefault: 'the device bridge is missing',
+  sessionDirect: 'Connected here since <time> from <address>',
+  sessionViaHub: 'Connected here since <time> through the hub',
 } as const;
 
 /** Whether this computer takes phones and tablets (`MeshStatus.devices`, C45, ruling 26). */
@@ -62,7 +64,10 @@ export function deviceAccessWarning(access: MeshDeviceAccessState | null): strin
   });
 }
 
-/** Fill a text's placeholders (`<name>`, `<fingerprint>`, `<time>`, `<computer>`, `<reason>`). */
+/**
+ * Fill a text's placeholders (`<name>`, `<fingerprint>`, `<time>`, `<computer>`, `<reason>`,
+ * `<address>`).
+ */
 export function deviceJoinText(text: string, fill: Readonly<Record<string, string>>): string {
   return text.replace(/<(\w+)>/g, (whole, key: string) => fill[key] ?? whole);
 }
@@ -176,4 +181,83 @@ export function isPendingFrame(frame: unknown): boolean {
   return (
     typeof frame === 'object' && frame !== null && (frame as { type?: unknown }).type === 'pending'
   );
+}
+
+/** A phone or tablet's session open on this computer (C45, ruling 33). */
+export interface DeviceSession {
+  readonly session: string;
+  readonly memberId: string;
+  /** When it opened, Unix seconds. */
+  readonly since: number;
+  /** The address it came from (the hub's, through the hub). */
+  readonly address: string;
+  readonly viaHub: boolean;
+}
+
+function deviceSessionFrom(value: unknown): DeviceSession | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const raw = value as Record<string, unknown>;
+  if (
+    typeof raw.session !== 'string' ||
+    typeof raw.member_id !== 'string' ||
+    typeof raw.since !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    session: raw.session,
+    memberId: raw.member_id,
+    since: raw.since,
+    address: typeof raw.address === 'string' ? raw.address : '',
+    // `via_hub` is true, or names the hub; absent or false is direct.
+    viaHub: raw.via_hub === true || (typeof raw.via_hub === 'string' && raw.via_hub !== ''),
+  };
+}
+
+/**
+ * This computer's device sessions a raw `SubscribeMesh` frame carries (ruling 33: the stream is
+ * their only source): a snapshot's `device_sessions` or a `device_sessions` frame's full list;
+ * undefined when the frame doesn't carry them (the list stays as it was). Unreadable entries are
+ * skipped.
+ */
+export function sessionsFromFrame(frame: unknown): DeviceSession[] | undefined {
+  if (typeof frame !== 'object' || frame === null) return undefined;
+  const raw = frame as { type?: unknown; device_sessions?: unknown; sessions?: unknown };
+  const list =
+    raw.type === 'snapshot'
+      ? raw.device_sessions
+      : raw.type === 'device_sessions'
+        ? raw.sessions
+        : undefined;
+  if (!Array.isArray(list)) return undefined;
+  return list.flatMap((value) => {
+    const session = deviceSessionFrom(value);
+    return session === null ? [] : [session];
+  });
+}
+
+/** One session's line under its phone's row; `text` still holds `<time>` (local HH:MM). */
+export interface DeviceSessionLine {
+  readonly session: string;
+  readonly since: number;
+  readonly text: string;
+}
+
+/** `member`'s sessions on this computer, oldest first. */
+export function sessionLines(
+  sessions: readonly DeviceSession[],
+  member: string,
+): DeviceSessionLine[] {
+  return sessions
+    .filter((session) => session.memberId === member)
+    .sort(
+      (a, b) => a.since - b.since || (a.session < b.session ? -1 : a.session > b.session ? 1 : 0),
+    )
+    .map((session) => ({
+      session: session.session,
+      since: session.since,
+      text: session.viaHub
+        ? MESH_DEVICE_JOIN_TEXTS.sessionViaHub
+        : deviceJoinText(MESH_DEVICE_JOIN_TEXTS.sessionDirect, { address: session.address }),
+    }));
 }

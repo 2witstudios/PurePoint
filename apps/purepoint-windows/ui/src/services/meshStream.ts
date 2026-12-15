@@ -44,12 +44,14 @@ import {
 } from '../model/meshMachines';
 import { type MeshEffectiveGrants, meshEffectiveGrantsFrom } from '../model/meshGrants';
 import {
+  type DeviceSession,
   type MeshDeviceInvite,
   approveRequest,
   inviteFrom,
   isPendingFrame,
   pendingFromFrame,
   refuseRequest,
+  sessionsFromFrame,
 } from '../model/meshDeviceJoin';
 import type { MeshPreset } from '../model/meshGrants';
 import { daemonRequest } from './daemon';
@@ -131,6 +133,8 @@ export interface MeshFollowState {
   readonly grants: ReadonlyMap<string, MeshEffectiveGrants | null>;
   /** The device joins waiting for an admin (C46), from the stream; null when not known (none listed). */
   readonly pending: readonly PendingDevice[] | null;
+  /** This computer's device sessions (C45, ruling 33), from the stream; null when not known. */
+  readonly sessions: readonly DeviceSession[] | null;
 }
 
 function machineIds(roster: MeshRoster | null): string {
@@ -156,6 +160,7 @@ export class MeshFollower {
       live: false,
       grants: new Map(),
       pending: null,
+      sessions: null,
     }));
   }
 
@@ -295,7 +300,7 @@ export class MeshFollower {
   stop(): void {
     this.stopListening?.();
     this.stopListening = null;
-    this.store.setState({ entries: new Map(), live: false, pending: null });
+    this.store.setState({ entries: new Map(), live: false, pending: null, sessions: null });
     void this.backend.stop().catch(() => false);
   }
 
@@ -370,7 +375,7 @@ export class MeshFollower {
       this.store.setState({ live: true });
       return;
     }
-    this.store.setState({ entries: new Map(), live: false, pending: null });
+    this.store.setState({ entries: new Map(), live: false, pending: null, sessions: null });
   }
 
   /** One stream frame (exposed for tests). */
@@ -378,8 +383,11 @@ export class MeshFollower {
     // A frame is a stream that is up. Its joins, if it carries them, replace the list (ruling 31).
     const pending = pendingFromFrame(message);
     if (pending !== undefined) this.store.setState({ pending });
-    // A `pending` frame names no member and changes no roster.
-    if (isPendingFrame(message)) {
+    // So do this computer's device sessions (ruling 33).
+    const sessions = sessionsFromFrame(message);
+    if (sessions !== undefined) this.store.setState({ sessions });
+    // A `pending` or `device_sessions` frame names no member and changes no roster.
+    if (isPendingFrame(message) || message.type === 'device_sessions') {
       this.store.setState({ live: true });
       return;
     }

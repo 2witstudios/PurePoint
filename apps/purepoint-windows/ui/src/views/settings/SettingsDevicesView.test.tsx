@@ -382,6 +382,41 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     );
   });
 
+  it("given a phone's sessions on this computer, should list them under its row (C45, ruling 33)", async () => {
+    const mesh = meshFollower(ROSTER);
+    await renderDevices(READY, [], { mesh: mesh.follower, machines: [] });
+    const phone = await screen.findByTestId('devices-mesh-device-d-phone');
+    act(() => {
+      mesh.send({
+        type: 'snapshot',
+        members: [],
+        device_sessions: [
+          { session: 's-1', member_id: 'd-phone', since: 1_900_000_000, address: '192.168.1.20:5' },
+          {
+            session: 's-2',
+            member_id: 'd-phone',
+            since: 1_900_000_600,
+            address: 'h',
+            via_hub: true,
+          },
+          { session: 's-9', member_id: 'd-other', since: 1_900_000_000, address: 'x' },
+        ],
+      } as unknown as MeshStreamMessage);
+    });
+    expect(within(phone).getByTestId('devices-mesh-session-s-1')).toHaveTextContent(
+      `Connected here since ${localTime(1_900_000_000)} from 192.168.1.20:5`,
+    );
+    expect(within(phone).getByTestId('devices-mesh-session-s-2')).toHaveTextContent(
+      `Connected here since ${localTime(1_900_000_600)} through the hub`,
+    );
+    expect(within(phone).queryByTestId('devices-mesh-session-s-9')).toBeNull();
+    // Revoked: the next full list has none of its sessions.
+    act(() => {
+      mesh.send({ type: 'device_sessions', sessions: [] } as unknown as MeshStreamMessage);
+    });
+    expect(within(phone).queryByTestId('devices-mesh-session-s-1')).toBeNull();
+  });
+
   it('given this computer does not take phones, should say why (C45, ruling 26)', async () => {
     const mesh = meshFollower({
       ...ROSTER,

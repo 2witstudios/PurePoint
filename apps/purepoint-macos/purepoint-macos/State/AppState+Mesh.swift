@@ -261,12 +261,15 @@ extension AppState {
             meshStreamLive = false
             meshEntries = [:]
             meshPendingDevices = []
+            meshDeviceSessions = []
             return
         }
         meshStreamLive = true
         meshEntries = MeshDeviceCatalog.apply(frame, to: meshEntries)
         let pending = MeshDeviceJoin.pending(after: frame, current: meshPendingDevices)
         if pending != meshPendingDevices { meshPendingDevices = pending }
+        let sessions = MeshDeviceJoin.sessions(after: frame, current: meshDeviceSessions)
+        if sessions != meshDeviceSessions { meshDeviceSessions = sessions }
         if MeshMachines.rosterMayHaveChanged(
             frame, listed: Set(meshRoster.members.map(\.id)), policyVersion: meshRoster.policyVersion)
         {

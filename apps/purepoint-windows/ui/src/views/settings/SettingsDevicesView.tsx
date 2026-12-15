@@ -66,11 +66,14 @@ import type { MeshAdminRequest } from '../../services/meshStream.ts';
 import { MeshGrantSheet, MeshMemberAdmin } from './MeshMemberAdmin.tsx';
 import { MeshApproveSheet, MeshInviteSheet, MeshPendingJoins } from './MeshDeviceJoin.tsx';
 import {
+  type DeviceSession,
   MESH_DEVICE_JOIN_TEXTS,
   type PendingRow,
   deviceAccessWarning,
   deviceJoinText,
+  localTime,
   pendingRows,
+  sessionLines,
 } from '../../model/meshDeviceJoin.ts';
 import { presentMeshError } from '../../model/meshErrors.ts';
 import type { JsonValue } from '../../services/pointguard.ts';
@@ -448,6 +451,7 @@ export function SettingsDevicesView({
               key={row.id}
               row={row}
               nowSeconds={nowSeconds}
+              sessions={meshState.sessions ?? []}
               admin={memberAdmin(row.memberId, row.name)}
             />
           ))}
@@ -703,10 +707,13 @@ function MeshComputerRowView({
 function MeshDeviceRowView({
   row,
   nowSeconds,
+  sessions,
   admin,
 }: {
   row: MeshDeviceRow;
   nowSeconds: number;
+  /** This computer's device sessions (all phones'). */
+  sessions: readonly DeviceSession[];
   /** The admin actions, on an admin computer. */
   admin: ReactNode;
 }) {
@@ -727,6 +734,17 @@ function MeshDeviceRowView({
             )}
             {membership !== null && <p className="devices-detail">{membership}</p>}
             {row.note !== null && <p className="devices-detail">{row.note}</p>}
+            {/* Its sessions on this computer (C45, ruling 33); a revoke ends them within 1 s. */}
+            {row.memberId !== null &&
+              sessionLines(sessions, row.memberId).map((line) => (
+                <p
+                  key={line.session}
+                  className="devices-detail"
+                  data-testid={`devices-mesh-session-${line.session}`}
+                >
+                  {deviceJoinText(line.text, { time: localTime(line.since) })}
+                </p>
+              ))}
           </div>
         </div>
       </div>

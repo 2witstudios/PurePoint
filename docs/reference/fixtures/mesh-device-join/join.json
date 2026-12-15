@@ -1,5 +1,5 @@
 {
-  "about": "Devices' C46 device join on macOS and Windows, checked by MeshDeviceJoinFixtureTests (Swift) and meshDeviceJoinFixture.test.ts (vitest). Invite: MeshDeviceInvite answers {payload, expires_at}; the sheet shows payload as a QR and 'Expires at <time>' (local HH:MM). Pending (ruling 31): read only from SubscribeMesh: the snapshot's pending: [PendingDevice {member_id, fingerprint, name, at, expires_at, via}], then a {type: pending, pending} frame with the full list on every change. fingerprintCases (Rev 2.8.5 rulings 28 and 31): the member ID's first 8 characters, 'd-' included, ungrouped, as the phone shows them; a row shows the daemon's fingerprint as sent (pu_core::mesh::join::fingerprint) and works it out only when an older daemon leaves it out. pendingCases: each row's name, fingerprint and 'via' (null when this computer holds it, else the holder's roster name, else its ID). approveCases: the request Approve… sends after the admin compares the fingerprint: {type: mesh_device_approve, member, preset, to}, preset view|control|manage, to '*computers' (Every computer) or one computer (ruling 17). Refuse… sends {type: mesh_device_refuse, member} after a confirmation. texts: <name> the device's name, <fingerprint>, <time> local HH:MM, <computer> a roster name. accessCases (C45, ruling 26): MeshStatus's devices {offered, reason?, sessions}; when this computer doesn't offer pu-device/1 Devices says why (the daemon's reason, else accessDefault), and says nothing when it does or the daemon doesn't report it.",
+  "about": "Devices' C46 device join on macOS and Windows, checked by MeshDeviceJoinFixtureTests (Swift) and meshDeviceJoinFixture.test.ts (vitest). Invite: MeshDeviceInvite answers {payload, expires_at}; the sheet shows payload as a QR and 'Expires at <time>' (local HH:MM). Pending (ruling 31): read only from SubscribeMesh: the snapshot's pending: [PendingDevice {member_id, fingerprint, name, at, expires_at, via}], then a {type: pending, pending} frame with the full list on every change. fingerprintCases (Rev 2.8.5 rulings 28 and 31): the member ID's first 8 characters, 'd-' included, ungrouped, as the phone shows them; a row shows the daemon's fingerprint as sent (pu_core::mesh::join::fingerprint) and works it out only when an older daemon leaves it out. pendingCases: each row's name, fingerprint and 'via' (null when this computer holds it, else the holder's roster name, else its ID). approveCases: the request Approve… sends after the admin compares the fingerprint: {type: mesh_device_approve, member, preset, to}, preset view|control|manage, to '*computers' (Every computer) or one computer (ruling 17). Refuse… sends {type: mesh_device_refuse, member} after a confirmation. texts: <name> the device's name, <fingerprint>, <time> local HH:MM, <computer> a roster name. accessCases (C45, ruling 26): MeshStatus's devices {offered, reason?, sessions}; when this computer doesn't offer pu-device/1 Devices says why (the daemon's reason, else accessDefault), and says nothing when it does or the daemon doesn't report it. sessionCases (C45, ruling 33): this computer's own device sessions, read only from SubscribeMesh (the snapshot's device_sessions: [{session, member_id, since, address, via_hub?}], then a {type: device_sessions, sessions} frame with the full list on every open or close; absent keeps the list, the stream ending clears it). Each phone's row lists its sessions here, one line each, oldest first: 'Connected here since <time> from <address>', or 'through the hub' when via_hub; a session for another member is not under this one.",
   "fingerprintCases": [
     {
       "memberId": "d-kzvwo7abcdefghij",
@@ -147,7 +147,9 @@
     "refuseMessage": "<name> won't join the mesh, and the phone is told its request was refused.",
     "refuseConfirm": "Refuse",
     "accessNotOffered": "Phones and tablets can't connect to this computer: <reason>",
-    "accessDefault": "the device bridge is missing"
+    "accessDefault": "the device bridge is missing",
+    "sessionDirect": "Connected here since <time> from <address>",
+    "sessionViaHub": "Connected here since <time> through the hub"
   },
   "accessCases": [
     {
@@ -179,6 +181,51 @@
       "name": "an older daemon: nothing to say",
       "devices": null,
       "expect": null
+    }
+  ],
+  "sessionCases": [
+    {
+      "name": "direct, then through the hub, oldest first; another phone's left out",
+      "member": "d-abcdefgh23456712",
+      "sessions": [
+        {
+          "session": "s-2",
+          "member_id": "d-abcdefgh23456712",
+          "since": 1900000600,
+          "address": "203.0.113.7:51234",
+          "via_hub": true
+        },
+        {
+          "session": "s-1",
+          "member_id": "d-abcdefgh23456712",
+          "since": 1900000000,
+          "address": "192.168.1.20:50000"
+        },
+        {
+          "session": "s-3",
+          "member_id": "d-q7k2m4p9zzzzzzzz",
+          "since": 1900000100,
+          "address": "192.168.1.30:50001"
+        }
+      ],
+      "expect": [
+        {
+          "session": "s-1",
+          "since": 1900000000,
+          "text": "Connected here since <time> from 192.168.1.20:50000"
+        },
+        {
+          "session": "s-2",
+          "since": 1900000600,
+          "text": "Connected here since <time> through the hub"
+        }
+      ]
+    },
+    {
+      "name": "no sessions here",
+      "member": "d-zzzzzzzz22222222",
+      "sessions": [],
+      "expect": []
     }
   ]
 }

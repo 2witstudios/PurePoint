@@ -50,10 +50,83 @@ nonisolated enum MeshDeviceJoin {
     /// them, and an event, keep it.
     static func pending(after frame: MeshDeviceCatalog.StreamMessage, current: [Pending]) -> [Pending] {
         switch frame {
-        case .snapshot(_, let pending): pending ?? current
+        case .snapshot(_, let pending, _): pending ?? current
         case .pending(let pending): pending
-        case .event: current
+        case .event, .deviceSessions: current
         }
+    }
+
+    /// A phone or tablet's session open on this computer (C45, ruling 33).
+    struct Session: Equatable, Sendable, Decodable, Identifiable {
+        let session: String
+        let memberId: String
+        /// When it opened, Unix seconds.
+        let since: Int64
+        /// The address it came from (the hub's, through the hub).
+        let address: String
+        var viaHub = false
+
+        var id: String { session }
+
+        private enum CodingKeys: String, CodingKey {
+            case session, since, address
+            case memberId = "member_id"
+            case viaHub = "via_hub"
+        }
+
+        init(session: String, memberId: String, since: Int64, address: String, viaHub: Bool = false) {
+            self.session = session
+            self.memberId = memberId
+            self.since = since
+            self.address = address
+            self.viaHub = viaHub
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            session = try c.decode(String.self, forKey: .session)
+            memberId = try c.decode(String.self, forKey: .memberId)
+            since = try c.decode(Int64.self, forKey: .since)
+            address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
+            // `via_hub` is true, or names the hub; absent or false is direct.
+            if let flag = try? c.decodeIfPresent(Bool.self, forKey: .viaHub) {
+                viaHub = flag
+            } else if let hub = try? c.decodeIfPresent(String.self, forKey: .viaHub) {
+                viaHub = !hub.isEmpty
+            }
+        }
+    }
+
+    /// This computer's device sessions after one SubscribeMesh frame (ruling 33: the stream is
+    /// their only source). A snapshot carrying them or a device-sessions frame replaces the list;
+    /// a snapshot without them, and any other frame, keep it.
+    static func sessions(after frame: MeshDeviceCatalog.StreamMessage, current: [Session]) -> [Session] {
+        switch frame {
+        case .snapshot(_, _, let sessions): sessions ?? current
+        case .deviceSessions(let sessions): sessions
+        case .event, .pending: current
+        }
+    }
+
+    /// One session's line under its phone's row.
+    struct SessionLine: Equatable, Sendable, Identifiable {
+        let session: String
+        let since: Int64
+        /// The words with `<time>` still in them (local `HH:MM`, filled where shown).
+        let text: String
+        var id: String { session }
+    }
+
+    /// `member`'s sessions on this computer, oldest first.
+    static func sessionLines(_ sessions: [Session], member: String) -> [SessionLine] {
+        sessions.filter { $0.memberId == member }
+            .sorted { ($0.since, $0.session) < ($1.since, $1.session) }
+            .map {
+                SessionLine(
+                    session: $0.session, since: $0.since,
+                    text: $0.viaHub
+                        ? Text.sessionViaHub : Text.fill(Text.sessionDirect, address: $0.address))
+            }
     }
 
     /// What the phone shows while it waits, for the admin to compare (rulings 28 and 31): the ID's
@@ -147,11 +220,13 @@ nonisolated enum MeshDeviceJoin {
         static let refuseConfirm = "Refuse"
         static let accessNotOffered = "Phones and tablets can't connect to this computer: <reason>"
         static let accessDefault = "the device bridge is missing"
+        static let sessionDirect = "Connected here since <time> from <address>"
+        static let sessionViaHub = "Connected here since <time> through the hub"
 
         /// `text` with its placeholders filled.
         static func fill(
             _ text: String, name: String? = nil, fingerprint: String? = nil, time: String? = nil,
-            computer: String? = nil, reason: String? = nil
+            computer: String? = nil, reason: String? = nil, address: String? = nil
         ) -> String {
             var result = text
             if let name { result = result.replacingOccurrences(of: "<name>", with: name) }
@@ -159,6 +234,7 @@ nonisolated enum MeshDeviceJoin {
             if let time { result = result.replacingOccurrences(of: "<time>", with: time) }
             if let computer { result = result.replacingOccurrences(of: "<computer>", with: computer) }
             if let reason { result = result.replacingOccurrences(of: "<reason>", with: reason) }
+            if let address { result = result.replacingOccurrences(of: "<address>", with: address) }
             return result
         }
     }

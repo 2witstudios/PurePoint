@@ -72,6 +72,7 @@ function renderView(admin: boolean) {
       live: true,
       grants: new Map(),
       pending: null,
+      sessions: null,
     })),
     adminRequests,
   } as unknown as Pick<MeshFollower, 'store' | 'adminRequests'>;

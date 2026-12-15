@@ -454,6 +454,50 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     subject.stop();
   });
 
+  it("given device session frames, should list this computer's sessions and drop them when the stream ends (C45, ruling 33)", async () => {
+    const { subject, send, status, request } = withJoins();
+    subject.start();
+    await settle();
+    const open = (session: string) => ({
+      session,
+      member_id: 'd-aaaaaaaa',
+      since: 5,
+      address: '10.0.0.2:1',
+    });
+    const sessions = () => subject.store.getState().sessions?.map((one) => one.session);
+    expect(subject.store.getState().sessions).toBeNull();
+    send({
+      type: 'snapshot',
+      members: [{ member_id: 'm-studio', state: 'ok', since: 1 }],
+      device_sessions: [open('s-1')],
+    } as unknown as MeshStreamMessage);
+    expect(sessions()).toEqual(['s-1']);
+    await settle();
+    const reads = status.mock.calls.length;
+    send({
+      type: 'device_sessions',
+      sessions: [open('s-1'), open('s-2')],
+    } as unknown as MeshStreamMessage);
+    expect(sessions()).toEqual(['s-1', 's-2']);
+    // A revoke's close arrives as the next full list.
+    send({ type: 'device_sessions', sessions: [] } as unknown as MeshStreamMessage);
+    expect(sessions()).toEqual([]);
+    send({ type: 'device_sessions', sessions: [open('s-3')] } as unknown as MeshStreamMessage);
+    // A snapshot without them, an event or a pending frame keeps them.
+    send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 2 }] });
+    send({ type: 'event', member_id: 'm-studio', state: 'ok', since: 3 });
+    send(pendingFrame());
+    expect(sessions()).toEqual(['s-3']);
+    await settle();
+    // A device-sessions frame leaves the entries and the roster alone.
+    expect([...subject.store.getState().entries.keys()]).toEqual(['m-studio']);
+    expect(request).not.toHaveBeenCalled();
+    subject.handleStreamState('daemon_lost');
+    expect(subject.store.getState().sessions).toBeNull();
+    expect(status.mock.calls.length).toBeGreaterThanOrEqual(reads);
+    subject.stop();
+  });
+
   it('given an invite, should return its payload and expiry, or the refusal', async () => {
     const { subject, request } = withJoins(() =>
       Promise.resolve({

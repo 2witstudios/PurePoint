@@ -84,12 +84,20 @@ nonisolated enum MeshDeviceCatalog {
     enum StreamMessage: Decodable, Equatable, Sendable {
         /// `pending` is the joins waiting for an admin (C46, ruling 31); nil when the daemon
         /// didn't send them, which keeps the list shown.
-        case snapshot([Entry], pending: [MeshDeviceJoin.Pending]? = nil)
+        /// `sessions` is this computer's open device sessions (C45, ruling 33); nil when the daemon
+        /// didn't send them, which keeps the list shown.
+        case snapshot(
+            [Entry], pending: [MeshDeviceJoin.Pending]? = nil, sessions: [MeshDeviceJoin.Session]? = nil)
         case event(Entry)
         /// Every change to the pending joins sends the whole list (C46, ruling 31).
         case pending([MeshDeviceJoin.Pending])
+        /// Every device session opening or closing here sends the whole list (C45, ruling 33).
+        case deviceSessions([MeshDeviceJoin.Session])
 
-        private enum CodingKeys: String, CodingKey { case type, members, pending }
+        private enum CodingKeys: String, CodingKey {
+            case type, members, pending, sessions
+            case deviceSessions = "device_sessions"
+        }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -97,9 +105,12 @@ nonisolated enum MeshDeviceCatalog {
             case "snapshot":
                 self = .snapshot(
                     try c.decode([Entry].self, forKey: .members),
-                    pending: try c.decodeIfPresent([MeshDeviceJoin.Pending].self, forKey: .pending))
+                    pending: try c.decodeIfPresent([MeshDeviceJoin.Pending].self, forKey: .pending),
+                    sessions: try c.decodeIfPresent([MeshDeviceJoin.Session].self, forKey: .deviceSessions))
             case "event": self = .event(try Entry(from: decoder))
             case "pending": self = .pending(try c.decode([MeshDeviceJoin.Pending].self, forKey: .pending))
+            case "device_sessions":
+                self = .deviceSessions(try c.decode([MeshDeviceJoin.Session].self, forKey: .sessions))
             case let other:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown \(other)")
             }
@@ -167,16 +178,16 @@ nonisolated enum MeshDeviceCatalog {
     }
 
     /// The entries after one SubscribeMesh message: a snapshot replaces all, an event its member's,
-    /// and a pending frame none.
+    /// and a pending or device-sessions frame none.
     static func apply(_ message: StreamMessage, to entries: [String: Entry]) -> [String: Entry] {
         switch message {
-        case .snapshot(let members, _):
+        case .snapshot(let members, _, _):
             return Dictionary(members.map { ($0.memberId, $0) }, uniquingKeysWith: { _, last in last })
         case .event(let entry):
             var next = entries
             next[entry.memberId] = entry
             return next
-        case .pending:
+        case .pending, .deviceSessions:
             return entries
         }
     }

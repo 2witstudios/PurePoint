@@ -75,6 +75,45 @@ struct MeshDeviceJoinFixtureTests {
         #expect(roster.thisMember == "m-desk" && roster.deviceAccess == nil)
     }
 
+    @Test func givenThisComputersSessionsShouldListEachPhonesLikeWindows() throws {
+        let cases = try #require(try Self.fixture()["sessionCases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for test in cases {
+            let name = test["name"] as? String ?? "?"
+            let sessions = try JSONDecoder().decode(
+                [MeshDeviceJoin.Session].self, from: JSONSerialization.data(withJSONObject: test["sessions"] ?? []))
+            let lines = MeshDeviceJoin.sessionLines(sessions, member: test["member"] as? String ?? "")
+            let expect = try #require(test["expect"] as? [[String: Any]], "\(name)")
+            #expect(lines.map(\.session) == expect.map { $0["session"] as? String ?? "" }, "\(name)")
+            #expect(lines.map(\.since) == expect.map { ($0["since"] as? NSNumber)?.int64Value ?? -1 }, "\(name)")
+            #expect(lines.map(\.text) == expect.map { $0["text"] as? String ?? "" }, "\(name)")
+        }
+    }
+
+    // Ruling 33: the SubscribeMesh stream is the sessions' only source.
+    @Test func givenSessionFramesShouldReplaceTheListAndASnapshotWithoutThemKeepIt() throws {
+        let one = #"{"session":"s-1","member_id":"d-a","since":5,"address":"10.0.0.2:1","via_hub":true}"#
+        let session = MeshDeviceJoin.Session(session: "s-1", memberId: "d-a", since: 5, address: "10.0.0.2:1", viaHub: true)
+        let frame = try Self.frame(#"{"type":"device_sessions","sessions":[\#(one)]}"#)
+        #expect(frame == .deviceSessions([session]))
+        #expect(MeshDeviceJoin.sessions(after: frame, current: []) == [session])
+        #expect(MeshDeviceJoin.sessions(after: try Self.frame(#"{"type":"device_sessions","sessions":[]}"#), current: [session]) == [])
+        #expect(MeshDeviceCatalog.apply(frame, to: [:]).isEmpty)
+        #expect(!MeshMachines.rosterMayHaveChanged(frame, listed: []))
+        let with = try Self.frame(#"{"type":"snapshot","members":[],"device_sessions":[\#(one)]}"#)
+        #expect(MeshDeviceJoin.sessions(after: with, current: []) == [session])
+        let without = try Self.frame(#"{"type":"snapshot","members":[]}"#)
+        #expect(MeshDeviceJoin.sessions(after: without, current: [session]) == [session])
+        #expect(MeshDeviceJoin.sessions(after: .pending([]), current: [session]) == [session])
+        // `via_hub` naming the hub is through the hub too; absent is direct.
+        let named = try JSONDecoder().decode(
+            MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a","via_hub":"hub.example:443"}"#.utf8))
+        #expect(named.viaHub)
+        let direct = try JSONDecoder().decode(
+            MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a"}"#.utf8))
+        #expect(!direct.viaHub)
+    }
+
     @Test func givenTheSharedWordsShouldUseThem() throws {
         let texts = try #require(try Self.fixture()["texts"] as? [String: String])
         let ours: [String: String] = [
@@ -90,6 +129,8 @@ struct MeshDeviceJoinFixtureTests {
             "refuseConfirm": MeshDeviceJoin.Text.refuseConfirm,
             "accessNotOffered": MeshDeviceJoin.Text.accessNotOffered,
             "accessDefault": MeshDeviceJoin.Text.accessDefault,
+            "sessionDirect": MeshDeviceJoin.Text.sessionDirect,
+            "sessionViaHub": MeshDeviceJoin.Text.sessionViaHub,
         ]
         #expect(ours == texts)
     }

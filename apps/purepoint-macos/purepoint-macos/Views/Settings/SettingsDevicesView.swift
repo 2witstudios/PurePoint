@@ -418,6 +418,12 @@ private struct MeshDevicesGroup: View {
                     Text(MeshDeviceText.label(name: row.name, memberId: member))
                         .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    // Its sessions on this computer (C45, ruling 33); a revoke ends them within 1 s.
+                    ForEach(MeshDeviceJoin.sessionLines(appState.meshDeviceSessions, member: member)) { line in
+                        Text(MeshDeviceJoin.Text.fill(line.text, time: MeshDeviceJoin.time(line.since)))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("devices-mesh-session-\(line.session)")
+                    }
                 }
                 adminControls(memberId: row.memberId)
             }

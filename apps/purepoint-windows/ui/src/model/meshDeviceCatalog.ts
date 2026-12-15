@@ -94,9 +94,12 @@ export type MeshStreamMessage =
       readonly members: readonly MeshMemberEntry[];
       /** The pending device joins (Rev 2.8.6 ruling 31); absent from an older daemon. */
       readonly pending?: readonly unknown[];
+      /** This computer's device sessions (C45, ruling 33); absent from an older daemon. */
+      readonly device_sessions?: readonly unknown[];
     }
   | ({ readonly type: 'event' } & MeshMemberEntry)
-  | { readonly type: 'pending'; readonly pending: readonly unknown[] };
+  | { readonly type: 'pending'; readonly pending: readonly unknown[] }
+  | { readonly type: 'device_sessions'; readonly sessions: readonly unknown[] };
 
 export interface MeshSshMachine {
   readonly id: string;
@@ -174,7 +177,7 @@ export function applyMeshStream(
     return new Map(message.members.map((entry) => [entry.member_id, entry]));
   }
   // The pending device joins are not a computer's entry (ruling 31).
-  if (message.type === 'pending') return entries;
+  if (message.type === 'pending' || message.type === 'device_sessions') return entries;
   const entry: Record<string, unknown> = { ...message };
   delete entry.type;
   const next = new Map(entries);

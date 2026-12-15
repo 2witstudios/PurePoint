@@ -162,7 +162,7 @@ export function meshStreamChangesRoster(
   message: MeshStreamMessage,
   listed: ReadonlySet<string>,
 ): boolean {
-  if (message.type === 'pending') return false;
+  if (message.type === 'pending' || message.type === 'device_sessions') return false;
   return message.type === 'snapshot' || !listed.has(message.member_id);
 }
 
