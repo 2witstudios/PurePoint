@@ -992,13 +992,18 @@ pub enum Request {
     },
     /// Whether the caller may call `op` (an operation or C42 group name)
     /// on `project_id` by the signed policy in force (C45, Rev 2.8.5
-    /// ruling 25): `Ok`, or `not_granted` with C43's detail. Answered on a
-    /// bound device connection, and locally (always `Ok`); never for a
-    /// peer computer.
+    /// ruling 25): `Ok`, or `not_granted` with C43's detail. With
+    /// `any_project`, whether it may on no project or on some project a
+    /// grant names (the bridge's View/Control and management, ruling 3).
+    /// Answered on a bound device connection, and locally (always `Ok`);
+    /// never for a peer computer.
     CheckGrant {
         op: String,
         #[serde(default)]
         project_id: Option<String>,
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        any_project: bool,
     },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
     /// ruling 8): a `MeshFrame::Snapshot`, then a `MeshFrame::Event` each

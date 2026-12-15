@@ -101,9 +101,14 @@ pub(super) async fn serve(
             continue;
         };
         let started = std::time::Instant::now();
-        if let Some(Request::CheckGrant { op, project_id }) = &request {
+        if let Some(Request::CheckGrant {
+            op,
+            project_id,
+            any_project,
+        }) = &request
+        {
             let principal = Principal::Peer(peer);
-            let response = engine.check_grant(&principal, op, project_id.as_deref());
+            let response = engine.check_grant(&principal, op, project_id.as_deref(), *any_project);
             audit(engine, &principal, request.as_ref(), &response, 0);
             drop(permit);
             if write_response(writer, &response).await.is_err() {
@@ -128,6 +133,7 @@ pub(super) async fn serve(
             }
             continue;
         }
+        writer.restart_head();
         let step = tokio::select! {
             more = IpcServer::dispatch_request_as(
                 &line, reader, pending, writer, engine, &shutdown, &principal,
@@ -135,15 +141,19 @@ pub(super) async fn serve(
             code = closed(&mut watch) => Step::Closed(code),
         };
         drop(permit);
+        // The outcome is the response's, as a computer's is (C26).
+        let outcome = match (&request, &step) {
+            (None, _) => "error:PARSE_ERROR".to_string(),
+            (Some(_), Step::Closed(code)) if writer.first_line().is_none() => {
+                format!("error:{code}")
+            }
+            (Some(_), _) => crate::mesh::ingress::outcome(writer.first_line()),
+        };
         crate::mesh::ingress::audit_request(
             engine,
             &principal,
             request.as_ref(),
-            if request.is_some() {
-                "ok"
-            } else {
-                "error:PARSE_ERROR"
-            },
+            &outcome,
             started.elapsed().as_millis(),
         );
         match step {
@@ -170,7 +180,14 @@ fn audit(
     );
 }
 
-async fn close(writer: &mut IpcWriter, code: &str) {
+/// The final `REVOKED` line. A session that ended mid-line (a stream
+/// frame cut off) finishes that line first, so the bridge reads the close
+/// as its own line rather than as a corrupt one.
+pub(super) async fn close(writer: &mut IpcWriter, code: &str) {
+    use tokio::io::AsyncWriteExt as _;
+    if !writer.at_line_start() && writer.write_all(b"\n").await.is_err() {
+        return;
+    }
     let _ = write_response(
         writer,
         &ended(&format!("the device session ended ({code})")),

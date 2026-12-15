@@ -65,7 +65,7 @@ fn device_session(
     watch::Sender<Option<String>>,
 ) {
     let mesh = crate::test_helpers::TestMesh::new();
-    let engine = Arc::new(Engine::new());
+    let engine = Arc::new(Engine::new().with_push_dir(mesh.home.join("push")));
     mesh.install(&engine);
     let Principal::Peer(device) = mesh.member(MemberKind::Device, "phone", ops) else {
         unreachable!()
@@ -118,12 +118,14 @@ async fn given_a_bound_connection_should_check_the_devices_grants() {
         .call(&Request::CheckGrant {
             op: "push_register".into(),
             project_id: None,
+            any_project: false,
         })
         .await;
     let refused = client
         .call(&Request::CheckGrant {
             op: "point_guard".into(),
             project_id: Some("p-elsewhere".into()),
+            any_project: false,
         })
         .await;
 
@@ -210,6 +212,7 @@ async fn given_check_grant_from_a_computer_should_answer_not_granted() {
     let check = Request::CheckGrant {
         op: "push_register".into(),
         project_id: None,
+        any_project: false,
     };
 
     let (_, from_peer, _) =
@@ -316,4 +319,95 @@ async fn given_a_bound_connection_should_audit_each_request_as_the_device() {
         refused.contains(&format!("peer={member}")) && refused.contains("outcome=not_granted"),
         "{refused}"
     );
+}
+
+/// #585 gate (arch 7): a bound request the daemon answers with an error is
+/// audited with that error, as a computer's is, not as `ok`.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_bound_request_answered_with_an_error_should_audit_that_error() {
+    let (mesh, engine, open, _close) = device_session(&["push_register"]);
+    let mut client = connect(&engine).await;
+    client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+    let mut device = crate::push::registry::tests::registration("phone-0001");
+    device.device_id = "short".into();
+
+    let response = client.call(&Request::PushRegister { device }).await;
+
+    assert_eq!(code(&response), Some("PUSH_INVALID"), "{response:?}");
+    let audit = audit_of(&mesh, &engine).await;
+    let line = audit
+        .lines()
+        .find(|line| line.contains("op=push_register"))
+        .unwrap_or_else(|| panic!("{audit}"));
+    assert!(line.contains(" outcome=error:PUSH_INVALID "), "{line}");
+}
+
+/// #585 gate (code 2, arch 9): a session that ends while a response line is
+/// half written finishes that line before its `REVOKED`, so the bridge
+/// reads the close as a line of its own.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_session_ending_mid_line_should_finish_the_line_before_revoked() {
+    use tokio::io::AsyncReadExt as _;
+    let (server, client) = pair().await;
+    let (_read, write) = server.into_conn();
+    let mut writer = write.into_device();
+    writer
+        .write_all(b"{\"type\":\"output\",\"data\":\"cut")
+        .await
+        .unwrap();
+
+    device::close(&mut writer, REVOKED).await;
+    drop(writer);
+
+    let (mut read, _write) = client.into_conn();
+    let mut text = String::new();
+    read.read_to_string(&mut text).await.unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines[0], r#"{"type":"output","data":"cut"#);
+    let closed: Response = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(code(&closed), Some(REVOKED), "{closed:?}");
+}
+
+/// Ruling 3 (#585 gate, direction c): the bridge asks whether a device may
+/// call an op in any project, for what it shows (View or Control,
+/// management). A grant limited to one project counts; one not held
+/// doesn't.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_grant_in_one_project_should_answer_any_project_by_it() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Arc::new(Engine::new().with_push_dir(mesh.home.join("push")));
+    let phone = mesh.member(MemberKind::Device, "phone", &[]);
+    mesh.grant(&phone, &["attach"], Some(vec!["p-one".into()]));
+    mesh.install(&engine);
+    let Principal::Peer(device) = phone else {
+        unreachable!()
+    };
+    let (_close, closed) = watch::channel(None);
+    let open = engine
+        .mesh_device_sessions()
+        .open_now(device.cert, closed, 7);
+    let mut client = connect(&engine).await;
+    client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+    let check = |op: &str, any_project| Request::CheckGrant {
+        op: op.into(),
+        project_id: None,
+        any_project,
+    };
+
+    let unscoped = client.call(&check("attach", false)).await;
+    let anywhere = client.call(&check("attach", true)).await;
+    let not_held = client.call(&check("input", true)).await;
+
+    assert_eq!(code(&unscoped), Some(NOT_GRANTED), "{unscoped:?}");
+    assert!(matches!(anywhere, Response::Ok), "{anywhere:?}");
+    assert_eq!(code(&not_held), Some(NOT_GRANTED), "{not_held:?}");
 }

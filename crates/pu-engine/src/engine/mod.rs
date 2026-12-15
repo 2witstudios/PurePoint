@@ -1000,9 +1000,11 @@ impl Engine {
             // A local client may call anything; a bound device connection
             // answers this itself (ipc_server), and a peer computer never
             // reaches here (an admin request).
-            Request::CheckGrant { op, project_id } => {
-                self.check_grant(principal, &op, project_id.as_deref())
-            }
+            Request::CheckGrant {
+                op,
+                project_id,
+                any_project,
+            } => self.check_grant(principal, &op, project_id.as_deref(), any_project),
             Request::BindDeviceSession { .. } => Response::error(
                 "INVALID_ARGUMENT",
                 "BindDeviceSession is the first request on a daemon connection",

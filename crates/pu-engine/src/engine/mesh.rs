@@ -1086,6 +1086,7 @@ impl Engine {
         principal: &Principal,
         op: &str,
         project_id: Option<&str>,
+        any_project: bool,
     ) -> Response {
         use pu_core::mesh::policy::{Decision, ProjectScope};
         let Principal::Peer(peer) = principal else {
@@ -1115,16 +1116,33 @@ impl Engine {
         } else if grants.now >= cert.expires_at {
             Some(crate::principal::Denied::CertExpired)
         } else {
-            let scope = project_id.map_or(ProjectScope::None, ProjectScope::Id);
-            match pu_core::mesh::policy::authorize(
-                &grants.policy,
-                &grants.local,
-                cert,
-                &grants.me,
-                op,
-                scope,
-                grants.now,
-            ) {
+            let decide = |scope| {
+                pu_core::mesh::policy::authorize(
+                    &grants.policy,
+                    &grants.local,
+                    cert,
+                    &grants.me,
+                    op,
+                    scope,
+                    grants.now,
+                )
+            };
+            let first = decide(project_id.map_or(ProjectScope::None, ProjectScope::Id));
+            // Any project: no project, or one a grant in force names.
+            let decision = if any_project && first != Decision::Allowed {
+                grants
+                    .policy
+                    .grants
+                    .iter()
+                    .filter_map(|grant| grant.projects.as_ref())
+                    .flatten()
+                    .map(|project| decide(ProjectScope::Id(project)))
+                    .find(|decision| *decision == Decision::Allowed)
+                    .unwrap_or(first)
+            } else {
+                first
+            };
+            match decision {
                 Decision::Allowed => None,
                 Decision::Revoked => Some(crate::principal::Denied::Revoked),
                 Decision::NotGranted => Some(crate::principal::Denied::NotGranted),

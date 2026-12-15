@@ -292,6 +292,7 @@ impl IpcServer {
         {
             match device::bind(&engine, &session) {
                 Ok(bound) => {
+                    let mut writer = writer.into_device();
                     device::serve(bound, &mut reader, &mut pending, &mut writer, &engine).await;
                 }
                 Err(refusal) => {
