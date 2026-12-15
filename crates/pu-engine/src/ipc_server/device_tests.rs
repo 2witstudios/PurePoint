@@ -71,7 +71,9 @@ fn device_session(
         unreachable!()
     };
     let (close, closed) = watch::channel(None);
-    let open = engine.mesh_device_sessions().open(device.cert, closed, 7);
+    let open = engine
+        .mesh_device_sessions()
+        .open_now(device.cert, closed, 7);
     (mesh, engine, open, close)
 }
 
@@ -236,7 +238,7 @@ async fn given_32_requests_running_should_tell_the_next_peer_busy() {
     let (_close_other, closed) = watch::channel(None);
     let other = engine
         .mesh_device_sessions()
-        .open(bound.cert.clone(), closed, 8);
+        .open_now(bound.cert.clone(), closed, 8);
     let shared = engine.mesh_device_sessions().get(&other.id).unwrap();
     assert!(Arc::ptr_eq(&bound.in_flight, &shared.in_flight));
     let running = bound

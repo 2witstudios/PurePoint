@@ -571,6 +571,8 @@ impl Listener {
         config: ListenConfig,
         advertising: Option<Advertising>,
     ) -> Self {
+        // Bridges park at the hand-off socket while the edge listens (C45).
+        engine.mesh_bridge().listen(&engine);
         let listening = Arc::new(std::sync::Mutex::new(Vec::new()));
         let shared = Arc::new(Accepting {
             engine,
@@ -1196,6 +1198,7 @@ async fn serve_tls<S>(
     let caps = super::sessions::Caps {
         global: Some(shared.limits.sessions),
         per_member: Some(shared.limits.member_sessions),
+        pool: super::sessions::Pool::Computers,
     };
     let registered = if shared.per_member.allow(&member) {
         engine.mesh_sessions().register(
@@ -1266,6 +1269,13 @@ async fn serve_device<S>(
         audit("-", "error:not_a_device");
         return;
     }
+    let mut tls = tls;
+    // B2's proof comes first: nothing is admitted, registered, audited
+    // open or handed off for a device that hasn't given it.
+    if let Err(why) = super::device::device_proof(&mut tls, &cert).await {
+        audit("-", &format!("error:proof:{why}"));
+        return;
+    }
     let ticket = engine
         .mesh_sessions()
         .ticket(&member)
@@ -1278,14 +1288,19 @@ async fn serve_device<S>(
         audit("-", &format!("error:{code}"));
         return;
     }
-    if !engine.mesh_device_sessions().room_for(&member) {
-        drop(handshake);
-        audit("-", "error:PEER_BUSY:devices");
-        return;
-    }
+    // The device's place, checked and held at once (its own pool, C48).
+    let reservation = match engine.mesh_device_sessions().reserve(&member) {
+        Ok(reservation) => reservation,
+        Err(full) => {
+            drop(handshake);
+            audit("-", &format!("error:PEER_BUSY:{}", full.as_str()));
+            return;
+        }
+    };
     let caps = super::sessions::Caps {
-        global: Some(shared.limits.sessions),
-        per_member: Some(super::device::SESSIONS_PER_DEVICE),
+        global: None,
+        per_member: None,
+        pool: super::sessions::Pool::Devices,
     };
     let registered = if shared.per_member.allow(&member) {
         engine.mesh_sessions().register(
@@ -1345,6 +1360,7 @@ async fn serve_device<S>(
         address,
         via_hub.clone(),
         guard,
+        reservation,
         closed,
     )
     .await;

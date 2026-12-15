@@ -36,6 +36,7 @@ fn bridge_found(computer: &MeshComputer) {
     computer.engine.mesh_bridge().set_for_test(Ok(Launch {
         node: "/nonexistent/pu-test/node".into(),
         entry: "/nonexistent/pu-test/main.js".into(),
+        checked: false,
     }));
 }
 
@@ -122,32 +123,47 @@ async fn audit_lines(computer: &MeshComputer, until: impl Fn(&str) -> bool) -> S
     std::fs::read_to_string(&path).unwrap_or_default()
 }
 
-/// A stand-in bridge on the hand-off socket: it reads the session line and
-/// echoes what follows, upper-cased, until the device closes.
+/// A stand-in bridge: it keeps two connections parked at the daemon's
+/// hand-off socket, as the bridge does, replacing each one a session takes.
+/// It reports each session line and echoes what follows, upper-cased, until
+/// the device closes.
 fn stub_bridge(a: &MeshComputer) -> tokio::sync::mpsc::UnboundedReceiver<serde_json::Value> {
     let path = crate::mesh::device::socket_path(&a.engine).unwrap();
     let endpoint = pu_transport::Endpoint::for_socket(&path).unwrap();
-    let mut listener = pu_transport::Listener::bind(&endpoint).unwrap();
     let (lines, received) = tokio::sync::mpsc::unbounded_channel();
+    for _ in 0..2 {
+        park(endpoint.clone(), lines.clone());
+    }
+    received
+}
+
+fn park(
+    endpoint: pu_transport::Endpoint,
+    lines: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+) {
     tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let lines = lines.clone();
-            tokio::spawn(async move {
-                let mut stream = BufReader::new(stream);
-                let mut line = String::new();
-                stream.read_line(&mut line).await.unwrap();
-                let _ = lines.send(serde_json::from_str(&line).unwrap());
-                let mut buffer = [0u8; 256];
-                while let Ok(read @ 1..) = stream.read(&mut buffer).await {
-                    let upper = buffer[..read].to_ascii_uppercase();
-                    if stream.get_mut().write_all(&upper).await.is_err() {
-                        break;
-                    }
-                }
-            });
+        let stream = loop {
+            match pu_transport::connect(&endpoint).await {
+                Ok(stream) => break stream,
+                Err(_) if !lines.is_closed() => tokio::time::sleep(Duration::from_millis(10)).await,
+                Err(_) => return,
+            }
+        };
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+            return;
+        }
+        park(endpoint, lines.clone());
+        let _ = lines.send(serde_json::from_str(&line).unwrap());
+        let mut buffer = [0u8; 256];
+        while let Ok(read @ 1..) = stream.read(&mut buffer).await {
+            let upper = buffer[..read].to_ascii_uppercase();
+            if stream.get_mut().write_all(&upper).await.is_err() {
+                break;
+            }
         }
     });
-    received
 }
 
 /// Ruling 21: a computer's certificate on `pu-device/1` fails in the
@@ -385,20 +401,103 @@ fn bound(
     )
 }
 
-/// C45's caps: sixteen devices at once; one already here may open more.
+/// C45's caps: sixteen devices at once; one already here may open more,
+/// up to four sessions. Places held for sessions still being admitted count
+/// (#585 gate, arch 6: devices admitted at once can't pass together), and
+/// one given back frees its place.
 #[test]
 fn given_sixteen_devices_should_make_room_only_for_those_already_here() {
+    use crate::mesh::device::{DEVICES, NoRoom, SESSIONS_PER_DEVICE};
     let sessions = Arc::new(crate::mesh::device::DeviceSessions::default());
     let mut open = Vec::new();
-    for index in 0..crate::mesh::device::DEVICES {
-        let (bound, close) = bound(&format!("d-{index}"));
-        open.push((sessions.open(bound.cert, bound.closed, 0), close));
+    let mut held = Vec::new();
+    for index in 0..DEVICES {
+        if index % 2 == 0 {
+            let (bound, close) = bound(&format!("d-{index}"));
+            open.push((sessions.open_now(bound.cert, bound.closed, 0), close));
+        } else {
+            held.push(sessions.reserve(&format!("d-{index}")).unwrap());
+        }
     }
 
-    assert!(!sessions.room_for("d-new"));
-    assert!(sessions.room_for("d-0"));
-    open.pop();
-    assert!(sessions.room_for("d-new"));
+    assert_eq!(sessions.reserve("d-new").err(), Some(NoRoom::Devices));
+    let mut more = vec![sessions.reserve("d-0").unwrap()];
+    while more.len() < SESSIONS_PER_DEVICE - 1 {
+        more.push(sessions.reserve("d-0").unwrap());
+    }
+    assert_eq!(sessions.reserve("d-0").err(), Some(NoRoom::Sessions));
+    let mut same = vec![sessions.reserve("d-1").unwrap()];
+    while same.len() < SESSIONS_PER_DEVICE - 1 {
+        same.push(sessions.reserve("d-1").unwrap());
+    }
+    assert_eq!(
+        sessions.reserve("d-1").err(),
+        Some(NoRoom::Sessions),
+        "held places count"
+    );
+    more.pop();
+    assert!(sessions.reserve("d-0").is_ok());
+    held.pop();
+    same.clear();
+    assert!(sessions.reserve("d-new").is_ok(), "a place given back");
+}
+
+/// #585 gate (arch 6): reservations made at once from many threads never
+/// pass the device cap together.
+#[test]
+fn given_devices_reserving_at_once_should_never_pass_the_cap() {
+    use crate::mesh::device::DEVICES;
+    let sessions = Arc::new(crate::mesh::device::DeviceSessions::default());
+    let barrier = Arc::new(std::sync::Barrier::new(DEVICES * 2));
+    let threads: Vec<_> = (0..DEVICES * 2)
+        .map(|index| {
+            let sessions = sessions.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                sessions.reserve(&format!("d-{index}")).ok()
+            })
+        })
+        .collect();
+    let held: Vec<_> = threads
+        .into_iter()
+        .filter_map(|thread| thread.join().unwrap())
+        .collect();
+
+    assert_eq!(held.len(), DEVICES);
+}
+
+/// #585 gate (arch 6, code 6): device sessions are a pool of their own; a
+/// full one leaves every computer's place free.
+#[test]
+fn given_devices_filling_their_pool_should_leave_the_computers_places() {
+    use crate::mesh::sessions::{Caps, Direction, Pool, Sessions};
+    let sessions = Arc::new(Sessions::default());
+    let device = Caps {
+        global: None,
+        per_member: None,
+        pool: Pool::Devices,
+    };
+    let mut held = Vec::new();
+    for index in 0..4 {
+        held.push(
+            sessions
+                .register_now(&format!("d-{index}"), Direction::Inbound, "x", 1, device)
+                .unwrap(),
+        );
+    }
+
+    assert_eq!(sessions.inbound(), 0, "the computers' count");
+    let computer = Caps {
+        global: Some(1),
+        per_member: None,
+        pool: Pool::Computers,
+    };
+    assert!(
+        sessions
+            .register_now("m-a", Direction::Inbound, "x", 1, computer)
+            .is_ok()
+    );
 }
 
 /// A session told to close can't be bound, and one dropped is gone.
@@ -406,9 +505,9 @@ fn given_sixteen_devices_should_make_room_only_for_those_already_here() {
 fn given_a_closed_session_should_not_be_found() {
     let sessions = Arc::new(crate::mesh::device::DeviceSessions::default());
     let (first, close) = bound("d-a");
-    let first = sessions.open(first.cert, first.closed, 0);
+    let first = sessions.open_now(first.cert, first.closed, 0);
     let (second, _keep) = bound("d-b");
-    let second = sessions.open(second.cert, second.closed, 0);
+    let second = sessions.open_now(second.cert, second.closed, 0);
     assert_ne!(first.id, second.id);
 
     close.send_replace(Some("REVOKED".into()));
@@ -417,6 +516,117 @@ fn given_a_closed_session_should_not_be_found() {
     let id = second.id.clone();
     drop(second);
     assert!(sessions.get(&id).is_none());
+}
+
+/// B2's seam (#585 gate, arch 4): a device whose proof fails is refused
+/// before anything else: nothing reaches the bridge, no session opens or is
+/// registered, and the audit says why, with no `ok` for it.
+#[tokio::test]
+async fn given_a_failing_device_proof_should_refuse_before_admission_or_hand_off() {
+    let a = MeshComputer::create();
+    bridge_found(&a);
+    let (_listener, address) = listen(&a).await;
+    let mut lines = stub_bridge(&a);
+    let device = device_of(&a, "phone");
+    crate::mesh::device::FAILING_PROOF
+        .lock()
+        .unwrap()
+        .push(device.member_id.clone());
+
+    let ended = match connect(&a, address, &device, crate::mesh::ALPN_DEVICE).await {
+        Ok(mut tls) => {
+            let _ = tls.write_all(b"GET /v1").await;
+            read_all(&mut tls).await
+        }
+        Err(error) => Err(error),
+    };
+
+    assert!(ended.unwrap_or_default().is_empty());
+    let audit = audit_lines(&a, |text| text.contains("error:proof")).await;
+    assert!(audit.contains("outcome=error:proof:test"), "{audit}");
+    let device_lines: Vec<&str> = audit
+        .lines()
+        .filter(|line| line.contains(&device.member_id))
+        .collect();
+    assert!(
+        device_lines.iter().all(|line| !line.contains("outcome=ok")),
+        "{audit}"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(lines.try_recv().is_err(), "the bridge got nothing");
+    assert_eq!(a.engine.mesh_device_sessions().count(), 0);
+    assert!(a.engine.mesh_sessions().list().is_empty());
+}
+
+/// #585 gate (arch 2, direction b): the daemon serves the hand-off socket
+/// itself, owner-only, while its edge listens; bridges connect to it.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_the_edge_listening_should_serve_the_hand_off_socket_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let a = MeshComputer::create();
+    let (_listener, _address) = listen(&a).await;
+    let path = crate::mesh::device::socket_path(&a.engine).unwrap();
+
+    let _lines = stub_bridge(&a);
+    for _ in 0..100 {
+        if a.engine.mesh_bridge().parked() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(a.engine.mesh_bridge().parked(), 2);
+}
+
+/// A connection parked by a bridge that has since gone is passed over: the
+/// session goes down the next one.
+#[tokio::test]
+async fn given_a_parked_connection_whose_bridge_went_should_use_the_next() {
+    let a = MeshComputer::create();
+    bridge_found(&a);
+    let (_listener, address) = listen(&a).await;
+    let path = crate::mesh::device::socket_path(&a.engine).unwrap();
+    let endpoint = pu_transport::Endpoint::for_socket(&path).unwrap();
+    let gone = loop {
+        if let Ok(stream) = pu_transport::connect(&endpoint).await {
+            break stream;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    for _ in 0..100 {
+        if a.engine.mesh_bridge().parked() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(gone);
+    let mut lines = stub_bridge(&a);
+    for _ in 0..100 {
+        if a.engine.mesh_bridge().parked() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let device = device_of(&a, "phone");
+
+    let mut tls = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    tls.write_all(b"ok").await.unwrap();
+    let mut echoed = [0u8; 2];
+    tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut echoed))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(&echoed, b"OK");
+    assert_eq!(
+        lines.recv().await.unwrap()["member_id"],
+        device.member_id.as_str()
+    );
 }
 
 /// The `device_session` line names the hub when the device came through it.

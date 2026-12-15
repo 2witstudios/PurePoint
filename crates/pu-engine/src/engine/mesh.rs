@@ -310,6 +310,7 @@ impl Engine {
             .take();
         self.mesh_sessions
             .close_all(crate::engine_state::codes::NOT_IN_MESH);
+        self.mesh_bridge.stop_listening();
         self.mesh_routes.close_all();
         self.mesh_hub_links.close_all();
         self.mesh_splices.close_all();

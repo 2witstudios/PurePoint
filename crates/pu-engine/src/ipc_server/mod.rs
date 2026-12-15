@@ -168,6 +168,8 @@ impl IpcServer {
         // Connections accepted before the mode is set are still held to the
         // peer check in `run`.
         let listener = Listener::bind(&Endpoint::for_socket(socket_path)?)?;
+        // The daemon's own bridge binds device connections here.
+        engine.mesh_bridge().set_daemon_socket(socket_path);
         let engine = Arc::new(engine);
         // Every served registry is pruned, so the projects stream always opens.
         engine.start_registry_prune();
