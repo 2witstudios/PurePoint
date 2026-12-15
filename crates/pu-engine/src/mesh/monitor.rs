@@ -308,8 +308,23 @@ async fn round(monitor: &Arc<Monitor>, engine: &Arc<Engine>) {
         .await;
 }
 
-/// One computer's `Health`, over the router, within [`DEADLINE`].
+/// One computer's `Health`, over the router, within [`DEADLINE`], with the
+/// candidates its last dial skipped and its address on a direct session,
+/// whichever side dialled (MESH-ISSUE.54).
 pub(crate) async fn probe(engine: &Arc<Engine>, member: &str) -> MeshMemberState {
+    let mut entry = health(engine, member).await;
+    entry.tried = engine
+        .mesh_routes()
+        .tried(member)
+        .filter(|tried| !tried.is_empty());
+    if entry.route.as_deref() != Some("hub") {
+        entry.address = engine.mesh_member_address(member);
+    }
+    entry
+}
+
+/// One computer's `Health`, over the router, within [`DEADLINE`].
+async fn health(engine: &Arc<Engine>, member: &str) -> MeshMemberState {
     let started = Instant::now();
     let failed = |code: &str, message: String| MeshMemberState {
         member_id: member.to_string(),
@@ -371,15 +386,10 @@ pub(crate) async fn probe(engine: &Arc<Engine>, member: &str) -> MeshMemberState
                     ),
                 );
             }
-            let kind = route.kind;
-            let address = (kind == super::sessions::RouteKind::Direct)
-                .then(|| engine.mesh_outbound_address(member))
-                .flatten();
             MeshMemberState {
                 member_id: member.to_string(),
                 state: Some(State::Ok.as_str().into()),
-                route: Some(kind.to_string()),
-                address,
+                route: Some(route.kind.to_string()),
                 rtt_ms,
                 since: now(),
                 daemon_version,
@@ -411,6 +421,10 @@ impl Monitor {
 
     pub(crate) fn wait_for_test(&self) -> Duration {
         self.wait()
+    }
+
+    pub(crate) fn record_for_test(&self, entry: MeshMemberState) {
+        self.record(entry);
     }
 
     pub(crate) fn entries_for_test(&self) -> Vec<MeshMemberState> {

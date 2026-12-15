@@ -464,3 +464,53 @@ async fn given_a_stop_or_a_crash_should_leave_no_virtual_socket_behind() {
     assert!(gone(&left).await, "a member that left is removed at start");
     until_served("A's socket again", &to_a, true).await;
 }
+
+/// MESH-ISSUE.54: a `SubscribeMesh` client that stops reading is dropped
+/// after a bounded write wait, rather than holding its connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_subscriber_that_stops_reading_should_be_dropped() {
+    use crate::ipc_server::conn::IntoConn as _;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (server, client) = super::super::tests::pair().await;
+    let (read, mut write) = server.into_conn();
+    let engine = b.engine.clone();
+    let line = serde_json::to_string(&Request::SubscribeMesh).unwrap();
+    let served = tokio::spawn(async move {
+        super::super::IpcServer::dispatch_request_as(
+            &line,
+            &mut BufReader::new(read),
+            &mut Vec::new(),
+            &mut write,
+            &engine,
+            &tokio::sync::Notify::new(),
+            &crate::principal::Principal::Local,
+        )
+        .await
+    });
+    // The client never reads. Each change is a large entry, so the
+    // socket's buffer fills.
+    let _client = client;
+    let monitor = b.engine.mesh_monitor_for_test().clone();
+    let member = a.member_id.clone();
+    let flood = tokio::spawn(async move {
+        for n in 0..10_000u32 {
+            monitor.record_for_test(pu_core::protocol::MeshMemberState {
+                member_id: member.clone(),
+                state: Some("error".into()),
+                error: Some(pu_core::protocol::MeshMemberError {
+                    code: "X".into(),
+                    message: format!("{n}{}", "x".repeat(64 * 1024)),
+                }),
+                ..Default::default()
+            });
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    let ended = tokio::time::timeout(Duration::from_secs(10), served).await;
+    flood.abort();
+    assert!(
+        matches!(ended, Ok(Ok(false))),
+        "the stalled stream ends: {ended:?}"
+    );
+}

@@ -35,6 +35,7 @@ use super::peer::{Hello, Outbound, PeerError};
 use super::sessions::{Caps, Direction, RouteKind};
 use crate::engine::Engine;
 use crate::engine_state::codes::{CERT_EXPIRED, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION};
+use pu_core::protocol::TriedRoute;
 
 /// How a dial is bounded (C22, C23).
 #[derive(Debug, Clone, Copy)]
@@ -178,6 +179,19 @@ fn classify(address: SocketAddr, error: &std::io::Error) -> PeerError {
     PeerError::new(code, format!("{address}: {error}"))
 }
 
+/// Why a failed candidate was skipped, as `MeshMemberState.tried` says it
+/// (C44).
+pub(crate) fn skip_reason(error: &PeerError) -> &'static str {
+    use crate::engine_state::codes::{NOT_IN_MESH, REVOKED};
+    match error.code.as_str() {
+        PEER_IDENTITY => "identity",
+        REVOKED | NOT_IN_MESH | CERT_EXPIRED | "not_granted" => "rule",
+        PEER_VERSION => "version",
+        _ if error.message.contains(" within ") => "timeout",
+        _ => "unreachable",
+    }
+}
+
 /// The error a dial reports when every candidate failed: the most telling
 /// one (an identity or expiry beats an unreachable address).
 fn most_telling(errors: Vec<PeerError>, hub_tried: bool) -> PeerError {
@@ -272,6 +286,7 @@ async fn race(
     candidates: &Candidates,
     ticket: super::sessions::Ticket,
     limits: DialLimits,
+    tried: &mut Vec<TriedRoute>,
 ) -> Result<(Outbound, RouteKind), PeerError> {
     let started = Instant::now();
     let hub_from = if candidates.direct.is_empty() {
@@ -295,7 +310,7 @@ async fn race(
             ticket,
             limits,
         );
-        async move { (route, task.await) }
+        async move { (address, route, task.await) }
     };
     loop {
         let direct_running = running.len() - hub_running;
@@ -322,12 +337,17 @@ async fn race(
                 hub_running += 1;
             }
             Some(done) = running.join_next(), if !running.is_empty() => match done {
-                Ok((_, Ok(won))) => return Ok(won),
-                Ok((route, Err(error))) => {
+                Ok((_, _, Ok(won))) => return Ok(won),
+                Ok((address, route, Err(error))) => {
                     if route == RouteKind::Hub {
                         hub_running = hub_running.saturating_sub(1);
                     }
                     tracing::debug!(member_id, %error, "a mesh candidate failed");
+                    tried.push(TriedRoute {
+                        candidate: address.to_string(),
+                        skipped: skip_reason(&error).into(),
+                        route: Some(route.to_string()),
+                    });
                     errors.push(error);
                 }
                 Err(error) => errors.push(PeerError::new(PEER_UNREACHABLE, error.to_string())),
@@ -390,6 +410,8 @@ impl Drop for InUse {
 #[derive(Default)]
 pub struct Routes {
     routes: std::sync::Mutex<HashMap<String, Arc<Route>>>,
+    /// The candidates each member's last dial tried and skipped (C44).
+    tried: std::sync::Mutex<HashMap<String, Vec<TriedRoute>>>,
     dialling: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     reaper: std::sync::OnceLock<()>,
 }
@@ -422,7 +444,13 @@ impl Routes {
             self.maybe_upgrade(engine, member_id, &route, &candidates, limits);
             return Ok(route);
         }
-        let (session, kind) = dial_kind(engine, member_id, &candidates, limits).await?;
+        let mut tried = Vec::new();
+        let dialled = dial_recorded(engine, member_id, &candidates, limits, &mut tried).await;
+        self.tried
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(member_id.to_string(), tried);
+        let (session, kind) = dialled?;
         let route = Arc::new(Route {
             session,
             kind,
@@ -435,6 +463,16 @@ impl Routes {
             .unwrap_or_else(|e| e.into_inner())
             .insert(member_id.to_string(), route.clone());
         Ok(route)
+    }
+
+    /// The candidates `member_id`'s last dial tried and skipped (C44);
+    /// `None` before any dial.
+    pub fn tried(&self, member_id: &str) -> Option<Vec<TriedRoute>> {
+        self.tried
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(member_id)
+            .cloned()
     }
 
     /// A session on the hub route tries a direct one in the background,
@@ -598,12 +636,26 @@ pub async fn dial_kind(
     candidates: &Candidates,
     limits: DialLimits,
 ) -> Result<(Outbound, RouteKind), PeerError> {
+    dial_recorded(engine, member_id, candidates, limits, &mut Vec::new()).await
+}
+
+/// [`dial_kind`], recording each candidate that failed in `tried`.
+async fn dial_recorded(
+    engine: &Arc<Engine>,
+    member_id: &str,
+    candidates: &Candidates,
+    limits: DialLimits,
+    tried: &mut Vec<TriedRoute>,
+) -> Result<(Outbound, RouteKind), PeerError> {
     // Take the ticket before loading identity and racing dials so a
     // revocation or leave+rejoin while dialling cannot register the stale
     // connection.
     let ticket = engine.mesh_sessions().ticket(member_id);
     let identity = engine.mesh_identity().map_err(refusal)?;
-    race(engine, &identity, member_id, candidates, ticket, limits).await
+    race(
+        engine, &identity, member_id, candidates, ticket, limits, tried,
+    )
+    .await
 }
 
 pub(crate) fn refusal(refusal: Box<pu_core::protocol::Response>) -> PeerError {

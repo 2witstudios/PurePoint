@@ -1060,6 +1060,13 @@ pub(super) async fn handle_clone_stream(
 /// roster computer, then each change as an event carrying the whole entry.
 /// A subscriber that falls behind gets a fresh snapshot. Any request (or a
 /// hang-up) ends the stream.
+/// How long one `SubscribeMesh` frame may take to write.
+const MESH_WRITE_TIMEOUT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(10)
+};
+
 pub(super) async fn handle_mesh_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
@@ -1068,11 +1075,17 @@ pub(super) async fn handle_mesh_stream(
 ) -> bool {
     use pu_core::protocol::MeshFrame;
 
+    // A subscriber that stops reading is dropped after a bounded wait, so
+    // it never holds a connection permit, nor keeps the prober from its idle
+    // stop (MESH-ISSUE.54). A timed-out write may have sent part of a line,
+    // so the stream ends there.
     async fn send(writer: &mut IpcWriter, frame: &MeshFrame) -> std::io::Result<()> {
         let mut json = serde_json::to_vec(frame)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         json.push(b'\n');
-        writer.write_all(&json).await
+        tokio::time::timeout(MESH_WRITE_TIMEOUT, writer.write_all(&json))
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "subscriber stalled"))?
     }
 
     let mut subscription = engine.subscribe_mesh();
