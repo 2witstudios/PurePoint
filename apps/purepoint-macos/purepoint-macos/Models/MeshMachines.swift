@@ -19,6 +19,12 @@ nonisolated enum MeshMachines {
             bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 
+    /// Whether `id` is a mesh computer's machine ID (version 8), whether or not its roster has
+    /// been read yet.
+    static func isMachineId(_ id: UUID) -> Bool {
+        id.uuid.6 >> 4 == 8
+    }
+
     /// The machine for a roster computer.
     static func machine(for member: MeshDeviceCatalog.RosterMember) -> Machine {
         Machine(id: uuid(memberId: member.id), name: member.name, sshHost: "", meshMemberId: member.id)
@@ -75,12 +81,20 @@ nonisolated enum MeshMachines {
     // MARK: - Roster changes
 
     /// Whether a SubscribeMesh frame means the roster should be read again: every snapshot (the
-    /// daemon sends a fresh one when a member leaves the roster or this computer leaves the mesh)
-    /// and an event for a member the roster doesn't list (one just added).
-    static func rosterMayHaveChanged(_ frame: MeshDeviceCatalog.StreamMessage, listed: Set<String>) -> Bool {
+    /// daemon sends a fresh one when a member leaves the roster or this computer leaves the mesh),
+    /// an event for a member the roster doesn't list (one just added), and an event from a member
+    /// on a newer policy than the one last read (a policy apply, which can grant what a refusal
+    /// was waiting for).
+    static func rosterMayHaveChanged(
+        _ frame: MeshDeviceCatalog.StreamMessage, listed: Set<String>, policyVersion: Int? = nil
+    ) -> Bool {
         switch frame {
-        case .snapshot: true
-        case .event(let entry): !listed.contains(entry.memberId)
+        case .snapshot:
+            return true
+        case .event(let entry):
+            if !listed.contains(entry.memberId) { return true }
+            guard let theirs = entry.policyVersion, let ours = policyVersion else { return false }
+            return theirs > ours
         }
     }
 
@@ -91,6 +105,25 @@ nonisolated enum MeshMachines {
     static func mergedSSHMachines(sshMachineIds: [UUID: String], meshMemberIds: Set<String>) -> Set<UUID> {
         Set(sshMachineIds.compactMap { meshMemberIds.contains($0.value) ? $0.key : nil })
     }
+
+    /// The SSH machines merged into each mesh computer, by member ID: a merged machine has no row
+    /// of its own, so its mesh row offers to remove it (its forward stays up otherwise).
+    static func mergedSSHMachinesByMember(sshMachineIds: [UUID: String], meshMemberIds: Set<String>) -> [String: UUID] {
+        var byMember: [String: UUID] = [:]
+        for (machine, member) in sshMachineIds where meshMemberIds.contains(member) {
+            // Two entries for one computer: either can go first; keep the choice stable.
+            if let other = byMember[member], other.uuidString < machine.uuidString { continue }
+            byMember[member] = machine
+        }
+        return byMember
+    }
+
+    /// The machines a phone's "Home on <machine>" grants are kept for: every SSH machine, merged
+    /// into a mesh computer or not, so a grant on a merged one can still be turned off. A mesh
+    /// computer's home is C42's `machine_home`, not a Point Guard grant.
+    static func homeGrantMachines(_ machines: [Machine]) -> [Machine] {
+        machines.filter { !$0.isMesh }
+    }
 }
 
 /// This computer's mesh as `mesh_status` reports it: who it is and the signed roster.
@@ -100,8 +133,35 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var members: [MeshDeviceCatalog.RosterMember]
     /// Revoked member IDs.
     var revoked: Set<String>
+    /// The signed policy's version; nil outside a mesh.
+    var policyVersion: Int? = nil
+    /// The virtual machine sockets the daemon could not bind and is retrying (C41, ruling 15).
+    var unboundSockets: [UnboundSocket] = []
+
+    struct UnboundSocket: Equatable, Sendable, Decodable {
+        let memberId: String
+        let error: String
+        private enum CodingKeys: String, CodingKey {
+            case memberId = "member_id"
+            case error
+        }
+    }
 
     static let none = MeshRoster(thisMember: nil, members: [], revoked: [])
+
+    /// Whether going from `old` to this roster is a policy apply: new members, revocations or
+    /// policy version. A refusal that waits for one (`retry: policy_apply`) probes again then.
+    func isPolicyApply(after old: MeshRoster) -> Bool {
+        members != old.members || revoked != old.revoked || policyVersion != old.policyVersion
+    }
+
+    /// Devices' warning rows for the sockets that could not be bound, named from the roster.
+    var unboundSocketWarnings: [String] {
+        unboundSockets.map { socket in
+            let name = members.first { $0.id == socket.memberId }?.name ?? socket.memberId
+            return "Can't open the mesh endpoint for \(name): \(socket.error)"
+        }
+    }
 
     /// The computers reached through a virtual socket: kind computer, not this one, not revoked.
     var computers: [MeshDeviceCatalog.RosterMember] {
@@ -122,18 +182,29 @@ nonisolated struct MeshRoster: Equatable, Sendable {
                 MeshDeviceCatalog.RosterMember(
                     id: $0.id, kind: $0.kind, name: $0.name, admin: $0.admin ?? false, certNotAfter: $0.certNotAfter)
             },
-            revoked: Set((policy?.revoked ?? []).compactMap(\.id)))
+            revoked: Set((policy?.revoked ?? []).compactMap(\.id)),
+            policyVersion: mesh.policyVersion,
+            unboundSockets: reply.unboundMachineSockets ?? [])
     }
 
     private struct Reply: Decodable {
         let type: String
         let mesh: Summary?
         let policy: Policy?
+        let unboundMachineSockets: [UnboundSocket]?
+        private enum CodingKeys: String, CodingKey {
+            case type, mesh, policy
+            case unboundMachineSockets = "unbound_machine_sockets"
+        }
     }
 
     private struct Summary: Decodable {
         let memberId: String
-        private enum CodingKeys: String, CodingKey { case memberId = "member_id" }
+        let policyVersion: Int?
+        private enum CodingKeys: String, CodingKey {
+            case memberId = "member_id"
+            case policyVersion = "policy_version"
+        }
     }
 
     private struct Policy: Decodable {
@@ -203,41 +274,142 @@ nonisolated enum MeshReply: Equatable, Sendable {
     }
 }
 
-/// One `health` probe on a mesh computer's virtual socket (C41): the state source for its row.
-nonisolated enum MeshProbe: Equatable, Sendable {
-    /// The target answered with this protocol version.
-    case answered(protocolVersion: Int)
-    /// Refused or failed with a code in the C43 table: offline or not as its row says.
-    case refused(MeshErrors.Presentation)
-    /// No answer (no socket yet, a closed connection, an unlisted error, the deadline).
-    case failed
+/// One `health` probe on a mesh computer's virtual socket (C41), the state source for its row,
+/// and what to do next: the mesh-errors fixture's `probe` table. Generic over the C43 table's
+/// `offline` and `retry` columns, so Windows (`meshProbeVerdict`) and this read it the same way.
+nonisolated enum MeshProbe {
+    /// What the probe got (the fixture's `expect.outcome`).
+    enum Outcome: Equatable, Sendable {
+        case answered(protocolVersion: Int)
+        case refused(code: String, detail: MeshErrors.Detail?)
+        /// The virtual socket could not be opened; whether this computer's own daemon answers.
+        case local(localDaemonRunning: Bool)
+        case noAnswer
+    }
 
-    /// `line` is the reply, nil when none came. `memberId` is the computer the socket is for and
-    /// `name` its roster name.
-    static func classify(_ line: Data?, memberId: String, name: String) -> MeshProbe {
-        guard let line else { return .failed }
+    /// The row's state before this probe.
+    enum Previous: String, Sendable { case connecting, connected, offline }
+
+    /// When to probe next.
+    enum Next: String, Sendable {
+        /// The normal interval.
+        case probe
+        /// Soon, while strikes count up.
+        case strike
+        /// MACH-016's reconnect backoff.
+        case reconnect
+        case backoff
+        /// Not by itself: only after a policy apply or the user's Connect.
+        case policyApply = "policy_apply"
+        case none
+
+        init(_ retry: MeshErrors.Retry) {
+            switch retry {
+            case .none: self = .none
+            case .reconnect: self = .reconnect
+            case .backoff: self = .backoff
+            case .policyApply: self = .policyApply
+            }
+        }
+
+        /// Whether the next probe waits for a policy apply (or the user) rather than a timer.
+        var waitsForPolicy: Bool { self == .policyApply || self == .none }
+
+        /// The fixed wait before the next probe: 10 s, 2 s while strikes count; nil for the
+        /// reconnect backoff and for a wait on a policy apply.
+        var interval: TimeInterval? {
+            switch self {
+            case .probe: 10
+            case .strike: 2
+            case .reconnect, .backoff, .policyApply, .none: nil
+            }
+        }
+    }
+
+    /// What one computer's probes carry from one to the next.
+    struct Track: Equatable, Sendable {
+        var previous: Previous = .connecting
+        var strikes = 0
+    }
+
+    /// The verdict for `outcome`, moving `track` on: connected or offline become the previous
+    /// state and clear the strikes, a strike counts one more, keep clears them.
+    static func advance(_ track: inout Track, _ outcome: Outcome, computerName name: String) -> Verdict {
+        let verdict = verdict(outcome, computerName: name, previous: track.previous, strikes: track.strikes)
+        switch verdict.kind {
+        case .connected: track = Track(previous: .connected)
+        case .offline: track = Track(previous: .offline)
+        case .keep: track.strikes = 0
+        case .strike: track.strikes += 1
+        }
+        return verdict
+    }
+
+    struct Verdict: Equatable, Sendable {
+        enum Kind: String, Sendable { case connected, offline, keep, strike }
+        let kind: Kind
+        var title: String? = nil
+        var message: String? = nil
+        let retry: Next
+    }
+
+    static let strikesBeforeOffline = 3
+
+    /// The fixture's `probe.texts`.
+    enum Text {
+        static let noAnswer = "<name> did not answer through the mesh."
+        static let localDaemonDown = "This computer's PurePoint daemon isn't running, so <name> can't be reached through the mesh."
+        static let noEndpoint = "This computer's daemon has no mesh endpoint for <name> yet."
+    }
+
+    /// A reply line: a health report from the member is `answered`, one naming another computer is
+    /// `PEER_IDENTITY` (the daemon checks it too, C21; this keeps it honest, C41), an error is
+    /// `refused` with its code, anything else `noAnswer`.
+    static func outcome(reply line: Data, memberId: String) -> Outcome {
         switch MeshReply.decode(line) {
         case .health(let version, let machineId):
-            // The daemon already checks this (C21); a client check keeps it honest (C41).
-            if let machineId, machineId != memberId {
-                return MeshErrors.present(code: "PEER_IDENTITY", computerName: name, detail: nil).map(MeshProbe.refused)
-                    ?? .failed
-            }
+            if let machineId, machineId != memberId { return .refused(code: "PEER_IDENTITY", detail: nil) }
             return .answered(protocolVersion: version)
         case .error(let code, _, let detail):
-            return MeshErrors.present(code: code, computerName: name, detail: detail).map(MeshProbe.refused) ?? .failed
+            return .refused(code: code, detail: detail)
         case .other:
-            return .failed
+            return .noAnswer
+        }
+    }
+
+    static func verdict(_ outcome: Outcome, computerName name: String, previous: Previous, strikes: Int) -> Verdict {
+        func strike(_ text: String) -> Verdict {
+            guard strikes + 1 >= strikesBeforeOffline else { return Verdict(kind: .strike, retry: .strike) }
+            return Verdict(kind: .offline, message: text.replacingOccurrences(of: "<name>", with: name), retry: .reconnect)
+        }
+        switch outcome {
+        case .answered:
+            return Verdict(kind: .connected, retry: .probe)
+        case .refused(let code, let detail):
+            guard let shown = MeshErrors.present(code: code, computerName: name, detail: detail) else {
+                return strike(Text.noAnswer)
+            }
+            // An online row keeps a connected computer as it is; one never connected shows the words
+            // rather than Connecting… for good.
+            if shown.offline || previous != .connected {
+                return Verdict(kind: .offline, title: shown.title, message: shown.message, retry: Next(shown.retry))
+            }
+            return Verdict(kind: .keep, retry: Next(shown.retry))
+        case .local(let running):
+            return strike(running ? Text.noEndpoint : Text.localDaemonDown)
+        case .noAnswer:
+            return strike(Text.noAnswer)
         }
     }
 }
 
 extension MeshErrors {
-    /// A daemon error as one line: the C43 table's title and message for a mesh code, naming the
-    /// computer from the roster, else the daemon's own message (an older daemon, another code).
+    /// A daemon error as one line, for the typed reply's message: the C43 `line`, naming the
+    /// computer by the roster name of the relay-set `detail.member_id` (ruling 12), else the daemon's
+    /// own message (an older daemon, another code, a Devices-only code). The detail itself stays on
+    /// the reply for structured use (Grant…, greying).
     nonisolated static func describe(code: String, message: String, detail: Detail?) -> String {
         let name = detail?.memberId.flatMap { MeshMachines.name(memberId: $0) }
-        guard let shown = present(code: code, computerName: name, detail: detail) else { return message }
-        return shown.title + ". " + shown.message
+        return line(code: code, computerName: name, detail: detail) ?? message
     }
 }

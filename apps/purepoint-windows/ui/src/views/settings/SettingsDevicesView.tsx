@@ -43,6 +43,7 @@ import {
   meshRowTried,
 } from '../../model/meshDeviceText.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
+import { type MeshRoster, rosterName } from '../../model/meshMachines.ts';
 import { sidebarConfirmation } from '../../model/sidebarMenu.ts';
 import type { JsonValue } from '../../services/pointguard.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
@@ -135,6 +136,17 @@ export function SettingsDevicesView({
           entries: meshState.entries,
         });
   const nowSeconds = now();
+  // SSH machines that are a listed mesh computer (R14): shown as it, each still removable there.
+  const mergedSsh = (memberId: string | null): MachineState[] =>
+    meshCatalog === null || memberId === null
+      ? []
+      : sshMachines.filter(
+          (machine) =>
+            machine.daemonMachineId?.toLowerCase() === memberId.toLowerCase() &&
+            !meshCatalog.computers.some(
+              (row) => row.source === 'ssh' && row.id === machine.machine.id,
+            ),
+        );
 
   const catalog = buildDeviceCatalog({
     thisComputer: { name: pg.hostLabel ?? 'This PC', endpoints: pg.endpoints },
@@ -226,9 +238,30 @@ export function SettingsDevicesView({
         )}
         {meshCatalog?.computers.map((row) =>
           row.source === 'mesh' ? (
-            <MeshComputerRowView key={row.id} row={row} nowSeconds={nowSeconds} />
+            <MeshComputerRowView
+              key={row.id}
+              row={row}
+              nowSeconds={nowSeconds}
+              merged={mergedSsh(row.memberId)}
+              onRemove={setRemoving}
+            />
           ) : null,
         )}
+        {roster !== null && !meshState.live && (
+          <p className="settings-caption" data-testid="devices-mesh-waiting">
+            Waiting for this computer&apos;s daemon…
+          </p>
+        )}
+        {roster?.unboundSockets.map((socket) => (
+          <p
+            key={socket.memberId}
+            className="settings-error"
+            role="alert"
+            data-testid={`devices-mesh-unbound-${socket.memberId}`}
+          >
+            {unboundSocketWarning(socket, roster)}
+          </p>
+        ))}
       </SettingsGroup>
 
       {meshCatalog !== null && meshCatalog.devices.length > 0 && (
@@ -290,7 +323,13 @@ export function SettingsDevicesView({
         {catalog.phonesAndTablets.map((entry) => {
           const device = pg.devices.find((d) => text(field(d, 'deviceId')) === entry.id);
           return device === undefined ? null : (
-            <ControllerRow key={entry.id} entry={entry} device={device} service={service} />
+            <ControllerRow
+              key={entry.id}
+              entry={entry}
+              device={device}
+              service={service}
+              machines={machines}
+            />
           );
         })}
       </SettingsGroup>
@@ -322,8 +361,45 @@ export function SettingsDevicesView({
   );
 }
 
+/**
+ * A virtual machine socket the daemon could not bind (C41, ruling 15), named by the roster, else
+ * by its member ID.
+ */
+export function unboundSocketWarning(
+  socket: { readonly memberId: string; readonly error: string },
+  roster: MeshRoster | null,
+): string {
+  const name = rosterName(roster, socket.memberId) ?? socket.memberId;
+  return `Can't open the mesh endpoint for ${name}: ${socket.error}`;
+}
+
+/**
+ * The machines a phone's Home toggles cover beyond this PC: every non-mesh machine whose Home it
+ * holds, merged ones included, so a grant can always be turned off. Granting Home on an SSH
+ * computer needs its daemon socket, which the Windows SSH relay doesn't expose yet (plan F7).
+ */
+export function heldHomeMachines(
+  machines: readonly Pick<MachineState, 'machine'>[],
+  holds: (machineId: string) => boolean,
+): { readonly id: string; readonly name: string }[] {
+  return machines
+    .filter((machine) => machine.machine.kind !== 'mesh' && holds(machine.machine.id))
+    .map((machine) => ({ id: machine.machine.id, name: machine.machine.name }));
+}
+
 /** A mesh computer (C44): its C30 label, state, route and how it answered. */
-function MeshComputerRowView({ row, nowSeconds }: { row: MeshComputerRow; nowSeconds: number }) {
+function MeshComputerRowView({
+  row,
+  nowSeconds,
+  merged,
+  onRemove,
+}: {
+  row: MeshComputerRow;
+  nowSeconds: number;
+  /** SSH machines that are this computer (R14): each can still be removed here. */
+  merged: readonly MachineState[];
+  onRemove: (machine: MachineState) => void;
+}) {
   const state = meshRowState(row);
   const problem = meshRowProblem(row);
   const details = meshRowDetails(row, nowSeconds);
@@ -355,6 +431,20 @@ function MeshComputerRowView({ row, nowSeconds }: { row: MeshComputerRow; nowSec
             {membership !== null && <p className="devices-detail">{membership}</p>}
           </div>
         </div>
+        <span className="settings-spacer" />
+        {merged.map((machine) => (
+          <button
+            key={machine.machine.id}
+            type="button"
+            className="settings-button settings-button-destructive"
+            title={`Remove the SSH entry ${machine.machine.name} (${machine.machine.sshHost})`}
+            onClick={() => {
+              onRemove(machine);
+            }}
+          >
+            Remove SSH entry…
+          </button>
+        ))}
       </div>
     </div>
   );
@@ -419,10 +509,12 @@ function ControllerRow({
   entry,
   device,
   service,
+  machines,
 }: {
   entry: DeviceEntry;
   device: JsonValue;
   service: PointGuardServiceState;
+  machines: readonly MachineState[];
 }) {
   const id = entry.id;
   const updating = useStore(service.store, (state) => state.deviceUpdates.has(id));
@@ -469,10 +561,24 @@ function ControllerRow({
         name="this PC"
         disabled={updating}
       />
-      {/* Home on an SSH computer needs that computer's daemon socket, which the Windows SSH
-          relay does not expose yet (plan F7); only this PC's Home is offered here. */}
+      {heldHomeMachines(machines, (machineId) => holdsHome(device, machineId)).map((machine) => (
+        <HomeToggle
+          key={machine.id}
+          service={service}
+          device={device}
+          deviceId={id}
+          machineId={machine.id}
+          name={machine.name}
+          disabled={updating}
+        />
+      ))}
     </div>
   );
+}
+
+/** Whether a paired device holds Home access on `machineId`. */
+function holdsHome(device: JsonValue, machineId: string): boolean {
+  return text(field(field(device, 'machineHomes'), machineId)) !== null;
 }
 
 function HomeToggle({
@@ -493,7 +599,7 @@ function HomeToggle({
   return (
     <SettingsToggle
       label={`Home on ${name}`}
-      checked={text(field(field(device, 'machineHomes'), machineId)) !== null}
+      checked={holdsHome(device, machineId)}
       disabled={disabled}
       onChange={(enabled) => void service.setHomeAccess(deviceId, machineId, enabled)}
     />

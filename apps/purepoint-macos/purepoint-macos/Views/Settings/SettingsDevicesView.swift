@@ -63,7 +63,10 @@ private struct DevicesList: View {
             .groupBoxStyle(SettingsGroupBoxStyle())
 
             if appState.meshRoster.thisMember != nil {
-                MeshDevicesGroup(catalog: appState.meshCatalog, live: appState.meshStreamLive)
+                MeshDevicesGroup(
+                    catalog: appState.meshCatalog, live: appState.meshStreamLive,
+                    warnings: appState.meshRoster.unboundSocketWarnings,
+                    mergedSSH: appState.mergedSSHMachinesByMember, removing: $removing)
             }
 
             GroupBox {
@@ -162,9 +165,10 @@ private struct DevicesList: View {
             Text(PointGuardPhoneAccess.summary(terminals: level.terminals, workspaceManagement: level.workspaceManagement))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             homeToggle(device, id: id, machineId: "local", name: "this Mac", busy: busy)
-            // Point Guard keys homes by SSH machine; a mesh computer's home is C42's `machine_home`.
-            ForEach(sshMachines) { machine in
-                homeToggle(device, id: id, machineId: machine.id.uuidString.lowercased(), name: machine.machine.name, busy: busy)
+            // Point Guard keys homes by SSH machine, merged ones included so a grant can be turned
+            // off; a mesh computer's home is C42's `machine_home`.
+            ForEach(MeshMachines.homeGrantMachines(appState.machines.map(\.machine)), id: \.id) { machine in
+                homeToggle(device, id: id, machineId: machine.id.uuidString.lowercased(), name: machine.name, busy: busy)
             }
         }
     }
@@ -184,12 +188,22 @@ private struct DevicesList: View {
 private struct MeshDevicesGroup: View {
     let catalog: MeshDeviceCatalog.Catalog
     let live: Bool
+    /// One line for each virtual socket the daemon could not bind (ruling 15).
+    let warnings: [String]
+    /// The SSH machine merged into each mesh computer, by member ID: removed from its mesh row.
+    let mergedSSH: [String: MachineState]
+    @Binding var removing: MachineState?
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 if !live {
                     Text("Waiting for this computer's daemon…").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
                 ForEach(Array(catalog.computers.filter { $0.source != .ssh }.enumerated()), id: \.element.id) {
                     index, row in
@@ -244,6 +258,10 @@ private struct MeshDevicesGroup: View {
                 if let host = row.sshHost {
                     Text("Also added over SSH as \(host)").font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            Spacer()
+            if let member = row.memberId, let ssh = mergedSSH[member] {
+                Button("Remove SSH entry…", role: .destructive) { removing = ssh }
             }
         }
     }

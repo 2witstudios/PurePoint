@@ -109,7 +109,7 @@ final class AgentConfigState {
                 {
                     globalError = Self.oldDaemonMessage("edit agent commands for all projects")
                 }
-            case .error(_, let message):
+            case .error(_, let message, _):
                 globalError = message
             default:
                 globalError = "Unexpected response. Update the PurePoint daemon to use global settings."
@@ -142,7 +142,7 @@ final class AgentConfigState {
             switch response {
             case .configReport(let defaultAgent, let agents):
                 applyConfigReport(defaultAgent: defaultAgent, agents: agents)
-            case .error(_, let message):
+            case .error(_, let message, _):
                 self.error = message
             default:
                 self.error = "Unexpected response"
@@ -188,7 +188,7 @@ final class AgentConfigState {
             switch response {
             case .configReport(let defaultAgent, let agents):
                 applyConfigReport(defaultAgent: defaultAgent, agents: agents)
-            case .error(_, let message):
+            case .error(_, let message, _):
                 self.error = message
             default:
                 self.error = "Unexpected response"

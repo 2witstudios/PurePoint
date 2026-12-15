@@ -1,10 +1,11 @@
 {
-  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8; Rev 2.8.2 ruling 12 and the #561 gate ruling on `grantable`). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone and bridge tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `NOT_IN_MESH` removes every mesh row (SSH machines stay). `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly. On `not_granted`, `detail.grantable: false` means no grant can allow it on that computer: no grant hint (even one sent) and no Ask an admin; absent or true keeps the hint or Ask an admin.",
+  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8; Rev 2.8.2 ruling 12; Rev 2.8.3 rulings 13 and 14). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone and bridge tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `NOT_IN_MESH` removes every mesh row (SSH machines stay). `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly. On `not_granted`, `detail.grantable: false` means no grant can allow it on that computer (ruling 14): the message is `messageUngrantable`, with no grant hint (even one sent) and no Ask an admin; absent or true keeps the hint or Ask an admin. Each presentation's `line` is the one sentence an error site shows: the title, \". \", the message, then for Grant… \" An admin can run: \" and the hint, for any other action \" \" and its label and \".\", for none nothing; null for a `devicesOnly` code, where the site shows the daemon's own message. The computer's name at an error site is the roster name of `detail.member_id`, else the computer the request was sent to. `probe` is the health probe's table (below).",
   "codes": [
     {
       "code": "not_granted",
       "title": "Not allowed on <name>",
       "message": "<op> needs a grant from an admin.",
+      "messageUngrantable": "No grant allows <op> on <name>.",
       "offline": false,
       "retry": "none",
       "action": null,
@@ -119,7 +120,8 @@
           "copy": "pu mesh grant --from m-this --to m-studio --ops input --projects p-abcdefghijklmnop"
         },
         "offline": false,
-        "retry": "none"
+        "retry": "none",
+        "line": "Not allowed on Studio. input needs a grant from an admin. An admin can run: pu mesh grant --from m-this --to m-studio --ops input --projects p-abcdefghijklmnop"
       }
     },
     {
@@ -138,7 +140,8 @@
           "label": "Ask an admin"
         },
         "offline": false,
-        "retry": "none"
+        "retry": "none",
+        "line": "Not allowed on Studio. input needs a grant from an admin. Ask an admin."
       }
     },
     {
@@ -154,7 +157,8 @@
           "label": "Ask an admin"
         },
         "offline": false,
-        "retry": "none"
+        "retry": "none",
+        "line": "Not allowed on Studio. This action needs a grant from an admin. Ask an admin."
       }
     },
     {
@@ -174,7 +178,8 @@
           "label": "Ask an admin"
         },
         "offline": false,
-        "retry": "none"
+        "retry": "none",
+        "line": "Not allowed on Studio. spawn needs a grant from an admin. Ask an admin."
       }
     },
     {
@@ -189,10 +194,11 @@
       },
       "expect": {
         "title": "Not allowed on Studio",
-        "message": "input needs a grant from an admin.",
+        "message": "No grant allows input on Studio.",
         "action": null,
         "offline": false,
-        "retry": "none"
+        "retry": "none",
+        "line": "Not allowed on Studio. No grant allows input on Studio."
       }
     },
     {
@@ -212,7 +218,8 @@
           "label": "Ask an admin"
         },
         "offline": false,
-        "retry": "none"
+        "retry": "none",
+        "line": "Not allowed on Studio. input needs a grant from an admin. Ask an admin."
       }
     },
     {
@@ -231,7 +238,8 @@
           "label": "Ask an admin to re-add this computer"
         },
         "offline": true,
-        "retry": "none"
+        "retry": "none",
+        "line": "Removed from the mesh. Studio no longer accepts this computer. Ask an admin to re-add this computer."
       }
     },
     {
@@ -250,7 +258,8 @@
           "label": "Retry"
         },
         "offline": true,
-        "retry": "reconnect"
+        "retry": "reconnect",
+        "line": "Can't reach Studio. No route to Studio answered. Retry."
       }
     },
     {
@@ -269,7 +278,8 @@
           "label": "Retry"
         },
         "offline": true,
-        "retry": "reconnect"
+        "retry": "reconnect",
+        "line": "Can't reach m-studio. No route to m-studio answered. Retry."
       }
     },
     {
@@ -285,7 +295,8 @@
           "label": "Retry"
         },
         "offline": true,
-        "retry": "reconnect"
+        "retry": "reconnect",
+        "line": "Can't reach the other computer. No route to the other computer answered. Retry."
       }
     },
     {
@@ -301,7 +312,8 @@
         "message": "The computer that answered is not Studio.",
         "action": null,
         "offline": true,
-        "retry": "policy_apply"
+        "retry": "policy_apply",
+        "line": "Studio answered with the wrong identity. The computer that answered is not Studio."
       }
     },
     {
@@ -314,7 +326,8 @@
         "message": "Studio needs a newer PurePoint to work with this computer.",
         "action": null,
         "offline": true,
-        "retry": "none"
+        "retry": "none",
+        "line": "Studio runs an older PurePoint. Studio needs a newer PurePoint to work with this computer."
       }
     },
     {
@@ -330,7 +343,8 @@
         "message": "Studio is at its limit. Trying again shortly.",
         "action": null,
         "offline": false,
-        "retry": "backoff"
+        "retry": "backoff",
+        "line": "Studio is busy. Studio is at its limit. Trying again shortly."
       }
     },
     {
@@ -349,7 +363,8 @@
           "label": "Ask an admin to renew it"
         },
         "offline": true,
-        "retry": "none"
+        "retry": "none",
+        "line": "Certificate expired. A mesh certificate has expired. Ask an admin to renew it."
       }
     },
     {
@@ -369,7 +384,8 @@
           "label": "Ask an admin to renew it"
         },
         "offline": true,
-        "retry": "none"
+        "retry": "none",
+        "line": "Certificate expired. This computer's mesh certificate has expired. Ask an admin to renew it."
       }
     },
     {
@@ -389,7 +405,8 @@
           "label": "Ask an admin to renew it"
         },
         "offline": true,
-        "retry": "none"
+        "retry": "none",
+        "line": "Certificate expired. Studio's mesh certificate has expired. Ask an admin to renew it."
       }
     },
     {
@@ -407,7 +424,8 @@
           "label": "Ask an admin to renew it"
         },
         "offline": true,
-        "retry": "none"
+        "retry": "none",
+        "line": "Certificate expired. A mesh certificate has expired. Ask an admin to renew it."
       }
     },
     {
@@ -420,7 +438,8 @@
         "message": "This computer left the mesh.",
         "action": null,
         "offline": true,
-        "retry": "none"
+        "retry": "none",
+        "line": "Not in a mesh. This computer left the mesh."
       }
     },
     {
@@ -433,7 +452,8 @@
         "message": "This computer's hub link is down. Direct routes still work.",
         "action": null,
         "offline": false,
-        "retry": "reconnect"
+        "retry": "reconnect",
+        "line": "Can't reach the hub. This computer's hub link is down. Direct routes still work."
       }
     },
     {
@@ -446,7 +466,8 @@
         "message": "Attic has a stale hub address. The next policy apply fixes it.",
         "action": null,
         "offline": false,
-        "retry": "policy_apply"
+        "retry": "policy_apply",
+        "line": null
       }
     },
     {
@@ -463,5 +484,464 @@
       "detail": null,
       "expect": null
     }
-  ]
+  ],
+  "probe": {
+    "about": "A mesh computer's health probe on its virtual socket (C41), and what the client does next. Loaded by the macOS Swift tests, the Windows vitest and the src-tauri tests (which check `expect.outcome`). `outcome` is what the probe got: `reply` (the JSON line) or `transport` (`connect_failed`, with whether this computer's own daemon answers `health`: `localDaemon` running or stopped; or `no_answer`: a deadline, a closed connection). `expect.outcome` normalizes it: `answered` (with its protocol), `refused` (with its code; a health_report naming a machine_id other than the member is `PEER_IDENTITY`), `local` (the socket could not be opened), or `no_answer` (anything else). Verdicts come from the `codes` table: a refused code in the table is `offline` with the presentation's title and message when its row is offline, and also when its row is online but the computer was not connected yet (`previous` connecting or offline: never Connecting… for good); an online row while connected is `keep` (the last state stays). A code not in the table, `no_answer` and `local` are a `strike`: the third in a row (`strikes` counts those before this probe) is `offline`, with no title and the message from `texts` (`noAnswer`; for `local`, `localDaemonDown` when this computer's daemon is stopped, else `noEndpoint`). Any verdict but a strike resets the count. `retry` is when to probe next: `probe` the normal interval (10 s), `strike` soon (2 s), `reconnect` and `backoff` MACH-016's reconnect backoff (reset by `connected`), `policy_apply` and `none` not by itself: only after a policy apply (a new roster or policy version) or the user's Connect. Running against incompatible for `answered` is the app's protocol check, outside this table.",
+    "texts": {
+      "noAnswer": "<name> did not answer through the mesh.",
+      "localDaemonDown": "This computer's PurePoint daemon isn't running, so <name> can't be reached through the mesh.",
+      "noEndpoint": "This computer's daemon has no mesh endpoint for <name> yet."
+    },
+    "strikesBeforeOffline": 3,
+    "cases": [
+      {
+        "name": "an answer from the member: connected, probed again at the normal interval",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connecting",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "health_report",
+            "pid": 1,
+            "uptime_seconds": 2,
+            "protocol_version": 14,
+            "agent_count": 0,
+            "projects": [],
+            "machine_id": "m-studio"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "answered",
+            "protocolVersion": 14
+          },
+          "verdict": "connected",
+          "retry": "probe"
+        }
+      },
+      {
+        "name": "an answer from an older daemon with no machine_id: connected",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connecting",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "health_report",
+            "pid": 1,
+            "uptime_seconds": 2,
+            "protocol_version": 14,
+            "agent_count": 0,
+            "projects": []
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "answered",
+            "protocolVersion": 14
+          },
+          "verdict": "connected",
+          "retry": "probe"
+        }
+      },
+      {
+        "name": "an answer naming another computer: the wrong identity, offline until a policy apply",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "health_report",
+            "pid": 1,
+            "uptime_seconds": 2,
+            "protocol_version": 14,
+            "agent_count": 0,
+            "projects": [],
+            "machine_id": "m-other"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "PEER_IDENTITY"
+          },
+          "verdict": "offline",
+          "title": "studio answered with the wrong identity",
+          "message": "The computer that answered is not studio.",
+          "retry": "policy_apply"
+        }
+      },
+      {
+        "name": "revoked: offline, never probed again by itself",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "REVOKED",
+            "message": "daemon words",
+            "detail": {
+              "op": "health",
+              "member_id": "m-studio"
+            }
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "REVOKED"
+          },
+          "verdict": "offline",
+          "title": "Removed from the mesh",
+          "message": "studio no longer accepts this computer.",
+          "retry": "none"
+        }
+      },
+      {
+        "name": "unreachable: offline, probed again on the reconnect backoff",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "PEER_UNREACHABLE",
+            "message": "daemon words",
+            "detail": {
+              "op": "health",
+              "member_id": "m-studio"
+            }
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "PEER_UNREACHABLE"
+          },
+          "verdict": "offline",
+          "title": "Can't reach studio",
+          "message": "No route to studio answered.",
+          "retry": "reconnect"
+        }
+      },
+      {
+        "name": "an older peer: offline, not probed again by itself",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connecting",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "PEER_VERSION",
+            "message": "daemon words"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "PEER_VERSION"
+          },
+          "verdict": "offline",
+          "title": "studio runs an older PurePoint",
+          "message": "studio needs a newer PurePoint to work with this computer.",
+          "retry": "none"
+        }
+      },
+      {
+        "name": "an expired peer certificate: offline with whose",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "CERT_EXPIRED",
+            "message": "daemon words",
+            "detail": {
+              "member_id": "m-studio",
+              "whose": "peer"
+            }
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "CERT_EXPIRED"
+          },
+          "verdict": "offline",
+          "title": "Certificate expired",
+          "message": "studio's mesh certificate has expired.",
+          "retry": "none"
+        }
+      },
+      {
+        "name": "busy while connected: keep the last state, retried with backoff",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "PEER_BUSY",
+            "message": "daemon words"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "PEER_BUSY"
+          },
+          "verdict": "keep",
+          "retry": "backoff"
+        }
+      },
+      {
+        "name": "busy on the first probe: not connecting forever, shows the table words, retried with backoff",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connecting",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "PEER_BUSY",
+            "message": "daemon words"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "PEER_BUSY"
+          },
+          "verdict": "offline",
+          "title": "studio is busy",
+          "message": "studio is at its limit. Trying again shortly.",
+          "retry": "backoff"
+        }
+      },
+      {
+        "name": "the hub link down while connected: keep, retried on reconnect",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "HUB_UNREACHABLE",
+            "message": "daemon words"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "HUB_UNREACHABLE"
+          },
+          "verdict": "keep",
+          "retry": "reconnect"
+        }
+      },
+      {
+        "name": "the hub link down on the first probe: shows the table words, retried on reconnect",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connecting",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "HUB_UNREACHABLE",
+            "message": "daemon words"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "HUB_UNREACHABLE"
+          },
+          "verdict": "offline",
+          "title": "Can't reach the hub",
+          "message": "This computer's hub link is down. Direct routes still work.",
+          "retry": "reconnect"
+        }
+      },
+      {
+        "name": "a code the table lacks, first time: one strike, probed again soon",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "INTERNAL",
+            "message": "daemon words"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "INTERNAL"
+          },
+          "verdict": "strike",
+          "retry": "strike"
+        }
+      },
+      {
+        "name": "a code the table lacks with a detail: still a strike, as without one",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "INTERNAL",
+            "message": "daemon words",
+            "detail": {
+              "op": "health",
+              "member_id": "m-studio"
+            }
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "INTERNAL"
+          },
+          "verdict": "strike",
+          "retry": "strike"
+        }
+      },
+      {
+        "name": "the local daemon answering BUSY: a strike",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 1,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "BUSY",
+            "message": "daemon words"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "BUSY"
+          },
+          "verdict": "strike",
+          "retry": "strike"
+        }
+      },
+      {
+        "name": "no answer, third strike: offline, did not answer",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 2,
+        "outcome": {
+          "transport": "no_answer"
+        },
+        "expect": {
+          "outcome": {
+            "kind": "no_answer"
+          },
+          "verdict": "offline",
+          "title": null,
+          "message": "studio did not answer through the mesh.",
+          "retry": "reconnect"
+        }
+      },
+      {
+        "name": "the virtual socket refused while the local daemon is down: a strike, not the member offline",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "transport": "connect_failed",
+          "localDaemon": "stopped"
+        },
+        "expect": {
+          "outcome": {
+            "kind": "local",
+            "localDaemon": "stopped"
+          },
+          "verdict": "strike",
+          "retry": "strike"
+        }
+      },
+      {
+        "name": "the virtual socket refused while the local daemon is down, third strike: this computer is at fault",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 2,
+        "outcome": {
+          "transport": "connect_failed",
+          "localDaemon": "stopped"
+        },
+        "expect": {
+          "outcome": {
+            "kind": "local",
+            "localDaemon": "stopped"
+          },
+          "verdict": "offline",
+          "title": null,
+          "message": "This computer's PurePoint daemon isn't running, so studio can't be reached through the mesh.",
+          "retry": "reconnect"
+        }
+      },
+      {
+        "name": "no virtual socket while the local daemon runs, third strike: no endpoint yet",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connecting",
+        "strikes": 2,
+        "outcome": {
+          "transport": "connect_failed",
+          "localDaemon": "running"
+        },
+        "expect": {
+          "outcome": {
+            "kind": "local",
+            "localDaemon": "running"
+          },
+          "verdict": "offline",
+          "title": null,
+          "message": "This computer's daemon has no mesh endpoint for studio yet.",
+          "retry": "reconnect"
+        }
+      },
+      {
+        "name": "a reply that is no health or error: a strike",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connecting",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "ok"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "no_answer"
+          },
+          "verdict": "strike",
+          "retry": "strike"
+        }
+      }
+    ]
+  }
 }

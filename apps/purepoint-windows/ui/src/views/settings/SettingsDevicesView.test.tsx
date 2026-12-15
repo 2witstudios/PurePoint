@@ -21,6 +21,7 @@ import { SettingsView } from './SettingsView.tsx';
 import { type MeshBackend, MeshFollower } from '../../services/meshStream.ts';
 import type { Response } from '../../protocol';
 import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
+import type { SubscriptionStateEvent } from '../../services/subscriptions.ts';
 
 const STOPPED: PointGuardSnapshot = {
   phase: 'Stopped',
@@ -123,6 +124,7 @@ function machine(id: string, name: string, sshHost: string): MachineState {
 /** A follower over a fake daemon: `roster` answers `mesh_status`; `send` delivers a frame. */
 function meshFollower(roster: Response = { type: 'mesh_result', mesh: null }) {
   let handler: ((message: MeshStreamMessage) => void) | null = null;
+  let stateHandler: ((state: SubscriptionStateEvent['state']) => void) | null = null;
   const backend: MeshBackend = {
     status: () => Promise.resolve(roster),
     start: () => Promise.resolve(true),
@@ -133,12 +135,23 @@ function meshFollower(roster: Response = { type: 'mesh_result', mesh: null }) {
         handler = null;
       };
     },
+    onStreamState: (listener) => {
+      stateHandler = listener;
+      return () => {
+        stateHandler = null;
+      };
+    },
   };
   return {
     follower: new MeshFollower(backend),
     send: (message: MeshStreamMessage) => {
       act(() => {
         handler?.(message);
+      });
+    },
+    streamState: (state: SubscriptionStateEvent['state']) => {
+      act(() => {
+        stateHandler?.(state);
       });
     },
   };
@@ -266,6 +279,89 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     expect(screen.queryByTestId('devices-computer-ssh-studio')).toBeNull();
     expect(screen.getByTestId('devices-computer-ssh-other')).toHaveTextContent('other-box');
     expect(screen.getByTestId('devices-mesh-device-d-phone')).toHaveTextContent('phone:d-phone');
+  });
+
+  it('given the mesh stream drops, should clear the states and wait for the daemon', async () => {
+    const mesh = meshFollower(ROSTER);
+    await renderDevices(READY, [], { mesh: mesh.follower, machines: [] });
+    await waitFor(() => {
+      expect(screen.getByTestId('devices-mesh-computer-m-studio')).toBeVisible();
+    });
+    mesh.streamState('subscribed');
+    mesh.send({
+      type: 'snapshot',
+      members: [{ member_id: 'm-studio', state: 'ok', route: 'direct', since: 1 }],
+    });
+    expect(screen.getByTestId('devices-mesh-computer-m-studio')).toHaveTextContent('Connected');
+    expect(screen.queryByTestId('devices-mesh-waiting')).toBeNull();
+    mesh.streamState('retrying');
+    expect(screen.getByTestId('devices-mesh-waiting')).toHaveTextContent(
+      "Waiting for this computer's daemon…",
+    );
+    expect(screen.getByTestId('devices-mesh-computer-m-studio')).not.toHaveTextContent('Connected');
+  });
+
+  it('given an SSH machine merged into a mesh computer, should still offer to remove its SSH entry', async () => {
+    const mesh = meshFollower(ROSTER);
+    const { removeMachine } = await renderDevices(READY, [], {
+      mesh: mesh.follower,
+      machines: [meshMachine('ssh-studio', 'studio-ssh', 'm-studio')],
+    });
+    const studio = await screen.findByTestId('devices-mesh-computer-m-studio');
+    expect(
+      within(screen.getByTestId('devices-mesh-computer-m-attic')).queryByRole('button'),
+    ).toBeNull();
+    fireEvent.click(within(studio).getByRole('button', { name: 'Remove SSH entry…' }));
+    const confirm = screen.getByRole('alertdialog');
+    expect(confirm).toHaveTextContent('Remove studio-ssh?');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));
+    expect(removeMachine).toHaveBeenCalledTimes(1);
+    expect(removeMachine.mock.calls[0]?.[0].machine.id).toBe('ssh-studio');
+  });
+
+  it("given a phone's Home on a merged SSH machine, should still let it be turned off", async () => {
+    const mesh = meshFollower(ROSTER);
+    const { sent } = await renderDevices(
+      READY,
+      [
+        {
+          deviceId: 'p1',
+          name: 'phone',
+          terminals: 'view',
+          workspaceManagement: false,
+          machineHomes: { 'ssh-studio': '/Users/me' },
+        },
+      ],
+      { mesh: mesh.follower, machines: [meshMachine('ssh-studio', 'studio-ssh', 'm-studio')] },
+    );
+    const phone = await screen.findByTestId('devices-controller-p1');
+    const home = within(phone).getByRole('switch', { name: 'Home on studio-ssh' });
+    expect(home).toBeChecked();
+    fireEvent.click(home);
+    await waitFor(() => {
+      expect(sent.find((r) => r.operation === 'devices.machineHome')?.fields).toEqual({
+        deviceId: 'p1',
+        machineId: 'ssh-studio',
+        enabled: false,
+      });
+    });
+  });
+
+  it('given sockets the daemon could not bind, should warn for each by roster name, else member id', async () => {
+    const mesh = meshFollower({
+      ...ROSTER,
+      unbound_machine_sockets: [
+        { member_id: 'm-attic', error: 'access denied' },
+        { member_id: 'm-ghost', error: 'in use' },
+      ],
+    } as Response);
+    await renderDevices(READY, [], { mesh: mesh.follower, machines: [] });
+    expect(await screen.findByTestId('devices-mesh-unbound-m-attic')).toHaveTextContent(
+      "Can't open the mesh endpoint for attic: access denied",
+    );
+    expect(screen.getByTestId('devices-mesh-unbound-m-ghost')).toHaveTextContent(
+      "Can't open the mesh endpoint for m-ghost: in use",
+    );
   });
 
   it('given no mesh, should list SSH computers as before and no mesh devices', async () => {

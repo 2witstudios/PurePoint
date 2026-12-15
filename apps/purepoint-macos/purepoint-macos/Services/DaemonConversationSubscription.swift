@@ -84,7 +84,7 @@ actor DaemonConversationSubscription {
                     await onSnapshot(snapshot)
                 case .conversationUpdate(_, let revision, let event):
                     await coalescer.add(event, revision: revision)
-                case .error(let code, let message):
+                case .error(let code, let message, _):
                     if code == "BUSY" { throw DaemonClientError.busy }
                     throw ConversationSubscriptionError.refused(message)
                 default:

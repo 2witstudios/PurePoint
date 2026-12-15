@@ -8,7 +8,7 @@
 
 import type { ProjectGitIdentity } from '../protocol';
 import { type UpstreamStatus, upstreamFromWire } from './checkoutDivergence.ts';
-import { lastPathComponent } from './projectKey.ts';
+import { isMachineId, lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
 
 // MARK: - Identity
@@ -284,11 +284,10 @@ export type SidebarLocationFilter =
 
 export const ALL_LOCATIONS: SidebarLocationFilter = { kind: 'all' };
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
+/** A saved or chosen filter: an SSH machine's UUID or a mesh computer's member ID (C41). */
 export function parseLocationFilter(raw: string | null | undefined): SidebarLocationFilter {
   if (raw === 'local') return { kind: 'local' };
-  if (raw != null && UUID_PATTERN.test(raw)) return { kind: 'machine', id: raw.toLowerCase() };
+  if (raw != null && isMachineId(raw)) return { kind: 'machine', id: raw.toLowerCase() };
   return ALL_LOCATIONS;
 }
 

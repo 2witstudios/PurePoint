@@ -28,6 +28,17 @@ extension AppState {
         return merged.isEmpty ? machines : machines.filter { !merged.contains($0.machine.id) }
     }
 
+    /// The SSH machine merged into each mesh computer, by member ID (R14).
+    var mergedSSHMachinesByMember: [String: MachineState] {
+        let members = Set(machines.compactMap(\.machine.meshMemberId))
+        var reported: [UUID: String] = [:]
+        for state in machines where !state.machine.isMesh {
+            if let id = state.reportedMachineId { reported[state.machine.id] = id }
+        }
+        let ids = MeshMachines.mergedSSHMachinesByMember(sshMachineIds: reported, meshMemberIds: members)
+        return ids.compactMapValues { id in machines.first { $0.machine.id == id } }
+    }
+
     /// Read the roster and follow SubscribeMesh for as long as the app runs (C44, R18: one daemon
     /// stream, no polling). Each snapshot, and an event for an unlisted member, reads the roster
     /// again, so a computer joining, leaving or this one leaving the mesh shows at once.
@@ -53,9 +64,16 @@ extension AppState {
         guard let line = try? await DaemonEndpoint.local.makeClient().sendRaw(.meshStatus),
             let roster = MeshRoster.decode(line)
         else { return }
-        guard roster != meshRoster else { return }
+        // The first answer prunes what the roster no longer lists, even outside a mesh.
+        let first = !meshRosterLoaded
+        meshRosterLoaded = true
+        guard first || roster != meshRoster else { return }
+        let old = meshRoster
         meshRoster = roster
         reloadMachines()
+        if roster.isPolicyApply(after: old) {
+            for state in machines where state.machine.isMesh { state.meshPolicyApplied() }
+        }
         #endif
     }
 
@@ -69,7 +87,9 @@ extension AppState {
         }
         meshStreamLive = true
         meshEntries = MeshDeviceCatalog.apply(frame, to: meshEntries)
-        if MeshMachines.rosterMayHaveChanged(frame, listed: Set(meshRoster.members.map(\.id))) {
+        if MeshMachines.rosterMayHaveChanged(
+            frame, listed: Set(meshRoster.members.map(\.id)), policyVersion: meshRoster.policyVersion)
+        {
             Task { await refreshMeshRoster() }
         }
     }

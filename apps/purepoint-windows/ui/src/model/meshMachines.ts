@@ -6,7 +6,8 @@
 import type { Response } from '../protocol';
 import type { Machine } from './machine.ts';
 import type { MeshRosterMember, MeshStreamMessage } from './meshDeviceCatalog.ts';
-import { type MeshErrorDetail, meshErrorRow, presentMeshError } from './meshErrors.ts';
+import { type MeshErrorDetail, meshErrorLine } from './meshErrors.ts';
+import type { MeshProbeOutcome, MeshProbeVerdict } from './meshProbe.ts';
 import type { MachineConnectionState } from './sidebarItem.ts';
 
 export { isMemberId } from './projectKey.ts';
@@ -23,16 +24,27 @@ export interface MeshRoster {
   readonly members: readonly MeshRosterMember[];
   /** Revoked member IDs. */
   readonly revoked: ReadonlySet<string>;
+  /** The policy version this roster is from; a parked mesh probe runs again when it changes. */
+  readonly policyVersion: number;
+  /** Virtual machine sockets the daemon could not bind and is retrying (C41, ruling 15). */
+  readonly unboundSockets: readonly { readonly memberId: string; readonly error: string }[];
 }
 
-/** The roster in a `mesh_status` reply; null when the daemon is in no mesh or the reply is another. */
+/**
+ * The roster in a `mesh_status` reply; null when the daemon is in no mesh or the reply is another.
+ * A mesh with no policy yet still names this computer, with no other members.
+ */
 export function meshRosterFrom(response: Response): MeshRoster | null {
-  if (response.type !== 'mesh_result' || response.mesh == null || response.policy == null) {
-    return null;
-  }
+  if (response.type !== 'mesh_result' || response.mesh == null) return null;
+  const policy = response.policy ?? null;
   return {
     thisMember: response.mesh.member_id,
-    members: response.policy.members.map((member) => ({
+    policyVersion: policy?.version ?? response.mesh.policy_version,
+    unboundSockets: (response.unbound_machine_sockets ?? []).map((socket) => ({
+      memberId: socket.member_id,
+      error: socket.error,
+    })),
+    members: (policy?.members ?? []).map((member) => ({
       id: member.id,
       kind: member.kind,
       name: member.name,
@@ -40,7 +52,7 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
       ...(member.cert_not_after === undefined ? {} : { cert_not_after: member.cert_not_after }),
     })),
     revoked: new Set(
-      response.policy.revoked.flatMap((entry) => (entry.id === null ? [] : [entry.id])),
+      (policy?.revoked ?? []).flatMap((entry) => (entry.id === null ? [] : [entry.id])),
     ),
   };
 }
@@ -111,6 +123,27 @@ export function sshMachinesMergedIntoMesh(machines: readonly MergeCandidate[]): 
   );
 }
 
+/** What the sidebar's machine selector needs of a machine state. */
+export interface SidebarMachineCandidate {
+  readonly machine: Pick<Machine, 'id' | 'kind'>;
+  readonly daemonMachineId?: string | null;
+}
+
+/**
+ * The machines the sidebar shows, in the outline and in the location filter alike: every machine
+ * but an SSH machine merged into a listed mesh computer (R14), which shows once, as that computer.
+ */
+export function sidebarMachines<T extends SidebarMachineCandidate>(machines: readonly T[]): T[] {
+  const merged = sshMachinesMergedIntoMesh(
+    machines.map((machine) => ({
+      id: machine.machine.id,
+      ...(machine.machine.kind === undefined ? {} : { kind: machine.machine.kind }),
+      daemonMachineId: machine.daemonMachineId ?? null,
+    })),
+  );
+  return machines.filter((machine) => !merged.has(machine.machine.id));
+}
+
 /**
  * Whether a mesh stream message may change the machines: every snapshot (it follows a policy
  * apply, or a lag), and an event for a member the roster doesn't list.
@@ -122,26 +155,28 @@ export function meshStreamChangesRoster(
   return message.type === 'snapshot' || !listed.has(message.member_id);
 }
 
-/** Whether a mesh refusal leaves the computer's row online, as its table row says (C43). */
-export function isOnlineRefusal(code: string | undefined): boolean {
-  return code !== undefined && meshErrorRow(code)?.offline === false;
-}
-
-/** The offline state for a mesh probe that found the computer down (C43). */
+/** The offline state a mesh probe's offline verdict reports (C43): its title is the row's label. */
 export function meshOfflineState(
-  code: string | undefined,
-  reason: string,
-  computerName: string,
+  verdict: Extract<MeshProbeVerdict, { verdict: 'offline' }>,
+  outcome: MeshProbeOutcome,
 ): MachineConnectionState {
-  const presented = code === undefined ? null : presentMeshError(code, computerName, null);
   return {
     kind: 'offline',
-    reason,
-    ...(code === undefined ? {} : { meshCode: code }),
-    ...(presented === null
-      ? { summary: `This computer's daemon has no route to ${computerName} now.` }
-      : { label: presented.title, summary: presented.message }),
+    reason: verdict.message,
+    summary: verdict.message,
+    ...(verdict.title === null ? {} : { label: verdict.title }),
+    ...(outcome.kind === 'refused' ? { meshCode: outcome.code } : {}),
   };
+}
+
+/** The roster's name for a member, if it lists one. */
+export function rosterName(
+  roster: MeshRoster | null,
+  memberId: string | null | undefined,
+): string | null {
+  if (roster === null || memberId == null) return null;
+  const id = memberId.toLowerCase();
+  return roster.members.find((member) => member.id.toLowerCase() === id)?.name ?? null;
 }
 
 /**
@@ -153,8 +188,9 @@ export function actionErrorMessage(
   error: DaemonRefusal,
   computerName: string | null,
   fallback: string,
+  roster: MeshRoster | null = null,
 ): string {
-  return meshRefusalMessage(error, computerName) ?? `${fallback}: ${error.message}`;
+  return meshRefusalMessage(error, computerName, roster) ?? `${fallback}: ${error.message}`;
 }
 
 /** An `error` reply. */
@@ -165,25 +201,28 @@ export interface DaemonRefusal {
 }
 
 /** The daemon's message, or the mesh table's for a mesh refusal (C43). */
-export function refusalMessage(error: DaemonRefusal, computerName: string | null): string {
-  return meshRefusalMessage(error, computerName) ?? error.message;
+export function refusalMessage(
+  error: DaemonRefusal,
+  computerName: string | null,
+  roster: MeshRoster | null = null,
+): string {
+  return meshRefusalMessage(error, computerName, roster) ?? error.message;
 }
 
-/** A mesh refusal as the table says it, with what to do; null for any other error. */
+/**
+ * A mesh refusal as the table says it, with what to do (the fixture's `line`); null for any other
+ * error and for a Devices-only one, where the caller shows the daemon's message. The computer is
+ * the one the refusal names (`detail.member_id`) by its roster name, else `computerName` (the
+ * machine asked).
+ */
 export function meshRefusalMessage(
   error: DaemonRefusal,
   computerName: string | null,
+  roster: MeshRoster | null = null,
 ): string | null {
-  const presented = presentMeshError(error.code, computerName, meshDetail(error.detail));
-  if (presented === null) return null;
-  const next =
-    presented.action?.kind === 'grant'
-      ? ` An admin can run: ${presented.action.copy}`
-      : presented.action === null
-        ? ''
-        : ` ${presented.action.label}.`;
-  // As the Mac says it (`MeshProbes.describe`): the title, then the message.
-  return `${presented.title}. ${presented.message}${next}`;
+  const detail = meshDetail(error.detail);
+  const name = rosterName(roster, detail?.member_id) ?? computerName;
+  return meshErrorLine(error.code, name, detail);
 }
 
 /** `Error.detail` as the table reads it; anything that isn't an object is none. */

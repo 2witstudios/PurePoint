@@ -58,7 +58,7 @@ nonisolated enum AttachmentUpload {
                 return path
             case .attachFileResult(_, nil):
                 continue
-            case .error(let code, let message):
+            case .error(let code, let message, _):
                 throw UploadError.daemon(code: code, message: message)
             default:
                 throw UploadError.unexpectedResponse

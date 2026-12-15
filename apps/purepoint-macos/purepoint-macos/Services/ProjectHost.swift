@@ -406,7 +406,7 @@ nonisolated struct DaemonProjectHost: ProjectHost {
             return HostFileStat(
                 exists: stat.exists, isDirectory: stat.isDir, size: stat.size, modifiedMs: stat.modifiedMs,
                 supportsExclusiveCreate: stat.supportsExclusiveCreate ?? false)
-        case .error(let code, _) where code == "not_found":
+        case .error(let code, _, _) where code == "not_found":
             return .missing
         case let other:
             throw Self.failure(other)
@@ -485,7 +485,7 @@ nonisolated struct DaemonProjectHost: ProjectHost {
                 return CommandResult(stdout: "", stderr: stderrText, exitCode: exitCode)
             }
             return CommandResult(stdout: String(data: stdout, encoding: .utf8) ?? "", stderr: stderrText, exitCode: exitCode)
-        case .error(_, let message):
+        case .error(_, let message, _):
             return CommandResult(stdout: "", stderr: message, exitCode: -1)
         default:
             return CommandResult(stdout: "", stderr: "Unexpected response from the remote daemon", exitCode: -1)
@@ -522,7 +522,7 @@ nonisolated struct DaemonProjectHost: ProjectHost {
     }
 
     private static func failure(_ response: DaemonResponse) -> HostError {
-        if case .error(let code, let message) = response { return .from(code: code, message: message) }
+        if case .error(let code, let message, _) = response { return .from(code: code, message: message) }
         return .unexpectedResponse("\(response)")
     }
 }
@@ -677,7 +677,7 @@ actor DaemonFsSubscription {
             // Backoff resets once the stream proves healthy (an event, or ten quiet
             // seconds): the daemon can follow `fs_subscribed` with `watch_failed`.
             subscribedAt = .now
-        case .error(let code, let message):
+        case .error(let code, let message, _):
             throw HostError.from(code: code, message: message)
         default:
             throw HostError.unexpectedResponse("\(first)")
@@ -687,7 +687,7 @@ actor DaemonFsSubscription {
             case .fsEvent:
                 backoff.reset()
                 onEvent()
-            case .error(let code, let message):
+            case .error(let code, let message, _):
                 // `watch_failed` (or any error) ends this subscription; retry with backoff.
                 throw HostError.daemon(code: code, message: message)
             default:

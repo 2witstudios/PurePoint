@@ -116,7 +116,7 @@ final class OpenAtComputerModel: Identifiable {
                     self.percent = percent
                 case .cloneProjectResult(let id, let root, let identity) where id == requestId:
                     return (root, identity)
-                case .error(let code, let message):
+                case .error(let code, let message, _):
                     if code == "CANCELLED" || isCancelling {
                         wasCancelled = true
                     } else {

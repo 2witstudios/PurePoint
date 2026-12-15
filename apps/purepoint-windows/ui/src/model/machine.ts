@@ -15,6 +15,7 @@
 
 import type { DaemonAvailability, MachineConnectionState } from './sidebarItem.ts';
 import { type SshFailureCause, causeLabel } from './machineConnectionPolicy.ts';
+import type { MeshProbeOutcome } from './meshProbe.ts';
 
 /**
  * A machine: an entry in `machines.json` (Swift `Machine`), or a mesh computer from the roster
@@ -211,10 +212,10 @@ export type HealthProbe =
       readonly summary?: string;
     }
   /**
-   * A mesh computer is down (C41, C43): its virtual socket answered a mesh refusal with `code`, or
-   * nothing serves it (`code` absent). A mesh probe is never `stopped` (MACH-003).
+   * A mesh computer's probe got no answer from the member (C41): what it got instead, for the
+   * verdict from the shared table (`meshProbeVerdict`). A mesh probe is never `stopped` (MACH-003).
    */
-  | { readonly kind: 'meshOffline'; readonly code?: string; readonly reason: string }
+  | { readonly kind: 'mesh'; readonly outcome: MeshProbeOutcome }
   | { readonly kind: 'failed'; readonly reason: string };
 
 /** Probes that only count toward a verdict (Swift's `HealthProbe` cases). */

@@ -15,9 +15,12 @@
 //   daemon stopped at once, and ssh failing (or no `pu` on the machine) reports offline with the
 //   reason, its cause and the cause's summary (MACH-018). Other failures still count toward
 //   `HealthProbeTracker`'s verdict.
-// - A mesh computer (C41) is probed on its virtual socket. A mesh refusal reports offline with the
-//   shared table's title and message (C43). It is never reported stopped: nothing here starts its
-//   daemon (MACH-003), so the failures that would read as stopped read as offline.
+// - A mesh computer (C41) is probed on its virtual socket, and every verdict comes from the shared
+//   table (`meshProbeVerdict`, docs/reference/fixtures/mesh-errors `probe`): connected, a strike
+//   (probed again in 2 s), offline (the table's title and message), or keep. When to probe next is
+//   the verdict's `retry`: `reconnect` and `backoff` use the reconnect backoff below, and
+//   `policy_apply` and `none` probe no more until the roster's policy version changes or the user
+//   connects. It is never reported stopped: nothing here starts its daemon (MACH-003).
 //
 // Connection hardening (machines.md MACH-014, MACH-016):
 // - Offline retries wait 1, 2, 4, 8, then 15 s, each scaled by a random factor in [0.5, 1].
@@ -47,7 +50,14 @@ import {
   triggerProbesNow,
   type NetworkEvent,
 } from '../model/machineConnectionPolicy';
-import { isOnlineRefusal, meshOfflineState } from '../model/meshMachines';
+import { meshOfflineState } from '../model/meshMachines';
+import {
+  type MeshProbeOutcome,
+  type MeshProbePrevious,
+  type MeshProbeRetry,
+  meshProbeVerdict,
+} from '../model/meshProbe';
+import { sharedMeshFollower } from './meshStream';
 import type { DaemonRequester } from './daemonConnection';
 import { type NetworkMonitor, sharedNetworkMonitor } from './networkMonitor';
 import { onMachinesChanged, unwatch, watchMachines } from './watchers';
@@ -155,6 +165,27 @@ export async function watchMachineRegistry(onChange: () => void): Promise<() => 
 
 // MARK: - MachineConnection
 
+/** What a mesh computer's probe got, for the table (a backend failure is no answer). */
+function meshOutcome(probe: HealthProbe): MeshProbeOutcome {
+  switch (probe.kind) {
+    case 'mesh':
+      return probe.outcome;
+    case 'running':
+      return { kind: 'answered' };
+    case 'incompatible':
+      return { kind: 'answered', protocolVersion: probe.version };
+    default:
+      return { kind: 'no_answer' };
+  }
+}
+
+/** What a mesh computer's row showed before a probe. */
+function meshPrevious(state: MachineConnectionState): MeshProbePrevious {
+  if (state.kind === 'connected') return 'connected';
+  if (state.kind === 'offline') return 'offline';
+  return 'connecting';
+}
+
 export interface MachineConnectionOptions {
   readonly backend?: MachineBackend;
   /** Resolves after `ms`, or early when `signal` aborts. */
@@ -164,6 +195,13 @@ export interface MachineConnectionOptions {
   /** A uniform sample in [0, 1) for the backoff's jitter. */
   readonly random?: () => number;
   readonly now?: () => number;
+  /** A mesh computer's policy applies (default: the app's mesh follower). */
+  readonly meshPolicy?: MeshPolicySource;
+}
+
+/** Tells a mesh computer's connection that a policy applied (the roster's policy version moved). */
+export interface MeshPolicySource {
+  onPolicyChange(listener: () => void): () => void;
 }
 
 /** Probe intervals (Swift `MachineConnection.supervise`). */
@@ -178,13 +216,16 @@ export const WAITING_FOR_NETWORK: MachineConnectionState = {
   waitingForNetwork: true,
 };
 
+/** A pause that only a wake ends: a mesh probe waiting for a policy apply or the user. */
+export const UNTIL_WOKEN_MS = Number.POSITIVE_INFINITY;
+
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) {
       resolve();
       return;
     }
-    const timer = setTimeout(done, ms);
+    const timer = Number.isFinite(ms) ? setTimeout(done, ms) : undefined;
     function done() {
       clearTimeout(timer);
       signal.removeEventListener('abort', done);
@@ -214,7 +255,12 @@ export class MachineConnection {
   private readonly network: NetworkMonitor;
   private readonly random: () => number;
   private readonly now: () => number;
+  private readonly meshPolicy: MeshPolicySource | undefined;
   private generation = 0;
+  /** A mesh probe waits for a policy apply or the user (`retry` policy_apply or none). */
+  private parked = false;
+  /** A policy applied, or the user connected, since the current probe started. */
+  private unparkPending = false;
   private running = false;
   private lastReported: MachineConnectionState = { kind: 'disconnected' };
   private wake: AbortController | null = null;
@@ -244,6 +290,7 @@ export class MachineConnection {
     this.network = options.network ?? sharedNetworkMonitor();
     this.random = options.random ?? Math.random;
     this.now = options.now ?? Date.now;
+    this.meshPolicy = options.meshPolicy;
   }
 
   get isSupervising(): boolean {
@@ -251,7 +298,11 @@ export class MachineConnection {
   }
 
   connect(): void {
-    if (this.running) return;
+    if (this.running) {
+      // The user's Connect probes a parked mesh computer again.
+      this.unpark();
+      return;
+    }
     this.running = true;
     this.generation += 1;
     this.listen();
@@ -279,17 +330,37 @@ export class MachineConnection {
     });
     const stopSuspect = this.backend.onSuspect?.(this.machine.id, () => {
       // Only while it looks up: offline, the backoff already decides when to try.
-      if (this.lastReported.kind === 'connected') this.refreshNow();
+      if (this.lastReported.kind === 'connected' && !this.parked) this.refreshNow();
     });
+    const stopPolicy =
+      this.machine.kind === 'mesh'
+        ? (this.meshPolicy ?? sharedMeshFollower()).onPolicyChange(() => {
+            this.unpark();
+          })
+        : undefined;
     this.stopListening = () => {
       stopNetwork();
       stopSuspect?.();
+      stopPolicy?.();
     };
+  }
+
+  /** A policy applied or the user connected: a parked mesh probe runs now. */
+  private unpark(): void {
+    if (!this.running) return;
+    if (!this.parked) {
+      // Mid-probe: the verdict it brings must not park past this.
+      this.unparkPending = true;
+      return;
+    }
+    this.parked = false;
+    this.requestWake();
   }
 
   /** MACH-016: device events reset the backoff and probe at once. */
   private handleNetworkEvent(event: NetworkEvent): void {
-    if (!this.running) return;
+    // A parked mesh probe waits for a policy apply or the user, not the network.
+    if (!this.running || this.parked) return;
     if (event.kind === 'offline') {
       // The loop sees `isOnline` false and waits for the network.
       this.requestWake();
@@ -332,6 +403,7 @@ export class MachineConnection {
 
   private async supervise(generation: number): Promise<void> {
     let failures = 0;
+    let strikes = 0;
     let tracker = new HealthProbeTracker();
     this.report({ kind: 'connecting' });
     while (this.isCurrent(generation)) {
@@ -344,6 +416,7 @@ export class MachineConnection {
         continue;
       }
       this.lastProbeStartedMs = this.now();
+      this.unparkPending = false;
       let probe: HealthProbe;
       try {
         probe = await this.backend.probe(this.machine.id);
@@ -354,15 +427,29 @@ export class MachineConnection {
       // A device event during the probe resets the backoff this probe's verdict is paced by.
       if (this.takeBackoffReset()) failures = 0;
       let delay: number;
-      if (probe.kind === 'meshOffline' && isOnlineRefusal(probe.code)) {
-        // The table keeps the row online (HUB_UNREACHABLE, NOT_THE_HUB, not_granted): like BUSY,
-        // nothing changes and the probe runs again soon.
-        delay = INCONCLUSIVE_PROBE_INTERVAL_MS;
-      } else if (probe.kind === 'meshOffline') {
-        tracker = new HealthProbeTracker();
-        this.report(meshOfflineState(probe.code, probe.reason, this.machine.name));
-        failures += 1;
-        delay = reconnectDelayMs(failures, this.random);
+      if (this.machine.kind === 'mesh') {
+        const outcome = meshOutcome(probe);
+        const verdict = meshProbeVerdict(outcome, {
+          computerName: this.machine.name,
+          memberId: this.machine.id,
+          previous: meshPrevious(this.lastReported),
+          strikes,
+        });
+        strikes = verdict.verdict === 'strike' ? strikes + 1 : 0;
+        if (verdict.verdict === 'connected') {
+          failures = 0;
+          this.report({
+            kind: 'connected',
+            daemon:
+              probe.kind === 'incompatible'
+                ? { kind: 'incompatible', version: probe.version }
+                : { kind: 'running' },
+          });
+        } else if (verdict.verdict === 'offline') {
+          this.report(meshOfflineState(verdict, outcome));
+        }
+        delay = this.meshDelay(verdict.retry, failures);
+        if (verdict.retry === 'reconnect' || verdict.retry === 'backoff') failures += 1;
       } else if (probe.kind === 'offline') {
         tracker = new HealthProbeTracker();
         this.report({
@@ -380,18 +467,8 @@ export class MachineConnection {
           tracker = new HealthProbeTracker();
           availability = { kind: 'stopped' };
         } else {
-          availability = tracker.record(probe.kind === 'failed' ? { kind: 'failed' } : probe);
-        }
-        if (availability?.kind === 'stopped' && this.machine.kind === 'mesh') {
-          // MACH-003: no Start daemon on a mesh computer; it is down, not stopped here.
-          availability = null;
-          tracker = new HealthProbeTracker();
-          this.report(
-            meshOfflineState(
-              undefined,
-              probe.kind === 'failed' ? probe.reason : 'No answer',
-              this.machine.name,
-            ),
+          availability = tracker.record(
+            probe.kind === 'failed' || probe.kind === 'mesh' ? { kind: 'failed' } : probe,
           );
         }
         if (availability !== null) this.report({ kind: 'connected', daemon: availability });
@@ -399,6 +476,30 @@ export class MachineConnection {
         delay = availability === null ? INCONCLUSIVE_PROBE_INTERVAL_MS : PROBE_INTERVAL_MS;
       }
       await this.pause(delay);
+    }
+  }
+
+  /** How long a mesh probe waits for its verdict's `retry`; parks for policy_apply and none. */
+  private meshDelay(retry: MeshProbeRetry, failures: number): number {
+    switch (retry) {
+      case 'probe':
+        return PROBE_INTERVAL_MS;
+      case 'strike':
+        return INCONCLUSIVE_PROBE_INTERVAL_MS;
+      case 'reconnect':
+      case 'backoff':
+        return reconnectDelayMs(failures + 1, this.random);
+      case 'policy_apply':
+      case 'none':
+        if (this.unparkPending) {
+          // A policy applied (or the user connected) during the probe: try again now.
+          this.unparkPending = false;
+          return 0;
+        }
+        // Only a policy apply or the user wakes it, not a device event during the probe.
+        this.pendingWake = false;
+        this.parked = true;
+        return UNTIL_WOKEN_MS;
     }
   }
 
@@ -413,12 +514,14 @@ export class MachineConnection {
   private async pause(ms: number): Promise<void> {
     if (this.pendingWake) {
       this.pendingWake = false;
+      this.parked = false;
       return;
     }
     const wake = new AbortController();
     this.wake = wake;
     await this.sleep(ms, wake.signal);
     if (this.wake === wake) this.wake = null;
+    this.parked = false;
   }
 
   private report(state: MachineConnectionState, gateAfter?: Promise<unknown>): void {

@@ -2,11 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Response } from '../protocol';
 import type { MeshStreamMessage } from '../model/meshDeviceCatalog';
 import { type MeshBackend, MeshFollower } from './meshStream';
+import type { SubscriptionStateEvent } from './subscriptions';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
 function roster(...computers: string[]): Response {
+  return versioned(1, ...computers);
+}
+
+function versioned(version: number, ...computers: string[]): Response {
   return {
     type: 'mesh_result',
     mesh: {
@@ -14,14 +19,14 @@ function roster(...computers: string[]): Response {
       name: 'Home',
       member_id: 'm-this',
       admin: false,
-      policy_version: 1,
+      policy_version: version,
       cert_expires_at: 1,
       root_fingerprint: 'aa',
     },
     policy: {
       mesh_id: 'x',
       name: 'Home',
-      version: 1,
+      version,
       issued_at: 1,
       hub: null,
       members: ['m-this', ...computers].map((id) => ({
@@ -43,6 +48,7 @@ async function settle() {
 
 function follower(replies: (Response | Error)[]) {
   let handler: ((message: MeshStreamMessage) => void) | null = null;
+  let stateHandler: ((state: SubscriptionStateEvent['state']) => void) | null = null;
   const status = vi.fn(() => {
     const next = replies.shift() ?? roster();
     return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
@@ -59,6 +65,12 @@ function follower(replies: (Response | Error)[]) {
         handler = null;
       };
     },
+    onStreamState: (listener) => {
+      stateHandler = listener;
+      return () => {
+        stateHandler = null;
+      };
+    },
   };
   const subject = new MeshFollower(backend);
   const changes = vi.fn();
@@ -71,6 +83,9 @@ function follower(replies: (Response | Error)[]) {
     changes,
     send: (message: MeshStreamMessage) => {
       handler?.(message);
+    },
+    streamState: (state: SubscriptionStateEvent['state']) => {
+      stateHandler?.(state);
     },
   };
 }
@@ -154,6 +169,45 @@ describe('MeshFollower (C41, C44)', () => {
     expect([...f.subject.store.getState().entries.keys()]).toEqual(['m-studio']);
     expect((await f.subject.machines()).map((machine) => machine.id)).toEqual(['m-studio']);
     expect(f.changes).toHaveBeenCalledTimes(2);
+    f.subject.stop();
+  });
+
+  for (const state of ['retrying', 'daemon_lost', 'failed'] as const) {
+    it(`given the mesh stream ${state}, should clear every entry and stop being live`, async () => {
+      const f = follower([roster('m-studio'), roster('m-studio')]);
+      f.subject.start();
+      await settle();
+      f.streamState('subscribed');
+      f.send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] });
+      await settle();
+      expect(f.subject.store.getState().live).toBe(true);
+      expect(f.subject.store.getState().entries.size).toBe(1);
+      f.streamState(state);
+      expect(f.subject.store.getState().live).toBe(false);
+      expect(f.subject.store.getState().entries.size).toBe(0);
+      // The roster (the machines) stays: only the live states go.
+      expect((await f.subject.machines()).map((machine) => machine.id)).toEqual(['m-studio']);
+      f.subject.stop();
+    });
+  }
+
+  it('given a new policy version, should tell the policy listeners, and not for the same one', async () => {
+    const f = follower([
+      versioned(1, 'm-studio'),
+      versioned(1, 'm-studio'),
+      versioned(2, 'm-studio'),
+    ]);
+    const policy = vi.fn();
+    f.subject.onPolicyChange(policy);
+    f.subject.start();
+    await settle();
+    expect(policy).not.toHaveBeenCalled();
+    f.send({ type: 'snapshot', members: [] });
+    await settle();
+    expect(policy).not.toHaveBeenCalled();
+    f.send({ type: 'snapshot', members: [] });
+    await settle();
+    expect(policy).toHaveBeenCalledTimes(1);
     f.subject.stop();
   });
 });

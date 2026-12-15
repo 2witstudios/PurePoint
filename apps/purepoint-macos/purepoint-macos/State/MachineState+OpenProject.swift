@@ -10,7 +10,7 @@ extension MachineState {
         let response = try await client.sendProjectRegistration(.reopenProject(projectRoot: root))
         switch response {
         case .initResult: break
-        case .error(_, let message): throw MachineOpenProjectError(message: message)
+        case .error(_, let message, _): throw MachineOpenProjectError(message: message)
         default: throw MachineOpenProjectError(message: "\(machine.name) did not register \(root).")
         }
         // A folder the user hid earlier comes back when they open it again.
@@ -45,13 +45,13 @@ extension DaemonClient {
             try Task.checkCancellation()
             var reply = try await send(request)
             if case .reopenProject(let root) = request,
-                case .error("PARSE_ERROR", let message) = reply,
+                case .error("PARSE_ERROR", let message, _) = reply,
                 message.hasPrefix("unknown variant `reopen_project`")
             {
                 try Task.checkCancellation()
                 reply = try await send(.initProject(projectRoot: root))
             }
-            if case .error("BUSY", _) = reply, attempt < 4 {
+            if case .error("BUSY", _, _) = reply, attempt < 4 {
                 attempt += 1
                 try await sleep(attempt)
             } else {
@@ -65,7 +65,7 @@ extension DaemonClient {
         switch try await send(.removeProject(projectRoot: root, suspendAgents: suspendAgents)) {
         case .projectRemoved:
             return
-        case .error(_, let message):
+        case .error(_, let message, _):
             throw MachineOpenProjectError(message: message)
         default:
             throw MachineOpenProjectError(message: "\(daemonName) did not remove \(root).")

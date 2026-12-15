@@ -87,7 +87,7 @@ final class ChannelState {
         let response = try await sendRequest(.channelRead(projectRoot: projectRoot, after: after, before: before, query: after != nil || parent != nil || query.isEmpty ? nil : query, parentId: parent, knownRevision: known))
         switch response {
         case .channelHistory(let value): return value
-        case .error(_, let message): throw ChannelFailure(message: message)
+        case .error(_, let message, _): throw ChannelFailure(message: message)
         default: throw ChannelFailure(message: "Unexpected channel response")
         }
     }
@@ -285,7 +285,7 @@ final class ChannelState {
         let response = try await sendRequest(request)
         switch response {
         case .channelMessage: return
-        case .error(_, let message): throw ChannelFailure(message: message)
+        case .error(_, let message, _): throw ChannelFailure(message: message)
         default: throw ChannelFailure(message: "Unexpected channel response")
         }
     }

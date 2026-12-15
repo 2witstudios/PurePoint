@@ -143,11 +143,15 @@ final class MachineCheckoutSnapshotStore {
         write()
     }
 
-    /// Forgets the computers no longer registered (removed here, by the CLI or elsewhere).
-    func retain(machineIds: Set<UUID>) {
+    /// Forgets the computers no longer registered (removed here, by the CLI or elsewhere). With
+    /// `keepingMesh`, a mesh computer's snapshot stays whether or not it is listed: before the
+    /// roster has been read, a mesh computer missing from `machineIds` has not left.
+    func retain(machineIds: Set<UUID>, keepingMesh: Bool = false) {
         let kept = Set(machineIds.map(Self.id))
         let before = machines.count
-        machines = machines.filter { kept.contains($0.key) }
+        machines = machines.filter { key, _ in
+            kept.contains(key) || (keepingMesh && UUID(uuidString: key).map(MeshMachines.isMachineId) == true)
+        }
         if machines.count != before { write() }
     }
 

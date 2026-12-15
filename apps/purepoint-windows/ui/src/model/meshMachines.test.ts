@@ -4,13 +4,14 @@ import type { Machine } from './machine.ts';
 import {
   actionErrorMessage,
   isMemberId,
-  isOnlineRefusal,
   meshMachinesFrom,
   meshOfflineState,
   meshRosterFrom,
   meshStreamChangesRoster,
   mergeMachineLists,
+  meshRefusalMessage,
   refusalMessage,
+  rosterName,
   sshMachinesMergedIntoMesh,
 } from './meshMachines.ts';
 
@@ -52,6 +53,28 @@ function meshResult(): Response {
 }
 
 describe('mesh computers as machines (C41)', () => {
+  it('given a mesh with no policy yet, should keep this computer with no other members', () => {
+    const result = meshResult();
+    if (result.type !== 'mesh_result') throw new Error('mesh_result');
+    // The daemon sends `policy: null` before its first policy apply.
+    const roster = meshRosterFrom({ ...result, policy: null } as unknown as Response);
+    expect(roster?.thisMember).toBe('m-this');
+    expect(roster?.members).toEqual([]);
+    expect(roster?.policyVersion).toBe(3);
+    expect(meshMachinesFrom(roster)).toEqual([]);
+  });
+
+  it('given unbound machine sockets and a policy version, should keep both', () => {
+    const result = meshResult();
+    if (result.type !== 'mesh_result') throw new Error('mesh_result');
+    const roster = meshRosterFrom({
+      ...result,
+      unbound_machine_sockets: [{ member_id: 'm-studio', error: 'access denied' }],
+    });
+    expect(roster?.policyVersion).toBe(3);
+    expect(roster?.unboundSockets).toEqual([{ memberId: 'm-studio', error: 'access denied' }]);
+  });
+
   it('given a roster, should list every computer but this one, not revoked, as a mesh machine', () => {
     const roster = meshRosterFrom(meshResult());
     expect(roster?.thisMember).toBe('m-this');
@@ -113,30 +136,87 @@ describe('the mesh stream and the roster', () => {
 });
 
 describe('refusals (C43)', () => {
-  it('given a mesh code, should go offline with the table title and message', () => {
-    expect(meshOfflineState('PEER_IDENTITY', 'x', 'studio')).toEqual({
+  it('given an offline verdict, should report its title as the label and its message', () => {
+    expect(
+      meshOfflineState(
+        {
+          verdict: 'offline',
+          title: 'studio answered with the wrong identity',
+          message: 'The computer that answered is not studio.',
+          retry: 'policy_apply',
+        },
+        { kind: 'refused', code: 'PEER_IDENTITY' },
+      ),
+    ).toEqual({
       kind: 'offline',
-      reason: 'x',
+      reason: 'The computer that answered is not studio.',
       meshCode: 'PEER_IDENTITY',
       label: 'studio answered with the wrong identity',
-      summary: expect.any(String) as string,
+      summary: 'The computer that answered is not studio.',
     });
   });
 
-  it('given no code (nothing serves the socket), should go offline without a label', () => {
-    expect(meshOfflineState(undefined, 'gone', 'studio')).toEqual({
+  it('given a strike verdict with no title, should go offline without a label or code', () => {
+    expect(
+      meshOfflineState(
+        {
+          verdict: 'offline',
+          title: null,
+          message: 'studio did not answer through the mesh.',
+          retry: 'reconnect',
+        },
+        { kind: 'no_answer' },
+      ),
+    ).toEqual({
       kind: 'offline',
-      reason: 'gone',
-      summary: "This computer's daemon has no route to studio now.",
+      reason: 'studio did not answer through the mesh.',
+      summary: 'studio did not answer through the mesh.',
     });
   });
 
-  it('given codes the table keeps online, should say so', () => {
-    expect(isOnlineRefusal('HUB_UNREACHABLE')).toBe(true);
-    expect(isOnlineRefusal('NOT_THE_HUB')).toBe(true);
-    expect(isOnlineRefusal('REVOKED')).toBe(false);
-    expect(isOnlineRefusal('INTERNAL')).toBe(false);
-    expect(isOnlineRefusal(undefined)).toBe(false);
+  it('given a Devices-only refusal, should leave the daemon message to the caller', () => {
+    expect(refusalMessage({ code: 'NOT_THE_HUB', message: 'stale hub' }, 'attic')).toBe(
+      'stale hub',
+    );
+    expect(meshRefusalMessage({ code: 'NOT_THE_HUB', message: 'stale hub' }, 'attic')).toBeNull();
+  });
+
+  it('given not_granted that no grant can allow, should say so with no hint and no admin', () => {
+    expect(
+      refusalMessage(
+        {
+          code: 'not_granted',
+          message: 'denied',
+          detail: {
+            op: 'input',
+            member_id: 'm-studio',
+            grant_hint: 'pu mesh grant',
+            grantable: false,
+          },
+        },
+        'studio',
+      ),
+    ).toBe('Not allowed on studio. No grant allows input on studio.');
+  });
+
+  it('given a refusal naming a listed member, should use its roster name over the machine asked', () => {
+    const roster = meshRosterFrom(meshResult());
+    expect(
+      refusalMessage(
+        { code: 'PEER_UNREACHABLE', message: 'x', detail: { member_id: 'm-studio' } },
+        'laptop-ssh',
+        roster,
+      ),
+    ).toBe("Can't reach studio. No route to studio answered. Retry.");
+    // An unlisted member falls back to the machine's name.
+    expect(
+      refusalMessage(
+        { code: 'PEER_UNREACHABLE', message: 'x', detail: { member_id: 'm-nobody' } },
+        'attic',
+        roster,
+      ),
+    ).toBe("Can't reach attic. No route to attic answered. Retry.");
+    expect(rosterName(roster, 'M-STUDIO')).toBe('studio');
   });
 
   it('given not_granted with a grant hint, should name the op and offer the hint', () => {

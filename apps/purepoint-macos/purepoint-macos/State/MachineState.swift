@@ -124,6 +124,9 @@ final class MachineState: Identifiable {
         let hostChanged = machine.sshHost != self.machine.sshHost
         self.machine = machine
         guard hostChanged else { return }
+        // Another host may be another computer: it isn't merged into a mesh one (R14) until its
+        // own daemon says which it is.
+        reportedMachineId = nil
         let wasActive = state != .disconnected
         // Preserve unsaved projects across the host change — the user didn't initiate this.
         disconnect(keepUnsaved: true)
@@ -179,7 +182,7 @@ final class MachineState: Identifiable {
             projects.isEmpty ? "Connected" : "\(projects.count) project\(projects.count == 1 ? "" : "s")"
         case .connected(.stopped): "Daemon stopped"
         case .connected(.incompatible(let version)): "Incompatible (protocol \(version))"
-        case .offline: "Offline"
+        case .offline: state.offlineStatus ?? "Offline"
         }
     }
 
@@ -294,6 +297,16 @@ final class MachineState: Identifiable {
         }
     }
 
+    #if os(macOS)
+    /// A policy apply reached this computer: a mesh computer whose refusal waits for one probes
+    /// again (the fixture's `policy_apply` retry).
+    func meshPolicyApplied() {
+        guard machine.isMesh else { return }
+        let connection = self.connection!
+        Task { await connection.policyApplied() }
+    }
+    #endif
+
     #if os(iOS)
     // MARK: - Host key (IPAD-009)
 
@@ -367,7 +380,7 @@ final class MachineState: Identifiable {
         MachineConnectivity.shared.setConnected(newState.isDaemonRunning, machineId: machineId)
         let now = Date()
         switch newState {
-        case .offline(let detail, let cause):
+        case .offline(let detail, let cause, _):
             connectionLog.recordFailure(cause: cause, message: detail, at: now)
         case .waitingForNetwork:
             connectionLog.recordFailure(cause: .network, message: "No usable network path", at: now)
@@ -509,7 +522,7 @@ final class MachineState: Identifiable {
             setProjects(roots: roots, complete: report.complete)
             applyIdentities(report.identitiesByRoot)
             saveCheckoutSnapshot()
-        case .error(_, let message):
+        case .error(_, let message, _):
             actionError = "Could not list projects on \(machine.name): \(message)"
         default:
             break

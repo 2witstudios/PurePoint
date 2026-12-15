@@ -92,35 +92,60 @@ struct MeshMachinesTests {
 
     @Test func givenTheTargetAnsweredShouldReadItsProtocol() {
         let health = line(#"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":14,"agent_count":0,"machine_id":"m-b"}"#)
-        #expect(MeshProbe.classify(health, memberId: "m-b", name: "studio") == .answered(protocolVersion: 14))
+        #expect(MeshProbe.outcome(reply: health, memberId: "m-b") == .answered(protocolVersion: 14))
     }
 
     @Test func givenAnotherMachineIdShouldBeTheWrongIdentityAndOffline() {
         let health = line(#"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":14,"agent_count":0,"machine_id":"m-x"}"#)
-        guard case .refused(let shown) = MeshProbe.classify(health, memberId: "m-b", name: "studio") else {
-            Issue.record("expected a refusal")
-            return
-        }
-        #expect(shown.title == "studio answered with the wrong identity")
-        #expect(shown.offline)
+        let outcome = MeshProbe.outcome(reply: health, memberId: "m-b")
+        #expect(outcome == .refused(code: "PEER_IDENTITY", detail: nil))
+        let verdict = MeshProbe.verdict(outcome, computerName: "studio", previous: .connected, strikes: 0)
+        #expect(verdict.kind == .offline)
+        #expect(verdict.title == "studio answered with the wrong identity")
     }
 
-    @Test func givenARefusalShouldFollowTheTableAndGivenNoneShouldFail() {
-        let revoked = line(#"{"type":"error","code":"REVOKED","message":"gone"}"#)
-        guard case .refused(let gone) = MeshProbe.classify(revoked, memberId: "m-b", name: "studio") else {
-            Issue.record("expected a refusal")
-            return
-        }
-        #expect(gone.title == "Removed from the mesh")
-        #expect(gone.offline)
-        let busy = line(#"{"type":"error","code":"PEER_BUSY","message":"busy"}"#)
-        guard case .refused(let shown) = MeshProbe.classify(busy, memberId: "m-b", name: "studio") else {
-            Issue.record("expected a refusal")
-            return
-        }
-        #expect(!shown.offline)
-        #expect(MeshProbe.classify(line(#"{"type":"error","code":"INTERNAL","message":"x"}"#), memberId: "m-b", name: "s") == .failed)
-        #expect(MeshProbe.classify(nil, memberId: "m-b", name: "studio") == .failed)
+    @Test func givenAnOnlineRefusalOnTheFirstProbeShouldShowItsWordsRatherThanConnectingForGood() {
+        // Code review #561 important 3: PEER_BUSY before any answer left the row Connecting… with
+        // a 2 s loop. Not yet connected, the table's words show, and the retry column paces it.
+        let busy = MeshProbe.Outcome.refused(code: "PEER_BUSY", detail: nil)
+        let first = MeshProbe.verdict(busy, computerName: "studio", previous: .connecting, strikes: 0)
+        #expect(first.kind == .offline)
+        #expect(first.title == "studio is busy")
+        #expect(first.retry == .backoff)
+        // Once connected, the same refusal keeps the row as it is.
+        let later = MeshProbe.verdict(busy, computerName: "studio", previous: .connected, strikes: 0)
+        #expect(later.kind == .keep)
+        #expect(later.retry == .backoff)
+    }
+
+    @Test func givenTheVirtualSocketRefusedShouldStrikeNotGoOfflineAtOnce() {
+        // Architecture #561 blocking 1: ECONNREFUSED on the virtual socket showed the member offline.
+        var track = MeshProbe.Track(previous: .connected)
+        let refused = MeshProbe.Outcome.local(localDaemonRunning: true)
+        #expect(MeshProbe.advance(&track, refused, computerName: "studio").kind == .strike)
+        #expect(MeshProbe.advance(&track, refused, computerName: "studio").kind == .strike)
+        let third = MeshProbe.advance(&track, refused, computerName: "studio")
+        #expect(third.kind == .offline)
+        #expect(third.title == nil)
+        #expect(third.message == "This computer's daemon has no mesh endpoint for studio yet.")
+        #expect(track == MeshProbe.Track(previous: .offline))
+        // An answer clears it.
+        #expect(MeshProbe.advance(&track, .answered(protocolVersion: 14), computerName: "studio").kind == .connected)
+        #expect(track == MeshProbe.Track(previous: .connected))
+    }
+
+    @Test func givenTheLocalDaemonIsDownShouldSaySoOnTheThirdStrike() {
+        let verdict = MeshProbe.verdict(.local(localDaemonRunning: false), computerName: "studio", previous: .connecting, strikes: 2)
+        #expect(verdict.message == "This computer's PurePoint daemon isn't running, so studio can't be reached through the mesh.")
+    }
+
+    @Test func givenARetryColumnShouldPaceTheNextProbe() {
+        #expect(MeshProbe.Next.probe.interval == 10)
+        #expect(MeshProbe.Next.strike.interval == 2)
+        #expect(MeshProbe.Next.backoff.interval == nil && !MeshProbe.Next.backoff.waitsForPolicy)
+        #expect(MeshProbe.Next.reconnect.interval == nil && !MeshProbe.Next.reconnect.waitsForPolicy)
+        #expect(MeshProbe.Next.policyApply.waitsForPolicy)
+        #expect(MeshProbe.Next.none.waitsForPolicy)
     }
 
     // MARK: - Roster changes from the stream
@@ -148,6 +173,30 @@ struct MeshMachinesTests {
         #expect(MeshMachines.rosterMayHaveChanged(new, listed: ["m-a"]))
     }
 
+    @Test func givenAMemberOnANewerPolicyShouldReadTheRosterAgain() {
+        var entry = MeshDeviceCatalog.Entry(memberId: "m-a", state: "ok", since: 2)
+        entry.policyVersion = 8
+        let newer = MeshDeviceCatalog.StreamMessage.event(entry)
+        #expect(MeshMachines.rosterMayHaveChanged(newer, listed: ["m-a"], policyVersion: 7))
+        #expect(!MeshMachines.rosterMayHaveChanged(newer, listed: ["m-a"], policyVersion: 8))
+    }
+
+    @Test func givenARosterReadShouldKnowAPolicyApplyAndTheUnboundSockets() throws {
+        let json = #"{"type":"mesh_result","mesh":{"member_id":"m-me","policy_version":7},"policy":{"members":[{"id":"m-a","kind":"computer","name":"studio"}]},"unbound_machine_sockets":[{"member_id":"m-a","error":"path too long"},{"member_id":"m-z","error":"busy"}]}"#
+        let roster = try #require(MeshRoster.decode(line(json)))
+        #expect(roster.policyVersion == 7)
+        #expect(roster.unboundSocketWarnings == [
+            "Can't open the mesh endpoint for studio: path too long",
+            "Can't open the mesh endpoint for m-z: busy",
+        ])
+        var applied = roster
+        applied.policyVersion = 8
+        #expect(applied.isPolicyApply(after: roster))
+        var unboundOnly = roster
+        unboundOnly.unboundSockets = []
+        #expect(!unboundOnly.isPolicyApply(after: roster))
+    }
+
     // MARK: - Merge and messages
 
     @Test func givenAnSSHMachineThatIsAMeshMemberShouldMergeItAndNoOther() {
@@ -158,11 +207,23 @@ struct MeshMachinesTests {
         #expect(MeshMachines.mergedSSHMachines(sshMachineIds: [older: "m-b"], meshMemberIds: []).isEmpty)
     }
 
+    @Test func givenAMergedSSHMachineShouldBeRemovableFromItsMeshRowAndKeepItsHomeToggle() {
+        let same = UUID(), other = UUID()
+        #expect(MeshMachines.mergedSSHMachinesByMember(
+            sshMachineIds: [same: "m-b", other: "m-x"], meshMemberIds: ["m-b"]) == ["m-b": same])
+        let ssh = Machine(id: same, name: "box", sshHost: "me@box")
+        let mesh = MeshMachines.machine(for: .init(id: "m-b", kind: "computer", name: "box", admin: false))
+        // The merged SSH machine keeps its "Home on" toggle (a phone's grant can still be removed).
+        #expect(MeshMachines.homeGrantMachines([ssh, mesh]).map(\.id) == [same])
+        #expect(MeshMachines.isMachineId(mesh.id))
+        #expect(!MeshMachines.isMachineId(same))
+    }
+
     @Test func givenAMeshRefusalShouldDescribeItByTheTableAndTheMembersName() {
         MeshMachines.register([MeshDeviceCatalog.RosterMember(id: "m-named", kind: "computer", name: "studio", admin: false)])
         #expect(
             MeshErrors.describe(code: "PEER_UNREACHABLE", message: "raw", detail: MeshErrors.Detail(op: "status", memberId: "m-named"))
-                == "Can't reach studio. No route to studio answered.")
+                == "Can't reach studio. No route to studio answered. Retry.")
         #expect(MeshErrors.describe(code: "NOT_FOUND", message: "raw words", detail: nil) == "raw words")
     }
 

@@ -9,15 +9,18 @@
 //! - The connector is gated like an SSH machine's ([`super::gate`], MACH-014), so streams on a
 //!   mesh computer wait while it is down, and the projects stream treats it as remote.
 //! - Its probe is one `health` on the virtual socket ([`probe`]): an answer is running or
-//!   incompatible, a mesh refusal (C43) is [`HealthProbe::MeshOffline`] with its code, and a
-//!   missing socket is offline too. A virtual socket never starts a daemon, so a mesh probe is
-//!   never [`HealthProbe::Stopped`] (MACH-003).
+//!   incompatible; anything else is a [`HealthProbe::Mesh`] outcome (`refused` with its code,
+//!   `local` when the socket can't be opened, with whether this computer's own daemon answers, or
+//!   `no_answer`), which the app turns into a verdict from the shared mesh-errors table
+//!   (`docs/reference/fixtures/mesh-errors`, its `probe` block). A virtual socket never starts a
+//!   daemon, so a mesh probe is never [`HealthProbe::Stopped`] (MACH-003).
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{ErrorDetail, Request, Response};
+use serde::Serialize;
 
 use super::client::{
     BoxRead, BoxWrite, Connector, DaemonError, LineReader, LocalConnector, OpenFuture,
@@ -26,23 +29,15 @@ use super::client::{
 use super::gate::{self, MachineGate};
 use super::machine::{HealthProbe, PROBE_TIMEOUT, classify, reached_daemon};
 
-/// Error codes a mesh refusal carries (C25, C26, C43; `docs/reference/fixtures/mesh-errors`).
-pub const MESH_CODES: &[&str] = &[
-    "not_granted",
-    "REVOKED",
-    "PEER_UNREACHABLE",
-    "PEER_IDENTITY",
-    "PEER_VERSION",
-    "PEER_BUSY",
-    "CERT_EXPIRED",
-    "NOT_IN_MESH",
-    "HUB_UNREACHABLE",
-    "NOT_THE_HUB",
-];
-
-/// Whether `machine_id` names a mesh computer (a member ID) rather than an SSH machine (a UUID).
+/// Whether `machine_id` names a mesh computer (a member ID: `m-` and 1 to 64 lowercase letters
+/// or digits, the TS `isMemberId` grammar) rather than an SSH machine (a UUID).
 pub fn is_member_id(machine_id: &str) -> bool {
-    machine_id.starts_with("m-")
+    machine_id.strip_prefix("m-").is_some_and(|rest| {
+        (1..=64).contains(&rest.len())
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
 }
 
 /// The virtual machine socket for `member_id` under the `.pu` directory `pu_dir` (the daemon's
@@ -128,38 +123,97 @@ impl Connector for MeshConnector {
     }
 }
 
-/// A mesh offline verdict.
-pub fn offline(code: Option<&str>, reason: String) -> HealthProbe {
-    HealthProbe::MeshOffline {
-        code: code.map(str::to_owned),
-        reason,
-    }
+/// Whether this computer's own daemon answered when a virtual socket could not be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalDaemon {
+    Running,
+    Stopped,
 }
 
-/// What one `health` on `member`'s virtual socket says (C41, C43).
-pub fn classify_mesh(member: &str, response: Result<Response, DaemonError>) -> HealthProbe {
+/// What one probe on a virtual socket got, as the shared table's `probe.cases[].expect.outcome`
+/// names it. The app decides the verdict from the table; nothing here does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MeshOutcome {
+    /// The member's own `health`, relayed.
+    Answered {
+        #[serde(rename = "protocolVersion")]
+        protocol_version: u32,
+    },
+    /// An error reply with `code` (a health naming another machine is `PEER_IDENTITY`; the
+    /// local daemon at its connection limit is `BUSY`).
+    Refused {
+        code: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<Box<ErrorDetail>>,
+    },
+    /// The virtual socket could not be opened.
+    Local {
+        #[serde(rename = "localDaemon")]
+        local_daemon: LocalDaemon,
+    },
+    /// Anything else: a deadline, a closed connection, a reply that is no health or error.
+    NoAnswer,
+}
+
+/// The outcome of a reply (or a failure after the socket opened) on `member`'s virtual socket.
+pub fn outcome_of(member: &str, response: &Result<Response, DaemonError>) -> MeshOutcome {
     match response {
-        // The target's own health, relayed; it must be the computer the socket names.
         Ok(Response::HealthReport {
             machine_id: Some(id),
             ..
-        }) if !id.eq_ignore_ascii_case(member) => {
-            offline(Some("PEER_IDENTITY"), format!("{member} answered as {id}"))
-        }
-        Ok(Response::Error { code, .. }) if code == "PEER_BUSY" => HealthProbe::Busy,
-        Ok(Response::Error {
-            code,
-            message,
-            detail,
-        }) if detail.is_some() || MESH_CODES.contains(&code.as_str()) => {
-            offline(Some(&code), message)
-        }
-        // Nothing serves the socket: this computer's daemon is down, or no longer lists the
-        // computer. Never `stopped`: there is nothing here to start (MACH-003).
-        Err(DaemonError::NotRunning(reason)) => offline(None, reason),
-        other => classify(other),
+        }) if !id.eq_ignore_ascii_case(member) => MeshOutcome::Refused {
+            code: "PEER_IDENTITY".into(),
+            detail: None,
+        },
+        Ok(Response::HealthReport {
+            protocol_version, ..
+        }) => MeshOutcome::Answered {
+            protocol_version: *protocol_version,
+        },
+        Ok(Response::Error { code, detail, .. }) => MeshOutcome::Refused {
+            code: code.clone(),
+            detail: detail.clone(),
+        },
+        Err(DaemonError::Busy(_)) => MeshOutcome::Refused {
+            code: "BUSY".into(),
+            detail: None,
+        },
+        _ => MeshOutcome::NoAnswer,
     }
 }
+
+/// The probe result for a reply: an answer is running or incompatible as for any machine; any
+/// other outcome is left to the app's table.
+pub fn classify_mesh(member: &str, response: Result<Response, DaemonError>) -> HealthProbe {
+    match outcome_of(member, &response) {
+        MeshOutcome::Answered { .. } => classify(response),
+        outcome => HealthProbe::Mesh { outcome },
+    }
+}
+
+/// Whether this computer's own daemon answers a `health` within `timeout`.
+async fn local_daemon(timeout: Duration) -> LocalDaemon {
+    let ask = async {
+        let socket =
+            pu_core::paths::daemon_socket_path().map_err(|e| DaemonError::Io(e.to_string()))?;
+        let (read, mut write) = LocalConnector::new(&socket)
+            .map_err(|e| DaemonError::Io(e.to_string()))?
+            .open()
+            .await?;
+        write_request(&mut write, &Request::Health).await?;
+        LineReader::new(read).next_response().await
+    };
+    match tokio::time::timeout(timeout, ask).await {
+        // Any reply, BUSY included, is a daemon that runs.
+        Ok(Ok(_)) | Ok(Err(DaemonError::Busy(_))) => LocalDaemon::Running,
+        _ => LocalDaemon::Stopped,
+    }
+}
+
+/// How long the local daemon gets to answer when a virtual socket can't be opened.
+const LOCAL_HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Probe `connector`'s computer with one `health`. Never starts anything.
 pub async fn probe(connector: &MeshConnector) -> HealthProbe {
@@ -167,15 +221,32 @@ pub async fn probe(connector: &MeshConnector) -> HealthProbe {
 }
 
 async fn probe_within(connector: &MeshConnector, timeout: Duration) -> HealthProbe {
+    let opened = match tokio::time::timeout(timeout, connector.open_ungated()).await {
+        Ok(Ok(opened)) => opened,
+        // The socket can't be opened (no pipe, refused, not found): this computer's side, never
+        // the member offline by itself (MESH-ISSUE.53). The app counts it as a strike.
+        Ok(Err(_)) => {
+            return HealthProbe::Mesh {
+                outcome: MeshOutcome::Local {
+                    local_daemon: local_daemon(LOCAL_HEALTH_TIMEOUT).await,
+                },
+            };
+        }
+        Err(_) => {
+            return HealthProbe::Mesh {
+                outcome: MeshOutcome::NoAnswer,
+            };
+        }
+    };
     let exchange = async {
-        let (read, mut write) = connector.open_ungated().await?;
+        let (read, mut write) = opened;
         write_request(&mut write, &Request::Health).await?;
         LineReader::new(read).next_response().await
     };
     let result = match tokio::time::timeout(timeout, exchange).await {
         Ok(response) => classify_mesh(connector.member(), response),
-        Err(_) => HealthProbe::Failed {
-            reason: format!("No reply within {} s", timeout.as_secs()),
+        Err(_) => HealthProbe::Mesh {
+            outcome: MeshOutcome::NoAnswer,
         },
     };
     if reached_daemon(&result) {
@@ -206,19 +277,19 @@ mod tests {
         }
     }
 
-    fn error(code: &str) -> Response {
-        Response::Error {
-            code: code.into(),
-            message: format!("{code} message"),
-            detail: None,
-        }
-    }
-
     #[test]
     fn given_member_ids_and_uuids_should_tell_them_apart() {
         assert!(is_member_id(MEMBER));
+        assert!(is_member_id("m-studio"));
+        assert!(is_member_id(&format!("m-{}", "a".repeat(64))));
         assert!(!is_member_id("6f1c2b3a-1111-4222-8333-944455556666"));
         assert!(!is_member_id("d-abcdefghijklmnop"));
+        // The TS grammar `^m-[a-z0-9]{1,64}$`: no empty, long, upper-case or punctuated ids.
+        assert!(!is_member_id("m-"));
+        assert!(!is_member_id(&format!("m-{}", "a".repeat(65))));
+        assert!(!is_member_id("m-Studio"));
+        assert!(!is_member_id("m-stu-dio"));
+        assert!(!is_member_id("m-stu_dio"));
     }
 
     #[test]
@@ -228,6 +299,66 @@ mod tests {
             Path::new("/home/me/.pu/mesh/machines")
                 .join(MEMBER)
                 .join("daemon.sock")
+        );
+    }
+
+    const ERRORS: &str =
+        include_str!("../../../../../docs/reference/fixtures/mesh-errors/errors.json");
+
+    /// The outcome the probe gets for one fixture case: a reply line goes through the client's
+    /// own parser (so a local `BUSY` is the `Busy` error it really is), a transport result is
+    /// what [`probe_within`] makes of it.
+    fn fixture_outcome(case: &serde_json::Value) -> MeshOutcome {
+        let member = case["memberId"].as_str().unwrap();
+        let outcome = &case["outcome"];
+        if let Some(reply) = outcome.get("reply") {
+            let line = serde_json::to_vec(reply).unwrap();
+            return outcome_of(member, &super::super::client::parse(&line));
+        }
+        match outcome["transport"].as_str().unwrap() {
+            "connect_failed" => MeshOutcome::Local {
+                local_daemon: match outcome["localDaemon"].as_str().unwrap() {
+                    "running" => LocalDaemon::Running,
+                    "stopped" => LocalDaemon::Stopped,
+                    other => panic!("localDaemon {other}"),
+                },
+            },
+            "no_answer" => outcome_of(member, &Err(DaemonError::Eof)),
+            other => panic!("transport {other}"),
+        }
+    }
+
+    #[test]
+    fn given_every_fixture_probe_case_should_name_its_outcome() {
+        let fixture: serde_json::Value = serde_json::from_str(ERRORS).unwrap();
+        let cases = fixture["probe"]["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let mut got = serde_json::to_value(fixture_outcome(case)).unwrap();
+            got.as_object_mut().unwrap().remove("detail");
+            assert_eq!(got, case["expect"]["outcome"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn given_a_refusal_should_carry_its_detail_to_the_app() {
+        let detail = ErrorDetail {
+            member_id: Some(MEMBER.into()),
+            ..ErrorDetail::default()
+        };
+        let reply = Response::Error {
+            code: "REVOKED".into(),
+            message: "words".into(),
+            detail: Some(Box::new(detail.clone())),
+        };
+        assert_eq!(
+            classify_mesh(MEMBER, Ok(reply)),
+            HealthProbe::Mesh {
+                outcome: MeshOutcome::Refused {
+                    code: "REVOKED".into(),
+                    detail: Some(Box::new(detail)),
+                }
+            }
         );
     }
 
@@ -253,60 +384,29 @@ mod tests {
     }
 
     #[test]
-    fn given_another_identity_should_be_offline_with_peer_identity() {
+    fn given_mesh_outcomes_should_serialize_as_the_fixture_names_them() {
         assert_eq!(
-            classify_mesh(
-                MEMBER,
-                Ok(health(Some("m-someoneelse0000"), PROTOCOL_VERSION))
-            ),
-            offline(
-                Some("PEER_IDENTITY"),
-                format!("{MEMBER} answered as m-someoneelse0000")
-            )
-        );
-    }
-
-    #[test]
-    fn given_mesh_refusals_should_be_offline_with_their_code_and_busy_online() {
-        for code in MESH_CODES.iter().filter(|code| **code != "PEER_BUSY") {
-            assert_eq!(
-                classify_mesh(MEMBER, Ok(error(code))),
-                offline(Some(code), format!("{code} message")),
-                "{code}"
-            );
-        }
-        assert_eq!(
-            classify_mesh(MEMBER, Ok(error("PEER_BUSY"))),
-            HealthProbe::Busy
+            serde_json::to_value(HealthProbe::Mesh {
+                outcome: MeshOutcome::Refused {
+                    code: "REVOKED".into(),
+                    detail: None
+                }
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "mesh", "outcome": { "kind": "refused", "code": "REVOKED" } })
         );
         assert_eq!(
-            classify_mesh(MEMBER, Err(DaemonError::Busy(String::new()))),
-            HealthProbe::Busy
-        );
-        // Any other error is one failed probe, as on an SSH machine.
-        assert!(matches!(
-            classify_mesh(MEMBER, Ok(error("IO"))),
-            HealthProbe::Failed { .. }
-        ));
-    }
-
-    #[test]
-    fn given_no_socket_should_be_offline_never_stopped() {
-        assert_eq!(
-            classify_mesh(MEMBER, Err(DaemonError::NotRunning("gone".into()))),
-            offline(None, "gone".into())
-        );
-    }
-
-    #[test]
-    fn given_mesh_offline_should_serialize_tagged_camel_case() {
-        assert_eq!(
-            serde_json::to_value(offline(Some("REVOKED"), "x".into())).unwrap(),
-            serde_json::json!({ "kind": "meshOffline", "code": "REVOKED", "reason": "x" })
+            serde_json::to_value(HealthProbe::Mesh {
+                outcome: MeshOutcome::Local {
+                    local_daemon: LocalDaemon::Stopped
+                }
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "mesh", "outcome": { "kind": "local", "localDaemon": "stopped" } })
         );
         assert_eq!(
-            serde_json::to_value(offline(None, "x".into())).unwrap(),
-            serde_json::json!({ "kind": "meshOffline", "reason": "x" })
+            serde_json::to_value(MeshOutcome::NoAnswer).unwrap(),
+            serde_json::json!({ "kind": "no_answer" })
         );
     }
 
@@ -336,7 +436,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn given_nothing_on_the_socket_should_probe_offline() {
+    async fn given_nothing_on_the_socket_should_be_local_never_offline() {
         let tmp = tempfile::TempDir::new().unwrap();
         let connector = MeshConnector::with_socket(
             MEMBER,
@@ -344,9 +444,12 @@ mod tests {
             MachineGate::new(MEMBER),
         )
         .unwrap();
+        // A missing socket is this computer's side (`local`), never the member offline.
         assert!(matches!(
             probe(&connector).await,
-            HealthProbe::MeshOffline { code: None, .. }
+            HealthProbe::Mesh {
+                outcome: MeshOutcome::Local { .. }
+            }
         ));
     }
 }

@@ -72,6 +72,8 @@ nonisolated enum MeshErrors {
         let action: Action?
         /// `not_granted`: Grant… with a hint, else Ask an admin.
         var grantable = false
+        /// `not_granted` with `detail.grantable == false`: no grant can allow it (ruling 14).
+        var messageUngrantable: String?
         /// Logged as a security event.
         var securityEvent = false
         /// This computer left: every mesh row goes, SSH machines stay.
@@ -91,7 +93,8 @@ nonisolated enum MeshErrors {
 
     static let table: [Row] = [
         Row(code: "not_granted", title: "Not allowed on <name>", message: "<op> needs a grant from an admin.",
-            offline: false, retry: .none, action: nil, grantable: true),
+            offline: false, retry: .none, action: nil, grantable: true,
+            messageUngrantable: "No grant allows <op> on <name>."),
         Row(code: "REVOKED", title: "Removed from the mesh", message: "<name> no longer accepts this computer.",
             offline: true, retry: .none, action: .askAdmin(label: "Ask an admin to re-add this computer")),
         Row(code: "PEER_UNREACHABLE", title: "Can't reach <name>", message: "No route to <name> answered.",
@@ -141,19 +144,34 @@ nonisolated enum MeshErrors {
             text.replacingOccurrences(of: "<name>", with: name).replacingOccurrences(of: "<op>", with: op)
         }
         var action = row.action
-        if row.grantable, detail?.grantable == false {
-            // No grant can fix it: no hint, even one sent, and no Ask an admin.
+        var message = row.message
+        if row.grantable, detail?.grantable == false, let ungrantable = row.messageUngrantable {
+            // No grant can fix it (ruling 14): its own words, no hint (even one sent), no Ask an admin.
             action = nil
+            message = ungrantable
         } else if row.grantable {
             action = nonEmpty(detail?.grantHint).map { .grant(label: "Grant…", copy: $0) } ?? .askAdmin(label: "Ask an admin")
         }
-        let message: String
         switch (row.messageWhose, detail?.whose) {
         case (let byWhose?, "self"): message = byWhose.current
         case (let byWhose?, "peer"): message = byWhose.peer
-        default: message = row.message
+        default: break
         }
         return Presentation(
             title: fill(row.title), message: fill(message), action: action, offline: row.offline, retry: row.retry)
+    }
+
+    /// The one sentence an error site shows for a refusal (the fixture's `line`): the title, the
+    /// message, then what to do. Nil for a code not in the table and for a Devices-only one, where
+    /// the site shows the daemon's own message.
+    static func line(code: String, computerName: String?, detail: Detail?) -> String? {
+        guard row(code)?.devicesOnly == false, let shown = present(code: code, computerName: computerName, detail: detail)
+        else { return nil }
+        let next: String = switch shown.action {
+        case nil: ""
+        case .grant(_, let copy)?: " An admin can run: " + copy
+        case .askAdmin(let label)?, .retry(let label)?: " " + label + "."
+        }
+        return shown.title + ". " + shown.message + next
     }
 }

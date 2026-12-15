@@ -907,7 +907,10 @@ nonisolated enum DaemonResponse: Decodable {
     case agentHealthReport([AgentHealth])
     case ok
     case shuttingDown
-    case error(code: String, message: String)
+    /// `message` is what to show: the C43 line for a mesh refusal (`MeshErrors.describe`), else the
+    /// daemon's words. `detail` is the refusal's structured C43 detail, nil from an older daemon or for
+    /// another code, kept for Grant…, greying and `grantable` (C43, ruling 12).
+    case error(code: String, message: String, detail: MeshErrors.Detail? = nil)
     case unknown(type: String)
 
     private enum CodingKeys: String, CodingKey {
@@ -1109,7 +1112,9 @@ nonisolated enum DaemonResponse: Decodable {
         case "error":
             let p = try ErrorPayload(from: decoder)
             // A mesh refusal reads as C43's table says, wherever the app shows the message.
-            self = .error(code: p.code, message: MeshErrors.describe(code: p.code, message: p.message, detail: p.detail))
+            self = .error(
+                code: p.code, message: MeshErrors.describe(code: p.code, message: p.message, detail: p.detail),
+                detail: p.detail)
         default:
             self = .unknown(type: type)
         }

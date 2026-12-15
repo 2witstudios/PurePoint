@@ -25,6 +25,9 @@ final class AppState {
     var meshEntries: [String: MeshDeviceCatalog.Entry] = [:]
     /// Whether SubscribeMesh is delivering; false before its first snapshot and after a drop.
     var meshStreamLive = false
+    /// Whether the local daemon has answered `mesh_status` since launch. Until it has, the mesh
+    /// computers aren't listed, and their checkout snapshots must not be pruned.
+    var meshRosterLoaded = false
     private(set) var localMachineHome: ProjectState?
     var localMachineName: String {
         #if os(macOS)
@@ -1072,7 +1075,7 @@ final class AppState {
         // KeepUnsaved preserves projects with unsaved tabs as unavailable.
         let registeredIds = Set(registered.map(\.id))
         // A computer removed anywhere (here, the CLI, another instance) leaves no snapshot behind.
-        MachineCheckoutSnapshotStore.shared.retain(machineIds: registeredIds)
+        MachineCheckoutSnapshotStore.shared.retain(machineIds: registeredIds, keepingMesh: !meshRosterLoaded)
         let removed = machines.filter { !registeredIds.contains($0.machine.id) }
         for state in removed {
             state.disconnect(keepUnsaved: true, forgetting: true)

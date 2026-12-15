@@ -97,7 +97,7 @@ export type WorktreeFetchFailed = Extract<Response, { type: 'worktree_fetch_fail
  */
 export type ProjectsChanged = EventSource & Omit<ProjectsChangedResponse, 'type'>;
 
-export type SubscriptionKind = 'status' | 'workspace' | 'projects';
+export type SubscriptionKind = 'status' | 'workspace' | 'projects' | 'mesh';
 
 /**
  * `subscription-state`. `daemon_lost` (status only) and `failed` end the stream: after
@@ -105,7 +105,7 @@ export type SubscriptionKind = 'status' | 'workspace' | 'projects';
  */
 export type SubscriptionStateEvent = EventSource & {
   kind: SubscriptionKind;
-  /** Null for the projects stream. */
+  /** Null for the projects and mesh streams. */
   projectRoot: string | null;
 } & (
     | { state: 'subscribed' }

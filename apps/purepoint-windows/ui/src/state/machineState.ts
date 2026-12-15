@@ -183,6 +183,32 @@ function hiddenKey(id: string): string {
   return 'PurePointHiddenRemoteProjects.' + id.toLowerCase();
 }
 
+/**
+ * The `machine_id` this machine's daemon last answered (decision R14), kept across launches so a
+ * merged SSH machine stays merged before its first answer.
+ */
+function daemonMachineIdKey(id: string): string {
+  return 'PurePointDaemonMachineId.' + id.toLowerCase();
+}
+
+function readDaemonMachineId(storage: AppStorage | null, id: string): string | null {
+  try {
+    const value = storage?.getItem(daemonMachineIdKey(id)) ?? null;
+    return value === null || value === '' ? null : value.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function writeDaemonMachineId(storage: AppStorage | null, id: string, value: string | null): void {
+  try {
+    if (value === null) storage?.removeItem(daemonMachineIdKey(id));
+    else storage?.setItem(daemonMachineIdKey(id), value);
+  } catch {
+    // Not worth failing over.
+  }
+}
+
 function defaultStorage(): AppStorage | null {
   try {
     return globalThis.localStorage;
@@ -284,7 +310,7 @@ export class LiveMachineState implements MachineState {
       hasLoadedProjects: false,
       showsSnapshot: false,
       daemonProtocol: null,
-      daemonMachineId: null,
+      daemonMachineId: readDaemonMachineId(this.storage, options.machine.id),
       connectionLog: [],
     }));
     this.connection = this.newConnection();
@@ -447,6 +473,9 @@ export class LiveMachineState implements MachineState {
       (from.kind ?? 'ssh') !== (this.machine.kind ?? 'ssh');
     this.set({ machine: from });
     if (!hostChanged) return;
+    // Another host may be another computer: its daemon's identity is unknown until it answers.
+    this.set({ daemonMachineId: null });
+    writeDaemonMachineId(this.storage, this.id, null);
     const wasActive = this.state.kind !== 'disconnected';
     // Preserve unsaved projects across the host change — the user didn't initiate this.
     this.disconnect({ keepUnsaved: true });
@@ -488,6 +517,7 @@ export class LiveMachineState implements MachineState {
     let savers: RemoteLayoutSaver[];
     if (options.forgetting === true) {
       this.isForgotten = true;
+      writeDaemonMachineId(this.storage, this.id, null);
       savers = this.removeAllProjects(options.keepUnsaved ?? false);
       this.snapshots.remove(this.id);
       if (this.s.showsSnapshot) this.set({ showsSnapshot: false });
@@ -638,6 +668,7 @@ export class LiveMachineState implements MachineState {
       daemonProtocol: protocol,
       ...(machineId === null ? {} : { daemonMachineId: machineId.toLowerCase() }),
     });
+    if (machineId !== null) writeDaemonMachineId(this.storage, this.id, machineId.toLowerCase());
     this.followProjectsStream(protocol);
   }
 
@@ -653,6 +684,7 @@ export class LiveMachineState implements MachineState {
           response,
           this.machine.name,
           `Could not list projects on ${this.machine.name}`,
+          sharedMeshFollower().roster,
         );
       } else if (response.type === 'inventory' && response.project_root === null) {
         this.actionError = null;
@@ -935,10 +967,15 @@ export interface TauriMachineDirectoryOptions {
   readonly storage?: AppStorage | null;
   readonly projectEnvironment?: Partial<ProjectEnvironment>;
   /** Where the mesh computers come from (default: the app's follower). */
-  readonly mesh?: Pick<MeshFollower, 'machines' | 'onRosterChange' | 'start'>;
+  readonly mesh?: DirectoryMesh;
   /** machines.json (default: through the backend). */
   readonly loadRegistry?: () => Promise<Machine[]>;
+  /** The checkout snapshots (default: the app's store). */
+  readonly snapshots?: MachineCheckoutSnapshotStore;
 }
+
+/** What the machine directory reads of the mesh follower. */
+export type DirectoryMesh = Pick<MeshFollower, 'machines' | 'onRosterChange' | 'start' | 'loaded'>;
 
 /**
  * AppState's machines: `machines.json` through the backend, then the mesh computers from the
@@ -948,14 +985,16 @@ export class TauriMachineDirectory implements MachineDirectory {
   readonly displayPath = MACHINE_REGISTRY_DISPLAY_PATH;
   private readonly storage: AppStorage | null;
   private readonly projectEnvironment: Partial<ProjectEnvironment> | undefined;
-  private readonly mesh: Pick<MeshFollower, 'machines' | 'onRosterChange' | 'start'>;
+  private readonly mesh: DirectoryMesh;
   private readonly loadRegistry: () => Promise<Machine[]>;
+  private readonly snapshots: MachineCheckoutSnapshotStore | undefined;
 
   constructor(options: TauriMachineDirectoryOptions = {}) {
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.projectEnvironment = options.projectEnvironment;
     this.mesh = options.mesh ?? sharedMeshFollower();
     this.loadRegistry = options.loadRegistry ?? loadMachineRegistry;
+    this.snapshots = options.snapshots;
   }
 
   async load(): Promise<Machine[]> {
@@ -989,7 +1028,11 @@ export class TauriMachineDirectory implements MachineDirectory {
   }
 
   retainSnapshots(ids: ReadonlySet<string>): void {
-    sharedMachineCheckoutSnapshots().retain(ids);
+    // Before the roster is read (a launch, a daemon that doesn't answer yet) the mesh computers are
+    // unknown, not gone: their snapshots stay.
+    (this.snapshots ?? sharedMachineCheckoutSnapshots()).retain(ids, {
+      keepMeshComputers: !this.mesh.loaded,
+    });
   }
 
   watch(onChange: () => void): () => void {

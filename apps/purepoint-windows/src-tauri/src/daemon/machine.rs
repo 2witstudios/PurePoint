@@ -89,13 +89,11 @@ pub enum HealthProbe {
         cause: SshFailureCause,
         summary: String,
     },
-    /// A mesh computer (C41) is down: its virtual socket answered a mesh refusal (C43) with
-    /// `code`, or nothing serves the socket (`code` absent). Never `Stopped`: a virtual socket
-    /// never starts a daemon (MACH-003).
-    MeshOffline {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        code: Option<String>,
-        reason: String,
+    /// A mesh computer's probe (C41) got no answer from the member: what it got instead, for
+    /// the app's verdict from the shared mesh-errors table (C43). Never `Stopped`: a virtual
+    /// socket never starts a daemon (MACH-003).
+    Mesh {
+        outcome: mesh::MeshOutcome,
     },
     /// No answer, an error, or the deadline passed: one failure, not yet a verdict.
     Failed {

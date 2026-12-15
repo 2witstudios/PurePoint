@@ -48,6 +48,7 @@ class FakeDaemon {
   partialInventory: string[] | null = null;
   healthAvailable = true;
   protocol = 18;
+  machineId: string | null = null;
   heldInventory: ((reply: Response) => void) | null = null;
   holdNextInventory = false;
   /** While set, file requests (layout saves) wait until released. */
@@ -88,6 +89,7 @@ class FakeDaemon {
                 protocol_version: this.protocol,
                 projects: this.roots,
                 agent_count: 0,
+                ...(this.machineId === null ? {} : { machine_id: this.machineId }),
               }
             : { type: 'error', code: 'BUSY', message: 'full' },
         );
@@ -209,6 +211,60 @@ async function settle() {
 }
 
 describe('LiveMachineState', () => {
+  function relaunchOver(t: ReturnType<typeof setup>, machine: Machine = MACHINE) {
+    const relaunched = new LiveMachineState({
+      machine,
+      owner: owner(),
+      storage: t.storage,
+      snapshots: new MachineCheckoutSnapshotStore(t.storage),
+      makeClient: () => ({ send: t.daemon.send }),
+      makeConnection: () => new FakeConnection(),
+      resumeDelayMs: () => 0,
+    });
+    live.push(relaunched);
+    return relaunched;
+  }
+
+  it('given its daemon answered a machine id, should still know it after a relaunch (R14)', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.machineId = 'M-STUDIO';
+    t.machine.connect();
+    await settle();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.machine.daemonMachineId).toBe('m-studio');
+    expect(relaunchOver(t).daemonMachineId).toBe('m-studio');
+  });
+
+  it('given its SSH host or kind changes, should forget the daemon machine id and its saved copy', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.machineId = 'm-studio';
+    t.machine.connect();
+    await settle();
+    t.connection.onState(RUNNING);
+    await settle();
+    expect(t.machine.daemonMachineId).toBe('m-studio');
+    // A rename alone keeps it.
+    t.machine.update({ ...MACHINE, name: 'Studio' });
+    expect(t.machine.daemonMachineId).toBe('m-studio');
+    t.machine.update({ ...MACHINE, sshHost: 'attic-mac' });
+    expect(t.machine.daemonMachineId).toBeNull();
+    expect(relaunchOver(t).daemonMachineId).toBeNull();
+
+    const u = setup();
+    live.push(u.machine);
+    u.daemon.machineId = 'm-studio';
+    u.machine.connect();
+    await settle();
+    u.connection.onState(RUNNING);
+    await settle();
+    u.machine.update({ ...MACHINE, kind: 'mesh' });
+    expect(u.machine.daemonMachineId).toBeNull();
+    expect(relaunchOver(u).daemonMachineId).toBeNull();
+  });
+
   it('given its daemon pushes an identity change, should show the new upstream divergence at once (C16)', async () => {
     const t = setup();
     live.push(t.machine);
@@ -780,6 +836,7 @@ describe('MachineConnection', () => {
     let probeCount = 0;
     let suspect: (() => void) | null = null;
     let wake: (() => void) | null = null;
+    const policyListeners = new Set<() => void>();
     const now = { ms: 0 };
     const backend: MachineBackend = {
       probe: () => {
@@ -807,6 +864,12 @@ describe('MachineConnection', () => {
       {
         backend,
         network,
+        meshPolicy: {
+          onPolicyChange: (listener) => {
+            policyListeners.add(listener);
+            return () => policyListeners.delete(listener);
+          },
+        },
         random: options.random ?? (() => 1),
         now: () => now.ms,
         sleep: (ms, signal) => {
@@ -838,6 +901,9 @@ describe('MachineConnection', () => {
       probes: () => probeCount,
       suspect: () => {
         suspect?.();
+      },
+      policyChanged: () => {
+        for (const listener of policyListeners) listener();
       },
     };
   }
@@ -1073,47 +1139,123 @@ describe('MachineConnection', () => {
 
   const MESH: Machine = { id: 'm-abcd', name: 'studio', sshHost: '', kind: 'mesh' };
 
+  const refused = (code: string): HealthProbe => ({
+    kind: 'mesh',
+    outcome: { kind: 'refused', code, detail: { member_id: 'm-abcd' } },
+  });
+  const noAnswer: HealthProbe = { kind: 'mesh', outcome: { kind: 'no_answer' } };
+
   it('given a mesh refusal, should report offline with the table title and message (C43)', async () => {
-    const c = connection([{ kind: 'meshOffline', code: 'REVOKED', reason: 'revoked' }], {
-      machine: MESH,
-    });
+    const c = connection([refused('PEER_UNREACHABLE')], { machine: MESH });
     c.subject.connect();
     await c.step();
     expect(c.states[1]).toEqual({
       kind: 'offline',
-      reason: 'revoked',
-      meshCode: 'REVOKED',
-      label: 'Removed from the mesh',
-      summary: 'studio no longer accepts this computer.',
+      reason: 'No route to studio answered.',
+      meshCode: 'PEER_UNREACHABLE',
+      label: "Can't reach studio",
+      summary: 'No route to studio answered.',
     });
+    // `retry` reconnect: the reconnect backoff.
     expect(c.delays[0]).toBe(1_000);
     c.subject.disconnect();
   });
 
-  it('given a refusal the table keeps online, should change nothing and probe again soon', async () => {
-    const c = connection(
-      [{ kind: 'running' }, { kind: 'meshOffline', code: 'HUB_UNREACHABLE', reason: 'x' }],
-      { machine: MESH },
-    );
+  it('given a refusal the table keeps online while connected, should keep the state and back off', async () => {
+    const c = connection([{ kind: 'running' }, refused('PEER_BUSY'), refused('PEER_BUSY')], {
+      machine: MESH,
+    });
+    c.subject.connect();
+    for (let i = 0; i < 3; i++) await c.step();
+    expect(c.states).toEqual([{ kind: 'connecting' }, RUNNING]);
+    // `retry` backoff: 1 s, then 2 s.
+    expect(c.delays.slice(0, 3)).toEqual([10_000, 1_000, 2_000]);
+    c.subject.disconnect();
+  });
+
+  it('given an online-row refusal on the first probe, should show the table words, not connecting', async () => {
+    const c = connection([refused('HUB_UNREACHABLE')], { machine: MESH });
+    c.subject.connect();
+    await c.step();
+    expect(c.states[1]).toMatchObject({ kind: 'offline', label: "Can't reach the hub" });
+    c.subject.disconnect();
+  });
+
+  it('given no answer, should strike twice quietly, then go offline with the text on the third', async () => {
+    const c = connection([{ kind: 'running' }, noAnswer, noAnswer, noAnswer], { machine: MESH });
+    c.subject.connect();
+    for (let i = 0; i < 4; i++) await c.step();
+    expect(c.states.slice(0, 3)).toEqual([
+      { kind: 'connecting' },
+      RUNNING,
+      {
+        kind: 'offline',
+        reason: 'studio did not answer through the mesh.',
+        summary: 'studio did not answer through the mesh.',
+      },
+    ]);
+    expect(c.delays.slice(0, 4)).toEqual([10_000, 2_000, 2_000, 1_000]);
+    expect(c.states).not.toContainEqual(STOPPED);
+    c.subject.disconnect();
+  });
+
+  it('given a socket that cannot be opened, should never read as the member offline at once', async () => {
+    const local: HealthProbe = { kind: 'mesh', outcome: { kind: 'local', localDaemon: 'stopped' } };
+    const c = connection([{ kind: 'running' }, local, local, local], { machine: MESH });
     c.subject.connect();
     await c.step();
     await c.step();
     expect(c.states).toEqual([{ kind: 'connecting' }, RUNNING]);
-    expect(c.delays.slice(0, 2)).toEqual([10_000, 2_000]);
+    await c.step();
+    await c.step();
+    expect(c.states[2]).toMatchObject({
+      kind: 'offline',
+      summary:
+        "This computer's PurePoint daemon isn't running, so studio can't be reached through the mesh.",
+    });
     c.subject.disconnect();
   });
 
-  it('given three failed probes of a mesh computer, should report it offline, never stopped (MACH-003)', async () => {
-    const failed: HealthProbe = { kind: 'failed', reason: 'No reply' };
-    const c = connection([{ kind: 'running' }, failed, failed, failed], { machine: MESH });
+  it('given a refusal no retry fixes, should probe no more until a policy applies or the user connects', async () => {
+    const c = connection([refused('REVOKED'), refused('REVOKED'), { kind: 'running' }], {
+      machine: MESH,
+    });
+    c.subject.connect();
+    await settle();
+    expect(c.probes()).toBe(1);
+    expect(c.delays).toEqual([Number.POSITIVE_INFINITY]);
+    // A device event doesn't wake it.
+    c.network.emit({ kind: 'trigger', trigger: 'network-change' });
+    c.now.ms = 60_000;
+    c.network.emit({ kind: 'trigger', trigger: 'foreground' });
+    await settle();
+    expect(c.probes()).toBe(1);
+    // A policy apply does.
+    c.policyChanged();
+    await settle();
+    expect(c.probes()).toBe(2);
+    expect(c.delays).toEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]);
+    // And so does the user's Connect.
+    c.subject.connect();
+    await settle();
+    expect(c.probes()).toBe(3);
+    expect(c.states.at(-1)).toEqual(RUNNING);
+    c.subject.disconnect();
+  });
+
+  it('given an answer after a backoff, should probe at the normal interval with the backoff reset', async () => {
+    const c = connection(
+      [
+        refused('PEER_UNREACHABLE'),
+        refused('PEER_UNREACHABLE'),
+        { kind: 'running' },
+        refused('PEER_UNREACHABLE'),
+      ],
+      { machine: MESH },
+    );
     c.subject.connect();
     for (let i = 0; i < 4; i++) await c.step();
-    expect(c.states[2]).toEqual({
-      kind: 'offline',
-      reason: 'No reply',
-      summary: "This computer's daemon has no route to studio now.",
-    });
-    expect(c.states).not.toContainEqual(STOPPED);
+    expect(c.delays.slice(0, 4)).toEqual([1_000, 2_000, 10_000, 1_000]);
     c.subject.disconnect();
   });
 

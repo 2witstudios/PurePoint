@@ -3,10 +3,15 @@
 // the `mesh-changed` event). The machines list takes its mesh computers from the roster; Settings ›
 // Devices builds its rows from both (`model/meshDeviceCatalog.ts`).
 //
-// The roster is read when following starts, on every snapshot (the daemon sends one when the stream opens, after a
-// lag, and so after a policy apply that changed who is listed) and on an event for a member the
-// roster doesn't list. A failed read keeps the last roster, so a busy daemon never drops a mesh
-// computer from the sidebar.
+// The roster is read when following starts, on every snapshot, and on an event for a member the
+// roster doesn't list. The daemon sends a snapshot when the stream opens, after a lag, after a
+// policy apply, and when a member leaves the roster or this computer leaves the mesh: a removal
+// arrives as a fresh snapshot, never as an event (#545, mesh/monitor.rs). A failed read keeps the
+// last roster, so a busy daemon never drops a mesh computer from the sidebar.
+//
+// While the stream is down (`subscription-state` retrying, daemon_lost or failed) the entries are
+// cleared and `live` is false: Devices then waits for this computer's daemon rather than showing
+// states it can no longer vouch for.
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -25,6 +30,7 @@ import {
   meshStreamChangesRoster,
 } from '../model/meshMachines';
 import { daemonRequest } from './daemon';
+import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
 /** Raised by the backend with each `SubscribeMesh` frame. */
 export const MESH_EVENT = 'mesh-changed';
@@ -38,29 +44,42 @@ export interface MeshBackend {
   stop(): Promise<unknown>;
   /** Call `handler` with every frame; returns unlisten. */
   onMessage(handler: (message: MeshStreamMessage) => void): () => void;
+  /** Call `handler` with each state change of the mesh stream; returns unlisten. */
+  onStreamState?(handler: (state: SubscriptionStateEvent['state']) => void): () => void;
+}
+
+/** Listen for a backend event; returns unlisten (safe to call before listening started). */
+function listenFor(event: string, handler: (payload: unknown) => void): () => void {
+  let stopped = false;
+  let stop: (() => void) | null = null;
+  void listen(event, (received) => {
+    handler(received.payload);
+  }).then(
+    (unlisten) => {
+      if (stopped) unlisten();
+      else stop = unlisten;
+    },
+    () => {},
+  );
+  return () => {
+    stopped = true;
+    stop?.();
+  };
 }
 
 export const tauriMeshBackend: MeshBackend = {
   status: () => daemonRequest({ type: 'mesh_status' }),
   start: () => invoke<boolean>('subscriptions_start_mesh'),
   stop: () => invoke<boolean>('subscriptions_stop_mesh'),
-  onMessage: (handler) => {
-    let stopped = false;
-    let stop: (() => void) | null = null;
-    void listen<MeshStreamMessage>(MESH_EVENT, (event) => {
-      handler(event.payload);
-    }).then(
-      (unlisten) => {
-        if (stopped) unlisten();
-        else stop = unlisten;
-      },
-      () => {},
-    );
-    return () => {
-      stopped = true;
-      stop?.();
-    };
-  },
+  onMessage: (handler) =>
+    listenFor(MESH_EVENT, (payload) => {
+      handler(payload as MeshStreamMessage);
+    }),
+  onStreamState: (handler) =>
+    listenFor(SUBSCRIPTION_EVENTS.state, (payload) => {
+      const event = payload as SubscriptionStateEvent;
+      if (event.kind === 'mesh') handler(event.state);
+    }),
 };
 
 export interface MeshFollowState {
@@ -70,6 +89,8 @@ export interface MeshFollowState {
   readonly loaded: boolean;
   /** Each computer's last entry, by member ID. */
   readonly entries: ReadonlyMap<string, MeshMemberEntry>;
+  /** Whether the mesh stream is up; false while it retries or after it ended. */
+  readonly live: boolean;
 }
 
 function machineIds(roster: MeshRoster | null): string {
@@ -82,6 +103,7 @@ export class MeshFollower {
   readonly store: StoreApi<MeshFollowState>;
   private readonly backend: MeshBackend;
   private readonly rosterListeners = new Set<() => void>();
+  private readonly policyListeners = new Set<() => void>();
   private stopListening: (() => void) | null = null;
   private reading: Promise<void> | null = null;
 
@@ -91,11 +113,17 @@ export class MeshFollower {
       roster: null,
       loaded: false,
       entries: new Map(),
+      live: false,
     }));
   }
 
   get roster(): MeshRoster | null {
     return this.store.getState().roster;
+  }
+
+  /** Whether the roster was read at least once (until then, no mesh computer is known gone). */
+  get loaded(): boolean {
+    return this.store.getState().loaded;
   }
 
   /**
@@ -105,9 +133,16 @@ export class MeshFollower {
    */
   start(): void {
     if (this.stopListening !== null) return;
-    this.stopListening = this.backend.onMessage((message) => {
+    const stopMessages = this.backend.onMessage((message) => {
       this.handle(message);
     });
+    const stopStates = this.backend.onStreamState?.((state) => {
+      this.handleStreamState(state);
+    });
+    this.stopListening = () => {
+      stopMessages();
+      stopStates?.();
+    };
     void this.backend.start().catch((error: unknown) => {
       console.warn('PurePoint: could not follow the mesh', error);
     });
@@ -117,7 +152,7 @@ export class MeshFollower {
   stop(): void {
     this.stopListening?.();
     this.stopListening = null;
-    this.store.setState({ entries: new Map() });
+    this.store.setState({ entries: new Map(), live: false });
     void this.backend.stop().catch(() => false);
   }
 
@@ -132,6 +167,17 @@ export class MeshFollower {
     this.rosterListeners.add(listener);
     return () => {
       this.rosterListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Called when a policy applied: the roster's policy version moved. A mesh probe parked by its
+   * table row (`policy_apply`, `none`) runs again. Returns unsubscribe.
+   */
+  onPolicyChange(listener: () => void): () => void {
+    this.policyListeners.add(listener);
+    return () => {
+      this.policyListeners.delete(listener);
     };
   }
 
@@ -161,12 +207,25 @@ export class MeshFollower {
     if (!before.loaded || machineIds(before.roster) !== machineIds(roster)) {
       for (const listener of this.rosterListeners) listener();
     }
+    if (before.loaded && before.roster?.policyVersion !== roster?.policyVersion) {
+      for (const listener of this.policyListeners) listener();
+    }
+  }
+
+  /** The mesh stream's state (exposed for tests): down clears the entries. */
+  handleStreamState(state: SubscriptionStateEvent['state']): void {
+    if (state === 'subscribed') {
+      this.store.setState({ live: true });
+      return;
+    }
+    this.store.setState({ entries: new Map(), live: false });
   }
 
   /** One stream frame (exposed for tests). */
   handle(message: MeshStreamMessage): void {
     const state = this.store.getState();
-    this.store.setState({ entries: applyMeshStream(state.entries, message) });
+    // A frame is a stream that is up.
+    this.store.setState({ entries: applyMeshStream(state.entries, message), live: true });
     const listed = new Set((state.roster?.members ?? []).map((member) => member.id));
     if (meshStreamChangesRoster(message, listed)) void this.refreshRoster();
   }

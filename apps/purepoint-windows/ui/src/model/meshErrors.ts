@@ -38,6 +38,8 @@ export interface MeshErrorRow {
   readonly action: MeshErrorAction | null;
   /** `not_granted`: Grant… with a hint, else Ask an admin. */
   readonly grantable?: boolean;
+  /** Its message when `detail.grantable` is false: no grant can allow it (ruling 14). */
+  readonly messageUngrantable?: string;
   /** Logged as a security event. */
   readonly securityEvent?: boolean;
   /** This computer left: every mesh row goes, SSH machines stay. */
@@ -53,6 +55,7 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     code: 'not_granted',
     title: 'Not allowed on <name>',
     message: '<op> needs a grant from an admin.',
+    messageUngrantable: 'No grant allows <op> on <name>.',
     offline: false,
     retry: 'none',
     action: null,
@@ -173,9 +176,11 @@ export function presentMeshError(
   const op = present(detail?.op) ?? 'This action';
   const fill = (text: string) => text.replaceAll('<name>', name).replaceAll('<op>', op);
   let action = row.action;
+  let message = row.message;
   if (row.grantable === true && detail?.grantable === false) {
-    // No grant can fix it: no hint, even one sent, and no Ask an admin.
+    // No grant can fix it (ruling 14): its own words, no hint (even one sent), no Ask an admin.
     action = null;
+    message = row.messageUngrantable ?? message;
   } else if (row.grantable === true) {
     const hint = present(detail?.grant_hint);
     action =
@@ -184,10 +189,9 @@ export function presentMeshError(
         : { kind: 'grant', label: 'Grant…', copy: hint };
   }
   const whose = detail?.whose;
-  const message =
-    row.messageWhose !== undefined && (whose === 'self' || whose === 'peer')
-      ? row.messageWhose[whose]
-      : row.message;
+  if (row.messageWhose !== undefined && (whose === 'self' || whose === 'peer')) {
+    message = row.messageWhose[whose];
+  }
   return {
     title: fill(row.title),
     message: fill(message),
@@ -195,4 +199,27 @@ export function presentMeshError(
     offline: row.offline,
     retry: row.retry,
   };
+}
+
+/**
+ * The one sentence an error site shows for a refusal (the fixture's `line`): the title, the
+ * message, then what to do. Null for a code not in the table and for a Devices-only one, where the
+ * site shows the daemon's own message.
+ */
+export function meshErrorLine(
+  code: string,
+  computerName: string | null | undefined,
+  detail: MeshErrorDetail | null | undefined,
+): string | null {
+  if (meshErrorRow(code)?.devicesOnly === true) return null;
+  const shown = presentMeshError(code, computerName, detail);
+  if (shown === null) return null;
+  const action = shown.action;
+  const next =
+    action === null
+      ? ''
+      : action.kind === 'grant'
+        ? ` An admin can run: ${action.copy}`
+        : ` ${action.label}.`;
+  return `${shown.title}. ${shown.message}${next}`;
 }

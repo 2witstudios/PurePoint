@@ -273,7 +273,7 @@ private actor DaemonLauncher {
                     switch try await DaemonEndpoint.local.makeClient().send(.health) {
                     case .healthReport(let pid, _, let protocolVersion, _):
                         return .healthy(pid: pid, protocolVersion: protocolVersion)
-                    case .error(let code, _) where code == "BUSY": return .busy
+                    case .error(let code, _, _) where code == "BUSY": return .busy
                     default: return .unreachable
                     }
                 } catch DaemonClientError.notRunning {
