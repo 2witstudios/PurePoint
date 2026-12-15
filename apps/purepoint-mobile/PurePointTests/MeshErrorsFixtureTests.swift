@@ -32,7 +32,8 @@ final class PhoneMeshErrorsFixtureTests: XCTestCase {
     }
 
     func testGivenTheSharedTableShouldHoldExactlyItsRows() throws {
-        let codes = try XCTUnwrap(fixture()["codes"] as? [[String: Any]])
+        let table = try fixture()
+        let codes = try XCTUnwrap(table["codes"] as? [[String: Any]])
         XCTAssertEqual(codes.map { $0["code"] as? String }, MeshErrors.table.map(\.code))
         for (expected, row) in zip(codes, MeshErrors.table) {
             var actual: [String: Any] = [
@@ -50,7 +51,8 @@ final class PhoneMeshErrorsFixtureTests: XCTestCase {
     }
 
     func testGivenTheSharedCasesShouldPresentThemLikeEveryClient() throws {
-        let cases = try XCTUnwrap(fixture()["cases"] as? [[String: Any]])
+        let table = try fixture()
+        let cases = try XCTUnwrap(table["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
         for presentation in cases {
             let name = presentation["name"] as? String ?? "?"
