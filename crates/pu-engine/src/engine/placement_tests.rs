@@ -3,10 +3,9 @@
 use super::*;
 use pu_core::protocol::{Request, Response};
 use std::path::PathBuf;
-use std::process::Command;
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = pu_core::git_env::git()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1106,7 +1105,7 @@ async fn given_a_url_with_a_password_or_token_publish_should_refuse_it_and_add_n
                 .contains(NO_CREDENTIALS),
             "{url}: {response:?}"
         );
-        let _ = Command::new("git")
+        let _ = pu_core::git_env::git()
             .args(["remote", "remove", "origin"])
             .current_dir(&root)
             .output();
@@ -1163,7 +1162,7 @@ async fn given_fetch_base_the_new_branch_should_not_track_the_base() {
     let manifest = pu_core::manifest::read_manifest(Path::new(&root)).unwrap();
     for id in [&worktree_id, &spawned] {
         let path = Path::new(&manifest.worktrees[id].path);
-        let upstream = std::process::Command::new("git")
+        let upstream = pu_core::git_env::git()
             .args(["rev-parse", "--abbrev-ref", "@{u}"])
             .current_dir(path)
             .output()
@@ -1174,7 +1173,7 @@ async fn given_fetch_base_the_new_branch_should_not_track_the_base() {
             String::from_utf8_lossy(&upstream.stdout)
         );
         let branch = git(path, &["branch", "--show-current"]);
-        let merge = std::process::Command::new("git")
+        let merge = pu_core::git_env::git()
             .args(["config", &format!("branch.{branch}.merge")])
             .current_dir(path)
             .output()

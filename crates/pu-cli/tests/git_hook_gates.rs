@@ -52,7 +52,7 @@ impl Fixture {
     }
 
     fn git_command(&self) -> Command {
-        let mut command = Command::new("git");
+        let mut command = Command::from(pu_core::git_env::git());
         command
             .current_dir(&self.root)
             .args([

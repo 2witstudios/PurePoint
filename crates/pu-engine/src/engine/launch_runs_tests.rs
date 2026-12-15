@@ -697,7 +697,7 @@ fn given_run_with_no_recorded_process_should_be_confirmed_only_where_its_marker_
 // --- Pristine worktree removal ---
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = pu_core::git_env::git()
         .arg("-C")
         .arg(dir)
         .args(args)

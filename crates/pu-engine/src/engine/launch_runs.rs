@@ -701,7 +701,7 @@ fn remove_pristine_worktree(path: &Path, source_commit: Option<&str>) -> Worktre
         return WorktreeOutcome::Removed;
     }
     let git = |args: &[&str]| -> Result<String, String> {
-        let output = pu_core::process::command("git")
+        let output = pu_core::git_env::git()
             .arg("-C")
             .arg(path)
             .args(args)
@@ -735,7 +735,7 @@ fn remove_pristine_worktree(path: &Path, source_commit: Option<&str>) -> Worktre
     let Some(repo) = common.parent() else {
         return WorktreeOutcome::Kept("its repository could not be found".into());
     };
-    let removed = pu_core::process::command("git")
+    let removed = pu_core::git_env::git()
         .arg("-C")
         .arg(repo)
         .args(["worktree", "remove", "--force"])

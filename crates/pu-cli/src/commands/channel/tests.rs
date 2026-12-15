@@ -1,6 +1,6 @@
 use super::*;
 fn git(root: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
+    let output = pu_core::git_env::git()
         .current_dir(root)
         .args(args)
         .output()

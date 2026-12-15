@@ -138,8 +138,7 @@ struct FileTreeStateTests {
     @Test func givenIgnoredFilesShouldStayFilteredAcrossPollingAndRuleChanges() async throws {
         let root = try makeTempDir(files: [".gitignore", "root.ignore", "keep.txt"], dirs: ["Sources"])
         defer { cleanup(root) }
-        let git = Process()
-        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        let git = Process.isolatedGit()
         git.arguments = ["-C", root, "init", "-q"]
         try git.run()
         git.waitUntilExit()

@@ -638,7 +638,7 @@ async fn given_real_daemon_should_stream_a_shell_and_apply_resizes() {
     // A git repo initialized by the real CLI against this daemon.
     let repo = home_path.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let git = Command::new("git")
+    let git = pu_core::git_env::git()
         .args(["init", "-q"])
         .current_dir(&repo)
         .status()

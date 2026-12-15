@@ -19,7 +19,7 @@ use super::Engine;
 /// The commit `base` names in `root`, recorded as a run's source commit so a
 /// restart can tell whether its worktree gained commits.
 async fn resolve_commit(root: &Path, base: &str) -> Option<String> {
-    let output = tokio::process::Command::from(pu_core::process::command("git"))
+    let output = tokio::process::Command::from(pu_core::git_env::git())
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "--verify", "--quiet"])
@@ -1706,7 +1706,7 @@ mod chat_spawn_tests {
     use crate::engine::Engine;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = pu_core::git_env::git()
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)
             .current_dir(dir)
@@ -1902,7 +1902,7 @@ mod project_lock_tests {
             .collect();
         assert_eq!(named.len(), 1, "{named:?}");
         assert!(Path::new(&named[0].path).is_dir());
-        let listed = std::process::Command::new("git")
+        let listed = pu_core::git_env::git()
             .args(["worktree", "list", "--porcelain"])
             .current_dir(&root)
             .output()

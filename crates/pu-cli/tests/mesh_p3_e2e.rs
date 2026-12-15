@@ -201,7 +201,7 @@ async fn project_with_agent(daemon: &Daemon) -> (TempDir, String, String, String
             "x",
         ],
     ] {
-        let status = std::process::Command::new("git")
+        let status = pu_core::git_env::git()
             .args(args)
             .current_dir(&root)
             .status()

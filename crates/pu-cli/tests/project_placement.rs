@@ -42,7 +42,7 @@ async fn pu(socket: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = pu_core::git_env::git()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")

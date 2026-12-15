@@ -4,6 +4,28 @@ import Testing
 @testable import PurePoint
 #endif
 
+extension Process {
+    /// Git's repository variables. A Git process that runs another program (a hook,
+    /// `git bisect run`) passes them on, and a `git` started under them acts on that
+    /// repository instead of its directory or `-C` (MESH-ISSUE.55: a test's `git init`
+    /// under a bisect's `GIT_DIR` set `core.bare` in the shared repository).
+    nonisolated static let gitRepositoryVariables: Set<String> = [
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+    ]
+
+    /// `/usr/bin/git` without those variables, so it acts only where its directory or
+    /// `-C` says. Every test that runs git itself starts it with this.
+    nonisolated static func isolatedGit() -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.environment = ProcessInfo.processInfo.environment.filter {
+            !gitRepositoryVariables.contains($0.key)
+        }
+        return process
+    }
+}
+
 /// Can be run with swiftc -D GIT_REVIEW_HARNESS and the Git/manifest/workspace models,
 /// GitService, WorktreeWatcher and DiffState sources, without building/installing the app.
 private enum GitReviewChecks {
@@ -12,7 +34,7 @@ private enum GitReviewChecks {
         if !condition { throw Failure(message: message) }
     }
     static func git(_ args: [String], at path: String) throws -> String {
-        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        let process = Process.isolatedGit()
         process.arguments = args; process.currentDirectoryURL = URL(fileURLWithPath: path)
         let pipe = Pipe(); process.standardOutput = pipe; process.standardError = pipe
         try process.run(); let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()

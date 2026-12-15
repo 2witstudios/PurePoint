@@ -258,7 +258,7 @@ pub fn make_repo(path: &Path) -> Result<()> {
             "init",
         ],
     ] {
-        let status = std::process::Command::new("git")
+        let status = pu_core::git_env::git()
             .args(args)
             .current_dir(path)
             .env("GIT_CONFIG_NOSYSTEM", "1")

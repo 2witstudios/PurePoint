@@ -838,7 +838,7 @@ mod tests {
     use std::time::Duration;
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
+        let out = pu_core::git_env::git()
             .args(["-c", "user.name=T", "-c", "user.email=t@t"])
             .args(args)
             .current_dir(dir)
@@ -1063,7 +1063,7 @@ mod tests {
                 .count(),
             1
         );
-        let branches = std::process::Command::new("git")
+        let branches = pu_core::git_env::git()
             .args(["branch", "--list", "pu/chat-child"])
             .current_dir(project)
             .output()
@@ -1394,7 +1394,7 @@ mod tests {
             "{result:?}"
         );
         assert!(!wt_path.exists());
-        let worktrees = std::process::Command::new("git")
+        let worktrees = pu_core::git_env::git()
             .args(["worktree", "list", "--porcelain"])
             .current_dir(&root_path)
             .output()
@@ -1403,7 +1403,7 @@ mod tests {
         let trashed = trash_entries(&root_path);
         assert_eq!(trashed.len(), 1, "{trashed:?}");
         assert!(trashed[0].join("target").is_dir());
-        let ignored = std::process::Command::new("git")
+        let ignored = pu_core::git_env::git()
             .args(["check-ignore", "-q"])
             .arg(&trashed[0])
             .current_dir(&root_path)
@@ -1430,7 +1430,7 @@ mod tests {
     }
 
     fn registered_worktrees(root: &Path) -> String {
-        let out = std::process::Command::new("git")
+        let out = pu_core::git_env::git()
             .args(["worktree", "list", "--porcelain"])
             .current_dir(root)
             .output()
@@ -1480,7 +1480,7 @@ mod tests {
         assert!(!registered.contains(&worktree_id), "{registered}");
         assert!(registered.contains("refs/heads/feature"), "{registered}");
         // git still protects the missing worktree's branch.
-        let out = std::process::Command::new("git")
+        let out = pu_core::git_env::git()
             .args(["branch", "-D", "feature"])
             .current_dir(root_path)
             .output()
@@ -1767,7 +1767,7 @@ mod orphan_sweep_tests {
     use crate::test_helpers::fake_claude_project;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = pu_core::git_env::git()
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)
             .current_dir(dir)

@@ -716,7 +716,7 @@ mod real_daemon {
         let repo = home_path.join("repo");
         std::fs::create_dir(&repo).unwrap();
         let git = |args: &[&str]| {
-            run(Command::new("git")
+            run(pu_core::git_env::git()
                 .args(args)
                 .current_dir(&repo)
                 .envs(env.clone()));

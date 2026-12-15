@@ -485,11 +485,11 @@ async fn wait_for_empty_trash(project: &Path) -> Result<()> {
 
 /// AG-8: an agent dies (SIGKILL from outside, so the engine learns of it the
 /// way it learns of any exit) until all three status subscribers have an
-/// event showing it stopped; how many times the manifest was read in that
-/// window, and how many status builds it took. Then a burst: ten renames sent
-/// within 50ms, each a state change, and the status builds they cost against
-/// what coalescing allows: one at the first change, plus one per 50ms window
-/// the changes took to land.
+/// event showing it stopped; how many times the manifest was read, and how
+/// many status builds it took, until the first of them saw it. Then a burst:
+/// ten renames sent within 50ms, each a state change, and the status builds
+/// they cost against what coalescing allows: one at the first change, plus
+/// one per 50ms window the changes took to land.
 async fn ag8(ctx: &Ctx) -> Result<Samples> {
     const SUBSCRIBERS: usize = 3;
     const BURST: u32 = 10;
@@ -535,12 +535,20 @@ async fn ag8(ctx: &Ctx) -> Result<Samples> {
             }
         }))
         .await;
-        let mut last = t;
+        let (mut first, mut last) = (None::<Instant>, t);
         for at in seen {
-            last = last.max(at?);
+            let at = at?;
+            first = Some(first.map_or(at, |f| f.min(at)));
+            last = last.max(at);
         }
         let elapsed = last.duration_since(t).as_secs_f64() * 1000.0;
-        let to_us = from_us + (elapsed * 1000.0) as u64;
+        // The reads and builds the change took to reach the subscribers: those
+        // before the first one saw it (they all get the same event). An exit
+        // pushes once more after its manifest write, a coalescing window later
+        // by design; a subscriber slow to read must not count that one too
+        // (MESH-ISSUE.55).
+        let delivered = first.unwrap_or(last).duration_since(t);
+        let to_us = from_us + delivered.as_micros() as u64;
         // Stderr can trail the socket; wait for the window's events to land.
         tokio::time::sleep(Duration::from_millis(200)).await;
         let events = d.events();

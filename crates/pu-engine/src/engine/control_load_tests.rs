@@ -149,7 +149,7 @@ const WORKTREES: usize = 10;
 const COMMITS_PER_WORKTREE: usize = 20;
 
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = pu_core::git_env::git()
         .args(["-c", "user.name=load", "-c", "user.email=load@example.com"])
         .args(args)
         .current_dir(dir)

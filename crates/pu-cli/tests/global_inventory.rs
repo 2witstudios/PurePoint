@@ -74,7 +74,7 @@ async fn json(socket: &Path, cwd: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 async fn git(root: &Path, args: &[&str]) {
-    let output = tokio::process::Command::new("git")
+    let output = tokio::process::Command::from(pu_core::git_env::git())
         .arg("-C")
         .arg(root)
         .args(args)

@@ -508,7 +508,7 @@ async fn given_delete_nonexistent_worktree_should_return_error() {
 fn init_git_repo(dir: &std::path::Path) {
     fixture_git(dir, &["init", "-q"]);
     isolate_fixture_hooks(dir);
-    let output = std::process::Command::new("git")
+    let output = pu_core::git_env::git()
         .args([
             "-c",
             "user.name=Test",
@@ -530,7 +530,7 @@ fn init_git_repo(dir: &std::path::Path) {
 }
 
 fn fixture_git(dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
-    let output = std::process::Command::new("git")
+    let output = pu_core::git_env::git()
         .env("GIT_ALLOW_PROTOCOL", "file")
         .args(args)
         .current_dir(dir)
