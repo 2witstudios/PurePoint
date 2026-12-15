@@ -5,8 +5,13 @@ package_root=${1:-apps/purepoint-macos/LocalPackages}
 mkdir -p "$package_root"
 checkout_package() {
   local repo=$1 revision=$2 destination="$package_root/$3"
+  # Already checked out at the pin (a second local run, scripts/local-gate.sh): keep it.
+  if [ "$(git -C "$destination" rev-parse HEAD 2>/dev/null)" = "$revision" ]; then
+    return
+  fi
   git init --quiet "$destination"
-  git -C "$destination" remote add origin "https://github.com/$repo.git"
+  git -C "$destination" remote add origin "https://github.com/$repo.git" 2>/dev/null ||
+    git -C "$destination" remote set-url origin "https://github.com/$repo.git"
   git -C "$destination" fetch --quiet --depth=1 origin "$revision"
   git -C "$destination" checkout --quiet --detach "$revision"
   test "$(git -C "$destination" rev-parse HEAD)" = "$revision"
