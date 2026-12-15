@@ -186,6 +186,14 @@ impl Process {
     pub(super) fn is_alive(&self) -> bool {
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
+
+    /// Whether the process is in `job`, or in any job when `job` is null.
+    #[cfg(test)]
+    pub(super) fn is_in_job(&self, job: HANDLE) -> Option<bool> {
+        let mut in_job = 0;
+        (unsafe { IsProcessInJob(self.handle.as_raw_handle(), job, &mut in_job) } != 0)
+            .then_some(in_job != 0)
+    }
 }
 
 fn open_process(pid: u32) -> Option<OwnedHandle> {
