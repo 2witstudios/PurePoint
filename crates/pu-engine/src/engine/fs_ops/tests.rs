@@ -888,6 +888,55 @@ fn given_a_peer_registering_a_project_should_place_it_beside_one_or_need_home() 
     }
 }
 
+/// MESH-ISSUE.67: macOS reaches `$HOME` under a second name, a firmlink
+/// (`/System/Volumes/Data/Users/me` is `/Users/me`), which `realpath` keeps.
+/// Named that way, `$HOME`, its ancestors and its dot-directories are still
+/// never a peer's, and never an fs root.
+#[cfg(target_os = "macos")]
+#[test]
+fn given_a_firmlink_name_for_home_should_never_let_a_peer_register_it_or_its_dot_directories() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonical().unwrap();
+    let home = base.join("users/me");
+    let app = home.join("code/app");
+    for dir in [&app, &home.join(".ssh")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    // The data volume's name for a path on the system volume's firmlinks.
+    let alias =
+        |path: &Path| Path::new("/System/Volumes/Data").join(path.strip_prefix("/").unwrap());
+    assert!(
+        alias(&home.join(".ssh")).is_dir(),
+        "{:?} should reach the same folder",
+        alias(&home.join(".ssh"))
+    );
+    let projects = vec![app.to_string_lossy().into_owned()];
+    for never in [
+        alias(&home.join(".ssh")),
+        alias(&home.join(".ssh/keys")),
+        alias(&home.join(".config/x")),
+        alias(&home),
+        alias(&base),
+    ] {
+        assert_eq!(
+            peer_placement(&never.to_string_lossy(), &projects, Some(&home)),
+            PeerPlacement::Never,
+            "{never:?}"
+        );
+    }
+    assert!(is_too_broad_project_root(&alias(&home), Some(&home)));
+    assert!(project_fs_root(&alias(&home), Some(&home)).is_none());
+    // An ordinary folder named through the firmlink is still placed.
+    assert_ne!(
+        peer_placement(
+            &alias(&home.join("code/other")).to_string_lossy(),
+            &projects,
+            Some(&home)
+        ),
+        PeerPlacement::Never
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn given_filesystem_root_should_refuse_init() {
     let engine = Engine::new();

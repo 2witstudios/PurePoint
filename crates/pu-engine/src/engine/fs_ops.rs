@@ -266,8 +266,27 @@ pub(crate) fn is_too_broad_project_root(project_root: &Path, home: Option<&Path>
     }
     home.is_some_and(|home| {
         let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
-        home.starts_with(&root)
+        home.starts_with(&root) || home.ancestors().any(|ancestor| same_dir(ancestor, &root))
     })
+}
+
+/// Whether `a` and `b` are the same existing directory: the same path, or on
+/// Unix the same device and inode. A canonical path is not unique on macOS:
+/// a firmlink names a folder twice (`/System/Volumes/Data/Users/me` is
+/// `/Users/me`) and `realpath` keeps either name, so `$HOME` is recognised
+/// by identity, not only by its spelling (MESH-ISSUE.67).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return a.dev() == b.dev() && a.ino() == b.ino();
+        }
+    }
+    false
 }
 
 /// Whether `path` lies in one of `$HOME`'s dot-directories (`~/.ssh`,
@@ -277,9 +296,15 @@ fn in_hidden_home_dir(path: &Path, home: Option<&Path>) -> bool {
         return false;
     };
     let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
-    path.strip_prefix(&home)
-        .ok()
-        .and_then(|rest| rest.components().next())
+    // `$HOME` by its spelling, or else by identity under another name (a
+    // firmlink, see `same_dir`).
+    let rest = path.strip_prefix(&home).ok().or_else(|| {
+        path.ancestors()
+            .skip(1)
+            .find(|ancestor| same_dir(ancestor, &home))
+            .and_then(|ancestor| path.strip_prefix(ancestor).ok())
+    });
+    rest.and_then(|rest| rest.components().next())
         .is_some_and(|first| first.as_os_str().to_string_lossy().starts_with('.'))
 }
 
