@@ -852,6 +852,7 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
 /// MESH-ISSUE.52 probe: Status samples with controls, slow ones logged.
 async fn m52_sample(hub: &MeshComputer, root: &str, phase: &str) -> Vec<Duration> {
     let begun = std::time::Instant::now();
+    let (mut canon_max, mut stat_max) = (Duration::ZERO, Duration::ZERO);
     let mut samples = Vec::new();
     let (mut block_max, mut cpu_max, mut tick_max) =
         (Duration::ZERO, Duration::ZERO, Duration::ZERO);
@@ -886,6 +887,16 @@ async fn m52_sample(hub: &MeshComputer, root: &str, phase: &str) -> Vec<Duration
         let t = std::time::Instant::now();
         tokio::task::yield_now().await;
         let tick = t.elapsed();
+        // File-system controls: the root's canonical form, and a plain stat.
+        let r = std::path::PathBuf::from(root);
+        let t = std::time::Instant::now();
+        let _ = pu_core::canon::canonicalize(&r);
+        let canon = t.elapsed();
+        let t = std::time::Instant::now();
+        let _ = std::fs::metadata(&r);
+        let stat = t.elapsed();
+        canon_max = canon_max.max(canon);
+        stat_max = stat_max.max(stat);
         block_max = block_max.max(block);
         cpu_max = cpu_max.max(cpu);
         tick_max = tick_max.max(tick);
@@ -903,7 +914,7 @@ async fn m52_sample(hub: &MeshComputer, root: &str, phase: &str) -> Vec<Duration
     let mut sorted = samples.clone();
     sorted.sort();
     eprintln!(
-        "M52 summary {phase}: p50 {:?} p99 {:?} max {:?} slowest {:?} | block max {block_max:?} cpu max {cpu_max:?} tick max {tick_max:?} over {:?}",
+        "M52 summary {phase}: p50 {:?} p99 {:?} max {:?} slowest {:?} | block max {block_max:?} cpu max {cpu_max:?} tick max {tick_max:?} canon max {canon_max:?} stat max {stat_max:?} over {:?}",
         sorted[sorted.len() / 2],
         sorted[(sorted.len() * 99).div_ceil(100) - 1],
         sorted[sorted.len() - 1],

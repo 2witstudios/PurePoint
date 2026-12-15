@@ -76,7 +76,7 @@ jobs:
   windows:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 70
+    timeout-minutes: 120
     env:
       # Every workspace crate passes natively on Windows (WIN-3.12, WIN-4.5).
       WINDOWS_CRATES: --workspace
@@ -97,20 +97,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows
-      - name: M52 probe, whole pu-engine lib suite x4
-        timeout-minutes: 40
+      - run: cargo clippy --all-targets $WINDOWS_CRATES
+      - name: M52 probe, CI's own workspace run x3
+        timeout-minutes: 75
         run: |
-          for n in 1 2 3 4; do
-            echo "=== suite run $n"
-            cargo test -p pu-engine --lib -- --nocapture --test-threads=$(nproc) > suite.log 2>&1 || true
-            grep -E "^M52|given_32_concurrent_splices|^test result" suite.log | grep -v "M52 (canonical|manifest|sessions|reaped|scope|authorize|prepare|standalone)" || true
-            grep -E "^M52 (canonical|manifest|sessions|reaped|scope|authorize|prepare|standalone)" suite.log | sort | uniq -c | sort -rn | head -40 || true
-            grep -E "^M52 (canonical|manifest|sessions|reaped|scope|authorize|prepare|standalone)" suite.log | head -80 || true
-          done
-      - name: M52 probe, the test alone x10
-        run: |
-          for n in $(seq 10); do
-            cargo test -p pu-engine --lib -- given_32_concurrent_splices --nocapture 2>&1 | grep -E "^M52|test result" || true
+          for n in 1 2 3; do
+            echo "=== workspace run $n"
+            cargo test --all-targets $WINDOWS_CRATES -- --nocapture > suite.log 2>&1 || true
+            grep -aE "^M52|given_32_concurrent_splices|^test result: FAILED" suite.log || true
           done
       - run: exit 1
       - name: Repeat Windows browser shutdown and disconnect regressions
