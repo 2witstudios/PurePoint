@@ -1484,6 +1484,44 @@ impl Engine {
                 })?;
                 policy_result(envelope, Vec::new())?
             }
+            Request::MeshUngrant {
+                from,
+                to,
+                ops,
+                projects,
+                exact: Some(exact),
+            } => {
+                if exact.from != from || exact.to != to || ops.is_some() || projects.is_some() {
+                    return Err(Box::new(Response::Error {
+                        code: "INVALID_ARGUMENT".into(),
+                        message:
+                            "exact names the whole grant: its from and to, and no ops or projects"
+                                .into(),
+                        detail: None,
+                    }));
+                }
+                let envelope = store
+                    .ungrant_exact(&exact, now)
+                    .map_err(mesh_error)?
+                    .ok_or_else(|| Response::Error {
+                        code: crate::engine_state::codes::MESH_GRANT_NOT_FOUND.into(),
+                        message: "that grant is not in the policy".into(),
+                        detail: None,
+                    })?;
+                policy_result(envelope, Vec::new())?
+            }
+            Request::MeshUngrant {
+                from,
+                to,
+                ops,
+                projects,
+                exact: None,
+            } => {
+                let envelope = store
+                    .ungrant(&from, &to, ops.as_deref(), projects.as_deref(), now)
+                    .map_err(mesh_error)?;
+                policy_result(envelope, Vec::new())?
+            }
             Request::MeshRevoke { member, reason } => {
                 let (envelope, revoked) = store
                     .revoke(&member, reason.as_deref().unwrap_or("revoked"), now)

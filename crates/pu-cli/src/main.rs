@@ -1925,6 +1925,50 @@ mod tests {
         assert!(grant(&["--preset", "admin"]).is_err(), "not a preset");
     }
 
+    /// Rev 2.8.4 ruling 16: `--ops` and `--projects` are optional lists.
+    #[test]
+    fn given_mesh_ungrant_should_take_optional_ops_and_projects() {
+        use commands::mesh::MeshAction;
+        let ungrant = |args: &[&str]| {
+            let mut argv = vec!["pu", "mesh", "ungrant", "--from", "m-a", "--to", "m-b"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv)
+        };
+        assert!(matches!(
+            ungrant(&[]).unwrap().command,
+            Commands::Mesh {
+                action: MeshAction::Ungrant {
+                    ops: None,
+                    projects: None,
+                    ..
+                }
+            }
+        ));
+        let cli = ungrant(&["--ops", "spawn,kill", "--projects", "p1"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Mesh {
+                action: MeshAction::Ungrant { ref ops, ref projects, .. }
+            } if ops.as_deref() == Some(&["spawn".to_string(), "kill".to_string()][..])
+                && projects.as_deref() == Some(&["p1".to_string()][..])
+        ));
+        assert!(matches!(
+            ungrant(&["--unscoped"]).unwrap().command,
+            Commands::Mesh {
+                action: MeshAction::Ungrant {
+                    unscoped: true,
+                    projects: None,
+                    ..
+                }
+            }
+        ));
+        assert!(ungrant(&["--unscoped", "--projects", "p1"]).is_err());
+        assert!(
+            Cli::try_parse_from(["pu", "mesh", "ungrant", "--from", "m-a"]).is_err(),
+            "--to is required"
+        );
+    }
+
     #[test]
     fn given_status_mesh_should_take_a_timeout_and_refuse_other_targets() {
         let cli =

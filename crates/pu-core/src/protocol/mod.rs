@@ -863,6 +863,24 @@ pub enum Request {
         #[serde(default)]
         admin: Option<String>,
     },
+    /// On an admin: re-sign without the grants from `from` to `to`: with
+    /// `ops` only those ops; without `projects` from every grant, with
+    /// `projects: []` only from unscoped grants, with a list only those
+    /// projects' scoping (a grant left with none is removed) (Rev 2.8.4
+    /// rulings 16 and 18). Nothing matching answers the current policy.
+    /// With `exact` (ruling 19), only the one grant equal to it goes, and
+    /// none equal is `MESH_GRANT_NOT_FOUND`; `from` and `to` must be its
+    /// own, and `ops` and `projects` absent. Answered by `MeshPolicyResult`.
+    MeshUngrant {
+        from: String,
+        to: String,
+        #[serde(default)]
+        ops: Option<Vec<String>>,
+        #[serde(default)]
+        projects: Option<Vec<String>>,
+        #[serde(default)]
+        exact: Option<crate::mesh::policy::Grant>,
+    },
     /// On an admin: revoke a member (by ID or name) and re-sign.
     MeshRevoke {
         member: String,

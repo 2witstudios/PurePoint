@@ -803,6 +803,66 @@ impl MeshStore {
         self.publish(&root, &policy)
     }
 
+    /// `pu mesh ungrant` on an admin: the next policy without the matching
+    /// grants (`policy::ungrant`), applied here. The roster and the
+    /// revocation list are never touched. Nothing matching is a no-op: the
+    /// current policy, not re-signed.
+    pub fn ungrant(
+        &self,
+        from: &str,
+        to: &str,
+        ops: Option<&[String]>,
+        projects: Option<&[String]>,
+        now: i64,
+    ) -> Result<Envelope, MeshError> {
+        // `projects: []` means unscoped grants only (ruling 18); `ops: []`
+        // names nothing.
+        if ops.is_some_and(<[String]>::is_empty) {
+            return Err(MeshError::Policy(
+                "name at least one op, or leave the list out".into(),
+            ));
+        }
+        let _lock = self.lock()?;
+        let root = self.require_root()?;
+        let current = self.current_policy()?;
+        let grants = super::policy::ungrant(&current.grants, from, to, ops, projects);
+        if grants == current.grants {
+            return self
+                .envelope()?
+                .ok_or_else(|| MeshError::Policy("this computer has no mesh policy".into()));
+        }
+        let mut policy = current.next(now);
+        policy.grants = grants;
+        self.audit(
+            now,
+            &format!("ungrant from={from} to={to} ops={ops:?} projects={projects:?}"),
+        );
+        self.publish(&root, &policy)
+    }
+
+    /// `MeshUngrant { exact }` on an admin (Rev 2.8.4 ruling 19): the next
+    /// policy without the one grant equal to `exact` (`MeshGrant` appends,
+    /// so grants between a pair can overlap), applied here. `None` when no
+    /// grant is equal: nothing is signed.
+    pub fn ungrant_exact(&self, exact: &Grant, now: i64) -> Result<Option<Envelope>, MeshError> {
+        let _lock = self.lock()?;
+        let root = self.require_root()?;
+        let current = self.current_policy()?;
+        let Some(at) = current.grants.iter().position(|grant| grant == exact) else {
+            return Ok(None);
+        };
+        let mut policy = current.next(now);
+        policy.grants.remove(at);
+        self.audit(
+            now,
+            &format!(
+                "ungrant exact from={} to={} ops={:?} projects={:?} expires_at={:?}",
+                exact.from, exact.to, exact.ops, exact.projects, exact.expires_at
+            ),
+        );
+        self.publish(&root, &policy).map(Some)
+    }
+
     /// `pu mesh revoke` on an admin: the next policy, with the member's
     /// certificate revoked, applied here. Returns the envelope to distribute
     /// and the revocation. `member` is an ID or a name only one member has.
