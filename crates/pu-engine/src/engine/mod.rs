@@ -123,6 +123,8 @@ pub struct Engine {
     machine_identity: std::sync::OnceLock<MachineIdentityState>,
     /// This computer's mesh state (MESH-ROOT); unset without a state home.
     mesh: std::sync::OnceLock<pu_core::mesh::store::MeshStore>,
+    /// The mesh audit's writer thread, started by the first line.
+    mesh_audit_writer: std::sync::OnceLock<mesh::AuditWriter>,
     /// Revoked mesh members' principal keys (C20).
     revocations: mesh::Revocations,
     /// Held across every mesh request that changes the mesh state, so two
@@ -380,6 +382,7 @@ impl Engine {
         Self {
             machine_identity: std::sync::OnceLock::new(),
             mesh: std::sync::OnceLock::new(),
+            mesh_audit_writer: std::sync::OnceLock::new(),
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
@@ -587,6 +590,9 @@ impl Engine {
             )
         })
         .await;
+        // The audit lines the shutdown itself queued, written before the
+        // daemon exits (MESH-ISSUE.46).
+        self.flush_mesh_audit(Duration::from_secs(1)).await;
         // This incarnation's cgroup base goes with it (P0 gate C6).
         #[cfg(unix)]
         if let Some(delegation) = self.guardian.delegation.get() {
