@@ -23,6 +23,22 @@ pu mesh hub set studio --address hub.example.net:47950   # or name another compu
 pu mesh hub off
 ```
 
+### A hub nobody logs into
+
+On a server with no desktop session, have the daemon run as a service that starts at boot and restarts after a crash:
+
+```sh
+pu mesh hub on --headless --address hub.example.net:47950
+```
+
+It installs the service first and only then names this computer the hub, so a hub that couldn't start at boot is never named. Running it again is harmless. The daemon is restarted under the service; its agents are suspended and resume.
+
+- **Linux:** a systemd user unit, with lingering turned on so it starts at boot. If your system only lets root turn lingering on, run `sudo loginctl enable-linger $USER` and run the command again.
+- **macOS:** a launchd agent. It starts when your user's session does, so turn on automatic login for that user for it to start after a reboot.
+- **Windows:** a scheduled task that starts at boot as you, without a stored password, and restarts the daemon after a crash. Registering it needs an elevated prompt once (Run as administrator). It replaces the logon entry `pu daemon install` adds. A task that runs without your password can't read secrets Windows protects with it, so keep the mesh root on another admin.
+
+`pu mesh status` shows the service and whether it starts at boot. `pu daemon uninstall` removes it.
+
 The new policy reaches the other computers through the current hub. A computer that holds an older policy gets it with `pu mesh policy push` or by file, as before.
 
 ## See it working

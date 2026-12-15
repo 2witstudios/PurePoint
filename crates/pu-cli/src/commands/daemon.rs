@@ -31,6 +31,17 @@ pub enum DaemonAction {
     },
     /// Remove the user service installed by `pu daemon install`
     Uninstall,
+    /// Run the engine in the foreground and start it again after a crash
+    /// (what the headless Windows boot task runs; a clean exit ends it)
+    #[command(hide = true)]
+    Supervise {
+        /// The pu-engine binary
+        #[arg(long)]
+        engine: std::path::PathBuf,
+        /// The socket it serves
+        #[arg(long)]
+        socket: std::path::PathBuf,
+    },
     /// Relay stdin/stdout to the daemon socket for SSH clients; never starts
     /// the daemon
     Proxy {
@@ -75,6 +86,7 @@ pub async fn run(socket: &Path, custom_socket: bool, action: DaemonAction) -> Re
             }
             Ok(())
         }
+        DaemonAction::Supervise { engine, socket } => supervise(&engine, &socket).await,
         DaemonAction::Proxy { mux: false } => daemon_proxy::run(socket).await,
         DaemonAction::Proxy { mux: true } => daemon_proxy::run_mux(socket).await,
     }
@@ -96,7 +108,45 @@ fn require_default_socket(custom_socket: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-async fn stop(socket: &Path, custom_socket: bool) -> Result<(), CliError> {
+/// How long a run must last for its crash to count as the first in a row.
+const SUPERVISE_STABLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The wait before the next start after `failures` crashes in a row: 2 s,
+/// doubling, at most a minute.
+pub(crate) fn restart_delay(failures: u32) -> std::time::Duration {
+    let seconds = 2u64.saturating_mul(1 << failures.saturating_sub(1).min(5));
+    std::time::Duration::from_secs(seconds.min(60))
+}
+
+/// Run `engine --socket socket` until it exits cleanly, starting it again
+/// after each crash (MESH-HEADLESS: Task Scheduler's own restart covers only
+/// a task that failed to start, not a process that died).
+async fn supervise(engine: &Path, socket: &Path) -> Result<(), CliError> {
+    let mut failures = 0u32;
+    loop {
+        let started = std::time::Instant::now();
+        let status = tokio::process::Command::new(engine)
+            .arg("--socket")
+            .arg(socket)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .await
+            .map_err(|e| CliError::Other(format!("can't start {}: {e}", engine.display())))?;
+        if status.success() {
+            return Ok(());
+        }
+        failures = if started.elapsed() >= SUPERVISE_STABLE {
+            1
+        } else {
+            failures + 1
+        };
+        let delay = restart_delay(failures);
+        eprintln!("pu-engine exited with {status}; starting it again in {delay:?}");
+        tokio::time::sleep(delay).await;
+    }
+}
+
+pub(crate) async fn stop(socket: &Path, custom_socket: bool) -> Result<(), CliError> {
     if !custom_socket
         && let Some(manager) = service::installed()
         && stop_supervised(manager, socket).await?
@@ -288,13 +338,18 @@ mod win_exit {
     }
 }
 
-fn install(socket: &Path, custom_socket: bool, now: bool) -> Result<(), CliError> {
-    require_default_socket(custom_socket)?;
-    let manager = current_manager()?;
+/// The canonical pu-engine a service file records.
+pub(crate) fn service_engine() -> Result<std::path::PathBuf, CliError> {
     let engine = daemon_ctrl::find_daemon_binary()
         .map_err(|reasons| CliError::Other(format!("no usable pu-engine ({reasons})")))?;
     // The service file outlives this shell; never record a relative path.
-    let engine = pu_core::canon::canonicalize(&engine)?;
+    Ok(pu_core::canon::canonicalize(&engine)?)
+}
+
+fn install(socket: &Path, custom_socket: bool, now: bool) -> Result<(), CliError> {
+    require_default_socket(custom_socket)?;
+    let manager = current_manager()?;
+    let engine = service_engine()?;
     for note in service::install(manager, &engine, socket, now)? {
         println!("{note}");
     }
@@ -310,6 +365,13 @@ fn install(socket: &Path, custom_socket: bool, now: bool) -> Result<(), CliError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_crashes_in_a_row_should_back_off_to_a_minute() {
+        let delays: Vec<u64> = (1..=8).map(|n| restart_delay(n).as_secs()).collect();
+        assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(restart_delay(0).as_secs(), 2);
+    }
 
     #[cfg(windows)]
     #[tokio::test(flavor = "current_thread")]

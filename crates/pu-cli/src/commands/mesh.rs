@@ -170,6 +170,11 @@ pub enum HubAction {
         /// Where members reach this hub, host:port (repeatable)
         #[arg(long = "address", value_name = "HOST:PORT")]
         addresses: Vec<String>,
+        /// Run the daemon as a service that starts at boot with nobody
+        /// logged in and restarts after a crash (systemd with lingering, a
+        /// launchd agent, or a Windows boot task)
+        #[arg(long)]
+        headless: bool,
         #[arg(long)]
         json: bool,
     },
@@ -311,8 +316,14 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         }
         MeshAction::Status { json } => {
             let reply = send(socket, Request::MeshStatus, json).await?;
+            let service = service_report(socket);
             if json {
-                return print_json(&reply);
+                let mut value = serde_json::to_value(&reply)?;
+                if let (Some(object), Some(service)) = (value.as_object_mut(), &service) {
+                    object.insert("service".into(), serde_json::to_value(service)?);
+                }
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                return Ok(());
             }
             match &reply {
                 Response::MeshResult {
@@ -350,6 +361,9 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                             crate::commands::mesh::HUB_UNREACHABLE_NOTE.to_string()
                         };
                         println!("  hub               {}  {state}", hub.member_id);
+                    }
+                    if let Some(service) = &service {
+                        println!("  service           {}", service.line());
                     }
                     for session in sessions.as_deref().unwrap_or_default() {
                         println!(
@@ -688,9 +702,86 @@ fn preset_split(
     })
 }
 
+/// How this computer's daemon is supervised (MESH-HEADLESS), for the
+/// default socket only: a custom socket is never a service.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ServiceReport {
+    /// `None` when no service is installed.
+    pub manager: Option<String>,
+    pub state: Option<String>,
+    /// Whether it starts at boot with nobody logged in.
+    pub headless: bool,
+}
+
+impl ServiceReport {
+    pub(crate) fn line(&self) -> String {
+        match (&self.manager, &self.state) {
+            (Some(manager), Some(state)) => format!(
+                "{manager}, {state}{}",
+                if self.headless {
+                    ", starts at boot"
+                } else {
+                    ", not at boot (`pu mesh hub on --headless`)"
+                }
+            ),
+            _ => "not supervised (`pu mesh hub on --headless` on a hub)".into(),
+        }
+    }
+}
+
+fn service_report(socket: &Path) -> Option<ServiceReport> {
+    let default = pu_core::paths::daemon_socket_path().ok()?;
+    if default != socket {
+        return None;
+    }
+    Some(match crate::service::installed() {
+        Some(manager) => ServiceReport {
+            manager: Some(manager.name().into()),
+            state: Some(crate::service::state(manager)),
+            headless: crate::service::headless_ready(manager),
+        },
+        None => ServiceReport {
+            manager: None,
+            state: None,
+            headless: false,
+        },
+    })
+}
+
+/// `pu mesh hub on --headless`: run the daemon under the headless
+/// supervisor (MESH-HEADLESS) before this computer is named the hub, so a
+/// hub that can't start at boot is never signed into the policy. Installing
+/// again is harmless; the running daemon is moved under the service (its
+/// agents are suspended and resume).
+async fn install_headless(socket: &Path) -> Result<(), CliError> {
+    let default = pu_core::paths::daemon_socket_path()?;
+    if default != socket {
+        return Err(CliError::Other(
+            "a headless hub runs on the default socket (~/.pu/daemon.sock); drop --socket".into(),
+        ));
+    }
+    let manager = crate::service::Manager::headless()
+        .ok_or_else(|| CliError::Other("no supported service manager on this platform".into()))?;
+    let engine = crate::commands::daemon::service_engine()?;
+    for note in crate::service::install_headless(manager, &engine, socket)? {
+        println!("{note}");
+    }
+    crate::commands::daemon::stop(socket, false).await?;
+    daemon_ctrl::ensure_daemon(socket).await?;
+    println!("the daemon runs under the {}", manager.name());
+    Ok(())
+}
+
 async fn hub(socket: &Path, action: HubAction) -> Result<(), CliError> {
     let (request, json) = match action {
-        HubAction::On { addresses, json } => {
+        HubAction::On {
+            addresses,
+            headless,
+            json,
+        } => {
+            if headless {
+                install_headless(socket).await?;
+            }
             let me = match send(socket, Request::MeshStatus, json).await? {
                 Response::MeshResult {
                     mesh: Some(mesh), ..
@@ -990,7 +1081,28 @@ fn unexpected<T>(reply: Response) -> Result<T, CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::preset_split;
+    use super::{ServiceReport, preset_split};
+
+    #[test]
+    fn given_a_service_should_say_whether_it_starts_at_boot() {
+        let report = |manager: Option<&str>, headless| ServiceReport {
+            manager: manager.map(String::from),
+            state: manager.map(|_| "active".to_string()),
+            headless,
+        };
+        assert_eq!(
+            report(Some("systemd user unit"), true).line(),
+            "systemd user unit, active, starts at boot"
+        );
+        assert_eq!(
+            report(Some("launchd agent"), false).line(),
+            "launchd agent, active, not at boot (`pu mesh hub on --headless`)"
+        );
+        assert_eq!(
+            report(None, false).line(),
+            "not supervised (`pu mesh hub on --headless` on a hub)"
+        );
+    }
     use pu_core::mesh::policy::{GROUP_OPS, presets};
 
     /// Rev 2.8.6 ruling 28: the shared code, the name and when the invite
