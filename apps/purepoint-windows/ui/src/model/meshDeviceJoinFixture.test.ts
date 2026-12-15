@@ -90,7 +90,7 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
 
   it('given stream frames, should read the joins from a snapshot or a pending frame only', () => {
     const pending: PendingDevice[] = [
-      { member_id: 'd-a', name: 'A', at: 1, expires_at: 2, via: 'm-x' },
+      { member_id: 'd-a', fingerprint: 'd-a', name: 'A', at: 1, expires_at: 2, via: 'm-x' },
     ];
     expect(pendingFromFrame({ type: 'snapshot', members: [], pending })).toEqual(pending);
     expect(pendingFromFrame({ type: 'pending', pending: [] })).toEqual([]);
@@ -102,6 +102,13 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
     expect(
       pendingFromFrame({ type: 'pending', pending: [{ member_id: 'd-b' }, ...pending] }),
     ).toEqual(pending);
+    // An older daemon sends no fingerprint: it is worked out from the member ID.
+    expect(
+      pendingFromFrame({
+        type: 'pending',
+        pending: [{ member_id: 'd-kzvwo7abcdefghij', name: 'A', at: 1, expires_at: 2, via: 'm-x' }],
+      })?.map((device) => device.fingerprint),
+    ).toEqual(['d-kzvwo7']);
     expect(isPendingFrame({ type: 'pending', pending })).toBe(true);
     expect(isPendingFrame({ type: 'snapshot', members: [], pending })).toBe(false);
   });

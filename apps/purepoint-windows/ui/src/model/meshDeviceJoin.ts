@@ -75,7 +75,7 @@ export function pendingRows(
   return pending.map((device) => ({
     memberId: device.member_id,
     name: device.name,
-    fingerprint: deviceFingerprint(device.member_id),
+    fingerprint: device.fingerprint || deviceFingerprint(device.member_id),
     via:
       thisMember !== null && device.via.toLowerCase() === thisMember.toLowerCase()
         ? null
@@ -117,11 +117,20 @@ export function pendingFromFrame(frame: unknown): PendingDevice[] | undefined {
   if (typeof frame !== 'object' || frame === null) return undefined;
   const { type, pending } = frame as { type?: unknown; pending?: unknown };
   if ((type !== 'snapshot' && type !== 'pending') || !Array.isArray(pending)) return undefined;
-  return pending.filter(isPendingDevice);
+  // An older daemon leaves the fingerprint out: work it out from the member ID.
+  return pending.filter(isPendingDevice).map((device) => ({
+    ...device,
+    fingerprint:
+      typeof device.fingerprint === 'string' && device.fingerprint !== ''
+        ? device.fingerprint
+        : deviceFingerprint(device.member_id),
+  }));
 }
 
 /** Whether `value` reads as a `PendingDevice` (anything else in the list is skipped). */
-function isPendingDevice(value: unknown): value is PendingDevice {
+function isPendingDevice(
+  value: unknown,
+): value is Omit<PendingDevice, 'fingerprint'> & { fingerprint?: unknown } {
   if (typeof value !== 'object' || value === null) return false;
   const device = value as Record<string, unknown>;
   return (

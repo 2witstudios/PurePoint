@@ -27,6 +27,8 @@ nonisolated enum MeshDeviceJoin {
     /// A device join waiting for an admin (`PendingDevice`).
     struct Pending: Equatable, Sendable, Decodable, Identifiable {
         let memberId: String
+        /// What the device shows (`pu_core::mesh::join::fingerprint`); nil from an older daemon.
+        var fingerprint: String? = nil
         let name: String
         /// When the invite was used, Unix seconds.
         let at: Int64
@@ -37,7 +39,7 @@ nonisolated enum MeshDeviceJoin {
         var id: String { memberId }
 
         private enum CodingKeys: String, CodingKey {
-            case name, at, via
+            case name, at, via, fingerprint
             case memberId = "member_id"
             case expiresAt = "expires_at"
         }
@@ -55,7 +57,7 @@ nonisolated enum MeshDeviceJoin {
     }
 
     /// What the phone shows while it waits, for the admin to compare (rulings 28 and 31): the ID's
-    /// first 8 characters, `d-` included, ungrouped.
+    /// first 8 characters, `d-` included, ungrouped. A row shows the daemon's own when it sends one.
     static func fingerprint(_ memberId: String) -> String {
         String(memberId.prefix(8))
     }
@@ -74,7 +76,7 @@ nonisolated enum MeshDeviceJoin {
 
     static func rows(_ pending: [Pending], thisMember: String?, names: [String: String]) -> [Row] {
         pending.map {
-            Row(memberId: $0.memberId, name: $0.name, fingerprint: fingerprint($0.memberId),
+            Row(memberId: $0.memberId, name: $0.name, fingerprint: $0.fingerprint ?? fingerprint($0.memberId),
                 via: $0.via == thisMember ? nil : names[$0.via] ?? $0.via, at: $0.at)
         }
     }

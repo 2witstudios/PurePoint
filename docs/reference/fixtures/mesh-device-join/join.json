@@ -1,5 +1,5 @@
 {
-  "about": "Devices' C46 device join on macOS and Windows, checked by MeshDeviceJoinFixtureTests (Swift) and meshDeviceJoinFixture.test.ts (vitest). Invite: MeshDeviceInvite answers {payload, expires_at}; the sheet shows payload as a QR and 'Expires at <time>' (local HH:MM). Pending (ruling 31): read only from SubscribeMesh: the snapshot's pending: [PendingDevice {member_id, name, at, expires_at, via}], then a {type: pending, pending} frame with the full list on every change. fingerprintCases (Rev 2.8.5 rulings 28 and 31): the member ID's first 8 characters, 'd-' included, ungrouped, as the phone shows them. pendingCases: each row's name, fingerprint and 'via' (null when this computer holds it, else the holder's roster name, else its ID). approveCases: the request Approve… sends after the admin compares the fingerprint: {type: mesh_device_approve, member, preset, to}, preset view|control|manage, to '*computers' (Every computer) or one computer (ruling 17). Refuse… sends {type: mesh_device_refuse, member} after a confirmation. texts: <name> the device's name, <fingerprint>, <time> local HH:MM, <computer> a roster name.",
+  "about": "Devices' C46 device join on macOS and Windows, checked by MeshDeviceJoinFixtureTests (Swift) and meshDeviceJoinFixture.test.ts (vitest). Invite: MeshDeviceInvite answers {payload, expires_at}; the sheet shows payload as a QR and 'Expires at <time>' (local HH:MM). Pending (ruling 31): read only from SubscribeMesh: the snapshot's pending: [PendingDevice {member_id, fingerprint, name, at, expires_at, via}], then a {type: pending, pending} frame with the full list on every change. fingerprintCases (Rev 2.8.5 rulings 28 and 31): the member ID's first 8 characters, 'd-' included, ungrouped, as the phone shows them; a row shows the daemon's fingerprint as sent (pu_core::mesh::join::fingerprint) and works it out only when an older daemon leaves it out. pendingCases: each row's name, fingerprint and 'via' (null when this computer holds it, else the holder's roster name, else its ID). approveCases: the request Approve… sends after the admin compares the fingerprint: {type: mesh_device_approve, member, preset, to}, preset view|control|manage, to '*computers' (Every computer) or one computer (ruling 17). Refuse… sends {type: mesh_device_refuse, member} after a confirmation. texts: <name> the device's name, <fingerprint>, <time> local HH:MM, <computer> a roster name.",
   "fingerprintCases": [
     {
       "memberId": "d-kzvwo7abcdefghij",
@@ -24,6 +24,7 @@
       "name": "held here: no via",
       "pending": {
         "member_id": "d-abcdefgh23456712",
+        "fingerprint": "d-abcdef",
         "name": "Jo's iPhone",
         "at": 1900000000,
         "expires_at": 1900086400,
@@ -40,6 +41,7 @@
       "name": "announced by another computer: via its roster name",
       "pending": {
         "member_id": "d-q7k2m4p9zzzzzzzz",
+        "fingerprint": "d-q7k2m4",
         "name": "iPad",
         "at": 1900000000,
         "expires_at": 1900086400,
@@ -53,7 +55,7 @@
       }
     },
     {
-      "name": "announced by a computer the roster doesn't name: via its ID",
+      "name": "announced by a computer the roster doesn't name, from an older daemon with no fingerprint: via its ID, fingerprint worked out",
       "pending": {
         "member_id": "d-zzzzzzzz22222222",
         "name": "Pixel",
@@ -66,6 +68,23 @@
         "name": "Pixel",
         "fingerprint": "d-zzzzzz",
         "via": "m-gone"
+      }
+    },
+    {
+      "name": "the daemon's fingerprint: shown as sent",
+      "pending": {
+        "member_id": "d-kzvwo7abcdefghij",
+        "fingerprint": "d-daemon",
+        "name": "Tab",
+        "at": 1900000000,
+        "expires_at": 1900086400,
+        "via": "m-desk"
+      },
+      "expect": {
+        "memberId": "d-kzvwo7abcdefghij",
+        "name": "Tab",
+        "fingerprint": "d-daemon",
+        "via": null
       }
     }
   ],
