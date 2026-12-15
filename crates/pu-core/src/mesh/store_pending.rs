@@ -84,15 +84,20 @@ pub enum PendingRefusal {
     Different,
 }
 
-/// A member ID as a file name: `d-` or `m-` and base32, nothing else, so it
-/// can't name a path outside the directory.
-fn file_name(member_id: &str) -> Option<String> {
-    let valid = member_id.len() <= 64
+/// A member ID's shape: `d-` or `m-` and base32, at most 64 characters.
+pub fn is_member_id(member_id: &str) -> bool {
+    member_id.len() <= 64
+        && member_id.len() > 2
         && (member_id.starts_with("d-") || member_id.starts_with("m-"))
         && member_id[2..]
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    valid.then(|| format!("{PENDING_DIR}/{member_id}.json"))
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// A member ID as a file name, nothing else, so it can't name a path
+/// outside the directory.
+fn file_name(member_id: &str) -> Option<String> {
+    is_member_id(member_id).then(|| format!("{PENDING_DIR}/{member_id}.json"))
 }
 
 impl MeshStore {
@@ -223,6 +228,16 @@ impl MeshStore {
             .collect())
     }
 
+    /// Every unexpired entry, open or decided (decided ones wait for the
+    /// device's `join_received`, Rev 2.8.6 ruling 30).
+    pub fn pending_held(&self, now: i64) -> Result<Vec<PendingJoin>, MeshError> {
+        Ok(self
+            .pending_entries()?
+            .into_iter()
+            .filter(|entry| entry.expires_at > now)
+            .collect())
+    }
+
     /// Record an admin's decision on an open entry. `false` when there is
     /// none (expired, never held, or decided already: the first wins).
     pub fn pending_decide(
@@ -248,7 +263,7 @@ impl MeshStore {
         Ok(true)
     }
 
-    /// Forget `member_id`'s entry (its outcome was delivered).
+    /// Forget `member_id`'s entry (the device confirmed its outcome).
     pub fn pending_remove(&self, member_id: &str) -> Result<(), MeshError> {
         let _lock = self.lock()?;
         self.pending_delete(member_id)

@@ -5,9 +5,14 @@
  */
 export type PendingDevice = {
   member_id: string;
+  /**
+   * What the device shows while it waits, to compare before approving
+   * (Rev 2.8.6 ruling 28): `pu_core::mesh::join::fingerprint`.
+   */
+  fingerprint: string;
   name: string;
   /**
-   * Unix seconds.
+   * When the invite was used (Unix seconds).
    */
   at: number;
   expires_at: number;

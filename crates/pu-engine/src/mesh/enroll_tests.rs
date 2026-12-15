@@ -171,24 +171,51 @@ fn session(
     tokio::sync::mpsc::UnboundedReceiver<ToDevice>,
     tokio::task::JoinHandle<()>,
 ) {
+    let (rx, _, task) = talk(engine, line, None);
+    (rx, task)
+}
+
+/// [`session`], with a channel for the device's later lines, and C48's
+/// slot handed to `serve`.
+fn talk(
+    engine: &Arc<Engine>,
+    line: String,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> (
+    tokio::sync::mpsc::UnboundedReceiver<ToDevice>,
+    tokio::sync::mpsc::UnboundedSender<String>,
+    tokio::task::JoinHandle<()>,
+) {
     let (device, computer) = tokio::io::duplex(64 * 1024);
     tokio::spawn(serve(
         engine.clone(),
         computer,
         "127.0.0.1:1".parse().unwrap(),
         None,
+        slot,
     ));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (out, mut later) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (read, mut write) = tokio::io::split(device);
     let device = tokio::spawn(async move {
         write.write_all(line.as_bytes()).await.unwrap();
         let mut lines = BufReader::new(read).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let _ = tx.send(serde_json::from_str(&line).unwrap());
+        loop {
+            tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => {
+                        let _ = tx.send(serde_json::from_str(&line).unwrap());
+                    }
+                    _ => break,
+                },
+                Some(line) = later.recv() => {
+                    write.write_all(line.as_bytes()).await.unwrap();
+                }
+            }
         }
         drop(write);
     });
-    (rx, device)
+    (rx, out, device)
 }
 
 fn enroll_line(token: Option<&str>, request: &SignedJoinRequest) -> String {
@@ -213,7 +240,7 @@ async fn given_an_approval_should_answer_the_waiting_device_and_drop_the_entry()
     let request = device(&key);
     let member = request.request.member_id.clone();
     invited(&a, "tok");
-    let (mut rx, _keep) = session(&a.engine, enroll_line(Some("tok"), &request));
+    let (mut rx, device_says, _keep) = talk(&a.engine, enroll_line(Some("tok"), &request), None);
     assert!(
         matches!(next(&mut rx).await, ToDevice::JoinPending { member_id, .. } if member_id == member)
     );
@@ -258,11 +285,81 @@ async fn given_an_approval_should_answer_the_waiting_device_and_drop_the_entry()
         pu_core::mesh::store::spki_of(&cert).unwrap(),
         key.public_key_spki()
     );
+    // Ruling 30: kept until the device says it has it.
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(a.store.pending_get(&member, now()).unwrap().is_some());
+    device_says
+        .send("{\"type\":\"join_received\"}\n".into())
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while a.store.pending_get(&member, now()).unwrap().is_some() {
+        assert!(std::time::Instant::now() < deadline, "the entry stayed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
-        a.store.pending_get(&member, now()).unwrap().is_none(),
-        "delivered, the entry is gone"
+        !a.engine.mesh_enrolment().offered(now()),
+        "nothing held, no invite"
     );
+}
+
+/// Ruling 30: an outcome the device never confirmed is answered again on
+/// its redial, until it confirms.
+#[tokio::test]
+async fn given_an_unconfirmed_approval_should_answer_the_redial_again() {
+    let a = MeshComputer::create();
+    let request = device(&TestKey::new());
+    let member = request.request.member_id.clone();
+    invited(&a, "tok");
+    assert_eq!(reason(&a, Some("tok"), &request), None);
+    let approved = a
+        .engine
+        .handle_request(Request::MeshDeviceApprove {
+            member: member.clone(),
+            preset: None,
+            ops: None,
+            to: None,
+        })
+        .await;
+    assert!(
+        matches!(approved, Response::MeshPolicyResult { .. }),
+        "{approved:?}"
+    );
+    for _ in 0..2 {
+        // Lost on the way: the device hangs up without confirming.
+        let (mut rx, keep) = session(&a.engine, enroll_line(None, &request));
+        assert!(matches!(next(&mut rx).await, ToDevice::JoinApproved { .. }));
+        keep.abort();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(a.store.pending_get(&member, now()).unwrap().is_some());
+    }
+}
+
+/// #578 review 4: a long poll holds no C48 slot, and a newer session for
+/// the same join ends the older one, so long polls are one per held join.
+#[tokio::test]
+async fn given_a_long_poll_should_hold_no_slot_and_give_way_to_a_newer_session() {
+    let a = MeshComputer::create();
+    let request = device(&TestKey::new());
+    invited(&a, "tok");
+    let enrolment = a.engine.mesh_enrolment();
+    let slot = enrolment.admit("source").unwrap();
+    let (mut first, _, _keep) = talk(&a.engine, enroll_line(Some("tok"), &request), Some(slot));
+    assert!(matches!(
+        next(&mut first).await,
+        ToDevice::JoinPending { .. }
+    ));
+    assert_eq!(enrolment.in_flight.available_permits(), MAX_IN_FLIGHT);
+
+    let (mut second, _keep) = session(&a.engine, enroll_line(None, &request));
+    assert!(matches!(
+        next(&mut second).await,
+        ToDevice::JoinPending { .. }
+    ));
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while first.recv().await.is_some() {}
+    })
+    .await;
+    assert!(ended.is_ok(), "the older session was closed");
 }
 
 #[tokio::test]
@@ -341,20 +438,26 @@ fn given_a_claim_should_keep_other_admins_out_until_released() {
 fn given_announcements_should_keep_sixteen_per_holder() {
     let enrolment = Enrolment::default();
     let until = now() + 600;
+    let at = now();
     for n in 0..ANNOUNCED_PER_HOLDER {
-        assert!(enrolment.announce(&format!("d-{n}"), "p", 1, until, "m-b"));
+        assert!(enrolment.announce(&format!("d-{n}"), "p", at, until, "m-b", 64));
     }
-    assert!(!enrolment.announce("d-new", "p", 1, until, "m-b"));
+    assert!(!enrolment.announce("d-new", "p", at, until, "m-b", 64));
     assert!(
-        enrolment.announce("d-0", "p", 2, until, "m-b"),
+        enrolment.announce("d-0", "p", at, until, "m-b", 64),
         "an announced join again"
     );
     assert!(
-        enrolment.announce("d-new", "p", 1, until, "m-c"),
+        !enrolment.announce("d-0", "p", at, until, "m-c", 64),
+        "another computer never takes over a kept join's holder"
+    );
+    assert_eq!(enrolment.holder("d-0", now()).as_deref(), Some("m-b"));
+    assert!(
+        enrolment.announce("d-new", "p", at, until, "m-c", 64),
         "another holder"
     );
     assert_eq!(enrolment.holder("d-new", now()).as_deref(), Some("m-c"));
-    enrolment.announce("d-old", "p", 1, now() - 1, "m-c");
+    enrolment.announce("d-old", "p", at, now() - 1, "m-c", 64);
     assert_eq!(enrolment.holder("d-old", now()), None, "expired");
     enrolment.forget("d-new");
     assert_eq!(enrolment.holder("d-new", now()), None);
@@ -366,16 +469,131 @@ async fn given_a_non_admin_should_keep_no_announced_join() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
     let until = now() + 600;
-    assert!(!b.engine.join_announced("d-x", "p", 1, until, &a.member_id));
-    assert!(a.engine.join_announced("d-x", "p", 1, until, &b.member_id));
+    let at = now();
+    assert!(!b.engine.join_announced("d-x", "p", at, until, &a.member_id));
+    assert!(a.engine.join_announced("d-x", "p", at, until, &b.member_id));
     assert!(
-        !a.engine.join_announced("d-y", "p", 1, until, &a.member_id),
+        !a.engine.join_announced("d-y", "p", at, until, &a.member_id),
         "never its own"
     );
     assert!(
-        !a.engine.join_announced("m-z", "p", 1, until, &b.member_id),
+        !a.engine.join_announced("m-z", "p", at, until, &b.member_id),
         "devices only"
     );
+}
+
+/// #578 review 2: what a hostile hub relays is checked: a holder outside
+/// the roster, a malformed ID or name, or a far expiry; the holder of a
+/// kept join never changes; and the joins kept are bounded in all.
+#[tokio::test]
+async fn given_a_hostile_hub_should_keep_announcements_bounded_and_holders_fixed() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    let at = now();
+    let far = i64::MAX;
+    for n in 0..1000 {
+        let via = format!("m-forged{n}");
+        assert!(
+            !a.engine
+                .join_announced(&format!("d-x{n}"), "p", at, far, &via)
+        );
+    }
+    assert!(
+        !a.engine
+            .join_announced("d-../../x", "p", at, far, &b.member_id)
+    );
+    assert!(
+        !a.engine
+            .join_announced("d-ok", "local", at, far, &b.member_id)
+    );
+
+    assert!(
+        a.engine
+            .join_announced("d-real", "phone", at, far, &b.member_id)
+    );
+    let kept = a.engine.mesh_enrolment().announced(now());
+    assert!(
+        kept[0].expires_at <= now() + pu_core::mesh::store::PENDING_TTL,
+        "clamped"
+    );
+    assert!(
+        !a.engine
+            .join_announced("d-real", "phone", at, far, &c.member_id)
+    );
+    assert_eq!(
+        a.engine.mesh_enrolment().holder("d-real", now()).as_deref(),
+        Some(b.member_id.as_str())
+    );
+
+    // Sixteen per roster computer in all (three here), whoever announces.
+    let mut kept = 1;
+    for n in 0..100 {
+        let via = if n % 2 == 0 {
+            &b.member_id
+        } else {
+            &c.member_id
+        };
+        if a.engine
+            .join_announced(&format!("d-y{n}"), "p", at, far, via)
+        {
+            kept += 1;
+        }
+    }
+    assert_eq!(kept, 2 * ANNOUNCED_PER_HOLDER, "16 per announcer");
+    assert!(a.engine.mesh_enrolment().announced(now()).len() <= 3 * ANNOUNCED_PER_HOLDER);
+}
+
+/// #578 review 8 and 9: a B2 request is refused at once (it can't be
+/// approved before C45), and any `issued_at` is a clock refusal, never an
+/// overflow.
+#[tokio::test]
+async fn given_a_b2_request_or_an_extreme_clock_should_refuse_it_at_once() {
+    use base64::Engine as _;
+    let a = MeshComputer::create();
+    let (tls, se) = (TestKey::new(), TestKey::new());
+    let mut request =
+        MeshJoinRequest::new(MemberKind::Device, "phone", tls.public_key_spki(), now()).unwrap();
+    request.member_id =
+        pu_core::mesh::root::member_id_from_spki(MemberKind::Device, se.public_key_spki());
+    let b64 = base64::engine::general_purpose::STANDARD;
+    request.se_spki_der_b64 = Some(b64.encode(se.public_key_spki()));
+    let bytes = pu_core::mesh::jcs::canonicalize(&serde_json::to_value(&request).unwrap()).unwrap();
+    let b2 = SignedJoinRequest {
+        sig: b64.encode(tls.sign(&bytes).unwrap()),
+        se_sig: Some(b64.encode(se.sign(&bytes).unwrap())),
+        request,
+    };
+    assert!(b2.verify(now()).is_ok(), "a well-formed B2 request");
+    invited(&a, "tok");
+    assert_eq!(reason(&a, Some("tok"), &b2), Some(Reason::Kind));
+
+    let key = TestKey::new();
+    // The widest a signed request can carry (RFC 8785 integers).
+    const MAX: i64 = (1 << 53) - 1;
+    for issued_at in [-MAX, MAX] {
+        invited(&a, "tok");
+        assert_eq!(
+            reason(
+                &a,
+                Some("tok"),
+                &device_with(&key, |r| r.issued_at = issued_at)
+            ),
+            Some(Reason::Time),
+            "{issued_at}"
+        );
+    }
+}
+
+/// #578 review 7: an admin signs only while its claim outlasts the delivery.
+#[test]
+fn given_an_old_claim_should_not_be_signed_on() {
+    let fresh = Instant::now();
+    assert!(may_sign(fresh));
+    let old = Instant::now()
+        .checked_sub(CLAIM_LEASE - 2 * CALL_DEADLINE)
+        .unwrap();
+    assert!(!may_sign(old));
 }
 
 /// A client that takes any server certificate and keeps the chain it saw.
@@ -479,4 +697,135 @@ async fn given_the_edge_should_offer_enrolment_only_while_an_invite_lives() {
     assert!(error.contains("NoApplicationProtocol"), "{error}");
     invited(&a, "tok");
     assert_eq!(enrol_handshake(&a, address).await, Ok(2));
+
+    // #578 review 1: spent, the invite is gone, but a held join keeps
+    // `pu-enroll/1` offered for its redial (ruling 22) until it goes.
+    assert_eq!(reason(&a, Some("tok"), &device(&TestKey::new())), None);
+    assert!(!a.engine.mesh_enrolment().invite_live(now()));
+    assert_eq!(enrol_handshake(&a, address).await, Ok(2));
+    a.engine.mesh_enrolment().set_held([]);
+    let error = enrol_handshake(&a, address).await.unwrap_err();
+    assert!(error.contains("NoApplicationProtocol"), "{error}");
+}
+
+/// #578 code review 2: one decision of a join at a time on an admin.
+#[test]
+fn given_a_join_being_decided_should_refuse_a_second_decision() {
+    let enrolment = Enrolment::default();
+    let first = enrolment.deciding("d-x").unwrap();
+    assert!(enrolment.deciding("d-x").is_none());
+    assert!(enrolment.deciding("d-y").is_some(), "per join");
+    drop(first);
+    assert!(enrolment.deciding("d-x").is_some());
+}
+
+/// #578 review 2: the joins kept are bounded in all, whoever announces.
+#[test]
+fn given_announcements_from_many_holders_should_keep_at_most_the_total() {
+    let enrolment = Enrolment::default();
+    let at = now();
+    let kept = (0..100)
+        .filter(|n| enrolment.announce(&format!("d-{n}"), "p", at, at + 600, &format!("m-{n}"), 20))
+        .count();
+    assert_eq!(kept, 20);
+}
+
+/// The member IDs of the next pending list a `SubscribeMesh` subscriber
+/// hears (a snapshot's or a `pending` frame's), skipping probe events.
+async fn heard(subscription: &mut crate::mesh::monitor::Subscription) -> Vec<String> {
+    use pu_core::protocol::MeshFrame;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), subscription.next())
+            .await
+            .expect("a pending list in time")
+            .expect("the monitor");
+        match frame {
+            MeshFrame::Pending { pending } | MeshFrame::Snapshot { pending, .. } => {
+                let mut ids: Vec<String> = pending.into_iter().map(|p| p.member_id).collect();
+                ids.sort();
+                return ids;
+            }
+            MeshFrame::Event(_) => {}
+        }
+    }
+}
+
+/// Rev 2.8.6 ruling 31: `SubscribeMesh`'s snapshot carries the pending
+/// joins, and every change to the list (a join held, announced, decided or
+/// expired) sends the whole list.
+#[tokio::test]
+async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let mut subscription = a.engine.subscribe_mesh();
+    assert!(subscription.pending.is_empty());
+
+    // Held here through pu-enroll/1.
+    let request = device(&TestKey::new());
+    let held = request.request.member_id.clone();
+    invited(&a, "tok");
+    let (mut rx, _device_says, _keep) = talk(&a.engine, enroll_line(Some("tok"), &request), None);
+    assert!(matches!(next(&mut rx).await, ToDevice::JoinPending { .. }));
+    assert_eq!(heard(&mut subscription).await, vec![held.clone()]);
+
+    // Announced by the computer holding it, expiring in a moment.
+    let other = device(&TestKey::new());
+    let announced = other.request.member_id.clone();
+    assert!(
+        a.engine
+            .join_announced(&announced, "tablet", now(), now() + 3, &b.member_id)
+    );
+    let mut both = vec![held.clone(), announced.clone()];
+    both.sort();
+    assert_eq!(heard(&mut subscription).await, both);
+
+    // A subscriber arriving now gets the list in its snapshot, with the
+    // code the phone shows (ruling 28).
+    let late = a.engine.subscribe_mesh();
+    assert_eq!(late.pending.len(), 2, "{:?}", late.pending);
+    assert!(
+        late.pending
+            .iter()
+            .all(|p| p.fingerprint == p.member_id[..8]),
+        "{:?}",
+        late.pending
+    );
+
+    // Decided.
+    let approved = a
+        .engine
+        .handle_request(Request::MeshDeviceApprove {
+            member: held.clone(),
+            preset: None,
+            ops: None,
+            to: None,
+        })
+        .await;
+    assert!(
+        matches!(approved, Response::MeshPolicyResult { .. }),
+        "{approved:?}"
+    );
+    assert_eq!(heard(&mut subscription).await, vec![announced.clone()]);
+
+    // Expired: told as it expires, not at the next sweep.
+    tokio::spawn(upkeep(Arc::downgrade(&a.engine)));
+    assert_eq!(heard(&mut subscription).await, Vec::<String>::new());
+
+    // A snapshot is read when the subscriber arrives, not trusted from the
+    // last list told: a join left on disk (by a daemon before a restart)
+    // is in it.
+    let left = device(&TestKey::new());
+    let canonical =
+        String::from_utf8(pu_core::mesh::jcs::canonicalize(&json(&left)).unwrap()).unwrap();
+    let entry = pu_core::mesh::store::PendingJoin::new(canonical, &left, &a.member_id, now());
+    a.store.pending_add(&entry, now()).unwrap().unwrap();
+    let fresh = a.engine.subscribe_mesh();
+    assert_eq!(
+        fresh
+            .pending
+            .iter()
+            .map(|p| p.member_id.clone())
+            .collect::<Vec<_>>(),
+        vec![left.request.member_id.clone()]
+    );
 }

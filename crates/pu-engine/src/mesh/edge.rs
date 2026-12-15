@@ -959,7 +959,8 @@ async fn serve_tls<S>(
         return;
     };
     // The client's first message picks the configuration: `pu-enroll/1`
-    // alone, while an invite is live, is enrolment (C46); anything else is
+    // alone, while an invite is live or a join is held here (its redial,
+    // ruling 22), is enrolment (C46); anything else is
     // a member session, whose configuration refuses an ALPN it doesn't
     // offer with `no_application_protocol` (C21, ruling 21).
     let deadline = tokio::time::Instant::now() + shared.limits.handshake;
@@ -978,8 +979,7 @@ async fn serve_tls<S>(
     let enrolling = {
         let hello = start.client_hello();
         let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
-        offered == [super::enroll::ALPN_ENROL]
-            && engine.mesh_enrolment().invite_live(super::unix_now())
+        offered == [super::enroll::ALPN_ENROL] && engine.mesh_enrolment().offered(super::unix_now())
     };
     if enrolling {
         // C48 before the handshake: the sessions in flight and the
@@ -1003,8 +1003,7 @@ async fn serve_tls<S>(
             Origin::Hub { hub } => Some(hub),
             Origin::Direct => None,
         };
-        super::enroll::serve(engine.clone(), tls, address, via_hub).await;
-        drop(slot);
+        super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot)).await;
         return;
     }
     // Steps 2 and 3: the handshake, with the chain and binding checked by

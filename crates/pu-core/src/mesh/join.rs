@@ -19,6 +19,19 @@ use crate::identity::p256_point;
 /// How far a request's `issued_at` may be from the signer's clock.
 pub const SKEW_SECONDS: i64 = 10 * 60;
 
+/// Whether `issued_at` is within [`SKEW_SECONDS`] of `now`, without
+/// overflow on any input (a signed request can carry any `i64`).
+pub fn within_skew(issued_at: i64, now: i64) -> bool {
+    issued_at.abs_diff(now) <= SKEW_SECONDS as u64
+}
+
+/// The 8 characters both a device and the approval sheet show, so the
+/// admin can compare them (Rev 2.8.6 ruling 28): the member ID's first 8
+/// characters, its `d-` prefix included (`d-kzvwo7`).
+pub fn fingerprint(member_id: &str) -> String {
+    member_id.chars().take(8).collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MeshJoinRequest {
@@ -149,7 +162,7 @@ impl SignedJoinRequest {
     /// and it was issued within ±10 minutes of `now`.
     pub fn verify(&self, now: i64) -> Result<(MeshJoinRequest, Vec<u8>), MeshError> {
         let verified = self.verify_key()?;
-        if (self.request.issued_at - now).abs() > SKEW_SECONDS {
+        if !within_skew(self.request.issued_at, now) {
             return Err(MeshError::Request(
                 "issued more than 10 minutes from this computer's clock".into(),
             ));
@@ -365,5 +378,25 @@ mod tests {
         for name in ["localhost", "my-local", "mini.lan", "Studio-2"] {
             assert!(check_member_name(name).is_ok(), "{name:?}");
         }
+    }
+
+    /// #578 review 9: any `issued_at` is a comparison, never an overflow.
+    #[test]
+    fn given_any_issued_at_should_compare_without_overflow() {
+        assert!(within_skew(1_000, 1_000 + SKEW_SECONDS));
+        assert!(!within_skew(1_000, 1_000 + SKEW_SECONDS + 1));
+        assert!(!within_skew(i64::MIN, 1_800_000_000));
+        assert!(!within_skew(i64::MAX, -1_800_000_000));
+        assert!(!within_skew(1_800_000_000 + i64::MIN / 2, 1_800_000_000));
+        // Wrapping subtraction would make these 1 apart.
+        assert!(!within_skew(i64::MIN, i64::MAX));
+        assert!(!within_skew(i64::MAX, i64::MIN));
+    }
+
+    /// Rev 2.8.6 ruling 28: the first 8 characters, prefix included.
+    #[test]
+    fn given_a_member_id_should_fingerprint_its_first_eight_characters() {
+        assert_eq!(fingerprint("d-kzvwo7abcdefgh"), "d-kzvwo7");
+        assert_eq!(fingerprint("d-abc"), "d-abc");
     }
 }

@@ -882,6 +882,19 @@ fn print_summary(mesh: &MeshSummary) {
     println!("  policy version    {}", mesh.policy_version);
 }
 
+/// One held join as `pu mesh device pending` lists it (Rev 2.8.6 ruling
+/// 28): the code the phone shows, its name, when the invite was used and
+/// where, and the ID to approve.
+fn pending_line(device: &pu_core::protocol::PendingDevice) -> String {
+    let used = chrono::DateTime::from_timestamp(device.at, 0)
+        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_else(|| "--:--".into());
+    format!(
+        "{}  {}  invite used at {used}  via {}  ({})",
+        device.fingerprint, device.name, device.via, device.member_id
+    )
+}
+
 async fn device(socket: &Path, action: DeviceAction) -> Result<(), CliError> {
     let print_pending = |reply: &Response, json: bool| -> Result<(), CliError> {
         if json {
@@ -893,8 +906,12 @@ async fn device(socket: &Path, action: DeviceAction) -> Result<(), CliError> {
             }
             Response::MeshDevicePendingResult { pending } => {
                 for device in pending {
-                    println!("{}  {}  via {}", device.member_id, device.name, device.via);
+                    println!("{}", pending_line(device));
                 }
+                println!(
+                    "Compare the code with the one on the phone before approving. If the phone \
+                     says someone else used the invite, refuse."
+                );
             }
             other => return unexpected(other.clone()),
         }
@@ -975,6 +992,32 @@ fn unexpected<T>(reply: Response) -> Result<T, CliError> {
 mod tests {
     use super::preset_split;
     use pu_core::mesh::policy::{GROUP_OPS, presets};
+
+    /// Rev 2.8.6 ruling 28: the shared code, the name and when the invite
+    /// was used.
+    #[test]
+    fn given_a_pending_device_should_list_its_code_name_and_time() {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 15)
+            .unwrap()
+            .and_hms_opt(9, 41, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .unwrap()
+            .timestamp();
+        let line = super::pending_line(&pu_core::protocol::PendingDevice {
+            member_id: "d-abcdefghijklmnop".into(),
+            fingerprint: pu_core::mesh::join::fingerprint("d-abcdefghijklmnop"),
+            name: "phone".into(),
+            at,
+            expires_at: at + 86_400,
+            via: "m-holder".into(),
+        });
+        assert!(
+            line.starts_with("d-abcdef  phone  invite used at 09:41"),
+            "{line}"
+        );
+        assert!(line.contains("d-abcdefghijklmnop"), "{line}");
+    }
 
     /// Ruling 11 (Rev 2.8.2): a preset limited to projects grants its group
     /// operations unscoped and the rest scoped; unscoped, nothing splits; a

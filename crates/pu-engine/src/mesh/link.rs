@@ -40,6 +40,8 @@ use crate::engine_state::codes::{
 pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-pu-splice";
 /// The link's features: presence, policy hand-on, dial-back.
 pub const FEATURES: &[&str] = &["presence", "policy_push", "dial_back", "join_pending"];
+/// How long a link stands before held joins are announced on it.
+const ANNOUNCE_AFTER: Duration = Duration::from_secs(2);
 /// Reported edge addresses kept per member (C36).
 pub const MAX_ADDRESSES: usize = 8;
 /// Waiting for the other side's `hub_hello`.
@@ -557,8 +559,27 @@ async fn serve_member(
     let (tx, mut rx) = mpsc::channel::<Control>(64);
     engine.mesh_link().up(&hub.member_id, address, key, tx);
     tracing::info!(hub = %hub.member_id, "linked to the mesh hub");
-    // Joins held here reach admins linked now (ruling 23).
-    engine.announce_held_joins();
+    // Joins held here reach admins linked now (ruling 23), once the link
+    // has stood a moment: a computer that is no longer the hub answers a
+    // link with a short policy exchange, and must not get these lines in
+    // it (MESH-ISSUE.48, #578 code review 5).
+    {
+        let engine = Arc::downgrade(engine);
+        let hub = hub.member_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(ANNOUNCE_AFTER).await;
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            if engine
+                .mesh_link()
+                .linked()
+                .is_some_and(|(linked, _)| linked == hub)
+            {
+                engine.announce_held_joins();
+            }
+        });
+    }
     let mut changed = engine.mesh_changes();
     let mut reported = Vec::new();
     let my_version = |engine: &Engine| engine.mesh_policy_version().unwrap_or(0);
@@ -836,13 +857,25 @@ async fn refusal_control(
     // At most three lines after the hello: a member links as usual, so it
     // announces its own version and may report its presence (its first
     // tick) before it answers.
-    for _ in 0..REFUSAL_LINES {
+    // A held join's `join_pending` doesn't count (at most one per join a
+    // member may hold), so it never crowds out the member's answer.
+    let mut budget = REFUSAL_LINES;
+    let mut joins = 0;
+    while budget > 0 {
         let Some(line) = lines.recv().await else {
             return Exchange::None;
         };
         let Ok(control) = serde_json::from_str::<Control>(line.trim()) else {
+            budget -= 1;
             continue;
         };
+        if matches!(control, Control::JoinPending { .. })
+            && joins < pu_core::mesh::store::PENDING_MAX
+        {
+            joins += 1;
+            continue;
+        }
+        budget -= 1;
         match control {
             Control::Policy { envelope } if member_version > mine => {
                 return match engine.apply_mesh_policy(&envelope).await {

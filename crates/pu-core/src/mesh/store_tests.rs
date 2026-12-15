@@ -1021,3 +1021,58 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
             .is_err()
     );
 }
+
+/// #578 code review 3: an approval that never reached its holder is taken
+/// back, grants and all, without revoking; a newer approval is not; and an
+/// approval signed again adds no second copy of its grants.
+#[test]
+fn given_an_undelivered_approval_should_withdraw_it() {
+    let (admin, _, _) = mesh();
+    let device = computer();
+    let request = device.device_request("phone");
+    let id = request.request.member_id.clone();
+    let grant = Grant {
+        from: id.clone(),
+        to: "*computers".into(),
+        ops: vec!["status".into()],
+        projects: None,
+        expires_at: None,
+    };
+    let (_, first) = admin
+        .store
+        .approve_device(&request, vec![grant.clone()], now())
+        .unwrap();
+    let (_, second) = admin
+        .store
+        .approve_device(&request, vec![grant.clone()], now())
+        .unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert_eq!(policy.grants.iter().filter(|g| **g == grant).count(), 1);
+
+    assert!(
+        admin
+            .store
+            .withdraw_device(&id, &first.cert_serial, now())
+            .unwrap()
+            .is_none(),
+        "the roster holds the newer certificate"
+    );
+    assert!(
+        admin
+            .store
+            .withdraw_device(&id, &second.cert_serial, now())
+            .unwrap()
+            .is_some()
+    );
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert!(policy.member(&id).is_none());
+    assert!(policy.grants.iter().all(|g| g.from != id));
+    assert!(policy.revoked.is_empty(), "not a revocation");
+    assert!(
+        admin
+            .store
+            .approve_device(&request, vec![grant], now())
+            .is_ok(),
+        "it may be approved again"
+    );
+}

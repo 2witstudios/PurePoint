@@ -31,7 +31,9 @@ use crate::private_fs::{
 
 #[path = "store_pending.rs"]
 mod pending;
-pub use pending::{PENDING_MAX, PENDING_TTL, PendingJoin, PendingOutcome, PendingRefusal};
+pub use pending::{
+    PENDING_MAX, PENDING_TTL, PendingJoin, PendingOutcome, PendingRefusal, is_member_id,
+};
 
 /// Addresses kept for one member (`peers.json`, C23): where to dial it.
 /// Unsigned and local, a hint never a trust anchor: the TLS identity check
@@ -661,7 +663,12 @@ impl MeshStore {
         };
         policy.members.retain(|existing| existing.id != entry.id);
         policy.members.push(entry.clone());
-        policy.grants.extend(grants);
+        // An approval signed again (a retry) adds no copy of its grants.
+        for grant in grants {
+            if !policy.grants.contains(&grant) {
+                policy.grants.push(grant);
+            }
+        }
         let envelope = self.publish(&root, &policy)?;
         self.audit(
             now,
@@ -855,6 +862,33 @@ impl MeshStore {
     /// grants (`policy::ungrant`), applied here. The roster and the
     /// revocation list are never touched. Nothing matching is a no-op: the
     /// current policy, not re-signed.
+    /// Take back a device approval that never reached its holder (#578
+    /// code review 3): the roster entry with certificate `serial` and every
+    /// grant from the device go in the next policy. `None` when the roster
+    /// no longer holds that certificate (a newer approval, or a revoke):
+    /// nothing is signed. Not a revocation, so the device may enrol again.
+    pub fn withdraw_device(
+        &self,
+        member_id: &str,
+        serial: &str,
+        now: i64,
+    ) -> Result<Option<Envelope>, MeshError> {
+        let _lock = self.lock()?;
+        let root = self.require_root()?;
+        let current = self.current_policy()?;
+        let held = current
+            .member(member_id)
+            .is_some_and(|entry| entry.kind == MemberKind::Device && entry.cert_serial == serial);
+        if !held {
+            return Ok(None);
+        }
+        let mut policy = current.next(now);
+        policy.members.retain(|entry| entry.id != member_id);
+        policy.grants.retain(|grant| grant.from != member_id);
+        self.audit(now, &format!("withdraw member={member_id} serial={serial}"));
+        self.publish(&root, &policy).map(Some)
+    }
+
     pub fn ungrant(
         &self,
         from: &str,

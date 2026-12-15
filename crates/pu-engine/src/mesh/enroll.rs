@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use pu_core::mesh::join::{JoinBundle, SignedJoinRequest};
 use pu_core::mesh::root::MemberKind;
-use pu_core::mesh::store::{PendingJoin, PendingOutcome, PendingRefusal};
+use pu_core::mesh::store::{PENDING_TTL, PendingJoin, PendingOutcome, PendingRefusal};
 use pu_core::protocol::{PendingDevice, Request, Response};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -54,12 +54,17 @@ pub const CLAIM_LEASE: Duration = Duration::from_secs(60);
 pub const MAX_IN_FLIGHT: usize = 4;
 /// New `pu-enroll/1` sessions per source per minute (C48).
 pub const PER_SOURCE_PER_MINUTE: usize = 5;
-/// Joins an admin keeps per announcing computer (ruling 23).
+/// Joins an admin keeps per announcing computer (ruling 23); in all, this
+/// many per roster computer.
 pub const ANNOUNCED_PER_HOLDER: usize = 16;
+/// How long the device has to confirm an outcome (`join_received`) before
+/// the session closes; unconfirmed, the outcome waits for a redial
+/// (Rev 2.8.6 ruling 30).
+pub const RECEIPT_DEADLINE: Duration = Duration::from_secs(10);
 /// The longest line a device may send.
 const MAX_LINE: u64 = 64 * 1024;
 /// How long a call to another computer may take.
-const CALL_DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Why an enrolment is refused: `join_refused`'s `reason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +120,8 @@ enum FromDevice {
         token: Option<String>,
         request: serde_json::Value,
     },
+    /// The device has its outcome: the entry can go (ruling 30).
+    JoinReceived,
 }
 
 /// A key that is there holds a string: only its absence means `None`.
@@ -165,6 +172,17 @@ pub struct Enrolment {
     decided: tokio::sync::watch::Sender<u64>,
     announced: Mutex<HashMap<String, Announced>>,
     claims: Mutex<HashMap<String, (String, Instant)>>,
+    /// Joins this admin is deciding now: one decision at a time per join
+    /// (#578 code review 2).
+    deciding: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// The joins held here (member → expiry), open or decided: while there
+    /// is one, `pu-enroll/1` stays offered for its redial. Kept in memory so
+    /// the edge reads no disk.
+    held: Mutex<HashMap<String, i64>>,
+    /// The one live long poll per held join: a newer session for the same
+    /// join ends the older (C48: long polls are bounded by held joins).
+    polls: Mutex<HashMap<String, (u64, Arc<tokio::sync::Notify>)>>,
+    next_poll: std::sync::atomic::AtomicU64,
 }
 
 impl Default for Enrolment {
@@ -176,6 +194,10 @@ impl Default for Enrolment {
             decided: tokio::sync::watch::channel(0).0,
             announced: Mutex::new(HashMap::new()),
             claims: Mutex::new(HashMap::new()),
+            deciding: Arc::default(),
+            held: Mutex::new(HashMap::new()),
+            polls: Mutex::new(HashMap::new()),
+            next_poll: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -205,11 +227,54 @@ impl Enrolment {
         });
     }
 
-    /// Whether an invite is live at `now`: only then is `pu-enroll/1` offered.
+    /// Whether an invite is live at `now`.
     pub fn invite_live(&self, now: i64) -> bool {
         lock(&self.invite)
             .as_ref()
             .is_some_and(|invite| now < invite.expires_at)
+    }
+
+    /// Whether `pu-enroll/1` is offered at `now`: while an invite lives, or
+    /// while a join is held here, for its token-less redial (ruling 22).
+    pub fn offered(&self, now: i64) -> bool {
+        self.invite_live(now) || lock(&self.held).values().any(|until| *until > now)
+    }
+
+    /// A join held here until `expires_at`.
+    pub fn hold(&self, member_id: &str, expires_at: i64) {
+        lock(&self.held).insert(member_id.to_string(), expires_at);
+    }
+
+    /// A held join is gone (confirmed, or swept).
+    pub fn unhold(&self, member_id: &str) {
+        lock(&self.held).remove(member_id);
+    }
+
+    /// The joins held, as the store has them (daemon start, the sweep).
+    pub fn set_held(&self, held: impl IntoIterator<Item = (String, i64)>) {
+        *lock(&self.held) = held.into_iter().collect();
+    }
+
+    /// Start the one long poll for `member_id`, ending any older one.
+    fn poll_start(&self, member_id: &str) -> (u64, Arc<tokio::sync::Notify>) {
+        let id = self
+            .next_poll
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let notify = Arc::new(tokio::sync::Notify::new());
+        if let Some((_, older)) =
+            lock(&self.polls).insert(member_id.to_string(), (id, notify.clone()))
+        {
+            older.notify_one();
+        }
+        (id, notify)
+    }
+
+    /// The long poll `id` for `member_id` ended.
+    fn poll_end(&self, member_id: &str, id: u64) {
+        let mut polls = lock(&self.polls);
+        if polls.get(member_id).is_some_and(|(live, _)| *live == id) {
+            polls.remove(member_id);
+        }
     }
 
     /// Spend `token`: `true` once, for the live invite's own token, which
@@ -242,7 +307,10 @@ impl Enrolment {
         self.decided.send_modify(|n| *n += 1);
     }
 
-    /// Record a join `via` holds. `false` past [`ANNOUNCED_PER_HOLDER`].
+    /// Record a join `via` holds (checked by the caller), kept at most
+    /// [`PENDING_TTL`]. `false` past [`ANNOUNCED_PER_HOLDER`] for `via` or
+    /// `total` in all, or when another computer's live announcement of the
+    /// same join is kept: a holder is never replaced (#578 review 2).
     pub fn announce(
         &self,
         member_id: &str,
@@ -250,16 +318,26 @@ impl Enrolment {
         at: i64,
         expires_at: i64,
         via: &str,
+        total: usize,
     ) -> bool {
         let mut announced = lock(&self.announced);
         let now = super::unix_now();
-        announced.retain(|_, entry| entry.expires_at > now);
-        let held = announced
-            .iter()
-            .filter(|(id, entry)| entry.via == via && id.as_str() != member_id)
-            .count();
-        if held >= ANNOUNCED_PER_HOLDER {
+        let expires_at = expires_at
+            .min(at.saturating_add(PENDING_TTL))
+            .min(now + PENDING_TTL);
+        if expires_at <= now {
             return false;
+        }
+        announced.retain(|_, entry| entry.expires_at > now);
+        if let Some(kept) = announced.get(member_id) {
+            if kept.via != via {
+                return false;
+            }
+        } else {
+            let held = announced.values().filter(|entry| entry.via == via).count();
+            if held >= ANNOUNCED_PER_HOLDER || announced.len() >= total {
+                return false;
+            }
         }
         announced.insert(
             member_id.to_string(),
@@ -293,6 +371,7 @@ impl Enrolment {
             .filter(|(_, entry)| entry.expires_at > now)
             .map(|(member_id, entry)| PendingDevice {
                 member_id: member_id.clone(),
+                fingerprint: pu_core::mesh::join::fingerprint(member_id),
                 name: entry.name.clone(),
                 at: entry.at,
                 expires_at: entry.expires_at,
@@ -328,16 +407,47 @@ impl Enrolment {
             .is_none_or(|(holder, until)| holder == admin || *until <= now)
     }
 
+    /// Start deciding `member_id` here; `None` while another decision of it
+    /// runs. The guard ends it.
+    pub fn deciding(&self, member_id: &str) -> Option<Deciding> {
+        lock(&self.deciding)
+            .insert(member_id.to_string())
+            .then(|| Deciding {
+                set: self.deciding.clone(),
+                member_id: member_id.to_string(),
+            })
+    }
+
     /// The lease on `member_id` ends (it was decided).
     pub fn release(&self, member_id: &str) {
         lock(&self.claims).remove(member_id);
     }
 }
 
+/// One decision of a join in progress ([`Enrolment::deciding`]).
+pub struct Deciding {
+    set: Arc<Mutex<std::collections::HashSet<String>>>,
+    member_id: String,
+}
+
+impl Drop for Deciding {
+    fn drop(&mut self) {
+        lock(&self.set).remove(&self.member_id);
+    }
+}
+
+/// Whether an admin that claimed a join at `claimed_at` may still sign it:
+/// only while the lease outlasts the signing and the delivery, so it can't
+/// run out and pass to another admin meanwhile (#578 review 7).
+pub(crate) fn may_sign(claimed_at: Instant) -> bool {
+    claimed_at.elapsed() + 2 * CALL_DEADLINE < CLAIM_LEASE
+}
+
 /// The open joins held here, as listed.
 pub fn listed(entry: &PendingJoin) -> PendingDevice {
     PendingDevice {
         member_id: entry.member_id.clone(),
+        fingerprint: pu_core::mesh::join::fingerprint(&entry.member_id),
         name: entry.name.clone(),
         at: entry.at,
         expires_at: entry.expires_at,
@@ -359,12 +469,15 @@ async fn send<W: AsyncWrite + Unpin>(write: &mut W, message: &ToDevice) -> std::
     write.flush().await
 }
 
-/// Serve one `pu-enroll/1` session (after TLS).
+/// Serve one `pu-enroll/1` session (after TLS). `slot` is C48's
+/// in-flight slot, given back once the request is decided on: a long poll
+/// holds no slot (#578 review 4), and there is one per held join.
 pub(crate) async fn serve<S>(
     engine: Arc<Engine>,
     tls: S,
     address: SocketAddr,
     via_hub: Option<String>,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -399,7 +512,9 @@ pub(crate) async fn serve<S>(
         let _ = send(&mut write, &refuse(Reason::Malformed)).await;
         return;
     };
-    let entry = match admit(&engine, token.as_deref(), &request) {
+    let admitted = admit(&engine, token.as_deref(), &request);
+    drop(slot);
+    let entry = match admitted {
         Ok(entry) => entry,
         Err((member, reason)) => {
             audit(&member, &format!("error:{}", reason.as_str()));
@@ -411,10 +526,12 @@ pub(crate) async fn serve<S>(
         &entry.member_id,
         if token.is_some() { "pending" } else { "redial" },
     );
-    if !engine.mesh_is_admin() {
+    if !engine.mesh_is_admin() && entry.is_open() {
         announce(&engine, &entry);
     }
-    let answer = long_poll(&engine, &entry, &mut read, &mut write).await;
+    let (poll, ended) = engine.mesh_enrolment().poll_start(&entry.member_id);
+    let answer = long_poll(&engine, &entry, &mut read, &mut write, &ended).await;
+    engine.mesh_enrolment().poll_end(&entry.member_id, poll);
     if let Some(answer) = answer {
         let outcome = match &answer {
             ToDevice::JoinApproved { .. } => "approved",
@@ -422,15 +539,37 @@ pub(crate) async fn serve<S>(
             ToDevice::JoinExpired => "expired",
             ToDevice::JoinPending { .. } => "pending",
         };
-        if send(&mut write, &answer).await.is_ok() && outcome != "pending" {
-            // Delivered: the entry has done its work.
+        let sent = send(&mut write, &answer).await.is_ok();
+        audit(&entry.member_id, outcome);
+        // The outcome stays until the device says it has it, so a session
+        // lost on the way gets it again on its redial (ruling 30).
+        let done = match outcome {
+            "pending" => false,
+            "expired" => true,
+            _ => sent && received(&mut read).await,
+        };
+        if done {
             if let Some(store) = engine.mesh_store_if_any() {
                 let _ = store.pending_remove(&entry.member_id);
             }
+            engine.mesh_enrolment().unhold(&entry.member_id);
+            if outcome != "expired" {
+                audit(&entry.member_id, "received");
+            }
         }
-        audit(&entry.member_id, outcome);
     }
     let _ = write.shutdown().await;
+}
+
+/// Whether the device confirms its outcome with `join_received` in time.
+async fn received<R: AsyncRead + Unpin>(read: &mut BufReader<R>) -> bool {
+    let mut line = Vec::new();
+    let mut limited = read.take(MAX_LINE + 1);
+    matches!(
+        tokio::time::timeout(RECEIPT_DEADLINE, limited.read_until(b'\n', &mut line)).await,
+        Ok(Ok(n)) if n > 0 && (n as u64) <= MAX_LINE
+            && matches!(serde_json::from_slice(&line), Ok(FromDevice::JoinReceived))
+    )
 }
 
 /// The checks before a join is held (C46, rulings 4 and 22): the entry, or
@@ -462,7 +601,12 @@ fn admit(
         // A redial: only to the entry holding exactly this request.
         None => {
             return match store.pending_get(&member, now) {
-                Ok(Some(entry)) if entry.request_json == canonical => Ok(entry),
+                Ok(Some(entry)) if entry.request_json == canonical => {
+                    engine
+                        .mesh_enrolment()
+                        .hold(&entry.member_id, entry.expires_at);
+                    Ok(entry)
+                }
                 _ => refused(&member, Reason::Token),
             };
         }
@@ -470,7 +614,7 @@ fn admit(
     if let Err(error) = signed.verify(now) {
         let reason = if pu_core::mesh::join::check_member_name(&signed.request.name).is_err() {
             Reason::Name
-        } else if (signed.request.issued_at - now).abs() > pu_core::mesh::join::SKEW_SECONDS {
+        } else if !pu_core::mesh::join::within_skew(signed.request.issued_at, now) {
             Reason::Time
         } else {
             Reason::Proof
@@ -478,7 +622,10 @@ fn admit(
         tracing::debug!(%error, member, "an enrolment request was refused");
         return refused(&member, reason);
     }
-    if signed.request.kind != MemberKind::Device {
+    // Not a device, or a B2 device (its Secure Enclave key beside the TLS
+    // key), which can't be approved before C45: told now, not held for a
+    // day (#578 review 8).
+    if signed.request.kind != MemberKind::Device || signed.se_sig.is_some() {
         return refused(&member, Reason::Kind);
     }
     if let Some(policy) = engine.mesh_policy() {
@@ -498,7 +645,15 @@ fn admit(
     };
     let entry = PendingJoin::new(canonical, &signed, &identity.me.member_id, now);
     match store.pending_add(&entry, now) {
-        Ok(Ok(())) => Ok(entry),
+        Ok(Ok(())) => {
+            // Offered for its redial from now on (ruling 22).
+            engine
+                .mesh_enrolment()
+                .hold(&entry.member_id, entry.expires_at);
+            // A new join for `SubscribeMesh` (ruling 31).
+            engine.mesh_pending_changed();
+            Ok(entry)
+        }
         Ok(Err(PendingRefusal::Full)) => refused(&member, Reason::Full),
         Ok(Err(PendingRefusal::Different)) => refused(&member, Reason::Member),
         Err(_) => refused(&member, Reason::Full),
@@ -512,6 +667,7 @@ async fn long_poll<R, W>(
     entry: &PendingJoin,
     read: &mut R,
     write: &mut W,
+    ended: &tokio::sync::Notify,
 ) -> Option<ToDevice>
 where
     R: AsyncRead + Unpin,
@@ -554,6 +710,8 @@ where
             }
             // The device sends nothing more: anything, or its close, ends it.
             _ = read.read(&mut sink) => return None,
+            // A newer session for this join took over.
+            () = ended.notified() => return None,
             () = &mut end => return Some(pending),
         }
     }
@@ -608,18 +766,44 @@ pub(crate) fn announce(engine: &Arc<Engine>, entry: &PendingJoin) {
 pub const UPKEEP: Duration = Duration::from_secs(5 * 60);
 
 /// Sweep expired joins and announce the open ones again, every
-/// [`UPKEEP`], for the engine's life.
+/// [`UPKEEP`], for the engine's life. A join expiring between ticks leaves
+/// `SubscribeMesh`'s list as it expires (ruling 31).
 pub(crate) async fn upkeep(engine: std::sync::Weak<Engine>) {
     let mut tick = tokio::time::interval(UPKEEP);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
+        let expiry = engine
+            .upgrade()
+            .and_then(|engine| engine.mesh_pending_next_expiry())
+            .map(|at| Duration::from_secs(at.saturating_sub(super::unix_now()).max(0) as u64 + 1));
+        tokio::select! {
+            _ = tick.tick() => {}
+            () = async {
+                match expiry {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some(engine) = engine.upgrade() else {
+                    return;
+                };
+                engine.mesh_pending_changed();
+                continue;
+            }
+        }
         let Some(engine) = engine.upgrade() else {
             return;
         };
         if let Some(store) = engine.mesh_store_if_any() {
-            let _ = store.pending_sweep(super::unix_now());
+            let now = super::unix_now();
+            let _ = store.pending_sweep(now);
+            if let Ok(held) = store.pending_held(now) {
+                engine
+                    .mesh_enrolment()
+                    .set_held(held.into_iter().map(|e| (e.member_id, e.expires_at)));
+            }
         }
+        engine.mesh_pending_changed();
         engine.announce_held_joins();
     }
 }
@@ -630,9 +814,22 @@ pub(crate) async fn call(
     member: &str,
     request: &Request,
 ) -> Result<Response, super::peer::PeerError> {
+    call_sent(engine, member, request)
+        .await
+        .map_err(|(error, _)| error)
+}
+
+/// [`call`], and on failure whether the request was written (so it may
+/// have arrived) or certainly never left.
+pub(crate) async fn call_sent(
+    engine: &Arc<Engine>,
+    member: &str,
+    request: &Request,
+) -> Result<Response, (super::peer::PeerError, bool)> {
     let unreachable = |message: String| {
         super::peer::PeerError::new(crate::engine_state::codes::PEER_UNREACHABLE, message)
     };
+    let sent = std::sync::atomic::AtomicBool::new(false);
     let asked = tokio::time::timeout(CALL_DEADLINE, async {
         let route = engine.mesh_route(member).await?;
         let (read, mut write, _in_use) = route.open().await?;
@@ -642,6 +839,7 @@ pub(crate) async fn call(
             .write_all(&line)
             .await
             .map_err(|e| unreachable(e.to_string()))?;
+        sent.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut answer = String::new();
         BufReader::new(read)
             .take(4 * 1024 * 1024)
@@ -652,7 +850,9 @@ pub(crate) async fn call(
             .map_err(|_| unreachable(format!("no answer from {member}")))
     })
     .await;
-    asked.unwrap_or_else(|_| Err(unreachable(format!("{member} did not answer in time"))))
+    let asked =
+        asked.unwrap_or_else(|_| Err(unreachable(format!("{member} did not answer in time"))));
+    asked.map_err(|error| (error, sent.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
 #[cfg(test)]

@@ -649,6 +649,14 @@ pub fn effective_grants(
 /// Why a grant can't be signed as given (C42): a group operation
 /// ([`GROUP_OPS`]) acts on the computer, so it is never scoped by project.
 pub fn check_grant(grant: &Grant) -> Result<(), MeshError> {
+    // Rev 2.8.6 ruling 29: deciding joins is an admin's, never a device's.
+    if (grant.from.starts_with("d-") || grant.from == ALL_DEVICES)
+        && grant.ops.iter().any(|op| op == OP_MESH_JOIN)
+    {
+        return Err(MeshError::Policy(format!(
+            "`{OP_MESH_JOIN}` is never granted to a device: only admins decide joins"
+        )));
+    }
     if grant.projects.is_none() {
         return Ok(());
     }

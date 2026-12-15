@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use pu_core::mesh::join::JoinBundle;
 use pu_core::mesh::policy::{ALL_COMPUTERS, Grant, presets};
-use pu_core::mesh::root::{MeshError, verify_member};
+use pu_core::mesh::root::{MemberKind, MeshError, verify_member};
 use pu_core::mesh::store::{PendingOutcome, spki_of};
 use pu_core::protocol::{PendingDevice, Request, Response};
 
@@ -32,6 +32,25 @@ fn mesh_refusal(message: impl Into<String>) -> Refusal {
     refusal("MESH", message)
 }
 
+/// What a `MeshJoinDeliver` call came to.
+#[derive(Debug)]
+enum Delivery {
+    Done,
+    /// Refused, or certainly never sent: the approval is taken back.
+    Failed(Box<Response>),
+    /// Sent with no answer: it may have arrived, so it stays.
+    Unconfirmed(crate::mesh::peer::PeerError),
+}
+
+fn delivery(result: Result<Response, (crate::mesh::peer::PeerError, bool)>) -> Delivery {
+    match result {
+        Ok(error @ Response::Error { .. }) => Delivery::Failed(Box::new(error)),
+        Ok(_) => Delivery::Done,
+        Err((error, false)) => Delivery::Failed(Box::new(error.into_response())),
+        Err((error, true)) => Delivery::Unconfirmed(error),
+    }
+}
+
 impl Engine {
     pub(crate) fn mesh_enrolment(&self) -> &enroll::Enrolment {
         &self.mesh_enrolment
@@ -52,7 +71,10 @@ impl Engine {
     }
 
     /// A join another computer holds, told to this one (ruling 23): kept
-    /// only on an admin, and never for one this computer holds itself.
+    /// only on an admin, only from another computer in the roster (a hub
+    /// relays the holder's word, which is checked here, #578 review 2), for
+    /// a well-formed device ID and roster name, and never for one this
+    /// computer holds itself.
     pub(crate) fn join_announced(
         &self,
         member_id: &str,
@@ -61,14 +83,57 @@ impl Engine {
         expires_at: i64,
         via: &str,
     ) -> bool {
-        let mine = self
-            .mesh_identity()
-            .is_ok_and(|identity| identity.me.member_id == via);
-        if mine || !self.mesh_is_admin() || !member_id.starts_with("d-") || expires_at <= now() {
+        let (Some(policy), Ok(identity)) = (self.mesh_policy(), self.mesh_identity()) else {
+            return false;
+        };
+        let me = &identity.me.member_id;
+        let admin = policy.member(me).is_some_and(|entry| entry.admin);
+        let holder = via != me
+            && policy
+                .member(via)
+                .is_some_and(|entry| entry.kind == MemberKind::Computer);
+        let device = member_id.starts_with("d-")
+            && pu_core::mesh::store::is_member_id(member_id)
+            && pu_core::mesh::join::check_member_name(name).is_ok();
+        if !admin || !holder || !device || expires_at <= now() {
             return false;
         }
-        self.mesh_enrolment
-            .announce(member_id, name, at, expires_at, via)
+        let computers = policy
+            .members
+            .iter()
+            .filter(|m| m.kind == MemberKind::Computer)
+            .count();
+        let kept = self.mesh_enrolment.announce(
+            member_id,
+            name,
+            at,
+            expires_at,
+            via,
+            enroll::ANNOUNCED_PER_HOLDER * computers,
+        );
+        // Relayed by the hub too, not only through `MeshJoinAnnounce`.
+        self.mesh_pending_changed();
+        kept
+    }
+
+    /// The calling computer, when it is an admin in the policy in force:
+    /// deciding joins is an admin's, whatever the grants say (Rev 2.8.6
+    /// ruling 29).
+    fn calling_admin(&self, principal: &Principal) -> Result<String, Refusal> {
+        let caller = principal
+            .peer_member_id()
+            .ok_or_else(|| refusal("INVALID_ARGUMENT", "decided by an admin computer only"))?;
+        let admin = self
+            .mesh_policy()
+            .and_then(|policy| policy.member(caller).map(|entry| entry.admin))
+            .unwrap_or(false);
+        if !admin {
+            return Err(refusal(
+                crate::principal::NOT_GRANTED,
+                "only a mesh admin decides a device's join",
+            ));
+        }
+        Ok(caller.to_string())
     }
 
     /// Tell every admin of the joins held here (a link came up, or the
@@ -90,10 +155,45 @@ impl Engine {
         principal: &Principal,
         request: Request,
     ) -> Response {
-        match self.mesh_devices(principal, request).await {
+        let answer = self.mesh_devices(principal, request).await;
+        // An announce, claim, delivery or decision may change the list,
+        // refused or not (a refusal may follow a withdrawal): ruling 31.
+        self.mesh_pending_changed();
+        match answer {
             Ok(response) => response,
             Err(refusal) => *refusal,
         }
+    }
+
+    /// Tell `SubscribeMesh` the pending device joins after anything that
+    /// may have changed them (Rev 2.8.6 ruling 31): subscribers hear the
+    /// whole list when it differs from the last one told. Outside a mesh,
+    /// or with no mesh home, the list is empty.
+    pub(crate) fn mesh_pending_changed(&self) {
+        let pending = self
+            .mesh_store_if_any()
+            .and_then(|store| self.pending_devices(store).ok())
+            .unwrap_or_default();
+        self.mesh_monitor.set_pending(pending);
+    }
+
+    /// When the next pending join expires, held or announced, for the
+    /// upkeep to tell subscribers at that moment (ruling 31).
+    pub(crate) fn mesh_pending_next_expiry(&self) -> Option<i64> {
+        let now = now();
+        let held = self
+            .mesh_store_if_any()
+            .and_then(|store| store.pending_open(now).ok())
+            .unwrap_or_default();
+        held.iter()
+            .map(|entry| entry.expires_at)
+            .chain(
+                self.mesh_enrolment
+                    .announced(now)
+                    .iter()
+                    .map(|entry| entry.expires_at),
+            )
+            .min()
     }
 
     async fn mesh_devices(
@@ -128,9 +228,14 @@ impl Engine {
                 at,
                 expires_at,
             } => {
-                let via = principal
-                    .peer_member_id()
-                    .ok_or_else(|| refusal("INVALID_ARGUMENT", "announced by a computer only"))?;
+                // A computer, never a device (before C45 a device has no
+                // session to announce from anyway).
+                let via = match principal {
+                    Principal::Peer(peer) if peer.cert.kind == MemberKind::Computer => {
+                        peer.member_id()
+                    }
+                    _ => return Err(refusal("INVALID_ARGUMENT", "announced by a computer only")),
+                };
                 if !self.mesh_is_admin() {
                     return Err(mesh_refusal("this computer is not a mesh admin"));
                 }
@@ -143,9 +248,8 @@ impl Engine {
                 Ok(Response::Ok)
             }
             Request::MeshJoinClaim { member } => {
-                let admin = principal.peer_member_id().ok_or_else(|| {
-                    refusal("INVALID_ARGUMENT", "claimed by an admin computer only")
-                })?;
+                let admin = self.calling_admin(principal)?;
+                let admin = admin.as_str();
                 let entry = store
                     .pending_get(&member, now())
                     .map_err(|e| Box::new(mesh_error(e)))?
@@ -158,13 +262,8 @@ impl Engine {
                 Ok(Response::MeshJoinClaimResult { request })
             }
             Request::MeshJoinDeliver { member, bundle } => {
-                let admin = principal
-                    .peer_member_id()
-                    .ok_or_else(|| {
-                        refusal("INVALID_ARGUMENT", "delivered by an admin computer only")
-                    })?
-                    .to_string();
-                self.join_delivered(&store, &member, &admin, bundle)?;
+                let admin = self.calling_admin(principal)?;
+                self.join_delivered(&store, &member, &admin, bundle).await?;
                 Ok(Response::Ok)
             }
             _ => Err(refusal("INVALID_ARGUMENT", "not a device request")),
@@ -228,6 +327,11 @@ impl Engine {
             .map(enroll::listed)
             .collect();
         for announced in self.mesh_enrolment.announced(now) {
+            // Decided meanwhile by another admin (#578 code review 8).
+            if self.decided_in_policy(&announced.member_id) {
+                self.mesh_enrolment.forget(&announced.member_id);
+                continue;
+            }
             if !pending.iter().any(|p| p.member_id == announced.member_id) {
                 pending.push(announced);
             }
@@ -281,6 +385,7 @@ impl Engine {
         to: Option<String>,
     ) -> Result<Response, Refusal> {
         let grants = Self::device_grants(member, preset, ops, to)?;
+        let _deciding = self.deciding(member)?;
         let now = now();
         // Held here: decide it in place.
         if let Some(entry) = store
@@ -291,27 +396,37 @@ impl Engine {
             let request = entry.request().map_err(|e| Box::new(mesh_error(e)))?;
             let (bundle, _) = {
                 let _edit = self.mesh_edits.lock().await;
+                // Still open under the edit lock: a decision made meanwhile
+                // must not be signed over (#578 code review 2).
+                let open = store
+                    .pending_get(member, now)
+                    .map_err(|e| Box::new(mesh_error(e)))?
+                    .is_some_and(|entry| entry.is_open());
+                if !open {
+                    return Err(refusal(OP_CONFLICT, "the join was decided already"));
+                }
                 store
                     .approve_device(&request, grants, now)
                     .map_err(|e| Box::new(mesh_error(e)))?
             };
             self.invalidate_mesh_edge();
             let envelope = bundle.policy_envelope.clone();
-            store
+            if !store
                 .pending_decide(member, PendingOutcome::Approved { bundle }, now)
-                .map_err(|e| Box::new(mesh_error(e)))?;
+                .map_err(|e| Box::new(mesh_error(e)))?
+            {
+                return Err(refusal(OP_CONFLICT, "the join was decided already"));
+            }
             self.mesh_enrolment.decided();
             self.device_audit("device_approve", member);
             return policy_result(envelope, Vec::new());
         }
         // Held elsewhere: claim it, check it, sign it, deliver it.
-        let holder = self
-            .mesh_enrolment
-            .holder(member, now)
-            .ok_or_else(|| mesh_refusal(format!("no join of {member} is pending")))?;
+        let holder = self.holder_of(member, now)?;
         let engine = self
             .mesh_arc()
             .ok_or_else(|| mesh_refusal("the mesh edge is not running"))?;
+        let claimed_at = std::time::Instant::now();
         let claimed = enroll::call(
             &engine,
             &holder,
@@ -331,15 +446,24 @@ impl Engine {
         if request.request.member_id != member {
             return Err(mesh_refusal(format!("{holder} handed over another join")));
         }
-        let (bundle, _) = {
+        let (bundle, entry) = {
             let _edit = self.mesh_edits.lock().await;
+            // Sign only while the lease outlasts the delivery: a lease that
+            // ran out may be another admin's by now, and two signed
+            // versions from one base would fork the policy (#578 review 7).
+            if !enroll::may_sign(claimed_at) {
+                return Err(refusal(
+                    OP_CONFLICT,
+                    "the claim on this join ran out before it was signed: approve it again",
+                ));
+            }
             store
                 .approve_device(&request, grants, now)
                 .map_err(|e| Box::new(mesh_error(e)))?
         };
         self.invalidate_mesh_edge();
         let envelope = bundle.policy_envelope.clone();
-        let delivered = enroll::call(
+        let delivered = enroll::call_sent(
             &engine,
             &holder,
             &Request::MeshJoinDeliver {
@@ -347,14 +471,67 @@ impl Engine {
                 bundle: Some(bundle),
             },
         )
-        .await
-        .map_err(|error| Box::new(error.into_response()))?;
-        if let Response::Error { .. } = delivered {
-            return Err(Box::new(delivered));
+        .await;
+        // Not delivered: take the approval back, so the roster lists no
+        // device that holds no certificate (#578 code review 3). A request
+        // that left but got no answer may have arrived: it stays, and the
+        // holder's word decides.
+        let failed = match delivery(delivered) {
+            Delivery::Done => None,
+            Delivery::Failed(response) => Some(*response),
+            Delivery::Unconfirmed(error) => {
+                return Err(refusal(
+                    &error.code,
+                    format!(
+                        "the approval was signed but {holder} did not confirm it: \
+                         `pu mesh device pending` shows whether it is still waiting"
+                    ),
+                ));
+            }
+        };
+        if let Some(failed) = failed {
+            let _edit = self.mesh_edits.lock().await;
+            match store.withdraw_device(member, &entry.cert_serial, crate::mesh::unix_now()) {
+                Ok(_) => self.invalidate_mesh_edge(),
+                Err(error) => {
+                    tracing::warn!(%error, member, "could not withdraw an undelivered approval");
+                }
+            }
+            return Err(Box::new(failed));
         }
         self.mesh_enrolment.forget(member);
         self.device_audit("device_approve", member);
         policy_result(envelope, Vec::new())
+    }
+
+    /// One decision of `member` at a time on this admin.
+    fn deciding(&self, member: &str) -> Result<enroll::Deciding, Refusal> {
+        self.mesh_enrolment
+            .deciding(member)
+            .ok_or_else(|| refusal(OP_CONFLICT, "this join is being decided already"))
+    }
+
+    /// The computer holding `member`'s announced join, unless the policy in
+    /// force has decided it meanwhile (#578 code review 8).
+    fn holder_of(&self, member: &str, now: i64) -> Result<String, Refusal> {
+        if self.decided_in_policy(member) {
+            self.mesh_enrolment.forget(member);
+            return Err(mesh_refusal(format!("{member} was decided already")));
+        }
+        self.mesh_enrolment
+            .holder(member, now)
+            .ok_or_else(|| mesh_refusal(format!("no join of {member} is pending")))
+    }
+
+    /// Whether the policy in force lists `member` or revoked it.
+    fn decided_in_policy(&self, member: &str) -> bool {
+        self.mesh_policy().is_some_and(|policy| {
+            policy.member(member).is_some()
+                || policy
+                    .revoked
+                    .iter()
+                    .any(|r| r.id.as_deref() == Some(member))
+        })
     }
 
     /// `MeshDeviceRefuse` on an admin.
@@ -363,6 +540,7 @@ impl Engine {
         store: &pu_core::mesh::store::MeshStore,
         member: &str,
     ) -> Result<(), Refusal> {
+        let _deciding = self.deciding(member)?;
         let now = now();
         if store
             .pending_decide(member, PendingOutcome::Refused, now)
@@ -372,10 +550,7 @@ impl Engine {
             self.device_audit("device_refuse", member);
             return Ok(());
         }
-        let holder = self
-            .mesh_enrolment
-            .holder(member, now)
-            .ok_or_else(|| mesh_refusal(format!("no join of {member} is pending")))?;
+        let holder = self.holder_of(member, now)?;
         let engine = self
             .mesh_arc()
             .ok_or_else(|| mesh_refusal("the mesh edge is not running"))?;
@@ -399,7 +574,7 @@ impl Engine {
 
     /// `MeshJoinDeliver` on the holder: an admin's decision, checked
     /// against this computer's pin and the request it holds.
-    fn join_delivered(
+    async fn join_delivered(
         &self,
         store: &pu_core::mesh::store::MeshStore,
         member: &str,
@@ -418,8 +593,7 @@ impl Engine {
         let outcome = match bundle {
             None => PendingOutcome::Refused,
             Some(bundle) => {
-                self.check_bundle(store, &entry, &bundle, now)
-                    .map_err(|e| Box::new(mesh_error(e)))?;
+                self.check_bundle(store, &entry, &bundle, now).await?;
                 PendingOutcome::Approved { bundle }
             }
         };
@@ -436,14 +610,48 @@ impl Engine {
 
     /// An approval for `entry` holds together: the root is the pinned one,
     /// the certificate chains to it for this member and the key it asked
-    /// for, and the policy (applied here when newer) lists it.
-    fn check_bundle(
+    /// for, and the policy, applied here as any policy is (so a revocation
+    /// it carries is acted on, #578 code review 7), lists it.
+    async fn check_bundle(
         &self,
         store: &pu_core::mesh::store::MeshStore,
         entry: &pu_core::mesh::store::PendingJoin,
         bundle: &JoinBundle,
         now: i64,
-    ) -> Result<(), MeshError> {
+    ) -> Result<(), Refusal> {
+        let named =
+            Self::bundle_member(store, entry, bundle, now).map_err(|e| Box::new(mesh_error(e)))?;
+        // Not newer when it is here already (the hub's push may have won
+        // the race); the roster check below decides either way.
+        if let Err(refusal) = self.apply_mesh_policy(&bundle.policy_envelope).await {
+            tracing::debug!(?refusal, "an approval's policy was not applied");
+        }
+        let listed = store
+            .policy()
+            .ok()
+            .flatten()
+            .and_then(|policy| {
+                policy
+                    .member(&named.member_id)
+                    .map(|m| m.cert_serial == named.serial)
+            })
+            .unwrap_or(false);
+        if !listed {
+            return Err(mesh_refusal(
+                "the approval's policy does not list the device",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The approval's certificate, when it chains to the pinned root for
+    /// the member and key `entry` holds.
+    fn bundle_member(
+        store: &pu_core::mesh::store::MeshStore,
+        entry: &pu_core::mesh::store::PendingJoin,
+        bundle: &JoinBundle,
+        now: i64,
+    ) -> Result<pu_core::mesh::root::MemberCert, MeshError> {
         let pinned = store
             .pinned_root()?
             .ok_or_else(|| MeshError::Policy("this computer is not in a mesh".into()))?;
@@ -462,24 +670,7 @@ impl Engine {
                 "the approval's certificate is for another key".into(),
             ));
         }
-        // Not applied when it is here already (the hub's push may have won
-        // the race); the roster check below decides either way.
-        let applied = store.apply(&bundle.policy_envelope).is_ok();
-        let policy = store
-            .policy()?
-            .ok_or_else(|| MeshError::Policy("this computer has no mesh policy".into()))?;
-        let listed = policy
-            .member(&named.member_id)
-            .is_some_and(|m| m.cert_serial == named.serial);
-        if !listed {
-            return Err(MeshError::Policy(
-                "the approval's policy does not list the device".into(),
-            ));
-        }
-        if applied {
-            self.invalidate_mesh_edge();
-        }
-        Ok(())
+        Ok(named)
     }
 
     fn device_audit(&self, op: &str, member: &str) {

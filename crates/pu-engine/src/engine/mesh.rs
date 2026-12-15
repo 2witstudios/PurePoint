@@ -535,6 +535,9 @@ impl Engine {
 
     /// Subscribe to every roster computer's state (C44, `SubscribeMesh`).
     pub(crate) fn subscribe_mesh(self: &Arc<Self>) -> crate::mesh::monitor::Subscription {
+        // The snapshot's pending list is read now, not trusted from the
+        // last change (ruling 31).
+        self.mesh_pending_changed();
         self.mesh_monitor.subscribe(self)
     }
 
@@ -1485,6 +1488,7 @@ impl Engine {
             Request::MeshLeave { forget_root } => {
                 store.leave(forget_root, now).map_err(mesh_error)?;
                 self.stop_mesh_edge();
+                self.mesh_pending_changed();
                 self.revocations
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1676,6 +1680,8 @@ impl Engine {
         let before = store.policy().ok().flatten();
         let applied = store.apply(envelope).map_err(mesh_error)?;
         self.invalidate_mesh_edge();
+        // A join the new policy lists or revokes leaves the list (ruling 31).
+        self.mesh_pending_changed();
         let after = store.policy().ok().flatten();
         let rosters: Vec<&Policy> = before.iter().chain(after.iter()).collect();
         let ids = revoked_members(&applied.newly_revoked, &rosters);

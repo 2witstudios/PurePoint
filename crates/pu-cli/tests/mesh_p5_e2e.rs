@@ -791,6 +791,26 @@ mod device {
     pub struct Session {
         pub answers: tokio::sync::mpsc::UnboundedReceiver<Value>,
         pub chain: Vec<Vec<u8>>,
+        write: tokio::io::WriteHalf<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
+        reader: tokio::task::JoinHandle<()>,
+    }
+
+    impl Session {
+        /// Confirm the outcome (Rev 2.8.6 ruling 30).
+        pub async fn received(&mut self) {
+            self.write
+                .write_all(b"{\"type\":\"join_received\"}\n")
+                .await
+                .unwrap();
+            self.write.flush().await.unwrap();
+        }
+    }
+
+    /// Dropped, the device hangs up.
+    impl Drop for Session {
+        fn drop(&mut self) {
+            self.reader.abort();
+        }
     }
 
     /// Dial `address` for the invite's computer (by SNI, so a hub splices
@@ -835,15 +855,21 @@ mod device {
             .map(|cert| cert.to_vec())
             .collect();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(tls).lines();
+        let (read, write) = tokio::io::split(tls);
+        let reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(read).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if tx.send(serde_json::from_str(&line).unwrap()).is_err() {
                     return;
                 }
             }
         });
-        Ok(Session { answers: rx, chain })
+        Ok(Session {
+            answers: rx,
+            chain,
+            write,
+            reader,
+        })
     }
 
     /// The next answer, within 15 s.
@@ -899,8 +925,10 @@ async fn refused(
 }
 
 /// C49 step 3: B, not an admin, shows an invite; the device enrols at B
-/// through the hub only; the join is announced to H, H approves with View,
-/// and the device's certificate verifies against the pin. A replayed
+/// through the hub only and goes away; the join is announced to H, H
+/// approves with View, the device's redial (the invite long spent) gets
+/// the approval until it confirms it, and its certificate verifies
+/// against the pin. A replayed
 /// token, a replaced invite, a failed proof of possession and the name
 /// `local` are each refused, and the hub's per-source enrolment rate (C48)
 /// holds at its boundary.
@@ -946,15 +974,19 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
     assert_eq!(pending["type"], "join_pending", "{pending}");
     let member = pending["member_id"].as_str().unwrap().to_string();
     assert_eq!(member, request.request.member_id);
+    // The phone goes away before anyone decides (it was backgrounded).
+    drop(session);
 
-    // Announced to H, the admin, which approves it with View.
+    // Announced to H, the admin, with the code the phone shows (ruling
+    // 28); H approves it with View.
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let listed = h.pu(&["mesh", "device", "pending", "--json"]).await;
         let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
         if listed["pending"].as_array().is_some_and(|p| {
-            p.iter()
-                .any(|d| d["member_id"] == member && d["via"] == b_id)
+            p.iter().any(|d| {
+                d["member_id"] == member && d["via"] == b_id && d["fingerprint"] == member[..8]
+            })
         }) {
             break;
         }
@@ -964,17 +996,42 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let listed = h.pu(&["mesh", "device", "pending"]).await;
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed.contains(&member[2..10]) && listed.contains("invite used at"),
+        "{listed}"
+    );
     let approved = h
         .pu(&["mesh", "device", "approve", &member, "--json"])
         .await;
     assert!(approved.status.success(), "{approved:?}");
-    let answer = loop {
-        let answer = device::next(&mut session.answers).await;
-        if answer["type"] != "join_pending" {
-            break answer;
-        }
-    };
-    assert_eq!(answer["type"], "join_approved", "{answer}");
+
+    // #578 review 1: the invite is spent and gone, yet the redial (no
+    // token, ruling 22) still reaches B through the hub and gets the
+    // approval. Unconfirmed, it is answered again (ruling 30).
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let mut redial = device::enroll(&first, &hub_address, None, &request)
+            .await
+            .expect("the redial's TLS through the hub");
+        let answer = device::next(&mut redial.answers).await;
+        assert_eq!(answer["type"], "join_approved", "{answer}");
+        answers.push((answer, redial));
+    }
+    let (answer, mut redial) = answers.pop().unwrap();
+    redial.received().await;
+    let held = b
+        .home
+        .join(".pu/mesh/pending")
+        .join(format!("{member}.json"));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while held.exists() {
+        assert!(Instant::now() < deadline, "B kept the confirmed join");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(answers);
+    drop(redial);
     let root =
         pu_core::mesh::root::from_pem("CERTIFICATE", answer["root_cert_pem"].as_str().unwrap())
             .unwrap();
@@ -999,7 +1056,8 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
     );
     let _ = h_id;
 
-    // The spent token, with no invite live: no `pu-enroll/1` at all.
+    // The spent token, with no invite live and nothing held: no
+    // `pu-enroll/1` at all.
     let other = device::Device::new();
     let error = device::enroll(
         &first,
@@ -1015,8 +1073,7 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
             || error.contains("alert"),
         "{error}"
     );
-    // The spent token while another invite is live, and a replaced
-    // invite's token.
+    // The spent token while another invite is live.
     let second = invite(&b).await;
     assert_eq!(
         refused(
@@ -1029,12 +1086,49 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         .await,
         "token"
     );
+    // C48: that was the hub's fifth `pu-enroll/1` from this source in a
+    // minute, so a sixth is refused before TLS. B's own address keeps its
+    // own count, so the rest go there.
+    let capped = device::enroll(
+        &second,
+        &hub_address,
+        Some(&second.token),
+        &other.request("x"),
+    )
+    .await
+    .expect_err("refused before TLS");
+    assert!(capped.contains("eof"), "{capped}");
+    assert!(h.audit().contains("outcome=error:PEER_BUSY:enrol"));
+    let audit = b.audit();
+    assert!(
+        audit.contains(&format!("event=enrol peer={member}")) && audit.contains("via_hub="),
+        "B's audit names the device and the hub: {audit}"
+    );
+
+    b.stop().await;
+    h.stop().await;
+}
+
+/// C49 step 3's refusals at a computer's own address: a replaced invite's
+/// token, a failed proof of possession and the name `local` (the replayed
+/// token is refused through the hub above). A mesh of its own, so C48's
+/// per-source rate there starts at zero.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_bad_enrolments_should_each_be_refused() {
+    let mut h = Daemon::start("hotel").await;
+    let mut b = Daemon::start("bravo").await;
+    mesh(&h, &[&b]).await;
+    let other = device::Device::new();
+    let second = invite(&b).await;
+    let direct = b.listening().await;
+    // A replaced invite's token.
     let third = invite(&b).await;
+    assert!(third.endpoints.contains(&direct), "{third:?}");
     assert_eq!(
         refused(
             &[&b, &h],
             &third,
-            &hub_address,
+            &direct,
             Some(&second.token),
             &other.request("other")
         )
@@ -1045,44 +1139,22 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
     let mut forged = other.request("other");
     forged.sig = device::Device::new().request("other").sig;
     assert_eq!(
-        refused(&[&b, &h], &third, &hub_address, Some(&third.token), &forged).await,
+        refused(&[&b, &h], &third, &direct, Some(&third.token), &forged).await,
         "proof"
     );
-    // C48: that was the hub's fifth `pu-enroll/1` from this source in a
-    // minute, so a sixth is refused before TLS. B's own address keeps its
-    // own count: the name `local` is refused there.
+    // The name `local`.
     let fourth = invite(&b).await;
-    let capped = device::enroll(
-        &fourth,
-        &hub_address,
-        Some(&fourth.token),
-        &other.request("x"),
-    )
-    .await
-    .expect_err("refused before TLS");
-    assert!(capped.contains("eof"), "{capped}");
-    assert!(h.audit().contains("outcome=error:PEER_BUSY:enrol"));
-    assert!(
-        fourth.endpoints.contains(&b.listening().await),
-        "{fourth:?}"
-    );
     assert_eq!(
         refused(
             &[&b, &h],
             &fourth,
-            &fourth.endpoints[0],
+            &direct,
             Some(&fourth.token),
             &other.request("local")
         )
         .await,
         "name"
     );
-    let audit = b.audit();
-    assert!(
-        audit.contains(&format!("event=enrol peer={member}")) && audit.contains("via_hub="),
-        "B's audit names the device and the hub: {audit}"
-    );
-
     b.stop().await;
     h.stop().await;
 }

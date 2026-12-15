@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Response } from '../protocol';
 import type { Machine } from './machine.ts';
+import { applyMeshStream } from './meshDeviceCatalog';
 import {
   actionErrorMessage,
   isMemberId,
@@ -132,6 +133,13 @@ describe('the mesh stream and the roster', () => {
         listed,
       ),
     ).toBe(false);
+  });
+
+  it('given the pending device joins, should leave the roster and the entries alone', () => {
+    const listed = new Set(['m-studio']);
+    expect(meshStreamChangesRoster({ type: 'pending', pending: [] }, listed)).toBe(false);
+    const before = new Map([['m-studio', { member_id: 'm-studio', state: 'ok', since: 1 }]]);
+    expect(applyMeshStream(before, { type: 'pending', pending: [] })).toBe(before);
   });
 });
 

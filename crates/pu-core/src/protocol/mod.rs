@@ -1142,13 +1142,22 @@ pub struct MeshHubStatus {
 
 /// A `SubscribeMesh` frame (C44, Rev 2.8.1 ruling 8): the first is a
 /// snapshot of every roster computer but this one; each event replaces
-/// its member's whole entry (no partial merges).
+/// its member's whole entry (no partial merges). The snapshot also carries
+/// the device joins `MeshDevicePending` would list, and `pending` replaces
+/// that whole list on every change to it (Rev 2.8.6 ruling 31).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MeshFrame {
-    Snapshot { members: Vec<MeshMemberState> },
+    Snapshot {
+        members: Vec<MeshMemberState>,
+        #[serde(default)]
+        pending: Vec<PendingDevice>,
+    },
     Event(Box<MeshMemberState>),
+    Pending {
+        pending: Vec<PendingDevice>,
+    },
 }
 
 /// One computer as this daemon last found it (C44). Every field but
@@ -1227,8 +1236,11 @@ pub struct MeshMemberError {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PendingDevice {
     pub member_id: String,
+    /// What the device shows while it waits, to compare before approving
+    /// (Rev 2.8.6 ruling 28): `pu_core::mesh::join::fingerprint`.
+    pub fingerprint: String,
     pub name: String,
-    /// Unix seconds.
+    /// When the invite was used (Unix seconds).
     pub at: i64,
     pub expires_at: i64,
     /// The computer holding the request.

@@ -146,12 +146,14 @@ export function sidebarMachines<T extends SidebarMachineCandidate>(machines: rea
 
 /**
  * Whether a mesh stream message may change the machines: every snapshot (it follows a policy
- * apply, or a lag), and an event for a member the roster doesn't list.
+ * apply, or a lag), and an event for a member the roster doesn't list; never the pending
+ * device joins (Rev 2.8.6 ruling 31).
  */
 export function meshStreamChangesRoster(
   message: MeshStreamMessage,
   listed: ReadonlySet<string>,
 ): boolean {
+  if (message.type === 'pending') return false;
   return message.type === 'snapshot' || !listed.has(message.member_id);
 }
 
