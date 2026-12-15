@@ -798,6 +798,24 @@ impl Engine {
         self.mesh_listening()
     }
 
+    /// The virtual machine sockets that could not be bound (C41).
+    pub(crate) fn unbound_machine_sockets(&self) -> Vec<pu_core::protocol::UnboundMachineSocket> {
+        self.unbound_machine_sockets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_unbound_machine_sockets(
+        &self,
+        unbound: Vec<pu_core::protocol::UnboundMachineSocket>,
+    ) {
+        *self
+            .unbound_machine_sockets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = unbound;
+    }
+
     fn mesh_hub_status(&self) -> Option<pu_core::protocol::MeshHubStatus> {
         let hub = self.mesh_policy()?.hub.clone()?;
         let is_hub = self.is_mesh_hub();
@@ -1229,6 +1247,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             Request::MeshStatus => {
@@ -1243,6 +1262,8 @@ impl Engine {
                     sessions: Some(self.mesh_session_list()),
                     listening: Some(self.mesh_listening()),
                     hub: self.mesh_hub_status(),
+                    unbound_machine_sockets: Some(self.unbound_machine_sockets())
+                        .filter(|unbound| !unbound.is_empty()),
                 }
             }
             Request::MeshPresence => {
@@ -1343,6 +1364,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             Request::MeshLeave { forget_root } => {
@@ -1359,6 +1381,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
@@ -1404,6 +1427,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             Request::MeshRecover { recovery_key } => {
@@ -1418,6 +1442,7 @@ impl Engine {
                     sessions: None,
                     listening: None,
                     hub: None,
+                    unbound_machine_sockets: None,
                 }
             }
             // The CLI reads the mesh store only through these, so it never

@@ -244,12 +244,16 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
     });
     let (local, remote) = tokio::join!(local, remote);
     let mut rows: Vec<Row> = std::iter::once(local).chain(remote).collect();
-    // The route of this computer's session to each (C38).
+    // The route of this computer's session to each (C38), and the
+    // virtual sockets this daemon could not bind (C41).
+    let mut unbound = Vec::new();
     if let Ok(Response::MeshResult {
         sessions: Some(sessions),
+        unbound_machine_sockets,
         ..
     }) = client::send_local_request(socket, &Request::MeshStatus).await
     {
+        unbound = unbound_machine_sockets.unwrap_or_default();
         for row in rows.iter_mut().filter(|row| !row.local) {
             // The newest outbound session: an upgraded route (C38).
             row.route = sessions
@@ -260,14 +264,27 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         }
     }
     if json {
-        let value = json!({
+        let mut value = json!({
             "mesh_id": mesh.mesh_id,
             "policy_version": mesh.policy_version,
             "computers": rows.iter().map(row_json).collect::<Vec<_>>(),
         });
+        if !unbound.is_empty() {
+            value["unbound_machine_sockets"] = serde_json::to_value(&unbound)?;
+        }
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         print!("{}", table(&mesh.name, &rows));
+        for socket in &unbound {
+            let name = rows
+                .iter()
+                .find(|row| row.member_id == socket.member_id)
+                .map_or(socket.member_id.as_str(), |row| row.name.as_str());
+            println!(
+                "{name}'s virtual socket could not be bound (retrying): {}",
+                socket.error
+            );
+        }
     }
     match rows.first() {
         Some(row) if row.state == State::SelfLocal => Ok(()),

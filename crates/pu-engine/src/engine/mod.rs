@@ -140,6 +140,8 @@ pub struct Engine {
     pub(crate) project_resolutions: std::sync::atomic::AtomicUsize,
     /// The mesh listener while this computer is in a mesh (C21).
     mesh_listener: std::sync::Mutex<Option<crate::mesh::edge::Listener>>,
+    /// The virtual machine sockets the last reconcile could not bind (C41).
+    unbound_machine_sockets: std::sync::Mutex<Vec<pu_core::protocol::UnboundMachineSocket>>,
     /// This computer's session identity and TLS server configuration, read
     /// once and kept until the mesh state changes or the certificate
     /// expires (review #3).
@@ -392,6 +394,7 @@ impl Engine {
             #[cfg(test)]
             project_resolutions: Default::default(),
             mesh_listener: std::sync::Mutex::new(None),
+            unbound_machine_sockets: std::sync::Mutex::new(Vec::new()),
             mesh_edge: std::sync::Mutex::new(None),
             mesh_discovery: std::sync::Mutex::new(None),
             mesh_self: std::sync::OnceLock::new(),

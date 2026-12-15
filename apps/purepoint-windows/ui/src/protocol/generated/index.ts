@@ -180,6 +180,7 @@ export type * from './TriggerInfo';
 export type * from './TriggerState';
 export type * from './Turn';
 export type * from './TurnStatus';
+export type * from './UnboundMachineSocket';
 export type * from './UncommittedChanges';
 export type * from './UpstreamStatus';
 export type * from './Usage';

@@ -1047,6 +1047,17 @@ pub struct MeshSession {
     pub route: Option<String>,
 }
 
+/// A virtual machine socket (C41) this daemon could not bind, in
+/// `MeshStatus`. The daemon retries it every few seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UnboundMachineSocket {
+    /// The computer the socket is for (`m-…`).
+    pub member_id: String,
+    /// Why the last bind failed.
+    pub error: String,
+}
+
 /// This computer's link to the hub (C35), in `MeshStatus`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1635,6 +1646,11 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         hub: Option<MeshHubStatus>,
+        /// The virtual machine sockets that could not be bound and are
+        /// being retried (`MeshStatus` only, C41); left out when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        unbound_machine_sockets: Option<Vec<UnboundMachineSocket>>,
     },
     /// What this computer may call on `member_id` (C43). `all`: this
     /// computer is an admin, so every operation; `ops` is empty then.

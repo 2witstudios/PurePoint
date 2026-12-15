@@ -41,6 +41,7 @@ import type { SwarmDefInfo } from './SwarmDefInfo';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TemplateInfo } from './TemplateInfo';
 import type { TriggerInfo } from './TriggerInfo';
+import type { UnboundMachineSocket } from './UnboundMachineSocket';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 import type { WorktreeDiffEntry } from './WorktreeDiffEntry';
@@ -420,6 +421,11 @@ export type Response =
        * The hub and this computer's link to it (`MeshStatus` only, C35).
        */
       hub?: MeshHubStatus;
+      /**
+       * The virtual machine sockets that could not be bound and are
+       * being retried (`MeshStatus` only, C41); left out when none.
+       */
+      unbound_machine_sockets?: Array<UnboundMachineSocket>;
     }
   | {
       type: 'mesh_effective_grants_result';

@@ -21,6 +21,8 @@
 //!   request are refused here before any dial.
 //! - A member with no route answers `PEER_UNREACHABLE` per request; each
 //!   connection runs on its own task, so nothing blocks the accept loop.
+//! - An endpoint that cannot be bound is retried every [`BIND_RETRY`] and
+//!   listed in `MeshStatus` (`unbound_machine_sockets`) until it binds.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -98,10 +100,18 @@ fn now() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
+/// How long a virtual socket that could not be bound waits to be tried
+/// again.
+const BIND_RETRY: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(100)
+} else {
+    std::time::Duration::from_secs(5)
+};
+
 /// One served endpoint.
 struct Served {
-    /// The socket file, removed with the endpoint (a Windows pipe has none).
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// The socket file (a Windows pipe has none), removed with the
+    /// endpoint, and its directory with it.
     path: PathBuf,
     /// Set to the closing code when the endpoint is removed.
     close: watch::Sender<Option<&'static str>>,
@@ -118,25 +128,34 @@ pub(crate) async fn serve(
 ) {
     let mut changes = engine.mesh_changes();
     let mut served: HashMap<String, Served> = HashMap::new();
+    let mut retry = false;
     loop {
-        reconcile(&engine, &conn_limit, peer_allowed, &mut served);
-        if changes.changed().await.is_err() {
-            break;
+        if let Some(unbound) = reconcile(&engine, &conn_limit, peer_allowed, &mut served) {
+            retry = !unbound.is_empty();
+            engine.set_unbound_machine_sockets(unbound);
+        }
+        tokio::select! {
+            changed = changes.changed() => if changed.is_err() { break },
+            () = tokio::time::sleep(BIND_RETRY), if retry => {}
         }
     }
+    engine.set_unbound_machine_sockets(Vec::new());
     for (_, endpoint) in served.drain() {
         remove(endpoint, NOT_IN_MESH);
     }
 }
 
+/// Serve the endpoints the mesh state wants and remove the rest. Returns
+/// the ones that could not be bound, or `None` when the state can't be
+/// read just now (nothing changed).
 fn reconcile(
     engine: &Arc<Engine>,
     conn_limit: &Arc<Semaphore>,
     peer_allowed: PeerCheck,
     served: &mut HashMap<String, Served>,
-) {
+) -> Option<Vec<pu_core::protocol::UnboundMachineSocket>> {
     let (wanted, gone) = match engine.virtual_socket_targets() {
-        Targets::Unknown => return,
+        Targets::Unknown => return None,
         Targets::Gone(code) => (Vec::new(), code),
         Targets::Members(members) => (members, NOT_IN_MESH),
     };
@@ -169,8 +188,9 @@ fn reconcile(
         .mesh_store_if_any()
         .map(|store| store.dir().to_path_buf())
     else {
-        return;
+        return Some(Vec::new());
     };
+    let mut unbound = Vec::new();
     for id in wanted {
         if served.contains_key(&id) {
             continue;
@@ -198,10 +218,15 @@ fn reconcile(
                 );
             }
             Err(error) => {
-                tracing::warn!(member = %id, path = %path.display(), %error, "virtual machine socket cannot bind");
+                tracing::warn!(member = %id, path = %path.display(), %error, "virtual machine socket cannot bind; retrying");
+                unbound.push(pu_core::protocol::UnboundMachineSocket {
+                    member_id: id,
+                    error: error.to_string(),
+                });
             }
         }
     }
+    Some(unbound)
 }
 
 fn bind(path: &Path) -> std::io::Result<Listener> {
@@ -223,11 +248,11 @@ fn remove(endpoint: Served, code: &'static str) {
     let _ = endpoint.close.send(Some(code));
     endpoint.accept.abort();
     #[cfg(unix)]
-    {
-        let _ = std::fs::remove_file(&endpoint.path);
-        if let Some(dir) = endpoint.path.parent() {
-            let _ = std::fs::remove_dir(dir);
-        }
+    let _ = std::fs::remove_file(&endpoint.path);
+    // `machines/<member-id>/`, on Windows too, where `bind` made it for a
+    // pipe that has no file.
+    if let Some(dir) = endpoint.path.parent() {
+        let _ = std::fs::remove_dir(dir);
     }
 }
 

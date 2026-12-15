@@ -77,13 +77,16 @@ async fn served(path: &Path) -> bool {
     pu_transport::connect(&endpoint).await.is_ok()
 }
 
-/// Whether `path` is no longer served: on Unix its socket file is removed.
+/// Whether `path` is no longer served: on Unix its socket file is removed,
+/// and on every platform its `machines/<member-id>/` directory.
 async fn gone(path: &Path) -> bool {
-    if cfg!(unix) {
-        !path.exists()
-    } else {
-        !served(path).await
-    }
+    let dir_gone = !path.parent().unwrap().exists();
+    dir_gone
+        && if cfg!(unix) {
+            !path.exists()
+        } else {
+            !served(path).await
+        }
 }
 
 async fn until_served(what: &str, path: &Path, want: bool) {
@@ -285,6 +288,45 @@ async fn given_this_computer_leaves_should_close_every_socket_with_not_in_mesh()
     let last = open.line().await.expect("a closing line");
     assert_eq!(refusal(&last).0, crate::engine_state::codes::NOT_IN_MESH);
     until_served("A's socket removed", &to_a, false).await;
+}
+
+/// Review #6 on #545: an endpoint that cannot be bound is listed in mesh
+/// status and tried again until it binds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_socket_that_cannot_bind_should_retry_it_and_show_it_in_mesh_status() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let to_a = path(&b, &a.member_id);
+    // A file where the endpoint's directory goes.
+    let blocker = to_a.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    std::fs::write(&blocker, "not a directory").unwrap();
+    let unbound = || async {
+        match b.engine.handle_request(Request::MeshStatus).await {
+            Response::MeshResult {
+                unbound_machine_sockets,
+                ..
+            } => unbound_machine_sockets.unwrap_or_default(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let _sockets = serve_sockets(&b);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while unbound().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("mesh status never listed the unbound socket");
+    let listed = unbound().await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].member_id, a.member_id);
+    assert!(!listed[0].error.is_empty());
+
+    // With no mesh change, the retry binds it once it can.
+    std::fs::remove_file(&blocker).unwrap();
+    until_served("A's socket after the retry", &to_a, true).await;
+    assert!(unbound().await.is_empty(), "no longer listed");
 }
 
 fn unix_now() -> i64 {
