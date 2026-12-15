@@ -1,8 +1,10 @@
 //! C45 (R21): finding the bridge and supervising the one this daemon runs.
 
+#[cfg(unix)]
 use std::time::Duration;
 
 use super::{Launch, from_manifest};
+#[cfg(unix)]
 use crate::test_helpers::MeshComputer;
 
 fn write(path: &std::path::Path, text: &str) {
