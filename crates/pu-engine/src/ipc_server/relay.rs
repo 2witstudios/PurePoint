@@ -91,10 +91,18 @@ pub(super) async fn relay(
                 .is_ok();
         }
     };
+    // Which side's certificate a closed session's `CERT_EXPIRED` names.
+    let whose = |response: Response| match route.session.expired_whose() {
+        Some(whose) => response.with_detail(ErrorDetail {
+            whose: Some(whose.to_string()),
+            ..ErrorDetail::default()
+        }),
+        None => response,
+    };
     let (remote_read, mut remote_write, _in_use) = match route.open().await {
         Ok(channel) => channel,
         Err(error) => {
-            return write_response(writer, &detail().fill(error.into_response()))
+            return write_response(writer, &detail().fill(whose(error.into_response())))
                 .await
                 .is_ok();
         }
@@ -155,7 +163,7 @@ pub(super) async fn relay(
                 code.clone(),
                 format!("the session to {member} closed: {code}"),
             );
-            let _ = write_response(writer, &detail().fill(ended)).await;
+            let _ = write_response(writer, &detail().fill(whose(ended))).await;
             answered = false;
         }
         let _ = writer.flush().await;
@@ -411,9 +419,10 @@ impl Detail {
         if code == crate::engine_state::codes::CERT_EXPIRED {
             detail.whose.get_or_insert_with(|| "peer".to_string());
         }
-        // Never a hint from the member: only an admin here may offer one.
+        // Never a hint from the member: only an admin here may offer one,
+        // and only when a grant can allow what was refused.
         detail.grant_hint = None;
-        if code == crate::principal::NOT_GRANTED {
+        if code == crate::principal::NOT_GRANTED && detail.grantable != Some(false) {
             detail.grant_hint = self
                 .admin_me
                 .as_deref()

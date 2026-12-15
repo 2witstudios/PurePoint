@@ -520,19 +520,7 @@ pub fn authorize(
     if granted == Granted::Revoked {
         return Decision::Revoked;
     }
-    let denied = local.deny.iter().any(|deny| {
-        deny.from
-            .as_deref()
-            .is_none_or(|from| matches_from(from, peer))
-            && deny
-                .ops
-                .as_ref()
-                .is_none_or(|ops| ops.iter().any(|o| o == op))
-            && deny
-                .projects
-                .as_ref()
-                .is_none_or(|projects| project.named_by(projects, true))
-    });
+    let denied = denied_locally(local, peer, op, project);
     let allowed = !denied
         && match granted {
             Granted::Revoked => false,
@@ -550,6 +538,29 @@ pub fn authorize(
     } else {
         Decision::NotGranted
     }
+}
+
+/// Whether a deny in this computer's `local.json` refuses `peer` the
+/// operation `op` on `project` (no grant can allow it then).
+pub fn denied_locally(
+    local: &LocalRestrictions,
+    peer: &MemberCert,
+    op: &str,
+    project: ProjectScope<'_>,
+) -> bool {
+    local.deny.iter().any(|deny| {
+        deny.from
+            .as_deref()
+            .is_none_or(|from| matches_from(from, peer))
+            && deny
+                .ops
+                .as_ref()
+                .is_none_or(|ops| ops.iter().any(|o| o == op))
+            && deny
+                .projects
+                .as_ref()
+                .is_none_or(|projects| project.named_by(projects, true))
+    })
 }
 
 /// Whether a refusal may name `project` to `peer` (C43): only when the

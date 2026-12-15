@@ -993,7 +993,10 @@ impl Engine {
         // What a refusal names (C43): the operation, this computer, and the
         // project when the channel resolved one and the caller may see it
         // (review #4: it holds a grant there and no local deny names it).
-        let detail = |grants: Option<&Grants>, me: Option<String>, whose: Option<&str>| {
+        let detail = |grants: Option<&Grants>,
+                      me: Option<String>,
+                      whose: Option<&str>,
+                      refused: Option<(String, bool)>| {
             let project_id = match (&peer.project, grants) {
                 (Some(ResolvedProject::Id(id)), Some(grants))
                     if pu_core::mesh::policy::may_name_project(
@@ -1009,17 +1012,22 @@ impl Engine {
                 }
                 _ => None,
             };
+            let (op, grantable) = match refused {
+                Some((op, grantable)) => (op, (!grantable).then_some(false)),
+                None => (crate::principal::operation_name(request), None),
+            };
             ErrorDetail {
-                op: Some(crate::principal::operation_name(request)),
+                op: Some(op),
                 member_id: me,
                 project_id,
                 grant_hint: None,
                 whose: whose.map(str::to_string),
+                grantable,
             }
         };
         if let Err(refusal) = self.refuse_revoked(principal) {
             let me = self.mesh_identity().ok().map(|id| id.me.member_id);
-            return Err(Box::new(refusal.with_detail(detail(None, me, None))));
+            return Err(Box::new(refusal.with_detail(detail(None, me, None, None))));
         }
         let grants = self.peer_grants();
         // The project matters only to a grant or deny that names projects;
@@ -1037,11 +1045,16 @@ impl Engine {
                 // An expired certificate here is the caller's own: `self`
                 // to the client that reads it (ruling 8).
                 let whose = (denied == crate::principal::Denied::CertExpired).then_some("self");
-                Box::new(
-                    denied
-                        .into_response()
-                        .with_detail(detail(grants.as_ref(), me, whose)),
-                )
+                // Only a missing grant gets a hint (ruling 12).
+                let refused = (denied != crate::principal::Denied::Revoked
+                    && denied != crate::principal::Denied::CertExpired)
+                    .then(|| principal.refusal(request, grants.as_ref(), project.scope()));
+                Box::new(denied.into_response().with_detail(detail(
+                    grants.as_ref(),
+                    me,
+                    whose,
+                    refused,
+                )))
             })
     }
 

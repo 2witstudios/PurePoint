@@ -654,6 +654,19 @@ mod detail {
         assert_eq!(detail.member_id.as_deref(), Some("m-target"));
     }
 
+    /// Ruling 12: a refusal the target says no grant can fix gets no hint.
+    #[test]
+    fn given_a_refusal_no_grant_fixes_should_not_hint() {
+        let sent = ErrorDetail {
+            op: Some("input".into()),
+            grantable: Some(false),
+            ..ErrorDetail::default()
+        };
+        let detail = refused(&side("input", true), "not_granted", Some(sent));
+        assert_eq!(detail.grant_hint, None);
+        assert_eq!(detail.grantable, Some(false));
+    }
+
     #[test]
     fn given_an_operation_no_grant_allows_should_not_hint() {
         let detail = refused(&side("shutdown", true), "not_granted", None);

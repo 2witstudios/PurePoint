@@ -720,15 +720,17 @@ async fn given_a_project_the_caller_may_not_see_should_leave_it_out_of_the_refus
             } => {
                 // Refused by the grants, not for an unreadable policy.
                 assert!(detail.member_id.is_some(), "{code}: {detail:?}");
-                (code, detail.project_id)
+                (code, detail.project_id, detail.grantable)
             }
             other => panic!("{other:?}"),
         }
     };
-    // The default reads cover every project: it may see this one.
-    let (code, named) = refused().await;
+    // The default reads cover every project: it may see this one, and an
+    // `input` grant would allow it.
+    let (code, named, grantable) = refused().await;
     assert_eq!(code, NOT_GRANTED);
     assert_eq!(named.as_deref(), Some(project));
+    assert_eq!(grantable, None);
     pu_core::private_fs::write_private_file(
         &pu_core::mesh::store::mesh_dir(&mesh.home).join("local.json"),
         json!({"deny": [{"from": member, "projects": [project]}]})
@@ -736,7 +738,44 @@ async fn given_a_project_the_caller_may_not_see_should_leave_it_out_of_the_refus
             .as_bytes(),
     )
     .unwrap();
-    let (code, named) = refused().await;
+    let (code, named, grantable) = refused().await;
     assert_eq!(code, NOT_GRANTED);
     assert_eq!(named, None);
+    assert_eq!(grantable, Some(false), "a local deny: no grant helps");
+}
+
+/// Ruling 12 on #545 (code review #4): a refusal names the operation that
+/// was refused, the inner one of a nested request whose wrapper is
+/// granted, and says when no grant can allow it here.
+#[test]
+fn given_a_refusal_should_name_the_refused_operation_and_whether_a_grant_helps() {
+    let nested = request(json!({"type": "nested_worktree", "project_root": "/p",
+        "parent_worktree_id": "wt-1",
+        "request": {"type": "create_worktree", "project_root": "/p"}}));
+    let refusal = |ops: &[&str], request: &Request| {
+        peer().refusal(request, Some(&granted(ops)), ProjectScope::None)
+    };
+    assert_eq!(
+        refusal(&["nested_worktree"], &nested),
+        ("create_worktree".to_string(), true),
+        "the inner request is what was refused"
+    );
+    assert_eq!(
+        refusal(&[], &nested),
+        ("nested_worktree".to_string(), true),
+        "the wrapper itself is not granted"
+    );
+    let pulse = request(pulse());
+    assert_eq!(refusal(&[], &pulse), ("pulse".to_string(), true));
+    // No grant allows an admin request, a request under a local deny, or
+    // anything when the policy can't be read.
+    assert!(!refusal(&[], &request(json!({"type": "shutdown"}))).1);
+    let mut denied = granted(&[]);
+    denied.local.deny.push(pu_core::mesh::policy::Deny {
+        from: Some(PEER.into()),
+        ops: Some(vec!["pulse".into()]),
+        projects: None,
+    });
+    assert!(!peer().refusal(&pulse, Some(&denied), ProjectScope::None).1);
+    assert!(!peer().refusal(&pulse, None, ProjectScope::None).1);
 }

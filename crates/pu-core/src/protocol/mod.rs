@@ -1738,6 +1738,13 @@ pub struct ErrorDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub whose: Option<String>,
+    /// On `not_granted`: `false` when no grant can allow it on that
+    /// computer (a local deny there, a policy it cannot read, another
+    /// mesh's certificate, a request only local clients may call), so no
+    /// grant hint is offered. Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub grantable: Option<bool>,
 }
 
 impl Response {

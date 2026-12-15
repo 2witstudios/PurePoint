@@ -467,6 +467,47 @@ impl Principal {
     }
 }
 
+impl Principal {
+    /// What a refusal of `request` names (C43, ruling 12): the operation
+    /// that was refused (a nested request's inner one when its wrapper is
+    /// allowed), and whether a grant could allow it here (no local deny,
+    /// a readable policy of this mesh, an operation a grant can name).
+    pub fn refusal(
+        &self,
+        request: &Request,
+        grants: Option<&Grants>,
+        project: ProjectScope<'_>,
+    ) -> (String, bool) {
+        let op = operation_name(request);
+        let (Principal::Peer(peer), Some(grants)) = (self, grants) else {
+            return (op, false);
+        };
+        let cert = &peer.cert;
+        if classify(request) != RequestClass::Operation
+            || cert.mesh_id != grants.policy.mesh_id
+            || grants.now >= cert.expires_at
+        {
+            return (op, false);
+        }
+        if let Request::NestedWorktree { request: inner, .. } = request
+            && policy::authorize(
+                &grants.policy,
+                &grants.local,
+                cert,
+                &grants.me,
+                &op,
+                project,
+                grants.now,
+            ) == Decision::Allowed
+        {
+            return self.refusal(inner, Some(grants), project);
+        }
+        let grantable =
+            is_grantable(&op) && !policy::denied_locally(&grants.local, cert, &op, project);
+        (op, grantable)
+    }
+}
+
 /// A request's project as this computer resolved it (owned
 /// [`ProjectScope`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
