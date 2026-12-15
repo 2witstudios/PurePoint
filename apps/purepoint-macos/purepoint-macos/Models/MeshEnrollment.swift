@@ -1,0 +1,561 @@
+import CryptoKit
+import Foundation
+import Security
+
+// The device's side of C46 (MESH-PHONE; plan §9 P5, rulings 20–23): the key it signs with, its
+// join request, the `pu-enroll/1` lines, and the checks it makes against the root its invite pins.
+// The transport lives in Services/MeshEnrollClient.swift. The iPhone and the iPad both compile this.
+
+// MARK: - The device key
+
+/// A P-256 key the device signs with. Ruling 20 decides which key this is after the owner's
+/// Secure Enclave run: the SE key itself (outcome A), or under B2 a keychain TLS key with the SE
+/// key alongside it (see `MeshJoinSigner`). Nothing here creates or stores a key.
+nonisolated protocol MeshDeviceKey: Sendable {
+    /// The uncompressed public point (`04 ‖ X ‖ Y`), as `SecKeyCopyExternalRepresentation` gives it.
+    func publicKeyX963() throws -> Data
+    /// An ECDSA P-256 SHA-256 signature over `message`, ASN.1 DER.
+    func sign(_ message: Data) throws -> Data
+}
+
+/// A `SecKey` as the device key: a Secure Enclave key under outcome A
+/// (`kSecAttrTokenIDSecureEnclave`), signing through Security so the private key never leaves it.
+nonisolated struct MeshSecKeyDeviceKey: MeshDeviceKey, @unchecked Sendable {
+    let privateKey: SecKey
+
+    enum Failure: Error, Equatable { case noPublicKey, notP256, security }
+
+    func publicKeyX963() throws -> Data {
+        guard let publicKey = SecKeyCopyPublicKey(privateKey) else { throw Failure.noPublicKey }
+        var error: Unmanaged<CFError>?
+        guard let point = SecKeyCopyExternalRepresentation(publicKey, &error) as Data? else {
+            throw error?.takeRetainedValue() as Error? ?? Failure.security
+        }
+        guard point.count == 65, point.first == 0x04 else { throw Failure.notP256 }
+        return point
+    }
+
+    func sign(_ message: Data) throws -> Data {
+        var error: Unmanaged<CFError>?
+        guard let signature = SecKeyCreateSignature(privateKey, .ecdsaSignatureMessageX962SHA256, message as CFData, &error)
+        else { throw error?.takeRetainedValue() as Error? ?? Failure.security }
+        return signature as Data
+    }
+}
+
+// MARK: - The join request (C17)
+
+/// A signed `MeshJoinRequest` as the device sends it.
+nonisolated struct MeshSignedJoinRequest: Codable, Equatable, Sendable {
+    /// The device's member ID (`d-…`).
+    let memberID: String
+    /// The SPKI the device certificate must carry: the key the device presents in TLS.
+    let certificateSPKI: Data
+    /// The SPKI the member ID derives from. Under outcome A this is `certificateSPKI`; under B2 it
+    /// is the Secure Enclave key's (ruling 20).
+    let identitySPKI: Data
+    /// `{"request":{…},"sig":"…"}` exactly as sent. A redial resends these bytes unchanged, which
+    /// is how the computer finds the pending entry (ruling 22).
+    let json: Data
+
+    /// What the person compares with the approving computer while the join waits (ruling 28): the
+    /// first 8 characters of the member ID, the same 8 the approval sheet and
+    /// `pu mesh device pending` show.
+    var fingerprint: String { String(memberID.prefix(8)) }
+}
+
+/// Builds the device's signed join request. Outcome A is `MeshKeyJoinSigner`. B2 plugs in its own
+/// signer once its request fields are fixed (the SE SPKI and a second proof, serde-optional on the
+/// computer's side), without changing the enrolment client.
+nonisolated protocol MeshJoinSigner: Sendable {
+    func signedJoinRequest(name: String, issuedAt: Int64, nonce: Data) throws -> MeshSignedJoinRequest
+}
+
+/// Outcome A (ruling 20): one key is the member identity, the TLS key and the request's signer.
+nonisolated struct MeshKeyJoinSigner: MeshJoinSigner {
+    let key: any MeshDeviceKey
+
+    enum Failure: Error, Equatable { case notP256, name(MeshMemberName.Problem) }
+
+    func signedJoinRequest(name: String, issuedAt: Int64, nonce: Data) throws -> MeshSignedJoinRequest {
+        if let problem = MeshMemberName.problem(name) { throw Failure.name(problem) }
+        guard let spki = MeshMemberID.p256SPKI(x963: try key.publicKeyX963()) else { throw Failure.notP256 }
+        let memberID = MeshMemberID.derive(.device, spki: spki)
+        let request: [String: Any] = [
+            "member_id": memberID, "kind": "device", "name": name, "spki_der_b64": spki.base64EncodedString(),
+            "nonce": nonce.base64EncodedString(), "issued_at": NSNumber(value: issuedAt),
+        ]
+        // The signature covers the request's JCS bytes, as pu-core's `MeshJoinRequest::sign` does.
+        let canonical = try MeshJSON.canonical(request)
+        let signature = try key.sign(canonical)
+        var json = Data("{\"request\":".utf8)
+        json += canonical
+        json += Data(",\"sig\":\(MeshJSON.quoted(signature.base64EncodedString()))}".utf8)
+        return MeshSignedJoinRequest(memberID: memberID, certificateSPKI: spki, identitySPKI: spki, json: json)
+    }
+}
+
+// MARK: - The pu-enroll/1 wire
+
+/// The JSON lines of `pu-enroll/1` (C46; the daemon plan §2.3).
+nonisolated enum MeshEnrollWire {
+    static let alpn = "pu-enroll/1"
+
+    /// The redial hint (ruling 32, MESH-ISSUE.65): the first 22 characters of unpadded base64url
+    /// of SHA-256("pu-redial" ‖ 0x00 ‖ token), over the token's 32 decoded bytes. It names the held
+    /// join in the ClientHello without carrying the token; the computer keeps it as `redial_hint`.
+    /// Nil for a token that isn't 32 bytes of base64url (an invite that parsed never has one).
+    static func redialHint(token: String) -> String? {
+        guard let bytes = MeshInvite.tokenBytes(token) else { return nil }
+        let digest = SHA256.hash(data: Data("pu-redial".utf8) + [0x00] + bytes)
+        let base64url = Data(digest).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return String(base64url.prefix(22))
+    }
+
+    /// The second ALPN a redial offers.
+    static func redialALPN(hint: String) -> String { "pu-redial/" + hint }
+    /// The longest line the device reads: an approval carries a signed policy (pu-peer/1's limit).
+    static let maxLine = 1 << 20
+    /// The device's acknowledgement once it has stored an approval (ruling 30). Until it arrives,
+    /// or the pending entry's 24 h run out, the computer keeps the bundle, and a redial (no token)
+    /// gets the same one again.
+    static let receivedLine = Data(#"{"type":"join_received"}"#.utf8 + [0x0A])
+
+    /// What the computer sends.
+    enum Message: Equatable, Sendable {
+        /// The request is held for an admin; re-sent every 30 s as a keep-alive.
+        case pending(memberID: String, expiresAt: Int64)
+        case approved(MeshJoinBundle)
+        case refused(MeshJoinRefusal)
+        case expired
+    }
+
+    enum Failure: Error, Equatable { case notJSON, unknownType(String), missing(String) }
+
+    /// The device's one line: the token on the first dial, none on a redial (ruling 22).
+    static func enrollLine(token: String?, request: MeshSignedJoinRequest) -> Data {
+        var line = Data("{\"type\":\"enroll\",".utf8)
+        if let token { line += Data("\"token\":\(MeshJSON.quoted(token)),".utf8) }
+        line += Data("\"request\":".utf8) + request.json + Data("}\n".utf8)
+        return line
+    }
+
+    static func decode(_ line: Data) throws -> Message {
+        guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { throw Failure.notJSON }
+        func string(_ key: String) throws -> String {
+            guard let value = object[key] as? String else { throw Failure.missing(key) }
+            return value
+        }
+        switch object["type"] as? String {
+        case "join_pending":
+            guard let expiresAt = MeshJSON.integer(object["expires_at"]) else { throw Failure.missing("expires_at") }
+            return .pending(memberID: try string("member_id"), expiresAt: expiresAt)
+        case "join_approved":
+            guard let envelope = object["policy_envelope"] as? [String: Any] else { throw Failure.missing("policy_envelope") }
+            return .approved(MeshJoinBundle(memberCertPEM: try string("member_cert_pem"),
+                                            rootCertPEM: try string("root_cert_pem"),
+                                            policyEnvelope: try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])))
+        case "join_refused":
+            return .refused(MeshJoinRefusal(reason: object["reason"] as? String, onRedial: false))
+        case "join_expired":
+            return .expired
+        case let other:
+            throw Failure.unknownType(other ?? "none")
+        }
+    }
+}
+
+/// Why the computer refused a join (`pu-enroll/1`'s fixed vocabulary, #578).
+nonisolated struct MeshJoinRefusal: Equatable, Sendable {
+    enum Reason: String, Sendable { case malformed, token, proof, time, name, kind, revoked, member, full, refused }
+    /// The reason as sent; nil when the computer gave none.
+    let reason: String?
+    /// The refusal answered a redial (no token), not the dial that spent the token.
+    var onRedial: Bool
+    var known: Reason? { reason.flatMap(Reason.init(rawValue:)) }
+
+    init(reason: String?, onRedial: Bool = false) {
+        self.reason = reason
+        self.onRedial = onRedial
+    }
+
+    /// What the device says. On the dial that carried the token, `token` means the invite was
+    /// spent already: someone else used it, and theirs is the join waiting (ruling 28). On a redial
+    /// it means the computer holds no join for this request any more.
+    var message: String {
+        switch known {
+        case .token where onRedial:
+            "This computer no longer has your request; ask for a new invite."
+        case .token:
+            "Someone else used this invite. On the computer that made it, refuse the other pending join, then make a new invite for this device."
+        case .malformed, .kind: "The computer couldn't read this device's request. Update PurePoint, then try a new invite."
+        case .refused: "An admin refused this device."
+        case .proof: "The computer couldn't verify this device's key. Make a new invite and try again."
+        case .time: "This device's clock is too far from the computer's. Set the date and time automatically, then try again."
+        case .name: "The computer won't accept this device's name. Choose another name and try again."
+        case .revoked: "This device was removed from the mesh. An admin has to make a new invite."
+        case .member: "This device is already in the mesh, or already has a join waiting."
+        case .full: "The computer has too many joins waiting. Try again later."
+        case nil: "The join was refused."
+        }
+    }
+}
+
+/// What an approval carries, before the device has checked it.
+nonisolated struct MeshJoinBundle: Equatable, Sendable {
+    let memberCertPEM: String
+    let rootCertPEM: String
+    /// The `{format, alg, policy, sig}` envelope as JSON.
+    let policyEnvelope: Data
+}
+
+/// A checked approval: what the device stores in its Keychain and opens `pu-device/1` with.
+nonisolated struct MeshEnrollment: Equatable, Sendable {
+    let meshID: String
+    let memberID: String
+    let memberCertDER: Data
+    let rootCertDER: Data
+    /// The verified policy envelope, as received.
+    let policyEnvelope: Data
+    let policyVersion: Int64
+}
+
+// MARK: - Certificates
+
+/// What a mesh member certificate names, once checked against the pinned root (C17, C21).
+nonisolated struct MeshMemberCertificate: Equatable, Sendable {
+    enum Kind: String, Sendable { case computer, device }
+    let memberID: String
+    let kind: Kind
+    let meshID: String
+    /// The serial, lowercase hex of its DER content bytes, as the roster's `cert_serial` holds it.
+    let serial: String
+    let spki: Data
+    let notBefore: Int64
+    let notAfter: Int64
+}
+
+/// Why a certificate or an approval was refused.
+nonisolated enum MeshCertificateFailure: Error, Equatable, Sendable {
+    case malformed
+    /// The chain the computer presented holds no certificate with the invite's root hash.
+    case rootNotPresented
+    /// The root's key doesn't derive the invite's mesh ID.
+    case wrongMesh
+    case notYetValid(seconds: Int64)
+    case expired(seconds: Int64)
+    /// Not signed by the pinned root.
+    case untrusted(String)
+    /// Missing server or client authentication.
+    case usage
+    /// No `pu://<mesh>/<kind>/<id>` binding to this mesh.
+    case notAMember
+    /// The member ID is not derived from the certificate's key.
+    case keyMismatch
+    /// The computer answered with another member's certificate, or a device's.
+    case wrongComputer
+    /// The approval names another device or key.
+    case wrongDevice
+    case policy(String)
+}
+
+nonisolated enum MeshCertificates {
+    /// How long before its `not_before` a session certificate is accepted (C21 A2). Expiry gets none.
+    static let notBeforeLeeway: Int64 = 5 * 60
+
+    /// Check the computer's TLS chain on `pu-enroll/1` against the invite at `now`: the chain must
+    /// hold the root the invite's hash pins, that root must be the invite's mesh, and the leaf must be
+    /// that mesh's certificate for the invite's computer.
+    static func verifyServer(chain: [Data], invite: MeshInvite, now: Int64) -> Result<MeshMemberCertificate, MeshCertificateFailure> {
+        guard let leaf = chain.first else { return .failure(.malformed) }
+        guard let root = chain.first(where: { hexSHA256($0) == invite.rootSHA256 }) else { return .failure(.rootNotPresented) }
+        return verifyRoot(root, meshID: invite.meshID).flatMap { _ in
+            verifySessionMember(root: root, member: leaf, meshID: invite.meshID, now: now)
+        }.flatMap { member in
+            member.kind == .computer && member.memberID == invite.computer ? .success(member) : .failure(.wrongComputer)
+        }
+    }
+
+    /// Check an approval against the invite's pin and the request the device sent (C46 Delivery):
+    /// the root is the pinned one, the certificate is this device's under that root, and the policy
+    /// is signed by it and lists this device with that certificate.
+    static func verifyBundle(_ bundle: MeshJoinBundle, invite: MeshInvite, request: MeshSignedJoinRequest,
+                             now: Int64) -> Result<MeshEnrollment, MeshCertificateFailure> {
+        guard let rootDER = der(pem: bundle.rootCertPEM), let memberDER = der(pem: bundle.memberCertPEM)
+        else { return .failure(.malformed) }
+        guard hexSHA256(rootDER) == invite.rootSHA256 else { return .failure(.rootNotPresented) }
+        let rootSPKI: Data
+        switch verifyRoot(rootDER, meshID: invite.meshID) {
+        case let .success(spki): rootSPKI = spki
+        case let .failure(failure): return .failure(failure)
+        }
+        let member: MeshMemberCertificate
+        // Under B2 the member ID derives from the Secure Enclave key, not the certificate's (ruling 20).
+        let identity = request.identitySPKI == request.certificateSPKI ? nil : request.identitySPKI
+        switch verifySessionMember(root: rootDER, member: memberDER, meshID: invite.meshID, now: now, identitySPKI: identity) {
+        case let .success(checked): member = checked
+        case let .failure(failure): return .failure(failure)
+        }
+        guard member.kind == .device, member.memberID == request.memberID, member.spki == request.certificateSPKI
+        else { return .failure(.wrongDevice) }
+        return verifyPolicy(bundle.policyEnvelope, rootSPKI: rootSPKI, meshID: invite.meshID, member: member).map { version in
+            MeshEnrollment(meshID: invite.meshID, memberID: member.memberID, memberCertDER: memberDER, rootCertDER: rootDER,
+                           policyEnvelope: bundle.policyEnvelope, policyVersion: version)
+        }
+    }
+
+    /// The root's SPKI, when its key derives `meshID`.
+    static func verifyRoot(_ root: Data, meshID: String) -> Result<Data, MeshCertificateFailure> {
+        guard let parsed = X509(der: root) else { return .failure(.malformed) }
+        return MeshMemberID.derive(.mesh, spki: parsed.spki) == meshID ? .success(parsed.spki) : .failure(.wrongMesh)
+    }
+
+    /// `pu_core::mesh::root::verify_session_member`: a certificate up to five minutes before its
+    /// `not_before` is accepted, one at or past its `not_after` never is; then the chain to `root`,
+    /// both EKUs, the `pu://<mesh>/<kind>/<id>` binding, and the member ID derived from the key
+    /// (`identitySPKI` when the ID comes from another key, B2).
+    static func verifySessionMember(root: Data, member: Data, meshID: String, now: Int64,
+                                    identitySPKI: Data? = nil) -> Result<MeshMemberCertificate, MeshCertificateFailure> {
+        guard let cert = X509(der: member), let commonName = cert.commonName, cert.spki.count == 91,
+              MeshMemberID.p256SPKI(x963: cert.spki.suffix(65)) == cert.spki
+        else { return .failure(.malformed) }
+        if now >= cert.notAfter { return .failure(.expired(seconds: now - cert.notAfter)) }
+        if now + notBeforeLeeway < cert.notBefore { return .failure(.notYetValid(seconds: cert.notBefore - now)) }
+        if let failure = chainFailure(member: member, root: root, at: max(now, cert.notBefore)) {
+            return .failure(.untrusted(failure))
+        }
+        guard cert.extendedKeyUsages.contains(serverAuth), cert.extendedKeyUsages.contains(clientAuth) else {
+            return .failure(.usage)
+        }
+        guard let kind = [MeshMemberCertificate.Kind.computer, .device].first(where: {
+            cert.uris.contains("pu://\(meshID)/\($0.rawValue)/\(commonName)")
+        }) else { return .failure(.notAMember) }
+        let prefix: MeshMemberID.Prefix = kind == .computer ? .computer : .device
+        guard MeshMemberID.derive(prefix, spki: identitySPKI ?? cert.spki) == commonName else { return .failure(.keyMismatch) }
+        return .success(MeshMemberCertificate(memberID: commonName, kind: kind, meshID: meshID, serial: cert.serialHex,
+                                              spki: cert.spki, notBefore: cert.notBefore, notAfter: cert.notAfter))
+    }
+
+    /// The policy version, when the envelope is format 1, ES256 and signed by the root over its
+    /// policy's JCS bytes (C19), for this mesh, listing `member` with its certificate and not revoking it.
+    static func verifyPolicy(_ envelope: Data, rootSPKI: Data, meshID: String,
+                             member: MeshMemberCertificate) -> Result<Int64, MeshCertificateFailure> {
+        guard let object = (try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any],
+              MeshJSON.integer(object["format"]) == 1,
+              object["alg"] as? String == "ES256", let policy = object["policy"] as? [String: Any],
+              let sig = (object["sig"] as? String).flatMap({ Data(base64Encoded: $0) })
+        else { return .failure(.policy("malformed envelope")) }
+        guard let bytes = try? MeshJSON.canonical(policy),
+              let key = try? P256.Signing.PublicKey(derRepresentation: rootSPKI),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: sig),
+              key.isValidSignature(signature, for: bytes)
+        else { return .failure(.policy("the signature does not verify")) }
+        guard policy["mesh_id"] as? String == meshID else { return .failure(.policy("another mesh's policy")) }
+        guard let version = MeshJSON.integer(policy["version"]) else {
+            return .failure(.policy("no version"))
+        }
+        // pu-core's `Policy.members` is the roster.
+        let roster = policy["members"] as? [[String: Any]] ?? []
+        guard roster.contains(where: {
+            $0["id"] as? String == member.memberID && $0["kind"] as? String == "device"
+                && $0["cert_serial"] as? String == member.serial
+        }) else { return .failure(.policy("the roster doesn't list this device")) }
+        let revoked = policy["revoked"] as? [[String: Any]] ?? []
+        guard !revoked.contains(where: { $0["id"] as? String == member.memberID || $0["cert_serial"] as? String == member.serial })
+        else { return .failure(.policy("this device is revoked")) }
+        return .success(version)
+    }
+
+    /// The DER of the first `CERTIFICATE` block in `pem`.
+    static func der(pem: String) -> Data? {
+        let lines = pem.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let start = lines.firstIndex(of: "-----BEGIN CERTIFICATE-----"),
+              let end = lines[start...].firstIndex(of: "-----END CERTIFICATE-----")
+        else { return nil }
+        return Data(base64Encoded: lines[(start + 1)..<end].joined())
+    }
+
+    static func hexSHA256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static let serverAuth = "1.3.6.1.5.5.7.3.1"
+    private static let clientAuth = "1.3.6.1.5.5.7.3.2"
+
+    /// Why `member` doesn't chain to `root` alone at `date` (Unix seconds), or nil when it does.
+    private static func chainFailure(member: Data, root: Data, at date: Int64) -> String? {
+        guard let leaf = SecCertificateCreateWithData(nil, member as CFData),
+              let anchor = SecCertificateCreateWithData(nil, root as CFData)
+        else { return "not a certificate" }
+        var trust: SecTrust?
+        guard SecTrustCreateWithCertificates(leaf, SecPolicyCreateBasicX509(), &trust) == errSecSuccess, let trust,
+              SecTrustSetAnchorCertificates(trust, [anchor] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
+              SecTrustSetVerifyDate(trust, Date(timeIntervalSince1970: TimeInterval(date)) as CFDate) == errSecSuccess
+        else { return "trust setup failed" }
+        var error: CFError?
+        return SecTrustEvaluateWithError(trust, &error) ? nil : (error.map { CFErrorCopyDescription($0) as String } ?? "untrusted")
+    }
+}
+
+// MARK: - A minimal X.509 reader
+
+/// The fields of an X.509 certificate the mesh checks; the signature itself is checked by SecTrust.
+nonisolated struct X509 {
+    let serialHex: String
+    let notBefore: Int64
+    let notAfter: Int64
+    let commonName: String?
+    /// The SubjectPublicKeyInfo, whole DER.
+    let spki: Data
+    let uris: [String]
+    let extendedKeyUsages: [String]
+
+    init?(der: Data) {
+        var reader = DERReader(Array(der))
+        guard let certificate = reader.read(tag: 0x30) else { return nil }
+        var cert = DERReader(certificate.body)
+        guard let tbs = cert.read(tag: 0x30) else { return nil }
+        var fields = DERReader(tbs.body)
+        if fields.peek == 0xA0 { _ = fields.read() }  // version
+        guard let serial = fields.read(tag: 0x02), fields.read(tag: 0x30) != nil,  // signature algorithm
+              fields.read(tag: 0x30) != nil,  // issuer
+              let validity = fields.read(tag: 0x30), let subject = fields.read(tag: 0x30),
+              let spki = fields.read(tag: 0x30)
+        else { return nil }
+        var times = DERReader(validity.body)
+        guard let start = times.read().flatMap(Self.time), let end = times.read().flatMap(Self.time) else { return nil }
+        serialHex = serial.body.map { String(format: "%02x", $0) }.joined()
+        notBefore = start
+        notAfter = end
+        self.spki = Data(spki.whole)
+        commonName = Self.commonName(subject.body)
+        var uris: [String] = [], usages: [String] = []
+        while let element = fields.read() {
+            guard element.tag == 0xA3 else { continue }  // extensions
+            var wrapper = DERReader(element.body)
+            guard let list = wrapper.read(tag: 0x30) else { return nil }
+            var extensions = DERReader(list.body)
+            while let ext = extensions.read(tag: 0x30) {
+                var parts = DERReader(ext.body)
+                guard let oid = parts.read(tag: 0x06) else { return nil }
+                if parts.peek == 0x01 { _ = parts.read() }  // critical
+                guard let value = parts.read(tag: 0x04) else { return nil }
+                var inner = DERReader(value.body)
+                switch Self.oid(oid.body) {
+                case "2.5.29.17":  // subjectAltName
+                    guard let names = inner.read(tag: 0x30) else { return nil }
+                    var list = DERReader(names.body)
+                    while let name = list.read() {
+                        // [6] uniformResourceIdentifier; DNS names and the rest are not checked here.
+                        if name.tag == 0x86 { uris.append(String(decoding: name.body, as: UTF8.self)) }
+                    }
+                case "2.5.29.37":  // extKeyUsage
+                    guard let purposes = inner.read(tag: 0x30) else { return nil }
+                    var list = DERReader(purposes.body)
+                    while let purpose = list.read(tag: 0x06) { usages.append(Self.oid(purpose.body)) }
+                default: break
+                }
+            }
+        }
+        self.uris = uris
+        extendedKeyUsages = usages
+    }
+
+    private static func commonName(_ name: [UInt8]) -> String? {
+        var sets = DERReader(name)
+        while let set = sets.read(tag: 0x31) {
+            var attributes = DERReader(set.body)
+            while let attribute = attributes.read(tag: 0x30) {
+                var parts = DERReader(attribute.body)
+                if let oid = parts.read(tag: 0x06), Self.oid(oid.body) == "2.5.4.3", let value = parts.read() {
+                    return String(decoding: value.body, as: UTF8.self)
+                }
+            }
+        }
+        return nil
+    }
+
+    static func oid(_ bytes: [UInt8]) -> String {
+        guard let first = bytes.first else { return "" }
+        var parts = [Int(first) / 40, Int(first) % 40], value = 0
+        for byte in bytes.dropFirst() {
+            // An arc past 2^56 is no OID the mesh checks; refuse it rather than wrap.
+            guard value < 1 << 56 else { return "" }
+            value = (value << 7) | Int(byte & 0x7F)
+            if byte & 0x80 == 0 { parts.append(value); value = 0 }
+        }
+        return parts.map(String.init).joined(separator: ".")
+    }
+
+    /// UTCTime (`YYMMDDHHMMSSZ`, 1950–2049) or GeneralizedTime (`YYYYMMDDHHMMSSZ`), as Unix seconds.
+    private static func time(_ element: DERReader.Element) -> Int64? {
+        // Bytes, not Characters: ASCII digits only, then a `Z`. Unicode digits ("１", "٣", "²")
+        // are refused here rather than read.
+        let bytes = element.body
+        guard bytes.last == UInt8(ascii: "Z") else { return nil }
+        var n = bytes.dropLast().map { Int($0) - 0x30 }
+        guard n.allSatisfy({ (0...9).contains($0) }) else { return nil }
+        switch (element.tag, n.count) {
+        case (0x17, 12): n = (n[0] * 10 + n[1] < 50 ? [2, 0] : [1, 9]) + n  // UTCTime: 1950–2049
+        case (0x18, 14): break
+        default: return nil
+        }
+        func value(_ at: Int, _ count: Int) -> Int { n[at..<(at + count)].reduce(0) { $0 * 10 + $1 } }
+        let (month, day, hour, minute, second) = (value(4, 2), value(6, 2), value(8, 2), value(10, 2), value(12, 2))
+        guard (1...12).contains(month), (1...31).contains(day), hour < 24, minute < 60, second < 60 else { return nil }
+        var components = DateComponents()
+        (components.year, components.month, components.day) = (value(0, 4), month, day)
+        (components.hour, components.minute, components.second) = (hour, minute, second)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
+        // A day past the month's end (31 April) rolls over in `date(from:)`; refuse it instead.
+        guard let date = calendar.date(from: components), calendar.component(.day, from: date) == day,
+              let seconds = Int64(exactly: date.timeIntervalSince1970.rounded())
+        else { return nil }
+        return seconds
+    }
+}
+
+/// Reads DER TLVs (definite lengths only, as DER requires).
+nonisolated struct DERReader {
+    struct Element {
+        let tag: UInt8
+        let body: [UInt8]
+        /// The TLV, tag and length included.
+        let whole: [UInt8]
+    }
+
+    private let bytes: [UInt8]
+    private var offset = 0
+
+    init(_ bytes: [UInt8]) { self.bytes = bytes }
+
+    var peek: UInt8? { offset < bytes.count ? bytes[offset] : nil }
+
+    mutating func read(tag: UInt8) -> Element? {
+        guard peek == tag else { return nil }
+        return read()
+    }
+
+    mutating func read() -> Element? {
+        let start = offset
+        guard offset + 2 <= bytes.count else { return nil }
+        let tag = bytes[offset]
+        var length = Int(bytes[offset + 1])
+        offset += 2
+        if length & 0x80 != 0 {
+            let count = length & 0x7F
+            guard (1...4).contains(count), offset + count <= bytes.count else { return nil }
+            length = bytes[offset..<(offset + count)].reduce(0) { $0 << 8 | Int($1) }
+            offset += count
+        }
+        guard length >= 0, offset + length <= bytes.count else { return nil }
+        let body = Array(bytes[offset..<(offset + length)])
+        offset += length
+        return Element(tag: tag, body: body, whole: Array(bytes[start..<offset]))
+    }
+}
