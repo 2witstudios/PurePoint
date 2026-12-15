@@ -73,7 +73,7 @@ fn device_session(
     let (close, closed) = watch::channel(None);
     let open = engine
         .mesh_device_sessions()
-        .open_now(device.cert, closed, 7);
+        .open_now(device.cert, closed, 7, here());
     (mesh, engine, open, close)
 }
 
@@ -241,7 +241,7 @@ async fn given_32_requests_running_should_tell_the_next_peer_busy() {
     let (_close_other, closed) = watch::channel(None);
     let other = engine
         .mesh_device_sessions()
-        .open_now(bound.cert.clone(), closed, 8);
+        .open_now(bound.cert.clone(), closed, 8, here());
     let shared = engine.mesh_device_sessions().get(&other.id).unwrap();
     assert!(Arc::ptr_eq(&bound.in_flight, &shared.in_flight));
     let running = bound
@@ -399,7 +399,7 @@ async fn given_a_grant_in_one_project_should_answer_any_project_by_it() {
     let (_close, closed) = watch::channel(None);
     let open = engine
         .mesh_device_sessions()
-        .open_now(device.cert, closed, 7);
+        .open_now(device.cert, closed, 7, here());
     let mut client = connect(&engine).await;
     client
         .call(&Request::BindDeviceSession {
@@ -419,4 +419,13 @@ async fn given_a_grant_in_one_project_should_answer_any_project_by_it() {
     assert_eq!(code(&unscoped), Some(NOT_GRANTED), "{unscoped:?}");
     assert!(matches!(anywhere, Response::Ok), "{anywhere:?}");
     assert_eq!(code(&not_held), Some(NOT_GRANTED), "{not_held:?}");
+}
+
+/// A direct session from loopback, opened at 0.
+fn here() -> crate::mesh::device::Where {
+    crate::mesh::device::Where {
+        since: 0,
+        address: "127.0.0.1:1".into(),
+        via_hub: None,
+    }
 }

@@ -1166,10 +1166,13 @@ pub(super) async fn handle_mesh_stream(
     let mut subscription = engine.subscribe_mesh();
     let members = std::mem::take(&mut subscription.snapshot);
     let pending = std::mem::take(&mut subscription.pending);
-    if send(writer, &MeshFrame::Snapshot { members, pending })
-        .await
-        .is_err()
-    {
+    let device_sessions = std::mem::take(&mut subscription.device_sessions);
+    let snapshot = MeshFrame::Snapshot {
+        members,
+        pending,
+        device_sessions,
+    };
+    if send(writer, &snapshot).await.is_err() {
         return false;
     }
     loop {

@@ -393,6 +393,7 @@ impl Engine {
     }
 
     pub fn new() -> Self {
+        let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
         Self {
             machine_identity: std::sync::OnceLock::new(),
             mesh: std::sync::OnceLock::new(),
@@ -400,7 +401,9 @@ impl Engine {
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
-            mesh_device_sessions: Default::default(),
+            mesh_device_sessions: Arc::new(crate::mesh::device::DeviceSessions::telling(
+                mesh_monitor.clone(),
+            )),
             mesh_bridge: Default::default(),
             mesh_routes: Default::default(),
             #[cfg(test)]
@@ -412,7 +415,7 @@ impl Engine {
             mesh_self: std::sync::OnceLock::new(),
             mesh_changed: tokio::sync::watch::channel(0).0,
             mesh_link: Default::default(),
-            mesh_monitor: Default::default(),
+            mesh_monitor,
             mesh_hub_links: Default::default(),
             mesh_splices: Default::default(),
             mesh_link_task: std::sync::OnceLock::new(),

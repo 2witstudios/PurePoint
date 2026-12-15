@@ -556,9 +556,19 @@ fn bound(
             closed,
             mesh_session: 0,
             in_flight: Arc::new(tokio::sync::Semaphore::new(1)),
+            from: here(),
         },
         close,
     )
+}
+
+/// A direct session from loopback, opened at 0.
+fn here() -> crate::mesh::device::Where {
+    crate::mesh::device::Where {
+        since: 0,
+        address: "127.0.0.1:1".into(),
+        via_hub: None,
+    }
 }
 
 /// C45's caps: sixteen devices at once; one already here may open more,
@@ -574,7 +584,7 @@ fn given_sixteen_devices_should_make_room_only_for_those_already_here() {
     for index in 0..DEVICES {
         if index % 2 == 0 {
             let (bound, close) = bound(&format!("d-{index}"));
-            open.push((sessions.open_now(bound.cert, bound.closed, 0), close));
+            open.push((sessions.open_now(bound.cert, bound.closed, 0, here()), close));
         } else {
             held.push(sessions.reserve(&format!("d-{index}")).unwrap());
         }
@@ -665,9 +675,9 @@ fn given_devices_filling_their_pool_should_leave_the_computers_places() {
 fn given_a_closed_session_should_not_be_found() {
     let sessions = Arc::new(crate::mesh::device::DeviceSessions::default());
     let (first, close) = bound("d-a");
-    let first = sessions.open_now(first.cert, first.closed, 0);
+    let first = sessions.open_now(first.cert, first.closed, 0, here());
     let (second, _keep) = bound("d-b");
-    let second = sessions.open_now(second.cert, second.closed, 0);
+    let second = sessions.open_now(second.cert, second.closed, 0, here());
     assert_ne!(first.id, second.id);
 
     close.send_replace(Some("REVOKED".into()));
@@ -871,4 +881,82 @@ fn given_the_shared_b2_vector_should_check_its_proofs_as_it_says() {
     .unwrap();
     assert_eq!(b2.member_id, fixture["b2_member_id"]);
     assert_eq!(b2.se_spki, Some(se_spki));
+}
+
+/// The next device-session list a SubscribeMesh subscriber hears,
+/// skipping probe events and pending lists.
+async fn heard_sessions(
+    subscription: &mut crate::mesh::monitor::Subscription,
+) -> Vec<pu_core::protocol::MeshDeviceSession> {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .expect("a device-session list in time")
+            .expect("the monitor");
+        if let pu_core::protocol::MeshFrame::DeviceSessions { sessions } = frame {
+            return sessions;
+        }
+    }
+}
+
+/// Ruling 33: SubscribeMesh's snapshot lists this computer's device
+/// sessions, and every open or close (a revocation's too) sends the whole
+/// list: `{session, member_id, since, address}`, no `via_hub` direct.
+#[tokio::test]
+async fn given_device_sessions_should_tell_subscribers_each_open_and_close() {
+    let a = MeshComputer::create();
+    bridge_found(&a);
+    let (_listener, address) = listen(&a).await;
+    let mut lines = stub_bridge(&a);
+    let phone = device_of(&a, "phone");
+    let tablet = device_of(&a, "tablet");
+    let mut subscription = a.engine.subscribe_mesh();
+    assert!(subscription.device_sessions.is_empty());
+    let before = unix_now();
+
+    let mut first = connect(&a, address, &phone, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    first.write_all(b"x").await.unwrap();
+    let line = lines.recv().await.unwrap();
+    let heard = heard_sessions(&mut subscription).await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(heard[0].session, line["session"].as_str().unwrap());
+    assert_eq!(heard[0].member_id, phone.member_id);
+    assert_eq!(
+        heard[0].address,
+        first.get_ref().0.local_addr().unwrap().to_string()
+    );
+    assert_eq!(heard[0].via_hub, None);
+    assert!((before..=unix_now()).contains(&heard[0].since), "{heard:?}");
+
+    let mut second = connect(&a, address, &tablet, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    second.write_all(b"x").await.unwrap();
+    lines.recv().await.unwrap();
+    let heard = heard_sessions(&mut subscription).await;
+    let mut members: Vec<&str> = heard.iter().map(|s| s.member_id.as_str()).collect();
+    members.sort_unstable();
+    let mut expected = [phone.member_id.as_str(), tablet.member_id.as_str()];
+    expected.sort_unstable();
+    assert_eq!(members, expected);
+    assert_eq!(
+        a.engine.subscribe_mesh().device_sessions,
+        heard,
+        "a new subscriber's snapshot"
+    );
+
+    a.engine.revoke_now(&phone.member_id);
+    let heard = heard_sessions(&mut subscription).await;
+    let members: Vec<&str> = heard.iter().map(|s| s.member_id.as_str()).collect();
+    assert_eq!(
+        members,
+        [tablet.member_id.as_str()],
+        "the revoked phone's closed"
+    );
+
+    drop(second);
+    assert!(heard_sessions(&mut subscription).await.is_empty());
+    drop(first);
 }

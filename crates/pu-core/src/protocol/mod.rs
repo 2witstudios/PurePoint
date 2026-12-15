@@ -1199,7 +1199,11 @@ pub struct MeshHubStatus {
 /// snapshot of every roster computer but this one; each event replaces
 /// its member's whole entry (no partial merges). The snapshot also carries
 /// the device joins `MeshDevicePending` would list, and `pending` replaces
-/// that whole list on every change to it (Rev 2.8.6 ruling 31).
+/// that whole list on every change to it (Rev 2.8.6 ruling 31). It also
+/// carries the device sessions open on this computer, and
+/// `device_sessions` replaces that whole list on every open or close
+/// (C45, ruling 33). Both lists are absent from an older daemon: read them
+/// as empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1208,11 +1212,37 @@ pub enum MeshFrame {
         members: Vec<MeshMemberState>,
         #[serde(default)]
         pending: Vec<PendingDevice>,
+        #[serde(default)]
+        device_sessions: Vec<MeshDeviceSession>,
     },
     Event(Box<MeshMemberState>),
     Pending {
         pending: Vec<PendingDevice>,
     },
+    DeviceSessions {
+        sessions: Vec<MeshDeviceSession>,
+    },
+}
+
+/// A phone or tablet's `pu-device/1` session open on this computer (C45,
+/// ruling 33). Only this computer's: sessions never travel in peer state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshDeviceSession {
+    /// The session's ID (128 random bits, lowercase hex), as the bridge's
+    /// `device_session` line names it.
+    pub session: String,
+    /// The device, `d-…`.
+    pub member_id: String,
+    /// Unix seconds it opened.
+    pub since: i64,
+    /// The device's `ip:port` as this computer saw it (the hub's, through
+    /// the hub).
+    pub address: String,
+    /// The hub it came through, `m-…`; absent for a direct session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub via_hub: Option<String>,
 }
 
 /// One computer as this daemon last found it (C44). Every field but

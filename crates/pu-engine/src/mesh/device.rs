@@ -77,6 +77,19 @@ pub struct Bound {
     pub mesh_session: u64,
     /// The device's requests in flight, shared by all its sessions.
     pub in_flight: Arc<tokio::sync::Semaphore>,
+    /// Where it is from and since when, for SubscribeMesh (ruling 33).
+    pub from: Where,
+}
+
+/// Where a device session is from (ruling 33).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Where {
+    /// Unix seconds it opened.
+    pub since: i64,
+    /// The device's `ip:port` as this computer saw it.
+    pub address: String,
+    /// The hub it came through.
+    pub via_hub: Option<String>,
 }
 
 /// The device sessions open on this computer, by session ID, and the
@@ -86,6 +99,8 @@ pub struct Bound {
 #[derive(Default)]
 pub struct DeviceSessions {
     live: Mutex<Live>,
+    /// Told the whole list on every open and close (ruling 33).
+    monitor: Option<Arc<super::monitor::Monitor>>,
 }
 
 #[derive(Default)]
@@ -137,6 +152,35 @@ impl NoRoom {
 }
 
 impl DeviceSessions {
+    /// A registry that tells `monitor` (SubscribeMesh) its sessions.
+    pub fn telling(monitor: Arc<super::monitor::Monitor>) -> Self {
+        Self {
+            live: Mutex::default(),
+            monitor: Some(monitor),
+        }
+    }
+
+    /// Tell the monitor the list, under the registry's lock so two changes
+    /// are told in the order they happened.
+    fn tell(&self, live: &Live) {
+        let Some(monitor) = &self.monitor else {
+            return;
+        };
+        let mut sessions: Vec<pu_core::protocol::MeshDeviceSession> = live
+            .open
+            .iter()
+            .map(|(id, bound)| pu_core::protocol::MeshDeviceSession {
+                session: id.clone(),
+                member_id: bound.cert.member_id.clone(),
+                since: bound.from.since,
+                address: bound.from.address.clone(),
+                via_hub: bound.from.via_hub.clone(),
+            })
+            .collect();
+        sessions.sort_by(|a, b| (a.since, &a.session).cmp(&(b.since, &b.session)));
+        monitor.set_device_sessions(sessions);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Live> {
         self.live
             .lock()
@@ -171,6 +215,7 @@ impl DeviceSessions {
         cert: MemberCert,
         closed: watch::Receiver<Option<String>>,
         mesh_session: u64,
+        from: Where,
     ) -> Open {
         let id = new_id();
         let mut live = self.lock();
@@ -192,8 +237,10 @@ impl DeviceSessions {
                 closed,
                 mesh_session,
                 in_flight,
+                from,
             },
         );
+        self.tell(&live);
         Open {
             sessions: self.clone(),
             id,
@@ -207,9 +254,10 @@ impl DeviceSessions {
         cert: MemberCert,
         closed: watch::Receiver<Option<String>>,
         mesh_session: u64,
+        from: Where,
     ) -> Open {
         let reservation = self.reserve(&cert.member_id).expect("room");
-        self.open(reservation, cert, closed, mesh_session)
+        self.open(reservation, cert, closed, mesh_session, from)
     }
 
     /// The session `id` names, while it is open and not told to close.
@@ -258,7 +306,9 @@ pub struct Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
-        self.sessions.lock().open.remove(&self.id);
+        let mut live = self.sessions.lock();
+        live.open.remove(&self.id);
+        self.sessions.tell(&live);
     }
 }
 
@@ -426,10 +476,18 @@ pub(crate) async fn serve<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let open =
-        engine
-            .mesh_device_sessions()
-            .open(reservation, cert.clone(), guard.watch(), guard.id);
+    let from = Where {
+        since: super::unix_now(),
+        address: address.to_string(),
+        via_hub: via_hub.clone(),
+    };
+    let open = engine.mesh_device_sessions().open(
+        reservation,
+        cert.clone(),
+        guard.watch(),
+        guard.id,
+        from,
+    );
     let using = super::bridge::Using::new(engine.clone());
     let ended = serve_open(
         &engine, &mut tls, &cert, address, via_hub, &mut guard, &open,

@@ -1559,6 +1559,20 @@ async fn signed_request(
     )
 }
 
+/// The next `device_sessions` list a SubscribeMesh stream sends (ruling
+/// 33), skipping the other frames.
+async fn device_sessions(stream: &mut Machine) -> Value {
+    loop {
+        let frame = stream
+            .line(Duration::from_secs(10))
+            .await
+            .expect("the mesh stream ended");
+        if frame["type"] == "device_sessions" {
+            return frame["sessions"].clone();
+        }
+    }
+}
+
 /// H's policy in force, on `on` too (applied, unless the hub link brought
 /// it first).
 async fn sync_policy(h: &Daemon, on: &Daemon) {
@@ -1583,7 +1597,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let hub_address = format!("127.0.0.1:{port}");
     let mut h = Daemon::start_with("hotel", &format!("meshPort: {port}\n")).await;
     let mut a = Daemon::start_env("alpha", SETTINGS, &bridge_env()).await;
-    let (_, ids) = mesh(&h, &[&a]).await;
+    let (h_id, ids) = mesh(&h, &[&a]).await;
     let a_id = ids[0].clone();
     let on = h
         .pu(&["mesh", "hub", "on", "--address", &hub_address])
@@ -1603,6 +1617,12 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     assert_eq!(status["devices"]["offered"], true, "{status}");
     let (_dir, _root, agent, _project) = project_with_agent(&a).await;
 
+    // Ruling 33: A's SubscribeMesh lists its device sessions, none yet.
+    let mut watching = Machine::connect(&a.socket).await;
+    let snapshot = watching.send(json!({"type": "subscribe_mesh"})).await;
+    assert_eq!(snapshot["type"], "snapshot", "{snapshot}");
+    assert_eq!(snapshot["device_sessions"], json!([]), "{snapshot}");
+
     // Through the hub: device_hello from A's bridge.
     let tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
         .await
@@ -1621,6 +1641,19 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
             && audit.contains("alpn=pu-device/1 outcome=ok via_hub="),
         "{audit}"
     );
+    let sessions = device_sessions(&mut watching).await;
+    assert_eq!(sessions.as_array().map(Vec::len), Some(1), "{sessions}");
+    assert_eq!(sessions[0]["member_id"], member.as_str(), "{sessions}");
+    assert_eq!(sessions[0]["via_hub"], h_id.as_str(), "{sessions}");
+    let session = sessions[0]["session"].as_str().unwrap().to_string();
+    assert_eq!(session.len(), 32);
+    let mut later = Machine::connect(&a.socket).await;
+    let snapshot = later.send(json!({"type": "subscribe_mesh"})).await;
+    assert_eq!(
+        snapshot["device_sessions"], sessions,
+        "a new subscriber's snapshot"
+    );
+    drop(later);
 
     // View: the bridge shows what A's grants allow (it asks A), so the
     // terminal opens but a key is refused before it reaches A.
@@ -1775,6 +1808,15 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         }
     };
     assert!(ended < Duration::from_secs(1), "closed after {ended:?}");
+    // Lists from the sessions since (the 403 one) may come first.
+    let left = loop {
+        let sessions = device_sessions(&mut watching).await;
+        let listed = sessions.as_array().unwrap().iter();
+        if !listed.clone().any(|row| row["session"] == session.as_str()) {
+            break sessions;
+        }
+    };
+    assert_eq!(left, json!([]), "the revoked session left A's list");
     let refused = phone::refusal(&me, &hub_address, &a_id, b"pu-device/1").await;
     assert_ne!(refused, "data", "no session for a revoked device");
     until(
