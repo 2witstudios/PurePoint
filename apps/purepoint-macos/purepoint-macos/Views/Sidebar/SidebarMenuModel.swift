@@ -49,10 +49,28 @@ extension SidebarMenuAction {
     }
 }
 
-/// One line of a sidebar menu.
+/// One line of a sidebar menu. `help` says why a disabled action is off (its tooltip).
 enum SidebarMenuEntry: Equatable {
-    case action(String, SidebarMenuAction, isEnabled: Bool = true)
+    case action(String, SidebarMenuAction, isEnabled: Bool = true, help: String? = nil)
     case separator
+}
+
+extension SidebarMenuAction {
+    /// The mesh grant check an action needs on a mesh computer (C43), nil for one the daemon
+    /// doesn't carry out there. Open at is checked on the computer it clones onto.
+    var meshAction: MeshGrants.Action? {
+        switch self {
+        case .renameWorkspace: .renameAgent
+        case .killWorkspace, .killWorktreeAgents, .killAllProjectAgents: .killAgent
+        case .deleteWorktree(let localOnly): localOnly ? .deleteWorktreeLocal : .deleteWorktree
+        case .removeProject: .removeProject
+        case .publishProject: .publishProject
+        case .openAt: .cloneProject
+        case .connectMachine, .disconnectMachine, .startDaemon, .showHiddenProjects, .dismissMachineError,
+            .showConnectionLog, .removeMachine, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
+            nil
+        }
+    }
 }
 
 @MainActor
@@ -74,7 +92,23 @@ enum SidebarMenus {
             guard location.health == .disconnected else { return unreachableEntries }
             return [.action("Connect \(location.name)", .connectMachine)] + unreachableEntries
         }
-        return node.owner?.isProvisional == true ? awaitingDaemon(entries) : entries
+        let gated = meshGated(entries, project: node.owner)
+        return node.owner?.isProvisional == true ? awaitingDaemon(gated) : gated
+    }
+
+    /// `entries` with each action the mesh computer's effective grants don't allow greyed, saying
+    /// why (C43 "Before acting"): a hint, so nothing is greyed while the grants aren't known.
+    static func meshGated(_ entries: [SidebarMenuEntry], project: ProjectState?) -> [SidebarMenuEntry] {
+        guard let project, let machine = project.appState?.machine(for: project), machine.machine.isMesh else {
+            return entries
+        }
+        return entries.map { entry in
+            // Open at is checked on the computer it clones onto (`openAtEntries`).
+            guard case .action(let title, let action, _, _) = entry, let mesh = action.meshAction,
+                mesh != .cloneProject, let refusal = machine.meshGate(mesh, project: project)
+            else { return entry }
+            return .action(title, action, isEnabled: false, help: refusal.title + ". " + refusal.message)
+        }
     }
 
     /// `entries` for a row whose computer cannot be reached: every action its daemon carries
@@ -90,7 +124,7 @@ enum SidebarMenus {
     private static func projectGroupMenu(_ group: ProjectGroup, shown: [String]) -> [SidebarMenuEntry] {
         var entries: [SidebarMenuEntry] = []
         if let checkout = group.publishableCheckout {
-            let publish: [SidebarMenuEntry] = [publishEntry]
+            let publish = meshGated([publishEntry], project: checkout.project)
             if let reason = checkout.location.unreachableReason {
                 entries = unreachable(publish, reason: reason)
             } else {
@@ -118,8 +152,15 @@ enum SidebarMenus {
     /// "Open at <computer>…" for each computer the project can be cloned onto (MESH-PROJ.4).
     static func openAtEntries(_ group: ProjectGroup) -> [SidebarMenuEntry] {
         guard let appState = group.checkouts.lazy.compactMap(\.project.appState).first else { return [] }
-        return group.openAtLocations(among: appState.openAtComputers).map {
-            .action("Open at \($0.name)\u{2026}", .openAt(machineId: $0.machineId))
+        return group.openAtLocations(among: appState.openAtComputers).map { location in
+            let title = "Open at \(location.name)\u{2026}"
+            // Cloning needs `clone_project` on the computer it lands on (C43).
+            guard let target = location.machineId.flatMap({ id in appState.machines.first { $0.machine.id == id } }),
+                let refusal = target.meshGate(.cloneProject, project: nil)
+            else { return .action(title, .openAt(machineId: location.machineId)) }
+            return .action(
+                title, .openAt(machineId: location.machineId), isEnabled: false,
+                help: refusal.title + ". " + refusal.message)
         }
     }
 
@@ -127,8 +168,8 @@ enum SidebarMenus {
     /// every action the daemon carries out is shown, but disabled until it does.
     static func awaitingDaemon(_ entries: [SidebarMenuEntry]) -> [SidebarMenuEntry] {
         entries.map { entry in
-            guard case .action(let title, let action, _) = entry, action.needsLiveDaemon else { return entry }
-            return .action(title, action, isEnabled: false)
+            guard case .action(let title, let action, _, let help) = entry, action.needsLiveDaemon else { return entry }
+            return .action(title, action, isEnabled: false, help: help)
         }
     }
 

@@ -3,7 +3,7 @@
 // RemoteFolderPicker+iOS.swift), which the Windows Open Remote Project picker uses too.
 
 import type { Request, Response } from '../protocol';
-import { refusalMessage } from '../model/meshMachines';
+import { type DaemonRefusal, refusalMessage } from '../model/meshMachines';
 import { projectKey, projectKeyId } from '../model/projectKey';
 import { isDaemonRunning } from '../model/sidebarItem';
 import type { DaemonRequester } from '../services/daemonConnection';
@@ -13,8 +13,12 @@ import type { MachineConnectionState } from '../model/sidebarItem';
 
 /** A project action the machine's daemon refused, with its message. */
 export class MachineOpenProjectError extends Error {
-  constructor(message: string) {
+  /** The daemon's refusal, when it sent one (Grant… on a refusal, ruling 17). */
+  readonly refusal: DaemonRefusal | null;
+
+  constructor(message: string, refusal: DaemonRefusal | null = null) {
     super(message);
+    this.refusal = refusal;
     this.name = 'MachineOpenProjectError';
   }
 }
@@ -92,6 +96,7 @@ export async function openMachineProject(
       }
       throw new MachineOpenProjectError(
         refusalMessage(response, machine.machine.name, sharedMeshFollower().roster),
+        response,
       );
     }
     throw new MachineOpenProjectError(`${machine.machine.name} did not register ${root}.`);
@@ -124,6 +129,7 @@ export async function removeMachineProject(
   if (response.type === 'error') {
     throw new MachineOpenProjectError(
       refusalMessage(response, machine.machine.name, sharedMeshFollower().roster),
+      response,
     );
   }
   if (response.type !== 'project_removed') {

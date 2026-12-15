@@ -50,7 +50,7 @@ struct SidebarMenuModelTests {
     private func titles(_ entries: [SidebarMenuEntry]) -> [String] {
         entries.map {
             switch $0 {
-            case .action(let title, _, _): title
+            case .action(let title, _, _, _): title
             case .separator: "-"
             }
         }

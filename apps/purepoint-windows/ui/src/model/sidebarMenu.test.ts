@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { adoptingWorkspace, worktreeContainer } from './workspace.ts';
 import { makeMachine, makeProject } from './sidebarFixtures.ts';
+import { ONLINE } from './projectGroup.ts';
 import type { SidebarNode } from './sidebarItem.ts';
 import { buildSidebarTree, projectDrop } from './sidebarOutline.ts';
 import {
@@ -195,5 +196,73 @@ describe('SidebarMenuModelTests', () => {
         ' Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept.',
       confirmTitle: 'Remove',
     });
+  });
+});
+
+describe('mesh grant greying in the menus (C43 "Before acting")', () => {
+  const gate = { title: 'Not allowed on studio', message: 'kill needs a grant from an admin.' };
+
+  it('given a mesh computer whose grants lack an op, should disable its entries and say why', () => {
+    const project = makeProject('/tmp/menus-mesh', { worktreeCount: 1 });
+    const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
+    const machine = makeMachine('m');
+    const nodes = buildSidebarTree([project], [machine], { [project.projectId]: [single] });
+    const machineId = 'm-studio';
+    const checkoutRow = {
+      ...row(row(nodes[0]).children[0]),
+      location: { machineId, name: 'studio', health: ONLINE },
+    };
+    const asked: [string, string, string | null][] = [];
+    const entries = contextMenu(checkoutRow, {
+      meshActionGate: (id, action, projectKey) => {
+        asked.push([id, action, projectKey]);
+        return action === 'killAgent' ? gate : null;
+      },
+    });
+    const kill = entries.find((entry) => entry.type === 'action' && entry.title.startsWith('Kill'));
+    expect(kill).toMatchObject({
+      isEnabled: false,
+      tooltip: 'Not allowed on studio. kill needs a grant from an admin.',
+    });
+    const remove = entries.find(
+      (entry) => entry.type === 'action' && entry.title.startsWith('Remove from'),
+    );
+    expect(remove).toMatchObject({ isEnabled: true });
+    expect(remove).not.toHaveProperty('tooltip');
+    expect(asked).toContainEqual([machineId, 'killAgent', project.projectId]);
+    expect(asked).toContainEqual([machineId, 'removeProject', project.projectId]);
+    // Hiding is this device's choice: never asked.
+    expect(asked.map(([, action]) => action)).not.toContain('hideProject');
+  });
+
+  it('given no gate (an SSH machine, or grants not known), should leave every entry as it was', () => {
+    const project = makeProject('/tmp/menus-ssh', { worktreeCount: 1 });
+    const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
+    const nodes = buildSidebarTree([project], [makeMachine('m')], {
+      [project.projectId]: [single],
+    });
+    const checkoutRow = row(row(nodes[0]).children[0]);
+    expect(contextMenu(checkoutRow, { meshActionGate: () => null })).toEqual(
+      contextMenu(checkoutRow),
+    );
+  });
+
+  it('given Open at a mesh computer, should ask about cloning on that computer, not the project’s', () => {
+    const project = makeProject('/tmp/menus-openat', { worktreeCount: 1, machineId: null });
+    const nodes = buildSidebarTree([project], [], {});
+    const groupRow = row(nodes[0]);
+    const asked: [string, string, string | null][] = [];
+    const entries = contextMenu(groupRow, {
+      openAtTargets: () => [{ machineId: 'm-studio', name: 'studio' }],
+      meshActionGate: (id, action, projectKey) => {
+        asked.push([id, action, projectKey]);
+        return {
+          title: 'Not allowed on studio',
+          message: 'clone_project needs a grant from an admin.',
+        };
+      },
+    });
+    expect(asked).toEqual([['m-studio', 'cloneProject', null]]);
+    expect(entries[0]).toMatchObject({ title: 'Open at studio…', isEnabled: false });
   });
 });
