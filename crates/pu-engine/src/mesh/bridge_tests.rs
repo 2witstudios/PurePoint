@@ -142,7 +142,8 @@ async fn given_a_wanted_bridge_should_start_it_once_and_stop_it_when_idle() {
     );
 }
 
-/// R21: a session open keeps the bridge running past the idle time.
+/// R21: a session still open (one of two closed) keeps the bridge running
+/// past the idle time.
 #[cfg(unix)]
 #[tokio::test]
 async fn given_an_open_session_should_keep_the_bridge_running() {
@@ -157,6 +158,8 @@ async fn given_an_open_session_should_keep_the_bridge_running() {
     let bridge = a.engine.mesh_bridge();
     bridge.wanted(&a.engine);
     bridge.session_opened();
+    bridge.session_opened();
+    bridge.session_closed();
 
     tokio::time::sleep(super::idle_after() * 3).await;
 

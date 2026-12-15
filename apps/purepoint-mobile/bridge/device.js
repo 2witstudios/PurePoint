@@ -20,6 +20,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { deviceDaemons } from "./daemon.js";
 import { terminalConnection, terminalOperation } from "./terminals.js";
 import { watchAppLifetime } from "./app-lifetime.js";
+import { daemonEndpoint } from "./pipe-name.js";
 
 /** Wire versions this bridge speaks to devices. */
 export const DEVICE_VERSIONS = [1];
@@ -123,9 +124,12 @@ export async function serveDevice({
   hostName = os.hostname(),
   connection = terminalConnection,
 }) {
-  if (await listening(socketPath))
+  // Windows: the pipe the daemon's transport names from this path
+  // (WINAPP-003); the daemon checks its owner on connect.
+  const endpoint = daemonEndpoint(socketPath);
+  if (await listening(endpoint))
     throw new Error("Another bridge already takes device sessions here.");
-  fs.rmSync(socketPath, { force: true });
+  if (process.platform !== "win32") fs.rmSync(socketPath, { force: true });
   const sessions = new WeakMap();
   const devices = new WeakMap();
   const server = http.createServer((req, res) => {
@@ -225,7 +229,7 @@ export async function serveDevice({
   });
   await new Promise((resolve, reject) => {
     listener.once("error", reject);
-    listener.listen(socketPath, () => resolve(null));
+    listener.listen(endpoint, () => resolve(null));
   });
   if (process.platform !== "win32") fs.chmodSync(socketPath, 0o600);
   return {
