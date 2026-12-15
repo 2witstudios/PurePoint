@@ -94,3 +94,35 @@ fn given_a_new_invite_should_carry_a_43_character_token_and_pass_its_own_check()
     assert!(order.is_sorted(), "C46's order: {encoded}");
     assert_eq!(Invite::parse(&encoded, 1_000).unwrap(), invite);
 }
+
+const REDIAL: &str = include_str!("../../../../docs/reference/fixtures/mesh-invite/redial.json");
+
+/// Rev 2.8.6 ruling 32: the redial hint against the shared vectors.
+#[test]
+fn given_the_fixture_tokens_should_give_each_its_redial_hint() {
+    let fixture: Value = serde_json::from_str(REDIAL).unwrap();
+    let hinted = cases(&fixture, "cases");
+    assert!(!hinted.is_empty());
+    for case in hinted {
+        let token = case["token"].as_str().unwrap();
+        let hint = redial_hint(token);
+        assert_eq!(hint.as_deref(), case["hint"].as_str(), "{}", case["name"]);
+        let alpn = case["alpn"].as_str().unwrap();
+        assert_eq!(
+            redial_hint_of_alpn(alpn.as_bytes()),
+            hint.as_deref(),
+            "{}",
+            case["name"]
+        );
+    }
+    for case in cases(&fixture, "refused") {
+        assert_eq!(
+            redial_hint(case["token"].as_str().unwrap()),
+            None,
+            "{}",
+            case["name"]
+        );
+    }
+    assert_eq!(redial_hint_of_alpn(b"pu-redial/short"), None);
+    assert_eq!(redial_hint_of_alpn(b"pu-enroll/1"), None);
+}

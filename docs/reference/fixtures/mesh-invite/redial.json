@@ -1,0 +1,37 @@
+{
+  "about": "The redial hint (C46, Rev 2.8.6 ruling 32, MESH-ISSUE.65). A device redialling pu-enroll/1 with no token offers ALPN [\"pu-enroll/1\", \"pu-redial/<hint>\"], in that order, where hint is the first 22 characters of unpadded base64url(SHA-256(\"pu-redial\" || 0x00 || token)) and token is the invite token's 32 decoded bytes (not its base64url text). The computer stores the hint with the held join and offers pu-enroll/1 to a redial only for a held join's hint (or while an invite is live), and the redial must carry the hint of the join it reaches. Loaded by pu-core (crates/pu-core/src/mesh/invite_tests.rs) and the iPhone and iPad apps. `refused` tokens are not 32 bytes of unpadded base64url and have no hint.",
+  "cases": [
+    {
+      "name": "all zero bytes",
+      "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "hint": "Q3evLlANdtas9gg9VmvFCY",
+      "alpn": "pu-redial/Q3evLlANdtas9gg9VmvFCY"
+    },
+    {
+      "name": "bytes 0 to 31",
+      "token": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "hint": "fbMSn6hhJ3b_D3rMA-8vJ7",
+      "alpn": "pu-redial/fbMSn6hhJ3b_D3rMA-8vJ7"
+    },
+    {
+      "name": "all 0xff bytes",
+      "token": "__________________________________________8",
+      "hint": "HMLPXzBvMsP6R-Q5uCDXSc",
+      "alpn": "pu-redial/HMLPXzBvMsP6R-Q5uCDXSc"
+    }
+  ],
+  "refused": [
+    {
+      "name": "the text tok",
+      "token": "tok"
+    },
+    {
+      "name": "31 bytes",
+      "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "name": "padded",
+      "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }
+  ]
+}

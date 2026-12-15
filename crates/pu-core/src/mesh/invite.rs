@@ -125,6 +125,37 @@ pub fn new_token() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// The ALPN a tokenless redial offers after `pu-enroll/1`, followed by
+/// its [`redial_hint`] (Rev 2.8.6 ruling 32).
+pub const REDIAL_ALPN_PREFIX: &str = "pu-redial/";
+/// A redial hint's length in characters.
+pub const REDIAL_HINT_LEN: usize = 22;
+
+/// The hint a device's tokenless redial names its held join by (ruling 32):
+/// the first 22 characters of unpadded base64url(SHA-256("pu-redial" ‖ 0x00
+/// ‖ token)), over the token's 32 decoded bytes. `None` for a token that
+/// isn't 32 bytes of unpadded base64url. Shared vectors:
+/// `docs/reference/fixtures/mesh-invite/redial.json`.
+pub fn redial_hint(token: &str) -> Option<String> {
+    use sha2::Digest as _;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token)
+        .ok()
+        .filter(|bytes| bytes.len() == TOKEN_BYTES)?;
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"pu-redial\0");
+    hash.update(&bytes);
+    let mut hint = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash.finalize());
+    hint.truncate(REDIAL_HINT_LEN);
+    Some(hint)
+}
+
+/// The hint in a redial's second ALPN, `pu-redial/<hint>`, if it is one.
+pub fn redial_hint_of_alpn(alpn: &[u8]) -> Option<&str> {
+    let hint = std::str::from_utf8(alpn.strip_prefix(REDIAL_ALPN_PREFIX.as_bytes())?).ok()?;
+    (hint.len() == REDIAL_HINT_LEN).then_some(hint)
+}
+
 /// `root_sha256` for a root certificate's DER.
 pub fn root_sha256(root_der: &[u8]) -> String {
     use sha2::Digest as _;

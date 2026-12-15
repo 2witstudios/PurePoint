@@ -39,6 +39,12 @@ pub struct PendingJoin {
     /// Set once an admin decided; the entry then waits for the device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<PendingOutcome>,
+    /// What the device's tokenless redial names this join by in its
+    /// ClientHello (`pu_core::mesh::invite::redial_hint` of the token it
+    /// spent; Rev 2.8.6 ruling 32). Absent from an entry held before
+    /// ruling 32: that one is reached only while an invite is live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redial_hint: Option<String>,
 }
 
 /// What an admin decided.
@@ -61,6 +67,7 @@ impl PendingJoin {
             expires_at: now + PENDING_TTL,
             via: via.to_string(),
             outcome: None,
+            redial_hint: None,
         }
     }
 
