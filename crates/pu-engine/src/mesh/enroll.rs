@@ -175,10 +175,10 @@ pub struct Enrolment {
     /// Joins this admin is deciding now: one decision at a time per join
     /// (#578 code review 2).
     deciding: Arc<Mutex<std::collections::HashSet<String>>>,
-    /// The joins held here (member → expiry), open or decided: while there
-    /// is one, `pu-enroll/1` stays offered for its redial. Kept in memory so
-    /// the edge reads no disk.
-    held: Mutex<HashMap<String, i64>>,
+    /// The joins held here (member → expiry and redial hint), open or
+    /// decided: `pu-enroll/1` is offered to a redial naming one's hint
+    /// (ruling 32). Kept in memory so the edge reads no disk.
+    held: Mutex<HashMap<String, (i64, Option<String>)>>,
     /// The one live long poll per held join: a newer session for the same
     /// join ends the older (C48: long polls are bounded by held joins).
     polls: Mutex<HashMap<String, (u64, Arc<tokio::sync::Notify>)>>,
@@ -205,6 +205,15 @@ impl Default for Enrolment {
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes).into()
+}
+
+/// Two redial hints equal, in constant time for equal lengths (ruling 32).
+fn same_hint(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 /// Equal in constant time (both are fixed-length hashes).
@@ -234,15 +243,31 @@ impl Enrolment {
             .is_some_and(|invite| now < invite.expires_at)
     }
 
-    /// Whether `pu-enroll/1` is offered at `now`: while an invite lives, or
-    /// while a join is held here, for its token-less redial (ruling 22).
-    pub fn offered(&self, now: i64) -> bool {
-        self.invite_live(now) || lock(&self.held).values().any(|until| *until > now)
+    /// Whether `pu-enroll/1` is offered at `now` to a ClientHello naming
+    /// `hint` (ruling 32): while an invite lives, or to a token-less redial
+    /// whose hint is a join's held here (ruling 22). Nobody else learns
+    /// the computer's certificates or that a join is waiting.
+    pub fn offered(&self, now: i64, hint: Option<&str>) -> bool {
+        self.invite_live(now)
+            || hint.is_some_and(|hint| {
+                lock(&self.held).values().any(|(until, held)| {
+                    *until > now && held.as_deref().is_some_and(|held| same_hint(held, hint))
+                })
+            })
     }
 
-    /// A join held here until `expires_at`.
-    pub fn hold(&self, member_id: &str, expires_at: i64) {
-        lock(&self.held).insert(member_id.to_string(), expires_at);
+    /// Whether any join is held here at `now`.
+    #[cfg(test)]
+    pub fn holding(&self, now: i64) -> bool {
+        lock(&self.held).values().any(|(until, _)| *until > now)
+    }
+
+    /// A join held here until `expires_at`, redialled by `hint`.
+    pub fn hold(&self, member_id: &str, expires_at: i64, hint: Option<&str>) {
+        lock(&self.held).insert(
+            member_id.to_string(),
+            (expires_at, hint.map(str::to_string)),
+        );
     }
 
     /// A held join is gone (confirmed, or swept).
@@ -250,9 +275,13 @@ impl Enrolment {
         lock(&self.held).remove(member_id);
     }
 
-    /// The joins held, as the store has them (daemon start, the sweep).
-    pub fn set_held(&self, held: impl IntoIterator<Item = (String, i64)>) {
-        *lock(&self.held) = held.into_iter().collect();
+    /// The joins held, as the store has them (daemon start, the sweep):
+    /// member, expiry and redial hint.
+    pub fn set_held(&self, held: impl IntoIterator<Item = (String, i64, Option<String>)>) {
+        *lock(&self.held) = held
+            .into_iter()
+            .map(|(member, until, hint)| (member, (until, hint)))
+            .collect();
     }
 
     /// Start the one long poll for `member_id`, ending any older one.
@@ -478,6 +507,7 @@ pub(crate) async fn serve<S>(
     address: SocketAddr,
     via_hub: Option<String>,
     slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    hint: Option<String>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -512,7 +542,7 @@ pub(crate) async fn serve<S>(
         let _ = send(&mut write, &refuse(Reason::Malformed)).await;
         return;
     };
-    let admitted = admit(&engine, token.as_deref(), &request);
+    let admitted = admit(&engine, token.as_deref(), hint.as_deref(), &request);
     drop(slot);
     let entry = match admitted {
         Ok(entry) => entry,
@@ -573,10 +603,12 @@ async fn received<R: AsyncRead + Unpin>(read: &mut BufReader<R>) -> bool {
 }
 
 /// The checks before a join is held (C46, rulings 4 and 22): the entry, or
-/// the member (when known) and why not.
+/// the member (when known) and why not. `hint` is the redial hint the
+/// ClientHello named (ruling 32): a redial reaches only the join it names.
 fn admit(
     engine: &Engine,
     token: Option<&str>,
+    hint: Option<&str>,
     request: &serde_json::Value,
 ) -> Result<PendingJoin, (String, Reason)> {
     let now = super::unix_now();
@@ -598,13 +630,22 @@ fn admit(
                 return refused(&member, Reason::Token);
             }
         }
-        // A redial: only to the entry holding exactly this request.
+        // A redial: only to the entry holding exactly this request, named
+        // by its hint (an entry from before ruling 32 has none, and is
+        // reached only while an invite is live, with none named).
         None => {
+            let named = |entry: &PendingJoin| match (entry.redial_hint.as_deref(), hint) {
+                (Some(held), Some(hint)) => same_hint(held, hint),
+                (None, None) => true,
+                _ => false,
+            };
             return match store.pending_get(&member, now) {
-                Ok(Some(entry)) if entry.request_json == canonical => {
-                    engine
-                        .mesh_enrolment()
-                        .hold(&entry.member_id, entry.expires_at);
+                Ok(Some(entry)) if entry.request_json == canonical && named(&entry) => {
+                    engine.mesh_enrolment().hold(
+                        &entry.member_id,
+                        entry.expires_at,
+                        entry.redial_hint.as_deref(),
+                    );
                     Ok(entry)
                 }
                 _ => refused(&member, Reason::Token),
@@ -643,13 +684,17 @@ fn admit(
     let Ok(identity) = engine.mesh_identity() else {
         return refused(&member, Reason::Token);
     };
-    let entry = PendingJoin::new(canonical, &signed, &identity.me.member_id, now);
+    let mut entry = PendingJoin::new(canonical, &signed, &identity.me.member_id, now);
+    // What its redial will name it by (ruling 32).
+    entry.redial_hint = token.and_then(pu_core::mesh::invite::redial_hint);
     match store.pending_add(&entry, now) {
         Ok(Ok(())) => {
             // Offered for its redial from now on (ruling 22).
-            engine
-                .mesh_enrolment()
-                .hold(&entry.member_id, entry.expires_at);
+            engine.mesh_enrolment().hold(
+                &entry.member_id,
+                entry.expires_at,
+                entry.redial_hint.as_deref(),
+            );
             // A new join for `SubscribeMesh` (ruling 31).
             engine.mesh_pending_changed();
             Ok(entry)
@@ -765,6 +810,22 @@ pub(crate) fn announce(engine: &Arc<Engine>, entry: &PendingJoin) {
 /// an admin that was away when a join arrived still hears of it.
 pub const UPKEEP: Duration = Duration::from_secs(5 * 60);
 
+/// Sweep expired joins and take the held ones, with their redial hints,
+/// from the store (ruling 32).
+pub(crate) fn sweep(engine: &Engine) {
+    let Some(store) = engine.mesh_store_if_any() else {
+        return;
+    };
+    let now = super::unix_now();
+    let _ = store.pending_sweep(now);
+    if let Ok(held) = store.pending_held(now) {
+        engine.mesh_enrolment().set_held(
+            held.into_iter()
+                .map(|e| (e.member_id, e.expires_at, e.redial_hint)),
+        );
+    }
+}
+
 /// Sweep expired joins and announce the open ones again, every
 /// [`UPKEEP`], for the engine's life. A join expiring between ticks leaves
 /// `SubscribeMesh`'s list as it expires (ruling 31).
@@ -794,15 +855,7 @@ pub(crate) async fn upkeep(engine: std::sync::Weak<Engine>) {
         let Some(engine) = engine.upgrade() else {
             return;
         };
-        if let Some(store) = engine.mesh_store_if_any() {
-            let now = super::unix_now();
-            let _ = store.pending_sweep(now);
-            if let Ok(held) = store.pending_held(now) {
-                engine
-                    .mesh_enrolment()
-                    .set_held(held.into_iter().map(|e| (e.member_id, e.expires_at)));
-            }
-        }
+        sweep(&engine);
         engine.mesh_pending_changed();
         engine.announce_held_joins();
     }

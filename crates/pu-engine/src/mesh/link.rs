@@ -41,7 +41,7 @@ pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-pu-splice";
 /// The link's features: presence, policy hand-on, dial-back.
 pub const FEATURES: &[&str] = &["presence", "policy_push", "dial_back", "join_pending"];
 /// How long a link stands before held joins are announced on it.
-const ANNOUNCE_AFTER: Duration = Duration::from_secs(2);
+pub(super) const ANNOUNCE_AFTER: Duration = Duration::from_secs(2);
 /// Reported edge addresses kept per member (C36).
 pub const MAX_ADDRESSES: usize = 8;
 /// Waiting for the other side's `hub_hello`.

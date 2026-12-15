@@ -95,6 +95,23 @@ impl Raw {
         write_json(&mut self.write, control).await.unwrap();
     }
 
+    /// Sends a line the refusal must never read: once it has read all it
+    /// takes, it closes the session, so this write may find the session
+    /// already ended (MESH-ISSUE.66). Either way the line goes unread.
+    async fn send_past_the_end(&mut self, control: &Control) {
+        if let Err(error) = write_json(&mut self.write, control).await {
+            // The session ended (ConnectionAborted), or the channel closed
+            // under it (BrokenPipe): the mux writer's two kinds of "closed".
+            assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::BrokenPipe
+                ),
+                "only the session's end may refuse the write: {error}"
+            );
+        }
+    }
+
     /// Whether the refuser closes the session within `wait`.
     async fn closed(&mut self, wait: Duration) -> bool {
         let drained = async { while self.lines.recv().await.is_some() {} };
@@ -500,7 +517,8 @@ async fn given_a_second_policy_on_a_refusal_should_ignore_it() {
     let mut raw = dial(&m, &r, address, mine + 1).await.unwrap();
     raw.asked(mine).await;
     raw.send(&Control::Policy { envelope: forged }).await;
-    raw.send(&Control::Policy { envelope: valid }).await;
+    raw.send_past_the_end(&Control::Policy { envelope: valid })
+        .await;
     assert!(raw.closed(Duration::from_secs(2)).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(version(&r), mine, "the second policy isn't read");
@@ -531,7 +549,9 @@ async fn given_presence_on_a_refusal_should_take_none_of_it() {
     })
     .await;
     raw.send(&presence).await;
-    raw.send(&Control::Policy { envelope: valid }).await;
+    // The fourth line: the three above use up the refusal's bound.
+    raw.send_past_the_end(&Control::Policy { envelope: valid })
+        .await;
     assert!(raw.closed(Duration::from_secs(2)).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(version(&r), mine);

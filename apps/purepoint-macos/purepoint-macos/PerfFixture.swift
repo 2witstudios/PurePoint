@@ -408,6 +408,12 @@ enum PerfScript {
             probe.scriptSteps += 1
         }
         probe.scriptDone = true
+        // The UI tests wait for this file rather than query the app while the script runs: macOS
+        // answers an accessibility query on this main thread, and with a long chat on screen one
+        // takes seconds, stalling the very frames being measured (MESH-ISSUE.62).
+        if let path = ProcessInfo.processInfo.environment["PP_PERF_DONE_FILE"], !path.isEmpty {
+            try? Data(probe.counts.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
     }
 
     private static func select(rowEndingWith suffix: String) -> Bool {

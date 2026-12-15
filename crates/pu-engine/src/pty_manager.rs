@@ -278,20 +278,6 @@ pub(crate) fn windows_agent_program(
     conpty::resolve_program(command, env, Some(cwd)).ok()
 }
 
-/// Resume a process started suspended, once it is in its job.
-#[cfg(windows)]
-pub(crate) fn resume_suspended(pid: u32) -> std::io::Result<()> {
-    conpty::resume_suspended(pid)
-}
-
-/// A job that ends `process` and everything it started once the handle closes.
-#[cfg(windows)]
-pub(crate) fn kill_on_close_job_for(
-    process: std::os::windows::io::RawHandle,
-) -> std::io::Result<std::os::windows::io::OwnedHandle> {
-    conpty::kill_on_close_job_for(process)
-}
-
 /// A descendant held open, so its pid cannot be reused while it is watched.
 #[cfg(windows)]
 pub(crate) struct DescendantProbe {

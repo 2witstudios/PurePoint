@@ -968,3 +968,54 @@ fn given_a_recent_hub_move_should_retry_a_refused_link_at_once() {
     assert!(wait >= Duration::from_millis(500), "{wait:?}");
     assert_eq!(next, 1);
 }
+
+/// #578 code review 5 (MESH-ISSUE.65): a member holding a device join
+/// announces it once its link to the hub has stood [`super::ANNOUNCE_AFTER`],
+/// not in the link's first exchange (a former hub's refusal budget).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_held_join_should_announce_it_only_after_the_link_has_stood() {
+    use pu_core::identity::MachineIdentity as _;
+
+    let hub = MeshComputer::create();
+    let b = MeshComputer::join(&hub, "bravo");
+    let hub_address = listen(&hub).await;
+    set_hub(&hub, &hub, hub_address, &[&b]).await;
+    // B holds a device's join, as pu-enroll/1 would leave it.
+    let key = crate::test_helpers::TestKey::new();
+    let now = crate::mesh::unix_now();
+    let request = pu_core::mesh::join::MeshJoinRequest::new(
+        pu_core::mesh::root::MemberKind::Device,
+        "phone",
+        key.public_key_spki(),
+        now,
+    )
+    .unwrap()
+    .sign(|bytes| key.sign(bytes))
+    .unwrap();
+    let canonical = String::from_utf8(
+        pu_core::mesh::jcs::canonicalize(&serde_json::to_value(&request).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let entry = pu_core::mesh::store::PendingJoin::new(canonical, &request, &b.member_id, now);
+    b.store.pending_add(&entry, now).unwrap().unwrap();
+    let member = request.request.member_id.clone();
+    let heard = || {
+        hub.engine
+            .mesh_enrolment()
+            .announced(crate::mesh::unix_now())
+            .iter()
+            .any(|p| p.member_id == member && p.via == b.member_id)
+    };
+
+    start_link(&b);
+    until("b links", || b.engine.mesh_link().linked().is_some()).await;
+    let linked = tokio::time::Instant::now();
+    // Nothing reaches the hub while the link is new.
+    while linked.elapsed() < super::ANNOUNCE_AFTER - Duration::from_millis(300) {
+        assert!(!heard(), "announced {:?} after the link", linked.elapsed());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Then it does.
+    until("the hub hears of the join", heard).await;
+    assert!(linked.elapsed() >= super::ANNOUNCE_AFTER - Duration::from_millis(300));
+}

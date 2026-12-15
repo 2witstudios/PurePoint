@@ -40,7 +40,7 @@ fn reason(
     token: Option<&str>,
     request: &SignedJoinRequest,
 ) -> Option<Reason> {
-    admit(&computer.engine, token, &json(request))
+    admit(&computer.engine, token, None, &json(request))
         .err()
         .map(|(_, reason)| reason)
 }
@@ -157,7 +157,7 @@ async fn given_a_redial_should_match_only_the_request_it_holds() {
         serde_json::to_string(&request.request).unwrap()
     ))
     .unwrap();
-    assert!(admit(&a.engine, None, &reordered).is_ok());
+    assert!(admit(&a.engine, None, None, &reordered).is_ok());
     // Another request for the same key (a new nonce) is not.
     assert_eq!(reason(&a, None, &device(&key)), Some(Reason::Token));
 }
@@ -193,6 +193,7 @@ fn talk(
         "127.0.0.1:1".parse().unwrap(),
         None,
         slot,
+        None,
     ));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let (out, mut later) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -297,7 +298,7 @@ async fn given_an_approval_should_answer_the_waiting_device_and_drop_the_entry()
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !a.engine.mesh_enrolment().offered(now()),
+        !a.engine.mesh_enrolment().holding(now()),
         "nothing held, no invite"
     );
 }
@@ -643,10 +644,12 @@ impl rustls::client::danger::ServerCertVerifier for Chain {
     }
 }
 
-/// A `pu-enroll/1` handshake with `computer`'s edge: the chain's length.
+/// A `pu-enroll/1` handshake with `computer`'s edge, followed by the
+/// redial ALPN naming `hint` when given: the chain's length.
 async fn enrol_handshake(
     computer: &MeshComputer,
     address: std::net::SocketAddr,
+    hint: Option<&str>,
 ) -> Result<usize, String> {
     let chain = Arc::new(Chain::default());
     let mut config = rustls::ClientConfig::builder_with_provider(super::super::edge::provider())
@@ -656,6 +659,11 @@ async fn enrol_handshake(
         .with_custom_certificate_verifier(chain.clone())
         .with_no_client_auth();
     config.alpn_protocols = vec![ALPN_ENROL.to_vec()];
+    if let Some(hint) = hint {
+        config
+            .alpn_protocols
+            .push(format!("{}{hint}", pu_core::mesh::invite::REDIAL_ALPN_PREFIX).into_bytes());
+    }
     let name =
         rustls::pki_types::ServerName::try_from(super::super::server_name(&computer.member_id))
             .unwrap();
@@ -673,11 +681,13 @@ async fn enrol_handshake(
     Ok(*lock(&chain.0))
 }
 
-/// Ruling 4: `pu-enroll/1` is offered only while an invite is live, and
-/// then without a client certificate, presenting the root with the member
+/// Ruling 4: `pu-enroll/1` is offered while an invite is live, and then
+/// without a client certificate, presenting the root with the member
 /// certificate so the device can check it against the invite's hash.
+/// Ruling 32 (MESH-ISSUE.65): afterwards, only to a redial naming a held
+/// join's hint.
 #[tokio::test]
-async fn given_the_edge_should_offer_enrolment_only_while_an_invite_lives() {
+async fn given_the_edge_should_offer_enrolment_only_for_an_invite_or_a_named_redial() {
     use super::super::edge::{Limits, ListenConfig, Listener};
     let a = MeshComputer::create();
     let listener = Listener::start(
@@ -693,19 +703,61 @@ async fn given_the_edge_should_offer_enrolment_only_while_an_invite_lives() {
     let address = listener.bound().await[0];
     a.engine.set_mesh_listener_for_test(listener);
 
-    let error = enrol_handshake(&a, address).await.unwrap_err();
-    assert!(error.contains("NoApplicationProtocol"), "{error}");
-    invited(&a, "tok");
-    assert_eq!(enrol_handshake(&a, address).await, Ok(2));
+    let refused = async |hint: Option<&str>| {
+        let error = enrol_handshake(&a, address, hint).await.unwrap_err();
+        assert!(error.contains("NoApplicationProtocol"), "{hint:?}: {error}");
+    };
+    refused(None).await;
+    let token = pu_core::mesh::invite::new_token();
+    let hint = pu_core::mesh::invite::redial_hint(&token).unwrap();
+    invited(&a, &token);
+    assert_eq!(enrol_handshake(&a, address, None).await, Ok(2));
 
-    // #578 review 1: spent, the invite is gone, but a held join keeps
-    // `pu-enroll/1` offered for its redial (ruling 22) until it goes.
-    assert_eq!(reason(&a, Some("tok"), &device(&TestKey::new())), None);
+    // Spent, the invite is gone: a held join keeps `pu-enroll/1` offered
+    // for its redial (ruling 22, #578 review 1), but only to one naming
+    // its hint (ruling 32).
+    assert_eq!(reason(&a, Some(&token), &device(&TestKey::new())), None);
     assert!(!a.engine.mesh_enrolment().invite_live(now()));
-    assert_eq!(enrol_handshake(&a, address).await, Ok(2));
+    refused(None).await;
+    let other = pu_core::mesh::invite::redial_hint(&pu_core::mesh::invite::new_token()).unwrap();
+    refused(Some(&other)).await;
+    assert_eq!(enrol_handshake(&a, address, Some(&hint)).await, Ok(2));
     a.engine.mesh_enrolment().set_held([]);
-    let error = enrol_handshake(&a, address).await.unwrap_err();
-    assert!(error.contains("NoApplicationProtocol"), "{error}");
+    refused(Some(&hint)).await;
+}
+
+/// Ruling 32: a redial reaches only the held join its hint names.
+#[test]
+fn given_a_redial_should_reach_only_the_join_its_hint_names() {
+    let a = MeshComputer::create();
+    let token = pu_core::mesh::invite::new_token();
+    let hint = pu_core::mesh::invite::redial_hint(&token).unwrap();
+    invited(&a, &token);
+    let request = device(&TestKey::new());
+    assert_eq!(reason(&a, Some(&token), &request), None);
+    let held = a
+        .store
+        .pending_get(&request.request.member_id, now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some(hint.as_str()));
+
+    let redial = |hint: Option<&str>| {
+        admit(&a.engine, None, hint, &json(&request))
+            .err()
+            .map(|(_, reason)| reason)
+    };
+    assert_eq!(redial(None), Some(Reason::Token));
+    let other = pu_core::mesh::invite::redial_hint(&pu_core::mesh::invite::new_token()).unwrap();
+    assert_eq!(redial(Some(&other)), Some(Reason::Token));
+    assert_eq!(redial(Some(&hint)), None);
+
+    // The sweep (and a daemon start) takes the hint from the store.
+    a.engine.mesh_enrolment().set_held([]);
+    assert!(!a.engine.mesh_enrolment().offered(now(), Some(&hint)));
+    sweep(&a.engine);
+    assert!(a.engine.mesh_enrolment().offered(now(), Some(&hint)));
+    assert!(!a.engine.mesh_enrolment().offered(now(), Some(&other)));
 }
 
 /// #578 code review 2: one decision of a join at a time on an admin.
@@ -828,4 +880,60 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
             .collect::<Vec<_>>(),
         vec![left.request.member_id.clone()]
     );
+}
+
+/// Ruling 32 and the phone (MESH-ISSUE.65): a hinted redial meets TLS
+/// alert 120 (`no_application_protocol`) only when no held join has its
+/// hint; refused by C48 (in flight, or the source's rate) it is closed
+/// before TLS with no alert, so the phone never mistakes busy for gone.
+#[tokio::test]
+async fn given_a_hinted_redial_should_get_an_alert_only_when_no_join_matches() {
+    use super::super::edge::{Limits, ListenConfig, Listener, rate_key};
+    let a = MeshComputer::create();
+    let listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    a.engine.set_mesh_listener_for_test(listener);
+    let token = pu_core::mesh::invite::new_token();
+    let hint = pu_core::mesh::invite::redial_hint(&token).unwrap();
+    invited(&a, &token);
+    assert_eq!(reason(&a, Some(&token), &device(&TestKey::new())), None);
+    assert!(!a.engine.mesh_enrolment().invite_live(now()));
+    let enrolment = a.engine.mesh_enrolment();
+    let alerted = |error: &str| error.contains("NoApplicationProtocol") || error.contains("Alert");
+    let closed = |error: &str| !alerted(error) && error.contains("eof");
+
+    // No held join with this hint: the alert.
+    let other = pu_core::mesh::invite::redial_hint(&pu_core::mesh::invite::new_token()).unwrap();
+    let error = enrol_handshake(&a, address, Some(&other))
+        .await
+        .unwrap_err();
+    assert!(alerted(&error), "{error}");
+
+    // C48's sessions in flight all taken: closed, no alert.
+    let taken: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|n| enrolment.admit(&format!("elsewhere-{n}")).unwrap())
+        .collect();
+    let error = enrol_handshake(&a, address, Some(&hint)).await.unwrap_err();
+    assert!(closed(&error), "{error}");
+    drop(taken);
+
+    // The source's rate spent: closed, no alert.
+    let source = rate_key(address.ip(), false);
+    while enrolment.allow_source(&source) {}
+    let error = enrol_handshake(&a, address, Some(&hint)).await.unwrap_err();
+    assert!(closed(&error), "{error}");
+    // While a wrong hint still gets the alert.
+    let error = enrol_handshake(&a, address, Some(&other))
+        .await
+        .unwrap_err();
+    assert!(alerted(&error), "{error}");
 }

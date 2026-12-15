@@ -42,6 +42,15 @@ struct RequestedOrder {
 /// when it is added again much later.
 const REQUESTED_ORDER_TTL: Duration = Duration::from_secs(30);
 
+/// How long a project root's canonical form is reused. Canonicalizing opens
+/// the directory and asks for its final path; on a busy Windows machine that
+/// one call took 20 ms, and up to 380 ms on CI, in every status call
+/// (MESH-ISSUE.52). A root moved or re-pointed within this window is seen
+/// at its old canonical form until the window ends.
+const CANONICAL_ROOT_TTL: Duration = Duration::from_secs(5);
+/// Roots remembered at once; past it the cache starts over.
+const CANONICAL_ROOTS: usize = 256;
+
 /// What an update to the project registry changed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RegistryChange {
@@ -708,6 +717,37 @@ impl Engine {
 
     /// Empty scope on a targeted legacy operation asks the daemon to resolve
     /// ownership. Bulk operations always require a project.
+    /// The canonical form of `root`, reused for [`CANONICAL_ROOT_TTL`];
+    /// `None` when it cannot be canonicalized (not cached).
+    pub(crate) async fn canonical_root(&self, root: &str) -> Option<String> {
+        let now = Instant::now();
+        if let Some((canonical, at)) = self
+            .canonical_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(root)
+            && now.duration_since(*at) < CANONICAL_ROOT_TTL
+        {
+            return Some(canonical.clone());
+        }
+        let path = PathBuf::from(root);
+        let canonical = tokio::task::spawn_blocking(move || path.canonical())
+            .await
+            .ok()?
+            .ok()?
+            .to_string_lossy()
+            .into_owned();
+        let mut roots = self
+            .canonical_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if roots.len() >= CANONICAL_ROOTS {
+            roots.clear();
+        }
+        roots.insert(root.to_owned(), (canonical.clone(), now));
+        Some(canonical)
+    }
+
     pub(crate) async fn prepare_request(&self, request: &mut Request) -> Result<(), Response> {
         let targeted = match request {
             Request::Read { agent_id: id, .. } => Some(id.clone()),
@@ -760,9 +800,8 @@ impl Engine {
                     return Ok(());
                 }
             }
-            let path = PathBuf::from(&*root);
-            if let Ok(Ok(canonical)) = tokio::task::spawn_blocking(move || path.canonical()).await {
-                *root = canonical.to_string_lossy().into_owned();
+            if let Some(canonical) = self.canonical_root(root).await {
+                *root = canonical;
             }
             if self.is_machine_home_state(root) && !(home_operation && self.is_machine_home(root)) {
                 return Err(Self::inventory_error(
@@ -1403,6 +1442,32 @@ fn write_registry(path: &Path, projects: &impl serde::Serialize) -> std::io::Res
 mod tests {
     use super::*;
     use pu_core::types::{Manifest, WorktreeEntry, WorktreeStatus};
+
+    /// MESH-ISSUE.52: a root's canonical form is looked up once per window,
+    /// not per request; a root that cannot be canonicalized is not cached.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_root_named_again_within_the_window_should_reuse_its_canonical_form() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (first, second) = (tmp.path().join("first"), tmp.path().join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let link = tmp.path().join("project");
+        let root = link.to_string_lossy().into_owned();
+        let engine = Engine::new();
+
+        assert_eq!(engine.canonical_root(&root).await, None, "missing");
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        let canonical = |p: &Path| Some(p.canonical().unwrap().to_string_lossy().into_owned());
+        assert_eq!(engine.canonical_root(&root).await, canonical(&first));
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&second, &link).unwrap();
+        assert_eq!(
+            engine.canonical_root(&root).await,
+            canonical(&first),
+            "reused within the window"
+        );
+    }
 
     async fn init(engine: &Engine, root: &Path) -> String {
         std::fs::create_dir_all(root).unwrap();

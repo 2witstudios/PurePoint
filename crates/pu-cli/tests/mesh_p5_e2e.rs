@@ -814,12 +814,28 @@ mod device {
     }
 
     /// Dial `address` for the invite's computer (by SNI, so a hub splices
-    /// it) and send one `enroll` line; the answers stream back.
-    #[allow(deprecated)] // ring has no post-quantum hybrid; the mesh uses ring
+    /// it) and send one `enroll` line; the answers stream back. A redial
+    /// (no token) names its held join by the invite's redial hint (Rev
+    /// 2.8.6 ruling 32).
     pub async fn enroll(
         invite: &Invite,
         address: &str,
         token: Option<&str>,
+        request: &SignedJoinRequest,
+    ) -> Result<Session, String> {
+        let hint = token
+            .is_none()
+            .then(|| pu_core::mesh::invite::redial_hint(&invite.token).unwrap());
+        enroll_naming(invite, address, token, hint.as_deref(), request).await
+    }
+
+    /// [`enroll`], offering `pu-redial/<hint>` only for `hint`.
+    #[allow(deprecated)] // ring has no post-quantum hybrid; the mesh uses ring
+    pub async fn enroll_naming(
+        invite: &Invite,
+        address: &str,
+        token: Option<&str>,
+        hint: Option<&str>,
         request: &SignedJoinRequest,
     ) -> Result<Session, String> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -833,6 +849,11 @@ mod device {
             }))
             .with_no_client_auth();
         config.alpn_protocols = vec![b"pu-enroll/1".to_vec()];
+        if let Some(hint) = hint {
+            config
+                .alpn_protocols
+                .push(format!("{}{hint}", pu_core::mesh::invite::REDIAL_ALPN_PREFIX).into_bytes());
+        }
         let name = ServerName::try_from(format!("{}.mesh.pu", invite.computer)).unwrap();
         let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
         let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
@@ -1007,9 +1028,25 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         .await;
     assert!(approved.status.success(), "{approved:?}");
 
+    // Ruling 32 (MESH-ISSUE.65): with the invite gone, a redial that
+    // doesn't name its join's hint meets no `pu-enroll/1` at all (at B's
+    // own address, so the hub's per-source count is untouched).
+    let direct = b.listening().await;
+    let unnamed = device::enroll_naming(&first, &direct, None, None, &request)
+        .await
+        .expect_err("refused in TLS");
+    // B refuses the ALPN; the alert may race the close, so B's audit says
+    // why.
+    let audit = b.audit();
+    assert!(
+        audit
+            .lines()
+            .any(|line| line.contains("event=refuse") && line.contains("known\\x20protocol")),
+        "{unnamed}\n{audit}"
+    );
     // #578 review 1: the invite is spent and gone, yet the redial (no
-    // token, ruling 22) still reaches B through the hub and gets the
-    // approval. Unconfirmed, it is answered again (ruling 30).
+    // token, ruling 22, naming its hint) still reaches B through the hub
+    // and gets the approval. Unconfirmed, it is answered again (ruling 30).
     let mut answers = Vec::new();
     for _ in 0..2 {
         let mut redial = device::enroll(&first, &hub_address, None, &request)

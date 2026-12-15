@@ -192,6 +192,12 @@ nonisolated enum DaemonRequest: Encodable {
     case meshRevoke(member: String)
     /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
     case meshUngrant(MeshGrants.Ungrant)
+    /// Show a phone or tablet invite (C46): a new single-use token for 5 minutes.
+    case meshDeviceInvite
+    /// On an admin: add a pending device with a preset on `to` (C46, ruling 17).
+    case meshDeviceApprove(member: String, preset: MeshGrants.Preset, to: String)
+    /// On an admin: refuse a pending device (C46).
+    case meshDeviceRefuse(member: String)
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
     case addGitProject(projectRoot: String, scope: String)
@@ -404,6 +410,16 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encodeNil(forKey: .key("admin"))
         case .meshRevoke(let member):
             try container.encode("mesh_revoke", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshDeviceInvite:
+            try container.encode("mesh_device_invite", forKey: .key("type"))
+        case .meshDeviceApprove(let member, let preset, let to):
+            try container.encode("mesh_device_approve", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+            try container.encode(preset.rawValue, forKey: .key("preset"))
+            try container.encode(to, forKey: .key("to"))
+        case .meshDeviceRefuse(let member):
+            try container.encode("mesh_device_refuse", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
         case .meshUngrant(let ungrant):
             try container.encode("mesh_ungrant", forKey: .key("type"))
