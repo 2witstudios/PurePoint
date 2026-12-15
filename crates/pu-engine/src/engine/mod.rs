@@ -21,6 +21,7 @@ mod machine_home;
 mod machine_identity;
 mod mesh;
 mod mesh_devices;
+mod mesh_ssh;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard;
@@ -981,6 +982,7 @@ impl Engine {
             | Request::MeshHubSet { .. }
             | Request::MeshPresence) => self.handle_mesh(request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
+            Request::MeshJoinSsh { machine } => self.mesh_join_ssh(&machine).await,
             request @ (Request::MeshDeviceInvite
             | Request::MeshDevicePending
             | Request::MeshDeviceApprove { .. }
@@ -1001,6 +1003,11 @@ impl Engine {
                 message: "MeshPeerCall is relayed over a daemon connection".into(),
                 detail: None,
             },
+            // The connection that sent it becomes the edge (ipc_server).
+            Request::MeshRelay => Response::error(
+                "INVALID_ARGUMENT",
+                "MeshRelay is served over a daemon connection",
+            ),
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,

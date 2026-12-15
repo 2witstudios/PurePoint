@@ -202,6 +202,7 @@ async fn via(
         &Candidates {
             direct: vec![],
             hub: vec![through],
+            ssh: None,
         },
         DialLimits::default(),
     )
@@ -536,6 +537,7 @@ async fn given_forged_presence_should_skip_or_never_dial_it() {
         &Candidates {
             direct: vec![c_address, m.a_address],
             hub: vec![],
+            ssh: None,
         },
         DialLimits::default(),
     )

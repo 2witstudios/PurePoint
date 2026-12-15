@@ -364,6 +364,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::MeshEffectiveGrantsResult { .. }
         | Response::MeshJoinRequestResult { .. }
         | Response::MeshSigned { .. }
+        | Response::MeshEnrolled { .. }
         | Response::MeshPolicyResult { .. }
         | Response::MeshPeersResult { .. }
         | Response::MeshDeviceInviteResult { .. }

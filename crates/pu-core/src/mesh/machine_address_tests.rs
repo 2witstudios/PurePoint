@@ -23,6 +23,22 @@ fn ssh(name: &str) -> Machine {
         id: "00000000-0000-0000-0000-000000000000".into(),
         name: name.into(),
         ssh_host: format!("{name}.lan"),
+        member_id: None,
+        trusted: false,
+    }
+}
+
+fn trusted(name: &str) -> Machine {
+    Machine {
+        trusted: true,
+        ..ssh(name)
+    }
+}
+
+fn enrolled(name: &str, member_id: &str) -> Machine {
+    Machine {
+        member_id: Some(member_id.into()),
+        ..ssh(name)
     }
 }
 
@@ -146,9 +162,9 @@ fn given_a_device_should_not_be_an_address_target() {
 }
 
 #[test]
-fn given_a_name_only_registered_for_ssh_should_resolve_to_ssh() {
+fn given_a_trusted_ssh_machine_should_resolve_to_its_raw_forward() {
     let roster = roster();
-    let machines = [ssh("buildbox")];
+    let machines = [trusted("buildbox")];
     let in_mesh = Places {
         mesh: mesh(&roster),
         ssh: &machines,
@@ -185,12 +201,51 @@ fn given_a_name_in_both_the_roster_and_ssh_should_go_mesh_first_with_a_note() {
         }
     );
     let note = target.note().unwrap();
-    assert!(
-        note.contains("using the mesh") && note.contains("--machine studio"),
-        "{note}"
-    );
+    assert!(note.contains("using the mesh computer"), "{note}");
     // No tie, no note.
     assert_eq!(resolve("mini", places).unwrap().note(), None);
+}
+
+#[test]
+fn given_an_ssh_machine_enrolled_as_a_roster_computer_should_be_that_computer() {
+    let roster = roster();
+    let machines = [enrolled("box", "m-mini"), enrolled("studio", "m-studio")];
+    let places = Places {
+        mesh: mesh(&roster),
+        ssh: &machines,
+    };
+    let mini = Target::Mesh {
+        member_id: "m-mini".into(),
+        name: "mini".into(),
+        shadows_ssh: false,
+    };
+    assert_eq!(resolve("box", places), Ok(mini));
+    // The same computer under both names: no tie, no note (R14).
+    let studio = resolve("studio", places).unwrap();
+    assert_eq!(studio.note(), None);
+}
+
+#[test]
+fn given_an_ssh_machine_neither_trusted_nor_enrolled_should_say_how_to_reach_it() {
+    let roster = roster();
+    let machines = [ssh("spare"), enrolled("gone", "m-gone")];
+    for mesh in [mesh(&roster), None] {
+        let places = Places {
+            mesh,
+            ssh: &machines,
+        };
+        let spare = resolve("spare", places).unwrap_err();
+        assert_eq!(spare.code, NOT_ENROLLED);
+        assert!(
+            spare.message.contains("pu mesh join --ssh spare")
+                && spare.message.contains("pu machine trust spare"),
+            "{}",
+            spare.message
+        );
+        let gone = resolve("gone", places).unwrap_err();
+        assert_eq!(gone.code, NOT_ENROLLED);
+        assert!(gone.message.contains("m-gone"), "{}", gone.message);
+    }
 }
 
 #[test]
@@ -338,7 +393,11 @@ fn given_the_shared_table_should_resolve_each_machine_as_it_says() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|n| ssh(text(n)))
+            .map(|m| Machine {
+                member_id: m["member_id"].as_str().map(str::to_string),
+                trusted: m["trusted"].as_bool().unwrap_or(false),
+                ..ssh(text(&m["name"]))
+            })
             .collect();
         let places = Places {
             mesh: roster.as_deref().map(|roster| MeshView {

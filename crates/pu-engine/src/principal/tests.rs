@@ -135,6 +135,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_effective_grants", "member": "m-x"}),
         json!({"type": "subscribe_mesh"}),
         json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
+        json!({"type": "mesh_relay"}),
+        json!({"type": "mesh_join_ssh", "machine": "box"}),
     ]
     .into_iter()
     .map(request)

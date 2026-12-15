@@ -996,6 +996,21 @@ pub enum Request {
         member: String,
         request: Box<Request>,
     },
+    /// On an admin: enrol the registered SSH machine `machine` into the
+    /// mesh (MESH-SSH). The daemon runs `ssh <host> pu mesh join --stdio`:
+    /// the machine sends a join request signed by its own key, this admin
+    /// signs it (the SSH login is the proof of control), the machine joins,
+    /// and the registry records the member ID it joined as. Answered by
+    /// `MeshEnrolled`.
+    MeshJoinSsh {
+        machine: String,
+    },
+    /// The mesh's SSH route (MESH-SSH, §3.4): after an `Ok`, this
+    /// connection carries this computer's mesh edge, byte for byte, as an
+    /// accepted TCP connection would (`ssh <host> pu mesh relay`). The
+    /// session still runs end-to-end TLS with the dialler, which must hold
+    /// a member certificate. `NOT_IN_MESH` outside a mesh.
+    MeshRelay,
     Diff {
         project_root: String,
         #[serde(default)]
@@ -1787,6 +1802,13 @@ pub enum Response {
     /// This computer's join request, signed by its machine key.
     MeshJoinRequestResult {
         request: crate::mesh::join::SignedJoinRequest,
+    },
+    /// A registered SSH machine joined the mesh as `member_id`, named
+    /// `name` in the roster (`MeshJoinSsh`).
+    MeshEnrolled {
+        machine: String,
+        member_id: String,
+        name: String,
     },
     /// What an admin signed for a joiner.
     MeshSigned {

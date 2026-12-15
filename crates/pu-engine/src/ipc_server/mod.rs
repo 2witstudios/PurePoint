@@ -439,6 +439,10 @@ impl IpcServer {
         if matches!(request, Request::SubscribeMesh) {
             return streams::handle_mesh_stream(reader, pending, writer, engine).await;
         }
+        if matches!(request, Request::MeshRelay) {
+            streams::handle_mesh_relay(reader, pending, writer, engine).await;
+            return false;
+        }
         if let Request::CloneProject {
             request_id,
             remote_url,

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::engine::{AttachmentCursor, Engine};
 use pu_core::protocol::{Request, Response};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufRead as _, AsyncWriteExt};
 
 use super::{
     ATTACH_OUTPUT_CHUNK_SIZE, Frame, IpcReader, IpcWriter, parse_stream_request, read_frame,
@@ -1091,6 +1091,49 @@ const MESH_WRITE_TIMEOUT: std::time::Duration = if cfg!(test) {
 } else {
     std::time::Duration::from_secs(10)
 };
+
+/// `MeshRelay` (MESH-SSH): after the `Ok`, copy this connection to and
+/// from this computer's mesh edge until either side closes. The connection
+/// never returns to request mode.
+pub(super) async fn handle_mesh_relay(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Arc<Engine>,
+) {
+    if engine.mesh_identity().is_err() {
+        let refused = Response::error(
+            crate::engine_state::codes::NOT_IN_MESH,
+            "this computer is not in a mesh",
+        );
+        let _ = write_response(writer, &refused).await;
+        return;
+    }
+    let mut edge = match crate::mesh::edge::serve_relayed(engine.clone()) {
+        Ok(edge) => edge,
+        Err(why) => {
+            let busy = Response::error(
+                crate::engine_state::codes::PEER_BUSY,
+                format!("the mesh edge is full ({why})"),
+            );
+            let _ = write_response(writer, &busy).await;
+            return;
+        }
+    };
+    if write_response(writer, &Response::Ok).await.is_err() {
+        return;
+    }
+    // Anything the dialler sent behind the request line is edge bytes.
+    let mut early = std::mem::take(partial);
+    early.extend_from_slice(reader.buffer());
+    let buffered = reader.buffer().len();
+    std::pin::Pin::new(&mut *reader).consume(buffered);
+    if !early.is_empty() && edge.write_all(&early).await.is_err() {
+        return;
+    }
+    let mut connection = tokio::io::join(reader, writer);
+    let _ = tokio::io::copy_bidirectional(&mut connection, &mut edge).await;
+}
 
 pub(super) async fn handle_mesh_stream(
     reader: &mut IpcReader,

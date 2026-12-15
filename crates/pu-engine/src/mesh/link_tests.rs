@@ -513,6 +513,7 @@ async fn given_a_hung_direct_candidate_should_win_on_the_hub_route_after_its_del
     let candidates = crate::mesh::route::Candidates {
         direct: vec![black_hole().await],
         hub: vec![hub_address],
+        ssh: None,
     };
     let started = tokio::time::Instant::now();
     let route = b
@@ -581,6 +582,7 @@ async fn given_a_hub_route_should_upgrade_to_direct_when_one_answers() {
             crate::mesh::route::Candidates {
                 direct: vec![],
                 hub: vec![hub_address],
+                ssh: None,
             },
             limits,
         )
@@ -590,6 +592,7 @@ async fn given_a_hub_route_should_upgrade_to_direct_when_one_answers() {
     let with_direct = crate::mesh::route::Candidates {
         direct: vec![a_address],
         hub: vec![hub_address],
+        ssh: None,
     };
     let again = routes
         .route(&b.engine, &a.member_id, with_direct.clone(), limits)
@@ -813,6 +816,7 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
                 &crate::mesh::route::Candidates {
                     direct: vec![],
                     hub: vec![hub_address],
+                    ssh: None,
                 },
                 crate::mesh::route::DialLimits::default(),
             )
@@ -925,6 +929,7 @@ async fn given_a_candidate_stalling_its_hello_should_lose_to_one_that_completes(
         &crate::mesh::route::Candidates {
             direct: vec![mute_address, a_address],
             hub: vec![],
+            ssh: None,
         },
         crate::mesh::route::DialLimits::default(),
     )
