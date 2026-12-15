@@ -100,6 +100,20 @@ nonisolated struct MeshKeyJoinSigner: MeshJoinSigner {
 /// The JSON lines of `pu-enroll/1` (C46; the daemon plan §2.3).
 nonisolated enum MeshEnrollWire {
     static let alpn = "pu-enroll/1"
+
+    /// The redial hint (ruling 32, MESH-ISSUE.65): the first 22 characters of unpadded base64url
+    /// of SHA-256("pu-redial" ‖ 0x00 ‖ token), the token as its base64url text. It names the held
+    /// join in the ClientHello without carrying the token; the computer keeps it as `redial_hint`.
+    static func redialHint(token: String) -> String {
+        let digest = SHA256.hash(data: Data("pu-redial".utf8) + [0x00] + Data(token.utf8))
+        let base64url = Data(digest).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return String(base64url.prefix(22))
+    }
+
+    /// The second ALPN a redial offers.
+    static func redialALPN(hint: String) -> String { "pu-redial/" + hint }
     /// The longest line the device reads: an approval carries a signed policy (pu-peer/1's limit).
     static let maxLine = 1 << 20
     /// The device's acknowledgement once it has stored an approval (ruling 30). Until it arrives,

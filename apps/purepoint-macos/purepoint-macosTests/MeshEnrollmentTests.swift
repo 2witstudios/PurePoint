@@ -242,6 +242,29 @@ final class MeshEnrollWireTests: XCTestCase {
 
 // MARK: - The pin: the computer's chain and the approval
 
+// MARK: - Ruling 32: the redial hint
+
+final class MeshRedialHintTests: XCTestCase {
+    /// The shared token→hint vector (MESH-ISSUE.65); pu-engine's enrol tests check the same pair.
+    static let vector = (token: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", hint: "qgySUZBQYLKOEmkSHWbm9e")
+
+    func testGivenTheSharedVectorShouldDeriveTheSameHint() {
+        XCTAssertEqual(MeshEnrollWire.redialHint(token: Self.vector.token), Self.vector.hint)
+        XCTAssertEqual(MeshEnrollWire.redialALPN(hint: Self.vector.hint), "pu-redial/" + Self.vector.hint)
+    }
+
+    func testGivenAnyTokenShouldGive22Base64URLCharacters() {
+        var random = SeededRandom(seed: 32)
+        let alphabet = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        for _ in 0..<500 {
+            let token = String((0..<43).map { _ in alphabet.randomElement(using: &random)! })
+            let hint = MeshEnrollWire.redialHint(token: token)
+            XCTAssertEqual(hint.count, 22)
+            XCTAssertTrue(hint.allSatisfy(alphabet.contains), hint)
+        }
+    }
+}
+
 // MARK: - Review #5 and #6: wire and certificate data never trap
 
 final class MeshUntrustedInputTests: XCTestCase {
@@ -376,7 +399,7 @@ private func certificate(notBefore: (UInt8, String), notAfter: (UInt8, String)) 
 }
 
 /// SplitMix64, so a fuzz failure replays from its seed.
-private struct SeededRandom {
+private struct SeededRandom: RandomNumberGenerator {
     private var state: UInt64
     init(seed: UInt64) { state = seed }
 
@@ -545,9 +568,12 @@ private nonisolated final class FakeTransport: MeshEnrollTransport, @unchecked S
     private let lock = NSLock()
     private var dials: [Dial]
     private(set) var streams: [FakeStream] = []
+    /// The redial hint each dial offered (nil on a first attempt).
+    private(set) var hints: [String?] = []
     init(_ dials: [Dial]) { self.dials = dials }
 
-    func open(invite: MeshInvite, now: Int64) async throws -> any MeshEnrollStream {
+    func open(invite: MeshInvite, now: Int64, redialHint: String?) async throws -> any MeshEnrollStream {
+        lock.withLock { hints.append(redialHint) }
         let dial: Dial? = lock.withLock { dials.isEmpty ? nil : dials.removeFirst() }
         guard case let .stream(stream) = dial else { throw NetworkEnrollTransport.Failure.timedOut }
         lock.withLock { streams.append(stream) }
@@ -615,6 +641,8 @@ final class MeshEnrollClientTests: XCTestCase {
         // Every wait shows the same fingerprint, the member ID's first 8 characters (ruling 28).
         XCTAssertEqual(events.values.compactMap { if case let .pending(_, fingerprint) = $0 { fingerprint } else { nil } },
                        Array(repeating: String(F.device.prefix(8)), count: 3))
+        // Ruling 32: the first attempt offers only pu-enroll/1; the redial names its held join.
+        XCTAssertEqual(transport.hints, [nil, MeshEnrollWire.redialHint(token: invite().token)])
         XCTAssertEqual(events.values.first, .dialing(redial: false))
         XCTAssertTrue(events.values.contains(.dialing(redial: true)))
     }
@@ -737,6 +765,8 @@ final class MeshEnrollClientTests: XCTestCase {
         } catch MeshEnrollClient.Failure.store {}
         let saved = try XCTUnwrap(state.value)
         XCTAssertTrue(saved.tokenSpent)
+        // The hint is stored with the request when the token is spent (ruling 32).
+        XCTAssertEqual(saved.redialHint, MeshRedialHintTests.vector.hint)
         // The next run, as after a restart: the same request bytes, no token, and the held bundle.
         let secondRun = FakeTransport([.stream(FakeStream([pending(), approved]))])
         let outcome = try await client(secondRun, state: state).run(store: { _ in })
@@ -771,6 +801,7 @@ final class MeshEnrollClientTests: XCTestCase {
         let outcome = try await resumed.run(store: { _ in })
         XCTAssertEqual(outcome, .expired)
         XCTAssertNil(try json(transport.sent[0])["token"])
+        XCTAssertEqual(transport.hints, [MeshRedialHintTests.vector.hint])
     }
 
     func testGivenNoKeptStateShouldResumeNothing() throws {
@@ -1038,6 +1069,40 @@ final class MeshEnrollNetworkTests: XCTestCase {
             let result = await open.result
             XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
         }
+    }
+
+    /// Ruling 32 on the wire: a server that accepts only `pu-redial/<hint>` picks it, which shows
+    /// the ClientHello offered it; the device then refuses anything but `pu-enroll/1`.
+    func testGivenARedialShouldOfferItsHintInTheClientHello() async throws {
+        let hint = MeshRedialHintTests.vector.hint
+        let server = try LoopbackEnrollServer(identity: F.computerIdentity, alpn: MeshEnrollWire.redialALPN(hint: hint),
+                                              reply: #"{"type":"join_expired"}"#)
+        defer { server.stop() }
+        let port = try await server.start()
+        let route = invite(endpoints: ["127.0.0.1:\(port)"])
+        do {
+            _ = try await NetworkEnrollTransport().open(invite: route, now: fixtureNow, redialHint: hint)
+            XCTFail("the device accepted pu-redial as its protocol")
+        } catch let NetworkEnrollTransport.Failure.wrongProtocol(alpn) {
+            XCTAssertEqual(alpn, "pu-redial/" + hint)
+        }
+        // A first attempt offers no hint, so that server has nothing in common with it.
+        do {
+            _ = try await NetworkEnrollTransport().open(invite: route, now: fixtureNow)
+            XCTFail("a first attempt negotiated with a redial-only server")
+        } catch let NetworkEnrollTransport.Failure.wrongProtocol(alpn) {
+            XCTAssertNotEqual(alpn, "pu-redial/" + hint)
+        } catch is NetworkEnrollTransport.Failure {}
+        XCTAssertTrue(server.lines.isEmpty)
+    }
+
+    func testGivenARedialToAComputerOfferingPuEnrollShouldStillEnroll() async throws {
+        let server = try LoopbackEnrollServer(identity: F.computerIdentity, reply: #"{"type":"join_expired"}"#)
+        defer { server.stop() }
+        let port = try await server.start()
+        let stream = try await NetworkEnrollTransport().open(invite: invite(endpoints: ["127.0.0.1:\(port)"]), now: fixtureNow,
+                                                             redialHint: MeshRedialHintTests.vector.hint)
+        stream.close()
     }
 
     func testGivenAComputerWithoutPuEnrollShouldFailTheHandshake() async throws {

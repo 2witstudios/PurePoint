@@ -119,13 +119,16 @@ nonisolated final class MeshEnrollClient: Sendable {
             }
             onEvent(.dialing(redial: state.tokenSpent))
             do {
-                let stream = try await transport.open(invite: invite, now: clock.now())
+                // A tokenless redial names its held join in the ClientHello (ruling 32).
+                let hint = state.tokenSpent ? state.redialHint ?? MeshEnrollWire.redialHint(token: invite.token) : nil
+                let stream = try await transport.open(invite: invite, now: clock.now(), redialHint: hint)
                 defer { stream.close() }
                 let redial = state.tokenSpent
                 let line = MeshEnrollWire.enrollLine(token: redial ? nil : invite.token, request: state.request)
                 if !redial {
                     // Spent from here on, whatever the send reports: the computer may have read it.
                     state.tokenSpent = true
+                    state.redialHint = MeshEnrollWire.redialHint(token: invite.token)
                     state.deadline = clock.now().addingReportingOverflow(timing.pendingLifetime).partialValue
                     try save(state)
                 }
@@ -200,7 +203,8 @@ nonisolated final class MeshEnrollClient: Sendable {
             throw Failure.request(String(describing: error))
         }
         // A new invite replaces whatever enrolment was saved before it.
-        let state = MeshEnrollState(invite: scanned, name: name, request: request, tokenSpent: false, deadline: invite.expiresAt)
+        let state = MeshEnrollState(invite: scanned, name: name, request: request, tokenSpent: false, redialHint: nil,
+                                    deadline: invite.expiresAt)
         try save(state)
         return state
     }
@@ -243,6 +247,10 @@ nonisolated struct MeshEnrollState: Codable, Equatable, Sendable {
     var request: MeshSignedJoinRequest
     /// The token's line was handed to a connection; every dial since carries no token.
     var tokenSpent: Bool
+    /// Ruling 32's hint, computed when the token is spent and offered as ALPN
+    /// `pu-redial/<hint>` on every redial so the holder offers `pu-enroll/1` after the invite
+    /// is gone. Optional so state saved before it still reads.
+    var redialHint: String?
     /// Unix seconds: the invite's expiry until the token is spent, then the pending entry's.
     var deadline: Int64
 }
@@ -302,7 +310,9 @@ nonisolated struct KeychainEnrollStateStore: MeshEnrollStateStore {
 
 /// Opens a verified `pu-enroll/1` stream to the invite's computer.
 nonisolated protocol MeshEnrollTransport: Sendable {
-    func open(invite: MeshInvite, now: Int64) async throws -> any MeshEnrollStream
+    /// `redialHint`, on a tokenless redial only, adds ALPN `pu-redial/<hint>` after
+    /// `pu-enroll/1` (ruling 32).
+    func open(invite: MeshInvite, now: Int64, redialHint: String?) async throws -> any MeshEnrollStream
 }
 
 /// One `pu-enroll/1` connection, read as JSON lines.
@@ -360,11 +370,11 @@ nonisolated struct NetworkEnrollTransport: MeshEnrollTransport {
         }
     }
 
-    func open(invite: MeshInvite, now: Int64) async throws -> any MeshEnrollStream {
+    func open(invite: MeshInvite, now: Int64, redialHint: String? = nil) async throws -> any MeshEnrollStream {
         let direct = invite.endpoints.compactMap(MeshInvite.host(of:))
         let hub = invite.hub.compactMap(MeshInvite.host(of:))
         guard !direct.isEmpty || !hub.isEmpty else { throw Failure.noRoute }
-        let race = RouteRace(transport: self, invite: invite, now: now)
+        let race = RouteRace(transport: self, invite: invite, now: now, redialHint: redialHint)
         return try await withTaskCancellationHandler {
             try await race.run(direct: direct, hub: hub)
         } onCancel: {
@@ -373,12 +383,15 @@ nonisolated struct NetworkEnrollTransport: MeshEnrollTransport {
     }
 
     /// The TLS options for one candidate.
-    func parameters(invite: MeshInvite, now: Int64, refused: @escaping @Sendable (MeshCertificateFailure) -> Void) -> NWParameters {
+    func parameters(invite: MeshInvite, now: Int64, redialHint: String? = nil,
+                    refused: @escaping @Sendable (MeshCertificateFailure) -> Void) -> NWParameters {
         let tls = NWProtocolTLS.Options()
         let options = tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
         sec_protocol_options_set_max_tls_protocol_version(options, .TLSv13)
         sec_protocol_options_add_tls_application_protocol(options, MeshEnrollWire.alpn)
+        // Offered, never chosen: the computer still answers `pu-enroll/1` (ruling 32).
+        if let redialHint { sec_protocol_options_add_tls_application_protocol(options, MeshEnrollWire.redialALPN(hint: redialHint)) }
         sec_protocol_options_set_tls_server_name(options, invite.serverName)
         sec_protocol_options_set_tls_tickets_enabled(options, false)
         sec_protocol_options_set_tls_resumption_enabled(options, false)
@@ -404,6 +417,7 @@ private nonisolated final class RouteRace: @unchecked Sendable {
     private let transport: NetworkEnrollTransport
     private let invite: MeshInvite
     private let now: Int64
+    private let redialHint: String?
     private let queue = DispatchQueue(label: "pu.mesh.enroll.race")
     // Everything below is touched on `queue` only.
     private var continuation: CheckedContinuation<any MeshEnrollStream, Error>?
@@ -419,7 +433,8 @@ private nonisolated final class RouteRace: @unchecked Sendable {
     /// first (an already-cancelled task runs `onCancel` before the operation).
     private var early: Result<any MeshEnrollStream, Error>?
 
-    init(transport: NetworkEnrollTransport, invite: MeshInvite, now: Int64) {
+    init(transport: NetworkEnrollTransport, invite: MeshInvite, now: Int64, redialHint: String?) {
+        self.redialHint = redialHint
         self.transport = transport
         self.invite = invite
         self.now = now
@@ -467,7 +482,7 @@ private nonisolated final class RouteRace: @unchecked Sendable {
 
     private func dial(_ route: (host: String, port: UInt16), hub: Bool) {
         let attempt = Attempt()
-        let parameters = transport.parameters(invite: invite, now: now) { attempt.refuse($0) }
+        let parameters = transport.parameters(invite: invite, now: now, redialHint: redialHint) { attempt.refuse($0) }
         guard let port = NWEndpoint.Port(rawValue: route.port) else {
             return lost(nil, hub: hub, error: NetworkEnrollTransport.Failure.failed("port \(route.port)"))
         }
