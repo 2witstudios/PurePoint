@@ -1,0 +1,129 @@
+import Foundation
+import Testing
+
+@testable import PurePoint
+
+// Adding a phone or tablet from Devices (C46), against the table Windows reads too
+// (docs/reference/fixtures/mesh-device-join/join.json; meshDeviceJoinFixture.test.ts).
+struct MeshDeviceJoinFixtureTests {
+    static func fixture() throws -> [String: Any] {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("docs/reference/fixtures/mesh-device-join/join.json")
+        return try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    }
+
+    @Test func givenAMemberIdShouldShowTheSameFingerprintAsThePhone() throws {
+        let cases = try #require(try Self.fixture()["fingerprintCases"] as? [[String: String]])
+        #expect(!cases.isEmpty)
+        for test in cases {
+            #expect(MeshDeviceJoin.fingerprint(test["memberId"] ?? "") == test["expect"], "\(test)")
+        }
+    }
+
+    @Test func givenPendingJoinsShouldListThemLikeWindows() throws {
+        let fixture = try Self.fixture()
+        let names = try #require(fixture["names"] as? [String: String])
+        let thisMember = fixture["thisMember"] as? String
+        let cases = try #require(fixture["pendingCases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for test in cases {
+            let name = test["name"] as? String ?? "?"
+            let pending = try JSONDecoder().decode(
+                MeshDeviceJoin.Pending.self, from: JSONSerialization.data(withJSONObject: test["pending"] ?? [:]))
+            let row = try #require(MeshDeviceJoin.rows([pending], thisMember: thisMember, names: names).first)
+            let expect = try #require(test["expect"] as? [String: Any], "\(name)")
+            #expect(row.memberId == expect["memberId"] as? String, "\(name)")
+            #expect(row.name == expect["name"] as? String, "\(name)")
+            #expect(row.fingerprint == expect["fingerprint"] as? String, "\(name)")
+            #expect(row.via == expect["via"] as? String, "\(name)")
+            #expect(row.at == pending.at, "\(name)")
+        }
+    }
+
+    @Test func givenAnApprovalShouldSendTheRequestTheDaemonReads() throws {
+        let cases = try #require(try Self.fixture()["approveCases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for test in cases {
+            let name = test["name"] as? String ?? "?"
+            let preset = try #require(MeshGrants.Preset(rawValue: test["preset"] as? String ?? ""), "\(name)")
+            let request = DaemonRequest.meshDeviceApprove(
+                member: test["member"] as? String ?? "", preset: preset, to: test["to"] as? String ?? "")
+            let actual = try #require(
+                try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? NSDictionary)
+            let expected = try #require(test["expect"] as? NSDictionary, "\(name)")
+            #expect(actual == expected, "\(name)")
+        }
+    }
+
+    @Test func givenTheSharedWordsShouldUseThem() throws {
+        let texts = try #require(try Self.fixture()["texts"] as? [String: String])
+        let ours: [String: String] = [
+            "addDevice": MeshDeviceJoin.Text.addDevice, "inviteTitle": MeshDeviceJoin.Text.inviteTitle,
+            "inviteHelp": MeshDeviceJoin.Text.inviteHelp, "inviteExpires": MeshDeviceJoin.Text.inviteExpires,
+            "inviteExpired": MeshDeviceJoin.Text.inviteExpired, "inviteNew": MeshDeviceJoin.Text.inviteNew,
+            "inviteDone": MeshDeviceJoin.Text.inviteDone, "pendingHeader": MeshDeviceJoin.Text.pendingHeader,
+            "usedAt": MeshDeviceJoin.Text.usedAt, "via": MeshDeviceJoin.Text.via,
+            "pendingNotAdmin": MeshDeviceJoin.Text.pendingNotAdmin, "approve": MeshDeviceJoin.Text.approve,
+            "approveTitle": MeshDeviceJoin.Text.approveTitle, "approveCompare": MeshDeviceJoin.Text.approveCompare,
+            "approveConfirm": MeshDeviceJoin.Text.approveConfirm, "refuse": MeshDeviceJoin.Text.refuse,
+            "refuseTitle": MeshDeviceJoin.Text.refuseTitle, "refuseMessage": MeshDeviceJoin.Text.refuseMessage,
+            "refuseConfirm": MeshDeviceJoin.Text.refuseConfirm,
+        ]
+        #expect(ours == texts)
+    }
+
+    static let ipad = MeshDeviceJoin.Pending(
+        memberId: "d-abcdefgh23456712", name: "iPad", at: 1_900_000_000, expiresAt: 1_900_086_400, via: "m-desk")
+    static let ipadJSON =
+        #"{"member_id":"d-abcdefgh23456712","name":"iPad","at":1900000000,"expires_at":1900086400,"via":"m-desk"}"#
+
+    static func frame(_ json: String) throws -> MeshDeviceCatalog.StreamMessage {
+        try JSONDecoder().decode(MeshDeviceCatalog.StreamMessage.self, from: Data(json.utf8))
+    }
+
+    @Test func givenTheInviteReplyShouldReadIt() {
+        let invite = Data(#"{"type":"mesh_device_invite_result","payload":"{\"type\":\"pu-mesh-invite\"}","expires_at":1900000300}"#.utf8)
+        #expect(MeshDeviceJoin.Invite.decode(invite)
+            == .init(payload: #"{"type":"pu-mesh-invite"}"#, expiresAt: 1_900_000_300))
+        let refused = Data(#"{"type":"error","code":"NOT_ADMIN","message":"x"}"#.utf8)
+        #expect(MeshDeviceJoin.Invite.decode(refused) == nil)
+    }
+
+    // Ruling 31: the SubscribeMesh stream is the pending list's only source.
+    @Test func givenAPendingFrameShouldReplaceTheWholeList() throws {
+        let frame = try Self.frame(#"{"type":"pending","pending":[\#(Self.ipadJSON)]}"#)
+        #expect(frame == .pending([Self.ipad]))
+        let other = MeshDeviceJoin.Pending(memberId: "d-zzzzzzzz", name: "Old", at: 1, expiresAt: 2, via: "m-desk")
+        #expect(MeshDeviceJoin.pending(after: frame, current: [other]) == [Self.ipad])
+        #expect(MeshDeviceJoin.pending(after: try Self.frame(#"{"type":"pending","pending":[]}"#), current: [other]) == [])
+        #expect(MeshDeviceCatalog.apply(frame, to: [:]).isEmpty)
+        #expect(!MeshMachines.rosterMayHaveChanged(frame, listed: []))
+    }
+
+    @Test func givenASnapshotShouldTakeItsPendingListAndKeepTheListWhenItHasNone() throws {
+        let with = try Self.frame(#"{"type":"snapshot","members":[],"pending":[\#(Self.ipadJSON)]}"#)
+        #expect(with == .snapshot([], pending: [Self.ipad]))
+        #expect(MeshDeviceJoin.pending(after: with, current: []) == [Self.ipad])
+        let without = try Self.frame(#"{"type":"snapshot","members":[]}"#)
+        #expect(without == .snapshot([], pending: nil))
+        #expect(MeshDeviceJoin.pending(after: without, current: [Self.ipad]) == [Self.ipad])
+        let event = MeshDeviceCatalog.StreamMessage.event(.init(memberId: "m-a", state: "ok", since: 2))
+        #expect(MeshDeviceJoin.pending(after: event, current: [Self.ipad]) == [Self.ipad])
+    }
+
+    @Test func givenATimeShouldSayItAsLocalHoursAndMinutes() throws {
+        let utc = try #require(TimeZone(identifier: "UTC"))
+        #expect(MeshDeviceJoin.time(1_900_000_000, timeZone: utc) == "17:46")
+        #expect(MeshDeviceJoin.Text.fill(MeshDeviceJoin.Text.approveCompare, fingerprint: "d-kzvwo7", time: "17:46")
+            == "Check that the phone shows d-kzvwo7 before you approve. Invite used at 17:46.")
+    }
+
+    @Test func givenTheOtherDeviceRequestsShouldEncodeAsTheDaemonReadsThem() throws {
+        func json(_ request: DaemonRequest) throws -> NSDictionary {
+            try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? NSDictionary)
+        }
+        #expect(try json(.meshDeviceInvite) == ["type": "mesh_device_invite"])
+        #expect(try json(.meshDeviceRefuse(member: "d-x")) == ["type": "mesh_device_refuse", "member": "d-x"])
+    }
+}

@@ -1,6 +1,5 @@
 #if os(macOS)
 import AppKit
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 /// Add device (LANP-12), from Settings › Devices and the sidebar footer: pair a phone or
@@ -127,11 +126,6 @@ struct DevicePairingCodeView: View {
         return nil
     }
 
-    private func qr(_ payload: String) -> NSImage? {
-        let filter = CIFilter.qrCodeGenerator(); filter.message = Data(payload.utf8); filter.correctionLevel = "M"
-        guard let output = filter.outputImage,
-              let image = CIContext().createCGImage(output.transformed(by: CGAffineTransform(scaleX: 8, y: 8)), from: output.extent.applying(CGAffineTransform(scaleX: 8, y: 8))) else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-    }
+    private func qr(_ payload: String) -> NSImage? { QRCodeImage.make(payload) }
 }
 #endif

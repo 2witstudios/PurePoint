@@ -173,18 +173,24 @@ describe('MeshFollower (C41, C44)', () => {
   });
 
   for (const state of ['retrying', 'daemon_lost', 'failed'] as const) {
-    it(`given the mesh stream ${state}, should clear every entry and stop being live`, async () => {
+    it(`given the mesh stream ${state}, should clear every entry and waiting join and stop being live`, async () => {
       const f = follower([roster('m-studio'), roster('m-studio')]);
       f.subject.start();
       await settle();
       f.streamState('subscribed');
       f.send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] });
+      f.send({
+        type: 'pending',
+        pending: [{ member_id: 'd-abcdefgh', name: 'iPad', at: 1, expires_at: 2, via: 'm-studio' }],
+      } as unknown as MeshStreamMessage);
       await settle();
       expect(f.subject.store.getState().live).toBe(true);
       expect(f.subject.store.getState().entries.size).toBe(1);
+      expect(f.subject.store.getState().pending?.length).toBe(1);
       f.streamState(state);
       expect(f.subject.store.getState().live).toBe(false);
       expect(f.subject.store.getState().entries.size).toBe(0);
+      expect(f.subject.store.getState().pending).toBeNull();
       // The roster (the machines) stays: only the live states go.
       expect((await f.subject.machines()).map((machine) => machine.id)).toEqual(['m-studio']);
       f.subject.stop();
@@ -353,6 +359,150 @@ describe('MeshFollower admin requests (Devices, rulings 16–17)', () => {
     expect(await subject.adminRequests([grant('m-studio')])).toEqual({
       code: '',
       message: 'daemon gone',
+    });
+  });
+});
+
+describe('MeshFollower device joins (C46, ruling 31)', () => {
+  const held = (member: string) => ({
+    member_id: member,
+    name: 'iPhone',
+    at: 1900000000,
+    expires_at: 1900086400,
+    via: 'm-studio',
+  });
+  // Until #578's generated MeshFrame carries them: a snapshot's `pending`, and a `pending` frame.
+  const snapshotWith = (...members: string[]) =>
+    ({ type: 'snapshot', members: [], pending: members.map(held) }) as unknown as MeshStreamMessage;
+  const pendingFrame = (...members: string[]) =>
+    ({ type: 'pending', pending: members.map(held) }) as unknown as MeshStreamMessage;
+
+  function withJoins(
+    request: (sent: MeshAdminRequest) => Promise<Response> = () =>
+      Promise.resolve({ type: 'ok' } as Response),
+  ) {
+    let handler: ((message: MeshStreamMessage) => void) | null = null;
+    const requestFn = vi.fn(request);
+    const status = vi.fn(() => Promise.resolve(roster('m-studio')));
+    const backend: MeshBackend = {
+      status,
+      request: requestFn,
+      start: () => Promise.resolve(true),
+      stop: () => Promise.resolve(true),
+      onMessage: (listener) => {
+        handler = listener;
+        return () => {
+          handler = null;
+        };
+      },
+    };
+    return {
+      subject: new MeshFollower(backend),
+      request: requestFn,
+      status,
+      send: (message: MeshStreamMessage) => {
+        handler?.(message);
+      },
+    };
+  }
+
+  const ids = (subject: MeshFollower) =>
+    subject.store.getState().pending?.map((device) => device.member_id);
+
+  it('given a snapshot with pending, should list its joins; a pending frame replaces them', async () => {
+    const { subject, send, request } = withJoins();
+    subject.start();
+    await settle();
+    expect(subject.store.getState().pending).toBeNull();
+    send(snapshotWith('d-aaaaaaaa', 'd-bbbbbbbb'));
+    expect(ids(subject)).toEqual(['d-aaaaaaaa', 'd-bbbbbbbb']);
+    send(pendingFrame('d-bbbbbbbb'));
+    expect(ids(subject)).toEqual(['d-bbbbbbbb']);
+    send(pendingFrame());
+    expect(subject.store.getState().pending).toEqual([]);
+    // Nothing reads them by request.
+    expect(request).not.toHaveBeenCalled();
+    subject.stop();
+  });
+
+  it('given a snapshot without pending, or an event, should keep the list', async () => {
+    const { subject, send } = withJoins();
+    subject.start();
+    send(snapshotWith('d-aaaaaaaa'));
+    send({ type: 'snapshot', members: [] });
+    send({ type: 'event', member_id: 'm-studio', state: 'ok', since: 2 });
+    await settle();
+    expect(ids(subject)).toEqual(['d-aaaaaaaa']);
+    subject.stop();
+  });
+
+  it('given a pending frame, should not touch the entries or read the roster again', async () => {
+    const { subject, send, status } = withJoins();
+    subject.start();
+    await settle();
+    send({
+      type: 'snapshot',
+      members: [{ member_id: 'm-studio', state: 'ok', since: 1 }],
+    });
+    await settle();
+    const reads = status.mock.calls.length;
+    send(pendingFrame('d-aaaaaaaa'));
+    await settle();
+    expect(status).toHaveBeenCalledTimes(reads);
+    expect([...subject.store.getState().entries.keys()]).toEqual(['m-studio']);
+    expect(subject.store.getState().live).toBe(true);
+    subject.stop();
+  });
+
+  it('given an invite, should return its payload and expiry, or the refusal', async () => {
+    const { subject, request } = withJoins(() =>
+      Promise.resolve({
+        type: 'mesh_device_invite_result',
+        payload: '{"type":"pu-mesh-invite"}',
+        expires_at: 1900000300,
+      } as Response),
+    );
+    expect(await subject.invite()).toEqual({
+      payload: '{"type":"pu-mesh-invite"}',
+      expiresAt: 1900000300,
+    });
+    expect(request).toHaveBeenCalledWith({ type: 'mesh_device_invite' });
+    const refused = withJoins(() =>
+      Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'no mesh' } as Response),
+    );
+    expect(await refused.subject.invite()).toEqual({ code: 'NOT_IN_MESH', message: 'no mesh' });
+  });
+
+  it('given Approve, should send the preset on its target and read the roster again', async () => {
+    const { subject, request, status } = withJoins();
+    expect(await subject.approveDevice('d-aaaaaaaa', 'control', 'm-studio')).toBeNull();
+    expect(request.mock.calls.map(([sent]) => sent)).toEqual([
+      { type: 'mesh_device_approve', member: 'd-aaaaaaaa', preset: 'control', to: 'm-studio' },
+    ]);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
+  it('given Refuse, should send the member and leave the list to the stream; refused, say why', async () => {
+    const { subject, request, send } = withJoins(() =>
+      Promise.resolve({ type: 'mesh_device_pending_result', pending: [] } as Response),
+    );
+    subject.start();
+    send(snapshotWith('d-aaaaaaaa'));
+    expect(await subject.refuseDevice('d-aaaaaaaa')).toBeNull();
+    expect(request.mock.calls.map(([sent]) => sent)).toEqual([
+      { type: 'mesh_device_refuse', member: 'd-aaaaaaaa' },
+    ]);
+    expect(ids(subject)).toEqual(['d-aaaaaaaa']);
+    send(pendingFrame());
+    expect(subject.store.getState().pending).toEqual([]);
+    subject.stop();
+
+    const refused = withJoins(() =>
+      Promise.resolve({ type: 'error', code: 'NOT_ADMIN', message: 'not an admin' } as Response),
+    );
+    expect(await refused.subject.refuseDevice('d-aaaaaaaa')).toEqual({
+      code: 'NOT_ADMIN',
+      message: 'not an admin',
     });
   });
 });

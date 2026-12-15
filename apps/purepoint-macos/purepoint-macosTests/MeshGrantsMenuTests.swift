@@ -163,7 +163,7 @@ struct MeshGrantsMenuTests {
         var sent: [DaemonRequest] = []
         app.meshAdminSendForTesting = { request in
             sent.append(request)
-            return .ok
+            return Data(#"{"type":"ok"}"#.utf8)
         }
         app.pendingMeshGrant = draft
         // SwiftUI closes the dialog first: its isPresented setter clears the pending draft...
@@ -177,7 +177,7 @@ struct MeshGrantsMenuTests {
         #expect(app.toast == nil)
 
         // A refused grant says why.
-        app.meshAdminSendForTesting = { _ in .error(code: "NOT_ADMIN", message: "Not an admin.") }
+        app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"NOT_ADMIN","message":"Not an admin."}"#.utf8) }
         await app.confirmMeshGrant(draft)
         #expect(app.toast?.text == "Not an admin.")
     }
@@ -201,7 +201,7 @@ struct MeshGrantsMenuTests {
         var sent: [DaemonRequest] = []
         app.meshAdminSendForTesting = { request in
             sent.append(request)
-            return .ok
+            return Data(#"{"type":"ok"}"#.utf8)
         }
         #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio") == nil)
         guard case .meshUngrant(let ungrant)? = sent.first else {
@@ -212,13 +212,13 @@ struct MeshGrantsMenuTests {
         #expect(app.meshAdminRefreshesForTesting == 1)
 
         // The grant had already changed: re-read the grants and say so, not the daemon's code.
-        app.meshAdminSendForTesting = { _ in .error(code: MeshGrants.grantNotFound, message: "no such grant") }
+        app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"MESH_GRANT_NOT_FOUND","message":"no such grant"}"#.utf8) }
         #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio")
             == "This grant already changed. The grant is no longer in the policy. Showing the current grants.")
         #expect(app.meshAdminRefreshesForTesting == 2)
 
         // Any other refusal says why and re-reads nothing.
-        app.meshAdminSendForTesting = { _ in .error(code: "NOT_ADMIN", message: "Not an admin.") }
+        app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"NOT_ADMIN","message":"Not an admin."}"#.utf8) }
         #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio") == "Not an admin.")
         #expect(app.meshAdminRefreshesForTesting == 2)
     }
