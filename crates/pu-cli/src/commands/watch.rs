@@ -166,8 +166,12 @@ async fn fetch_status(
         Response::Error {
             code,
             message,
-            detail: _,
-        } => Err(CliError::DaemonError { code, message }),
+            detail,
+        } => Err(CliError::DaemonError {
+            code,
+            message,
+            detail,
+        }),
         _ => Err(CliError::Other("unexpected response".into())),
     }
 }

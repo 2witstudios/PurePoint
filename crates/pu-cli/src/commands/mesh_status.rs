@@ -95,7 +95,7 @@ fn settle(
             message,
             detail: _,
         })
-        | Err(CliError::DaemonError { code, message }) => Some((code.clone(), message.clone())),
+        | Err(CliError::DaemonError { code, message, .. }) => Some((code.clone(), message.clone())),
         Err(error) => Some(("ERROR".to_string(), error.to_string())),
         Ok(_) => None,
     };

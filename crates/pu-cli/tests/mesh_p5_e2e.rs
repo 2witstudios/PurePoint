@@ -89,9 +89,14 @@ impl Daemon {
 
     /// `pu --socket <this daemon> <args>`, as a person on this computer.
     async fn pu(&self, args: &[&str]) -> std::process::Output {
+        self.pu_via(&self.socket, args).await
+    }
+
+    /// `pu --socket <socket> <args>`, as a person on this computer.
+    async fn pu_via(&self, socket: &Path, args: &[&str]) -> std::process::Output {
         tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
             .arg("--socket")
-            .arg(&self.socket)
+            .arg(socket)
             .args(args)
             .env("HOME", &self.home)
             .env_remove("PU_AGENT_ID")
@@ -393,6 +398,20 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     assert_eq!(refused["detail"]["project_id"], project.as_str());
     assert!(refused["detail"].get("grant_hint").is_none(), "{refused}");
     assert_eq!(occurrences(&a, &agent, "p5-marker").await, 0);
+    // `pu --socket <A's virtual socket> --json` prints the refusal with its
+    // detail (code review #6).
+    let killed = b
+        .pu_via(
+            &to_a,
+            &["kill", "--agent", &agent, "--project", &root, "--json"],
+        )
+        .await;
+    assert!(!killed.status.success(), "{killed:?}");
+    let printed: Value = serde_json::from_slice(&killed.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&killed.stdout)));
+    assert_eq!(printed["code"], "not_granted", "{printed}");
+    assert_eq!(printed["detail"]["op"], "kill", "{printed}");
+    assert_eq!(printed["detail"]["member_id"], a_id.as_str(), "{printed}");
 
     // Admin requests and Mesh* are refused before any dial: A never
     // hears of them.
@@ -510,8 +529,16 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
         "never registered as a machine (ruling 6)"
     );
     drop((machine, status, attach, workspace));
-    b.stop().await;
+
+    // With A gone, `pu` on A's virtual socket reports why and never starts
+    // a daemon there (code review #7, ruling 6).
     a.stop().await;
+    let status = b.pu_via(&to_a, &["status", "--project", &root]).await;
+    let said = String::from_utf8_lossy(&status.stderr);
+    assert!(!status.status.success(), "{status:?}");
+    assert!(said.contains("PEER_UNREACHABLE"), "{said}");
+    assert!(!said.contains("did not start"), "{said}");
+    b.stop().await;
 }
 
 /// C49 step 2: revoking B closes B's streams to A with `REVOKED` within a

@@ -214,6 +214,14 @@ pub enum HealthProbe {
     Busy {
         message: String,
     },
+    /// Something answered `Health` with another error: a virtual machine
+    /// socket (C41) whose member can't be reached or refused it. Never a
+    /// daemon to start.
+    Refused {
+        code: String,
+        message: String,
+        detail: Option<Box<pu_core::protocol::ErrorDetail>>,
+    },
 }
 
 pub async fn probe_daemon_health(socket: &Path) -> HealthProbe {
@@ -248,6 +256,15 @@ async fn probe_daemon_health_classified(socket: &Path) -> (HealthProbe, bool) {
             message,
             detail: _,
         })) if code == "BUSY" => HealthProbe::Busy { message },
+        Ok(Ok(Response::Error {
+            code,
+            message,
+            detail,
+        })) => HealthProbe::Refused {
+            code,
+            message,
+            detail,
+        },
         Ok(Err(CliError::DaemonNotRunning)) => return (HealthProbe::NotAnswering, true),
         _ => HealthProbe::NotAnswering,
     };
@@ -273,6 +290,16 @@ fn health_verdict(probe: HealthProbe, socket: &Path) -> Result<bool, CliError> {
         HealthProbe::Busy { message } => Err(CliError::DaemonError {
             code: "BUSY".into(),
             message,
+            detail: None,
+        }),
+        HealthProbe::Refused {
+            code,
+            message,
+            detail,
+        } => Err(CliError::DaemonError {
+            code,
+            message,
+            detail,
         }),
     }
 }
@@ -348,13 +375,42 @@ pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), Cl
         HealthProbe::Busy { message } => Err(CliError::DaemonError {
             code: "BUSY".into(),
             message: format!("daemon on {machine}: {message}"),
+            detail: None,
+        }),
+        HealthProbe::Refused {
+            code,
+            message,
+            detail,
+        } => Err(CliError::DaemonError {
+            code,
+            message: format!("daemon on {machine}: {message}"),
+            detail,
         }),
     }
+}
+
+/// Whether `socket` is one of this computer's virtual machine sockets
+/// (C41): `~/.pu/mesh/machines/<member-id>/daemon.sock`.
+pub fn is_virtual_machine_socket(socket: &Path) -> bool {
+    pu_core::paths::global_pu_dir()
+        .map(|pu| pu.join("mesh").join("machines"))
+        .is_ok_and(|machines| socket.parent().and_then(Path::parent) == Some(machines.as_path()))
 }
 
 pub async fn ensure_daemon(socket: &Path) -> Result<(), CliError> {
     if let Some(machine) = crate::machine_target::remote_machine() {
         return ensure_remote_daemon(socket, machine).await;
+    }
+    // A virtual machine socket never starts a daemon (C41 ruling 6): this
+    // computer's daemon serves it, and its member answers through it.
+    if is_virtual_machine_socket(socket) {
+        return match probe_daemon_health_with_retries(socket).await {
+            HealthProbe::NotAnswering => Err(CliError::Other(format!(
+                "nothing serves {}: this computer's daemon is not running (start it with `pu daemon start`)",
+                socket.display()
+            ))),
+            probe => health_verdict(probe, socket).map(|_| ()),
+        };
     }
     if daemon_answers_before_start(socket).await? {
         return Ok(());

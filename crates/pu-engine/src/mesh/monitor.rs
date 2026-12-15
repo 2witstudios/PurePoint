@@ -51,7 +51,7 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub enum Change {
     /// One computer's whole entry, changed.
-    Entry(MeshMemberState),
+    Entry(Box<MeshMemberState>),
     /// Computers were dropped: send a fresh snapshot.
     Reset,
 }
@@ -93,7 +93,7 @@ impl Subscription {
     pub async fn next(&mut self) -> Option<MeshFrame> {
         use tokio::sync::broadcast::error::RecvError;
         match self.events.recv().await {
-            Ok(Change::Entry(entry)) => Some(MeshFrame::Event(Box::new(entry))),
+            Ok(Change::Entry(entry)) => Some(MeshFrame::Event(entry)),
             Ok(Change::Reset) | Err(RecvError::Lagged(_)) => Some(MeshFrame::Snapshot {
                 members: self.resnapshot(),
             }),
@@ -188,7 +188,7 @@ impl Monitor {
             return;
         }
         inner.entries.insert(entry.member_id.clone(), entry.clone());
-        let _ = self.events.send(Change::Entry(entry));
+        let _ = self.events.send(Change::Entry(Box::new(entry)));
     }
 
     /// Whether the prober should stop: nobody has watched for

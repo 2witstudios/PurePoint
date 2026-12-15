@@ -676,7 +676,11 @@ async fn call(socket: &Path, member: String, request: &str) -> Result<(), CliErr
         }
     }
     match failed {
-        Some((code, message)) => Err(CliError::DaemonError { code, message }),
+        Some((code, message)) => Err(CliError::DaemonError {
+            code,
+            message,
+            detail: None,
+        }),
         None => Ok(()),
     }
 }

@@ -35,7 +35,7 @@ async fn event_for(subscription: &mut Subscription, member: &str) -> MeshMemberS
             if let Change::Entry(entry) = subscription.events.recv().await.unwrap()
                 && entry.member_id == member
             {
-                return entry;
+                return *entry;
             }
         }
     })

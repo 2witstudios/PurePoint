@@ -26,19 +26,24 @@ pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> 
         Response::Error {
             code,
             message,
-            detail: _,
+            detail,
         } => {
             if json {
+                // As sent, with its C43 detail.
                 print_response(
                     &Response::Error {
                         code: code.clone(),
                         message: message.clone(),
-                        detail: None,
+                        detail: detail.clone(),
                     },
                     true,
                 )?;
             }
-            Err(CliError::DaemonError { code, message })
+            Err(CliError::DaemonError {
+                code,
+                message,
+                detail,
+            })
         }
         Response::WorktreeFetchFailed {
             ref base,
@@ -60,6 +65,7 @@ pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> 
             Err(CliError::DaemonError {
                 code: "WORKTREE_FETCH_FAILED".into(),
                 message: format!("could not fetch {base}: {reason}{hint}"),
+                detail: None,
             })
         }
         other => Ok(other),

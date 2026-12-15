@@ -126,8 +126,12 @@ async fn stop(socket: &Path, custom_socket: bool) -> Result<(), CliError> {
         Response::Error {
             code,
             message,
-            detail: _,
-        } => Err(CliError::DaemonError { code, message }),
+            detail,
+        } => Err(CliError::DaemonError {
+            code,
+            message,
+            detail,
+        }),
         other => Err(CliError::Other(format!("unexpected response: {other:?}"))),
     }
 }

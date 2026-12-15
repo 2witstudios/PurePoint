@@ -456,8 +456,12 @@ pub(crate) async fn home_agents(
         Response::Error {
             code,
             message,
-            detail: _,
-        } => Err(CliError::DaemonError { code, message }),
+            detail,
+        } => Err(CliError::DaemonError {
+            code,
+            message,
+            detail,
+        }),
         _ => Ok(None),
     }
 }

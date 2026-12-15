@@ -128,8 +128,12 @@ pub async fn local_mesh(
         Response::Error {
             code,
             message,
-            detail: _,
-        } => Err(CliError::DaemonError { code, message }),
+            detail,
+        } => Err(CliError::DaemonError {
+            code,
+            message,
+            detail,
+        }),
         other => Err(CliError::Other(format!(
             "this computer's daemon did not say which mesh it is in: {other:?}"
         ))),

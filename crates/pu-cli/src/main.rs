@@ -1143,6 +1143,7 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
         resolve(&machine, places).map_err(|e| CliError::DaemonError {
             code: e.code.into(),
             message: e.message,
+            detail: None,
         })?
     };
     *slot = id;

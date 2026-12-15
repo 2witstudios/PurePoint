@@ -52,8 +52,12 @@ impl Stream {
             Response::Error {
                 code,
                 message,
-                detail: _,
-            } => Err(CliError::DaemonError { code, message }),
+                detail,
+            } => Err(CliError::DaemonError {
+                code,
+                message,
+                detail,
+            }),
             other => Err(CliError::Other(format!("unexpected reply: {other:?}"))),
         }
     }
