@@ -64,34 +64,64 @@ nonisolated struct MeshSignedJoinRequest: Codable, Equatable, Sendable {
     var fingerprint: String { String(memberID.prefix(8)) }
 }
 
-/// Builds the device's signed join request. Outcome A is `MeshKeyJoinSigner`. B2 plugs in its own
-/// signer once its request fields are fixed (the SE SPKI and a second proof, serde-optional on the
-/// computer's side), without changing the enrolment client.
+/// Builds the device's signed join request: `MeshKeyJoinSigner` under outcome A,
+/// `MeshEnclaveProofJoinSigner` under B2 (ruling 20; see `MeshKeyProvider`).
 nonisolated protocol MeshJoinSigner: Sendable {
     func signedJoinRequest(name: String, issuedAt: Int64, nonce: Data) throws -> MeshSignedJoinRequest
 }
+
+nonisolated enum MeshJoinSignerFailure: Error, Equatable { case notP256, name(MeshMemberName.Problem) }
 
 /// Outcome A (ruling 20): one key is the member identity, the TLS key and the request's signer.
 nonisolated struct MeshKeyJoinSigner: MeshJoinSigner {
     let key: any MeshDeviceKey
 
-    enum Failure: Error, Equatable { case notP256, name(MeshMemberName.Problem) }
+    typealias Failure = MeshJoinSignerFailure
 
     func signedJoinRequest(name: String, issuedAt: Int64, nonce: Data) throws -> MeshSignedJoinRequest {
-        if let problem = MeshMemberName.problem(name) { throw Failure.name(problem) }
-        guard let spki = MeshMemberID.p256SPKI(x963: try key.publicKeyX963()) else { throw Failure.notP256 }
-        let memberID = MeshMemberID.derive(.device, spki: spki)
-        let request: [String: Any] = [
+        try MeshJoinRequestBuilder.sign(name: name, issuedAt: issuedAt, nonce: nonce, tls: key, enclave: nil)
+    }
+}
+
+/// Outcome B2 (ruling 20): a keychain TLS key signs `sig` and is the certificate's key; the Secure
+/// Enclave key signs `se_sig` over the same JCS bytes, and the member ID derives from its SPKI
+/// (`request.se_spki_der_b64`, pu-core's serde-optional fields).
+nonisolated struct MeshEnclaveProofJoinSigner: MeshJoinSigner {
+    let tlsKey: any MeshDeviceKey
+    let enclaveKey: any MeshDeviceKey
+
+    func signedJoinRequest(name: String, issuedAt: Int64, nonce: Data) throws -> MeshSignedJoinRequest {
+        try MeshJoinRequestBuilder.sign(name: name, issuedAt: issuedAt, nonce: nonce, tls: tlsKey, enclave: enclaveKey)
+    }
+}
+
+private nonisolated enum MeshJoinRequestBuilder {
+    static func sign(name: String, issuedAt: Int64, nonce: Data, tls: any MeshDeviceKey,
+                     enclave: (any MeshDeviceKey)?) throws -> MeshSignedJoinRequest {
+        if let problem = MeshMemberName.problem(name) { throw MeshJoinSignerFailure.name(problem) }
+        guard let spki = MeshMemberID.p256SPKI(x963: try tls.publicKeyX963()) else { throw MeshJoinSignerFailure.notP256 }
+        var identity = spki
+        if let enclave {
+            guard let enclaveSPKI = MeshMemberID.p256SPKI(x963: try enclave.publicKeyX963()) else {
+                throw MeshJoinSignerFailure.notP256
+            }
+            identity = enclaveSPKI
+        }
+        let memberID = MeshMemberID.derive(.device, spki: identity)
+        var request: [String: Any] = [
             "member_id": memberID, "kind": "device", "name": name, "spki_der_b64": spki.base64EncodedString(),
             "nonce": nonce.base64EncodedString(), "issued_at": NSNumber(value: issuedAt),
         ]
-        // The signature covers the request's JCS bytes, as pu-core's `MeshJoinRequest::sign` does.
+        if enclave != nil { request["se_spki_der_b64"] = identity.base64EncodedString() }
+        // The signatures cover the request's JCS bytes, as pu-core's `MeshJoinRequest::sign` does.
         let canonical = try MeshJSON.canonical(request)
-        let signature = try key.sign(canonical)
         var json = Data("{\"request\":".utf8)
         json += canonical
-        json += Data(",\"sig\":\(MeshJSON.quoted(signature.base64EncodedString()))}".utf8)
-        return MeshSignedJoinRequest(memberID: memberID, certificateSPKI: spki, identitySPKI: spki, json: json)
+        if let enclave {
+            json += Data(",\"se_sig\":\(MeshJSON.quoted(try enclave.sign(canonical).base64EncodedString()))".utf8)
+        }
+        json += Data(",\"sig\":\(MeshJSON.quoted(try tls.sign(canonical).base64EncodedString()))}".utf8)
+        return MeshSignedJoinRequest(memberID: memberID, certificateSPKI: spki, identitySPKI: identity, json: json)
     }
 }
 

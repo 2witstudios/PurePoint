@@ -208,6 +208,32 @@ nonisolated enum MeshEnrollmentFixtures {
         "QSun3V28dhqG/8jgZA8Uhxd/OTh9TZL8ptwxJTAjBgkqhkiG9w0BCRUxFgQUjocrn+7Vblux4yEaSxJ+0BMh+EgwSTAxMA0GCWCG" +
         "SAFlAwQCAQUABCAZ2DZpGXLcDo/mO+cDQ1U3CYV+ke8ZswUURUNBv56qqgQQ3OxbM4C48L+WDgiHDuB0uQICCAA=")!
 
+    /// The device certificate with its key (`deviceKey`) and the root: the client identity a
+    /// `pu-device/1` session presents (C45).
+    static let deviceIdentity = Data(base64Encoded:
+        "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")!
+
     /// Raw P-256 private scalars.
     static let rootKey = Data(base64Encoded: "/je4VeNiGlwTPEw6l4K4cWUoR9LNgPGfRtsPGETkYbk=")!
     static let deviceKey = Data(base64Encoded: "tEsZIncMWf0ZNN8ACN1cMtEhYn+eaEyVWT12LmaF+6Q=")!
