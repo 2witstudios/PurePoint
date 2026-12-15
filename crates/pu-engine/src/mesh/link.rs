@@ -32,7 +32,9 @@ use tokio::sync::mpsc;
 
 use super::peer::{Hello, PeerError, negotiate, write_json};
 use crate::engine::Engine;
-use crate::engine_state::codes::{HUB_UNREACHABLE, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION};
+use crate::engine_state::codes::{
+    HUB_UNREACHABLE, NOT_THE_HUB, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION,
+};
 
 /// The TLS exporter label the splice key comes from (ruling 3).
 pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-pu-splice";
@@ -76,6 +78,10 @@ pub enum Control {
     /// Member to hub: the dial-back was refused by this computer's C25
     /// caps (ruling 7): `PEER_BUSY`.
     DialBackRefused { splice: String, code: String },
+    /// A computer the policy doesn't name the hub, to a member linking to
+    /// it: this is no link, only one policy exchange before it closes
+    /// (ruling 13, MESH-ISSUE.48).
+    NotTheHub { policy_version: u64 },
 }
 
 impl Control {
@@ -561,6 +567,9 @@ async fn serve_member(
     let expiry = tokio::time::sleep(until_expiry(hub.expires_at));
     tokio::pin!(expiry);
     let mut tick = tokio::time::interval(TICK);
+    // The computer refused the link (ruling 13): no link, but its policy
+    // exchange is still answered until it closes.
+    let mut refused = false;
     loop {
         tokio::select! {
             line = lines.recv() => {
@@ -569,6 +578,11 @@ async fn serve_member(
                     tracing::debug!(%line, "an unknown control line from the hub");
                     continue;
                 };
+                if let Control::NotTheHub { .. } = control {
+                    refused = true;
+                    engine.mesh_link().down();
+                    continue;
+                }
                 if let Some(answer) = member_handles(engine, control).await {
                     write_json(&mut write, &answer).await.map_err(|e| unreachable(&e))?;
                 }
@@ -617,6 +631,12 @@ async fn serve_member(
         }
     }
     mux.close();
+    if refused {
+        return Err(PeerError::new(
+            NOT_THE_HUB,
+            format!("{} is not the hub in its policy", hub.member_id),
+        ));
+    }
     Ok(())
 }
 
@@ -652,7 +672,8 @@ pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Op
         }
         Control::HubHello { .. }
         | Control::PresenceUpdate { .. }
-        | Control::DialBackRefused { .. } => None,
+        | Control::DialBackRefused { .. }
+        | Control::NotTheHub { .. } => None,
     }
 }
 
@@ -664,6 +685,171 @@ async fn apply(engine: &Engine, envelope: &Envelope) {
         Ok(_) => tracing::info!(from = version, "applied a mesh policy from the link"),
         Err(refusal) => tracing::debug!(?refusal, "refused a mesh policy from the link"),
     }
+}
+
+// ---- A refusal (ruling 13) ----
+
+/// What a refusal's policy exchange did, for the audit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exchange {
+    /// The member's newer policy, applied here (C19).
+    Learned(u64),
+    /// The member's newer policy, refused by C19's checks.
+    Refused,
+    /// This computer's newer policy, sent to the member.
+    Handed(u64),
+    /// Both held the same version.
+    Same,
+    /// No exchange: the member never finished the hello or the exchange
+    /// within the deadline.
+    None,
+}
+
+impl std::fmt::Display for Exchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Learned(version) => write!(f, "learned:v{version}"),
+            Self::Refused => f.write_str("refused"),
+            Self::Handed(version) => write!(f, "handed:v{version}"),
+            Self::Same => f.write_str("same"),
+            Self::None => f.write_str("none"),
+        }
+    }
+}
+
+/// The control lines a refusal reads after the hello (ruling 13).
+const REFUSAL_LINES: usize = 3;
+
+/// Refuse a `pu-hub/1` link on a computer whose policy doesn't name it the
+/// hub (ruling 13, MESH-ISSUE.48), after one policy exchange: the hello,
+/// `not_the_hub`, then whichever side holds the newer policy hands it to
+/// the other, checked by C19 like any policy from a link. So a new hub
+/// that missed the old hub's handover learns the move from any member
+/// linking to it, and an old hub hands its stale members the move.
+///
+/// The caller has admitted `cert` (C22 step 4) and found it in this
+/// computer's roster (Q2). The whole exchange has [`HELLO_DEADLINE`]; at
+/// most [`REFUSAL_LINES`] control lines are read after the hello, and one
+/// policy is applied. Nothing else is taken: no presence, no address
+/// (ruling 6). The session is never served as a link (Q1): the member
+/// links again.
+pub async fn refuse_with_policy<S>(engine: Arc<Engine>, tls: S, cert: MemberCert) -> Exchange
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let Ok(identity) = engine.mesh_identity() else {
+        return Exchange::None;
+    };
+    let (read, write) = tokio::io::split(tls);
+    let (control_end, mux_end) = tokio::io::duplex(64 * 1024);
+    let mut mux_end = Some(mux_end);
+    let connect = move || {
+        let result = match mux_end.take() {
+            Some(end) => Ok(end),
+            None => Err(std::io::Error::other(OpenRefusal {
+                reason: frame::REASON_OTHER,
+                message: "not the hub (C35)".into(),
+            })),
+        };
+        std::future::ready(result)
+    };
+    let serve = mux::serve(read, write, connect, ServerConfig::default());
+    let exchange = tokio::time::timeout(
+        HELLO_DEADLINE,
+        refusal_control(&engine, &identity, control_end, &cert),
+    );
+    tokio::pin!(serve, exchange);
+    tokio::select! {
+        done = &mut exchange => done.unwrap_or(Exchange::None),
+        // The session ended (the member closes once it has applied a
+        // policy handed to it): the exchange sees its stream end, so let
+        // it say what it did.
+        _ = &mut serve => exchange.await.unwrap_or(Exchange::None),
+    }
+}
+
+async fn refusal_control(
+    engine: &Arc<Engine>,
+    identity: &super::Identity,
+    stream: tokio::io::DuplexStream,
+    cert: &MemberCert,
+) -> Exchange {
+    let (read, mut write) = tokio::io::split(stream);
+    let mut lines = read_lines(read);
+    let Some(line) = lines.recv().await else {
+        return Exchange::None;
+    };
+    let ours = Control::hello(identity);
+    let Ok(theirs) = serde_json::from_str::<Control>(line.trim()) else {
+        return Exchange::None;
+    };
+    let Ok(member_version) = agree(&ours, &theirs, cert) else {
+        return Exchange::None;
+    };
+    let mine = engine.mesh_policy_version().unwrap_or(0);
+    let said = async {
+        write_json(&mut write, &ours).await?;
+        write_json(
+            &mut write,
+            &Control::NotTheHub {
+                policy_version: mine,
+            },
+        )
+        .await?;
+        if member_version > mine {
+            write_json(&mut write, &Control::PolicyGet).await?;
+        } else if member_version < mine {
+            write_json(&mut write, &Control::PolicyAvailable { version: mine }).await?;
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    if said.await.is_err() {
+        return Exchange::None;
+    }
+    if member_version == mine {
+        return Exchange::Same;
+    }
+    // At most three lines after the hello: a member links as usual, so it
+    // announces its own version and may report its presence (its first
+    // tick) before it answers.
+    for _ in 0..REFUSAL_LINES {
+        let Some(line) = lines.recv().await else {
+            return Exchange::None;
+        };
+        let Ok(control) = serde_json::from_str::<Control>(line.trim()) else {
+            continue;
+        };
+        match control {
+            Control::Policy { envelope } if member_version > mine => {
+                return match engine.apply_mesh_policy(&envelope).await {
+                    Ok(_) => Exchange::Learned(engine.mesh_policy_version().unwrap_or(0)),
+                    Err(refusal) => {
+                        tracing::debug!(?refusal, "refused a mesh policy from a refused link");
+                        Exchange::Refused
+                    }
+                };
+            }
+            Control::PolicyGet if member_version < mine => {
+                let Some(envelope) = engine.mesh_envelope() else {
+                    return Exchange::None;
+                };
+                if write_json(&mut write, &Control::Policy { envelope })
+                    .await
+                    .is_err()
+                {
+                    return Exchange::None;
+                }
+                let _ = tokio::io::AsyncWriteExt::flush(&mut write).await;
+                // Let the member read it before the session closes: it
+                // closes its end once it has applied the move.
+                let drained = async { while lines.recv().await.is_some() {} };
+                let _ = tokio::time::timeout(Duration::from_secs(1), drained).await;
+                return Exchange::Handed(mine);
+            }
+            _ => {}
+        }
+    }
+    Exchange::None
 }
 
 // ---- The hub's side ----
@@ -998,3 +1184,7 @@ async fn serve_hub_control(
 #[cfg(test)]
 #[path = "link_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "link_refusal_tests.rs"]
+mod refusal_tests;

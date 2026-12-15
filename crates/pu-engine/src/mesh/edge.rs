@@ -974,22 +974,45 @@ async fn serve_tls<S>(
         .mesh_sessions()
         .ticket(&member)
         .with_all(pre_handshake);
-    if let Err(refusal) = engine.admit_peer(&cert) {
-        let code = match *refusal {
-            pu_core::protocol::Response::Error { code, .. } => code,
-            _ => "refused".into(),
-        };
-        audit("-", &format!("error:{code}"));
-        return;
-    }
+    let roster = match engine.admit_peer(&cert) {
+        Ok(roster) => roster,
+        Err(refusal) => {
+            let code = match *refusal {
+                pu_core::protocol::Response::Error { code, .. } => code,
+                _ => "refused".into(),
+            };
+            audit("-", &format!("error:{code}"));
+            return;
+        }
+    };
     // A link to the hub (C35): only the computer the policy names, and
     // it holds no session-registry entry (C37 bounds links on their own).
     if link {
-        if !engine.is_mesh_hub() || matches!(origin, Origin::Hub { .. }) {
+        if matches!(origin, Origin::Hub { .. }) {
             audit(
                 "-",
                 &format!("error:{}", crate::engine_state::codes::NOT_THE_HUB),
             );
+            return;
+        }
+        if !engine.is_mesh_hub() {
+            // Ruling 13 (MESH-ISSUE.48): one policy exchange with a member
+            // in this computer's roster before refusing, never a link (Q1).
+            // A member outside the roster gets none (Q2). The handshake
+            // permit stays held: the exchange is bounded by its deadline.
+            let exchange = if roster == super::Roster::Present {
+                super::link::refuse_with_policy(engine.clone(), tls, cert.clone()).await
+            } else {
+                super::link::Exchange::None
+            };
+            audit(
+                "-",
+                &format!(
+                    "error:{};policy:{exchange}",
+                    crate::engine_state::codes::NOT_THE_HUB
+                ),
+            );
+            drop(handshake);
             return;
         }
         let Ok(key) =

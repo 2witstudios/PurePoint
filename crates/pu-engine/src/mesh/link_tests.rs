@@ -9,7 +9,7 @@ use pu_core::protocol::{Request, Response};
 use crate::mesh::edge::{Limits, ListenConfig, Listener};
 use crate::test_helpers::MeshComputer;
 
-async fn listen(computer: &MeshComputer) -> SocketAddr {
+pub(super) async fn listen(computer: &MeshComputer) -> SocketAddr {
     let listener = Listener::start(
         computer.engine.clone(),
         ListenConfig {
@@ -26,7 +26,7 @@ async fn listen(computer: &MeshComputer) -> SocketAddr {
 }
 
 /// Wait up to 5 s for `done`.
-async fn until(what: &str, done: impl Fn() -> bool) {
+pub(super) async fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !done() {
         assert!(tokio::time::Instant::now() < deadline, "never: {what}");
@@ -36,7 +36,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 
 /// `admin` names `hub` the hub at `address`, and every computer in
 /// `members` gets the policy (as `pu mesh policy push` would).
-async fn set_hub(
+pub(super) async fn set_hub(
     admin: &MeshComputer,
     hub: &MeshComputer,
     address: SocketAddr,
@@ -57,11 +57,11 @@ async fn set_hub(
     }
 }
 
-fn start_link(computer: &MeshComputer) {
+pub(super) fn start_link(computer: &MeshComputer) {
     tokio::spawn(crate::mesh::link::run(Arc::downgrade(&computer.engine)));
 }
 
-fn version(computer: &MeshComputer) -> u64 {
+pub(super) fn version(computer: &MeshComputer) -> u64 {
     computer.engine.mesh_policy_version().unwrap_or(0)
 }
 
@@ -163,13 +163,18 @@ async fn given_a_newer_policy_on_a_member_should_reach_the_hub() {
     until("the hub has it", || version(&hub) == version(&admin)).await;
 }
 
+/// Ruling 13, Q2 (and test 10: a refuser that exchanges nothing): B's
+/// policy doesn't name it the hub, and A, which joined after B's policy,
+/// is outside B's roster. B refuses A's link with no policy exchange, so
+/// it never learns A's newer policy; A keeps retrying and never links.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn given_a_computer_that_is_not_the_hub_should_refuse_the_link() {
+async fn given_a_computer_that_is_not_the_hub_should_refuse_a_member_outside_its_roster() {
     let admin = MeshComputer::create();
-    let a = MeshComputer::join(&admin, "alpha");
     let not_hub = MeshComputer::join(&admin, "b");
     let address = listen(&not_hub).await;
-    // The policy names B the hub, but B holds an older policy that doesn't.
+    let a = MeshComputer::join(&admin, "alpha");
+    // The policy names B the hub, but B holds an older one that doesn't,
+    // and that doesn't list A.
     let response = admin
         .engine
         .handle_request(Request::MeshHubSet {
@@ -181,8 +186,31 @@ async fn given_a_computer_that_is_not_the_hub_should_refuse_the_link() {
         panic!("{response:?}")
     };
     a.engine.apply_mesh_policy(&envelope).await.unwrap();
+    let before = version(&not_hub);
     start_link(&a);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let path = pu_core::mesh::store::mesh_dir(&not_hub.home).join("audit.log");
+    let refused = format!("peer={} ", a.member_id);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let text = loop {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let refusals = text
+            .lines()
+            .filter(|l| l.contains(&refused) && l.contains("outcome=error:NOT_THE_HUB;policy:none"))
+            .count();
+        if refusals >= 2 || tokio::time::Instant::now() >= deadline {
+            break text;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(
+        text.lines()
+            .filter(|l| l.contains(&refused) && l.contains("outcome=error:NOT_THE_HUB;policy:none"))
+            .count()
+            >= 2,
+        "refused with no exchange, and retried: {text}"
+    );
+    assert_eq!(version(&not_hub), before, "B learned nothing");
+    assert!(!not_hub.engine.is_mesh_hub());
     assert!(a.engine.mesh_link().linked().is_none());
     assert!(!not_hub.engine.mesh_hub_links().is_linked(&a.member_id));
     let presence = a.engine.handle_request(Request::MeshPresence).await;
