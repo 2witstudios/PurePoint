@@ -1,0 +1,476 @@
+import Foundation
+import Network
+import Security
+
+/// The device's `pu-enroll/1` client (C46; the daemon plan §2.3; rulings 20–23). The iPhone and the
+/// iPad both compile it.
+///
+/// One run takes a scanned invite to an outcome:
+/// 1. Dial the invite's endpoints and then its hub (C47's race). TLS 1.3, ALPN `pu-enroll/1`, SNI
+///    `<computer>.mesh.pu`, server authentication only. The computer's chain must hold the root the
+///    invite pins and the invite's computer (`MeshCertificates.verifyServer`).
+/// 2. Send one `enroll` line: the invite's token and the signed join request.
+/// 3. Wait. `join_pending` arrives at once and every 30 s after. The computer closes the long poll
+///    after 10 minutes, and a drop or 75 s of silence ends it too. The device then redials with the
+///    same request bytes and no token (ruling 22), until the pending entry expires.
+/// 4. End on `join_approved` (checked against the pin, `MeshCertificates.verifyBundle`),
+///    `join_refused` or `join_expired`.
+///
+/// The token is spent once sent. A token never sent (the invite's routes all failed) is retried
+/// until the invite expires.
+nonisolated final class MeshEnrollClient: Sendable {
+    enum Outcome: Equatable, Sendable {
+        case approved(MeshEnrollment)
+        case refused(MeshJoinRefusal)
+        case expired
+    }
+
+    enum Event: Equatable, Sendable {
+        /// Dialling the invite's routes; `redial` once the token is spent.
+        case dialing(redial: Bool)
+        /// The request is held for an admin's approval until `expiresAt`.
+        case pending(expiresAt: Int64)
+        /// The session ended without an answer; the next dial is in `seconds`.
+        case waiting(seconds: Double)
+    }
+
+    enum Failure: Error, Equatable, Sendable {
+        /// No route answered before the invite expired; the last reason.
+        case unreachable(String)
+        /// The computer broke `pu-enroll/1`.
+        case protocolError(String)
+        /// The approval failed the device's checks against the pin.
+        case bundle(MeshCertificateFailure)
+        /// The join request couldn't be built or signed.
+        case request(String)
+    }
+
+    struct Timing: Sendable {
+        /// Silence after which the long poll is taken as dropped: two and a half keep-alives.
+        var keepAliveTimeout: Double = 75
+        /// MACH-016's reconnect backoff, with equal jitter.
+        var backoff: [Double] = [1, 2, 4, 8, 15]
+        /// How long a pending entry lives when the computer hasn't said (C46: 24 h).
+        var pendingLifetime: Int64 = 24 * 60 * 60
+    }
+
+    let invite: MeshInvite
+    let name: String
+    let signer: any MeshJoinSigner
+    let transport: any MeshEnrollTransport
+    let clock: any MeshEnrollClock
+    let timing: Timing
+
+    init(invite: MeshInvite, name: String, signer: any MeshJoinSigner, transport: any MeshEnrollTransport = NetworkEnrollTransport(),
+         clock: any MeshEnrollClock = SystemEnrollClock(), timing: Timing = Timing()) {
+        self.invite = invite
+        self.name = name
+        self.signer = signer
+        self.transport = transport
+        self.clock = clock
+        self.timing = timing
+    }
+
+    func run(onEvent: @escaping @Sendable (Event) -> Void = { _ in }) async throws -> Outcome {
+        var nonce = Data(count: 16)
+        let status = nonce.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
+        guard status == errSecSuccess else { throw Failure.request("no randomness") }
+        let request: MeshSignedJoinRequest
+        do {
+            request = try signer.signedJoinRequest(name: name, issuedAt: clock.now(), nonce: nonce)
+        } catch {
+            throw Failure.request(String(describing: error))
+        }
+        var token: String? = invite.token
+        var deadline = invite.expiresAt
+        var failures = 0
+        var lastError = "no route"
+        while true {
+            try Task.checkCancellation()
+            if clock.now() >= deadline {
+                if token == nil { return .expired }
+                throw Failure.unreachable(lastError)
+            }
+            onEvent(.dialing(redial: token == nil))
+            do {
+                let stream = try await transport.open(invite: invite, now: clock.now())
+                defer { stream.close() }
+                try await stream.send(MeshEnrollWire.enrollLine(token: token, request: request))
+                if token != nil {
+                    token = nil
+                    deadline = clock.now() + timing.pendingLifetime
+                }
+                while let line = try await receive(stream) {
+                    let message: MeshEnrollWire.Message
+                    do { message = try MeshEnrollWire.decode(line) } catch {
+                        throw Failure.protocolError(String(describing: error))
+                    }
+                    switch message {
+                    case let .pending(memberID, expiresAt):
+                        guard memberID == request.memberID else {
+                            throw Failure.protocolError("join_pending names \(memberID), not this device")
+                        }
+                        deadline = expiresAt
+                        failures = 0
+                        onEvent(.pending(expiresAt: expiresAt))
+                    case let .approved(bundle):
+                        switch MeshCertificates.verifyBundle(bundle, invite: invite, request: request, now: clock.now()) {
+                        case let .success(enrollment): return .approved(enrollment)
+                        case let .failure(failure): throw Failure.bundle(failure)
+                        }
+                    case let .refused(refusal):
+                        return .refused(refusal)
+                    case .expired:
+                        return .expired
+                    }
+                }
+                lastError = "the computer closed the session"
+            } catch let failure as Failure {
+                throw failure
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = String(describing: error)
+            }
+            let step = timing.backoff[min(failures, timing.backoff.count - 1)]
+            let delay = step / 2 + Double.random(in: 0...(step / 2))
+            failures += 1
+            onEvent(.waiting(seconds: delay))
+            try await clock.sleep(seconds: delay)
+        }
+    }
+
+    /// The next line, or nil when the computer closed the stream or went quiet for longer than a
+    /// keep-alive allows (the stream is then closed).
+    private func receive(_ stream: any MeshEnrollStream) async throws -> Data? {
+        let timeout = timing.keepAliveTimeout, clock = clock
+        return try await withThrowingTaskGroup(of: Data?.self) { group in
+            group.addTask { try await stream.receiveLine() }
+            group.addTask {
+                try await clock.sleep(seconds: timeout)
+                stream.close()
+                return nil
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
+        }
+    }
+}
+
+// MARK: - Seams
+
+/// Opens a verified `pu-enroll/1` stream to the invite's computer.
+nonisolated protocol MeshEnrollTransport: Sendable {
+    func open(invite: MeshInvite, now: Int64) async throws -> any MeshEnrollStream
+}
+
+/// One `pu-enroll/1` connection, read as JSON lines.
+nonisolated protocol MeshEnrollStream: AnyObject, Sendable {
+    func send(_ data: Data) async throws
+    /// The next line without its newline, or nil once the computer has closed the stream.
+    func receiveLine() async throws -> Data?
+    /// Closes the connection; a pending `receiveLine` then ends.
+    func close()
+}
+
+nonisolated protocol MeshEnrollClock: Sendable {
+    /// Unix seconds.
+    func now() -> Int64
+    func sleep(seconds: Double) async throws
+}
+
+nonisolated struct SystemEnrollClock: MeshEnrollClock {
+    func now() -> Int64 { Int64(Date().timeIntervalSince1970) }
+    func sleep(seconds: Double) async throws { try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000)) }
+}
+
+// MARK: - Network.framework
+
+/// `pu-enroll/1` over Network.framework: C47's race over the invite's routes, TLS 1.3 with the
+/// device's own verification against the invite's pin (never the system roots).
+nonisolated struct NetworkEnrollTransport: MeshEnrollTransport {
+    /// Direct candidates start 250 ms apart, at most 3 at once; the hub route starts 750 ms after
+    /// the first direct one, or at once when there is none (C38, C47).
+    var directSpacing: Double = 0.25
+    var directInFlight = 3
+    var hubDelay: Double = 0.75
+    /// The whole setup (TCP and TLS) per candidate.
+    var connectTimeout: Double = 10
+
+    enum Failure: Error, Equatable, CustomStringConvertible {
+        case noRoute
+        case refusedIdentity(MeshCertificateFailure)
+        case wrongProtocol(String?)
+        case failed(String)
+        case timedOut
+
+        var description: String {
+            switch self {
+            case .noRoute: "the invite names no route"
+            case let .refusedIdentity(failure): "the computer's certificate was refused: \(failure)"
+            case let .wrongProtocol(alpn): "the computer chose \(alpn ?? "no protocol"), not \(MeshEnrollWire.alpn)"
+            case let .failed(reason): reason
+            case .timedOut: "timed out"
+            }
+        }
+    }
+
+    func open(invite: MeshInvite, now: Int64) async throws -> any MeshEnrollStream {
+        let direct = invite.endpoints.compactMap(MeshInvite.host(of:))
+        let hub = invite.hub.compactMap(MeshInvite.host(of:))
+        guard !direct.isEmpty || !hub.isEmpty else { throw Failure.noRoute }
+        let race = RouteRace(transport: self, invite: invite, now: now)
+        return try await withTaskCancellationHandler {
+            try await race.run(direct: direct, hub: hub)
+        } onCancel: {
+            race.cancel()
+        }
+    }
+
+    /// The TLS options for one candidate.
+    func parameters(invite: MeshInvite, now: Int64, refused: @escaping @Sendable (MeshCertificateFailure) -> Void) -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        let options = tls.securityProtocolOptions
+        sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
+        sec_protocol_options_set_max_tls_protocol_version(options, .TLSv13)
+        sec_protocol_options_add_tls_application_protocol(options, MeshEnrollWire.alpn)
+        sec_protocol_options_set_tls_server_name(options, invite.serverName)
+        sec_protocol_options_set_tls_tickets_enabled(options, false)
+        sec_protocol_options_set_tls_resumption_enabled(options, false)
+        sec_protocol_options_set_verify_block(options, { _, trust, complete in
+            let chain = (SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate] ?? [])
+                .map { SecCertificateCopyData($0) as Data }
+            switch MeshCertificates.verifyServer(chain: chain, invite: invite, now: now) {
+            case .success: complete(true)
+            case let .failure(failure):
+                refused(failure)
+                complete(false)
+            }
+        }, DispatchQueue.global(qos: .userInitiated))
+        let tcp = NWProtocolTCP.Options()
+        tcp.connectionTimeout = Int(connectTimeout.rounded(.up))
+        return NWParameters(tls: tls, tcp: tcp)
+    }
+}
+
+/// One race over an invite's routes: the first connection whose handshake completes with
+/// `pu-enroll/1` wins, and the rest are cancelled.
+private nonisolated final class RouteRace: @unchecked Sendable {
+    private let transport: NetworkEnrollTransport
+    private let invite: MeshInvite
+    private let now: Int64
+    private let queue = DispatchQueue(label: "pu.mesh.enroll.race")
+    // Everything below is touched on `queue` only.
+    private var continuation: CheckedContinuation<any MeshEnrollStream, Error>?
+    private var connections: [NWConnection] = []
+    private var pendingDirect: [(host: String, port: UInt16)] = []
+    private var pendingHub: [(host: String, port: UInt16)] = []
+    private var directLive = 0
+    private var hubLive = false
+    private var hubStarted = false
+    private var lastError: Error = NetworkEnrollTransport.Failure.noRoute
+    private var finished = false
+
+    init(transport: NetworkEnrollTransport, invite: MeshInvite, now: Int64) {
+        self.transport = transport
+        self.invite = invite
+        self.now = now
+    }
+
+    func run(direct: [(host: String, port: UInt16)], hub: [(host: String, port: UInt16)]) async throws -> any MeshEnrollStream {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in
+                self.continuation = continuation
+                pendingDirect = direct
+                pendingHub = hub
+                if direct.isEmpty {
+                    startHub()
+                } else {
+                    startDirect()
+                    queue.asyncAfter(deadline: .now() + transport.hubDelay) { [self] in startHub() }
+                }
+            }
+        }
+    }
+
+    func cancel() {
+        queue.async { [self] in finish(.failure(CancellationError())) }
+    }
+
+    private func startDirect() {
+        guard !finished, directLive < transport.directInFlight, !pendingDirect.isEmpty else { return }
+        let next = pendingDirect.removeFirst()
+        directLive += 1
+        dial(next, hub: false)
+        if !pendingDirect.isEmpty {
+            queue.asyncAfter(deadline: .now() + transport.directSpacing) { [self] in startDirect() }
+        }
+    }
+
+    private func startHub() {
+        hubStarted = true
+        guard !finished, !hubLive, !pendingHub.isEmpty else { return finishIfExhausted() }
+        hubLive = true
+        dial(pendingHub.removeFirst(), hub: true)
+    }
+
+    private func dial(_ route: (host: String, port: UInt16), hub: Bool) {
+        let attempt = Attempt()
+        let parameters = transport.parameters(invite: invite, now: now) { attempt.refuse($0) }
+        let connection = NWConnection(host: NWEndpoint.Host(route.host), port: NWEndpoint.Port(rawValue: route.port)!,
+                                      using: parameters)
+        connections.append(connection)
+        queue.asyncAfter(deadline: .now() + transport.connectTimeout) { [self] in
+            guard attempt.settle() else { return }
+            lost(connection, hub: hub, error: NetworkEnrollTransport.Failure.timedOut)
+        }
+        connection.stateUpdateHandler = { [self] state in
+            switch state {
+            case .ready:
+                guard attempt.settle() else { return }
+                let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
+                let alpn = metadata.flatMap { Self.negotiatedProtocol($0.securityProtocolMetadata) }
+                guard alpn == MeshEnrollWire.alpn else {
+                    return lost(connection, hub: hub, error: NetworkEnrollTransport.Failure.wrongProtocol(alpn))
+                }
+                won(connection)
+            case let .failed(error), let .waiting(error):
+                guard attempt.settle() else { return }
+                let failure = attempt.refusal.map(NetworkEnrollTransport.Failure.refusedIdentity)
+                    ?? NetworkEnrollTransport.Failure.failed(String(describing: error))
+                lost(connection, hub: hub, error: failure)
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    private static func negotiatedProtocol(_ metadata: sec_protocol_metadata_t) -> String? {
+        if #available(iOS 18.5, macOS 15.5, *) {
+            guard let copied = sec_protocol_metadata_copy_negotiated_protocol(metadata) else { return nil }
+            defer { free(UnsafeMutableRawPointer(mutating: copied)) }
+            return String(cString: copied)
+        }
+        // The iPhone app still runs on iOS 17, before the copying variant. Called through a protocol
+        // so targets past 18.5 don't warn about a branch they never take.
+        return (LegacyALPN() as any NegotiatedProtocolReading).negotiatedProtocol(metadata)
+    }
+
+    private func won(_ connection: NWConnection) {
+        guard !finished else { return connection.cancel() }
+        connections.removeAll { $0 === connection }
+        finish(.success(LineStream(connection: connection, queue: queue)))
+    }
+
+    private func lost(_ connection: NWConnection, hub: Bool, error: Error) {
+        connection.cancel()
+        connections.removeAll { $0 === connection }
+        lastError = error
+        if hub {
+            hubLive = false
+            if hubStarted { startHub() }
+        } else {
+            directLive -= 1
+            startDirect()
+        }
+        finishIfExhausted()
+    }
+
+    private func finishIfExhausted() {
+        let hubDone = pendingHub.isEmpty && !hubLive
+        if pendingDirect.isEmpty, directLive == 0, hubDone, hubStarted || pendingHub.isEmpty {
+            finish(.failure(lastError))
+        }
+    }
+
+    private func finish(_ result: Result<any MeshEnrollStream, Error>) {
+        guard !finished else { return }
+        finished = true
+        connections.forEach { $0.cancel() }
+        connections = []
+        continuation?.resume(with: result)
+        continuation = nil
+    }
+}
+
+private nonisolated protocol NegotiatedProtocolReading {
+    func negotiatedProtocol(_ metadata: sec_protocol_metadata_t) -> String?
+}
+
+private nonisolated struct LegacyALPN: NegotiatedProtocolReading {
+    @available(iOS, deprecated: 18.5)
+    @available(macOS, deprecated: 15.5)
+    func negotiatedProtocol(_ metadata: sec_protocol_metadata_t) -> String? {
+        sec_protocol_metadata_get_negotiated_protocol(metadata).map { String(cString: $0) }
+    }
+}
+
+/// One candidate's dial: settled once (ready, failed or timed out), and why its certificate was
+/// refused when the verify block did so.
+private nonisolated final class Attempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var settled = false
+    private var stored: MeshCertificateFailure?
+    var refusal: MeshCertificateFailure? { lock.withLock { stored } }
+    func refuse(_ failure: MeshCertificateFailure) { lock.withLock { stored = failure } }
+    /// True the first time only.
+    func settle() -> Bool {
+        lock.withLock {
+            defer { settled = true }
+            return !settled
+        }
+    }
+}
+
+/// A `pu-enroll/1` connection read as newline-delimited lines.
+private nonisolated final class LineStream: MeshEnrollStream, @unchecked Sendable {
+    private let connection: NWConnection
+    private let queue: DispatchQueue
+    // Touched on `queue` only.
+    private var buffer = Data()
+    private var closed = false
+
+    enum Failure: Error { case lineTooLong }
+
+    init(connection: NWConnection, queue: DispatchQueue) {
+        self.connection = connection
+        self.queue = queue
+    }
+
+    func send(_ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            })
+        }
+    }
+
+    func receiveLine() async throws -> Data? {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in next(continuation) }
+        }
+    }
+
+    private func next(_ continuation: CheckedContinuation<Data?, Error>) {
+        if let newline = buffer.firstIndex(of: 0x0A) {
+            let line = buffer[buffer.startIndex..<newline]
+            buffer.removeSubrange(buffer.startIndex...newline)
+            return continuation.resume(returning: Data(line))
+        }
+        guard buffer.count <= MeshEnrollWire.maxLine else { return continuation.resume(throwing: Failure.lineTooLong) }
+        guard !closed else { return continuation.resume(returning: nil) }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [self] content, _, isComplete, error in
+            if let content { buffer.append(content) }
+            if let error {
+                closed = true
+                if buffer.firstIndex(of: 0x0A) == nil { return continuation.resume(throwing: error) }
+            }
+            if isComplete { closed = true }
+            next(continuation)
+        }
+    }
+
+    func close() {
+        connection.cancel()
+    }
+}
