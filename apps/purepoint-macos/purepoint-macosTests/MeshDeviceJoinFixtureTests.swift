@@ -56,6 +56,25 @@ struct MeshDeviceJoinFixtureTests {
         }
     }
 
+    @Test func givenWhetherThisComputerTakesPhonesShouldSayWhyNotLikeWindows() throws {
+        let cases = try #require(try Self.fixture()["accessCases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for test in cases {
+            let name = test["name"] as? String ?? "?"
+            var mesh = "{\"type\":\"mesh_result\",\"mesh\":{\"member_id\":\"m-desk\"}"
+            if let devices = test["devices"] as? [String: Any] {
+                let json = String(decoding: try JSONSerialization.data(withJSONObject: devices), as: UTF8.self)
+                mesh += ",\"devices\":\(json)"
+            }
+            let roster = try #require(MeshRoster.decode(Data((mesh + "}").utf8)), "\(name)")
+            #expect(MeshDeviceJoin.accessWarning(roster.deviceAccess) == test["expect"] as? String, "\(name)")
+        }
+        // A devices value this build can't read is left out, not the roster.
+        let odd = #"{"type":"mesh_result","mesh":{"member_id":"m-desk"},"devices":{"offered":"maybe"}}"#
+        let roster = try #require(MeshRoster.decode(Data(odd.utf8)))
+        #expect(roster.thisMember == "m-desk" && roster.deviceAccess == nil)
+    }
+
     @Test func givenTheSharedWordsShouldUseThem() throws {
         let texts = try #require(try Self.fixture()["texts"] as? [String: String])
         let ours: [String: String] = [
@@ -69,6 +88,8 @@ struct MeshDeviceJoinFixtureTests {
             "approveConfirm": MeshDeviceJoin.Text.approveConfirm, "refuse": MeshDeviceJoin.Text.refuse,
             "refuseTitle": MeshDeviceJoin.Text.refuseTitle, "refuseMessage": MeshDeviceJoin.Text.refuseMessage,
             "refuseConfirm": MeshDeviceJoin.Text.refuseConfirm,
+            "accessNotOffered": MeshDeviceJoin.Text.accessNotOffered,
+            "accessDefault": MeshDeviceJoin.Text.accessDefault,
         ]
         #expect(ours == texts)
     }

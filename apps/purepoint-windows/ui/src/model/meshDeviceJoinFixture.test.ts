@@ -3,11 +3,14 @@
 
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/mesh-device-join/join.json?raw';
-import type { PendingDevice } from '../protocol';
+import type { PendingDevice, Response } from '../protocol';
 import type { MeshPreset } from './meshGrants.ts';
+import { meshRosterFrom } from './meshMachines.ts';
 import {
   MESH_DEVICE_JOIN_TEXTS,
   approveRequest,
+  deviceAccessFrom,
+  deviceAccessWarning,
   deviceFingerprint,
   deviceJoinText,
   inviteFrom,
@@ -28,6 +31,7 @@ const fixture = JSON.parse(fixtureText) as {
     expect: { memberId: string; name: string; fingerprint: string; via: string | null };
   }[];
   approveCases: { name: string; member: string; preset: string; to: string; expect: unknown }[];
+  accessCases: { name: string; devices: unknown; expect: string | null }[];
   texts: Record<string, string>;
 };
 
@@ -69,6 +73,20 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
       type: 'mesh_device_refuse',
       member: 'd-abcdefgh23456712',
     });
+  });
+
+  it('given whether this computer takes phones, should say why not like macOS (C45, ruling 26)', () => {
+    expect(fixture.accessCases.length).toBeGreaterThan(0);
+    for (const test of fixture.accessCases) {
+      const roster = meshRosterFrom({
+        type: 'mesh_result',
+        mesh: { member_id: 'm-desk' },
+        ...(test.devices === null ? {} : { devices: test.devices }),
+      } as unknown as Response);
+      expect(deviceAccessWarning(roster?.devices ?? null), test.name).toBe(test.expect);
+    }
+    // A devices value this build can't read is left out, not the roster.
+    expect(deviceAccessFrom({ offered: 'maybe' })).toBeNull();
   });
 
   it('given the shared texts, should use the same words', () => {

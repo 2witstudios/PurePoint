@@ -68,6 +68,7 @@ import { MeshApproveSheet, MeshInviteSheet, MeshPendingJoins } from './MeshDevic
 import {
   MESH_DEVICE_JOIN_TEXTS,
   type PendingRow,
+  deviceAccessWarning,
   deviceJoinText,
   pendingRows,
 } from '../../model/meshDeviceJoin.ts';
@@ -387,6 +388,11 @@ export function SettingsDevicesView({
             {unboundSocketWarning(socket, roster)}
           </p>
         ))}
+        {roster !== null && deviceAccessWarning(roster.devices) !== null && (
+          <p className="settings-error" role="alert" data-testid="devices-mesh-device-access">
+            {deviceAccessWarning(roster.devices)}
+          </p>
+        )}
         {roster !== null && (
           <div className="settings-row">
             <span className="settings-spacer" />

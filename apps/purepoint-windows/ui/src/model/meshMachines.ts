@@ -6,6 +6,7 @@
 import type { Response } from '../protocol';
 import type { Machine } from './machine.ts';
 import type { MeshRosterMember, MeshStreamMessage } from './meshDeviceCatalog.ts';
+import { type MeshDeviceAccessState, deviceAccessFrom } from './meshDeviceJoin.ts';
 import { type MeshErrorDetail, meshErrorLine } from './meshErrors.ts';
 import { recordMeshRefusal } from './meshRefusals.ts';
 import type { MeshPolicyGrant } from './meshGrants.ts';
@@ -32,6 +33,8 @@ export interface MeshRoster {
   readonly unboundSockets: readonly { readonly memberId: string; readonly error: string }[];
   /** The policy's grants, in policy order (Devices lists each member's, C42). */
   readonly grants: readonly MeshPolicyGrant[];
+  /** Whether phones and tablets can connect here (C45, ruling 26); null from an older daemon. */
+  readonly devices: MeshDeviceAccessState | null;
 }
 
 /**
@@ -44,6 +47,7 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
   return {
     thisMember: response.mesh.member_id,
     policyVersion: policy?.version ?? response.mesh.policy_version,
+    devices: deviceAccessFrom(response.devices),
     unboundSockets: (response.unbound_machine_sockets ?? []).map((socket) => ({
       memberId: socket.member_id,
       error: socket.error,

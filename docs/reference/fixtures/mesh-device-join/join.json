@@ -1,5 +1,5 @@
 {
-  "about": "Devices' C46 device join on macOS and Windows, checked by MeshDeviceJoinFixtureTests (Swift) and meshDeviceJoinFixture.test.ts (vitest). Invite: MeshDeviceInvite answers {payload, expires_at}; the sheet shows payload as a QR and 'Expires at <time>' (local HH:MM). Pending (ruling 31): read only from SubscribeMesh: the snapshot's pending: [PendingDevice {member_id, fingerprint, name, at, expires_at, via}], then a {type: pending, pending} frame with the full list on every change. fingerprintCases (Rev 2.8.5 rulings 28 and 31): the member ID's first 8 characters, 'd-' included, ungrouped, as the phone shows them; a row shows the daemon's fingerprint as sent (pu_core::mesh::join::fingerprint) and works it out only when an older daemon leaves it out. pendingCases: each row's name, fingerprint and 'via' (null when this computer holds it, else the holder's roster name, else its ID). approveCases: the request Approve… sends after the admin compares the fingerprint: {type: mesh_device_approve, member, preset, to}, preset view|control|manage, to '*computers' (Every computer) or one computer (ruling 17). Refuse… sends {type: mesh_device_refuse, member} after a confirmation. texts: <name> the device's name, <fingerprint>, <time> local HH:MM, <computer> a roster name.",
+  "about": "Devices' C46 device join on macOS and Windows, checked by MeshDeviceJoinFixtureTests (Swift) and meshDeviceJoinFixture.test.ts (vitest). Invite: MeshDeviceInvite answers {payload, expires_at}; the sheet shows payload as a QR and 'Expires at <time>' (local HH:MM). Pending (ruling 31): read only from SubscribeMesh: the snapshot's pending: [PendingDevice {member_id, fingerprint, name, at, expires_at, via}], then a {type: pending, pending} frame with the full list on every change. fingerprintCases (Rev 2.8.5 rulings 28 and 31): the member ID's first 8 characters, 'd-' included, ungrouped, as the phone shows them; a row shows the daemon's fingerprint as sent (pu_core::mesh::join::fingerprint) and works it out only when an older daemon leaves it out. pendingCases: each row's name, fingerprint and 'via' (null when this computer holds it, else the holder's roster name, else its ID). approveCases: the request Approve… sends after the admin compares the fingerprint: {type: mesh_device_approve, member, preset, to}, preset view|control|manage, to '*computers' (Every computer) or one computer (ruling 17). Refuse… sends {type: mesh_device_refuse, member} after a confirmation. texts: <name> the device's name, <fingerprint>, <time> local HH:MM, <computer> a roster name. accessCases (C45, ruling 26): MeshStatus's devices {offered, reason?, sessions}; when this computer doesn't offer pu-device/1 Devices says why (the daemon's reason, else accessDefault), and says nothing when it does or the daemon doesn't report it.",
   "fingerprintCases": [
     {
       "memberId": "d-kzvwo7abcdefghij",
@@ -145,6 +145,40 @@
     "refuse": "Refuse…",
     "refuseTitle": "Refuse <name>?",
     "refuseMessage": "<name> won't join the mesh, and the phone is told its request was refused.",
-    "refuseConfirm": "Refuse"
-  }
+    "refuseConfirm": "Refuse",
+    "accessNotOffered": "Phones and tablets can't connect to this computer: <reason>",
+    "accessDefault": "the device bridge is missing"
+  },
+  "accessCases": [
+    {
+      "name": "offered: nothing to say",
+      "devices": {
+        "offered": true,
+        "sessions": 2
+      },
+      "expect": null
+    },
+    {
+      "name": "not offered, with the daemon's reason",
+      "devices": {
+        "offered": false,
+        "reason": "no device bridge for 0.9.0",
+        "sessions": 0
+      },
+      "expect": "Phones and tablets can't connect to this computer: no device bridge for 0.9.0"
+    },
+    {
+      "name": "not offered, no reason",
+      "devices": {
+        "offered": false,
+        "sessions": 0
+      },
+      "expect": "Phones and tablets can't connect to this computer: the device bridge is missing"
+    },
+    {
+      "name": "an older daemon: nothing to say",
+      "devices": null,
+      "expect": null
+    }
+  ]
 }

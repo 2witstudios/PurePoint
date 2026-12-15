@@ -382,6 +382,27 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     );
   });
 
+  it('given this computer does not take phones, should say why (C45, ruling 26)', async () => {
+    const mesh = meshFollower({
+      ...ROSTER,
+      devices: { offered: false, reason: 'no device bridge for 0.9.0', sessions: 0 },
+    } as Response);
+    await renderDevices(READY, [], { mesh: mesh.follower, machines: [] });
+    expect(await screen.findByTestId('devices-mesh-device-access')).toHaveTextContent(
+      "Phones and tablets can't connect to this computer: no device bridge for 0.9.0",
+    );
+  });
+
+  it('given this computer takes phones, should say nothing about it', async () => {
+    const mesh = meshFollower({
+      ...ROSTER,
+      devices: { offered: true, sessions: 1 },
+    } as Response);
+    await renderDevices(READY, [], { mesh: mesh.follower, machines: [] });
+    await screen.findByTestId('devices-mesh-devices');
+    expect(screen.queryByTestId('devices-mesh-device-access')).toBeNull();
+  });
+
   it('given no mesh, should list SSH computers as before and no mesh devices', async () => {
     await renderDevices();
     expect(screen.getByTestId('devices-computer-m-1')).toBeVisible();

@@ -29,6 +29,7 @@ function roster(admin: boolean): MeshRoster {
     revoked: new Set(),
     policyVersion: 1,
     unboundSockets: [],
+    devices: null,
     grants: [],
   };
 }

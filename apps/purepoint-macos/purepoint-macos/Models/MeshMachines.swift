@@ -141,6 +141,8 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var unboundSockets: [UnboundSocket] = []
     /// The signed policy's grants, for Devices' admin actions (C44).
     var grants: [MeshGrants.Grant] = []
+    /// Whether phones and tablets can connect here (C45, ruling 26); nil from an older daemon.
+    var deviceAccess: MeshDeviceJoin.Access? = nil
 
     /// Whether this computer is an admin of the mesh: its own roster entry says so (C19).
     var isAdmin: Bool {
@@ -165,12 +167,13 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         members != old.members || revoked != old.revoked || policyVersion != old.policyVersion || grants != old.grants
     }
 
-    /// Devices' warning rows for the sockets that could not be bound, named from the roster.
+    /// Devices' warning rows: the sockets that could not be bound, named from the roster, then why
+    /// phones and tablets can't connect here (C45, ruling 26).
     var unboundSocketWarnings: [String] {
         unboundSockets.map { socket in
             let name = members.first { $0.id == socket.memberId }?.name ?? socket.memberId
             return "Can't open the mesh endpoint for \(name): \(socket.error)"
-        }
+        } + [MeshDeviceJoin.accessWarning(deviceAccess)].compactMap { $0 }
     }
 
     /// The computers reached through a virtual socket: kind computer, not this one, not revoked.
@@ -195,7 +198,8 @@ nonisolated struct MeshRoster: Equatable, Sendable {
             revoked: Set((policy?.revoked ?? []).compactMap(\.id)),
             policyVersion: mesh.policyVersion,
             unboundSockets: reply.unboundMachineSockets ?? [],
-            grants: (policy?.grants ?? []).compactMap(\.grant))
+            grants: (policy?.grants ?? []).compactMap(\.grant),
+            deviceAccess: reply.devices?.access)
     }
 
     private struct Reply: Decodable {
@@ -203,8 +207,9 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let mesh: Summary?
         let policy: Policy?
         let unboundMachineSockets: [UnboundSocket]?
+        let devices: LossyAccess?
         private enum CodingKeys: String, CodingKey {
-            case type, mesh, policy
+            case type, mesh, policy, devices
             case unboundMachineSockets = "unbound_machine_sockets"
         }
     }
@@ -222,6 +227,12 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let members: [Member]?
         let revoked: [Revoked]?
         let grants: [LossyGrant]?
+    }
+
+    /// Device access this build can't read is left out, not the whole roster.
+    private struct LossyAccess: Decodable {
+        let access: MeshDeviceJoin.Access?
+        init(from decoder: Decoder) throws { access = try? MeshDeviceJoin.Access(from: decoder) }
     }
 
     /// A grant this build can't read is left out, not the whole roster.

@@ -62,6 +62,39 @@ nonisolated enum MeshDeviceJoin {
         String(memberId.prefix(8))
     }
 
+    /// Whether this computer takes phones and tablets (`MeshStatus.devices`, C45, ruling 26).
+    struct Access: Equatable, Sendable, Decodable {
+        /// Whether the edge offers `pu-device/1`.
+        let offered: Bool
+        /// Why it doesn't, when it doesn't.
+        var reason: String? = nil
+        /// The device sessions open on this computer.
+        var sessions: Int = 0
+
+        private enum CodingKeys: String, CodingKey { case offered, reason, sessions }
+
+        init(offered: Bool, reason: String? = nil, sessions: Int = 0) {
+            self.offered = offered
+            self.reason = reason
+            self.sessions = sessions
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            offered = try c.decode(Bool.self, forKey: .offered)
+            reason = try c.decodeIfPresent(String.self, forKey: .reason)
+            sessions = try c.decodeIfPresent(Int.self, forKey: .sessions) ?? 0
+        }
+    }
+
+    /// Devices' line when phones and tablets can't connect here (ruling 26); nil when they can, or
+    /// when an older daemon doesn't say.
+    static func accessWarning(_ access: Access?) -> String? {
+        guard let access, !access.offered else { return nil }
+        let reason = access.reason.flatMap { $0.isEmpty ? nil : $0 } ?? Text.accessDefault
+        return Text.fill(Text.accessNotOffered, reason: reason)
+    }
+
     /// A pending join as Devices lists it.
     struct Row: Equatable, Sendable, Identifiable {
         let memberId: String
@@ -112,17 +145,20 @@ nonisolated enum MeshDeviceJoin {
         static let refuseTitle = "Refuse <name>?"
         static let refuseMessage = "<name> won't join the mesh, and the phone is told its request was refused."
         static let refuseConfirm = "Refuse"
+        static let accessNotOffered = "Phones and tablets can't connect to this computer: <reason>"
+        static let accessDefault = "the device bridge is missing"
 
         /// `text` with its placeholders filled.
         static func fill(
             _ text: String, name: String? = nil, fingerprint: String? = nil, time: String? = nil,
-            computer: String? = nil
+            computer: String? = nil, reason: String? = nil
         ) -> String {
             var result = text
             if let name { result = result.replacingOccurrences(of: "<name>", with: name) }
             if let fingerprint { result = result.replacingOccurrences(of: "<fingerprint>", with: fingerprint) }
             if let time { result = result.replacingOccurrences(of: "<time>", with: time) }
             if let computer { result = result.replacingOccurrences(of: "<computer>", with: computer) }
+            if let reason { result = result.replacingOccurrences(of: "<reason>", with: reason) }
             return result
         }
     }

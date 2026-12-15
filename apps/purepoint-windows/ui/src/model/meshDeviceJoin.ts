@@ -31,9 +31,38 @@ export const MESH_DEVICE_JOIN_TEXTS = {
   refuseTitle: 'Refuse <name>?',
   refuseMessage: "<name> won't join the mesh, and the phone is told its request was refused.",
   refuseConfirm: 'Refuse',
+  accessNotOffered: "Phones and tablets can't connect to this computer: <reason>",
+  accessDefault: 'the device bridge is missing',
 } as const;
 
-/** Fill a text's placeholders (`<name>`, `<fingerprint>`, `<time>`, `<computer>`). */
+/** Whether this computer takes phones and tablets (`MeshStatus.devices`, C45, ruling 26). */
+export interface MeshDeviceAccessState {
+  readonly offered: boolean;
+  readonly reason: string | null;
+  readonly sessions: number;
+}
+
+/** A `devices` value as the daemon sent it; null when absent or unreadable (an older daemon). */
+export function deviceAccessFrom(value: unknown): MeshDeviceAccessState | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { offered, reason, sessions } = value as Record<string, unknown>;
+  if (typeof offered !== 'boolean') return null;
+  return {
+    offered,
+    reason: typeof reason === 'string' && reason !== '' ? reason : null,
+    sessions: typeof sessions === 'number' ? sessions : 0,
+  };
+}
+
+/** Devices' line when phones and tablets can't connect here; null when they can, or unknown. */
+export function deviceAccessWarning(access: MeshDeviceAccessState | null): string | null {
+  if (access === null || access.offered) return null;
+  return deviceJoinText(MESH_DEVICE_JOIN_TEXTS.accessNotOffered, {
+    reason: access.reason ?? MESH_DEVICE_JOIN_TEXTS.accessDefault,
+  });
+}
+
+/** Fill a text's placeholders (`<name>`, `<fingerprint>`, `<time>`, `<computer>`, `<reason>`). */
 export function deviceJoinText(text: string, fill: Readonly<Record<string, string>>): string {
   return text.replace(/<(\w+)>/g, (whole, key: string) => fill[key] ?? whole);
 }

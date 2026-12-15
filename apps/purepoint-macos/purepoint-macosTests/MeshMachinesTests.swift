@@ -182,12 +182,13 @@ struct MeshMachinesTests {
     }
 
     @Test func givenARosterReadShouldKnowAPolicyApplyAndTheUnboundSockets() throws {
-        let json = #"{"type":"mesh_result","mesh":{"member_id":"m-me","policy_version":7},"policy":{"members":[{"id":"m-a","kind":"computer","name":"studio"}]},"unbound_machine_sockets":[{"member_id":"m-a","error":"path too long"},{"member_id":"m-z","error":"busy"}]}"#
+        let json = #"{"type":"mesh_result","mesh":{"member_id":"m-me","policy_version":7},"policy":{"members":[{"id":"m-a","kind":"computer","name":"studio"}]},"unbound_machine_sockets":[{"member_id":"m-a","error":"path too long"},{"member_id":"m-z","error":"busy"}],"devices":{"offered":false,"reason":"no bridge","sessions":0}}"#
         let roster = try #require(MeshRoster.decode(line(json)))
         #expect(roster.policyVersion == 7)
         #expect(roster.unboundSocketWarnings == [
             "Can't open the mesh endpoint for studio: path too long",
             "Can't open the mesh endpoint for m-z: busy",
+            "Phones and tablets can't connect to this computer: no bridge",
         ])
         var applied = roster
         applied.policyVersion = 8
