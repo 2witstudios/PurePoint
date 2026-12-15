@@ -115,15 +115,13 @@ impl Engine {
     }
 
     /// Apply `change` here, as the computer that keeps the document.
+    /// A change the document refuses answers its reason.
     fn project_settings_apply(
         &self,
         change: &ProjectSettingsChange,
-    ) -> Result<ProjectSettings, Response> {
+    ) -> Result<ProjectSettings, String> {
         let me = self.project_settings_me();
-        let next = self
-            .project_settings()
-            .applied(change, me.as_deref())
-            .map_err(|message| refused("INVALID_ARGUMENT", message))?;
+        let next = self.project_settings().applied(change, me.as_deref())?;
         let changed = next.version != self.project_settings().version;
         self.project_settings_keep(next.clone());
         if changed
@@ -207,7 +205,7 @@ impl Engine {
                 let Some(hub) = self.project_settings_hub() else {
                     return self
                         .project_settings_apply(&change)
-                        .map_or_else(|e| e, answer);
+                        .map_or_else(|message| refused("INVALID_ARGUMENT", message), answer);
                 };
                 let Some(engine) = self.mesh_arc() else {
                     return refused("MESH", "the mesh is not started");
@@ -239,7 +237,7 @@ impl Engine {
                     return refused("MESH", "this computer is not the hub");
                 }
                 self.project_settings_apply(&change)
-                    .map_or_else(|e| e, answer)
+                    .map_or_else(|message| refused("INVALID_ARGUMENT", message), answer)
             }
             Request::MeshProjectSettingsPush { settings } => {
                 let Some(caller) = caller else {
