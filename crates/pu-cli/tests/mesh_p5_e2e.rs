@@ -178,13 +178,38 @@ impl Machine {
         }
     }
 
-    async fn send(&mut self, request: Value) -> Value {
+    /// Writes one line and waits for no answer (a stream frame).
+    async fn frame(&mut self, request: Value) {
         let mut line = serde_json::to_vec(&request).unwrap();
         line.push(b'\n');
         self.write.write_all(&line).await.unwrap();
+    }
+
+    async fn send(&mut self, request: Value) -> Value {
+        self.frame(request).await;
         self.line(Duration::from_secs(15))
             .await
             .expect("the connection closed")
+    }
+
+    /// The error lines read over `within`; panics if the connection ends.
+    async fn errors(&mut self, within: Duration) -> Vec<Value> {
+        let deadline = Instant::now() + within;
+        let mut errors = Vec::new();
+        loop {
+            let mut line = String::new();
+            let read = tokio::time::timeout_at(deadline.into(), self.read.read_line(&mut line));
+            match read.await {
+                Err(_) => return errors,
+                Ok(Ok(0)) | Ok(Err(_)) => panic!("the stream closed: {errors:?}"),
+                Ok(Ok(_)) => {
+                    let value: Value = serde_json::from_str(&line).unwrap();
+                    if value["type"] == "error" {
+                        errors.push(value);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -336,13 +361,6 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
         !b.machine_socket(&b_id).exists(),
         "no socket for this computer"
     );
-    let machines_json = b.home.join(".pu/machines.json");
-    assert!(
-        !std::fs::read_to_string(&machines_json)
-            .unwrap_or_default()
-            .contains(&a_id),
-        "never registered as a machine (ruling 6)"
-    );
     let (_project, root, agent, project) = project_with_agent(&a).await;
 
     let mut machine = Machine::connect(&to_a).await;
@@ -408,6 +426,38 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
         .send(json!({"type": "input", "agent_id": agent, "data": hex("p5-marker\n")}))
         .await;
     assert_eq!(still["code"], "not_granted", "{still}");
+    // Nor inside the attach stream that View opened: each frame is its own
+    // operation. The first refused frame is answered, the rest are dropped,
+    // and the stream stays open.
+    for _ in 0..3 {
+        attach
+            .frame(json!({"type": "input", "agent_id": agent, "data": hex("p5-marker\n")}))
+            .await;
+    }
+    let refusals = attach.errors(Duration::from_secs(2)).await;
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0]["code"], "not_granted", "{}", refusals[0]);
+    assert_eq!(refusals[0]["detail"]["op"], "input");
+    assert_eq!(occurrences(&a, &agent, "p5-marker").await, 0);
+    // Likewise a workspace subscription's answers.
+    let mut workspace = Machine::connect(&to_a).await;
+    let subscribed = workspace
+        .send(json!({"type": "subscribe_workspace", "project_root": root}))
+        .await;
+    assert_eq!(subscribed["type"], "workspace_subscribed", "{subscribed}");
+    for _ in 0..2 {
+        workspace
+            .frame(json!({
+                "type": "answer_workspace",
+                "project_root": root,
+                "request_id": "p5-request",
+                "answer": {"outcome": "applied", "message": "p5"},
+            }))
+            .await;
+    }
+    let refusals = workspace.errors(Duration::from_secs(2)).await;
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0]["detail"]["op"], "answer_workspace");
 
     // With `input`, the input reaches A's agent once.
     grant(&a, &b_id, &a_id, &["--ops", "input"]).await;
@@ -423,6 +473,18 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     // `cat` echoes the line once and the terminal shows it once more.
     assert!(occurrences(&a, &agent, "p5-marker").await <= 2);
+    // The open attach stream now delivers its input frames too.
+    attach
+        .frame(json!({"type": "input", "agent_id": agent, "data": hex("p5-attached\n")}))
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while occurrences(&a, &agent, "p5-attached").await == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the attached input never arrived"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // `projects` (C42): adding a project on A is refused until granted.
     let other = git_project();
@@ -442,7 +504,12 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
         "registered on A: {inventory}"
     );
 
-    drop((machine, status, attach));
+    // Driving A never made it one of B's registered machines (ruling 6).
+    assert!(
+        !b.home.join(".pu/machines.json").exists(),
+        "never registered as a machine (ruling 6)"
+    );
+    drop((machine, status, attach, workspace));
     b.stop().await;
     a.stop().await;
 }

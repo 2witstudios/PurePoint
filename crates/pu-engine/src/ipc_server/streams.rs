@@ -50,7 +50,7 @@ pub(super) async fn handle_attach_stream(
         partial,
         writer,
         engine,
-        &engine.revocation_fence(principal),
+        principal,
         agent_id,
         snapshot,
         identified,
@@ -71,7 +71,7 @@ async fn run_attachment(
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
-    revoked: &(dyn Fn() -> bool + Send + Sync),
+    principal: &crate::principal::Principal,
     agent_id: &str,
     snapshot: bool,
     identified: bool,
@@ -81,6 +81,8 @@ async fn run_attachment(
     pty: crate::pty_manager::Pty,
     exit_rx: &mut tokio::sync::watch::Receiver<Option<i32>>,
 ) -> bool {
+    let revoked = engine.revocation_fence(principal);
+    let mut gate = FrameGate::new(engine, principal);
     let mut watcher = buffer.subscribe();
     let (data, offset, initial_size) = engine
         .attachment_replay(agent_id, &buffer, snapshot, size_rx)
@@ -144,7 +146,18 @@ async fn run_attachment(
                     let _ = write_response(writer, &revoked_frame()).await;
                     return false;
                 }
-                match parse_stream_request(&line) {
+                let mut request = parse_stream_request(&line);
+                // A frame is checked against the agent this stream attached,
+                // whatever agent it names.
+                if let Some(Request::Input { agent_id: named, .. } | Request::Resize { agent_id: named, .. }) = &mut request {
+                    *named = agent_id.to_string();
+                }
+                if let Some(request) = &request
+                    && !gate.allows(writer, request).await
+                {
+                    continue;
+                }
+                match request {
                     Some(Request::Input { data, .. }) => {
                         engine.write_user_input(agent_id, &pty, &data).await.ok();
                     }
@@ -161,6 +174,42 @@ async fn run_attachment(
     }
     tracing::debug!(agent_id, "attach stream ended");
     true
+}
+
+/// The grant check on a frame sent inside an open stream. Each frame is its
+/// own operation (`input`, `resize`, `claim_size`, `answer_workspace`), so a
+/// peer whose grants opened the stream (View's `attach`) cannot also type
+/// into it. The first refused frame is answered with the refusal and its
+/// detail; later refused frames are dropped unanswered, and the stream stays
+/// open. A local principal is never refused.
+struct FrameGate<'a> {
+    engine: &'a Engine,
+    principal: &'a crate::principal::Principal,
+    answered: bool,
+}
+
+impl<'a> FrameGate<'a> {
+    fn new(engine: &'a Engine, principal: &'a crate::principal::Principal) -> Self {
+        Self {
+            engine,
+            principal,
+            answered: false,
+        }
+    }
+
+    async fn allows(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
+        if !matches!(self.principal, crate::principal::Principal::Peer(_)) {
+            return true;
+        }
+        let Err(refusal) = self.engine.authorize_request(self.principal, request).await else {
+            return true;
+        };
+        if !self.answered {
+            self.answered = true;
+            let _ = write_response(writer, &refusal).await;
+        }
+        false
+    }
 }
 
 pub(super) async fn write_attachment_update(
@@ -205,6 +254,7 @@ pub(super) async fn handle_workspace_stream(
 ) -> bool {
     let pr = project_root.to_string();
     let revoked = engine.revocation_fence(principal);
+    let mut gate = FrameGate::new(engine, principal);
 
     tracing::debug!(project_root, "workspace stream started");
 
@@ -244,7 +294,17 @@ pub(super) async fn handle_workspace_stream(
                     keep = false;
                     break;
                 }
-                match parse_stream_request(&line) {
+                let mut request = parse_stream_request(&line);
+                // Checked against the project this stream subscribed to.
+                if let Some(Request::AnswerWorkspace { project_root: named, .. }) = &mut request {
+                    *named = pr.clone();
+                }
+                if let Some(request) = &request
+                    && !gate.allows(writer, request).await
+                {
+                    continue;
+                }
+                match request {
                     Some(Request::AnswerWorkspace { request_id, answer, .. }) => {
                         engine.answer_workspace(&request_id, answer);
                     }
