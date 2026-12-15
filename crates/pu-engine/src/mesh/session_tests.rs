@@ -536,10 +536,17 @@ async fn given_skipped_candidates_should_list_them_and_the_members_address() {
     let c = MeshComputer::join(&a, "c");
     let (_a_listens, a_address) = listen(&a).await;
     let (_c_listens, c_address) = listen(&c).await;
-    let closed = {
-        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        socket.local_addr().unwrap()
-    };
+    // A candidate that hangs up at once, on every platform (a closed port
+    // takes seconds to be refused on Windows, and the race would be over).
+    let hangs_up = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let closed = hangs_up.local_addr().unwrap();
+    let _hangs_up = tokio::spawn(async move {
+        while let Ok((stream, _)) = hangs_up.accept().await {
+            drop(stream);
+        }
+    });
     b.engine
         .mesh_routes()
         .route(
