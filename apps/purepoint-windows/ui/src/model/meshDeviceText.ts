@@ -42,10 +42,21 @@ export function meshRowState(row: MeshComputerRow): string | null {
     case 'expired':
       return 'Certificate expired';
     case 'error':
-      return row.error?.message ?? 'Failed';
+      return 'Error';
     case 'self':
       return 'This computer';
   }
+}
+
+/**
+ * What went wrong, under the state: the C43 table's message for a listed code, else the daemon's
+ * message with its code. Null with no error. An `error` row is shown this way and never as offline
+ * (#561 gate ruling).
+ */
+export function meshRowProblem(row: MeshComputerRow): string | null {
+  if (row.error === null) return null;
+  const shown = presentMeshError(row.error.code, row.name, null);
+  return shown === null ? `${row.error.message} (${row.error.code})` : shown.message;
 }
 
 /** How it is reached and how it answered: route, round trip, versions, last seen. */

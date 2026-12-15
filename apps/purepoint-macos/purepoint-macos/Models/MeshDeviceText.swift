@@ -25,9 +25,20 @@ nonisolated enum MeshDeviceText {
         case .identity: "\(row.name) answered with the wrong identity"
         case .version: "\(row.name) runs an older PurePoint"
         case .expired: "Certificate expired"
-        case .error: row.error?.message ?? "Failed"
+        case .error: "Error"
         case .current: "This computer"
         }
+    }
+
+    /// What went wrong, under the state: the C43 table's message for a listed code, else the
+    /// daemon's message with its code. Nil with no error. An `error` row is shown this way and
+    /// never as offline (#561 gate ruling).
+    static func problem(_ row: MeshDeviceCatalog.ComputerRow) -> String? {
+        guard let error = row.error else { return nil }
+        guard let shown = MeshErrors.present(code: error.code, computerName: row.name, detail: nil) else {
+            return "\(error.message) (\(error.code))"
+        }
+        return shown.message
     }
 
     /// How it is reached and how it answered: route, round trip, versions, last seen.

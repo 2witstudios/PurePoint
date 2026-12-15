@@ -11,6 +11,11 @@ export interface MeshErrorDetail {
   readonly grant_hint?: string | null;
   /** Whose certificate expired, on `CERT_EXPIRED` (ruling 8). */
   readonly whose?: string | null;
+  /**
+   * On `not_granted`: false when no grant can allow it on that computer, so neither a hint nor Ask
+   * an admin is offered (#561 gate ruling). Absent or true keeps today's behaviour.
+   */
+  readonly grantable?: boolean | null;
 }
 
 /** How a refused computer is tried again. */
@@ -168,7 +173,10 @@ export function presentMeshError(
   const op = present(detail?.op) ?? 'This action';
   const fill = (text: string) => text.replaceAll('<name>', name).replaceAll('<op>', op);
   let action = row.action;
-  if (row.grantable === true) {
+  if (row.grantable === true && detail?.grantable === false) {
+    // No grant can fix it: no hint, even one sent, and no Ask an admin.
+    action = null;
+  } else if (row.grantable === true) {
     const hint = present(detail?.grant_hint);
     action =
       hint === null

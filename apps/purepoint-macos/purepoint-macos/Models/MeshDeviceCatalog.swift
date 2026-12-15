@@ -13,13 +13,12 @@ nonisolated enum MeshDeviceCatalog {
         /// This computer.
         case current = "self"
 
-        /// Not granted stays online (C43). `error` is offline as its code's mesh-errors row says, and
-        /// offline for a missing or unlisted code.
-        func isOffline(code: String?) -> Bool {
+        /// Not granted stays online (C43). `error` is shown as an error with its code's table row and
+        /// message, never as offline (#561 gate ruling).
+        var isOffline: Bool {
             switch self {
             case .unreachable, .timeout, .revoked, .identity, .version, .expired: true
-            case .ok, .notGranted, .current: false
-            case .error: code.flatMap { MeshErrors.row($0)?.offline } ?? true
+            case .ok, .notGranted, .current, .error: false
             }
         }
     }
@@ -134,7 +133,7 @@ nonisolated enum MeshDeviceCatalog {
         /// The candidates skipped, each with its reason.
         var tried: [TriedRoute] = []
         var error: EntryError? = nil
-        var offline: Bool { state?.isOffline(code: error?.code) ?? false }
+        var offline: Bool { state?.isOffline ?? false }
         /// The SSH host of a machines.json entry that is this computer.
         let sshHost: String?
     }

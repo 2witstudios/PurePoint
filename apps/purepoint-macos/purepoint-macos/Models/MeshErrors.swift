@@ -13,18 +13,22 @@ nonisolated enum MeshErrors {
         var grantHint: String?
         /// Whose certificate expired, on `CERT_EXPIRED` (ruling 8): `self` or `peer`.
         var whose: String?
+        /// On `not_granted`: false when no grant can allow it on that computer, so neither a hint nor
+        /// Ask an admin is offered (#561 gate ruling). Nil (absent) or true keeps today's behaviour.
+        var grantable: Bool?
 
         init(op: String? = nil, memberId: String? = nil, projectId: String? = nil, grantHint: String? = nil,
-             whose: String? = nil) {
+             whose: String? = nil, grantable: Bool? = nil) {
             self.op = op
             self.memberId = memberId
             self.projectId = projectId
             self.grantHint = grantHint
             self.whose = whose
+            self.grantable = grantable
         }
 
         private enum CodingKeys: String, CodingKey {
-            case op, whose
+            case op, whose, grantable
             case memberId = "member_id"
             case projectId = "project_id"
             case grantHint = "grant_hint"
@@ -35,7 +39,7 @@ nonisolated enum MeshErrors {
             func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
             self.init(
                 op: field(.op), memberId: field(.memberId), projectId: field(.projectId), grantHint: field(.grantHint),
-                whose: field(.whose))
+                whose: field(.whose), grantable: (try? c.decodeIfPresent(Bool.self, forKey: .grantable)) ?? nil)
         }
     }
 
@@ -137,7 +141,10 @@ nonisolated enum MeshErrors {
             text.replacingOccurrences(of: "<name>", with: name).replacingOccurrences(of: "<op>", with: op)
         }
         var action = row.action
-        if row.grantable {
+        if row.grantable, detail?.grantable == false {
+            // No grant can fix it: no hint, even one sent, and no Ask an admin.
+            action = nil
+        } else if row.grantable {
             action = nonEmpty(detail?.grantHint).map { .grant(label: "Grant…", copy: $0) } ?? .askAdmin(label: "Ask an admin")
         }
         let message: String

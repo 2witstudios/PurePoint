@@ -98,12 +98,6 @@ private struct DevicesList: View {
                 try? await Task.sleep(for: .seconds(10))
             }
         }
-        // SubscribeMesh only while shown: the daemon probes the roster while anyone listens (C44).
-        .onAppear {
-            appState.meshStreamAppeared()
-            Task { await appState.refreshMeshRoster() }
-        }
-        .onDisappear { appState.meshStreamDisappeared() }
         .sheet(isPresented: $showAdd) { AddDeviceSheet() }
         .confirmationDialog(
             removing.map { SidebarConfirmation.removeMachine($0).title } ?? "",
@@ -226,8 +220,11 @@ private struct MeshDevicesGroup: View {
                     Text(row.name).lineLimit(1)
                     if let state = MeshDeviceText.state(row) {
                         Text(state).font(.caption)
-                            .foregroundStyle(row.offline ? Color.red : .secondary)
+                            .foregroundStyle(row.offline ? Color.red : row.state == .error ? .orange : .secondary)
                     }
+                }
+                if let problem = MeshDeviceText.problem(row) {
+                    Text(problem).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 let details = MeshDeviceText.details(row)
                 if !details.isEmpty {

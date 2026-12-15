@@ -1,5 +1,5 @@
 {
-  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone and bridge tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `NOT_IN_MESH` removes every mesh row (SSH machines stay). `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly.",
+  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8; Rev 2.8.2 ruling 12 and the #561 gate ruling on `grantable`). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone and bridge tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `NOT_IN_MESH` removes every mesh row (SSH machines stay). `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly. On `not_granted`, `detail.grantable: false` means no grant can allow it on that computer: no grant hint (even one sent) and no Ask an admin; absent or true keeps the hint or Ask an admin.",
   "codes": [
     {
       "code": "not_granted",
@@ -169,6 +169,44 @@
       "expect": {
         "title": "Not allowed on Studio",
         "message": "spawn needs a grant from an admin.",
+        "action": {
+          "kind": "ask_admin",
+          "label": "Ask an admin"
+        },
+        "offline": false,
+        "retry": "none"
+      }
+    },
+    {
+      "name": "not granted and no grant can allow it (grantable false): no hint and no Ask an admin",
+      "code": "not_granted",
+      "computerName": "Studio",
+      "detail": {
+        "op": "input",
+        "member_id": "m-studio",
+        "grant_hint": "pu mesh grant --from m-this --to m-studio --ops input",
+        "grantable": false
+      },
+      "expect": {
+        "title": "Not allowed on Studio",
+        "message": "input needs a grant from an admin.",
+        "action": null,
+        "offline": false,
+        "retry": "none"
+      }
+    },
+    {
+      "name": "grantable true keeps today's behaviour: no hint, so Ask an admin",
+      "code": "not_granted",
+      "computerName": "Studio",
+      "detail": {
+        "op": "input",
+        "member_id": "m-studio",
+        "grantable": true
+      },
+      "expect": {
+        "title": "Not allowed on Studio",
+        "message": "input needs a grant from an admin.",
         "action": {
           "kind": "ask_admin",
           "label": "Ask an admin"

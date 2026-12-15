@@ -5,6 +5,7 @@ import {
   meshLabel,
   meshMembership,
   meshRowDetails,
+  meshRowProblem,
   meshRowState,
   meshRowTried,
 } from './meshDeviceText.ts';
@@ -49,7 +50,16 @@ describe('MeshDeviceText (C44)', () => {
     expect(meshRowState(row({ state: 'revoked' }))).toBe('Removed from the mesh');
     expect(
       meshRowState(row({ state: 'error', error: { code: 'INTERNAL', message: 'boom' } })),
-    ).toBe('boom');
+    ).toBe('Error');
+  });
+
+  it('given an error, should say what went wrong under the state, never as offline', () => {
+    const listed = row({ state: 'error', error: { code: 'PEER_BUSY', message: 'busy' } });
+    expect(meshRowState(listed)).toBe('studio is busy');
+    expect(meshRowProblem(listed)).toBe('studio is at its limit. Trying again shortly.');
+    const unlisted = row({ state: 'error', error: { code: 'INTERNAL', message: 'boom' } });
+    expect(meshRowProblem(unlisted)).toBe('boom (INTERNAL)');
+    expect(meshRowProblem(row())).toBeNull();
   });
 
   it("given a refusal in the table, should show the table's title", () => {

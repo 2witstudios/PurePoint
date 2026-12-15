@@ -72,6 +72,18 @@ nonisolated enum MeshMachines {
         return member.contains("/") ? nil : member
     }
 
+    // MARK: - Roster changes
+
+    /// Whether a SubscribeMesh frame means the roster should be read again: every snapshot (the
+    /// daemon sends a fresh one when a member leaves the roster or this computer leaves the mesh)
+    /// and an event for a member the roster doesn't list (one just added).
+    static func rosterMayHaveChanged(_ frame: MeshDeviceCatalog.StreamMessage, listed: Set<String>) -> Bool {
+        switch frame {
+        case .snapshot: true
+        case .event(let entry): !listed.contains(entry.memberId)
+        }
+    }
+
     // MARK: - Merge (R14)
 
     /// SSH machines to leave out of the sidebar: one whose daemon answered `Health.machine_id`

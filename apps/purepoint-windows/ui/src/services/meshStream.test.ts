@@ -41,7 +41,7 @@ async function settle() {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
-function follower(replies: (Response | Error)[], rosterInterval?: number) {
+function follower(replies: (Response | Error)[]) {
   let handler: ((message: MeshStreamMessage) => void) | null = null;
   const status = vi.fn(() => {
     const next = replies.shift() ?? roster();
@@ -60,7 +60,7 @@ function follower(replies: (Response | Error)[], rosterInterval?: number) {
       };
     },
   };
-  const subject = new MeshFollower(backend, rosterInterval);
+  const subject = new MeshFollower(backend);
   const changes = vi.fn();
   subject.onRosterChange(changes);
   return {
@@ -110,7 +110,7 @@ describe('MeshFollower (C41, C44)', () => {
 
   it('given stream frames, should keep each member entry and reread the roster when it may change', async () => {
     const f = follower([roster('m-studio'), roster('m-studio'), roster('m-studio', 'm-new')]);
-    f.subject.startStream();
+    f.subject.start();
     await settle();
     expect(f.start).toHaveBeenCalled();
     f.send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] });
@@ -132,32 +132,28 @@ describe('MeshFollower (C41, C44)', () => {
     expect(f.subject.store.getState().entries.size).toBe(0);
   });
 
-  it('given only the roster followed, should not open the stream and should reread the roster on its interval', async () => {
-    vi.useFakeTimers();
-    try {
-      const f = follower([roster('m-studio'), roster('m-studio'), roster('m-studio')], 1000);
-      f.subject.start();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(f.start).not.toHaveBeenCalled();
-      expect(f.status).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(f.status).toHaveBeenCalledTimes(2);
-      f.subject.stop();
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(f.status).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('given two viewers, should keep the stream until the last one leaves', () => {
-    const f = follower([roster('m-studio')]);
-    f.subject.startStream();
-    f.subject.startStream();
-    f.subject.stopStream();
-    expect(f.stop).not.toHaveBeenCalled();
-    f.subject.stopStream();
-    expect(f.stop).toHaveBeenCalledTimes(1);
+  it('given a fresh snapshot after a member left, should drop its entry and its machine', async () => {
+    const f = follower([
+      roster('m-studio', 'm-gone'),
+      roster('m-studio', 'm-gone'),
+      roster('m-studio'),
+    ]);
+    f.subject.start();
+    await settle();
+    f.send({
+      type: 'snapshot',
+      members: [
+        { member_id: 'm-studio', state: 'ok', since: 1 },
+        { member_id: 'm-gone', state: 'ok', since: 1 },
+      ],
+    });
+    await settle();
+    // The daemon's fresh snapshot once m-gone left the roster.
+    f.send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 2 }] });
+    await settle();
+    expect([...f.subject.store.getState().entries.keys()]).toEqual(['m-studio']);
+    expect((await f.subject.machines()).map((machine) => machine.id)).toEqual(['m-studio']);
+    expect(f.changes).toHaveBeenCalledTimes(2);
     f.subject.stop();
   });
 });

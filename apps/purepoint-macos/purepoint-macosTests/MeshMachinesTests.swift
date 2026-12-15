@@ -123,6 +123,31 @@ struct MeshMachinesTests {
         #expect(MeshProbe.classify(nil, memberId: "m-b", name: "studio") == .failed)
     }
 
+    // MARK: - Roster changes from the stream
+
+    @Test func givenASnapshotWithoutAMemberShouldDropItAndReadTheRosterAgain() {
+        let a = MeshDeviceCatalog.Entry(memberId: "m-a", state: "ok", since: 1)
+        let b = MeshDeviceCatalog.Entry(memberId: "m-b", state: "ok", since: 1)
+        // The daemon's fresh snapshot after m-b left the roster (or after this computer left the
+        // mesh: an empty one).
+        let left = MeshDeviceCatalog.StreamMessage.snapshot([a])
+        #expect(MeshDeviceCatalog.apply(left, to: ["m-a": a, "m-b": b]).keys.sorted() == ["m-a"])
+        #expect(MeshDeviceCatalog.apply(.snapshot([]), to: ["m-a": a]).isEmpty)
+        #expect(MeshMachines.rosterMayHaveChanged(left, listed: ["m-a", "m-b"]))
+        // The roster read that follows no longer lists it, so it is no machine.
+        let roster = MeshRoster(
+            thisMember: "m-me",
+            members: [MeshDeviceCatalog.RosterMember(id: "m-a", kind: "computer", name: "a", admin: false)], revoked: [])
+        #expect(roster.computers.map(\.id) == ["m-a"])
+    }
+
+    @Test func givenAnEventShouldReadTheRosterOnlyForAnUnlistedMember() {
+        let known = MeshDeviceCatalog.StreamMessage.event(.init(memberId: "m-a", state: "ok", since: 2))
+        let new = MeshDeviceCatalog.StreamMessage.event(.init(memberId: "m-new", state: "ok", since: 2))
+        #expect(!MeshMachines.rosterMayHaveChanged(known, listed: ["m-a"]))
+        #expect(MeshMachines.rosterMayHaveChanged(new, listed: ["m-a"]))
+    }
+
     // MARK: - Merge and messages
 
     @Test func givenAnSSHMachineThatIsAMeshMemberShouldMergeItAndNoOther() {
@@ -157,8 +182,27 @@ struct MeshMachinesTests {
         #expect(MeshDeviceText.state(row(state: nil)) == "Checking…")
         #expect(MeshDeviceText.state(row(state: .ok)) == "Connected")
         #expect(MeshDeviceText.state(row(state: .error, error: .init(code: "PEER_BUSY", message: "busy"))) == "studio is busy")
-        #expect(MeshDeviceText.state(row(state: .error, error: .init(code: "INTERNAL", message: "boom"))) == "boom")
+        #expect(MeshDeviceText.state(row(state: .error, error: .init(code: "INTERNAL", message: "boom"))) == "Error")
         #expect(MeshDeviceText.state(row(state: .unreachable)) == "Can't reach studio")
+    }
+
+    @Test func givenAnErrorShouldSayWhatWentWrongUnderTheStateAndNeverOffline() {
+        let listed = row(state: .error, error: .init(code: "PEER_BUSY", message: "busy"))
+        #expect(MeshDeviceText.problem(listed) == "studio is at its limit. Trying again shortly.")
+        #expect(!listed.offline)
+        let unlisted = row(state: .error, error: .init(code: "INTERNAL", message: "boom"))
+        #expect(MeshDeviceText.problem(unlisted) == "boom (INTERNAL)")
+        #expect(!unlisted.offline)
+        #expect(MeshDeviceText.problem(row(state: .ok)) == nil)
+    }
+
+    @Test func givenNoGrantCanAllowItShouldOfferNeitherAHintNorAskAnAdmin() {
+        let shown = MeshErrors.present(
+            code: "not_granted", computerName: "studio",
+            detail: MeshErrors.Detail(op: "input", grantHint: "pu mesh grant …", grantable: false))
+        #expect(shown?.action == nil)
+        let decoded = MeshReply.decode(line(#"{"type":"error","code":"not_granted","message":"no","detail":{"grantable":false}}"#))
+        #expect(decoded == .error(code: "not_granted", message: "no", detail: MeshErrors.Detail(grantable: false)))
     }
 
     @Test func givenAMeshRowShouldSayHowItIsReachedAndWhatItTried() {

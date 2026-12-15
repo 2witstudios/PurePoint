@@ -21,7 +21,7 @@ final class AppState {
     var machines: [MachineState] = []
     /// This computer's mesh roster (`mesh_status`), the last one the daemon answered (C41).
     var meshRoster: MeshRoster = .none
-    /// The SubscribeMesh entries by member, while Settings › Devices is shown (C44).
+    /// The SubscribeMesh entries by member (C44).
     var meshEntries: [String: MeshDeviceCatalog.Entry] = [:]
     /// Whether SubscribeMesh is delivering; false before its first snapshot and after a drop.
     var meshStreamLive = false
@@ -157,10 +157,7 @@ final class AppState {
     /// Wake, network path and app-activation events that make every machine reconnect or
     /// probe at once (MACH-016).
     @ObservationIgnored private var machineNetworkWatcher: MachineNetworkWatcher?
-    @ObservationIgnored var meshRosterTask: Task<Void, Never>?
     @ObservationIgnored var meshSubscription: MeshSubscription?
-    /// How many Devices views are showing the mesh stream.
-    @ObservationIgnored var meshStreamViewers = 0
     #if os(macOS)
     /// Follows the local daemon's registered projects, which decide this Mac's sidebar.
     @ObservationIgnored private var localProjectsSubscription: DaemonProjectsSubscription?
@@ -1047,7 +1044,7 @@ final class AppState {
         reloadMachines()
         startMachineRegistryWatcher()
         startMachineNetworkWatcher()
-        startMeshRosterRefresh()
+        startMeshFollowing()
     }
 
     /// Re-read `~/.pu/machines.json` and diff against the current machines: connect any new

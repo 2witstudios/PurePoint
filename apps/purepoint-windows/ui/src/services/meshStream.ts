@@ -3,8 +3,7 @@
 // the `mesh-changed` event). The machines list takes its mesh computers from the roster; Settings ›
 // Devices builds its rows from both (`model/meshDeviceCatalog.ts`).
 //
-// The roster is read when following starts, every minute after (a member removed from the roster
-// sends no frame), on every snapshot (the daemon sends one when the stream opens, after a
+// The roster is read when following starts, on every snapshot (the daemon sends one when the stream opens, after a
 // lag, and so after a policy apply that changed who is listed) and on an event for a member the
 // roster doesn't list. A failed read keeps the last roster, so a busy daemon never drops a mesh
 // computer from the sidebar.
@@ -79,22 +78,15 @@ function machineIds(roster: MeshRoster | null): string {
     .join('\n');
 }
 
-/** How often the roster is read again while followed (matches macOS). */
-export const MESH_ROSTER_INTERVAL_MS = 60_000;
-
 export class MeshFollower {
   readonly store: StoreApi<MeshFollowState>;
   private readonly backend: MeshBackend;
-  private readonly rosterInterval: number;
   private readonly rosterListeners = new Set<() => void>();
   private stopListening: (() => void) | null = null;
-  private rosterTimer: ReturnType<typeof setInterval> | null = null;
-  private streamViewers = 0;
   private reading: Promise<void> | null = null;
 
-  constructor(backend: MeshBackend = tauriMeshBackend, rosterInterval = MESH_ROSTER_INTERVAL_MS) {
+  constructor(backend: MeshBackend = tauriMeshBackend) {
     this.backend = backend;
-    this.rosterInterval = rosterInterval;
     this.store = createStore<MeshFollowState>()(() => ({
       roster: null,
       loaded: false,
@@ -106,21 +98,12 @@ export class MeshFollower {
     return this.store.getState().roster;
   }
 
-  /** Read the roster now and every `rosterInterval`; idempotent. The machines list uses it. */
-  start(): void {
-    if (this.rosterTimer !== null) return;
-    this.rosterTimer = setInterval(() => void this.refreshRoster(), this.rosterInterval);
-    void this.refreshRoster();
-  }
-
   /**
-   * Follow `SubscribeMesh` for a view that shows it (Settings › Devices); each call is paired with
-   * `stopStream`. The daemon probes the roster every 30 s while anyone listens (C44), so the
-   * stream runs only while shown, as on macOS.
+   * Read the roster and follow `SubscribeMesh` for the app's lifetime; idempotent. One daemon
+   * stream, no polling (C44, R18): the daemon sends a fresh snapshot when a member leaves the
+   * roster or this computer leaves the mesh, and each snapshot reads the roster again.
    */
-  startStream(): void {
-    this.start();
-    this.streamViewers += 1;
+  start(): void {
     if (this.stopListening !== null) return;
     this.stopListening = this.backend.onMessage((message) => {
       this.handle(message);
@@ -128,24 +111,14 @@ export class MeshFollower {
     void this.backend.start().catch((error: unknown) => {
       console.warn('PurePoint: could not follow the mesh', error);
     });
+    void this.refreshRoster();
   }
 
-  stopStream(): void {
-    this.streamViewers = Math.max(0, this.streamViewers - 1);
-    if (this.streamViewers > 0 || this.stopListening === null) return;
-    this.stopListening();
+  stop(): void {
+    this.stopListening?.();
     this.stopListening = null;
-    // Not followed: no entry is current any more.
     this.store.setState({ entries: new Map() });
     void this.backend.stop().catch(() => false);
-  }
-
-  /** Stop reading the roster and following the stream. */
-  stop(): void {
-    if (this.rosterTimer !== null) clearInterval(this.rosterTimer);
-    this.rosterTimer = null;
-    this.streamViewers = 1;
-    this.stopStream();
   }
 
   /** The mesh computers to list as machines; reads the roster first if it never was. */

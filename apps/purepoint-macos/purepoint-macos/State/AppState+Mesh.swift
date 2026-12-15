@@ -1,12 +1,9 @@
 import Foundation
 
-/// The mesh's computers as machines (C41) and Settings › Devices over SubscribeMesh (C44).
+/// The mesh's computers as machines (C41) and Settings › Devices over SubscribeMesh (C44), followed
+/// for the app's lifetime.
 /// macOS only: the iPad has no local daemon, so it has no virtual sockets.
 extension AppState {
-    /// How often the roster is read again; a SubscribeMesh snapshot, or an event for a member it
-    /// doesn't list, reads it at once.
-    static let meshRosterInterval: Duration = .seconds(60)
-
     /// The machines the roster adds: every computer other than this one, not revoked.
     func meshMachines() -> [Machine] {
         #if os(macOS)
@@ -31,14 +28,18 @@ extension AppState {
         return merged.isEmpty ? machines : machines.filter { !merged.contains($0.machine.id) }
     }
 
-    /// Read the roster now and every `meshRosterInterval`.
-    func startMeshRosterRefresh() {
+    /// Read the roster and follow SubscribeMesh for as long as the app runs (C44, R18: one daemon
+    /// stream, no polling). Each snapshot, and an event for an unlisted member, reads the roster
+    /// again, so a computer joining, leaving or this one leaving the mesh shows at once.
+    func startMeshFollowing() {
         #if os(macOS)
-        guard meshRosterTask == nil else { return }
-        meshRosterTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refreshMeshRoster()
-                try? await Task.sleep(for: Self.meshRosterInterval)
+        guard meshSubscription == nil else { return }
+        let subscription = MeshSubscription()
+        meshSubscription = subscription
+        Task { [weak self] in await self?.refreshMeshRoster() }
+        Task { [weak self] in
+            await subscription.start { frame in
+                self?.applyMeshFrame(frame)
             }
         }
         #endif
@@ -60,31 +61,6 @@ extension AppState {
 
     // MARK: - Settings › Devices (C44)
 
-    /// Start SubscribeMesh for a Devices view; each view calls `meshStreamDisappeared` once.
-    func meshStreamAppeared() {
-        #if os(macOS)
-        meshStreamViewers += 1
-        guard meshSubscription == nil else { return }
-        let subscription = MeshSubscription()
-        meshSubscription = subscription
-        Task { [weak self] in
-            await subscription.start { frame in
-                self?.applyMeshFrame(frame)
-            }
-        }
-        #endif
-    }
-
-    func meshStreamDisappeared() {
-        #if os(macOS)
-        meshStreamViewers = max(0, meshStreamViewers - 1)
-        guard meshStreamViewers == 0, let subscription = meshSubscription else { return }
-        meshSubscription = nil
-        meshStreamLive = false
-        Task { await subscription.stop() }
-        #endif
-    }
-
     private func applyMeshFrame(_ frame: MeshDeviceCatalog.StreamMessage?) {
         guard let frame else {
             meshStreamLive = false
@@ -93,14 +69,8 @@ extension AppState {
         }
         meshStreamLive = true
         meshEntries = MeshDeviceCatalog.apply(frame, to: meshEntries)
-        let listed = Set(meshRoster.members.map(\.id))
-        switch frame {
-        case .snapshot:
+        if MeshMachines.rosterMayHaveChanged(frame, listed: Set(meshRoster.members.map(\.id))) {
             Task { await refreshMeshRoster() }
-        case .event(let entry) where !listed.contains(entry.memberId):
-            Task { await refreshMeshRoster() }
-        case .event:
-            break
         }
     }
 

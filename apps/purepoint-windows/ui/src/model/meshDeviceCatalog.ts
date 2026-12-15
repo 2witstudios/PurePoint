@@ -3,8 +3,6 @@
 // SubscribeMesh stream, SSH machines and legacy LANP phones. Pure: no daemon yet. Shared fixture:
 // docs/reference/fixtures/mesh-devices/devices.json.
 
-import { meshErrorRow } from './meshErrors.ts';
-
 /**
  * C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
  * other refusal, with its code alongside (`pu_core::mesh::reach`).
@@ -52,9 +50,8 @@ const OFFLINE: ReadonlySet<string> = new Set([
   'expired',
 ]);
 
-/** `error` is offline as its code's mesh-errors row says, and offline for a missing or unlisted code. */
-function isOffline(state: MeshComputerState | null, code: string | undefined): boolean {
-  if (state === 'error') return code === undefined ? true : (meshErrorRow(code)?.offline ?? true);
+/** `error` is shown as an error with its code's table row and message, never as offline (#561 gate ruling). */
+function isOffline(state: MeshComputerState | null): boolean {
   return state !== null && OFFLINE.has(state);
 }
 
@@ -245,7 +242,7 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
           : [],
       ),
       error: known?.error ?? null,
-      offline: isOffline(state, known?.error?.code),
+      offline: isOffline(state),
       sshHost: machine?.host ?? null,
     });
   }

@@ -38,6 +38,7 @@ import {
   meshLabel,
   meshMembership,
   meshRowDetails,
+  meshRowProblem,
   meshRowState,
   meshRowTried,
 } from '../../model/meshDeviceText.ts';
@@ -109,12 +110,9 @@ export function SettingsDevicesView({
     };
   }, [service, refreshMs]);
 
-  // Follow SubscribeMesh while visible (C44); the machines list reads the roster on its own.
+  // The app follows the mesh for its lifetime (idempotent; the machines list starts it too).
   useEffect(() => {
-    mesh.startStream();
-    return () => {
-      mesh.stopStream();
-    };
+    mesh.start();
   }, [mesh]);
 
   const sshMachines = machines.filter((machine) => machine.machine.kind !== 'mesh');
@@ -327,6 +325,7 @@ export function SettingsDevicesView({
 /** A mesh computer (C44): its C30 label, state, route and how it answered. */
 function MeshComputerRowView({ row, nowSeconds }: { row: MeshComputerRow; nowSeconds: number }) {
   const state = meshRowState(row);
+  const problem = meshRowProblem(row);
   const details = meshRowDetails(row, nowSeconds);
   const tried = meshRowTried(row);
   const membership = meshMembership(row.admin, row.certNotAfter, nowSeconds);
@@ -335,6 +334,7 @@ function MeshComputerRowView({ row, nowSeconds }: { row: MeshComputerRow; nowSec
       className="devices-row"
       data-testid={`devices-mesh-computer-${row.id}`}
       data-offline={row.offline ? 'true' : undefined}
+      data-error={row.state === 'error' ? 'true' : undefined}
     >
       <div className="settings-row devices-row-top">
         <div className="devices-label">
@@ -346,6 +346,7 @@ function MeshComputerRowView({ row, nowSeconds }: { row: MeshComputerRow; nowSec
               <span className="devices-name">{row.name}</span>
             </div>
             {state !== null && <p className="settings-caption">{state}</p>}
+            {problem !== null && <p className="settings-caption">{problem}</p>}
             {row.memberId !== null && (
               <p className="devices-detail">{meshLabel(row.name, row.memberId)}</p>
             )}

@@ -3,7 +3,7 @@ import Foundation
 /// Follows the local daemon's `SubscribeMesh` stream (C44): a snapshot of every other roster
 /// computer's state, then one event per change, each replacing that member's whole entry. The
 /// frames are raw `MeshFrame` lines, not `Response`s. While a subscriber is open the daemon
-/// probes the roster every 30 s, so Settings › Devices holds one only while it is shown.
+/// probes the roster every 30 s; the app holds one for its lifetime (R18: one stream, no polling).
 /// Reconnects with backoff, as `DaemonProjectsSubscription` does; a reconnect begins with a
 /// fresh snapshot, so nothing is merged across connections.
 actor MeshSubscription {
