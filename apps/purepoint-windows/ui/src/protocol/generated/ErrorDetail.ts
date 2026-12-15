@@ -28,4 +28,11 @@ export type ErrorDetail = {
    * (ruling 8).
    */
   whose?: string;
+  /**
+   * On `not_granted`: `false` when no grant can allow it on that
+   * computer (a local deny there, a policy it cannot read, another
+   * mesh's certificate, a request only local clients may call), so no
+   * grant hint is offered. Left out otherwise.
+   */
+  grantable?: boolean;
 };
