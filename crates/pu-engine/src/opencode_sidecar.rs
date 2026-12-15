@@ -13,16 +13,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use pu_core::opencode_server::{self as api, ApiError, Request, ServerEvent, SseDecoder};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Mutex, mpsc, watch};
 
+use crate::chat::{AgentChild, AgentStdin, AgentStream};
 use crate::engine_state::{EngineState, ProcessIdentity};
 
 /// How long a fresh sidecar may take to print its URL.
@@ -88,8 +87,8 @@ pub struct Sidecar {
     pid: Option<u32>,
     client: reqwest::Client,
     stream_client: reqwest::Client,
-    stdin: StdMutex<Option<ChildStdin>>,
-    child: Mutex<Option<Child>>,
+    stdin: StdMutex<Option<AgentStdin>>,
+    child: Mutex<Option<AgentChild>>,
     /// Windows: the kill-on-close job the server runs in. Dropping it ends
     /// the server, so it lives as long as the sidecar.
     _containment: crate::chat::Containment,
@@ -146,15 +145,15 @@ impl Sidecar {
             .env_clear()
             .envs(launch.env.iter().cloned())
             .env(api::PASSWORD_ENV, &password)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .kill_on_drop(true);
         for key in &launch.env_remove {
             command.env_remove(key);
         }
-        let (mut child, containment) = crate::chat::spawn_contained(&mut command)
-            .map_err(|e| SidecarError::Spawn(format!("{}: {e}", launch.command)))?;
+        let (mut child, containment) = crate::chat::spawn_contained(
+            &mut command,
+            [AgentStream::Piped, AgentStream::Piped, AgentStream::Null],
+        )
+        .map_err(|e| SidecarError::Spawn(format!("{}: {e}", launch.command)))?;
         let pid = child.id();
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("piped");

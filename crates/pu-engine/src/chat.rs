@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -27,7 +28,7 @@ use pu_core::conversation::{
 use pu_core::{canon::CanonicalPath, conversation::PreparedAttachment};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::Command;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 
 use crate::chat_revision::RevisionWindow;
@@ -3385,9 +3386,6 @@ impl ChatSession {
             .current_dir(&self.launch.cwd)
             .env_clear()
             .envs(env.iter().cloned())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .kill_on_drop(true);
         for key in &self.launch.env_remove {
             command.env_remove(key);
@@ -3412,7 +3410,7 @@ impl ChatSession {
             }
             run.starting().await.map_err(run_refused)?;
         }
-        let (mut child, containment) = spawn_contained(&mut command)
+        let (mut child, containment) = spawn_contained(&mut command, [AgentStream::Piped; 3])
             .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         if start == Start::Explicit {
             inner.next_open = None;
@@ -4188,8 +4186,8 @@ impl ChatSession {
     async fn supervise(
         self: Arc<Self>,
         generation: u64,
-        mut child: Child,
-        mut stdout: BufReader<tokio::process::ChildStdout>,
+        mut child: AgentChild,
+        mut stdout: BufReader<AgentStdout>,
         mut stop: oneshot::Receiver<()>,
         done: Done,
         mut stderr: StderrTail,
@@ -4523,7 +4521,7 @@ impl ChatSession {
 
 /// Give an agent that supports deleting empty sessions a chance to commit it.
 async fn wait_for_delete(
-    stdout: &mut BufReader<tokio::process::ChildStdout>,
+    stdout: &mut BufReader<AgentStdout>,
     line: &mut IncomingLine,
     id: serde_json::Value,
 ) -> bool {
@@ -4549,7 +4547,7 @@ struct StdinFrame {
     written: Option<oneshot::Sender<bool>>,
 }
 
-async fn write_stdin(mut stdin: ChildStdin, mut frames: mpsc::UnboundedReceiver<StdinFrame>) {
+async fn write_stdin(mut stdin: AgentStdin, mut frames: mpsc::UnboundedReceiver<StdinFrame>) {
     while let Some(frame) = frames.recv().await {
         let ok = stdin.write_all(&frame.bytes).await.is_ok() && stdin.flush().await.is_ok();
         if let Some(written) = frame.written {
@@ -4626,10 +4624,7 @@ impl Drop for StderrTail {
     }
 }
 
-async fn collect_stderr(
-    stderr: tokio::process::ChildStderr,
-    tail: Arc<StdMutex<VecDeque<String>>>,
-) {
+async fn collect_stderr(stderr: AgentStderr, tail: Arc<StdMutex<VecDeque<String>>>) {
     let mut reader = BufReader::new(stderr);
     let mut line = IncomingLine::default();
     // Keep draining whatever arrives: a full stderr pipe would block the agent.
@@ -4693,7 +4688,7 @@ fn group_id(pid: u32) -> Option<nix::unistd::Pid> {
 }
 
 /// Ask the agent's whole process group to exit, then force it.
-pub(crate) async fn terminate(child: &mut Child, pid: u32) {
+pub(crate) async fn terminate(child: &mut AgentChild, pid: u32) {
     #[cfg(unix)]
     if let Some(group) = group_id(pid) {
         use nix::sys::signal::{Signal, killpg};
@@ -4721,6 +4716,42 @@ pub(crate) async fn terminate(child: &mut Child, pid: u32) {
 pub(crate) type Containment = ();
 #[cfg(windows)]
 pub(crate) type Containment = std::os::windows::io::OwnedHandle;
+
+/// An agent process and its standard streams: tokio's on Unix; on Windows
+/// the engine's own, started into its job (MESH-ISSUE.60).
+#[cfg(unix)]
+pub(crate) type AgentChild = tokio::process::Child;
+#[cfg(unix)]
+pub(crate) type AgentStdin = tokio::process::ChildStdin;
+#[cfg(unix)]
+pub(crate) type AgentStdout = tokio::process::ChildStdout;
+#[cfg(unix)]
+pub(crate) type AgentStderr = tokio::process::ChildStderr;
+#[cfg(windows)]
+pub(crate) type AgentChild = crate::win_proc::contained::ContainedChild;
+#[cfg(windows)]
+pub(crate) type AgentStdin = tokio::fs::File;
+#[cfg(windows)]
+pub(crate) type AgentStdout = tokio::fs::File;
+#[cfg(windows)]
+pub(crate) type AgentStderr = tokio::fs::File;
+
+/// Where one of an agent's standard streams goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentStream {
+    Piped,
+    Null,
+}
+
+impl AgentStream {
+    #[cfg(unix)]
+    fn stdio(self) -> Stdio {
+        match self {
+            Self::Piped => Stdio::piped(),
+            Self::Null => Stdio::null(),
+        }
+    }
+}
 
 /// A run refused or not recorded becomes the chat's start error, keeping its
 /// code (`CAPACITY`, `GUARDIAN_DOWN`, ...).
@@ -4756,7 +4787,12 @@ fn join_cgroup_before_exec(command: &mut Command, procs: Arc<std::fs::File>) {
 /// Windows it starts suspended and runs only once it is in its job; if it
 /// cannot be put there it is not run at all.
 #[cfg(unix)]
-pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
+pub(crate) fn spawn_contained(
+    command: &mut Command,
+    stdio: [AgentStream; 3],
+) -> std::io::Result<(AgentChild, Containment)> {
+    let [stdin, stdout, stderr] = stdio.map(AgentStream::stdio);
+    command.stdin(stdin).stdout(stdout).stderr(stderr);
     // Its own session and process group, like a PTY agent: a run never
     // shares the daemon's, and the sweep refuses any process that does.
     // SAFETY: setsid(2) is async-signal-safe.
@@ -4772,27 +4808,48 @@ pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, 
     Ok((command.spawn()?, ()))
 }
 
+/// `command` must come from [`agent_command`] (one raw argument: the rest of
+/// the command line) and have its environment cleared and set in full: the
+/// process is created from those parts, with the policy that keeps packaged
+/// apps in its job (MESH-ISSUE.60), which `Command` cannot set. It is ended
+/// when dropped, whatever `kill_on_drop` says.
 #[cfg(windows)]
-pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
-    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
-    command.creation_flags(crate::git::HELPER_CREATION_FLAGS | CREATE_SUSPENDED);
-    let mut child = command.spawn()?;
-    let contained = (|| {
-        let missing = || std::io::Error::other("the new process has no handle");
-        let job =
-            crate::pty_manager::kill_on_close_job_for(child.raw_handle().ok_or_else(missing)?)?;
-        crate::pty_manager::resume_suspended(child.id().ok_or_else(missing)?)?;
-        Ok::<_, std::io::Error>(job)
-    })();
-    match contained {
-        Ok(job) => Ok((child, job)),
-        Err(e) => {
-            let _ = child.start_kill();
-            Err(std::io::Error::other(format!(
-                "the agent could not be kept from leaving processes behind: {e}"
-            )))
-        }
-    }
+pub(crate) fn spawn_contained(
+    command: &mut Command,
+    stdio: [AgentStream; 3],
+) -> std::io::Result<(AgentChild, Containment)> {
+    use crate::win_proc::contained::{Launch, Stream, spawn_into_job};
+    let command = command.as_std();
+    let rest = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let env = command
+        .get_envs()
+        .filter_map(|(k, v)| {
+            Some((
+                k.to_string_lossy().into_owned(),
+                v?.to_string_lossy().into_owned(),
+            ))
+        })
+        .collect();
+    let program = Path::new(command.get_program());
+    spawn_into_job(Launch {
+        program,
+        rest: &rest,
+        env,
+        cwd: command.get_current_dir(),
+        stdio: stdio.map(|stream| match stream {
+            AgentStream::Piped => Stream::Piped,
+            AgentStream::Null => Stream::Null,
+        }),
+    })
+    .map_err(|e| {
+        std::io::Error::other(format!(
+            "the agent could not be kept from leaving processes behind: {e}"
+        ))
+    })
 }
 
 #[cfg(unix)]
@@ -9286,7 +9343,7 @@ rl.on('line', (line) => {
         // when
         let output = agent_command(&shim.display().to_string(), &args, &env, dir.path())
             .unwrap()
-            .stdin(Stdio::null())
+            .stdin(std::process::Stdio::null())
             .output()
             .await
             .unwrap();
@@ -9345,13 +9402,10 @@ rl.on('line', (line) => {
         let env: Vec<(String, String)> = std::env::vars().collect();
         let mut command =
             agent_command(&shim.display().to_string(), &[], &env, dir.path()).unwrap();
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        command.env_clear().envs(env.iter().cloned());
         // The same start the chat host uses: suspended, into its job, then run.
         let spawned = Instant::now();
-        let (mut child, job) = spawn_contained(&mut command).unwrap();
+        let (mut child, job) = spawn_contained(&mut command, [AgentStream::Null; 3]).unwrap();
         let pid = child.id().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut started = Vec::new();
