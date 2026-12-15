@@ -5,30 +5,34 @@ import Foundation
 /// yet. Shared fixture: docs/reference/fixtures/mesh-devices/devices.json. Windows:
 /// `ui/src/model/meshDeviceCatalog.ts`.
 nonisolated enum MeshDeviceCatalog {
-    /// C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8).
+    /// C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
+    /// other refusal, with its code alongside (`pu_core::mesh::reach`).
     enum State: String, Sendable {
-        case ok, unreachable, timeout, revoked, identity, version, expired
+        case ok, unreachable, timeout, revoked, identity, version, expired, error
         case notGranted = "not_granted"
         /// This computer.
         case current = "self"
 
-        /// Not granted stays online (C43).
+        /// Not granted stays online (C43). `error` is shown as an error with its code's table row and
+        /// message, never as offline (#561 gate ruling).
         var isOffline: Bool {
             switch self {
             case .unreachable, .timeout, .revoked, .identity, .version, .expired: true
-            case .ok, .notGranted, .current: false
+            case .ok, .notGranted, .current, .error: false
             }
         }
     }
 
     enum Route: String, Sendable { case direct, hub }
 
-    /// Why a route candidate was skipped.
-    enum SkipReason: String, Sendable { case identity, rule, timeout }
-
+    /// A route candidate the last dial tried and skipped.
     struct TriedRoute: Equatable, Sendable {
         let candidate: String
-        let skipped: SkipReason
+        /// Why, as the daemon said it: `identity`, `rule`, `timeout`, `version`, `unreachable`, or
+        /// a reason a newer daemon adds, which is kept and shown generically rather than dropped.
+        let skipped: String
+        /// Which route the candidate was on; nil from an older daemon or an unknown value.
+        var route: Route? = nil
     }
 
     struct RosterMember: Equatable, Sendable {
@@ -49,6 +53,7 @@ nonisolated enum MeshDeviceCatalog {
     struct EntryTried: Decodable, Equatable, Sendable {
         let candidate: String
         let skipped: String
+        var route: String? = nil
     }
 
     /// One SubscribeMesh entry (C44, ruling 8).
@@ -196,8 +201,8 @@ nonisolated enum MeshDeviceCatalog {
                 certNotAfter: member.certNotAfter, state: state, route: route,
                 address: route == .direct ? known?.address : nil, rttMs: known?.rttMs, since: known?.since,
                 lastSeen: known?.lastSeen, daemonVersion: known?.daemonVersion, policyVersion: known?.policyVersion,
-                tried: (known?.tried ?? []).compactMap { tried in
-                    SkipReason(rawValue: tried.skipped).map { TriedRoute(candidate: tried.candidate, skipped: $0) }
+                tried: (known?.tried ?? []).map { tried in
+                    TriedRoute(candidate: tried.candidate, skipped: tried.skipped, route: tried.route.flatMap(Route.init))
                 },
                 error: known?.error, sshHost: machine?.host))
         }

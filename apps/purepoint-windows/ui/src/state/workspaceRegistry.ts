@@ -19,6 +19,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { WorkspaceAnswer } from '../protocol';
 import type { PaneAxis } from '../model/paneSplit';
+import { isMachineId } from '../model/projectKey';
 import { allLeafIds } from '../model/paneSplit';
 import {
   EMPTY_CONTENT,
@@ -121,14 +122,16 @@ export interface SurfaceReservation {
 }
 
 const REMOTE_PREFIX = 'machine:';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Swift `ProjectKey(id:).isRemote`: a well-formed `machine:<uuid>:<root>` key. */
+/**
+ * Swift `ProjectKey(id:).isRemote`: a well-formed `machine:<uuid>:<root>` key, or a mesh
+ * computer's `machine:m-…:<root>` (C41).
+ */
 export function isRemoteProjectKey(id: string): boolean {
   if (!id.startsWith(REMOTE_PREFIX)) return false;
   const rest = id.slice(REMOTE_PREFIX.length);
   const colon = rest.indexOf(':');
-  return colon !== -1 && UUID.test(rest.slice(0, colon));
+  return colon !== -1 && isMachineId(rest.slice(0, colon));
 }
 
 function containerKey(container: WorkspaceContainer): string {

@@ -11,6 +11,7 @@ import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
 import { filteredGroups, resolvedLocationFilter } from '../../model/projectGroup.ts';
 import { LOCAL_COMPUTER_NAME } from '../../model/sidebarOutline.ts';
+import { sidebarMachines } from '../../model/meshMachines.ts';
 import type { WorkspaceRegistryState } from '../../state/workspaceRegistry.ts';
 import { useSidebarLocationFilterStore } from '../../state/sidebarLocationFilterStore.ts';
 import { useAppState } from '../shell/appContext.ts';
@@ -75,7 +76,9 @@ export function SidebarOutlineView({
     projects: projectSnapshots,
     home: app.localHome?.snapshot() ?? null,
   };
-  const machineSnapshots = [local, ...machines.map((machine) => machine.snapshot())];
+  // R14: an SSH machine that is a listed mesh computer shows once, as the mesh computer.
+  const shown = sidebarMachines(machines);
+  const machineSnapshots = [local, ...shown.map((machine) => machine.snapshot())];
 
   const callbacks = useMemo(
     () => wireCallbacks(app, { select: onSelectionChange }),
@@ -96,7 +99,7 @@ export function SidebarOutlineView({
           app.projectGroups,
           resolvedLocationFilter(
             filter,
-            machines.map((machine) => machine.machine.id),
+            sidebarMachines(machines).map((machine) => machine.machine.id),
           ),
         ).map((group) => group.id),
       unsavedFileNames: (project) => {

@@ -167,6 +167,8 @@ export interface MachineState {
    * or absent while unknown. Open at… is offered only from protocol 24 (C5 Rev 2.1, C7).
    */
   readonly daemonProtocol?: number | null;
+  /** The `machine_id` its daemon last reported (the merge rule, decision R14); null while unknown. */
+  readonly daemonMachineId?: string | null;
   discoverHome?(): Promise<ProjectState>;
   addGitProject?(root: string, scope: string): Promise<void>;
   /** The machine's daemon, through the backend's ssh relay. */

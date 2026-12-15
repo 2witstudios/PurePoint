@@ -229,9 +229,9 @@ final class RemoteFolderBrowser {
             selection = folders.contains { $0.path == wanted } ? wanted : nil
         // A daemon from before folder browsing ignores `directories_only` and refuses `~`
         // as a relative path outside every project.
-        case .error("path_not_allowed", _) where target == "~":
+        case .error("path_not_allowed", _, _) where target == "~":
             error = "This machine's PurePoint cannot browse folders. Update PurePoint on the machine."
-        case .error(_, let message):
+        case .error(_, let message, _):
             error = message
         default:
             error = "The machine's daemon sent an unexpected reply to a folder listing."

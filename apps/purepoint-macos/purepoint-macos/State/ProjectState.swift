@@ -306,13 +306,13 @@ final class ProjectState: Identifiable {
                 do {
                     let reply = try await client.sendProjectRegistration(registration)
                     guard !Task.isCancelled else { return }
-                    if case .error("MANIFEST_MIGRATION_REQUIRED", let message) = reply {
+                    if case .error("MANIFEST_MIGRATION_REQUIRED", let message, _) = reply {
                         self.worktreeMigrationMessage = message
                         self.registrationRequest = registration
                     } else if case .initResult = reply {
                         self.worktreeMigrationMessage = nil
                     } else {
-                        if case .error(_, let message) = reply { throw MachineOpenProjectError(message: message) }
+                        if case .error(_, let message, _) = reply { throw MachineOpenProjectError(message: message) }
                         throw MachineOpenProjectError(message: "The daemon did not open \(root).")
                     }
                     self.isRegistering = self.registrationRequest != nil
@@ -1036,7 +1036,7 @@ final class ProjectState: Identifiable {
             Task {
                 do {
                     let response = try await client.send(.resume(projectRoot: projectRoot, agentId: agent.id))
-                    if case .error(_, let message) = response {
+                    if case .error(_, let message, _) = response {
                         // The agent stays suspended and visibly so; the user can resume it.
                         DaemonLog.background(message, context: "resuming \(name)")
                     }
@@ -1148,7 +1148,7 @@ final class ProjectState: Identifiable {
             defer { answeredRequests += 1 }
             do {
                 let response = try await Self.sendRetryingOnce(request, client: client, retryDelay: retryDelay)
-                if case .error(let code, let message) = response {
+                if case .error(let code, let message, _) = response {
                     if code == "PARSE_ERROR", case .deleteWorktree(_, _, true) = request {
                         self.appState?.showError("Update the daemon to remove worktrees locally only.")
                     } else if code == "PARSE_ERROR", case .nestedWorktree = request {

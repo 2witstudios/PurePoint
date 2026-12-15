@@ -410,7 +410,7 @@ nonisolated enum MachineHealth {
         switch response {
         case .healthReport(_, _, let version, _)?:
             DaemonProtocol.supportsRemote(version) ? .running : .incompatible(version)
-        case .error(let code, _)? where code == "BUSY":
+        case .error(let code, _, _)? where code == "BUSY":
             .busy
         default:
             .failed

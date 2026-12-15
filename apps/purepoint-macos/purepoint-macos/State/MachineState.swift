@@ -30,6 +30,12 @@ final class MachineState: Identifiable {
     /// The protocol its running daemon reported (`health`), read each time the daemon comes up;
     /// nil while it is not running or has not answered. Gates project placement (C5, C7).
     private(set) var daemonProtocol: Int?
+    /// The `Health.machine_id` its running daemon reported: for an SSH machine, the mesh member
+    /// it is when it is one (R14 merges the two); nil until it answers or from an older daemon.
+    /// Kept across launches, so the merge holds before the machine reconnects.
+    private(set) var reportedMachineId: String? {
+        didSet { UserDefaults.standard.set(reportedMachineId, forKey: Self.reportedIdKey(machineId)) }
+    }
     #if os(iOS)
     /// The host key the last connect refused: one to confirm on first use, or one that
     /// differs from the pin (IPAD-009). Nil once a connect passes the host-key check.
@@ -80,6 +86,7 @@ final class MachineState: Identifiable {
         self.registry = registry
         self.snapshots = snapshots
         hiddenRoots = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey(machine.id)) ?? [])
+        reportedMachineId = UserDefaults.standard.string(forKey: Self.reportedIdKey(machine.id))
         connection = Self.makeConnection(for: self, generation: connectionGeneration)
         seedFromSnapshot()
     }
@@ -117,6 +124,9 @@ final class MachineState: Identifiable {
         let hostChanged = machine.sshHost != self.machine.sshHost
         self.machine = machine
         guard hostChanged else { return }
+        // Another host may be another computer: it isn't merged into a mesh one (R14) until its
+        // own daemon says which it is.
+        reportedMachineId = nil
         let wasActive = state != .disconnected
         // Preserve unsaved projects across the host change — the user didn't initiate this.
         disconnect(keepUnsaved: true)
@@ -172,7 +182,7 @@ final class MachineState: Identifiable {
             projects.isEmpty ? "Connected" : "\(projects.count) project\(projects.count == 1 ? "" : "s")"
         case .connected(.stopped): "Daemon stopped"
         case .connected(.incompatible(let version)): "Incompatible (protocol \(version))"
-        case .offline: "Offline"
+        case .offline: state.offlineStatus ?? "Offline"
         }
     }
 
@@ -207,6 +217,7 @@ final class MachineState: Identifiable {
             savers = removeAllProjects(keepingUnsaved: keepUnsaved)
             snapshots.remove(machineId)
             showsSnapshot = false
+            reportedMachineId = nil
         } else {
             savers = retainAllProjects()
         }
@@ -274,7 +285,8 @@ final class MachineState: Identifiable {
 
     /// Explicit user action: start the daemon on the machine over ssh (MACH-003).
     func startDaemon() {
-        guard !isStartingDaemon else { return }
+        // A mesh computer's daemon is never started from here (C41, MACH-003).
+        guard !isStartingDaemon, !machine.isMesh else { return }
         isStartingDaemon = true
         actionError = nil
         let connection = self.connection!
@@ -284,6 +296,16 @@ final class MachineState: Identifiable {
             if let error { actionError = "Could not start the daemon on \(machine.name): \(error)" }
         }
     }
+
+    #if os(macOS)
+    /// A policy apply reached this computer: a mesh computer whose refusal waits for one probes
+    /// again (the fixture's `policy_apply` retry).
+    func meshPolicyApplied() {
+        guard machine.isMesh else { return }
+        let connection = self.connection!
+        Task { await connection.policyApplied() }
+    }
+    #endif
 
     #if os(iOS)
     // MARK: - Host key (IPAD-009)
@@ -358,7 +380,7 @@ final class MachineState: Identifiable {
         MachineConnectivity.shared.setConnected(newState.isDaemonRunning, machineId: machineId)
         let now = Date()
         switch newState {
-        case .offline(let detail, let cause):
+        case .offline(let detail, let cause, _):
             connectionLog.recordFailure(cause: cause, message: detail, at: now)
         case .waitingForNetwork:
             connectionLog.recordFailure(cause: .network, message: "No usable network path", at: now)
@@ -467,10 +489,12 @@ final class MachineState: Identifiable {
     /// Asks the running daemon its protocol (`health`); kept only while that daemon still runs.
     private func readDaemonProtocol() async {
         let revision = daemonRunRevision
-        let response = try? await endpoint.makeClient().send(.health)
+        // Raw: the typed reply drops `machine_id`.
+        let line = try? await endpoint.makeClient().sendRaw(.health)
         guard state.isDaemonRunning, revision == daemonRunRevision else { return }
-        if case .healthReport(_, _, let version, _)? = response {
+        if let line, case .health(let version, let machineId) = MeshReply.decode(line) {
             daemonProtocol = version
+            if reportedMachineId != machineId { reportedMachineId = machineId }
         } else {
             daemonProtocol = nil
         }
@@ -498,7 +522,7 @@ final class MachineState: Identifiable {
             setProjects(roots: roots, complete: report.complete)
             applyIdentities(report.identitiesByRoot)
             saveCheckoutSnapshot()
-        case .error(_, let message):
+        case .error(_, let message, _):
             actionError = "Could not list projects on \(machine.name): \(message)"
         default:
             break
@@ -698,6 +722,10 @@ final class MachineState: Identifiable {
 
     private static func hiddenKey(_ id: UUID) -> String {
         "PurePointHiddenRemoteProjects." + id.uuidString.lowercased()
+    }
+
+    private static func reportedIdKey(_ id: UUID) -> String {
+        "PurePointMachineReportedId." + id.uuidString.lowercased()
     }
 
     private static let userDisconnectedKey = "PurePointDisconnectedMachines"

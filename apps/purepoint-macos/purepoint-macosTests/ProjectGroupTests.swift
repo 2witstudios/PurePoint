@@ -525,6 +525,22 @@ struct ProjectGroupTests {
         #expect(store.snapshot(for: gone) == nil)
     }
 
+    @Test func givenTheRosterNotReadYetShouldKeepMeshComputersSnapshots() {
+        let store = MachineCheckoutSnapshotStore(defaults: nil)
+        let ssh = UUID()
+        let mesh = MeshMachines.uuid(memberId: "m-studio")
+        let snapshot = MachineCheckoutSnapshot(checkouts: [.init(root: "/a", identity: nil, worktrees: [])])
+        store.save(snapshot, for: ssh)
+        store.save(snapshot, for: mesh)
+        // Launch: machines.json lists no mesh computer, and the roster hasn't answered.
+        store.retain(machineIds: [], keepingMesh: true)
+        #expect(store.snapshot(for: mesh) == snapshot)
+        #expect(store.snapshot(for: ssh) == nil)
+        // The roster answered without it: it left, so its snapshot goes.
+        store.retain(machineIds: [], keepingMesh: false)
+        #expect(store.snapshot(for: mesh) == nil)
+    }
+
     // MARK: - Tree (MESH-TREE.1)
 
     @Test func givenTheMockShouldShowProjectThenBranchRowsWithLocationBadges() throws {

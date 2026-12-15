@@ -245,7 +245,10 @@ export function machineAccessibilityActions(
     actions.push({ name: 'Dismiss Error', action: { kind: 'dismissMachineError', machineId } });
   }
   actions.push({ name: 'Connection Log', action: { kind: 'showConnectionLog', machineId } });
-  actions.push({ name: 'Remove Machine', action: { kind: 'removeMachine', machineId } });
+  // A mesh computer leaves with the roster, never from here (C41).
+  if (machine.isMesh !== true) {
+    actions.push({ name: 'Remove Machine', action: { kind: 'removeMachine', machineId } });
+  }
   return actions;
 }
 
@@ -275,8 +278,11 @@ function machineMenu(machine: MachineSnapshot): SidebarMenuEntry[] {
   }
   // MACH-018: the last drops and recoveries, and why each happened.
   entries.push(item('Connection Log…', { kind: 'showConnectionLog', machineId }));
-  entries.push(SEPARATOR);
-  entries.push(item('Remove Machine…', { kind: 'removeMachine', machineId }));
+  // A mesh computer leaves with the roster, never from here (C41).
+  if (machine.isMesh !== true) {
+    entries.push(SEPARATOR);
+    entries.push(item('Remove Machine…', { kind: 'removeMachine', machineId }));
+  }
   return entries;
 }
 

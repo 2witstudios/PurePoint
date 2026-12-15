@@ -36,6 +36,7 @@ struct MeshErrorsFixtureTests {
             if row.grantable { actual["grantable"] = true }
             if row.securityEvent { actual["securityEvent"] = true }
             if row.removesMeshRows { actual["removesMeshRows"] = true }
+            if let ungrantable = row.messageUngrantable { actual["messageUngrantable"] = ungrantable }
             if let byWhose = row.messageWhose { actual["messageWhose"] = ["self": byWhose.current, "peer": byWhose.peer] }
             if row.devicesOnly { actual["devicesOnly"] = true }
             #expect(NSDictionary(dictionary: actual) == NSDictionary(dictionary: expected), "\(row.code)")
@@ -55,9 +56,59 @@ struct MeshErrorsFixtureTests {
                 code: code, computerName: presentation["computerName"] as? String, detail: detail
             ).map { shown -> [String: Any] in
                 ["title": shown.title, "message": shown.message, "action": Self.json(shown.action),
-                 "offline": shown.offline, "retry": shown.retry.rawValue]
+                 "offline": shown.offline, "retry": shown.retry.rawValue,
+                 "line": MeshErrors.line(code: code, computerName: presentation["computerName"] as? String, detail: detail)
+                    ?? NSNull()]
             } ?? NSNull()
             #expect(NSArray(array: [actual]) == NSArray(array: [presentation["expect"] ?? NSNull()]), "\(name)")
+        }
+    }
+
+    /// The probe block: what a mesh computer's health probe got, its verdict and when to probe
+    /// next, the same tables as Windows (C41, C43).
+    @Test func givenTheSharedProbeCasesShouldGiveTheSameVerdictsAndRetries() throws {
+        let probe = try #require(try Self.fixture()["probe"] as? [String: Any])
+        #expect((probe["strikesBeforeOffline"] as? Int) == MeshProbe.strikesBeforeOffline)
+        let texts = try #require(probe["texts"] as? [String: String])
+        #expect(texts == [
+            "noAnswer": MeshProbe.Text.noAnswer, "localDaemonDown": MeshProbe.Text.localDaemonDown,
+            "noEndpoint": MeshProbe.Text.noEndpoint,
+        ])
+        let cases = try #require(probe["cases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for test in cases {
+            let name = test["name"] as? String ?? "?"
+            let memberId = try #require(test["memberId"] as? String)
+            let given = try #require(test["outcome"] as? [String: Any], "\(name)")
+            let outcome: MeshProbe.Outcome
+            if let reply = given["reply"] {
+                outcome = MeshProbe.outcome(reply: try JSONSerialization.data(withJSONObject: reply), memberId: memberId)
+            } else if given["transport"] as? String == "connect_failed" {
+                outcome = .local(localDaemonRunning: given["localDaemon"] as? String == "running")
+            } else {
+                outcome = .noAnswer
+            }
+            let expected = try #require(test["expect"] as? [String: Any], "\(name)")
+            #expect(NSDictionary(dictionary: Self.json(outcome)) == NSDictionary(dictionary: expected["outcome"] as? [String: Any] ?? [:]), "\(name)")
+            let previous = try #require(MeshProbe.Previous(rawValue: test["previous"] as? String ?? ""), "\(name)")
+            let verdict = MeshProbe.verdict(
+                outcome, computerName: test["computerName"] as? String ?? "", previous: previous,
+                strikes: test["strikes"] as? Int ?? 0)
+            var actual: [String: Any] = ["outcome": Self.json(outcome), "verdict": verdict.kind.rawValue, "retry": verdict.retry.rawValue]
+            if verdict.kind == .offline {
+                actual["title"] = verdict.title ?? NSNull()
+                actual["message"] = verdict.message ?? NSNull()
+            }
+            #expect(NSDictionary(dictionary: actual) == NSDictionary(dictionary: expected), "\(name)")
+        }
+    }
+
+    static func json(_ outcome: MeshProbe.Outcome) -> [String: Any] {
+        switch outcome {
+        case .answered(let version): ["kind": "answered", "protocolVersion": version]
+        case .refused(let code, _): ["kind": "refused", "code": code]
+        case .local(let running): ["kind": "local", "localDaemon": running ? "running" : "stopped"]
+        case .noAnswer: ["kind": "no_answer"]
         }
     }
 }

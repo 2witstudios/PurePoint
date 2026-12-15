@@ -38,6 +38,7 @@ import { AppStateContext } from '../shell/appContext.ts';
 import { DetailView } from '../detail/DetailView.tsx';
 import { ContentView } from '../shell/ContentView.tsx';
 import { makeTestApp } from '../shell/testApp.ts';
+import type { MachineState } from '../../state/appState.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
 import {
   SIDEBAR_ROW_HEIGHT,
@@ -1077,6 +1078,54 @@ describe('Sidebar location filter', () => {
     expect(createSidebarLocationFilterStore(new MemoryStorage()).getState().filter).toEqual({
       kind: 'all',
     });
+  });
+
+  it('given an SSH machine merged into a mesh computer, should list the computer once (R14)', () => {
+    const app = makeTestApp();
+    const fakeMachine = (
+      id: string,
+      name: string,
+      kind: 'ssh' | 'mesh',
+      daemonMachineId: string | null,
+    ) =>
+      ({
+        machine: { id, name, sshHost: kind === 'mesh' ? '' : name, kind },
+        daemonMachineId,
+        projects: [],
+        snapshot: () => ({
+          id,
+          name,
+          sshHost: '',
+          state: { kind: 'connected', daemon: { kind: 'running' } },
+          statusText: 'Connected',
+          actionError: null,
+          isStartingDaemon: false,
+          hiddenProjectCount: 0,
+          hiddenCountRevision: 0,
+          hasLoadedProjects: true,
+          projects: [],
+          home: null,
+        }),
+      }) as unknown as MachineState;
+    app.store.setState({
+      machines: [
+        fakeMachine('m-studio', 'studio', 'mesh', null),
+        fakeMachine('11111111-1111-4111-8111-111111111111', 'studio-ssh', 'ssh', 'm-studio'),
+        fakeMachine('22222222-2222-4222-8222-222222222222', 'attic', 'ssh', null),
+      ],
+    });
+    render(
+      <AppStateContext.Provider value={app}>
+        <SidebarView selection={null} onSelectionChange={vi.fn()} />
+      </AppStateContext.Provider>,
+    );
+    const options = within(screen.getByTestId('sidebar-location-filter')).getAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      'All Locations',
+      'Local',
+      'attic',
+      'studio',
+    ]);
   });
 
   it('is not shown while this is the only computer', () => {

@@ -15,14 +15,26 @@
 
 import type { DaemonAvailability, MachineConnectionState } from './sidebarItem.ts';
 import { type SshFailureCause, causeLabel } from './machineConnectionPolicy.ts';
+import type { MeshProbeOutcome } from './meshProbe.ts';
 
-/** A machine in `machines.json` (Swift `Machine`). */
+/**
+ * A machine: an entry in `machines.json` (Swift `Machine`), or a mesh computer from the roster
+ * (C41, `kind: 'mesh'`, `model/meshMachines.ts`).
+ */
 export interface Machine {
-  /** Lowercase UUID; names `%USERPROFILE%\.pu\machines\<id>`. */
+  /**
+   * Lowercase UUID, which names `%USERPROFILE%\.pu\machines\<id>`; for a mesh computer its member
+   * ID (`m-…`).
+   */
   readonly id: string;
   readonly name: string;
-  /** An `~/.ssh/config` alias or `user@host[:port]`, passed to ssh as one argument. */
+  /**
+   * An `~/.ssh/config` alias or `user@host[:port]`, passed to ssh as one argument; empty for a
+   * mesh computer.
+   */
   readonly sshHost: string;
+  /** How the app reaches it: over SSH (the default), or through this computer's daemon (C41). */
+  readonly kind?: 'ssh' | 'mesh';
 }
 
 /** How error messages name the registry (Swift `MachineRegistryStore.displayPath`). */
@@ -199,6 +211,11 @@ export type HealthProbe =
       readonly cause?: SshFailureCause;
       readonly summary?: string;
     }
+  /**
+   * A mesh computer's probe got no answer from the member (C41): what it got instead, for the
+   * verdict from the shared table (`meshProbeVerdict`). A mesh probe is never `stopped` (MACH-003).
+   */
+  | { readonly kind: 'mesh'; readonly outcome: MeshProbeOutcome }
   | { readonly kind: 'failed'; readonly reason: string };
 
 /** Probes that only count toward a verdict (Swift's `HealthProbe` cases). */
@@ -258,6 +275,8 @@ export function machineStatusText(state: MachineConnectionState, projectCount: n
       return 'Connecting…';
     case 'offline':
       if (state.waitingForNetwork === true) return 'Waiting for network';
+      // A mesh refusal's title from the shared table (C43).
+      if (state.label !== undefined) return state.label;
       // The machine shows why (MACH-018); a network failure is plain offline.
       return state.cause === undefined || state.cause === 'network' || state.cause === 'other'
         ? 'Offline'
@@ -286,6 +305,8 @@ export function connectionStatesEqual(
       a.reason === b.reason &&
       a.cause === b.cause &&
       a.summary === b.summary &&
+      a.meshCode === b.meshCode &&
+      a.label === b.label &&
       (a.waitingForNetwork ?? false) === (b.waitingForNetwork ?? false)
     );
   }

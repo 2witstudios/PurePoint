@@ -59,6 +59,23 @@ nonisolated final class DaemonClient: @unchecked Sendable {
     /// Cancellation still throws `CancellationError`. Runs off the caller's actor, as `send`.
     @concurrent
     func sendTracked(_ request: DaemonRequest) async throws -> DaemonResponse {
+        Self.parse(try await exchange(request))
+    }
+
+    /// `send`, returning the reply line undecoded, for fields the typed `DaemonResponse` drops
+    /// (a `health_report`'s `machine_id`, an error's C43 `detail`, a `mesh_result`'s roster).
+    @concurrent
+    func sendRaw(_ request: DaemonRequest) async throws -> Data {
+        do {
+            return try await exchange(request)
+        } catch let failure as DaemonSendFailure {
+            throw failure.underlying
+        }
+    }
+
+    /// One request and its reply line; a transport failure is a `DaemonSendFailure`.
+    @concurrent
+    private func exchange(_ request: DaemonRequest) async throws -> Data {
         let holder = StreamHolder()
         defer { holder.close() }
 
@@ -72,7 +89,7 @@ nonisolated final class DaemonClient: @unchecked Sendable {
                 // From here a failure may come after some or all of the request went out.
                 writeStarted = true
                 try await Self.write(request, to: stream)
-                return try await readOne(from: reader)
+                return try await reader.readLine()
             } catch {
                 // Our own cancellation closed the stream; whatever that failed with is noise.
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
@@ -122,11 +139,6 @@ nonisolated final class DaemonClient: @unchecked Sendable {
         var message = json
         message.append(0x0A)  // newline
         try await stream.send(message)
-    }
-
-    private func readOne(from reader: DaemonLineReader) async throws -> DaemonResponse {
-        let line = try await reader.readLine()
-        return Self.parse(line)
     }
 
     static func parse(_ data: Data) -> DaemonResponse {

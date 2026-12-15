@@ -322,6 +322,14 @@ describe('ProjectGroupTests', () => {
     expect(parseLocationFilter('nonsense')).toEqual(ALL_LOCATIONS);
   });
 
+  it('given a mesh computer chosen or saved as the filter, should keep it (C41)', () => {
+    expect(parseLocationFilter(locationFilterRaw({ kind: 'machine', id: 'm-studio' }))).toEqual({
+      kind: 'machine',
+      id: 'm-studio',
+    });
+    expect(parseLocationFilter('m-')).toEqual(ALL_LOCATIONS);
+  });
+
   it('given computers, should list this computer first then the others by name, with only Home sessions', () => {
     const home = { ...makeProject('/home/me', { machineId: null }), identity: null };
     const here: MachineSnapshot = {

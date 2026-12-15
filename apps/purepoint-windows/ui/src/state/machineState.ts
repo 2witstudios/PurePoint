@@ -39,6 +39,8 @@ import {
   nextConnectionLog,
   resumeDelayMs,
 } from '../model/machineConnectionPolicy';
+import { actionErrorMessage, isMemberId, mergeMachineLists } from '../model/meshMachines';
+import { type MeshFollower, sharedMeshFollower } from '../services/meshStream';
 import { type ProjectIdentity, identitiesByRoot } from '../model/projectGroup';
 import {
   type MachineConnectionState,
@@ -123,6 +125,11 @@ export interface MachineStateFields {
    * unknown (not running, or not asked yet). Open at… needs 24 (C5 Rev 2.1, C7).
    */
   readonly daemonProtocol: number | null;
+  /**
+   * The `machine_id` the daemon reported in that `health_report` (its mesh member ID, C10); null
+   * while unknown. A mesh computer listed with this ID is the same computer (decision R14).
+   */
+  readonly daemonMachineId: string | null;
   /** The last drops and recoveries, oldest first (MACH-018). */
   readonly connectionLog: readonly ConnectionLogEntry[];
 }
@@ -174,6 +181,32 @@ const USER_DISCONNECTED_KEY = 'PurePointDisconnectedMachines';
 
 function hiddenKey(id: string): string {
   return 'PurePointHiddenRemoteProjects.' + id.toLowerCase();
+}
+
+/**
+ * The `machine_id` this machine's daemon last answered (decision R14), kept across launches so a
+ * merged SSH machine stays merged before its first answer.
+ */
+function daemonMachineIdKey(id: string): string {
+  return 'PurePointDaemonMachineId.' + id.toLowerCase();
+}
+
+function readDaemonMachineId(storage: AppStorage | null, id: string): string | null {
+  try {
+    const value = storage?.getItem(daemonMachineIdKey(id)) ?? null;
+    return value === null || value === '' ? null : value.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function writeDaemonMachineId(storage: AppStorage | null, id: string, value: string | null): void {
+  try {
+    if (value === null) storage?.removeItem(daemonMachineIdKey(id));
+    else storage?.setItem(daemonMachineIdKey(id), value);
+  } catch {
+    // Not worth failing over.
+  }
 }
 
 function defaultStorage(): AppStorage | null {
@@ -277,6 +310,7 @@ export class LiveMachineState implements MachineState {
       hasLoadedProjects: false,
       showsSnapshot: false,
       daemonProtocol: null,
+      daemonMachineId: readDaemonMachineId(this.storage, options.machine.id),
       connectionLog: [],
     }));
     this.connection = this.newConnection();
@@ -368,6 +402,10 @@ export class LiveMachineState implements MachineState {
     return this.s.daemonProtocol;
   }
 
+  get daemonMachineId(): string | null {
+    return this.s.daemonMachineId;
+  }
+
   get hasLoadedProjects(): boolean {
     return this.s.hasLoadedProjects;
   }
@@ -401,6 +439,7 @@ export class LiveMachineState implements MachineState {
       id: s.machine.id,
       name: s.machine.name,
       sshHost: s.machine.sshHost,
+      ...(s.machine.kind === 'mesh' ? { isMesh: true } : {}),
       state: s.state,
       statusText: this.statusText,
       actionError: s.actionError,
@@ -429,9 +468,14 @@ export class LiveMachineState implements MachineState {
    */
   update(from: Machine): void {
     if (from.id !== this.machine.id) return;
-    const hostChanged = from.sshHost !== this.machine.sshHost;
+    const hostChanged =
+      from.sshHost !== this.machine.sshHost ||
+      (from.kind ?? 'ssh') !== (this.machine.kind ?? 'ssh');
     this.set({ machine: from });
     if (!hostChanged) return;
+    // Another host may be another computer: its daemon's identity is unknown until it answers.
+    this.set({ daemonMachineId: null });
+    writeDaemonMachineId(this.storage, this.id, null);
     const wasActive = this.state.kind !== 'disconnected';
     // Preserve unsaved projects across the host change — the user didn't initiate this.
     this.disconnect({ keepUnsaved: true });
@@ -473,6 +517,7 @@ export class LiveMachineState implements MachineState {
     let savers: RemoteLayoutSaver[];
     if (options.forgetting === true) {
       this.isForgotten = true;
+      writeDaemonMachineId(this.storage, this.id, null);
       savers = this.removeAllProjects(options.keepUnsaved ?? false);
       this.snapshots.remove(this.id);
       if (this.s.showsSnapshot) this.set({ showsSnapshot: false });
@@ -501,7 +546,8 @@ export class LiveMachineState implements MachineState {
 
   /** Explicit user action: start the daemon on the machine over ssh (MACH-003). */
   startDaemon(): void {
-    if (this.isStartingDaemon) return;
+    // A mesh computer's daemon is started on that computer, never from here (C41).
+    if (this.isStartingDaemon || this.machine.kind === 'mesh') return;
     this.set({ isStartingDaemon: true, actionError: null });
     void this.connection.startDaemon().then((error) => {
       this.set({
@@ -560,6 +606,7 @@ export class LiveMachineState implements MachineState {
     this.daemonRunRevision += 1;
     // A daemon that comes back may be another version: ask it again then.
     if (this.s.daemonProtocol !== null) this.set({ daemonProtocol: null });
+    // The daemon's identity is kept: the merge rule (R14) must not flap while a link drops.
     if (this.refreshStart !== null) clearTimeout(this.refreshStart);
     this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
@@ -616,7 +663,12 @@ export class LiveMachineState implements MachineState {
     const health = await this.client.send({ type: 'health' }).catch(() => null);
     if (!isDaemonRunning(this.state) || revision !== this.daemonRunRevision) return;
     const protocol = health?.type === 'health_report' ? health.protocol_version : null;
-    this.set({ daemonProtocol: protocol });
+    const machineId = health?.type === 'health_report' ? (health.machine_id ?? null) : null;
+    this.set({
+      daemonProtocol: protocol,
+      ...(machineId === null ? {} : { daemonMachineId: machineId.toLowerCase() }),
+    });
+    if (machineId !== null) writeDaemonMachineId(this.storage, this.id, machineId.toLowerCase());
     this.followProjectsStream(protocol);
   }
 
@@ -628,7 +680,12 @@ export class LiveMachineState implements MachineState {
       const response = await this.client.send({ type: 'inventory', kind: 'projects' });
       if (!current()) return;
       if (response.type === 'error') {
-        this.actionError = `Could not list projects on ${this.machine.name}: ${response.message}`;
+        this.actionError = actionErrorMessage(
+          response,
+          this.machine.name,
+          `Could not list projects on ${this.machine.name}`,
+          sharedMeshFollower().roster,
+        );
       } else if (response.type === 'inventory' && response.project_root === null) {
         this.actionError = null;
         const roots = response.projects.map((entry) => entry.project_root);
@@ -909,21 +966,40 @@ export class LiveMachineState implements MachineState {
 export interface TauriMachineDirectoryOptions {
   readonly storage?: AppStorage | null;
   readonly projectEnvironment?: Partial<ProjectEnvironment>;
+  /** Where the mesh computers come from (default: the app's follower). */
+  readonly mesh?: DirectoryMesh;
+  /** machines.json (default: through the backend). */
+  readonly loadRegistry?: () => Promise<Machine[]>;
+  /** The checkout snapshots (default: the app's store). */
+  readonly snapshots?: MachineCheckoutSnapshotStore;
 }
 
-/** AppState's machines: `machines.json` through the backend, and live machine states. */
+/** What the machine directory reads of the mesh follower. */
+export type DirectoryMesh = Pick<MeshFollower, 'machines' | 'onRosterChange' | 'start' | 'loaded'>;
+
+/**
+ * AppState's machines: `machines.json` through the backend, then the mesh computers from the
+ * roster (C41), and live machine states. A mesh computer is never written to machines.json.
+ */
 export class TauriMachineDirectory implements MachineDirectory {
   readonly displayPath = MACHINE_REGISTRY_DISPLAY_PATH;
   private readonly storage: AppStorage | null;
   private readonly projectEnvironment: Partial<ProjectEnvironment> | undefined;
+  private readonly mesh: DirectoryMesh;
+  private readonly loadRegistry: () => Promise<Machine[]>;
+  private readonly snapshots: MachineCheckoutSnapshotStore | undefined;
 
   constructor(options: TauriMachineDirectoryOptions = {}) {
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.projectEnvironment = options.projectEnvironment;
+    this.mesh = options.mesh ?? sharedMeshFollower();
+    this.loadRegistry = options.loadRegistry ?? loadMachineRegistry;
+    this.snapshots = options.snapshots;
   }
 
-  load(): Promise<Machine[]> {
-    return loadMachineRegistry();
+  async load(): Promise<Machine[]> {
+    const [registered, mesh] = await Promise.all([this.loadRegistry(), this.mesh.machines()]);
+    return mergeMachineLists(registered, mesh);
   }
 
   add(name: string, sshHost: string, id?: string): Promise<Machine> {
@@ -931,6 +1007,8 @@ export class TauriMachineDirectory implements MachineDirectory {
   }
 
   async remove(id: string): Promise<void> {
+    // A mesh computer leaves with the roster (C41 ruling 6: never in machines.json).
+    if (isMemberId(id)) return;
     await removeMachineFromRegistry(id);
   }
 
@@ -950,10 +1028,17 @@ export class TauriMachineDirectory implements MachineDirectory {
   }
 
   retainSnapshots(ids: ReadonlySet<string>): void {
-    sharedMachineCheckoutSnapshots().retain(ids);
+    // Before the roster is read (a launch, a daemon that doesn't answer yet) the mesh computers are
+    // unknown, not gone: their snapshots stay.
+    (this.snapshots ?? sharedMachineCheckoutSnapshots()).retain(ids, {
+      keepMeshComputers: !this.mesh.loaded,
+    });
   }
 
   watch(onChange: () => void): () => void {
+    // The roster changing (a policy apply, leaving the mesh) reloads the machines too.
+    this.mesh.start();
+    const stopMesh = this.mesh.onRosterChange(onChange);
     let stopped = false;
     let stop: (() => void) | null = null;
     void watchMachineRegistry(onChange).then(
@@ -968,6 +1053,7 @@ export class TauriMachineDirectory implements MachineDirectory {
     return () => {
       stopped = true;
       stop?.();
+      stopMesh();
     };
   }
 }

@@ -169,7 +169,7 @@ final class BrowserSession {
                     stop()
                     tabId = info.tabId
                     start()
-                case .error(_, let message):
+                case .error(_, let message, _):
                     show(notice: message)
                 default:
                     break
@@ -286,7 +286,7 @@ final class BrowserSession {
             switch opened {
             case .browserTab(let info):
                 adopt(info)
-            case .error(let code, let message):
+            case .error(let code, let message, _):
                 throw BrowserSessionError.daemon(code, message)
             default:
                 throw BrowserSessionError.unexpected
@@ -334,11 +334,11 @@ final class BrowserSession {
         switch DaemonClient.parse(first) {
         case .browserAttached(let info):
             adopt(info)
-        case .error(let code, _) where code == "BROWSER_TAB_NOT_FOUND" || code == "BROWSER_NO_TAB":
+        case .error(let code, _, _) where code == "BROWSER_TAB_NOT_FOUND" || code == "BROWSER_NO_TAB":
             // The tab is gone (browser or daemon restarted): open a new one on its last page.
             tabId = nil
             throw BrowserSessionError.retry
-        case .error(let code, let message):
+        case .error(let code, let message, _):
             throw BrowserSessionError.daemon(code, message)
         default:
             throw BrowserSessionError.unexpected
@@ -393,7 +393,7 @@ final class BrowserSession {
                     pendingCopies -= 1
                     if let value, !value.isEmpty { copy?(value) }
                 }
-            case .error(_, let message):
+            case .error(_, let message, _):
                 show(notice: message)
             default:
                 break

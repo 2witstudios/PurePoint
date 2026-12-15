@@ -777,7 +777,9 @@ extension SidebarNode {
             row.applyHealth(location)
             return row
         case .machine(let machine):
-            var details = "\(machine.machine.name) (\(machine.machine.sshHost)): \(machine.statusText)"
+            var details = Self.machineTooltip(
+                name: machine.machine.name, sshHost: machine.machine.isMesh ? nil : machine.machine.sshHost,
+                status: machine.statusText)
             if let reason = machine.state.offlineDescription { details += " — " + reason }
             if let error = machine.actionError { details += "\n" + error }
             row = SidebarRowPresentation(
@@ -805,5 +807,12 @@ extension SidebarNode {
         if let badge = row.badge { row.accessibilityLabel += ", " + badge.text }
         row.applyHealth(location)
         return row
+    }
+
+    /// A machine row's tooltip head: its name, its SSH host when it has one (a mesh computer has
+    /// none, so no empty parentheses), and its status.
+    nonisolated static func machineTooltip(name: String, sshHost: String?, status: String) -> String {
+        guard let sshHost, !sshHost.isEmpty else { return "\(name): \(status)" }
+        return "\(name) (\(sshHost)): \(status)"
     }
 }

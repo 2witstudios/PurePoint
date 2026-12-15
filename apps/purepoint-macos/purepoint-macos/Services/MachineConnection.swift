@@ -53,15 +53,22 @@ nonisolated enum MachineConnectionState: Equatable, Sendable {
     case waitingForNetwork
     case connected(DaemonAvailability)
     /// The last attempt failed, or the connection dropped: ssh's own words and their cause
-    /// (MACH-018).
-    case offline(String, cause: SSHFailureCause = .other)
+    /// (MACH-018). A mesh computer's refusal carries the C43 table's title too ("Can't reach
+    /// studio"), which its row shows in place of "Offline".
+    case offline(String, cause: SSHFailureCause = .other, title: String? = nil)
 
     var isDaemonRunning: Bool { self == .connected(.running) }
+
+    /// The row's short status while offline: the mesh table's title, else "Offline".
+    var offlineStatus: String? {
+        guard case .offline(_, _, let title) = self else { return nil }
+        return title ?? "Offline"
+    }
 
     /// Why the machine is offline, for its row: the cause's summary, then what ssh said. An
     /// unclassified failure shows ssh's words alone.
     var offlineDescription: String? {
-        guard case .offline(let detail, let cause) = self else { return nil }
+        guard case .offline(let detail, let cause, _) = self else { return nil }
         if detail.isEmpty { return cause.summary }
         if cause == .other { return detail }
         return cause.summary + " " + detail
@@ -538,11 +545,19 @@ actor MachineConnection {
     /// Probe now rather than at the next interval — after Start daemon, for instance.
     func refreshNow() async {
         guard supervisor != nil, FileManager.default.fileExists(atPath: endpoint.socketPath) else { return }
+        if machine.isMesh {
+            // The user's refresh counts as a Connect: a probe waiting on a policy apply runs too.
+            meshWakes += 1
+            _ = recordMesh(await meshProbe())
+            return
+        }
         if let availability = tracker.record(await probe()) { report(.connected(availability)) }
     }
 
-    /// Start the remote daemon over ssh (an explicit user action).
+    /// Start the remote daemon over ssh (an explicit user action). Never over the mesh: a
+    /// virtual socket never starts a daemon (C41, MACH-003).
     func startDaemon() async -> String? {
+        if machine.isMesh { return "\(machine.name) is reached through the mesh, which never starts its daemon." }
         let output = await MachineSSH.run(
             MachineSSH.startDaemonArguments(sshHost: machine.sshHost), timeout: 60, processes: oneShots)
         await refreshNow()
@@ -562,6 +577,10 @@ actor MachineConnection {
     private static let idleWait: TimeInterval = 3600
 
     private func supervise(generation: Int) async {
+        if machine.isMesh {
+            await superviseMesh(generation: generation)
+            return
+        }
         while isCurrent(generation) {
             _ = try? MachinePaths.ensureDirectory(machineId: machine.id)
             guard NetworkPathStatus.shared.isSatisfied else {
@@ -653,6 +672,118 @@ actor MachineConnection {
             afterNudge = await pause(seconds: seconds, generation: generation) { self.process?.isRunning == true }
         }
         return false
+    }
+
+    // MARK: - Mesh (C41)
+
+    /// The last probe's state and strikes, for the next verdict.
+    private var meshTrack = MeshProbe.Track()
+    /// Bumped by `policyApplied` and the user's refresh: a probe waiting on a policy apply runs then.
+    private var meshWakes = 0
+
+    /// A policy apply reached this computer (a new roster or policy version): a refusal that was
+    /// waiting for one (`retry: policy_apply` or none) is probed again.
+    func policyApplied() {
+        meshWakes += 1
+    }
+
+    /// A mesh computer: no ssh, no forward, no lock. The local daemon serves its virtual
+    /// socket; `health` there is the target's, relayed, and is the row's state (C41). Each probe's
+    /// verdict and its next probe come from the shared mesh-errors fixture's tables (`MeshProbe`):
+    /// a refusal shows the C43 table's words, offline only when its row says so (or the computer
+    /// was never connected), and waits as its retry column says.
+    private func superviseMesh(generation: Int) async {
+        meshTrack = MeshProbe.Track()
+        backoff.recordSuccess()
+        report(.connecting)
+        while isCurrent(generation) {
+            let next = recordMesh(await meshProbe())
+            guard isCurrent(generation) else { return }
+            await waitForNextMeshProbe(next, generation: generation)
+        }
+    }
+
+    private func waitForNextMeshProbe(_ next: MeshProbe.Next, generation: Int) async {
+        if let seconds = next.interval {
+            await pause(seconds: seconds, generation: generation)
+        } else if next.waitsForPolicy {
+            // Only a policy apply or the user's refresh (a nudge from a wake is not one).
+            let start = meshWakes
+            while isCurrent(generation), meshWakes == start {
+                await pause(seconds: Self.idleWait, generation: generation) { self.meshWakes == start }
+            }
+        } else {
+            await pause(seconds: backoff.recordFailure(at: Date()), generation: generation)
+        }
+    }
+
+    /// Report a mesh probe's verdict and return when to probe next.
+    private func recordMesh(_ outcome: MeshProbe.Outcome) -> MeshProbe.Next {
+        let verdict = MeshProbe.advance(&meshTrack, outcome, computerName: machine.name)
+        switch verdict.kind {
+        case .connected:
+            backoff.recordSuccess()
+            if case .answered(let version) = outcome {
+                report(.connected(DaemonProtocol.supportsRemote(version) ? .running : .incompatible(version)))
+            }
+        case .offline:
+            report(.offline(verdict.message ?? "", cause: .other, title: verdict.title))
+        case .keep, .strike:
+            // Busy, the hub link down while direct routes work, or a miss short of the limit: the
+            // last report stands.
+            break
+        }
+        return verdict.retry
+    }
+
+    /// How a probe's exchange ended, before the reply is read.
+    private enum MeshExchange: Sendable {
+        case reply(Data)
+        /// The virtual socket refused or is missing.
+        case noSocket
+        /// A failure after connecting, or the deadline.
+        case noAnswer
+    }
+
+    /// `health` on the virtual socket, read raw for its `machine_id` and an error's `detail`. A
+    /// socket that can't be opened asks whether this computer's own daemon is up, so the words
+    /// say which side is missing.
+    private func meshProbe() async -> MeshProbe.Outcome {
+        guard let member = machine.meshMemberId else { return .noAnswer }
+        let client = endpoint.makeClient()
+        switch await Self.exchange(client, deadline: 8) {
+        case .reply(let line):
+            return MeshProbe.outcome(reply: line, memberId: member)
+        case .noAnswer:
+            return .noAnswer
+        case .noSocket:
+            if case .reply = await Self.exchange(DaemonEndpoint.local.makeClient(), deadline: 3) {
+                return .local(localDaemonRunning: true)
+            }
+            return .local(localDaemonRunning: false)
+        }
+    }
+
+    /// `health` on `client`: whichever ends first, the reply or the deadline.
+    private static func exchange(_ client: DaemonClient, deadline: TimeInterval) async -> MeshExchange {
+        await withTaskGroup(of: MeshExchange.self) { group in
+            group.addTask {
+                do {
+                    return .reply(try await client.sendRaw(.health))
+                } catch DaemonClientError.notRunning {
+                    return .noSocket
+                } catch {
+                    return .noAnswer
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(deadline))
+                return .noAnswer
+            }
+            let first = await group.next() ?? .noAnswer
+            group.cancelAll()
+            return first
+        }
     }
 
     /// Probe the forward another instance owns until this one can take the lock (that
@@ -773,7 +904,7 @@ actor MachineConnection {
         switch response {
         case .healthReport(_, _, let version, _)?:
             DaemonProtocol.supportsRemote(version) ? .running : .incompatible(version)
-        case .error(let code, _)? where code == "BUSY":
+        case .error(let code, _, _)? where code == "BUSY":
             .busy
         default:
             .failed

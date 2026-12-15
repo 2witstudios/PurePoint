@@ -126,7 +126,10 @@ export function AddMachineForm({
 
   const add = () => {
     if (!canAdd) return;
-    const known = app.machines.map((machine) => machine.machine);
+    // Only machines.json names must be unique; a mesh computer is never written there (C41).
+    const known = app.machines
+      .map((machine) => machine.machine)
+      .filter((machine) => machine.kind !== 'mesh');
     const problem = machineEntryError(trimmedName, trimmedHost, known);
     if (problem !== null) {
       setError(problem);

@@ -97,7 +97,7 @@ actor DaemonWorkspaceSubscription {
         let firstLine = try await reader.readLine()
         let firstResponse = DaemonClient.parse(firstLine)
         guard case .workspaceSubscribed = firstResponse else {
-            if case .error(_, let msg) = firstResponse {
+            if case .error(_, let msg, _) = firstResponse {
                 throw WorkspaceSubscriptionError.subscribeFailed(msg)
             }
             throw WorkspaceSubscriptionError.unexpectedResponse
@@ -116,7 +116,7 @@ actor DaemonWorkspaceSubscription {
                 }
                 try await DaemonClient.write(
                     .answerWorkspace(projectRoot: projectRoot, requestId: event.requestId, answer: answer), to: conn)
-            case .error(_, let message):
+            case .error(_, let message, _):
                 throw WorkspaceSubscriptionError.subscribeFailed(message)
             case .unknown:
                 // A command this app cannot read still gets an answer, so the agent is not left

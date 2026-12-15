@@ -34,6 +34,7 @@ import { OpenAtComputerSheet } from './OpenAtComputerSheet.tsx';
 import { cloneRemoteUrl } from '../../model/openAtComputer.ts';
 import { useMachineSheets } from './machineSheets.ts';
 import { SidebarOutlineView } from './SidebarOutlineView.tsx';
+import { sidebarMachines } from '../../model/meshMachines.ts';
 import type {
   SidebarExpansionStoreApi,
   SidebarSelectOptions,
@@ -164,7 +165,9 @@ export function locationFilterOptions(
  */
 function SidebarLocationFilterMenu() {
   const app = useAppState();
-  const machines = useStore(app.store, (state) => state.machines);
+  const machines = sidebarMachines(useStore(app.store, (state) => state.machines));
+  // A machine's own state (its daemon's machine id, R14) changing re-renders the menu.
+  useStore(app.store, (state) => state.projectRevision);
   const stored = useSidebarLocationFilterStore((state) => state.filter);
   const setFilter = useSidebarLocationFilterStore((state) => state.setFilter);
   if (machines.length === 0) return null;

@@ -316,12 +316,27 @@ struct DaemonClientParseTests {
             """.data(using: .utf8)!
 
         let response = DaemonClient.parse(json)
-        guard case .error(let code, let message) = response else {
+        guard case .error(let code, let message, _) = response else {
             Issue.record("expected error, got \(response)")
             return
         }
         #expect(code == "AGENT_NOT_FOUND")
         #expect(message == "no such agent")
+    }
+
+    @Test func givenAMeshRefusalShouldKeepItsDetailAndSayItInTheTablesWords() {
+        // Architecture #561 blocking 2: the decode dropped `detail`, so the grant hint and the
+        // relay-named member were lost on macOS.
+        MeshMachines.register([MeshDeviceCatalog.RosterMember(id: "m-parse-studio", kind: "computer", name: "Studio", admin: false)])
+        let json = Data(#"{"type":"error","code":"not_granted","message":"daemon words","detail":{"op":"input","member_id":"m-parse-studio","grant_hint":"pu mesh grant --from m-a --to m-parse-studio --ops input"}}"#.utf8)
+        guard case .error(let code, let message, let detail) = DaemonClient.parse(json) else {
+            Issue.record("expected an error")
+            return
+        }
+        #expect(code == "not_granted")
+        #expect(detail?.memberId == "m-parse-studio")
+        #expect(detail?.grantHint == "pu mesh grant --from m-a --to m-parse-studio --ops input")
+        #expect(message == "Not allowed on Studio. input needs a grant from an admin. An admin can run: pu mesh grant --from m-a --to m-parse-studio --ops input")
     }
 
     @Test func testParseOk() {

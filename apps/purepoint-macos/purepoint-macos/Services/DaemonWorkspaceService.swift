@@ -34,9 +34,9 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
                 return model
             }
             return WorkspaceSnapshot(worktrees: worktreeModels, rootAgents: rootAgents)
-        case .error("MANIFEST_MIGRATION_REQUIRED", let message):
+        case .error("MANIFEST_MIGRATION_REQUIRED", let message, _):
             throw DaemonWorkspaceError.manifestMigrationRequired(message)
-        case .error(_, let message):
+        case .error(_, let message, _):
             throw DaemonWorkspaceError.rejected(message)
         default:
             throw DaemonWorkspaceError.unexpectedResponse("\(response)")

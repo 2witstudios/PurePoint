@@ -3,9 +3,20 @@
 // SubscribeMesh stream, SSH machines and legacy LANP phones. Pure: no daemon yet. Shared fixture:
 // docs/reference/fixtures/mesh-devices/devices.json.
 
-/** C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). */
+/**
+ * C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
+ * other refusal, with its code alongside (`pu_core::mesh::reach`).
+ */
 export type MeshComputerState =
-  'ok' | 'unreachable' | 'timeout' | 'not_granted' | 'revoked' | 'identity' | 'version' | 'expired';
+  | 'ok'
+  | 'unreachable'
+  | 'timeout'
+  | 'not_granted'
+  | 'revoked'
+  | 'identity'
+  | 'version'
+  | 'expired'
+  | 'error';
 
 const STATES: ReadonlySet<string> = new Set<MeshComputerState>([
   'ok',
@@ -16,16 +27,19 @@ const STATES: ReadonlySet<string> = new Set<MeshComputerState>([
   'identity',
   'version',
   'expired',
+  'error',
 ]);
 
-/** Why a route candidate was skipped. */
-export type MeshSkipReason = 'identity' | 'rule' | 'timeout';
-
-const SKIP_REASONS: ReadonlySet<string> = new Set<MeshSkipReason>(['identity', 'rule', 'timeout']);
-
+/** A route candidate the last dial tried and skipped. */
 export interface MeshTriedRoute {
   readonly candidate: string;
-  readonly skipped: MeshSkipReason;
+  /**
+   * Why, as the daemon said it: `identity`, `rule`, `timeout`, `version`, `unreachable`, or a
+   * reason a newer daemon adds, which is kept and shown generically rather than dropped.
+   */
+  readonly skipped: string;
+  /** Which route the candidate was on; null from an older daemon or an unknown value. */
+  readonly route: 'direct' | 'hub' | null;
 }
 
 /** States whose row turns offline; not_granted stays online (C43). */
@@ -37,6 +51,11 @@ const OFFLINE: ReadonlySet<string> = new Set([
   'version',
   'expired',
 ]);
+
+/** `error` is shown as an error with its code's table row and message, never as offline (#561 gate ruling). */
+function isOffline(state: MeshComputerState | null): boolean {
+  return state !== null && OFFLINE.has(state);
+}
 
 export interface MeshRosterMember {
   readonly id: string;
@@ -59,7 +78,13 @@ export interface MeshMemberEntry {
   readonly last_seen?: number | null;
   readonly daemon_version?: string | null;
   readonly policy_version?: number | null;
-  readonly tried?: readonly { readonly candidate: string; readonly skipped: string }[] | null;
+  readonly tried?:
+    | readonly {
+        readonly candidate: string;
+        readonly skipped: string;
+        readonly route?: string | null;
+      }[]
+    | null;
   readonly error?: { readonly code: string; readonly message: string } | null;
 }
 
@@ -219,13 +244,13 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       lastSeen: known?.last_seen ?? null,
       daemonVersion: known?.daemon_version ?? null,
       policyVersion: known?.policy_version ?? null,
-      tried: (known?.tried ?? []).flatMap((tried) =>
-        SKIP_REASONS.has(tried.skipped)
-          ? [{ candidate: tried.candidate, skipped: tried.skipped as MeshSkipReason }]
-          : [],
-      ),
+      tried: (known?.tried ?? []).map((tried) => ({
+        candidate: tried.candidate,
+        skipped: tried.skipped,
+        route: tried.route === 'direct' || tried.route === 'hub' ? tried.route : null,
+      })),
       error: known?.error ?? null,
-      offline: state !== null && OFFLINE.has(state),
+      offline: isOffline(state),
       sshHost: machine?.host ?? null,
     });
   }

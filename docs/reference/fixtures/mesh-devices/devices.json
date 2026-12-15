@@ -1,5 +1,5 @@
 {
-  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps the entries skipped for `identity`, `rule` or `timeout`. `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\".",
+  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\". Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
   "cases": [
     {
       "name": "outside a mesh: this computer, SSH machines and paired phones",
@@ -75,6 +75,22 @@
             "admin": false,
             "certNotAfter": null,
             "note": "Paired to Desk only"
+          }
+        ],
+        "text": [
+          {
+            "id": "this-computer",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "u-1",
+            "state": null,
+            "problem": null,
+            "details": [],
+            "tried": null
           }
         ]
       }
@@ -206,11 +222,34 @@
             "certNotAfter": 1799000000,
             "note": null
           }
+        ],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-attic",
+            "state": "Checking…",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-studio",
+            "state": "Checking…",
+            "problem": null,
+            "details": [],
+            "tried": null
+          }
         ]
       }
     },
     {
-      "name": "a snapshot then events: each event replaces its member's whole entry",
+      "name": "a snapshot then events: each event replaces its member's whole entry; a skip reason or route a newer daemon sends is kept, the route as null",
       "thisMember": "m-this",
       "thisName": "",
       "roster": [
@@ -292,7 +331,8 @@
             },
             {
               "candidate": "203.0.113.9:7743",
-              "skipped": "sideways"
+              "skipped": "sideways",
+              "route": "relay"
             }
           ]
         },
@@ -373,11 +413,18 @@
             "tried": [
               {
                 "candidate": "10.0.0.4:7743",
-                "skipped": "timeout"
+                "skipped": "timeout",
+                "route": null
               },
               {
                 "candidate": "studio.local:7743",
-                "skipped": "rule"
+                "skipped": "rule",
+                "route": null
+              },
+              {
+                "candidate": "203.0.113.9:7743",
+                "skipped": "sideways",
+                "route": null
               }
             ],
             "error": null,
@@ -403,6 +450,34 @@
             "admin": false,
             "certNotAfter": 1799000000,
             "note": null
+          }
+        ],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-attic",
+            "state": "Can't reach Attic",
+            "problem": "No route to Attic answered.",
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-studio",
+            "state": "Connected",
+            "problem": null,
+            "details": [
+              "Through the hub",
+              "38 ms",
+              "PurePoint 0.15.1",
+              "Policy 7"
+            ],
+            "tried": "Tried 10.0.0.4:7743 (timed out), studio.local:7743 (not allowed by a rule), 203.0.113.9:7743 (skipped)"
           }
         ]
       }
@@ -557,6 +632,29 @@
             "admin": false,
             "certNotAfter": 1799000000,
             "note": null
+          }
+        ],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-attic",
+            "state": "Checking…",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-studio",
+            "state": "Removed from the mesh",
+            "problem": "studio no longer accepts this computer.",
+            "details": [],
+            "tried": null
           }
         ]
       }
@@ -749,6 +847,43 @@
             "certNotAfter": 1799000000,
             "note": null
           }
+        ],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-attic",
+            "state": "Checking…",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-studio",
+            "state": "Checking…",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "u-2",
+            "state": null,
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "u-3",
+            "state": null,
+            "problem": null,
+            "details": [],
+            "tried": null
+          }
         ]
       }
     },
@@ -911,6 +1046,29 @@
             "admin": false,
             "certNotAfter": 1799000000,
             "note": null
+          }
+        ],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-attic",
+            "state": "Connected",
+            "problem": null,
+            "details": ["9 ms"],
+            "tried": null
+          },
+          {
+            "id": "m-studio",
+            "state": "Checking…",
+            "problem": null,
+            "details": [],
+            "tried": null
           }
         ]
       }
@@ -1153,7 +1311,58 @@
             "sshHost": null
           }
         ],
-        "devices": []
+        "devices": [],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-expired",
+            "state": "Certificate expired",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-identity",
+            "state": "identity answered with the wrong identity",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-not_granted",
+            "state": "Not allowed on not_granted",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-revoked",
+            "state": "Removed from the mesh",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-timeout",
+            "state": "Timed out",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-version",
+            "state": "version runs an older PurePoint",
+            "problem": null,
+            "details": [],
+            "tried": null
+          }
+        ]
       }
     },
     {
@@ -1237,6 +1446,22 @@
             "admin": false,
             "certNotAfter": null,
             "note": "Paired to Desk only"
+          }
+        ],
+        "text": [
+          {
+            "id": "this-computer",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "u-1",
+            "state": null,
+            "problem": null,
+            "details": [],
+            "tried": null
           }
         ]
       }
@@ -1354,8 +1579,466 @@
             "sshHost": null
           }
         ],
-        "devices": []
+        "devices": [],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-attic",
+            "state": "Checking…",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-studio",
+            "state": "Connected",
+            "problem": null,
+            "details": ["Through the hub"],
+            "tried": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "the error state: an error with its code, never offline, whether or not the table lists the code",
+      "thisMember": "m-this",
+      "thisName": "",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true,
+          "cert_not_after": 1797000000
+        },
+        {
+          "id": "m-busy",
+          "kind": "computer",
+          "name": "busy",
+          "admin": false
+        },
+        {
+          "id": "m-hubless",
+          "kind": "computer",
+          "name": "hubless",
+          "admin": false
+        },
+        {
+          "id": "m-odd",
+          "kind": "computer",
+          "name": "odd",
+          "admin": false
+        },
+        {
+          "id": "m-bare",
+          "kind": "computer",
+          "name": "bare",
+          "admin": false
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [
+        {
+          "type": "snapshot",
+          "members": [
+            {
+              "member_id": "m-busy",
+              "state": "error",
+              "since": 4,
+              "error": {
+                "code": "PEER_BUSY",
+                "message": "busy"
+              }
+            },
+            {
+              "member_id": "m-hubless",
+              "state": "error",
+              "since": 4,
+              "error": {
+                "code": "HUB_UNREACHABLE",
+                "message": "no hub link"
+              }
+            },
+            {
+              "member_id": "m-odd",
+              "state": "error",
+              "since": 4,
+              "error": {
+                "code": "INTERNAL",
+                "message": "boom"
+              }
+            },
+            {
+              "member_id": "m-bare",
+              "state": "error",
+              "since": 4
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "certNotAfter": 1797000000,
+            "state": "self",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-bare",
+            "memberId": "m-bare",
+            "name": "bare",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "error",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 4,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-busy",
+            "memberId": "m-busy",
+            "name": "busy",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "error",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 4,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": {
+              "code": "PEER_BUSY",
+              "message": "busy"
+            },
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-hubless",
+            "memberId": "m-hubless",
+            "name": "hubless",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "error",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 4,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": {
+              "code": "HUB_UNREACHABLE",
+              "message": "no hub link"
+            },
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-odd",
+            "memberId": "m-odd",
+            "name": "odd",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "error",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 4,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": {
+              "code": "INTERNAL",
+              "message": "boom"
+            },
+            "offline": false,
+            "sshHost": null
+          }
+        ],
+        "devices": [],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-bare",
+            "state": "Error",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-busy",
+            "state": "busy is busy",
+            "problem": "busy is at its limit. Trying again shortly.",
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-hubless",
+            "state": "Can't reach the hub",
+            "problem": "This computer's hub link is down. Direct routes still work.",
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-odd",
+            "state": "Error",
+            "problem": "boom (INTERNAL)",
+            "details": [],
+            "tried": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "row text: route and address, round trip, versions, last seen and the routes tried, each with its route (#564)",
+      "thisMember": "m-this",
+      "thisName": "Desk",
+      "roster": [
+        {
+          "id": "m-this",
+          "kind": "computer",
+          "name": "Desk",
+          "admin": true
+        },
+        {
+          "id": "m-attic",
+          "kind": "computer",
+          "name": "Attic",
+          "admin": false
+        },
+        {
+          "id": "m-studio",
+          "kind": "computer",
+          "name": "Studio",
+          "admin": false
+        }
+      ],
+      "ssh": [],
+      "lanpPhones": [],
+      "stream": [
+        {
+          "type": "snapshot",
+          "members": [
+            {
+              "member_id": "m-studio",
+              "state": "ok",
+              "route": "direct",
+              "address": "10.0.0.4:7743",
+              "rtt_ms": 4,
+              "since": 1799999970,
+              "last_seen": 1799999995,
+              "daemon_version": "0.16.0",
+              "policy_version": 7
+            },
+            {
+              "member_id": "m-attic",
+              "state": "unreachable",
+              "since": 1799999400,
+              "last_seen": 1799992800,
+              "daemon_version": "0.15.1",
+              "policy_version": 6,
+              "tried": [
+                {
+                  "candidate": "10.0.0.9:7743",
+                  "skipped": "timeout",
+                  "route": "direct"
+                },
+                {
+                  "candidate": "attic.local:7743",
+                  "skipped": "identity",
+                  "route": "direct"
+                },
+                {
+                  "candidate": "10.0.0.9:7744",
+                  "skipped": "version",
+                  "route": "direct"
+                },
+                {
+                  "candidate": "203.0.113.5:7743",
+                  "skipped": "unreachable",
+                  "route": "hub"
+                }
+              ],
+              "error": {
+                "code": "PEER_UNREACHABLE",
+                "message": "no candidate answered"
+              }
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "computers": [
+          {
+            "id": "m-this",
+            "memberId": "m-this",
+            "name": "Desk",
+            "source": "this",
+            "admin": true,
+            "certNotAfter": null,
+            "state": "self",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": null,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          },
+          {
+            "id": "m-attic",
+            "memberId": "m-attic",
+            "name": "Attic",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "unreachable",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 1799999400,
+            "lastSeen": 1799992800,
+            "daemonVersion": "0.15.1",
+            "policyVersion": 6,
+            "tried": [
+              {
+                "candidate": "10.0.0.9:7743",
+                "skipped": "timeout",
+                "route": "direct"
+              },
+              {
+                "candidate": "attic.local:7743",
+                "skipped": "identity",
+                "route": "direct"
+              },
+              {
+                "candidate": "10.0.0.9:7744",
+                "skipped": "version",
+                "route": "direct"
+              },
+              {
+                "candidate": "203.0.113.5:7743",
+                "skipped": "unreachable",
+                "route": "hub"
+              }
+            ],
+            "error": {
+              "code": "PEER_UNREACHABLE",
+              "message": "no candidate answered"
+            },
+            "offline": true,
+            "sshHost": null
+          },
+          {
+            "id": "m-studio",
+            "memberId": "m-studio",
+            "name": "Studio",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "ok",
+            "checking": false,
+            "route": "direct",
+            "address": "10.0.0.4:7743",
+            "rttMs": 4,
+            "since": 1799999970,
+            "lastSeen": 1799999995,
+            "daemonVersion": "0.16.0",
+            "policyVersion": 7,
+            "tried": [],
+            "error": null,
+            "offline": false,
+            "sshHost": null
+          }
+        ],
+        "devices": [],
+        "text": [
+          {
+            "id": "m-this",
+            "state": "This computer",
+            "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-attic",
+            "state": "Can't reach Attic",
+            "problem": "No route to Attic answered.",
+            "details": ["PurePoint 0.15.1", "Policy 6", "Last seen 2 h ago"],
+            "tried": "Tried 10.0.0.9:7743 (timed out), attic.local:7743 (wrong identity), 10.0.0.9:7744 (no common protocol), 203.0.113.5:7743 through the hub (unreachable)"
+          },
+          {
+            "id": "m-studio",
+            "state": "Connected",
+            "problem": null,
+            "details": [
+              "Direct · 10.0.0.4:7743",
+              "4 ms",
+              "PurePoint 0.16.0",
+              "Policy 7"
+            ],
+            "tried": null
+          }
+        ]
       }
     }
-  ]
+  ],
+  "textNow": 1800000000
 }

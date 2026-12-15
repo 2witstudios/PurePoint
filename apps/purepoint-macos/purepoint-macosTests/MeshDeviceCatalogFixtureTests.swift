@@ -47,7 +47,9 @@ struct MeshDeviceCatalogFixtureTests {
                     "checking": row.checking, "route": value(row.route?.rawValue), "address": value(row.address),
                     "rttMs": value(row.rttMs), "since": value(row.since), "lastSeen": value(row.lastSeen),
                     "daemonVersion": value(row.daemonVersion), "policyVersion": value(row.policyVersion),
-                    "tried": row.tried.map { ["candidate": $0.candidate, "skipped": $0.skipped.rawValue] },
+                    "tried": row.tried.map {
+                        ["candidate": $0.candidate, "skipped": $0.skipped, "route": value($0.route?.rawValue)]
+                    },
                     "error": value(row.error.map { ["code": $0.code, "message": $0.message] }),
                     "offline": row.offline, "sshHost": value(row.sshHost),
                 ]
@@ -67,8 +69,29 @@ struct MeshDeviceCatalogFixtureTests {
         #expect(!cases.isEmpty)
         for input in cases {
             let name = input["name"] as? String ?? "?"
-            let expected = try #require(input["expect"] as? [String: Any], "\(name)")
+            var expected = try #require(input["expect"] as? [String: Any], "\(name)")
+            expected["text"] = nil
             #expect(NSDictionary(dictionary: Self.json(try Self.catalog(input))) == NSDictionary(dictionary: expected), "\(name)")
+        }
+    }
+
+    /// The words Settings › Devices shows for each computer row (the fixture's `expect.text`, at
+    /// `textNow`), so both platforms say the same thing.
+    @Test func givenTheSharedCasesShouldWordTheRowsLikeWindows() throws {
+        let fixture = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: Self.url)) as? [String: Any])
+        let now = Date(timeIntervalSince1970: try #require((fixture["textNow"] as? NSNumber)?.doubleValue))
+        let cases = try #require(fixture["cases"] as? [[String: Any]])
+        for input in cases {
+            let name = input["name"] as? String ?? "?"
+            let expected = try #require((input["expect"] as? [String: Any])?["text"] as? [[String: Any]], "\(name)")
+            let actual: [[String: Any]] = try Self.catalog(input).computers.map { row in
+                [
+                    "id": row.id, "state": MeshDeviceText.state(row) ?? NSNull(),
+                    "problem": MeshDeviceText.problem(row) ?? NSNull(),
+                    "details": MeshDeviceText.details(row, now: now), "tried": MeshDeviceText.tried(row) ?? NSNull(),
+                ]
+            }
+            #expect(NSArray(array: actual) == NSArray(array: expected), "\(name)")
         }
     }
 

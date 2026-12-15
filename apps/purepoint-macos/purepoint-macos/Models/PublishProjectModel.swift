@@ -78,7 +78,7 @@ final class PublishProjectModel: Identifiable {
             switch response {
             case .publishProjectResult(_, let identity, _):
                 return identity
-            case .error(let code, let message):
+            case .error(let code, let message, _):
                 errorMessage = self.message(forCode: code, message: message)
             default:
                 errorMessage = "\(computerName) did not publish \(projectName)."

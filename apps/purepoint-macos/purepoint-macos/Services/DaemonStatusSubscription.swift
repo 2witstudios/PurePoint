@@ -114,10 +114,10 @@ actor DaemonStatusSubscription {
         let firstResp = DaemonClient.parse(firstLine)
         guard case .statusSubscribed = firstResp else {
             // At its connection limit the daemon is alive: retry, don't give up.
-            if case .error(let code, _) = firstResp, code == "BUSY" {
+            if case .error(let code, _, _) = firstResp, code == "BUSY" {
                 throw DaemonClientError.busy
             }
-            if case .error(_, let msg) = firstResp {
+            if case .error(_, let msg, _) = firstResp {
                 throw DaemonStatusError.subscribeFailed(msg)
             }
             throw DaemonStatusError.unexpectedResponse

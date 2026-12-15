@@ -238,6 +238,10 @@ export type MachineConnectionState =
       /** Why the last attempt failed (MACH-018), and what that means for the user. */
       readonly cause?: SshFailureCause;
       readonly summary?: string;
+      /** A mesh computer's refusal code (C43), when the mesh refused it. */
+      readonly meshCode?: string;
+      /** What the machine row says instead of the cause: the mesh table's title (C43). */
+      readonly label?: string;
       /** This PC has no network: nothing is tried until it has (MACH-016). */
       readonly waitingForNetwork?: boolean;
     };
@@ -257,6 +261,8 @@ export interface MachineSnapshot {
   readonly name: string;
   readonly sshHost: string;
   readonly isLocal?: boolean;
+  /** A mesh computer (C41): nothing to start or remove here. */
+  readonly isMesh?: boolean;
   /** This computer's daemon as its Local checkouts show it (only with `isLocal`); online if absent. */
   readonly localHealth?: CheckoutHealth;
   readonly home?: ProjectSnapshot | null;

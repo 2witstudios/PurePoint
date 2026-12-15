@@ -213,7 +213,7 @@ final class AgentConversation {
                     ? receipt : nil
                 error = receipt.error
                 return true
-            case .error("PARSE_ERROR", let message)
+            case .error("PARSE_ERROR", let message, _)
                 where pending.expectedTurnId == nil && message.contains("unknown variant `conversation_submit`"):
                 let legacy = DaemonRequest.conversationSend(
                     agentId: agentId, text: text, attachments: attachments, mentions: mentions,
@@ -223,7 +223,7 @@ final class AgentConversation {
                 }
                 pendingSubmissions.removeValue(forKey: requestId)
                 return true
-            case .error(let code, let message):
+            case .error(let code, let message, _):
                 if code == "INVALID_STATE", message == "This chat has switched sessions. Send again from the current session." {
                     pendingSubmissions.removeValue(forKey: requestId)
                 }
@@ -339,7 +339,7 @@ final class AgentConversation {
     private func transmit(_ request: DaemonRequest, via client: DaemonClient) async -> DaemonResponse? {
         do {
             let response = try await client.send(request)
-            if case .error(_, let message) = response {
+            if case .error(_, let message, _) = response {
                 error = message
                 return nil
             }

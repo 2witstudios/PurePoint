@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/mesh-errors/errors.json?raw';
-import { MESH_ERRORS, type MeshErrorDetail, presentMeshError } from './meshErrors.ts';
+import {
+  MESH_ERRORS,
+  type MeshErrorDetail,
+  meshErrorLine,
+  presentMeshError,
+} from './meshErrors.ts';
 
 const fixture = JSON.parse(fixtureText) as {
   codes: unknown[];
@@ -12,7 +17,7 @@ const fixture = JSON.parse(fixtureText) as {
     code: string;
     computerName: string | null;
     detail: MeshErrorDetail | null;
-    expect: unknown;
+    expect: ({ line: string | null } & Record<string, unknown>) | null;
   }[];
 };
 
@@ -27,9 +32,12 @@ describe('mesh errors (docs/reference/fixtures/mesh-errors)', () => {
 
   for (const fixtureCase of fixture.cases) {
     it(fixtureCase.name, () => {
-      expect(
-        presentMeshError(fixtureCase.code, fixtureCase.computerName, fixtureCase.detail),
-      ).toEqual(fixtureCase.expect);
+      const { code, computerName, detail } = fixtureCase;
+      const { line = null, ...shown } = fixtureCase.expect ?? {};
+      expect(presentMeshError(code, computerName, detail)).toEqual(
+        fixtureCase.expect === null ? null : shown,
+      );
+      expect(meshErrorLine(code, computerName, detail)).toBe(line);
     });
   }
 });

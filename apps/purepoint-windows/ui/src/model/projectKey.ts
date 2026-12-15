@@ -10,10 +10,14 @@
  *
  * The string form (`projectKeyId`) is what the registry, sidebar, selection and persisted UI state
  * key projects by. A local key is the bare root; a remote key is `machine:<uuid>:<root>`, which can
- * never collide with a local root (roots are absolute).
+ * never collide with a local root (roots are absolute). A mesh computer's key carries its member
+ * ID instead of a UUID (`machine:m-…:<root>`, C41).
  */
 export interface ProjectKey {
-  /** Lowercase UUID of the machine that owns the project, or `null` for this computer. */
+  /**
+   * Lowercase UUID (or a mesh computer's member ID) of the machine that owns the project, or
+   * `null` for this computer.
+   */
   readonly machineId: string | null;
   /** Absolute path of the project root on the machine that owns it. */
   readonly root: string;
@@ -26,6 +30,18 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 /** Whether `value` parses as a UUID (Swift `UUID(uuidString:)`, either case). */
 export function isUuid(value: string): boolean {
   return UUID_PATTERN.test(value);
+}
+
+const MEMBER_ID_PATTERN = /^m-[a-z0-9]{1,64}$/i;
+
+/** Whether `value` is a mesh computer's member ID (`m-…`, C41). */
+export function isMemberId(value: string): boolean {
+  return MEMBER_ID_PATTERN.test(value);
+}
+
+/** Whether `value` names a machine: an SSH machine's UUID or a mesh computer's member ID. */
+export function isMachineId(value: string): boolean {
+  return isUuid(value) || isMemberId(value);
 }
 
 export function projectKey(root: string, machineId: string | null = null): ProjectKey {
@@ -47,8 +63,8 @@ export function parseProjectKey(id: string): ProjectKey {
     const rest = id.slice(PROJECT_KEY_REMOTE_PREFIX.length);
     const colon = rest.indexOf(':');
     if (colon !== -1) {
-      const uuid = rest.slice(0, colon);
-      if (isUuid(uuid)) return projectKey(rest.slice(colon + 1), uuid);
+      const machineId = rest.slice(0, colon);
+      if (isMachineId(machineId)) return projectKey(rest.slice(colon + 1), machineId);
     }
   }
   return projectKey(id);
@@ -108,5 +124,9 @@ export function machineDirectory(machineId: string, puDirectory: string): string
 }
 
 export function machineSocketPath(machineId: string, puDirectory: string): string {
+  // A mesh computer's endpoint is this daemon's virtual machine socket (C41, decision R13).
+  if (isMemberId(machineId)) {
+    return puDirectory + '/mesh/machines/' + machineId.toLowerCase() + '/daemon.sock';
+  }
   return machineDirectory(machineId, puDirectory) + '/daemon.sock';
 }

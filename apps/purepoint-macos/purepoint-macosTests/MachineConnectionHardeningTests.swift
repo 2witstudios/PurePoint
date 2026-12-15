@@ -91,6 +91,15 @@ struct SSHFailureCauseTests {
         #expect(MachineConnectionState.offline("", cause: .network).offlineDescription == SSHFailureCause.network.summary)
         #expect(MachineConnectionState.connecting.offlineDescription == nil)
     }
+
+    @Test func givenAMeshRefusalShouldShowTheTablesTitleInPlaceOfOffline() {
+        let refused = MachineConnectionState.offline(
+            "studio refused the connection.", cause: .other, title: "Can't reach studio")
+        #expect(refused.offlineStatus == "Can't reach studio")
+        #expect(refused.offlineDescription == "studio refused the connection.")
+        #expect(MachineConnectionState.offline("odd").offlineStatus == "Offline")
+        #expect(MachineConnectionState.connecting.offlineStatus == nil)
+    }
 }
 
 // MARK: - Backoff (MACH-016)

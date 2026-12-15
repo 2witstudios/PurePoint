@@ -125,7 +125,7 @@ private final class Reports: @unchecked Sendable {
         let (connection, reports) = connection(connector, name: "build-box")
         await connection.connect()
         await eventually { if case .offline = reports.last { true } else { false } }
-        guard case .offline(let message, let cause) = reports.last else {
+        guard case .offline(let message, let cause, _) = reports.last else {
             Issue.record("expected offline, got \(String(describing: reports.last))")
             return
         }
