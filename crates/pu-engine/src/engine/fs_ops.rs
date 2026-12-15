@@ -271,32 +271,28 @@ pub(crate) fn is_too_broad_project_root(project_root: &Path, home: Option<&Path>
 }
 
 /// [`is_too_broad_project_root`], with `$HOME` and its ancestors also
-/// recognised under another name (see [`same_dir`]). For the peer checks
-/// only (ruling 9): it opens each ancestor of `$HOME`, which the per-request
-/// scope check must not pay for (MESH-ISSUE.52).
+/// recognised under another name (see [`file_id`]). For project fs roots and
+/// peer placement (ruling 9): it opens each ancestor of `$HOME`, which the
+/// scope check every request runs must not pay for (MESH-ISSUE.52).
 fn is_home_or_above(root: &Path, home: Option<&Path>) -> bool {
     if is_too_broad_project_root(root, home) {
         return true;
     }
-    let Some(home) = home else {
+    let (Some(home), Some(id)) = (home, file_id(root)) else {
         return false;
     };
     let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
-    home.ancestors().any(|ancestor| same_dir(ancestor, root))
+    home.ancestors()
+        .any(|ancestor| file_id(ancestor) == Some(id))
 }
 
-/// Whether `a` and `b` are the same existing directory: the same path, or
-/// the same file by identity (Unix: device and inode; Windows: volume serial
-/// and file index). A canonical path is not unique: on macOS a firmlink
-/// names a folder twice (`/System/Volumes/Data/Users/me` is `/Users/me`) and
-/// `realpath` keeps either name; on Windows an administrative share
-/// (`\\localhost\C$\Users\me`) reaches the profile by a path the drive
-/// letter's never matches. So `$HOME` is recognised by identity, not only by
-/// its spelling (MESH-ISSUE.67).
-fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || matches!((file_id(a), file_id(b)), (Some(a), Some(b)) if a == b)
-}
-
+/// An existing file's identity (Unix: device and inode; Windows: volume
+/// serial and file index). A canonical path does not name a folder uniquely:
+/// on macOS a firmlink names it twice (`/System/Volumes/Data/Users/me` is
+/// `/Users/me`) and `realpath` keeps either name; on Windows an
+/// administrative share (`\\localhost\C$\Users\me`) reaches the profile by a
+/// path the drive letter's never matches. So `$HOME` is recognised by
+/// identity, not only by its spelling (MESH-ISSUE.67).
 #[cfg(unix)]
 fn file_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
@@ -336,12 +332,13 @@ fn in_hidden_home_dir(path: &Path, home: Option<&Path>) -> bool {
         return false;
     };
     let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
-    // `$HOME` by its spelling, or else by identity under another name (a
-    // firmlink, see `same_dir`).
+    // `$HOME` by its spelling, or else by identity under another name (see
+    // `file_id`).
     let rest = path.strip_prefix(&home).ok().or_else(|| {
+        let id = file_id(&home)?;
         path.ancestors()
             .skip(1)
-            .find(|ancestor| same_dir(ancestor, &home))
+            .find(|ancestor| file_id(ancestor) == Some(id))
             .and_then(|ancestor| path.strip_prefix(ancestor).ok())
     });
     rest.and_then(|rest| rest.components().next())
