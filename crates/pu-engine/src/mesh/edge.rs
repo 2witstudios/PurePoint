@@ -886,8 +886,13 @@ async fn front_door(
         // Another member's name, at the hub: a session to splice (C34).
         Some(name) if name != own && shared.engine.is_mesh_hub() => {
             // C48's enrolment rate runs on the hub's public face too, by
-            // the ALPN in the ClientHello, before any splice (ruling 4).
-            if hello.alpn == [super::enroll::ALPN_ENROL.to_vec()]
+            // the ALPN in the ClientHello, before any splice (ruling 4):
+            // every ClientHello offering `pu-enroll/1`, a redial naming its
+            // hint included (ruling 32).
+            if hello
+                .alpn
+                .iter()
+                .any(|alpn| alpn == super::enroll::ALPN_ENROL)
                 && !shared
                     .engine
                     .mesh_enrolment()
@@ -999,10 +1004,11 @@ async fn serve_tls<S>(
         return;
     };
     // The client's first message picks the configuration: `pu-enroll/1`
-    // alone, while an invite is live or a join is held here (its redial,
-    // ruling 22), is enrolment (C46); anything else is
-    // a member session, whose configuration refuses an ALPN it doesn't
-    // offer with `no_application_protocol` (C21, ruling 21).
+    // alone while an invite is live, or followed by `pu-redial/<hint>`
+    // naming a join held here (its redial, rulings 22 and 32), is
+    // enrolment (C46); anything else is a member session, whose
+    // configuration refuses an ALPN it doesn't offer with
+    // `no_application_protocol` (C21, ruling 21).
     let deadline = tokio::time::Instant::now() + shared.limits.handshake;
     let start = tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp);
     let start = match tokio::time::timeout_at(deadline, start).await {
@@ -1019,9 +1025,21 @@ async fn serve_tls<S>(
     let enrolling = {
         let hello = start.client_hello();
         let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
-        offered == [super::enroll::ALPN_ENROL] && engine.mesh_enrolment().offered(super::unix_now())
+        match offered.as_slice() {
+            [enrol] if *enrol == super::enroll::ALPN_ENROL => Some(None),
+            [enrol, redial] if *enrol == super::enroll::ALPN_ENROL => {
+                pu_core::mesh::invite::redial_hint_of_alpn(redial)
+                    .map(|hint| Some(hint.to_string()))
+            }
+            _ => None,
+        }
+        .filter(|hint| {
+            engine
+                .mesh_enrolment()
+                .offered(super::unix_now(), hint.as_deref())
+        })
     };
-    if enrolling {
+    if let Some(hint) = enrolling {
         // C48 before the handshake: the sessions in flight and the
         // source's rate.
         let Some(slot) = engine.mesh_enrolment().admit(&rate_key(
@@ -1043,7 +1061,7 @@ async fn serve_tls<S>(
             Origin::Hub { hub } => Some(hub),
             Origin::Direct => None,
         };
-        super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot)).await;
+        super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot), hint).await;
         return;
     }
     // `pu-device/1` alone, with the bridge able to run here (ruling 26),

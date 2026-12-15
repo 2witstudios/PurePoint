@@ -1584,6 +1584,7 @@ async fn probe(
     cwd: &str,
     env: &[(String, String)],
 ) -> Result<(std::process::ExitStatus, String), ProbeError> {
+    #[cfg(unix)]
     use std::process::Stdio;
 
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -1593,15 +1594,24 @@ async fn probe(
         .env_clear()
         .envs(env.iter().cloned())
         .env_remove("CLAUDECODE")
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    let (child, job) = crate::chat::spawn_contained(
+        &mut cmd,
+        [
+            crate::chat::AgentStream::Null,
+            crate::chat::AgentStream::Piped,
+            crate::chat::AgentStream::Piped,
+        ],
+    )
+    .map_err(|_| ProbeError::CouldNotRun)?;
+    #[cfg(unix)]
+    let child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    let (child, job) =
-        crate::chat::spawn_contained(&mut cmd).map_err(|_| ProbeError::CouldNotRun)?;
-    #[cfg(unix)]
-    let child = cmd.spawn().map_err(|_| ProbeError::CouldNotRun)?;
+        .spawn()
+        .map_err(|_| ProbeError::CouldNotRun)?;
     let result = tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()).await;
     // On Windows the job owns the shim and every child, including a child
     // holding an output pipe open after the wrapper has already exited.

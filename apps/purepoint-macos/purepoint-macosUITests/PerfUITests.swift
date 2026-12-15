@@ -107,9 +107,15 @@ final class PerfUITests: XCTestCase {
         app.terminate()
 
         app.launchEnvironment["PP_PERF_SCRIPT"] = steps.map(\.encoded).joined(separator: ",")
+        let doneFile = Self.scriptDoneFile()
+        app.launchEnvironment["PP_PERF_DONE_FILE"] = doneFile
+        defer { try? FileManager.default.removeItem(atPath: doneFile) }
         measure(metrics: names.map(signpost), options: iterations(1)) {
+            // `measure` runs this more than once (a warm-up first): a file left by the last run
+            // would end this run's wait at once.
+            try? FileManager.default.removeItem(atPath: doneFile)
             app.launch()
-            waitForScript(app, steps: steps.count)
+            waitForScript(app, doneFile: doneFile, steps: steps.count)
         }
 
         let counts = Self.counts(Self.text(of: app.staticTexts["perf-probe-counts"]))
@@ -126,21 +132,33 @@ final class PerfUITests: XCTestCase {
         reportReloads(values, perNavigation: steps.count)
     }
 
-    /// Sleeps through the script's expected run, then checks rarely, so queries land after it.
+    /// Waits for the script without touching the app (see `scriptDoneFile`).
     @MainActor
-    private func waitForScript(_ app: XCUIApplication, steps: Int, file: StaticString = #filePath, line: UInt = #line) {
-        Thread.sleep(forTimeInterval: 6 + Double(steps))
-        let probe = app.staticTexts["perf-probe-counts"]
-        let deadline = Date().addingTimeInterval(240)
-        var last = ""
-        while Date() < deadline {
-            if probe.exists {
-                last = Self.text(of: probe)
-                if Self.counts(last)["script.done"] == 1 { return }
-            }
-            Thread.sleep(forTimeInterval: 3)
+    private func waitForScript(
+        _ app: XCUIApplication, doneFile: String, steps: Int, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        if !Self.waitForScriptDone(doneFile, timeout: 6 + Double(steps) + 240) {
+            XCTFail("The perf script did not finish: \(Self.text(of: app.staticTexts["perf-probe-counts"]))", file: file, line: line)
         }
-        XCTFail("The perf script did not finish: \(last)", file: file, line: line)
+    }
+
+    /// A path for the app to write its counts to when its script ends (`PP_PERF_DONE_FILE`).
+    /// A test waits for the file instead of querying the app while the script runs: macOS
+    /// answers an accessibility query on the app's main thread, and with a long chat on screen
+    /// each takes seconds, stalling the frames the script measures and, under a slow runner,
+    /// running a step past its deadline (MESH-ISSUE.62).
+    static func scriptDoneFile() -> String {
+        (NSTemporaryDirectory() as NSString).appendingPathComponent("pp-perf-done-\(UUID().uuidString)")
+    }
+
+    /// Whether the script's done file appeared within `timeout`; polls the file system only.
+    static func waitForScriptDone(_ path: String, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if FileManager.default.fileExists(atPath: path) { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
     }
 
     // MARK: - Fixture

@@ -1,0 +1,150 @@
+// C46 device join on the desktop (Rev 2.8.5 rulings 17, 23 and 28): Settings › Devices shows an
+// invite (`mesh_device_invite`) as a QR, lists the joins waiting for an admin
+// (`mesh_device_pending`), and on an admin approves one with a preset on every computer or one
+// (`mesh_device_approve`) or refuses it (`mesh_device_refuse`). The words and cases are the shared
+// fixture's (`docs/reference/fixtures/mesh-device-join/join.json`), which the macOS tests
+// (MeshDeviceJoinFixtureTests) load too.
+
+import type { PendingDevice, Request, Response } from '../protocol';
+import type { MeshPreset } from './meshGrants.ts';
+
+/** The fixture's `texts`. */
+export const MESH_DEVICE_JOIN_TEXTS = {
+  addDevice: 'Add a phone or tablet…',
+  inviteTitle: 'Add a phone or tablet',
+  inviteHelp:
+    'On the phone or tablet, open PurePoint and scan this code. It works once, within 5 minutes. An admin then approves it here in Devices.',
+  inviteExpires: 'Expires at <time>',
+  inviteExpired: 'This code has expired. Choose New code.',
+  inviteNew: 'New code',
+  inviteDone: 'Done',
+  pendingHeader: 'Waiting to join',
+  usedAt: 'Invite used at <time>',
+  via: 'via <computer>',
+  pendingNotAdmin: 'An admin approves it in Settings › Devices on their computer.',
+  approve: 'Approve…',
+  approveTitle: 'Add <name> to the mesh?',
+  approveCompare:
+    'Check that the phone shows <fingerprint> before you approve. Invite used at <time>.',
+  approveConfirm: 'Approve',
+  refuse: 'Refuse…',
+  refuseTitle: 'Refuse <name>?',
+  refuseMessage: "<name> won't join the mesh, and the phone is told its request was refused.",
+  refuseConfirm: 'Refuse',
+} as const;
+
+/** Fill a text's placeholders (`<name>`, `<fingerprint>`, `<time>`, `<computer>`). */
+export function deviceJoinText(text: string, fill: Readonly<Record<string, string>>): string {
+  return text.replace(/<(\w+)>/g, (whole, key: string) => fill[key] ?? whole);
+}
+
+/**
+ * The 8 characters the phone shows while it waits (rulings 28 and 31): the member ID's first 8,
+ * `d-` included, ungrouped.
+ */
+export function deviceFingerprint(memberId: string): string {
+  return memberId.slice(0, 8);
+}
+
+/** Unix seconds as local HH:MM, 24-hour (the sheet's "Invite used at"). */
+export function localTime(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** A pending join as Devices lists it. */
+export interface PendingRow {
+  readonly memberId: string;
+  readonly name: string;
+  readonly fingerprint: string;
+  /** The computer holding the request: null when it is this one, else its roster name or ID. */
+  readonly via: string | null;
+  /** When the invite was used, Unix seconds. */
+  readonly at: number;
+  readonly expiresAt: number;
+}
+
+export function pendingRows(
+  pending: readonly PendingDevice[],
+  thisMember: string | null,
+  names: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): PendingRow[] {
+  const lookup: ReadonlyMap<string, string> =
+    names instanceof Map ? (names as ReadonlyMap<string, string>) : new Map(Object.entries(names));
+  return pending.map((device) => ({
+    memberId: device.member_id,
+    name: device.name,
+    fingerprint: device.fingerprint || deviceFingerprint(device.member_id),
+    via:
+      thisMember !== null && device.via.toLowerCase() === thisMember.toLowerCase()
+        ? null
+        : (lookup.get(device.via) ?? device.via),
+    at: device.at,
+    expiresAt: device.expires_at,
+  }));
+}
+
+/** Approve… : the device in, with `preset` on `to` (`*computers` or one computer; ruling 17). */
+export function approveRequest(member: string, preset: MeshPreset, to: string): Request {
+  return { type: 'mesh_device_approve', member, preset, to };
+}
+
+/** Refuse… : the phone is told its request was refused. */
+export function refuseRequest(member: string): Request {
+  return { type: 'mesh_device_refuse', member };
+}
+
+/** A device invite: the QR's payload and when it stops working (Unix seconds). */
+export interface MeshDeviceInvite {
+  readonly payload: string;
+  readonly expiresAt: number;
+}
+
+/** `mesh_device_invite_result`, or null for any other reply. */
+export function inviteFrom(response: Response): MeshDeviceInvite | null {
+  if (response.type !== 'mesh_device_invite_result') return null;
+  return { payload: response.payload, expiresAt: response.expires_at };
+}
+
+/**
+ * The joins a `SubscribeMesh` frame carries (ruling 31): a `snapshot`'s `pending`, or a
+ * `{type: 'pending', pending}` frame's full list. Undefined when the frame carries none (a snapshot
+ * from an older daemon, an event): the list stays as it was. Read from the raw frame until #578's
+ * generated `MeshFrame` types carry them.
+ */
+export function pendingFromFrame(frame: unknown): PendingDevice[] | undefined {
+  if (typeof frame !== 'object' || frame === null) return undefined;
+  const { type, pending } = frame as { type?: unknown; pending?: unknown };
+  if ((type !== 'snapshot' && type !== 'pending') || !Array.isArray(pending)) return undefined;
+  // An older daemon leaves the fingerprint out: work it out from the member ID.
+  return pending.filter(isPendingDevice).map((device) => ({
+    ...device,
+    fingerprint:
+      typeof device.fingerprint === 'string' && device.fingerprint !== ''
+        ? device.fingerprint
+        : deviceFingerprint(device.member_id),
+  }));
+}
+
+/** Whether `value` reads as a `PendingDevice` (anything else in the list is skipped). */
+function isPendingDevice(
+  value: unknown,
+): value is Omit<PendingDevice, 'fingerprint'> & { fingerprint?: unknown } {
+  if (typeof value !== 'object' || value === null) return false;
+  const device = value as Record<string, unknown>;
+  return (
+    typeof device.member_id === 'string' &&
+    typeof device.name === 'string' &&
+    typeof device.at === 'number' &&
+    typeof device.expires_at === 'number' &&
+    typeof device.via === 'string'
+  );
+}
+
+/** Whether a raw `SubscribeMesh` frame is a `pending` frame: no member entry, no roster change. */
+export function isPendingFrame(frame: unknown): boolean {
+  return (
+    typeof frame === 'object' && frame !== null && (frame as { type?: unknown }).type === 'pending'
+  );
+}

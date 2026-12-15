@@ -297,6 +297,13 @@ async fn project_with_agent(daemon: &Daemon) -> (TempDir, String, String, String
 
 fn git_project() -> TempDir {
     let dir = TempDir::new().unwrap();
+    git_init(dir.path());
+    dir
+}
+
+/// A git repository with one empty commit at `dir`.
+fn git_init(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
     for args in [
         &["init", "-q", "-b", "main"][..],
         &[
@@ -313,12 +320,11 @@ fn git_project() -> TempDir {
     ] {
         let status = std::process::Command::new("git")
             .args(args)
-            .current_dir(dir.path())
+            .current_dir(dir)
             .status()
             .unwrap();
         assert!(status.success());
     }
-    dir
 }
 
 fn root_of(dir: &TempDir) -> String {
@@ -520,8 +526,8 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
 
     // `projects` (C42): adding a project on A is refused until granted, and
     // then allowed only beside a project A has registered (Rev 2.8.2 ruling
-    // 9): the temporary directory holding `root` is above A's home, so a
-    // folder of A's own holds both.
+    // 9). On Linux the temporary directory holding `root` is above A's home,
+    // which places nothing beside `root`, so a folder of A's own holds both.
     let code = TempDir::new().unwrap();
     let code_root = root_of(&code);
     let (mine, other_root) = (format!("{code_root}/mine"), format!("{code_root}/other"));
@@ -535,9 +541,14 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     assert_eq!(refused["code"], "not_granted", "{refused}");
     assert_eq!(refused["detail"]["op"], "projects");
     grant(&a, &b_id, &a_id, &["--ops", "projects"]).await;
-    let elsewhere = git_project();
+    // A folder in A's home, beside none of A's projects. (The temporary
+    // directory itself won't do: on macOS it holds `root` and is not above
+    // A's home, so a folder there is beside `root`.)
+    let elsewhere = a.home.join("elsewhere");
+    git_init(&elsewhere);
+    let elsewhere = pu_core::canon::canonicalize(&elsewhere).unwrap();
     let refused = machine
-        .send(json!({"type": "init", "project_root": root_of(&elsewhere)}))
+        .send(json!({"type": "init", "project_root": elsewhere.to_string_lossy()}))
         .await;
     assert_eq!(refused["code"], "not_granted", "{refused}");
     assert_eq!(refused["detail"]["op"], "machine_home", "{refused}");
@@ -832,12 +843,28 @@ mod device {
     }
 
     /// Dial `address` for the invite's computer (by SNI, so a hub splices
-    /// it) and send one `enroll` line; the answers stream back.
-    #[allow(deprecated)] // ring has no post-quantum hybrid; the mesh uses ring
+    /// it) and send one `enroll` line; the answers stream back. A redial
+    /// (no token) names its held join by the invite's redial hint (Rev
+    /// 2.8.6 ruling 32).
     pub async fn enroll(
         invite: &Invite,
         address: &str,
         token: Option<&str>,
+        request: &SignedJoinRequest,
+    ) -> Result<Session, String> {
+        let hint = token
+            .is_none()
+            .then(|| pu_core::mesh::invite::redial_hint(&invite.token).unwrap());
+        enroll_naming(invite, address, token, hint.as_deref(), request).await
+    }
+
+    /// [`enroll`], offering `pu-redial/<hint>` only for `hint`.
+    #[allow(deprecated)] // ring has no post-quantum hybrid; the mesh uses ring
+    pub async fn enroll_naming(
+        invite: &Invite,
+        address: &str,
+        token: Option<&str>,
+        hint: Option<&str>,
         request: &SignedJoinRequest,
     ) -> Result<Session, String> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -851,6 +878,11 @@ mod device {
             }))
             .with_no_client_auth();
         config.alpn_protocols = vec![b"pu-enroll/1".to_vec()];
+        if let Some(hint) = hint {
+            config
+                .alpn_protocols
+                .push(format!("{}{hint}", pu_core::mesh::invite::REDIAL_ALPN_PREFIX).into_bytes());
+        }
         let name = ServerName::try_from(format!("{}.mesh.pu", invite.computer)).unwrap();
         let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
         let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
@@ -1025,9 +1057,28 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         .await;
     assert!(approved.status.success(), "{approved:?}");
 
+    // Ruling 32 (MESH-ISSUE.65): with the invite gone, a redial that
+    // doesn't name its join's hint meets no `pu-enroll/1` at all (at B's
+    // own address, so the hub's per-source count is untouched).
+    let direct = b.listening().await;
+    let unnamed = device::enroll_naming(&first, &direct, None, None, &request)
+        .await
+        .expect_err("refused in TLS");
+    // B refuses the ALPN; the alert may race the close, so B's audit says
+    // why. B writes that line after the device already has its error, so
+    // wait for it.
+    let refused_alpn = |audit: &str| {
+        audit
+            .lines()
+            .any(|line| line.contains("event=refuse") && line.contains("known\\x20protocol"))
+    };
+    until(&format!("B audits the refused ALPN ({unnamed})"), || {
+        refused_alpn(&b.audit())
+    })
+    .await;
     // #578 review 1: the invite is spent and gone, yet the redial (no
-    // token, ruling 22) still reaches B through the hub and gets the
-    // approval. Unconfirmed, it is answered again (ruling 30).
+    // token, ruling 22, naming its hint) still reaches B through the hub
+    // and gets the approval. Unconfirmed, it is answered again (ruling 30).
     let mut answers = Vec::new();
     for _ in 0..2 {
         let mut redial = device::enroll(&first, &hub_address, None, &request)
@@ -1116,7 +1167,10 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
     .await
     .expect_err("refused before TLS");
     assert!(capped.contains("eof"), "{capped}");
-    assert!(h.audit().contains("outcome=error:PEER_BUSY:enrol"));
+    until("the hub audits the capped enrolment", || {
+        h.audit().contains("outcome=error:PEER_BUSY:enrol")
+    })
+    .await;
     let audit = b.audit();
     assert!(
         audit.contains(&format!("event=enrol peer={member}")) && audit.contains("via_hub="),

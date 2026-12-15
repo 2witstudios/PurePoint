@@ -211,6 +211,8 @@ pub struct Engine {
     other_input: Arc<std::sync::Mutex<HashMap<String, Arc<crate::delivery::OtherInput>>>>,
     login_env: Arc<LoginEnvironment>,
     reaped_projects: Arc<std::sync::Mutex<HashSet<String>>>,
+    /// Recent canonical forms of project roots requests named (MESH-ISSUE.52).
+    canonical_roots: std::sync::Mutex<HashMap<String, (String, std::time::Instant)>>,
     /// Per-project queues carrying workspace commands to the apps, oldest subscriber first.
     workspace_channels: Arc<
         Mutex<HashMap<String, Vec<tokio::sync::mpsc::Sender<subscriptions::WorkspaceRequest>>>>,
@@ -443,6 +445,7 @@ impl Engine {
             other_input: Arc::new(std::sync::Mutex::new(HashMap::new())),
             login_env: Arc::new(OnceCell::new()),
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            canonical_roots: Default::default(),
             workspace_channels: Arc::new(Mutex::new(HashMap::new())),
             workspace_waiters: Arc::default(),
             workspace_seq: std::sync::atomic::AtomicU64::new(1),

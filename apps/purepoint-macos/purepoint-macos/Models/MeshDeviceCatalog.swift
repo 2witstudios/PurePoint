@@ -82,16 +82,24 @@ nonisolated enum MeshDeviceCatalog {
     }
 
     enum StreamMessage: Decodable, Equatable, Sendable {
-        case snapshot([Entry])
+        /// `pending` is the joins waiting for an admin (C46, ruling 31); nil when the daemon
+        /// didn't send them, which keeps the list shown.
+        case snapshot([Entry], pending: [MeshDeviceJoin.Pending]? = nil)
         case event(Entry)
+        /// Every change to the pending joins sends the whole list (C46, ruling 31).
+        case pending([MeshDeviceJoin.Pending])
 
-        private enum CodingKeys: String, CodingKey { case type, members }
+        private enum CodingKeys: String, CodingKey { case type, members, pending }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             switch try c.decode(String.self, forKey: .type) {
-            case "snapshot": self = .snapshot(try c.decode([Entry].self, forKey: .members))
+            case "snapshot":
+                self = .snapshot(
+                    try c.decode([Entry].self, forKey: .members),
+                    pending: try c.decodeIfPresent([MeshDeviceJoin.Pending].self, forKey: .pending))
             case "event": self = .event(try Entry(from: decoder))
+            case "pending": self = .pending(try c.decode([MeshDeviceJoin.Pending].self, forKey: .pending))
             case let other:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown \(other)")
             }
@@ -158,15 +166,18 @@ nonisolated enum MeshDeviceCatalog {
         var devices: [DeviceRow] = []
     }
 
-    /// The entries after one SubscribeMesh message: a snapshot replaces all, an event its member's.
+    /// The entries after one SubscribeMesh message: a snapshot replaces all, an event its member's,
+    /// and a pending frame none.
     static func apply(_ message: StreamMessage, to entries: [String: Entry]) -> [String: Entry] {
         switch message {
-        case .snapshot(let members):
+        case .snapshot(let members, _):
             return Dictionary(members.map { ($0.memberId, $0) }, uniquingKeysWith: { _, last in last })
         case .event(let entry):
             var next = entries
             next[entry.memberId] = entry
             return next
+        case .pending:
+            return entries
         }
     }
 

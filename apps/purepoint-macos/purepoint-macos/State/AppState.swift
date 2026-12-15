@@ -21,6 +21,8 @@ final class AppState {
     var machines: [MachineState] = []
     /// This computer's mesh roster (`mesh_status`), the last one the daemon answered (C41).
     var meshRoster: MeshRoster = .none
+    /// The phone and tablet joins waiting for an admin, held here or announced to it (C46).
+    var meshPendingDevices: [MeshDeviceJoin.Pending] = []
     /// The SubscribeMesh entries by member (C44).
     var meshEntries: [String: MeshDeviceCatalog.Entry] = [:]
     /// Whether SubscribeMesh is delivering; false before its first snapshot and after a drop.
@@ -98,8 +100,9 @@ final class AppState {
     /// A refusal's drafted grant waiting for the admin to confirm it (ruling 17).
     var pendingMeshGrant: ToastMessage.GrantDraft?
     /// Sends an admin request and answers the daemon's reply; nil (the default) asks the local
-    /// daemon. Tests set it to see what an admin action sends, and count the roster re-reads.
-    @ObservationIgnored var meshAdminSendForTesting: (@MainActor (DaemonRequest) async -> DaemonResponse)?
+    /// daemon. Tests set it to see what an admin action sends, and count the roster re-reads. It
+    /// answers the reply line, nil when the daemon didn't answer.
+    @ObservationIgnored var meshAdminSendForTesting: (@MainActor (DaemonRequest) async -> Data?)?
     @ObservationIgnored var meshAdminRefreshesForTesting = 0
     var showSettings = false
     /// The section Settings shows next; set by `openSettings(_:)`, cleared once shown.

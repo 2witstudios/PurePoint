@@ -8,8 +8,8 @@ import XCTest
 /// addresses exactly as the CLI does.
 final class MachineAddressFixtureTests: XCTestCase {
     private static let fixtureURL = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()  // PurePointTests
-        .deletingLastPathComponent()  // purepoint-mobile
+        .deletingLastPathComponent()  // purepoint-macosTests
+        .deletingLastPathComponent()  // purepoint-macos
         .deletingLastPathComponent()  // apps
         .deletingLastPathComponent()  // repository root
         .appendingPathComponent("docs/reference/fixtures/machine-address/addresses.json")
@@ -23,7 +23,8 @@ final class MachineAddressFixtureTests: XCTestCase {
     }
 
     func testGivenTheSharedTableShouldAcceptEachAddress() throws {
-        let parse = try XCTUnwrap(fixture()["parse"] as? [String: Any])
+        let table = try fixture()
+        let parse = try XCTUnwrap(table["parse"] as? [String: Any])
         let accept = try XCTUnwrap(parse["accept"] as? [[String: String]])
         XCTAssertFalse(accept.isEmpty)
         for row in accept {
@@ -36,7 +37,8 @@ final class MachineAddressFixtureTests: XCTestCase {
     }
 
     func testGivenTheSharedTableShouldRejectEachNonAddress() throws {
-        let parse = try XCTUnwrap(fixture()["parse"] as? [String: Any])
+        let table = try fixture()
+        let parse = try XCTUnwrap(table["parse"] as? [String: Any])
         let reject = try XCTUnwrap(parse["reject"] as? [[String: String]])
         XCTAssertFalse(reject.isEmpty)
         for row in reject {
@@ -46,7 +48,8 @@ final class MachineAddressFixtureTests: XCTestCase {
     }
 
     func testGivenTheSharedTableShouldResolveEachCase() throws {
-        let resolve = try XCTUnwrap(fixture()["resolve"] as? [String: Any])
+        let table = try fixture()
+        let resolve = try XCTUnwrap(table["resolve"] as? [String: Any])
         let placesByName = try XCTUnwrap(resolve["places"] as? [String: [String: Any]])
         let cases = try XCTUnwrap(resolve["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
@@ -82,7 +85,8 @@ final class MachineAddressFixtureTests: XCTestCase {
     }
 
     func testGivenTheSharedTableShouldAllowMachineFlagOnlyForTheSameComputer() throws {
-        let rows = try XCTUnwrap(fixture()["flag"] as? [[String: Any]])
+        let table = try fixture()
+        let rows = try XCTUnwrap(table["flag"] as? [[String: Any]])
         XCTAssertFalse(rows.isEmpty)
         for row in rows {
             let flag = try XCTUnwrap(row["flag"] as? String), arg = try XCTUnwrap(row["address"] as? String)
