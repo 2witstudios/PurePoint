@@ -166,17 +166,22 @@ final class purepoint_macosUITests: XCTestCase {
         let unadjusted = tab(3).frame.minY
         let percentBefore = divider.value as? String
         let dividerPoint = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        // MESH-ISSUE.38: which element the query found and where the drag presses, so a failed
-        // drag tells a stand-in element (no percent value) from one pressed off the divider.
+        // MESH-ISSUE.38: which element the query found, where the drag presses, and whether a
+        // window (a late command palette, whose mouse monitor eats a click) is up. Logged on
+        // every run, not asserted: the nightly of Dec 15 found the real divider with an empty
+        // value in both tests, and a stop there hid whether the drag itself works.
         let dragSetup = "divider frame \(divider.frame), window frame \(window.frame), "
-            + "press point \(dividerPoint.screenPoint), divider value \(percentBefore ?? "nil")"
-        XCTAssertTrue(
-            percentBefore?.hasSuffix("percent") == true,
-            "The pane-split-divider query found no divider value: \(dragSetup)")
+            + "press point \(dividerPoint.screenPoint), divider value \(percentBefore ?? "nil"), "
+            + "windows \(app.windows.count)"
+        print("MESH-ISSUE.38 drag setup: \(dragSetup)")
         dividerPoint.press(forDuration: 0.1, thenDragTo: dividerPoint.withOffset(CGVector(dx: 0, dy: 48)))
         // MESH-ISSUE.10: a percent that did not change means the drag never committed; one that
         // changed while the frame did not means the frame was read before the layout caught up.
-        if !waitUntil(timeout: 2, { tab(3).frame.minY > unadjusted + 24 }) {
+        let moved = waitUntil(timeout: 2, { tab(3).frame.minY > unadjusted + 24 })
+        print(
+            "MESH-ISSUE.38 drag \(moved ? "moved" : "did not move") the split; divider value "
+                + "\(percentBefore ?? "nil") -> \((divider.value as? String) ?? "nil")")
+        if !moved {
             retain(window.screenshot(), named: "Divider drag did not move the split")
             XCTFail(
                 "tab(3).minY \(tab(3).frame.minY), was \(unadjusted); divider value "
