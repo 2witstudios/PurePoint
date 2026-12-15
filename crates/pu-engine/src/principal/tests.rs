@@ -637,6 +637,100 @@ fn given_the_presets_should_name_only_peer_operations() {
     assert!(view.iter().any(|op| op == "attach") && !view.iter().any(|op| op == "input"));
 }
 
+/// Rev 2.8.2 ruling 10: each preset covers every request its user-facing
+/// actions send, in order, and the action one preset up is refused by the
+/// one below it.
+#[test]
+fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
+    use pu_core::mesh::policy::presets;
+    let actions: &[(&str, &str, Vec<serde_json::Value>)] = &[
+        (
+            "view",
+            "watch an agent",
+            vec![
+                json!({"type": "resolve_agent", "agent_id": "ag-1"}),
+                json!({"type": "status", "project_root": "/p"}),
+                json!({"type": "attach", "agent_id": "ag-1"}),
+                json!({"type": "logs", "agent_id": "ag-1"}),
+            ],
+        ),
+        (
+            "view",
+            "browse files",
+            vec![
+                json!({"type": "fs_list", "path": "/p"}),
+                json!({"type": "fs_read", "path": "/p/f", "max_bytes": 10}),
+            ],
+        ),
+        (
+            "control",
+            "pu send --steer",
+            vec![
+                json!({"type": "resolve_agent", "agent_id": "ag-1"}),
+                json!({"type": "conversation_submit_steered", "agent_id": "ag-1", "request_id": "r1", "text": "t"}),
+                json!({"type": "conversation_delivery", "agent_id": "ag-1", "request_id": "r1"}),
+            ],
+        ),
+        (
+            "control",
+            "type into a terminal",
+            vec![
+                json!({"type": "attach", "agent_id": "ag-1"}),
+                json!({"type": "input", "agent_id": "ag-1", "data": ""}),
+                json!({"type": "resize", "agent_id": "ag-1", "cols": 80, "rows": 24}),
+            ],
+        ),
+        (
+            "control",
+            "spawn an agent",
+            vec![json!({"type": "spawn", "project_root": "/p", "prompt": "p", "agent": "claude"})],
+        ),
+        (
+            "manage",
+            "clone a project",
+            vec![
+                json!({"type": "suggest_clone_dir", "remote_url": "u"}),
+                json!({"type": "clone_project", "request_id": "c1", "remote_url": "u", "dest_dir": "/d/r"}),
+            ],
+        ),
+        (
+            "manage",
+            "edit a file",
+            vec![json!({"type": "fs_write", "path": "/p/f", "data_base64": ""})],
+        ),
+        (
+            "manage",
+            "open a shell at home",
+            vec![json!({"type": "open_machine_home"})],
+        ),
+    ];
+    let below = |preset: &str| match preset {
+        "control" => Some("view"),
+        "manage" => Some("control"),
+        _ => None,
+    };
+    for (preset, action, requests) in actions {
+        let ops = presets::ops(preset).unwrap();
+        let ops: Vec<&str> = ops.iter().map(String::as_str).collect();
+        for sample in requests {
+            assert!(
+                ask(&ops, &request(sample.clone())).is_ok(),
+                "{preset}: {action}: {sample}"
+            );
+        }
+        if let Some(lower) = below(preset) {
+            let ops = presets::ops(lower).unwrap();
+            let ops: Vec<&str> = ops.iter().map(String::as_str).collect();
+            assert!(
+                requests
+                    .iter()
+                    .any(|sample| ask(&ops, &request(sample.clone())).is_err()),
+                "{lower} should not {action}"
+            );
+        }
+    }
+}
+
 /// Review #1: a deny naming projects refuses a request whose project this
 /// computer could not identify (fail closed).
 #[test]

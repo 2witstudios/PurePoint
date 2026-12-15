@@ -100,6 +100,9 @@ pub mod presets {
         "conversation_submit_steered",
         "conversation_steer",
         "conversation_steer_tracked",
+        // A sent or steered message's receipt: `pu send --steer` waits on it
+        // (Rev 2.8.2 ruling 10).
+        "conversation_delivery",
         "conversation_unqueue",
         "conversation_interrupt",
         "conversation_respond",
@@ -123,6 +126,8 @@ pub mod presets {
         "fs_write",
         "fs_delete",
         "git_exec",
+        // Where a clone lands, asked before `clone_project` (ruling 10).
+        "suggest_clone_dir",
         "clone_project",
         "cancel_clone",
         "publish_project",

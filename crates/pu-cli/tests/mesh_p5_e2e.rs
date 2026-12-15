@@ -530,6 +530,42 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     );
     drop((machine, status, attach, workspace));
 
+    // Rev 2.8.2 ruling 11: Manage limited to a project signs its group
+    // operations as their own unscoped grant, and says so.
+    let manage = a
+        .pu(&[
+            "mesh",
+            "grant",
+            "--from",
+            &b_id,
+            "--to",
+            &a_id,
+            "--preset",
+            "manage",
+            "--projects",
+            &project,
+        ])
+        .await;
+    assert!(manage.status.success(), "{manage:?}");
+    let said = String::from_utf8_lossy(&manage.stderr);
+    assert!(said.contains("granted without --projects"), "{said}");
+    let policy = a.send(json!({"type": "mesh_policy_get"})).await;
+    let grants = policy["envelope"]["policy"]["grants"].as_array().unwrap();
+    let groups = ["projects", "machine_home", "push_register"];
+    let has = |grant: &serde_json::Value, op: &str| {
+        grant["ops"].as_array().unwrap().iter().any(|o| o == op)
+    };
+    let scoped = grants
+        .iter()
+        .find(|g| g["projects"][0] == project.as_str() && has(g, "fs_write"))
+        .unwrap_or_else(|| panic!("a scoped Manage grant: {policy}"));
+    assert!(groups.iter().all(|op| !has(scoped, op)), "{scoped}");
+    let unscoped = grants
+        .iter()
+        .find(|g| g["projects"].is_null() && groups.iter().all(|op| has(g, op)))
+        .unwrap_or_else(|| panic!("an unscoped group grant: {policy}"));
+    assert!(!has(unscoped, "fs_write"), "{unscoped}");
+
     // With A gone, `pu` on A's virtual socket reports why and never starts
     // a daemon there (code review #7, ruling 6).
     a.stop().await;
