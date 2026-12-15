@@ -13,6 +13,9 @@
 //!   sends the whole entry as an event (no partial merges). Before its
 //!   first probe a computer's `state` is `null` ("Checking…"). A revoked
 //!   member is `revoked` without a probe.
+//! - A computer that leaves the roster, or every computer when this one
+//!   leaves the mesh, is dropped, and each subscriber gets a fresh
+//!   snapshot without it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -20,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use pu_core::mesh::reach::State;
-use pu_core::protocol::{MeshMemberError, MeshMemberState, Response};
+use pu_core::protocol::{MeshFrame, MeshMemberError, MeshMemberState, Response};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 
@@ -44,10 +47,19 @@ struct Inner {
     running: bool,
 }
 
+/// What subscribers hear.
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// One computer's whole entry, changed.
+    Entry(MeshMemberState),
+    /// Computers were dropped: send a fresh snapshot.
+    Reset,
+}
+
 /// The mesh monitor an engine keeps.
 pub struct Monitor {
     inner: Mutex<Inner>,
-    events: broadcast::Sender<MeshMemberState>,
+    events: broadcast::Sender<Change>,
 }
 
 impl Default for Monitor {
@@ -63,15 +75,30 @@ impl Default for Monitor {
 /// the subscriber out.
 pub struct Subscription {
     pub snapshot: Vec<MeshMemberState>,
-    pub events: broadcast::Receiver<MeshMemberState>,
+    pub events: broadcast::Receiver<Change>,
     monitor: Arc<Monitor>,
 }
 
 impl Subscription {
-    /// The entries now, for a subscriber that fell behind.
+    /// The entries now, for a subscriber that fell behind or whose
+    /// computers were dropped.
     pub fn resnapshot(&mut self) -> Vec<MeshMemberState> {
         self.events = self.monitor.events.subscribe();
         self.monitor.snapshot()
+    }
+
+    /// The next frame to send: an entry's event, or a fresh snapshot when
+    /// computers were dropped or this subscriber fell behind. `None` once
+    /// the monitor is gone.
+    pub async fn next(&mut self) -> Option<MeshFrame> {
+        use tokio::sync::broadcast::error::RecvError;
+        match self.events.recv().await {
+            Ok(Change::Entry(entry)) => Some(MeshFrame::Event(Box::new(entry))),
+            Ok(Change::Reset) | Err(RecvError::Lagged(_)) => Some(MeshFrame::Snapshot {
+                members: self.resnapshot(),
+            }),
+            Err(RecvError::Closed) => None,
+        }
     }
 }
 
@@ -100,6 +127,24 @@ impl Monitor {
         self.lock().entries.values().cloned().collect()
     }
 
+    /// Keep exactly the computers of `roster` (none outside a mesh), adding
+    /// the new ones unprobed. Returns whether any was dropped.
+    fn follow(inner: &mut Inner, roster: Option<&[(String, bool)]>) -> bool {
+        let before = inner.entries.len();
+        let roster = roster.unwrap_or_default();
+        inner
+            .entries
+            .retain(|id, _| roster.iter().any(|(member, _)| member == id));
+        let dropped = inner.entries.len() < before;
+        for (member, revoked) in roster {
+            inner
+                .entries
+                .entry(member.clone())
+                .or_insert_with(|| unprobed(member, *revoked));
+        }
+        dropped
+    }
+
     /// Subscribe, starting the prober if it isn't running. The snapshot
     /// lists every other roster computer, `null` until probed.
     pub fn subscribe(self: &Arc<Self>, engine: &Arc<Engine>) -> Subscription {
@@ -108,16 +153,10 @@ impl Monitor {
             let mut inner = self.lock();
             inner.subscribers += 1;
             inner.idle_since = None;
-            if let Some(roster) = &roster {
-                inner
-                    .entries
-                    .retain(|id, _| roster.iter().any(|(m, _)| m == id));
-                for (member, revoked) in roster {
-                    inner
-                        .entries
-                        .entry(member.clone())
-                        .or_insert_with(|| unprobed(member, *revoked));
-                }
+            // Subscribers already open hear of a dropped computer; this one
+            // listens only after, and its snapshot is fresh.
+            if Self::follow(&mut inner, roster.as_deref()) {
+                let _ = self.events.send(Change::Reset);
             }
             !std::mem::replace(&mut inner.running, true)
         };
@@ -149,7 +188,7 @@ impl Monitor {
             return;
         }
         inner.entries.insert(entry.member_id.clone(), entry.clone());
-        let _ = self.events.send(entry);
+        let _ = self.events.send(Change::Entry(entry));
     }
 
     /// Whether the prober should stop: nobody has watched for
@@ -228,21 +267,13 @@ async fn run(monitor: Arc<Monitor>, engine: Weak<Engine>) {
 
 /// Probe every roster computer once.
 async fn round(monitor: &Arc<Monitor>, engine: &Arc<Engine>) {
-    let Some(roster) = roster(engine) else {
+    let roster = roster(engine);
+    if Monitor::follow(&mut monitor.lock(), roster.as_deref()) {
+        let _ = monitor.events.send(Change::Reset);
+    }
+    let Some(roster) = roster else {
         return;
     };
-    {
-        let mut inner = monitor.lock();
-        inner
-            .entries
-            .retain(|id, _| roster.iter().any(|(member, _)| member == id));
-        for (member, revoked) in &roster {
-            inner
-                .entries
-                .entry(member.clone())
-                .or_insert_with(|| unprobed(member, *revoked));
-        }
-    }
     let presence = engine.mesh_presence_now();
     futures_util::stream::iter(roster)
         .map(|(member, revoked)| {

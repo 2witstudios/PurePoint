@@ -32,8 +32,9 @@ async fn listen(computer: &MeshComputer, caller: &MeshComputer) -> Listener {
 async fn event_for(subscription: &mut Subscription, member: &str) -> MeshMemberState {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let entry = subscription.events.recv().await.unwrap();
-            if entry.member_id == member {
+            if let Change::Entry(entry) = subscription.events.recv().await.unwrap()
+                && entry.member_id == member
+            {
                 return entry;
             }
         }
@@ -159,4 +160,68 @@ pub(super) fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64
+}
+
+/// The next snapshot frame, skipping events.
+async fn next_snapshot(subscription: &mut Subscription) -> Vec<MeshMemberState> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(pu_core::protocol::MeshFrame::Snapshot { members }) =
+                subscription.next().await
+            {
+                return members;
+            }
+        }
+    })
+    .await
+    .expect("no fresh snapshot")
+}
+
+/// Code review #2 on #545: a computer revoked out of the roster, and every
+/// computer when this one leaves, is dropped from Devices with a fresh
+/// snapshot, never left as it last was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_computer_leaving_the_roster_should_send_a_snapshot_without_it() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    b.engine
+        .apply_mesh_policy(&a.store.envelope().unwrap().unwrap())
+        .await
+        .unwrap();
+    let mut subscription = b.engine.subscribe_mesh();
+    let ids = |members: &[MeshMemberState]| {
+        let mut ids: Vec<String> = members.iter().map(|m| m.member_id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![a.member_id.clone(), c.member_id.clone()];
+    both.sort();
+    assert_eq!(ids(&subscription.snapshot), both);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let (envelope, _) = a.store.revoke(&c.member_id, "lost", now).unwrap();
+    b.engine.apply_mesh_policy(&envelope).await.unwrap();
+    // A revocation takes C out of the roster.
+    let members = next_snapshot(&mut subscription).await;
+    assert_eq!(ids(&members), vec![a.member_id.clone()], "{members:?}");
+
+    let left = b
+        .engine
+        .handle_request(pu_core::protocol::Request::MeshLeave { forget_root: false })
+        .await;
+    assert!(
+        matches!(left, pu_core::protocol::Response::MeshResult { .. }),
+        "{left:?}"
+    );
+    loop {
+        let members = next_snapshot(&mut subscription).await;
+        if members.is_empty() {
+            break;
+        }
+    }
+    assert!(b.engine.subscribe_mesh().snapshot.is_empty());
 }

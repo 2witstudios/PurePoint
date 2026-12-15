@@ -1067,7 +1067,6 @@ pub(super) async fn handle_mesh_stream(
     engine: &Arc<Engine>,
 ) -> bool {
     use pu_core::protocol::MeshFrame;
-    use tokio::sync::broadcast::error::RecvError;
 
     async fn send(writer: &mut IpcWriter, frame: &MeshFrame) -> std::io::Result<()> {
         let mut json = serde_json::to_vec(frame)
@@ -1086,14 +1085,8 @@ pub(super) async fn handle_mesh_stream(
     }
     loop {
         tokio::select! {
-            event = subscription.events.recv() => {
-                let frame = match event {
-                    Ok(entry) => MeshFrame::Event(Box::new(entry)),
-                    Err(RecvError::Lagged(_)) => MeshFrame::Snapshot {
-                        members: subscription.resnapshot(),
-                    },
-                    Err(RecvError::Closed) => return false,
-                };
+            frame = subscription.next() => {
+                let Some(frame) = frame else { return false };
                 if send(writer, &frame).await.is_err() {
                     return false;
                 }
