@@ -266,27 +266,67 @@ pub(crate) fn is_too_broad_project_root(project_root: &Path, home: Option<&Path>
     }
     home.is_some_and(|home| {
         let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
-        home.starts_with(&root) || home.ancestors().any(|ancestor| same_dir(ancestor, &root))
+        home.starts_with(&root)
     })
 }
 
-/// Whether `a` and `b` are the same existing directory: the same path, or on
-/// Unix the same device and inode. A canonical path is not unique on macOS:
-/// a firmlink names a folder twice (`/System/Volumes/Data/Users/me` is
-/// `/Users/me`) and `realpath` keeps either name, so `$HOME` is recognised
-/// by identity, not only by its spelling (MESH-ISSUE.67).
-fn same_dir(a: &Path, b: &Path) -> bool {
-    if a == b {
+/// [`is_too_broad_project_root`], with `$HOME` and its ancestors also
+/// recognised under another name (see [`same_dir`]). For the peer checks
+/// only (ruling 9): it opens each ancestor of `$HOME`, which the per-request
+/// scope check must not pay for (MESH-ISSUE.52).
+fn is_home_or_above(root: &Path, home: Option<&Path>) -> bool {
+    if is_too_broad_project_root(root, home) {
         return true;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
-            return a.dev() == b.dev() && a.ino() == b.ino();
-        }
-    }
-    false
+    let Some(home) = home else {
+        return false;
+    };
+    let home = home.canonical().unwrap_or_else(|_| home.to_path_buf());
+    home.ancestors().any(|ancestor| same_dir(ancestor, root))
+}
+
+/// Whether `a` and `b` are the same existing directory: the same path, or
+/// the same file by identity (Unix: device and inode; Windows: volume serial
+/// and file index). A canonical path is not unique: on macOS a firmlink
+/// names a folder twice (`/System/Volumes/Data/Users/me` is `/Users/me`) and
+/// `realpath` keeps either name; on Windows an administrative share
+/// (`\\localhost\C$\Users\me`) reaches the profile by a path the drive
+/// letter's never matches. So `$HOME` is recognised by identity, not only by
+/// its spelling (MESH-ISSUE.67).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((file_id(a), file_id(b)), (Some(a), Some(b)) if a == b)
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(path: &Path) -> Option<(u32, u32, u32)> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+    };
+    // No access asked for: only the identity is read. Backup semantics opens
+    // a directory.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    // SAFETY: the struct is plain integers, for which all zeroes is valid.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is an open handle and `info` outlives the call.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    (ok != 0).then_some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
 }
 
 /// Whether `path` lies in one of `$HOME`'s dot-directories (`~/.ssh`,
@@ -315,7 +355,7 @@ fn in_hidden_home_dir(path: &Path, home: Option<&Path>) -> bool {
 /// following it would open that directory (MESH-ISSUE.57, ruling 9).
 fn project_fs_root(root: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let canonical = root.canonical().ok()?;
-    if is_too_broad_project_root(&canonical, home) {
+    if is_home_or_above(&canonical, home) {
         return None;
     }
     if in_hidden_home_dir(&canonical, home) && !in_hidden_home_dir(root, home) {
@@ -352,7 +392,7 @@ pub(crate) fn peer_placement(
     let Ok(resolved) = resolve_existing_prefix(input) else {
         return PeerPlacement::Never;
     };
-    if is_too_broad_project_root(&resolved, home) {
+    if is_home_or_above(&resolved, home) {
         return PeerPlacement::Never;
     }
     if in_hidden_home_dir(&resolved, home) {
@@ -362,7 +402,7 @@ pub(crate) fn peer_placement(
         .iter()
         .filter_map(|project| Path::new(project).canonical().ok())
         .filter_map(|project| project.parent().map(Path::to_path_buf))
-        .filter(|parent| !is_too_broad_project_root(parent, home))
+        .filter(|parent| !is_home_or_above(parent, home))
         .any(|parent| resolved != parent && resolved.starts_with(&parent));
     if beside {
         PeerPlacement::BesideAProject
