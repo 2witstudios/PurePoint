@@ -500,6 +500,37 @@ pub fn state(manager: Manager) -> String {
     }
 }
 
+/// Refuse a headless install run as anyone but the user the hub runs as
+/// (review of MESH-HEADLESS): root or `sudo` would write root-owned files
+/// into the user's home and could start a root daemon over its `~/.pu`; on
+/// Windows, an elevated prompt for another account (over-the-shoulder UAC)
+/// would register the task as that account.
+pub fn refuse_other_user() -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if let Some(why) = unix_refusal(euid, std::env::var_os("SUDO_USER").is_some()) {
+            return Err(CliError::Other(why.into()));
+        }
+    }
+    #[cfg(windows)]
+    task::refuse_other_user()?;
+    Ok(())
+}
+
+/// Why a headless install as `euid`, under `sudo` or not, is refused.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn unix_refusal(euid: u32, sudo: bool) -> Option<&'static str> {
+    if euid == 0 {
+        Some("run this as the user the hub runs as, not as root")
+    } else if sudo {
+        Some("run this as the user the hub runs as, not through sudo")
+    } else {
+        None
+    }
+}
+
 /// Install `manager` for a headless computer (MESH-HEADLESS): the daemon
 /// must start at boot with nobody logged in and restart after a crash.
 /// Linux turns lingering on (refusing when it can't: the unit would stop at
@@ -667,12 +698,100 @@ pub(crate) mod task {
             .unwrap_or_else(|| "registered".into())
     }
 
-    fn user() -> String {
-        match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-            (Ok(domain), Ok(name)) if !domain.is_empty() => format!("{domain}\\{name}"),
-            (_, Ok(name)) => name,
-            _ => String::new(),
+    /// The domain and name of the user logged on to this window station's
+    /// session: the task runs as them.
+    fn session_user() -> Result<(String, String), CliError> {
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_INFO_CLASS, WTSDomainName,
+            WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
+        };
+        fn query(class: WTS_INFO_CLASS) -> Option<String> {
+            let mut buffer: *mut u16 = std::ptr::null_mut();
+            let mut bytes = 0u32;
+            // SAFETY: the out pointers are valid; the buffer is freed below.
+            let ok = unsafe {
+                WTSQuerySessionInformationW(
+                    WTS_CURRENT_SERVER_HANDLE,
+                    WTS_CURRENT_SESSION,
+                    class,
+                    &mut buffer,
+                    &mut bytes,
+                )
+            };
+            if ok == 0 || buffer.is_null() {
+                return None;
+            }
+            let len = (bytes as usize / 2).saturating_sub(1);
+            // SAFETY: the API returned `bytes` bytes of UTF-16, NUL included.
+            let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(buffer, len) });
+            // SAFETY: allocated by WTSQuerySessionInformationW.
+            unsafe { WTSFreeMemory(buffer.cast()) };
+            Some(text.trim_end_matches('\0').to_string())
         }
+        match (query(WTSDomainName), query(WTSUserName)) {
+            (Some(domain), Some(name)) if !name.is_empty() => Ok((domain, name)),
+            _ => Err(CliError::Other(
+                "can't tell who is logged on to this session: run this from the hub user's own desktop session".into(),
+            )),
+        }
+    }
+
+    /// The account this process runs as, from its token (not the
+    /// environment, which an elevated prompt for another account changes).
+    fn token_user() -> Result<(String, String), CliError> {
+        use windows_sys::Win32::Security::{LookupAccountSidW, SID_NAME_USE};
+        let sid = pu_core::win_security::current_user_sid()
+            .map_err(|e| CliError::Other(format!("can't read this process's user: {e}")))?;
+        let mut name = vec![0u16; 256];
+        let mut domain = vec![0u16; 256];
+        let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+        let mut kind: SID_NAME_USE = 0;
+        // SAFETY: the buffers hold the lengths passed; the SID outlives the call.
+        let ok = unsafe {
+            LookupAccountSidW(
+                std::ptr::null(),
+                sid.as_psid(),
+                name.as_mut_ptr(),
+                &mut name_len,
+                domain.as_mut_ptr(),
+                &mut domain_len,
+                &mut kind,
+            )
+        };
+        if ok == 0 {
+            return Err(CliError::Other(format!(
+                "can't name this process's user: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok((
+            String::from_utf16_lossy(&domain[..domain_len as usize]),
+            String::from_utf16_lossy(&name[..name_len as usize]),
+        ))
+    }
+
+    /// Refuse when this (elevated) process runs as another account than
+    /// the session's user: the task would run as the wrong account.
+    pub(crate) fn refuse_other_user() -> Result<(), CliError> {
+        let (session_domain, session_name) = session_user()?;
+        let (token_domain, token_name) = token_user()?;
+        if !session_name.eq_ignore_ascii_case(&token_name)
+            || !session_domain.eq_ignore_ascii_case(&token_domain)
+        {
+            return Err(CliError::Other(format!(
+                "this prompt runs as {token_domain}\\{token_name}, but {session_domain}\\{session_name} is logged on: run it elevated as {session_name} itself (an administrator account), so the hub runs as that user"
+            )));
+        }
+        Ok(())
+    }
+
+    fn user() -> Result<String, CliError> {
+        let (domain, name) = session_user()?;
+        Ok(if domain.is_empty() {
+            name
+        } else {
+            format!("{domain}\\{name}")
+        })
     }
 
     pub(crate) fn install(
@@ -683,7 +802,7 @@ pub(crate) mod task {
         let pu = std::env::current_exe()
             .and_then(|exe| pu_core::canon::canonicalize(&exe))
             .map_err(|e| CliError::Other(format!("can't find pu itself: {e}")))?;
-        let xml = super::task_xml(&strip(&pu), &strip(engine), &strip(socket), &user());
+        let xml = super::task_xml(&strip(&pu), &strip(engine), &strip(socket), &user()?);
         let file = std::env::temp_dir().join(format!("pu-engine-task-{}.xml", std::process::id()));
         // schtasks reads the XML as UTF-16 with a byte-order mark.
         let mut bytes = vec![0xFF, 0xFE];
@@ -940,6 +1059,16 @@ pub(crate) mod run_key {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of MESH-HEADLESS: a headless install as root or through sudo
+    /// is refused; as the user itself it goes ahead.
+    #[test]
+    fn given_root_or_sudo_should_refuse_a_headless_install() {
+        assert!(unix_refusal(0, false).is_some_and(|why| why.contains("root")));
+        assert!(unix_refusal(0, true).is_some_and(|why| why.contains("root")));
+        assert!(unix_refusal(501, true).is_some_and(|why| why.contains("sudo")));
+        assert_eq!(unix_refusal(501, false), None);
+    }
 
     #[test]
     fn given_paths_with_specials_should_quote_systemd_unit() {

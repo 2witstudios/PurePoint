@@ -36,8 +36,9 @@ pub mod wake;
 pub struct Identity {
     pub trust: verify::Trust,
     pub me: edge::Credentials,
-    /// The policy version in force, for the hello (C22).
-    pub policy_version: u64,
+    /// Where the policy in force stands, for the hello (C22,
+    /// MESH-ISSUE.23).
+    pub policy: pu_core::mesh::policy::Rank,
 }
 
 /// What a session presents, cached by the engine: the identity, its TLS

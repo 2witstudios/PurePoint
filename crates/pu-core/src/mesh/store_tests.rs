@@ -399,6 +399,52 @@ fn given_an_admin_should_revoke_it_only_with_the_paper_key() {
     assert!(error.to_string().contains("only admin"), "{error}");
 }
 
+/// MESH-ISSUE.23 review 1: an admin that signs a policy at the largest
+/// version JCS allows can't outlive its revocation. Nowhere applies it over
+/// a lower version (the step cap), and even where it is held the paper-key
+/// revoke of its signer starts the new epoch at version 1, so it signs.
+#[test]
+fn given_a_policy_at_the_largest_version_should_still_let_the_paper_key_revoke_its_signer() {
+    let (admin, rogue, paper) = mesh();
+    rogue.store.recover(&paper, now()).unwrap();
+    admin
+        .store
+        .apply(&rogue.store.envelope().unwrap().unwrap())
+        .unwrap();
+    let rogue_id = rogue.store.own_member(now()).unwrap().unwrap().member_id;
+    let mut exhausted = rogue.store.policy().unwrap().unwrap().next(now());
+    exhausted.version = crate::mesh::jcs::MAX_SAFE_INTEGER;
+    let exhausted = rogue.store.sign(&exhausted).unwrap();
+    let error = admin.store.apply(&exhausted).unwrap_err();
+    assert!(error.to_string().contains("too far"), "{error}");
+
+    // Held anyway (a computer whose first policy it was).
+    admin.store.write_envelope(&exhausted).unwrap();
+    let (envelope, _) = admin
+        .store
+        .revoke(&rogue_id, "compromised", Some(&paper), now())
+        .unwrap();
+    let policy = envelope
+        .verify(
+            &admin.store.pinned_root().unwrap().unwrap(),
+            &policy_mesh(&envelope),
+        )
+        .unwrap();
+    assert_eq!(
+        policy.rank(),
+        crate::mesh::policy::Rank {
+            admin_epoch: 3,
+            version: 1
+        }
+    );
+    assert!(policy.member(&rogue_id).is_none());
+    rogue.store.apply(&envelope).unwrap();
+}
+
+fn policy_mesh(envelope: &crate::mesh::policy::Envelope) -> String {
+    envelope.policy["mesh_id"].as_str().unwrap().to_string()
+}
+
 #[test]
 fn given_names_should_be_unique_and_refuse_an_ambiguous_revoke() {
     let (admin, member, _) = mesh();

@@ -29,11 +29,16 @@ const CALL_DEADLINE: Duration = Duration::from_secs(30);
 const UPDATE_DEADLINE: Duration = Duration::from_secs(600);
 /// The reply goes out before the restart starts.
 const RESTART_AFTER: Duration = Duration::from_millis(300);
-/// Where the release installers are published (the existing update path).
-const INSTALL_SH: &str =
-    "https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/install.sh";
-const INSTALL_PS1: &str =
-    "https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/install.ps1";
+/// The release installer `script` (`install.sh` or `install.ps1`) as it is
+/// in the release tagged `version`: the one being installed when an admin
+/// names it, else the running one's. Never `main`'s, whose copy carries the
+/// public key the archive is checked against and isn't pinned to any
+/// release (review of MESH-ADMIN).
+fn installer_url(script: &str, version: Option<&str>) -> String {
+    let tag = version.unwrap_or(pu_core::VERSION);
+    let tag = tag.strip_prefix('v').unwrap_or(tag);
+    format!("https://raw.githubusercontent.com/2witstudios/PurePoint/v{tag}/scripts/{script}")
+}
 
 /// A restart asked for (C51): the server stops as on `Shutdown`, then main
 /// starts the daemon again.
@@ -419,12 +424,15 @@ fn update_command(version: Option<&str>) -> Result<tokio::process::Command, Stri
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            &format!("irm {INSTALL_PS1} | iex"),
+            &format!("irm {} | iex", installer_url("install.ps1", version)),
         ]);
         command
     } else {
         let mut command = tokio::process::Command::new("sh");
-        command.args(["-c", &format!("curl -fsSL {INSTALL_SH} | sh")]);
+        command.args([
+            "-c",
+            &format!("curl -fsSL {} | sh", installer_url("install.sh", version)),
+        ]);
         command
     };
     command.env("PU_INSTALL_DIR", &dir);

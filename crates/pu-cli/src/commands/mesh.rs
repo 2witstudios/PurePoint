@@ -767,6 +767,7 @@ async fn install_headless(socket: &Path) -> Result<(), CliError> {
             "a headless hub runs on the default socket (~/.pu/daemon.sock); drop --socket".into(),
         ));
     }
+    crate::service::refuse_other_user()?;
     let manager = crate::service::Manager::headless()
         .ok_or_else(|| CliError::Other("no supported service manager on this platform".into()))?;
     let engine = crate::commands::daemon::service_engine()?;

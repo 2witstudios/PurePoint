@@ -298,7 +298,7 @@ pub fn session_line(
     id: &str,
     cert: &MemberCert,
     computer: &str,
-    policy_version: u64,
+    policy: pu_core::mesh::policy::Rank,
     address: SocketAddr,
     via_hub: Option<&str>,
 ) -> String {
@@ -309,7 +309,10 @@ pub fn session_line(
         "mesh_id": cert.mesh_id,
         "computer": computer,
         "cert_serial": cert.serial,
-        "policy_version": policy_version,
+        // A device compares (admin_epoch, policy_version) with its own to
+        // decide whether to fetch the policy (MESH-ISSUE.23).
+        "admin_epoch": policy.admin_epoch,
+        "policy_version": policy.version,
         "address": address.to_string(),
     });
     if let Some(hub) = via_hub {
@@ -393,7 +396,7 @@ where
         &open.id,
         cert,
         &computer,
-        engine.mesh_policy_version().unwrap_or(0),
+        engine.mesh_policy_rank(),
         address,
         via_hub.as_deref(),
     );

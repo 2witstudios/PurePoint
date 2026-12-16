@@ -65,3 +65,23 @@ async fn given_a_wake_outside_a_mesh_should_refuse_it() {
         "{answer:?}"
     );
 }
+
+/// Review of MESH-ADMIN: the installer comes from the release being
+/// installed, or the running one, never from `main`.
+#[test]
+fn given_an_update_should_fetch_the_installer_of_a_release_tag() {
+    assert_eq!(
+        super::installer_url("install.sh", Some("1.4.0")),
+        "https://raw.githubusercontent.com/2witstudios/PurePoint/v1.4.0/scripts/install.sh"
+    );
+    assert_eq!(
+        super::installer_url("install.ps1", Some("v1.4.0")),
+        "https://raw.githubusercontent.com/2witstudios/PurePoint/v1.4.0/scripts/install.ps1"
+    );
+    let running = super::installer_url("install.sh", None);
+    assert!(
+        running.contains(&format!("/v{}/", pu_core::VERSION.trim_start_matches('v'))),
+        "{running}"
+    );
+    assert!(!running.contains("/main/"), "{running}");
+}

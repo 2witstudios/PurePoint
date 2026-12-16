@@ -637,8 +637,17 @@ async fn given_a_parked_connection_whose_bridge_went_should_use_the_next() {
 fn given_a_hub_should_name_it_in_the_session_line() {
     let (bound, _close) = bound("d-a");
     let address: SocketAddr = "10.0.0.2:4433".parse().unwrap();
-    let line =
-        crate::mesh::device::session_line("ab", &bound.cert, "m-me", 7, address, Some("m-hub"));
+    let line = crate::mesh::device::session_line(
+        "ab",
+        &bound.cert,
+        "m-me",
+        pu_core::mesh::policy::Rank {
+            admin_epoch: 2,
+            version: 7,
+        },
+        address,
+        Some("m-hub"),
+    );
     assert!(line.ends_with('\n'));
     let line: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
@@ -650,6 +659,7 @@ fn given_a_hub_should_name_it_in_the_session_line() {
             "mesh_id": "x-test",
             "computer": "m-me",
             "cert_serial": "01",
+            "admin_epoch": 2,
             "policy_version": 7,
             "address": "10.0.0.2:4433",
             "via_hub": "m-hub",

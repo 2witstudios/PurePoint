@@ -29,6 +29,30 @@ use crate::identity::{MachineIdentity, p256_point};
 pub const FORMAT: u32 = 2;
 pub const ALG: &str = "ES256";
 
+/// How far one policy may move the version past the one it replaces in the
+/// same admin epoch, and the most a new epoch may start at: no admin can
+/// push the count to where the next policy can't be signed (JCS caps it at
+/// 2^53 − 1), so the recovery key's epoch bump always stays possible
+/// (MESH-ISSUE.23).
+pub const MAX_VERSION_STEP: u64 = 1 << 20;
+
+/// Where a policy stands in the order policies supersede each other: the
+/// admin epoch, then the version (MESH-ISSUE.23). Every exchange that
+/// decides which side holds the newer policy compares this.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct Rank {
+    pub admin_epoch: u64,
+    pub version: u64,
+}
+
+impl std::fmt::Display for Rank {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "e{}v{}", self.admin_epoch, self.version)
+    }
+}
+
 /// What every computer may do on every other: read-only metadata and
 /// transcripts, never input or a change. A new mesh signs all of them into
 /// its first policy, so an admin can narrow any of them by re-signing.
@@ -454,8 +478,19 @@ impl Policy {
         })
     }
 
-    /// Mark exactly the admin set's members as admins in the roster.
+    pub fn rank(&self) -> Rank {
+        Rank {
+            admin_epoch: self.admin_epoch,
+            version: self.version,
+        }
+    }
+
+    /// Mark exactly the admin set's members as admins in the roster. A new
+    /// epoch starts its versions again at 1.
     pub fn set_admins(&mut self, set: &AdminSet) {
+        if set.epoch != self.admin_epoch {
+            self.version = 1;
+        }
         self.admin_epoch = set.epoch;
         for member in &mut self.members {
             member.admin = set.contains(&member.id);
@@ -550,12 +585,37 @@ impl Envelope {
                 "the roster's admins are not the admin set's".into(),
             ));
         }
+        // Only the recovery key removes an admin (a new set without it): no
+        // admin may lock another out by revoking it.
+        let admin_serials: std::collections::BTreeSet<&str> = policy
+            .members
+            .iter()
+            .filter(|member| member.admin)
+            .map(|member| member.cert_serial.as_str())
+            .collect();
+        if policy.revoked.iter().any(|revoked| {
+            revoked
+                .id
+                .as_deref()
+                .is_some_and(|id| set_admins.contains(id))
+                || revoked
+                    .cert_serial
+                    .as_deref()
+                    .is_some_and(|serial| admin_serials.contains(serial))
+        }) {
+            return Err(MeshError::Policy(
+                "the policy revokes an admin: removing one takes the recovery key".into(),
+            ));
+        }
         Ok(policy)
     }
 
-    /// [`Self::verify`], newer than `cached` (a rollback is refused) and
-    /// keeping every revocation `cached` has: revocations only grow, so a
-    /// policy an admin signed from a stale copy cannot undo one.
+    /// [`Self::verify`], newer than `cached` by [`Rank`] (a rollback is
+    /// refused). A newer epoch starts at most at [`MAX_VERSION_STEP`];
+    /// within an epoch the version rises by at most that, the admin set is
+    /// the cached one, and every revocation `cached` has stays: revocations
+    /// only grow, so a policy an admin signed from a stale copy cannot undo
+    /// one.
     pub fn verify_newer(
         &self,
         root_der: &[u8],
@@ -573,12 +633,40 @@ impl Envelope {
             )));
         }
         if policy.admin_epoch > cached.admin_epoch {
+            if policy.version > MAX_VERSION_STEP {
+                return Err(MeshError::Policy(format!(
+                    "admin set {} starts at version {}: a new set starts at 1",
+                    policy.admin_epoch, policy.version
+                )));
+            }
             return Ok(policy);
         }
         if policy.version <= cached.version {
             return Err(MeshError::Policy(format!(
                 "version {} is not newer than {}: rollback refused",
                 policy.version, cached.version
+            )));
+        }
+        if policy.version - cached.version > MAX_VERSION_STEP {
+            return Err(MeshError::Policy(format!(
+                "version {} jumps too far past {}",
+                policy.version, cached.version
+            )));
+        }
+        // One epoch, one admin set: two recovery-key changes made from the
+        // same stale copy can't replace each other by version.
+        let admins = |policy: &Policy| -> std::collections::BTreeSet<String> {
+            policy
+                .members
+                .iter()
+                .filter(|member| member.admin)
+                .map(|member| member.id.clone())
+                .collect()
+        };
+        if admins(&policy) != admins(cached) {
+            return Err(MeshError::Policy(format!(
+                "admin set {} differs from the one this computer holds: pull the newest policy first",
+                policy.admin_epoch
             )));
         }
         if !cached.revoked.iter().all(|r| policy.revoked.contains(r)) {

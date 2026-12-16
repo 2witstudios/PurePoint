@@ -921,3 +921,86 @@ fn given_a_new_admin_epoch_should_supersede_the_old_one() {
         .unwrap_err();
     assert!(error.to_string().contains("rollback"), "{error}");
 }
+
+/// MESH-ISSUE.23 review 1: no admin can push the version to where the next
+/// policy can't be signed. Within an epoch a policy moves the count by at
+/// most MAX_VERSION_STEP, and a new epoch starts again at 1.
+#[test]
+fn given_a_version_past_the_step_should_refuse_it_and_a_new_epoch_restart_the_count() {
+    let mesh = signer();
+    let cached = mesh.policy();
+    let mut far = cached.clone();
+    far.version = cached.version + MAX_VERSION_STEP + 1;
+    let error = mesh
+        .envelope(&far)
+        .unwrap()
+        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&cached))
+        .unwrap_err();
+    assert!(error.to_string().contains("too far"), "{error}");
+    far.version = cached.version + MAX_VERSION_STEP;
+    assert!(
+        mesh.envelope(&far)
+            .unwrap()
+            .verify_newer(mesh.der(), mesh.mesh_id(), Some(&cached))
+            .is_ok()
+    );
+
+    let mut set = mesh.admins.unverified().unwrap();
+    set.epoch = 2;
+    let admins = set.sign(mesh.root.recovery().unwrap()).unwrap();
+    let mut next = far.clone();
+    next.version = 9_000;
+    next.set_admins(&set);
+    assert_eq!(
+        next.rank(),
+        Rank {
+            admin_epoch: 2,
+            version: 1
+        }
+    );
+    next.version = MAX_VERSION_STEP + 1;
+    let error = next
+        .sign(mesh.key.as_ref(), &admins)
+        .unwrap()
+        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&far))
+        .unwrap_err();
+    assert!(error.to_string().contains("starts at"), "{error}");
+}
+
+/// MESH-ISSUE.23 review 2: one epoch has one admin set, so a policy from
+/// another recovery-key change made from the same stale copy is refused.
+#[test]
+fn given_another_admin_set_in_the_same_epoch_should_refuse_it() {
+    let mesh = signer();
+    let mut cached = mesh.policy();
+    cached.members[1].admin = true;
+    let error = mesh
+        .envelope(&mesh.policy().next(200))
+        .unwrap()
+        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&cached))
+        .unwrap_err();
+    assert!(error.to_string().contains("pull the newest"), "{error}");
+}
+
+/// MESH-ISSUE.23 review 4: only the recovery key removes an admin, so a
+/// policy revoking a member of its admin set, by ID or by certificate, is
+/// refused whoever signed it.
+#[test]
+fn given_a_policy_revoking_an_admin_should_refuse_it() {
+    let mesh = signer();
+    for (id, serial) in [(Some(mesh.admin()), None), (None, Some("01".to_string()))] {
+        let mut policy = mesh.policy();
+        policy.revoked.push(Revoked {
+            id,
+            cert_serial: serial,
+            at: 5,
+            reason: "locked out".into(),
+        });
+        let error = mesh
+            .envelope(&policy)
+            .unwrap()
+            .verify(mesh.der(), mesh.mesh_id())
+            .unwrap_err();
+        assert!(error.to_string().contains("revokes an admin"), "{error}");
+    }
+}

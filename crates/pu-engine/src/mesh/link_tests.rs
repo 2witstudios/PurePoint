@@ -1073,3 +1073,76 @@ async fn given_wake_targets_on_a_presence_update_should_keep_only_valid_ones() {
         .unwrap();
     assert_eq!(entry.wake, kept);
 }
+
+/// MESH-ISSUE.23 review 2: a new admin epoch starts again at version 1,
+/// below the hub's version, and still spreads: every exchange ranks by
+/// (admin_epoch, version). A recovery-key change made while the hub says it
+/// holds something newer is refused until this computer has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_hub() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let hub_address = listen(&hub).await;
+    set_hub(&hub, &hub, hub_address, &[&a]).await;
+    start_link(&a);
+    until("a links", || a.engine.mesh_link().linked().is_some()).await;
+    for op in ["kill", "spawn", "input"] {
+        let granted = hub
+            .engine
+            .handle_request(Request::MeshGrant {
+                grant: pu_core::mesh::policy::Grant {
+                    from: a.member_id.clone(),
+                    to: hub.member_id.clone(),
+                    ops: vec![op.into()],
+                    projects: None,
+                    expires_at: None,
+                },
+            })
+            .await;
+        assert!(
+            matches!(granted, Response::MeshPolicyResult { .. }),
+            "{granted:?}"
+        );
+    }
+    until("a has the grants", || {
+        a.engine.mesh_policy_rank() == hub.engine.mesh_policy_rank()
+    })
+    .await;
+    assert!(version(&hub) > 1);
+
+    // A says the hub holds a newer epoch than it can get: refused.
+    a.engine.mesh_link().heard(pu_core::mesh::policy::Rank {
+        admin_epoch: 9,
+        version: 1,
+    });
+    let recover = || Request::MeshRecover {
+        recovery_key: hub.paper.clone().unwrap(),
+    };
+    let refused = a.engine.handle_request(recover()).await;
+    assert!(
+        matches!(&refused, Response::Error { message, .. } if message.contains("newer policy")),
+        "{refused:?}"
+    );
+
+    // Caught up (a fresh link), A becomes an admin in epoch 2 at version 1,
+    // and the hub, at a higher version of epoch 1, takes it.
+    a.engine.mesh_link().down();
+    a.engine.mesh_link().up(
+        &hub.member_id,
+        hub_address,
+        [0; 32],
+        tokio::sync::mpsc::channel(1).0,
+        a.engine.mesh_policy_rank(),
+    );
+    let recovered = a.engine.handle_request(recover()).await;
+    assert!(
+        matches!(recovered, Response::MeshResult { .. }),
+        "{recovered:?}"
+    );
+    let rank = a.engine.mesh_policy_rank();
+    assert_eq!((rank.admin_epoch, rank.version), (2, 1));
+    until("the hub has epoch 2", || {
+        hub.engine.mesh_policy_rank() == rank
+    })
+    .await;
+}

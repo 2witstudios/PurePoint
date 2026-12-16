@@ -224,6 +224,42 @@ impl Engine {
         self.mesh_policy().map(|policy| policy.version)
     }
 
+    /// Before a recovery-key change (a new admin epoch), hold the newest
+    /// policy the hub has: an epoch made from a stale copy would win over,
+    /// and drop, everything signed since (MESH-ISSUE.23). With a link up,
+    /// ask the hub and wait a few seconds; still behind, refuse. Without a
+    /// link (no hub, or it is down: the case recovery is for) go ahead.
+    async fn catch_up_with_hub(&self) -> Result<(), Box<Response>> {
+        let Some(hub) = self.mesh_link().hub_rank() else {
+            return Ok(());
+        };
+        if self.mesh_policy_rank() >= hub {
+            return Ok(());
+        }
+        let _ = self.mesh_link().send(crate::mesh::link::Control::PolicyGet);
+        let deadline = tokio::time::Instant::now() + CATCH_UP;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if self.mesh_policy_rank() >= hub {
+                return Ok(());
+            }
+        }
+        Err(Box::new(mesh_error(MeshError::Policy(format!(
+            "the hub holds a newer policy ({hub}) than this computer ({}): \
+             wait for it to arrive, then try again",
+            self.mesh_policy_rank()
+        )))))
+    }
+
+    /// Where the policy in force stands in the order policies supersede
+    /// each other (MESH-ISSUE.23): what every exchange of policies compares.
+    /// The zero rank when there is none.
+    pub(crate) fn mesh_policy_rank(&self) -> pu_core::mesh::policy::Rank {
+        self.mesh_policy()
+            .map(|policy| policy.rank())
+            .unwrap_or_default()
+    }
+
     /// Start the mesh listener if this computer is in a mesh (daemon start;
     /// create and join start it too, leave stops it).
     pub fn start_mesh_edge(self: &Arc<Self>) {
@@ -997,7 +1033,7 @@ impl Engine {
                     member_id: me.member_id,
                     key: self.member_key()?,
                 },
-                policy_version: policy.version,
+                policy: policy.rank(),
             },
             me.expires_at,
             Arc::new(policy),
@@ -1688,6 +1724,9 @@ impl Engine {
                 reason,
                 recovery_key,
             } => {
+                if recovery_key.is_some() {
+                    self.catch_up_with_hub().await?;
+                }
                 let (envelope, revoked) = store
                     .revoke(
                         &member,
@@ -1703,6 +1742,7 @@ impl Engine {
                 policy_result(envelope, ids)?
             }
             Request::MeshRecover { recovery_key } => {
+                self.catch_up_with_hub().await?;
                 let key = self.member_key()?;
                 store.recover(&recovery_key, now).map_err(mesh_error)?;
                 Response::MeshResult {
@@ -2011,6 +2051,9 @@ fn self_accepting(engine: &Arc<Engine>) -> Arc<crate::mesh::edge::Accepting> {
 }
 
 /// The version an envelope's policy carries (for messages).
+/// How long a recovery-key change waits for the hub's newer policy.
+const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn policy_version_of(envelope: &Envelope) -> u64 {
     envelope.policy["version"].as_u64().unwrap_or(0)
 }

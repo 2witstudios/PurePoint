@@ -57,6 +57,15 @@ async fn move_hub(
     version(admin)
 }
 
+/// A policy of the first admin set at `version`: these meshes never
+/// change their admins.
+fn rank(version: u64) -> pu_core::mesh::policy::Rank {
+    pu_core::mesh::policy::Rank {
+        admin_epoch: 1,
+        version,
+    }
+}
+
 /// A link from `m` to `r` spoken by hand: the hello claims `claimed` as
 /// m's policy version.
 struct Raw {
@@ -72,7 +81,7 @@ async fn dial(
     claimed: u64,
 ) -> Result<Raw, PeerError> {
     let mut identity = m.engine.mesh_identity().unwrap();
-    identity.policy_version = claimed;
+    identity.policy.version = claimed;
     let opened = super::open(&m.engine, &identity, &r.member_id, address).await?;
     Ok(Raw {
         lines: opened.lines,
@@ -122,9 +131,7 @@ impl Raw {
     async fn asked(&mut self, mine: u64) {
         assert_eq!(
             self.next().await,
-            Some(Control::NotTheHub {
-                policy_version: mine
-            })
+            Some(Control::NotTheHub { policy: rank(mine) })
         );
         assert_eq!(self.next().await, Some(Control::PolicyGet));
     }
@@ -216,13 +223,13 @@ async fn given_a_new_hub_that_missed_the_move_should_learn_it_from_a_member() {
     .await;
     let text = audit(&a, Duration::from_secs(2), |t| {
         t.contains(&format!(
-            "outcome=error:NOT_THE_HUB;policy:learned:v{moved}"
+            "outcome=error:NOT_THE_HUB;policy:learned:e1v{moved}"
         ))
     })
     .await;
     assert!(
         text.contains(&format!(
-            "outcome=error:NOT_THE_HUB;policy:learned:v{moved}"
+            "outcome=error:NOT_THE_HUB;policy:learned:e1v{moved}"
         )),
         "{text}"
     );
@@ -264,13 +271,15 @@ async fn given_a_member_left_on_the_old_hub_should_be_handed_the_move() {
     assert_eq!(version(&m), moved);
     assert!(!hub.engine.mesh_hub_links().is_linked(&m.member_id));
     let text = audit(&hub, Duration::from_secs(2), |t| {
-        t.contains(&format!("outcome=error:NOT_THE_HUB;policy:handed:v{moved}"))
+        t.contains(&format!(
+            "outcome=error:NOT_THE_HUB;policy:handed:e1v{moved}"
+        ))
     })
     .await;
     assert!(
         refusals(&text, &m.member_id)
             .iter()
-            .any(|l| l.contains(&format!("policy:handed:v{moved}"))),
+            .any(|l| l.contains(&format!("policy:handed:e1v{moved}"))),
         "{text}"
     );
 }
@@ -303,7 +312,7 @@ async fn given_a_member_that_ignores_not_the_hub_should_still_hand_on_its_policy
         refusals(&text, &m.member_id)
             .iter()
             .any(|l| l.contains(&format!(
-                "outcome=error:NOT_THE_HUB;policy:learned:v{}",
+                "outcome=error:NOT_THE_HUB;policy:learned:e1v{}",
                 mine + 1
             ))),
         "{text}"
@@ -388,13 +397,11 @@ async fn given_an_older_member_should_be_offered_the_policy_and_never_asked_for_
     let mut raw = dial(&m, &r, address, mine - 1).await.unwrap();
     assert_eq!(
         raw.next().await,
-        Some(Control::NotTheHub {
-            policy_version: mine
-        })
+        Some(Control::NotTheHub { policy: rank(mine) })
     );
     assert_eq!(
         raw.next().await,
-        Some(Control::PolicyAvailable { version: mine })
+        Some(Control::PolicyAvailable { policy: rank(mine) })
     );
     raw.send(&Control::Policy { envelope: unasked }).await;
     raw.send(&Control::PolicyGet).await;
@@ -408,7 +415,7 @@ async fn given_an_older_member_should_be_offered_the_policy_and_never_asked_for_
     assert!(
         refusals(&text, &m.member_id)
             .iter()
-            .any(|l| l.contains(&format!("policy:handed:v{mine}"))),
+            .any(|l| l.contains(&format!("policy:handed:e1v{mine}"))),
         "{text}"
     );
 }

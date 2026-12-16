@@ -482,7 +482,7 @@ async fn health(engine: &Arc<Engine>, member: &str) -> MeshMemberState {
                 rtt_ms,
                 since: now(),
                 daemon_version,
-                policy_version: Some(route.session.peer_policy_version),
+                policy_version: Some(route.session.peer_policy.version),
                 ..MeshMemberState::default()
             }
         }
