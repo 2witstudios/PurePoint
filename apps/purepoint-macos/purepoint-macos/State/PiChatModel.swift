@@ -51,26 +51,13 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     @Published var changingSession = false
     @Published var endpoint = ""
     #if os(iOS)
-    /// Macs this iPad has paired with; `endpoint` follows the selected one (IPAD-011).
-    @Published private(set) var pairedMacs = PiPairedMacs()
-    @Published private(set) var pairing = false
-    /// Counts pairings that saved a Mac, so a view can close on success alone; a cancelled
-    /// or failed pairing (including one cancelled by backgrounding) never changes it.
-    @Published private(set) var pairingCompletions = 0
-    @Published var pairingError: String?
-    /// Set when the Mac revoked this iPad or its certificate changed; only a new QR clears it.
-    @Published private(set) var repairRequired = false
-    /// The bridge's Off/View/Control agents-and-terminals grant for this iPad.
-    @Published private(set) var terminalsGrant: String?
+    /// Nil until a computer's device session is open; then whether it serves Point Guard
+    /// (`point_guard` in its device_hello features).
+    @Published private(set) var served: Bool?
     @Published private(set) var pointGuardChatGrant: String?
-    var trustStore = PiTrustStore.keychain { didSet { trustWriter = trustStore.writer() } }
-    var bridge = PiBridgeClient.live
-    private lazy var trustWriter = trustStore.writer()
-    private var pairedMacsUnavailable = false
-    private var hostSession: URLSession?
-    private var hostPin: PinnedHostSession?
-    private var pairingTask: Task<Void, Never>?
-    private var pairingGeneration = 0
+    /// The open device session's requests; `endpoint` is its host, `mesh:<mesh>/<computer>`.
+    private var request: AgentControlModel.Request?
+    private var lastEvent: Task<Void, Never>?
     #endif
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
@@ -120,7 +107,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     }
     private var recoveryHost: String {
         #if os(iOS)
-        return pairedMacs.selected?.id ?? endpoint
+        return endpoint
         #else
         // The local bridge may listen on a different port after it restarts.
         return URL(string: endpoint)?.host ?? endpoint
@@ -171,10 +158,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         self.defaults = defaults
         clientId = defaults.value.string(forKey: "pointguard.clientId") ?? UUID().uuidString
         defaults.value.set(clientId, forKey: "pointguard.clientId")
-        #if os(iOS)
-        if let saved = PiPairedMacs.load(defaults.value) { pairedMacs = saved } else { pairedMacsUnavailable = true }
-        endpoint = pairedMacs.selected?.endpoint ?? ""
-        #else
+        #if os(macOS)
         endpoint = defaults.value.string(forKey: "pointguard.endpoint") ?? ""
         #endif
         drafts = defaults.value.dictionary(forKey: "pointguard.drafts") as? [String: String] ?? [:]
@@ -206,10 +190,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             self.saveSubmissions(); self.saveAttachmentDraft()
         }
         #if os(iOS)
-        if pairedMacsUnavailable {
-            error = "Saved Mac list could not be read. Pair with your Mac again to reconnect."
-        }
-        observeLifecycle(); pairFromLaunchArguments()
+        observeLifecycle()
         #endif
     }
     private static func recentCanceledIds(_ ids: [String]) -> [String] {
@@ -290,7 +271,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         return true
     }
 
-    // The Mac's local bridge pairs by shared secret; the iPad only pairs by QR enrollment (IPAD-011).
+    // The Mac's local bridge pairs by shared secret; the iPad reaches Point Guard over its mesh session.
     #if os(macOS)
     func bindManagedConnection(endpoint: String, secret: String, clientId: String) {
         guard UUID(uuidString: clientId) != nil else { error = "Invalid managed desktop identity."; return }
@@ -316,10 +297,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     }
     #endif
     func connect() {
+        // The iPad's mesh opens and ends its sessions.
+        #if os(macOS)
         guard !demo, foreground, socket == nil else { return }
-        #if os(iOS)
-        connectPairedMac()
-        #else
         guard let url = PiConnectionAddress.url(endpoint) else {
             if !endpoint.isEmpty {
                 error =
@@ -341,20 +321,14 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
         #endif
     }
+    #if os(macOS)
     private func startConnection(url: URL, secret: String) {
         guard !secret.isEmpty else { error = "Add the pairing secret in Connection settings."; return }
         wantsConnection = true; retryTask?.cancel(); generation += 1; let current = generation
         cursor.reset(); connectionStatus = "Connecting to Point Guard…"; error = nil
-        #if os(iOS)
-        // The pinned session that verified this Mac carries the credential; never the shared session.
-        guard let session = hostSession else { requirePairing("Pair with your Mac before connecting."); return }
-        let request = PiBridgeTrust.socketRequest(url: url, credential: secret, clientId: clientId)
-        let task = session.webSocketTask(with: request); task.maximumMessageSize = 4 * 1024 * 1024;
-        #else
         var request = URLRequest(url: url); request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
         request.setValue(clientId, forHTTPHeaderField: "X-PointGuard-Client-ID")
         let task = URLSession.shared.webSocketTask(with: request); task.maximumMessageSize = 4 * 1024 * 1024;
-        #endif
         socket = task; task.resume()
         receiveTask = Task { [weak self] in
             do {
@@ -374,41 +348,24 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                 }
             } catch {
                 guard let self, current == self.generation else { return };
-                #if os(iOS)
-                self.socketFailed(closeCode: task.closeCode.rawValue, reason: error.localizedDescription)
-                #else
                 self.connectionLost(error.localizedDescription)
-                #endif
             }
         }
         Task { [weak self] in
             guard let self else { return }
             do {
-                #if os(iOS)
-                // The first permissions broadcast precedes the receipt on the same socket.
-                _ = try await self.call("permissions")
-                guard current == self.generation else { return }
-                if self.canReadPointGuardChat {
-                    do { try await self.syncState() } catch where !self.canReadPointGuardChat {
-                        // A downgrade can revoke the initial read while leaving the connection open.
-                    }
-                }
-                #else
                 try await self.syncState()
-                #endif
                 guard current == self.generation else { return }
                 self.connected = true; self.connectionStatus = "Connected to Point Guard"; self.retryDelay = 2
             } catch { if current == self.generation { self.connectionLost(error.localizedDescription) } }
         }
     }
+    #endif
     func setForeground(_ active: Bool) {
         foreground = active;
         if active {
             if wantsConnection { connect() }
         } else {
-            #if os(iOS)
-            cancelPairing()
-            #endif
             writer.flush(); detach()
             connectionStatus = "Paused on this \(Self.localDevice) · Point Guard continues on your Mac"
         }
@@ -418,7 +375,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         generation += 1; connectionTask?.cancel(); connectionTask = nil; connected = false; receiveTask?.cancel();
         receiveTask = nil; socket?.cancel(with: .goingAway, reason: nil); socket = nil
         #if os(iOS)
-        hostSession?.invalidateAndCancel(); hostSession = nil; hostPin = nil
+        request = nil
         #endif
         let outstanding = pending; pending = [:]; for timeout in timeouts.values { timeout.cancel() }; timeouts = [:]
         for continuation in outstanding.values {
@@ -428,14 +385,11 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             )
         }
     }
+    #if os(macOS)
     private func connectionLost(_ reason: String) {
         detach(); connectionStatus = "Connection lost · Point Guard continues on your Mac";
-        #if os(iOS)
-        error = reason + " Check that PurePoint is running on your Mac and that this iPad is on the same Wi-Fi or Tailscale network."
-        #else
         error =
             reason + " Check the Mac bridge, Tailscale, pairing secret, and the bridge address and pairing secret."
-        #endif
         guard foreground, wantsConnection else { return }
         let delay = retryDelay; retryDelay = min(retryDelay * 2, 30)
         retryTask = Task { [weak self] in
@@ -443,6 +397,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             self?.connect()
         }
     }
+    #endif
     private func receive(_ incoming: PiIncomingRecord) throws {
         let record: WireEnvelope
         switch incoming {
@@ -450,15 +405,16 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         case .envelope(let envelope): record = envelope
         }
         #if os(iOS)
-        // A paired device hears its terminals grant. The iPad reaches agents over SSH, never
-        // through the bridge, so terminal records are not requested and are ignored.
-        if record.type == "permissions" {
-            terminalsGrant = record.terminals
-            updatePointGuardChatGrant(record.chat)
-            return
+        // Receipts are the session channel's; terminal, browser and other events are the agent model's.
+        switch record.type {
+        case "permissions": updatePointGuardChatGrant(record.chat)
+        case "editor":
+            guard canSendPointGuardChat else { return }
+            if let id = record.id, !seenEditorIds.contains(id) { seenEditorIds.insert(id); editorOffer = record.text }
+        default: break
         }
-        if record.type.hasPrefix("terminal.") { return }
-        #endif
+        return
+        #else
         switch record.type {
         case "receipt":
             guard let id = record.id, let continuation = pending.removeValue(forKey: id) else { return }
@@ -473,6 +429,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             if let id = record.id, !seenEditorIds.contains(id) { seenEditorIds.insert(id); editorOffer = record.text }
         default: throw PiChatError("Unsupported bridge response. Update the app and bridge together.")
         }
+        #endif
     }
     func apply(_ state: PiSnapshot, rows: [PiTranscriptRow]? = nil) throws {
         guard canReadPointGuardChat else { return }
@@ -596,6 +553,12 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         _ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString,
         expectedWriteScope: WriteScope? = nil
     ) async throws -> JSONValue {
+        #if os(iOS)
+        // The session's channel numbers its own requests and answers them by receipt.
+        guard let request else { throw PiChatError("Open a computer in your mesh before sending.") }
+        if let expectedWriteScope { try checkWriteScope(expectedWriteScope) }
+        return try await request(op, fields)
+        #else
         guard let socket else { throw PiChatError("Connect to Point Guard before sending.") }
         guard pending.count < 16 else {
             throw PiChatError("Too many actions in flight. Wait for Point Guard before trying again.")
@@ -628,6 +591,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                 }
             }
         }
+        #endif
     }
     func submit(mode: String) {
         guard canSend else { return }
@@ -833,216 +797,67 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
 }
 
 #if os(iOS)
-/// One address of a paired Mac that completed the pinned TLS handshake.
-nonisolated struct PiPinnedRoute: Sendable {
-    let session: URLSession
-    let pin: PinnedHostSession
-}
-
-/// The iPad is a paired client of a Mac's bridge: QR enrollment, then pinned WSS with the
-/// device credential, exactly as the iPhone app connects (IPAD-011, REQ-IPAD-032–036).
-extension PiChatModel {
-    func pair(_ code: PiEnrollmentCode) {
-        guard code.isCurrent() else { pairingError = "This QR expired. Create a new code on your Mac."; return }
-        pairingTask?.cancel(); pairingGeneration += 1; trustWriter.advance(to: pairingGeneration)
-        let attempt = pairingGeneration
-        let bridge = bridge
-        let writer = trustWriter
-        pairing = true; pairingError = nil
-        pairingTask = Task { [weak self] in
-            var session: URLSession?
+/// The iPad reaches Point Guard on a computer in its mesh over the open `pu-device/1` session,
+/// as the iPhone does (C47): it has no pairing of its own. The session's host keys its drafts and recovery.
+extension PiChatModel: DeviceSessionClient {
+    func sessionOpened(_ link: DeviceSessionLink) {
+        demo = false
+        if link.host != endpoint {
+            saveDraft(); saveAttachmentDraft()
+            endpoint = link.host; lockedDraftSessionId = nil
+            snapshot = nil; conversations = []; browsing = nil; editorOffer = nil; pointGuardChatGrant = nil
+            error = nil
+            draft = drafts[draftKey] ?? ""; attachments = attachmentDrafts[draftKey] ?? []
+        }
+        detach()
+        clientId = link.memberID; request = link.request
+        served = link.features.contains(DeviceFeature.pointGuard)
+        guard served == true else {
+            connectionStatus = "This computer's PurePoint doesn't serve Point Guard to devices yet"; return
+        }
+        connectionStatus = "Connecting to Point Guard…"
+        let current = generation
+        Task { [weak self] in
+            guard let self else { return }
             do {
-                // Find an address of the Mac that completes the pinned handshake, then enroll only
-                // there: the one-time token never reaches more than one address.
-                let route = try await EndpointRace.first(
-                    of: code.allEndpoints,
-                    attempt: { candidate in
-                        let pin = PinnedHostSession(endpoint: candidate, certificateSHA256: code.certificateSHA256)
-                        let connection = pin.makeSession()
-                        do {
-                            try await bridge.probe(candidate, connection)
-                            return PiPinnedRoute(session: connection, pin: pin)
-                        } catch {
-                            connection.invalidateAndCancel()
-                            throw PiBridgeTrust.failure(error, endpoint: candidate, pin: pin)
-                        }
-                    }, discard: { $0.session.invalidateAndCancel() })
-                session = route.value.session
-                // A pairing cancelled during the race must not spend the one-time token.
-                guard !Task.isCancelled, attempt == self?.pairingGeneration else {
-                    session?.invalidateAndCancel(); return
-                }
-                let saved: TrustedHost
-                do { saved = try await bridge.enroll(code, route.endpoint, route.value.session) } catch {
-                    throw PiBridgeTrust.failure(error, endpoint: route.endpoint, pin: route.value.pin)
-                }
-                session?.invalidateAndCancel()
-                guard saved.valid, saved.endpoint == code.endpoint, saved.allEndpoints == code.allEndpoints,
-                    saved.hostId == code.hostId, saved.certificateSHA256 == code.certificateSHA256
-                else { throw TrustFailure("The Mac returned mismatched device trust. Scan a new QR code.") }
-                guard let self, !Task.isCancelled, attempt == self.pairingGeneration else { return }
-                try await writer.commit(saved, generation: attempt)
-                guard !Task.isCancelled, attempt == self.pairingGeneration, writer.accept(generation: attempt) else {
-                    return
-                }
-                self.pairing = false; self.pairingTask = nil
-                self.pairedMacsUnavailable = false
-                let machine = self.pairedMacs.remember(
-                    hostId: saved.hostId, endpoint: saved.endpoint, endpoints: saved.allEndpoints)
-                self.activate(machine)
-                self.pairingCompletions += 1
-            } catch {
-                session?.invalidateAndCancel()
-                guard let self, attempt == self.pairingGeneration else { return }
-                switch (error as? EndpointFailure)?.kind {
-                case .pinMismatch?:
-                    self.pairingError = "Mac certificate does not match this QR. Scan a new code deliberately."
-                case .unreachable?:
-                    self.pairingError =
-                        "Pairing failed. " + error.localizedDescription
-                        + " Keep this iPad on the same Wi-Fi or Tailscale network as your Mac, then create a new QR code."
-                default:
-                    self.pairingError =
-                        "Pairing failed. " + error.localizedDescription
-                        + " Create a new Mac QR code; enrollment is never replayed."
-                }
-                self.pairing = false; self.pairingTask = nil
-            }
-        }
-    }
-
-    func cancelPairing() {
-        pairingTask?.cancel(); pairingGeneration += 1; trustWriter.advance(to: pairingGeneration)
-        pairingTask = nil; pairing = false; pairingError = nil
-    }
-
-    /// Switches to a saved Mac and reconnects with its stored trust.
-    func selectMac(_ id: String) {
-        guard let machine = pairedMacs.machines.first(where: { $0.id == id }) else { return }
-        cancelPairing()
-        pairedMacs.selectedId = machine.id
-        activate(machine)
-    }
-
-    func renameMac(_ id: String, name: String) {
-        pairedMacs.rename(id, to: name); pairedMacs.save(defaults.value)
-    }
-
-    /// Removes the Mac and its device credential from this iPad. The Mac still lists the device
-    /// until it is revoked there.
-    func forgetMac(_ id: String) {
-        guard let machine = pairedMacs.machines.first(where: { $0.id == id }) else { return }
-        let wasSelected = pairedMacs.selectedId == id
-        if wasSelected { disconnect() }
-        do { try trustStore.remove(machine.endpoint) } catch { self.error = error.localizedDescription; return }
-        pairedMacs.forget(id); pairedMacs.save(defaults.value)
-        if wasSelected {
-            if let next = pairedMacs.selected { activate(next) } else { activate(nil) }
-        }
-    }
-
-    private func activate(_ machine: PiPairedMac?) {
-        saveDraft(); saveAttachmentDraft(); disconnect()
-        endpoint = machine?.endpoint ?? ""; pairedMacs.save(defaults.value)
-        lockedDraftSessionId = nil
-        snapshot = nil; conversations = []; browsing = nil; editorOffer = nil; terminalsGrant = nil
-        pointGuardChatGrant = nil
-        repairRequired = false; error = nil
-        draft = drafts[draftKey] ?? ""; attachments = attachmentDrafts[draftKey] ?? []; demo = false
-        guard machine != nil else { return }
-        wantsConnection = true; connect()
-    }
-
-    /// Loads the selected Mac's trust, pins its certificate and verifies the device before the
-    /// credential reaches the WSS endpoint. A Mac that requires re-pairing never reconnects on its
-    /// own, not even from a pending retry; pairing or choosing a Mac clears that state.
-    fileprivate func connectPairedMac() {
-        guard !pairedMacsUnavailable, !repairRequired, connectionTask == nil else { return }
-        guard PiConnectionAddress.url(endpoint)?.scheme == "wss" else {
-            if !endpoint.isEmpty { requirePairing("Saved Mac address is invalid. Scan a new Mac QR code.") }
-            return
-        }
-        wantsConnection = true; retryTask?.cancel()
-        let address = endpoint
-        let store = trustStore
-        let bridge = bridge
-        let writer = trustWriter
-        generation += 1; let current = generation
-        connectionStatus = "Connecting to your Mac…"
-        connectionTask = Task { [weak self] in
-            await self?.recoveryTask?.value
-            await writer.drain()
-            var session: URLSession?
-            do {
-                let loaded = try await Task.detached(priority: .userInitiated) { try store.load(address) }.value
-                guard let saved = loaded else { throw TrustFailure("No saved device trust. Scan a new Mac QR code.") }
-                guard let self, !Task.isCancelled, current == self.generation else { return }
-                guard saved.valid, saved.endpoint == address else {
-                    throw TrustFailure("Saved Mac trust is invalid. Scan a new QR code deliberately.")
-                }
-                if let selected = self.pairedMacs.selected, selected.id != saved.hostId {
-                    throw TrustFailure("Selected Mac identity changed. Scan a new QR code deliberately.")
-                }
-                // Every saved address races (LANP-5); the first to pass the pin and verify this
-                // device wins, and the rest are cancelled.
-                let route = try await EndpointRace.first(
-                    of: saved.allEndpoints,
-                    pairedAt: saved.endpoint,
-                    attempt: { candidate in
-                        let pin = PinnedHostSession(endpoint: candidate, certificateSHA256: saved.certificateSHA256)
-                        let connection = pin.makeSession()
-                        do {
-                            try await bridge.verify(saved, candidate, connection)
-                            return PiPinnedRoute(session: connection, pin: pin)
-                        } catch {
-                            connection.invalidateAndCancel()
-                            throw PiBridgeTrust.failure(error, endpoint: candidate, pin: pin)
-                        }
-                    }, discard: { $0.session.invalidateAndCancel() })
-                let connection = route.value.session
-                session = connection
-                guard let url = PiConnectionAddress.url(route.endpoint) else {
-                    throw TrustFailure("Saved Mac trust is invalid. Scan a new QR code deliberately.")
-                }
-                guard !Task.isCancelled, current == self.generation, self.foreground, self.wantsConnection,
-                    self.endpoint == address
-                else { connection.invalidateAndCancel(); return }
-                self.connectionTask = nil; self.clientId = saved.clientId
-                self.hostSession = connection; self.hostPin = route.value.pin
-                self.startConnection(url: url, secret: saved.credential)
-            } catch {
-                session?.invalidateAndCancel()
-                guard let self, !Task.isCancelled, current == self.generation else { return }
-                self.connectionTask = nil
-                switch (error as? EndpointFailure)?.kind {
-                case .pinMismatch?: self.requirePairing("Mac certificate changed. Scan a new QR code deliberately.")
-                case .trust?: self.requirePairing(error.localizedDescription)
-                default:
-                    if error is TrustFailure {
-                        self.requirePairing(error.localizedDescription)
-                    } else {
-                        self.connectionLost(error.localizedDescription)
+                await self.recoveryTask?.value
+                guard current == self.generation else { return }
+                // Chat access first: a computer that has it Off answers no sync.
+                let grants = try await self.call("permissions")
+                guard current == self.generation else { return }
+                self.updatePointGuardChatGrant(grants["chat"].text)
+                if self.canReadPointGuardChat {
+                    do { try await self.syncState() } catch where !self.canReadPointGuardChat {
+                        // A downgrade can revoke the first read while the session stays open.
                     }
                 }
+                guard current == self.generation else { return }
+                self.connected = true; self.connectionStatus = "Connected to Point Guard"; self.error = nil
+            } catch {
+                guard current == self.generation else { return }
+                self.connectionStatus = "Point Guard unavailable"; self.error = error.localizedDescription
             }
         }
     }
 
-    /// A revoked device (close 4001) or a changed certificate needs a new QR; anything else retries.
-    func socketFailed(closeCode: Int, reason: String) {
-        if PiBridgeTrust.requiresRepair(closeCode: closeCode, identityRejected: hostPin?.identityRejected == true) {
-            requirePairing("Mac trust changed or this iPad was revoked. Scan a new QR code deliberately.")
-        } else {
-            connectionLost(reason)
-        }
+    func sessionEnded(host: String) {
+        guard host == endpoint, request != nil else { return }
+        detach(); served = nil
+        connectionStatus = "Not connected"
     }
 
-    /// Stops reconnecting until the user pairs again from a fresh QR (REQ-IPAD-034).
-    fileprivate func requirePairing(_ reason: String) {
-        wantsConnection = false; retryTask?.cancel(); detach()
-        repairRequired = true; terminalsGrant = nil
-        updatePointGuardChatGrant(nil)
-        connectionStatus = "Re-pair with your Mac"; error = reason
+    func sessionEvent(_ bytes: Data) {
+        guard served == true, request != nil else { return }
+        let current = generation
+        // Decoding runs off the main actor; events still apply in the order they arrived.
+        let decoding = Task.detached(priority: .userInitiated) { try? PiIncomingRecord.decode(bytes) }
+        let previous = lastEvent
+        lastEvent = Task { [weak self] in
+            let record = await decoding.value
+            await previous?.value
+            guard let record, let self, current == self.generation else { return }
+            do { try self.receive(record) } catch { self.error = error.localizedDescription }
+        }
     }
 
     fileprivate func observeLifecycle() {
@@ -1053,16 +868,6 @@ extension PiChatModel {
         _ = center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) {
             [weak self] _ in MainActor.assumeIsolated { self?.setForeground(true) }
         }
-    }
-
-    /// Simulator pairing without a camera (DEBUG): `-PUDebugPointGuardPairingCode '<QR JSON>'` takes
-    /// the same path as a scanned code.
-    fileprivate func pairFromLaunchArguments() {
-        #if DEBUG
-        guard let text = DebugLaunchArguments.current.pointGuardPairingCode else { return }
-        if let code = PiEnrollmentCode.parse(text) { pair(code) }
-        else { pairingError = "The launch pairing code is expired or invalid." }
-        #endif
     }
 }
 #endif

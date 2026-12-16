@@ -68,12 +68,10 @@ nonisolated struct DeviceEntry: Identifiable, Equatable, Sendable {
         case thisComputer
         /// A computer added over SSH (`~/.pu/machines.json`).
         case sshComputer
-        /// A Mac this iPad paired with by code.
-        case pairedComputer
         case phone
         case tablet
 
-        var isComputer: Bool { self == .thisComputer || self == .sshComputer || self == .pairedComputer }
+        var isComputer: Bool { self == .thisComputer || self == .sshComputer }
     }
 
     let id: String
@@ -85,7 +83,7 @@ nonisolated struct DeviceEntry: Identifiable, Equatable, Sendable {
 
     var symbol: String {
         switch kind {
-        case .thisComputer, .pairedComputer: "desktopcomputer"
+        case .thisComputer: "desktopcomputer"
         case .sshComputer: "server.rack"
         case .phone: "iphone"
         case .tablet: "ipad"
@@ -97,18 +95,16 @@ nonisolated struct DeviceEntry: Identifiable, Equatable, Sendable {
 /// Phones & tablets control computers.
 nonisolated struct DeviceCatalog: Equatable, Sendable {
     nonisolated struct SSHComputer: Sendable { let id: String; let name: String; let sshHost: String }
-    nonisolated struct PairedComputer: Sendable { let id: String; let name: String; let endpoints: [String] }
     nonisolated struct Controller: Sendable { let id: String; let name: String }
 
     var computers: [DeviceEntry] = []
     var phonesAndTablets: [DeviceEntry] = []
 
     /// `thisComputer` is this Mac with its listening endpoints (nil on iPad). Computers list
-    /// this Mac first, then SSH-added and paired computers; controllers are paired phones and
+    /// this Mac first, then SSH-added computers; controllers are paired phones and
     /// tablets, a tablet when its name says iPad (the name the device paired with).
     static func build(thisComputer: (name: String, endpoints: [String])?,
                       sshComputers: [SSHComputer] = [],
-                      pairedComputers: [PairedComputer] = [],
                       controllers: [Controller] = []) -> DeviceCatalog {
         var catalog = DeviceCatalog()
         if let thisComputer {
@@ -118,10 +114,6 @@ nonisolated struct DeviceCatalog: Equatable, Sendable {
         }
         catalog.computers += sshComputers.map {
             DeviceEntry(id: $0.id, name: $0.name, kind: .sshComputer, routes: [.ssh], detail: $0.sshHost)
-        }
-        catalog.computers += pairedComputers.map {
-            DeviceEntry(id: $0.id, name: $0.name, kind: .pairedComputer,
-                        routes: DeviceRoute.routes(for: $0.endpoints), detail: $0.endpoints.first)
         }
         catalog.phonesAndTablets = controllers.map {
             DeviceEntry(id: $0.id, name: $0.name,

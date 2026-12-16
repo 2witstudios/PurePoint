@@ -56,13 +56,11 @@ final class DevicesTests: XCTestCase {
         XCTAssertFalse(catalog.phonesAndTablets.contains { $0.kind.isComputer })
     }
 
-    func testGivenIPadDevicesShouldListPairedAndSSHComputersOnly() {
+    func testGivenIPadDevicesShouldListSSHComputersOnly() {
         let catalog = DeviceCatalog.build(
             thisComputer: nil,
-            sshComputers: [.init(id: "ssh-1", name: "linux-box", sshHost: "box")],
-            pairedComputers: [.init(id: "mac-1", name: "Studio", endpoints: ["wss://192.168.1.2:8787/v1", "wss://100.64.1.2:8787/v1"])])
-        XCTAssertEqual(catalog.computers.map(\.kind), [.sshComputer, .pairedComputer])
-        XCTAssertEqual(catalog.computers[1].routes, [.wifi, .tailscale])
+            sshComputers: [.init(id: "ssh-1", name: "linux-box", sshHost: "box")])
+        XCTAssertEqual(catalog.computers.map(\.kind), [.sshComputer])
         XCTAssertTrue(catalog.phonesAndTablets.isEmpty)
     }
 

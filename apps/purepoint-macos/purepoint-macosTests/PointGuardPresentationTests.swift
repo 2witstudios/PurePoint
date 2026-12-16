@@ -164,8 +164,8 @@ final class PointGuardPresentationTests: XCTestCase {
     #endif
 
     #if os(iOS)
-    @MainActor func testGivenTrustFailureShouldShowRepairInstructionsInsteadOfTheOffGrant() throws {
-        let suite = "point-guard-repair-" + UUID().uuidString
+    @MainActor func testGivenTheMeshSessionTheIPadShouldUsePointGuardOnlyWhereItIsServed() async throws {
+        let suite = "point-guard-session-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         defer {
@@ -174,13 +174,53 @@ final class PointGuardPresentationTests: XCTestCase {
         }
         let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
         let view = PiPointGuardChatView(model: model, showSidebar: .constant(false))
+        XCTAssertEqual(view.chatUnavailable?.title, "No computer open")
 
-        model.updatePointGuardChatGrant("off")
+        var ops: [String] = []
+        let request: AgentControlModel.Request = { op, _ in
+            ops.append(op)
+            switch op {
+            case "permissions":
+                return try JSONDecoder().decode(JSONValue.self, from: Data(#"{"terminals":"control","chat":"send"}"#.utf8))
+            case "sync":
+                return try JSONDecoder().decode(JSONValue.self, from: Data(
+                    #"{"version":1,"epoch":"e","revision":1,"busy":false,"sessionId":"S","title":"T","messages":[],"tools":[],"queue":[],"dialogs":[],"notices":[]}"#.utf8))
+            default: throw PiChatError("unexpected \(op)")
+            }
+        }
+        func link(_ host: String, _ features: Set<String>) -> DeviceSessionLink {
+            DeviceSessionLink(host: host, computer: "m-computer", memberID: "d-ipad", features: features, request: request)
+        }
+        func waitUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<300 where !condition() { try await Task.sleep(nanoseconds: 10_000_000) }
+            XCTAssertTrue(condition())
+        }
+
+        // A computer that doesn't serve Point Guard is asked nothing.
+        model.sessionOpened(link("mesh:x/a", [DeviceFeature.terminals]))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(ops, [])
+        XCTAssertEqual(view.chatUnavailable?.title, "Point Guard isn't served here")
+
+        // One that does: chat access first, then the snapshot, as this device's member.
+        model.sessionOpened(link("mesh:x/b", DeviceFeature.all))
+        try await waitUntil { model.connected }
+        XCTAssertEqual(ops, ["permissions", "sync"])
+        XCTAssertEqual(model.clientId, "d-ipad")
+        XCTAssertEqual(model.snapshot?.sessionId, "S")
+        XCTAssertNil(view.chatUnavailable)
+
+        // A permissions event that turns chat Off locks it.
+        model.sessionEvent(Data(#"{"type":"permissions","terminals":"control","chat":"off"}"#.utf8))
+        try await waitUntil { !model.canReadPointGuardChat }
         XCTAssertEqual(view.chatUnavailable?.title, "Point Guard chat is locked")
 
-        model.socketFailed(closeCode: PiBridgeTrust.revokedCloseCode, reason: "Closed")
-        XCTAssertEqual(view.chatUnavailable?.title, "Re-pair with your Mac")
-        XCTAssertTrue(view.chatUnavailable?.instruction.contains("Scan a new QR code") == true)
+        // The end of another computer's session changes nothing; this one's ends the chat's transport.
+        model.sessionEnded(host: "mesh:x/a")
+        XCTAssertTrue(model.connected)
+        model.sessionEnded(host: "mesh:x/b")
+        XCTAssertFalse(model.connected)
+        XCTAssertEqual(view.chatUnavailable?.title, "No computer open")
     }
 
     @MainActor func testGivenOverlappingHistoryRequestsShouldKeepTheLatestSelection() async throws {

@@ -74,7 +74,7 @@ extension AgentControlModel {
     let membership: MeshMembershipModel
     let connection: MeshDeviceConnection
     let agentControl: AgentControlModel
-    /// The iPhone's Point Guard chat; the iPad has none.
+    /// The device's Point Guard chat, which rides the same session.
     weak var client: DeviceSessionClient?
     /// The open session, for what else uses it (the iPhone's push registration).
     @Published private(set) var session: DeviceSessionLink?

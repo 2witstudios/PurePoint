@@ -5,8 +5,8 @@ struct SidebarFooter: View {
     @Environment(AppState.self) private var appState
     let selection: SidebarSelection?
     @State private var showAddDevice = false
-    /// Add device opens on pairing; the DEBUG Add Machine routes open it on SSH.
-    @State private var addMethod: AddDeviceSheet.Method = .code
+    /// Add device opens on its primary method; the DEBUG Add Machine routes open it on SSH.
+    @State private var addMethod: AddDeviceSheet.Method = .primary
 
     var width: CGFloat = SidebarWidth.ideal
     private var iconOnly: Bool { width < 104 }
@@ -87,7 +87,7 @@ struct SidebarFooter: View {
     }
 
     private var machineButton: some View {
-        Button { addMethod = .code; showAddDevice = true } label: {
+        Button { addMethod = .primary; showAddDevice = true } label: {
             Image(systemName: "laptopcomputer.and.iphone")
                 .frame(maxWidth: iconOnly ? .infinity : nil)
         }

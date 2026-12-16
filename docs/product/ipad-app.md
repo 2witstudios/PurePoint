@@ -14,7 +14,7 @@ The iPad app is the macOS app minus the local machine. It is the desktop app as 
 
 Every project lives on an SSH-reachable machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). Point Guard chat pairs with a Mac's Point Guard bridge, the same way the iPhone app does. When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
 
-This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app stays a Point Guard chat client with a drawer-based agent viewer, and is unchanged apart from donating `PairingSecret.swift`.
+This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app stays a Point Guard chat client with a drawer-based agent viewer.
 
 ## Conceptual Model
 
@@ -49,7 +49,7 @@ Mac-side facts this spec builds on:
 
 - Remote machines (APP-016, `machines.md`) already have full project parity through `DaemonProjectHost`, for files and git over daemon RPC (protocol ≥ 9).
 - The Point Guard bridge already authorizes remote devices with a pinned TLS certificate plus a per-device credential (PGSET-004). Each device has a terminals grant of `off`, `view` or `control` (`apps/purepoint-mobile/bridge/admin.js`).
-- The iPhone's `PinnedHostSession` and `PairingSecret` (`apps/purepoint-mobile/PurePoint/PairingSecret.swift`) already implement the client side of that trust.
+- Since C47 (2026-12-15) neither the iPhone nor the iPad uses that trust: both join a mesh and reach a computer over its `pu-device/1` session (`apps/shared/AgentControl/MeshAgentControl.swift`).
 
 Alternatives considered:
 
@@ -78,7 +78,7 @@ Alternatives considered:
 
 ! [IPAD-010] Container registry, not synced — the iPad keeps its own registry with the `machines.json` schema in its app container, without flock or `~/.ssh/config` (DEC-8). The schema stays one format across platforms, and it is not synced, because a Mac entry's ssh alias and key would not work from the iPad.
 
-! [IPAD-011] Point Guard is a paired client. On iPad, `PiChatModel` connects to a paired Mac's bridge over pinned WSS with a per-device credential. It reuses the iPhone's `PinnedHostSession` and `PairingSecret.swift`, shared as a file reference the way `apps/shared/ChatMarkdown` is. Pairing is by QR. The bridge treats the iPad as a paired device under the existing Off/View/Control terminals grants, with no bridge change. The iPad never hosts Point Guard. Rationale: the owner decided this (2026-10-20). The iPad has no machine of its own to host Pi on, and PGSET-004 already defines device trust.
+! [IPAD-011] Point Guard is a mesh client. On iPad, `PiChatModel` is the `DeviceSessionClient` of the iPad's `DeviceMesh`: it uses Point Guard on the computer open in Devices, over that computer's `pu-device/1` session, under this device's grants. It has no pairing, credential or LAN TLS of its own. The iPad never hosts Point Guard. Rationale: C47 (2026-12-15) deleted LANP pairing on phones and tablets; the mesh is the one way a device reaches a computer. The earlier QR pairing (2026-10-20) is gone.
 
 ! [IPAD-012] Machine-scoped daemon views. Agents Hub, Schedule, Triggers and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine in its header, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this computer".
 
@@ -139,13 +139,13 @@ Alternatives considered:
 - REQ-IPAD-030: Given Add Machine's first connect, should run the host-key confirmation, then a health probe. It should save the machine only after the probe succeeds, then list the machine's projects in the sidebar.
 - REQ-IPAD-031: Given a registered machine, should show the Mac machine-row states (Connecting, project count, Daemon stopped, Incompatible, Offline, Disconnected), plus Host key changed while a pin mismatch is refusing.
 
-### Point Guard pairing
+### Point Guard over the mesh
 
-- REQ-IPAD-032: Given Point Guard setup on iPad, should pair with a Mac by scanning its QR v1 enrollment code (PGSET-004) through a VisionKit scanner. It should store the trusted host record (endpoint, host id, certificate SHA-256, device id, credential) in the Keychain as device-only.
-- REQ-IPAD-033: Given a paired Mac, should connect `PiChatModel` to its WSS endpoint and pin the certificate's SHA-256 before releasing the bearer credential.
-- REQ-IPAD-034: Given close code 4001, a pin mismatch or a host-identity mismatch, should stop reconnecting and require deliberate re-pairing.
-- REQ-IPAD-035: Given saved Macs, should list them and reconnect to a chosen one.
-- REQ-IPAD-036: Given the bridge's device grants, should behave as a paired device under the existing Off/View/Control terminals grant, with no bridge change.
+- REQ-IPAD-032: Given a computer opened in Devices, should reach its Point Guard over that computer's `pu-device/1` session, with no pairing of its own.
+- REQ-IPAD-033: Given a session whose device_hello features lack `point_guard`, should send it no Point Guard request and say the computer's PurePoint needs updating.
+- REQ-IPAD-034: Given a session that serves Point Guard, should read this device's chat grant (`permissions`) before syncing, and lock the chat when the grant is Off.
+- REQ-IPAD-035: Given another computer opened, should keep drafts and message recovery per computer (`mesh:<mesh>/<computer>`).
+- REQ-IPAD-036: Given the session ending, should stop sending and keep the last transcript until a session opens again.
 - REQ-IPAD-037: Given the Point Guard composer, should attach photos through `PhotosPicker` and files through `fileImporter`, with the Mac's attachment limits.
 - REQ-IPAD-038: Given Point Guard setup on iPad, should offer no hosting, Tailnet setup or phone management.
 
@@ -207,7 +207,6 @@ protocol DaemonTransport: Sendable {
 |---|---|---|---|
 | SSH identity | generic password | `PurePoint.SSHIdentity.v1` / `default` (raw 32-byte Ed25519 private key) | `AfterFirstUnlockThisDeviceOnly`, not synchronizable |
 | Host-key pin | generic password | `PurePoint.HostKeyPin.v1` / `<machine id>` (OpenSSH public key line) | `AfterFirstUnlockThisDeviceOnly`, not synchronizable |
-| Point Guard host | generic password | `PiMobile.TrustedHost.v1` / `<endpoint>` (`TrustedHost` JSON, from the shared `PairingSecret.swift`) | `AfterFirstUnlockThisDeviceOnly` |
 
 Fingerprints are shown in OpenSSH form: `SHA256:` followed by unpadded base64 of the SHA-256 of the key blob.
 
@@ -232,7 +231,6 @@ Debug builds (`#if DEBUG`) take launch arguments that let scripts connect a simu
 | `-PUDebugTrustHostKey YES` | Confirms a first-use host key as if the user tapped Trust and Connect, both in Add Machine and for registered machines that ask. A changed host key is still refused (IPAD-009). |
 | `-PUDebugSelectAgent <agent id>` | Selects the workspace holding that agent once a machine's layout lists it, as if the user clicked its sidebar row, so its terminal opens. Gives up after a minute. |
 | `-PUDebugTerminalInput "<keys>"` | Types the keys into the first terminal that shows output, through the same input path as the keyboard, 1.5 s after that output. Text is typed as is; `<Enter>`, `<Esc>`, `<Tab>`, `<BS>`, `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<C-x>` (Ctrl) and `<M-x>` (Alt) are keys. |
-| `-PUDebugPointGuardPairingCode '<QR JSON>'` | Pairs Point Guard with that Mac enrollment code (QR v1, PGSET-004) through the same path as a scanned QR, since the simulator has no camera. An expired or invalid code shows the pairing error. |
 | `-PUDebugPointGuardSetup YES` | Opens Point Guard setup from the pane controls, as if the user chose Setup. |
 | `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `dashboard`, `agents`, `schedule` (the sidebar nav rows); `settings` or `settings/<section>` with `general`, `pointGuard`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it), `worktree/<project>/<branch>` (worktree detail and review) and `channel/<name>`, each for the first machine project with that name; `add-machine` (the empty Add Machine sheet, as the footer button shows it); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
 
