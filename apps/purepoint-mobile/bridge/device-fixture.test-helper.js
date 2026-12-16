@@ -69,6 +69,9 @@ export const ENVELOPE = Object.freeze({
  * `mesh_policy_get` whatever the grants (an error when `policy` is false).
  * Records every connection's lines.
  *
+ * `hold.value`, while set to a promise, holds back each `check_grant`
+ * answer (decided on arrival) until it settles: a slow answer.
+ *
  * A grant is an op, for the whole computer, or `op@p-…`, limited to that
  * project: `check_grant` finds it only when asked for any project, and it
  * serves no request.
@@ -80,7 +83,12 @@ export const ENVELOPE = Object.freeze({
  */
 export async function fakeDaemon(
   dir,
-  { grants = [...CONTROL], policy = true, busy = { value: false } } = {},
+  {
+    grants = [...CONTROL],
+    policy = true,
+    busy = { value: false },
+    hold = { value: null },
+  } = {},
 ) {
   const socket = path.join(dir, "daemon.sock");
   const connections = [];
@@ -91,6 +99,9 @@ export async function fakeDaemon(
     connections.push(lines);
     let bound = false;
     let pending = "";
+    // Replies go out in order; a `check_grant` answer, decided on arrival,
+    // waits for `hold.value` (a promise) when one is set.
+    let queue = Promise.resolve();
     conn.on("close", () => bounds.delete(conn));
     conn.on("data", (data) => {
       pending += data.toString();
@@ -168,7 +179,15 @@ export async function fakeDaemon(
             available: true,
           };
         else reply = null;
-        if (reply) conn.write(JSON.stringify(reply) + "\n");
+        const gate = request.type === "check_grant" ? hold.value : null;
+        if (reply) {
+          const line = JSON.stringify(reply) + "\n";
+          queue = queue
+            .then(() => gate)
+            .then(() => {
+              if (!conn.destroyed) conn.write(line);
+            });
+        }
       }
     });
     conn.on("error", () => {});

@@ -483,6 +483,48 @@ test("a device reads Point Guard chat with point_guard and View, sends only with
   }
 });
 
+test("a slow grant answer from before a policy change never restores what the change took", async () => {
+  const grants = [...VIEW, "point_guard"];
+  const hold = { value: null };
+  const controller = fakeController();
+  const dir = tempDir();
+  const b = await bridge(dir, { grants, hold, controller });
+  try {
+    const { ws, next, request } = await deviceSocket(b.handoff);
+    await next();
+    assert.equal((await request("permissions")).data.chat, "read");
+
+    // A request's refresh is answered (still read) but held back.
+    let release = () => {};
+    hold.value = new Promise((r) => (release = r));
+    const slow = request("permissions");
+    // Its nine checks are in (one bind, nine `check_grant`s per refresh).
+    await until(
+      () => b.daemon.connections.filter((l) => l.length === 10).length === 2,
+    );
+    // The policy changes: the watcher's refresh, answered at once, takes
+    // chat away.
+    hold.value = null;
+    b.apply([...VIEW]);
+    await next((f) => f.type === "permissions" && f.chat === "off");
+
+    // The slow answer lands afterwards and is dropped.
+    release();
+    assert.equal((await slow).data.chat, "off");
+    const heard = [];
+    ws.on("message", (bytes) => heard.push(JSON.parse(bytes.toString())));
+    controller.emit("snapshot", { type: "snapshot", n: 1 });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(
+      !heard.some((f) => f.type === "snapshot"),
+      "no chat after the change",
+    );
+    ws.close();
+  } finally {
+    await b.close();
+  }
+});
+
 test("a headless bridge (no Point Guard) says so to a device granted chat, and offers no chat feature", async () => {
   const b = await bridge(tempDir(), { grants: [...VIEW, "point_guard"] });
   try {

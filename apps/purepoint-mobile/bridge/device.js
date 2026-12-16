@@ -370,8 +370,16 @@ export async function serveDevice({
       ),
     });
     // Asked again before each request, so a grant changed since applies.
+    // Refreshes overlap (each request's, and the policy watcher's), so each
+    // is numbered and an answer older than one already applied is dropped:
+    // a slow answer from before a downgrade never restores what it took.
+    let asked = 0;
+    let applied = 0;
     const refresh = async () => {
+      const n = ++asked;
       const now = await grants(bound);
+      if (n < applied) return;
+      applied = n;
       const changed =
         now.permission !== allowed.permission ||
         now.management !== allowed.management ||
