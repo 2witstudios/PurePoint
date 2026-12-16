@@ -250,10 +250,17 @@ impl Instance {
     }
 
     fn is_empty(&self) -> bool {
-        self.tabs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
+        self.has_only(None)
+    }
+
+    /// No tabs, or only `target_id`.
+    fn has_only(&self, target_id: Option<&str>) -> bool {
+        let tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
+        match (tabs.len(), target_id) {
+            (0, _) => true,
+            (1, Some(id)) => tabs.contains_key(id),
+            _ => false,
+        }
     }
 
     async fn create_tab(self: &Arc<Self>) -> Result<Arc<Tab>> {
@@ -808,6 +815,30 @@ impl BrowserManager {
     /// Serialized with startup (same per-project lock), so a new browser never
     /// starts on the profile while this one is still exiting.
     async fn retire_if_unused(&self, root: &str, instance: &Arc<Instance>) {
+        self.retire(root, instance, None).await;
+    }
+
+    /// Retires the browser (as `retire_if_unused`) when `target_id` is its only
+    /// tab, closing that tab with it. True when it did.
+    ///
+    /// Closing the last tab with `Target.closeTarget` makes Chromium quit on
+    /// its own on Windows and Linux (not macOS). That exit beats the graceful
+    /// close: the daemon finds the pipe gone, so it neither saves the session
+    /// cookies nor asks for `Browser.close`, and a cookie set just before is
+    /// lost (MESH-ISSUE.75). Retiring first closes the tab by `Browser.close`.
+    async fn retire_with_last_tab(
+        &self,
+        root: &str,
+        instance: &Arc<Instance>,
+        target_id: &str,
+    ) -> bool {
+        self.retire(root, instance, Some(target_id)).await
+    }
+
+    /// Retires when the browser has no tabs but `closing` and no open in
+    /// progress. True when it was taken out of use (even if its exit is not yet
+    /// confirmed: it is then kept, so the next open waits for it).
+    async fn retire(&self, root: &str, instance: &Arc<Instance>, closing: Option<&str>) -> bool {
         let startup = self
             .startups
             .lock()
@@ -821,7 +852,7 @@ impl BrowserManager {
             let same = instances
                 .get(root)
                 .is_some_and(|current| Arc::ptr_eq(current, instance));
-            let unused = instance.is_empty()
+            let unused = instance.has_only(closing)
                 && instance
                     .pending_opens
                     .load(std::sync::atomic::Ordering::SeqCst)
@@ -832,9 +863,13 @@ impl BrowserManager {
                 None
             }
         };
-        if let Some(retired) = retired
-            && !retired.stop_and_wait(self.exit_wait).await
-        {
+        let Some(retired) = retired else {
+            return false;
+        };
+        if let Some(target_id) = closing {
+            retired.remove_tab(target_id);
+        }
+        if !retired.stop_and_wait(self.exit_wait).await {
             // Not confirmed gone: keep owning it, so the next open waits for it.
             self.instances
                 .lock()
@@ -842,6 +877,7 @@ impl BrowserManager {
                 .entry(root.to_string())
                 .or_insert(retired);
         }
+        true
     }
 
     /// Replaces the project's headless browser with a visible window on the same
@@ -1228,6 +1264,12 @@ impl BrowserManager {
             BrowserOp::Close { tab_id } => {
                 let instance = self.running(root).await?;
                 let tab = instance.resolve(tab_id.as_deref())?;
+                if self
+                    .retire_with_last_tab(root, &instance, &tab.target_id)
+                    .await
+                {
+                    return Ok(Response::Ok);
+                }
                 // The tab is forgotten only once Chromium has closed it: a close that
                 // did not get through leaves it listed, so it can be closed again.
                 instance.close_target(&tab.target_id).await?;
