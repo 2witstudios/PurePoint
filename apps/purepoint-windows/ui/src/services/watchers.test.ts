@@ -18,6 +18,10 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 const watchers = await import('./watchers');
 
+/** Where the daemon reported worktree `wt-1`: its worktree home, outside the project. */
+const WT1 = 'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-1';
+const KNOWN = new Map([['wt-1', WT1]]);
+
 describe('watcher service', () => {
   beforeEach(() => {
     invoke.mockReset();
@@ -67,7 +71,7 @@ describe('watcher service', () => {
       );
       const send = vi.fn(() => {
         expect(invoke).toHaveBeenLastCalledWith('watchers_release', {
-          path: 'C:\\p\\.pu\\worktrees\\wt-1',
+          path: WT1,
         });
         return Promise.resolve({
           type: 'delete_worktree_result',
@@ -83,7 +87,7 @@ describe('watcher service', () => {
         project_root: 'C:\\p',
         worktree_id: 'wt-1',
       } as const;
-      await expect(watchers.sendReleasingWatchers(request, send)).resolves.toMatchObject({
+      await expect(watchers.sendReleasingWatchers(request, send, KNOWN)).resolves.toMatchObject({
         directory_removed: true,
       });
       expect(send).toHaveBeenCalledWith(request);
@@ -114,7 +118,7 @@ describe('watcher service', () => {
         project_root: 'C:\\p',
         worktree_id: 'wt-1',
       } as const;
-      await expect(watchers.sendReleasingWatchers(request, send)).resolves.toBe(reply);
+      await expect(watchers.sendReleasingWatchers(request, send, KNOWN)).resolves.toBe(reply);
       expect(send).toHaveBeenCalledExactlyOnceWith(request);
       expect(invoke).toHaveBeenLastCalledWith('watchers_restore', { token: 9 });
     },
@@ -129,35 +133,32 @@ describe('watcher service', () => {
       watchers.sendReleasingWatchers(
         { type: 'delete_worktree_local', project_root: 'C:\\p', worktree_id: 'wt-1' },
         () => Promise.reject(failure),
+        KNOWN,
       ),
     ).rejects.toBe(failure);
     expect(invoke).toHaveBeenLastCalledWith('watchers_restore', { token: 9 });
   });
 
   it('releases only for requests that remove a worktree', () => {
+    const known = new Map([['wt-2', 'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-2']]);
     expect(
-      watchers.releasePathsFor({
-        type: 'kill',
-        project_root: 'C:\\p\\',
-        target: { worktree: 'wt-2' },
-      }),
-    ).toEqual(['C:\\p\\.pu\\worktrees\\wt-2']);
+      watchers.releasePathsFor(
+        { type: 'kill', project_root: 'C:\\p', target: { agent: 'ag-1' } },
+        known,
+      ),
+    ).toEqual([]);
     expect(
-      watchers.releasePathsFor({
-        type: 'kill',
-        project_root: '/home/u/p',
-        target: 'all_worktrees',
-      }),
-    ).toEqual(['/home/u/p/.pu/worktrees']);
-    expect(
-      watchers.releasePathsFor({ type: 'kill', project_root: 'C:\\p', target: { agent: 'ag-1' } }),
+      watchers.releasePathsFor(
+        { type: 'delete_worktree', project_root: 'C:\\p', worktree_id: 'wt-unknown' },
+        known,
+      ),
     ).toEqual([]);
     expect(watchers.releasePathsFor({ type: 'status', project_root: 'C:\\p' })).toEqual([]);
   });
 
   it('releases the path the daemon reported for a worktree', () => {
     const known = new Map([
-      ['wt-1', 'C:\\p\\.pu\\worktrees\\wt-1'],
+      ['wt-1', 'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-1'],
       ['wt-2', 'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-2'],
     ]);
     expect(
@@ -177,7 +178,10 @@ describe('watcher service', () => {
         { type: 'kill', project_root: 'C:\\p', target: 'all_worktrees' },
         known,
       ),
-    ).toEqual(['C:\\p\\.pu\\worktrees', 'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-2']);
+    ).toEqual([
+      'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-1',
+      'C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\wt-2',
+    ]);
   });
 
   it('releases and restores every directory of a multi-path release', async () => {
@@ -186,7 +190,10 @@ describe('watcher service', () => {
       Promise.resolve(command === 'watchers_release' ? { token: ++token, released: 1 } : 1),
     );
     const failure = new Error('locked');
-    const known = new Map([['wt-2', '/home/u/.pu/worktrees/p-1/wt-2']]);
+    const known = new Map([
+      ['wt-1', '/home/u/.pu/worktrees/p-1/wt-1'],
+      ['wt-2', '/home/u/.pu/worktrees/p-1/wt-2'],
+    ]);
     await expect(
       watchers.sendReleasingWatchers(
         { type: 'kill', project_root: '/home/u/p', target: 'all_worktrees' },
@@ -194,7 +201,9 @@ describe('watcher service', () => {
         known,
       ),
     ).rejects.toBe(failure);
-    expect(invoke).toHaveBeenCalledWith('watchers_release', { path: '/home/u/p/.pu/worktrees' });
+    expect(invoke).toHaveBeenCalledWith('watchers_release', {
+      path: '/home/u/.pu/worktrees/p-1/wt-1',
+    });
     expect(invoke).toHaveBeenCalledWith('watchers_release', {
       path: '/home/u/.pu/worktrees/p-1/wt-2',
     });

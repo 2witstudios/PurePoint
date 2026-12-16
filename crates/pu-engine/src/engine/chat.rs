@@ -469,6 +469,9 @@ impl Engine {
     pub fn start_chat_recovery(self: &Arc<Self>) {
         let engine = self.clone();
         tokio::spawn(async move {
+            // Worktrees still in the project folder move first, so chats
+            // recover in their new place.
+            engine.relocate_all_legacy_worktrees().await;
             engine.restore_machine_home().await;
             let roots = engine.agent_storage_roots();
             let running = tokio::task::spawn_blocking(move || {

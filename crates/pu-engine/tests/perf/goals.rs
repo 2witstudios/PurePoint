@@ -137,7 +137,7 @@ async fn ag2(ctx: &Ctx) -> Result<Samples> {
         let (agent, worktree) = d.spawn(&p, Some(&format!("ag2-{i}")), "").await?;
         let elapsed = ms(t);
         let worktree = worktree.ok_or("worktree spawn returned no worktree")?;
-        if !pu_core::worktree_layout::new_worktree_path(&p, &worktree).is_dir() {
+        if !worktree_path(&p, &worktree)?.is_dir() {
             return Err(format!("worktree {worktree} missing after spawn"));
         }
         wait_ready(&p, &agent).await?;
@@ -436,7 +436,7 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
         let Response::CreateWorktreeResult { worktree_id } = reply else {
             return Err(format!("create worktree: unexpected {reply:?}"));
         };
-        let path = pu_core::worktree_layout::new_worktree_path(&p, &worktree_id);
+        let path = worktree_path(&p, &worktree_id)?;
         let filled = path.clone();
         tokio::task::spawn_blocking(move || fill_target(&filled))
             .await
@@ -454,18 +454,35 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
         // finish, untimed, before the next iteration: a user does not delete
         // worktrees back to back, and a 200MB removal still running would
         // stall the next delete's manifest fsync (F_FULLFSYNC on macOS).
-        wait_for_empty_trash(&p).await?;
+        wait_for_empty_trash(&trash_beside(&path)).await?;
     }
     d.shutdown().await?;
     Ok(vec![samples])
 }
 
-/// Wait until `project`'s worktree trash holds nothing but its `.gitignore`.
-async fn wait_for_empty_trash(project: &Path) -> Result<()> {
-    let trash = pu_core::worktree_layout::legacy_trash(project);
+/// Where the daemon put worktree `id`: its manifest path. The daemon runs
+/// under a temp HOME, so this process cannot work the path out itself.
+fn worktree_path(project: &Path, id: &str) -> Result<PathBuf> {
+    let manifest = pu_core::manifest::read_manifest(project).map_err(|e| e.to_string())?;
+    manifest
+        .worktrees
+        .get(id)
+        .map(|wt| PathBuf::from(&wt.path))
+        .ok_or_else(|| format!("worktree {id} is not in the manifest"))
+}
+
+/// The trash of the worktree home `worktree` is in.
+fn trash_beside(worktree: &Path) -> PathBuf {
+    worktree
+        .parent()
+        .map_or_else(PathBuf::new, |home| home.join(".trash"))
+}
+
+/// Wait until the worktree `trash` holds nothing but its `.gitignore`.
+async fn wait_for_empty_trash(trash: &Path) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
-        let left = std::fs::read_dir(&trash)
+        let left = std::fs::read_dir(trash)
             .map(|entries| {
                 entries
                     .flatten()

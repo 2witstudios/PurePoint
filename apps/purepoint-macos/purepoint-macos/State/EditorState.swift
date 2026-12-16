@@ -249,13 +249,15 @@ enum OpenEditors {
         entries.append(Entry(editor))
     }
 
-    /// Names of files with unsaved edits open through `hostIdentity` below `root`.
-    static func unsavedFileNames(hostIdentity: String, root: String) -> [String] {
+    /// Names of files with unsaved edits open through `hostIdentity` in one of `roots`: a project
+    /// and its worktrees, which live outside it.
+    static func unsavedFileNames(hostIdentity: String, roots: [String]) -> [String] {
         entries.removeAll { $0.editor == nil }
-        let prefix = root.hasSuffix("/") ? root : root + "/"
+        let prefixes = roots.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         return entries.compactMap { entry in
             guard let editor = entry.editor, editor.host.identity == hostIdentity, editor.hasUnsavedChanges,
-                let file = editor.currentFile, file.id == root || file.id.hasPrefix(prefix)
+                let file = editor.currentFile,
+                roots.contains(file.id) || prefixes.contains(where: { file.id.hasPrefix($0) })
             else { return nil }
             return file.name
         }

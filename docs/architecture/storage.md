@@ -22,7 +22,6 @@ PurePoint uses flat files for all storage:
 | `swarms/{name}.yaml` | Swarm definitions | YAML |
 | `schedules/{name}.yaml` | Schedule definitions | YAML |
 | `triggers/{name}.yaml` | Trigger definitions | YAML |
-| `worktrees/{worktree_id}/` | Git worktree directories | Directory |
 
 ### Global Paths (`~/.pu/`)
 
@@ -32,6 +31,7 @@ PurePoint uses flat files for all storage:
 | `daemon.sock.pid` | Daemon process ID |
 | `daemon.sock` | Unix domain socket for IPC |
 | `daemon.log` | Daemon log output |
+| `worktrees/{name}-{hash8}/` | A project's worktree home: its worktrees, `.pu-project.json` marker and `.trash` (moved by `worktrees.dir`) |
 | `templates/` | Global prompt templates |
 | `agents/` | Global agent definitions |
 | `swarms/` | Global swarm definitions |

@@ -130,7 +130,7 @@ A retry can finish from the backup after an interrupted conversion.
     "wt-abc12345": {
       "id": "wt-abc12345",
       "name": "fix-auth",
-      "path": "/Users/jono/myproject/.pu/worktrees/wt-abc12345",
+      "path": "/Users/jono/.pu/worktrees/myproject-1a2b3c4d/wt-abc12345",
       "branch": "pu/fix-auth",
       "baseBranch": "main",
       "parentWorktreeId": null,

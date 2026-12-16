@@ -573,7 +573,7 @@ pu doctor [--json]
 It then looks for a JS lockfile (`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`, `bun.lockb`) in every folder above the project and above each of its worktrees, up to and including your home folder. Next.js takes the highest folder holding one as its root and Turbopack watches that whole tree, so a stray `~/pnpm-lock.yaml` can make a dev server index your entire home folder. A lockfile inside the checkout is fine.
 
 - A lockfile above the project is a `warn` naming the folder and file, reported once. Fix: remove it, or pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in `next.config`.
-- Worktrees live at `<project>/.pu/worktrees/<id>`, so the main checkout's own lockfile is above every worktree. That is reported once as a `note`: pin `turbopack.root` in each Next.js app you run from a worktree.
+- Worktrees live outside the project (`~/.pu/worktrees/<project>-<hash>/<id>`), so no lockfile of the main checkout is above them. When `worktrees.dir` puts them inside the checkout, the main checkout's lockfile is above every worktree; that is reported once as a `note`: set `worktrees.dir` to a folder outside the checkout, or pin `turbopack.root` in each Next.js app you run from a worktree.
 - `--json` adds `lockfiles: [{ check, status, detail, fix? }]` with `status` one of `ok`, `warn`, `note`. It does not run with `--machine`, since it reads this computer's folders.
 
 With `--machine`, check a registered machine for settings that make connections drop, and print the exact fix for each. It changes nothing on either machine.

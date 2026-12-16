@@ -510,12 +510,24 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
-    /// A PurePoint project (`.pu/manifest-v2.json`) with one worktree; returns (root, worktree).
+    /// A PurePoint project (`.pu/manifest-v2.json`) with one worktree in its worktree home
+    /// (`worktrees.dir`, in the temp dir), outside the project; returns (root, worktree).
     fn pure_point_project(temp: &TempDir, name: &str, worktree: &str) -> (PathBuf, PathBuf) {
-        let root = temp.path().join(name);
-        let worktree = root.join(".pu").join("worktrees").join(worktree);
-        mkdir(&worktree);
+        let base = pu_core::canon::canonicalize(temp.path()).unwrap();
+        let root = base.join(name);
+        mkdir(&pu_core::paths::pu_dir(&root));
         std::fs::write(pu_core::paths::manifest_path(&root), "{}").unwrap();
+        let home = base.join(format!("{name}-worktrees"));
+        std::fs::write(
+            pu_core::paths::config_path(&root),
+            format!("worktrees:\n  dir: {:?}\n", s(&home)),
+        )
+        .unwrap();
+        let layout = pu_core::worktree_layout::WorktreeLayout::for_project(&root).unwrap();
+        layout.ensure_home().unwrap();
+        let worktree = layout.new_path(worktree);
+        mkdir(&worktree);
+        assert!(!worktree.starts_with(&root));
         (root, worktree)
     }
 

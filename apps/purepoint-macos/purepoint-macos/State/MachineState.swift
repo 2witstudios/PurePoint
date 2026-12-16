@@ -262,7 +262,8 @@ final class MachineState: Identifiable {
 
     func unsavedFileNames(in project: ProjectState) -> [String] {
         let tabs = registry?.unsavedFileNames(inProject: project.projectId) ?? []
-        let editors = OpenEditors.unsavedFileNames(hostIdentity: project.host.identity, root: project.projectRoot)
+        let roots = [project.projectRoot] + project.worktrees.map(\.path)
+        let editors = OpenEditors.unsavedFileNames(hostIdentity: project.host.identity, roots: roots)
         return tabs + editors.filter { !tabs.contains($0) }
     }
 
