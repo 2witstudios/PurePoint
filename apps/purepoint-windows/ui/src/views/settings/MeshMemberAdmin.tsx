@@ -1,7 +1,8 @@
-// Settings › Devices admin actions on a mesh member (C42, C44; Rev 2.8.4 ruling 16), shown only on
-// an admin computer: Grant… a preset (View, Control, Manage) on every computer or one, the
-// member's grants each with Revoke…, Remove from Mesh…, and on a computer Restart Daemon…,
-// Update… or Wake (C51). Every change goes to this computer's
+// Settings › Devices admin actions on a mesh member (C42, C44; Rev 2.8.4 ruling 16). On an admin
+// computer: Grant… a preset (View, Control, Manage) on every computer or one, the member's grants
+// each with Revoke…, and Remove from Mesh… (an admin member takes the paper key, MESH-ISSUE.23).
+// On a computer, Restart Daemon…, Update… or Wake (C51) for any computer whose grants on it allow
+// them (MESH-ADMIN). Every change goes to this computer's
 // daemon (`MeshFollower.adminRequests`), which signs a new policy; the roster is read again after.
 // The words are the shared fixture's (`docs/reference/fixtures/mesh-grants`, `MESH_ADMIN_TEXTS`).
 import { useState } from 'react';
@@ -21,13 +22,14 @@ export interface MeshGrantTarget {
 
 /**
  * A computer's own admin actions (C51): Restart Daemon… and Update… while it is online, Wake while
- * it is offline. Phones and tablets have none.
+ * it is offline; each absent when this computer's grants on it don't allow it. Phones and tablets
+ * have none.
  */
 export interface MeshComputerAdmin {
   readonly offline: boolean;
-  readonly onRestart: () => void;
-  readonly onUpdate: () => void;
-  readonly onWake: () => void;
+  readonly onRestart?: (() => void) | undefined;
+  readonly onUpdate?: (() => void) | undefined;
+  readonly onWake?: (() => void) | undefined;
 }
 
 /** The admin actions under one member's row. */
@@ -42,9 +44,10 @@ export function MeshMemberAdmin({
   name: string;
   grants: readonly MeshMemberGrant[];
   computer?: MeshComputerAdmin | undefined;
-  onGrant: () => void;
+  /** Grant… and Remove from Mesh…, on an admin only. */
+  onGrant?: (() => void) | undefined;
   onRevoke: (grant: MeshMemberGrant) => void;
-  onRemove: () => void;
+  onRemove?: (() => void) | undefined;
 }) {
   return (
     <div className="devices-mesh-admin">
@@ -70,31 +73,35 @@ export function MeshMemberAdmin({
       )}
       <div className="settings-row">
         <span className="settings-spacer" />
-        {computer !== undefined && computer.offline && (
+        {computer?.offline === true && computer.onWake !== undefined && (
           <button type="button" className="settings-button" onClick={computer.onWake}>
             {MESH_ADMIN_TEXTS.wake}
           </button>
         )}
-        {computer !== undefined && !computer.offline && (
-          <>
-            <button type="button" className="settings-button" onClick={computer.onRestart}>
-              {MESH_ADMIN_TEXTS.restart}
-            </button>
-            <button type="button" className="settings-button" onClick={computer.onUpdate}>
-              {MESH_ADMIN_TEXTS.update}
-            </button>
-          </>
+        {computer?.offline === false && computer.onRestart !== undefined && (
+          <button type="button" className="settings-button" onClick={computer.onRestart}>
+            {MESH_ADMIN_TEXTS.restart}
+          </button>
         )}
-        <button type="button" className="settings-button" onClick={onGrant}>
-          {MESH_ADMIN_TEXTS.grant}
-        </button>
-        <button
-          type="button"
-          className="settings-button settings-button-destructive"
-          onClick={onRemove}
-        >
-          {MESH_ADMIN_TEXTS.remove}
-        </button>
+        {computer?.offline === false && computer.onUpdate !== undefined && (
+          <button type="button" className="settings-button" onClick={computer.onUpdate}>
+            {MESH_ADMIN_TEXTS.update}
+          </button>
+        )}
+        {onGrant !== undefined && (
+          <button type="button" className="settings-button" onClick={onGrant}>
+            {MESH_ADMIN_TEXTS.grant}
+          </button>
+        )}
+        {onRemove !== undefined && (
+          <button
+            type="button"
+            className="settings-button settings-button-destructive"
+            onClick={onRemove}
+          >
+            {MESH_ADMIN_TEXTS.remove}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -192,6 +199,75 @@ export function MeshGrantSheet({
             }}
           >
             {MESH_ADMIN_TEXTS.draftConfirm}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Remove from Mesh… on an admin member: the mesh's paper key, asked for once (MESH-ISSUE.23). */
+export function MeshRecoveryKeyDialog({
+  name,
+  onRemove,
+  onCancel,
+}: {
+  name: string;
+  onRemove: (recoveryKey: string) => void;
+  onCancel: () => void;
+}) {
+  const [key, setKey] = useState('');
+  const title = meshAdminText(MESH_ADMIN_TEXTS.recoveryTitle, name);
+  const trimmed = key.trim();
+  return (
+    <div
+      className="sidebar-confirm-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onCancel();
+      }}
+    >
+      <div
+        className="sidebar-confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-testid="devices-mesh-recovery-key"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            onCancel();
+          }
+        }}
+      >
+        <h2 className="sidebar-confirm-title">{title}</h2>
+        <p className="sidebar-confirm-message">
+          {meshAdminText(MESH_ADMIN_TEXTS.recoveryMessage, name)}
+        </p>
+        <input
+          className="settings-text-field"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={MESH_ADMIN_TEXTS.recoveryField}
+          placeholder={MESH_ADMIN_TEXTS.recoveryField}
+          value={key}
+          onChange={(event) => {
+            setKey(event.target.value);
+          }}
+        />
+        <div className="sidebar-confirm-buttons">
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-default="true"
+            disabled={trimmed === ''}
+            onClick={() => {
+              onRemove(trimmed);
+            }}
+          >
+            {MESH_ADMIN_TEXTS.recoveryConfirm}
           </button>
         </div>
       </div>

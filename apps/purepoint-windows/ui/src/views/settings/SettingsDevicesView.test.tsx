@@ -499,6 +499,56 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
     });
   });
 
+  it('given an admin member, Remove from Mesh… should ask for the paper key and send it', async () => {
+    const mesh = meshFollower(rosterReply(true), (request) =>
+      Promise.resolve(
+        (request.type === 'mesh_revoke' && request.recovery_key == null
+          ? {
+              type: 'error',
+              code: 'RECOVERY_KEY_NEEDED',
+              message: 'Revoking an admin takes the paper key.',
+            }
+          : { type: 'ok' }) as Response,
+      ),
+    );
+    const studio = await studioRow(mesh);
+    fireEvent.click(within(studio).getByRole('button', { name: 'Remove from Mesh…' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }),
+    );
+    const asked = await screen.findByRole('dialog', {
+      name: 'Enter the paper key to remove studio',
+    });
+    expect(asked).toHaveTextContent(
+      "studio is an admin. Removing an admin takes the mesh's paper key",
+    );
+    const remove = within(asked).getByRole('button', { name: 'Remove' });
+    expect(remove).toBeDisabled();
+    fireEvent.change(within(asked).getByLabelText('Paper key'), { target: { value: ' paper ' } });
+    fireEvent.click(remove);
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenLastCalledWith({
+        type: 'mesh_revoke',
+        member: 'm-studio',
+        recovery_key: 'paper',
+      });
+    });
+    expect(screen.queryByTestId('devices-mesh-recovery-key')).toBeNull();
+    expect(screen.queryByTestId('devices-mesh-admin-error')).toBeNull();
+  });
+
+  it('given a non-admin granted daemon_restart, should offer Restart Daemon… and nothing else', async () => {
+    const mesh = meshFollower(rosterReply(false));
+    mesh.follower.store.setState({
+      grants: new Map([['m-studio', { all: false, ops: [{ op: 'daemon_restart' }] }]]),
+    });
+    const studio = await studioRow(mesh);
+    expect(within(studio).getByRole('button', { name: 'Restart Daemon…' })).toBeVisible();
+    expect(within(studio).queryByRole('button', { name: 'Update…' })).toBeNull();
+    expect(within(studio).queryByRole('button', { name: 'Grant…' })).toBeNull();
+    expect(within(studio).queryByRole('button', { name: 'Remove from Mesh…' })).toBeNull();
+  });
+
   it('given an online computer, should restart or update its daemon only after asking', async () => {
     const mesh = meshFollower(rosterReply(true));
     const studio = await studioRow(mesh);

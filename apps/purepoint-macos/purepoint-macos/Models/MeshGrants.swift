@@ -17,6 +17,12 @@ nonisolated enum MeshGrants {
         var all: Bool
         var ops: [Op]
 
+        /// Whether `op` is granted on the whole computer (an admin holds every op): Restart Daemon…,
+        /// Update… and Wake need `daemon_restart`, `daemon_update` and `wake` by name (MESH-ADMIN).
+        func allowsOnComputer(_ op: String) -> Bool {
+            all || ops.contains { $0.op == op && $0.projects == nil }
+        }
+
         /// The reply line; nil for any other reply (an older daemon's PARSE_ERROR, an error).
         static func decode(_ line: Data) -> Effective? {
             struct Reply: Decodable {
@@ -276,6 +282,11 @@ nonisolated enum MeshGrants {
         static let removeMessage =
             "<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite."
         static let removeConfirm = "Remove"
+        static let recoveryTitle = "Enter the paper key to remove <name>"
+        static let recoveryMessage =
+            "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it."
+        static let recoveryField = "Paper key"
+        static let recoveryConfirm = "Remove"
         static let restart = "Restart Daemon\u{2026}"
         static let restartTitle = "Restart the daemon on <name>?"
         static let restartMessage =

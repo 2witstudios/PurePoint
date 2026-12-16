@@ -189,7 +189,8 @@ nonisolated enum DaemonRequest: Encodable {
     /// On an admin: add a grant and re-sign the policy (C42).
     case meshGrant(MeshGrants.Grant)
     /// On an admin: revoke a member and re-sign the policy (C20).
-    case meshRevoke(member: String)
+    /// On an admin: revoke a member; an admin member takes the paper `recoveryKey` (MESH-ISSUE.23).
+    case meshRevoke(member: String, recoveryKey: String? = nil)
     /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
     case meshUngrant(MeshGrants.Ungrant)
     /// Show a phone or tablet invite (C46): a new single-use token for 5 minutes.
@@ -413,9 +414,10 @@ nonisolated enum DaemonRequest: Encodable {
         case .meshGrant(let grant):
             try container.encode("mesh_grant", forKey: .key("type"))
             try container.encode(grant, forKey: .key("grant"))
-        case .meshRevoke(let member):
+        case .meshRevoke(let member, let recoveryKey):
             try container.encode("mesh_revoke", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
+            try container.encodeIfPresent(recoveryKey, forKey: .key("recovery_key"))
         case .meshDeviceInvite:
             try container.encode("mesh_device_invite", forKey: .key("type"))
         case .meshDeviceApprove(let member, let preset, let to):

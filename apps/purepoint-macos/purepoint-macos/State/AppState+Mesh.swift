@@ -144,13 +144,25 @@ extension AppState {
         return nil
     }
 
-    /// On an admin: revoke `member` (C20). Nil when it was removed, else why not.
-    func meshRemoveMember(_ member: String) async -> String? {
+    /// On an admin: revoke `member` (C20). An admin member needs the paper `recoveryKey`: without
+    /// one the daemon answers RECOVERY_KEY_NEEDED, and the caller asks for it.
+    func meshRemoveMember(_ member: String, recoveryKey: String? = nil) async -> MeshRemoveOutcome {
         #if os(macOS)
-        if let failure = await meshAdminRequest(.meshRevoke(member: member)) { return failure }
+        let reply = await meshAdminReply(.meshRevoke(member: member, recoveryKey: recoveryKey))
+        if case .error(let code, _, _) = reply, code == "RECOVERY_KEY_NEEDED", recoveryKey == nil {
+            return .needsRecoveryKey
+        }
+        if let failure = Self.meshAdminFailure(reply) { return .failed(failure) }
         await meshAdminDone()
         #endif
-        return nil
+        return .removed
+    }
+
+    /// Remove from Mesh…'s outcome: an admin member asks for the paper key first (MESH-ISSUE.23).
+    enum MeshRemoveOutcome: Equatable {
+        case removed
+        case needsRecoveryKey
+        case failed(String)
     }
 
     /// On an admin: restart, update or wake a computer (C51). Nil when its daemon took it, else why

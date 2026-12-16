@@ -154,6 +154,18 @@ export interface MeshEffectiveGrants {
   readonly ops: readonly { readonly op: string; readonly projects?: readonly string[] | null }[];
 }
 
+/**
+ * Whether `op` is granted on the whole computer (an admin holds every op): Restart Daemon…,
+ * Update… and Wake need `daemon_restart`, `daemon_update` and `wake` by name (MESH-ADMIN).
+ */
+export function allowsOnComputer(
+  grants: MeshEffectiveGrants | null | undefined,
+  op: string,
+): boolean {
+  if (grants == null) return false;
+  return grants.all || grants.ops.some((entry) => entry.op === op && entry.projects == null);
+}
+
 /** The grants in a `mesh_effective_grants_result`; null for any other reply (nothing greyed). */
 export function meshEffectiveGrantsFrom(response: Response): MeshEffectiveGrants | null {
   if (response.type !== 'mesh_effective_grants_result') return null;
@@ -258,6 +270,8 @@ export type MeshUngrantRequest = Extract<Request, { type: 'mesh_ungrant' }>;
 
 /** The code a row's Revoke… gets when its grant had already changed (ruling 19). */
 export const MESH_GRANT_NOT_FOUND = 'MESH_GRANT_NOT_FOUND';
+/** Revoking an admin without the paper key (MESH-ISSUE.23): Devices asks for it. */
+export const RECOVERY_KEY_NEEDED = 'RECOVERY_KEY_NEEDED';
 
 /** A policy grant as `mesh_status` sends it (`expires_at` may be left out). */
 export interface MeshPolicyGrant {
@@ -395,6 +409,11 @@ export const MESH_ADMIN_TEXTS = {
   removeMessage:
     '<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.',
   removeConfirm: 'Remove',
+  recoveryTitle: 'Enter the paper key to remove <name>',
+  recoveryMessage:
+    "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it.",
+  recoveryField: 'Paper key',
+  recoveryConfirm: 'Remove',
   restart: 'Restart Daemon…',
   restartTitle: 'Restart the daemon on <name>?',
   restartMessage: 'Its agents stop, and can be resumed once the daemon is back in a few seconds.',

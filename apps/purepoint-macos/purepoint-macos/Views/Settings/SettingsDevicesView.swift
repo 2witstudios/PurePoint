@@ -199,6 +199,9 @@ private struct MeshDevicesGroup: View {
     @Environment(AppState.self) private var appState
     @State private var granting: MeshDeviceCatalog.RosterMember?
     @State private var removingMember: MeshDeviceCatalog.RosterMember?
+    /// An admin member being removed: the paper key it takes (MESH-ISSUE.23).
+    @State private var recoveringMember: MeshDeviceCatalog.RosterMember?
+    @State private var recoveryKey = ""
     @State private var revoking: RevokingGrant?
     /// C51: the Restart Daemon… or Update… being confirmed.
     @State private var computerAction: ComputerAction?
@@ -260,11 +263,31 @@ private struct MeshDevicesGroup: View {
         ) { member in
             Button(MeshGrants.Text.removeConfirm, role: .destructive) {
                 removingMember = nil
-                Task { adminFailure = await appState.meshRemoveMember(member.id) }
+                Task { await remove(member, recoveryKey: nil) }
             }
             Button("Cancel", role: .cancel) { removingMember = nil }
         } message: { member in
             Text(MeshGrants.Text.named(MeshGrants.Text.removeMessage, member.name))
+        }
+        .alert(
+            recoveringMember.map { MeshGrants.Text.named(MeshGrants.Text.recoveryTitle, $0.name) } ?? "",
+            isPresented: Binding(get: { recoveringMember != nil }, set: { if !$0 { recoveringMember = nil } }),
+            presenting: recoveringMember
+        ) { member in
+            SecureField(MeshGrants.Text.recoveryField, text: $recoveryKey)
+            Button(MeshGrants.Text.recoveryConfirm, role: .destructive) {
+                let key = recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                recoveryKey = ""
+                recoveringMember = nil
+                Task { await remove(member, recoveryKey: key) }
+            }
+            .disabled(recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {
+                recoveryKey = ""
+                recoveringMember = nil
+            }
+        } message: { member in
+            Text(MeshGrants.Text.named(MeshGrants.Text.recoveryMessage, member.name))
         }
         .sheet(isPresented: $inviting) {
             MeshInviteSheet { await appState.meshDeviceInvite() }
@@ -320,6 +343,15 @@ private struct MeshDevicesGroup: View {
         }
     }
 
+    /// Remove from Mesh…: an admin member asks for the paper key, then retries with it.
+    private func remove(_ member: MeshDeviceCatalog.RosterMember, recoveryKey: String?) async {
+        switch await appState.meshRemoveMember(member.id, recoveryKey: recoveryKey) {
+        case .removed: adminFailure = nil
+        case .needsRecoveryKey: recoveringMember = member
+        case .failed(let message): adminFailure = message
+        }
+    }
+
     /// The computer whose Restart Daemon… or Update… is being confirmed (C51).
     private struct ComputerAction {
         let member: MeshDeviceCatalog.RosterMember
@@ -369,34 +401,59 @@ private struct MeshDevicesGroup: View {
         }
     }
 
-    /// Under a member's row on an admin: its grants, then Grant… and Remove from Mesh…; on a
+    /// Under a member's row: on an admin its grants, then Grant… and Remove from Mesh…; on a
     /// computer (`offline` given) also Restart Daemon… and Update… while online, Wake while
-    /// offline (C51).
+    /// offline (C51), shown to any computer whose grants on it allow them (MESH-ADMIN).
     @ViewBuilder private func adminControls(memberId: String?, offline: Bool? = nil) -> some View {
-        if admin.isAdmin, let memberId, memberId != admin.thisMember, let member = admin.member(memberId) {
-            ForEach(Array(admin.grants(of: memberId).enumerated()), id: \.offset) { _, grant in
-                HStack(spacing: 6) {
-                    Text(MeshAdminActions.describe(grant)).font(.caption).foregroundStyle(.secondary)
-                    Button(MeshGrants.Text.revokeGrant, role: .destructive) {
-                        revoking = RevokingGrant(grant: grant, member: member.name)
+        if let memberId, memberId != admin.thisMember, let member = admin.member(memberId) {
+            let actions = computerActions(memberId: memberId, offline: offline)
+            if admin.isAdmin {
+                ForEach(Array(admin.grants(of: memberId).enumerated()), id: \.offset) { _, grant in
+                    HStack(spacing: 6) {
+                        Text(MeshAdminActions.describe(grant)).font(.caption).foregroundStyle(.secondary)
+                        Button(MeshGrants.Text.revokeGrant, role: .destructive) {
+                            revoking = RevokingGrant(grant: grant, member: member.name)
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
                 }
             }
-            HStack(spacing: 8) {
-                if offline == true {
-                    Button(MeshGrants.Text.wake) {
-                        Task { adminFailure = await appState.meshComputerAction(.meshWake(member: memberId)) }
+            if admin.isAdmin || !actions.isEmpty {
+                HStack(spacing: 8) {
+                    if actions.contains(.wake) {
+                        Button(MeshGrants.Text.wake) {
+                            Task { adminFailure = await appState.meshComputerAction(.meshWake(member: memberId)) }
+                        }
                     }
-                } else if offline == false {
-                    Button(MeshGrants.Text.restart) { computerAction = ComputerAction(member: member, update: false) }
-                    Button(MeshGrants.Text.update) { computerAction = ComputerAction(member: member, update: true) }
+                    if actions.contains(.restart) {
+                        Button(MeshGrants.Text.restart) { computerAction = ComputerAction(member: member, update: false) }
+                    }
+                    if actions.contains(.update) {
+                        Button(MeshGrants.Text.update) { computerAction = ComputerAction(member: member, update: true) }
+                    }
+                    if admin.isAdmin {
+                        Button(MeshGrants.Text.grant) { granting = member }
+                        Button(MeshGrants.Text.remove, role: .destructive) { removingMember = member }
+                    }
                 }
-                Button(MeshGrants.Text.grant) { granting = member }
-                Button(MeshGrants.Text.remove, role: .destructive) { removingMember = member }
+                .controlSize(.small)
             }
-            .controlSize(.small)
         }
+    }
+
+    private enum ComputerActionKind { case restart, update, wake }
+
+    /// The computer actions this computer may take on `memberId`: an admin all of them, any other
+    /// what its effective grants allow on the whole computer (a hint; the target decides).
+    private func computerActions(memberId: String, offline: Bool?) -> Set<ComputerActionKind> {
+        guard let offline else { return [] }
+        let grants = appState.machines.first { $0.machine.meshMemberId == memberId }?.meshGrants
+        let allows = { (op: String) in admin.isAdmin || grants?.allowsOnComputer(op) == true }
+        if offline { return allows("wake") ? [.wake] : [] }
+        var kinds: Set<ComputerActionKind> = []
+        if allows("daemon_restart") { kinds.insert(.restart) }
+        if allows("daemon_update") { kinds.insert(.update) }
+        return kinds
     }
 
     private func computerRow(_ row: MeshDeviceCatalog.ComputerRow) -> some View {
