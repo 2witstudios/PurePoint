@@ -33,10 +33,10 @@ Research progressed SEED (lifetime / session authority questions), EXPLORING (up
 - REQ-MOB-005: Given native sessions, should create/list/browse/resume; require idle for switching or offer explicit Stop then switch; respect tree and compaction semantics.
 - REQ-MOB-006: Given extension dialogs, should present confirm/select/input/editor and correlate answers/cancellations; retain pending dialogs across reconnect, expire timed requests, and preserve composer drafts on set_editor_text.
 - REQ-MOB-007: Given missing Pi/model/skills, should provide setup guidance without reading or printing secret files; preserve native provider/auth and use explicit cwd/argument arrays.
-- REQ-MOB-008: Given invalid auth/version/client identity, should reject; bound inbound/outbound network data and never expose arbitrary RPC commands or filesystem paths as operations.
-- REQ-MOB-015: Given a paired device with Agents and terminals Off, should reject every chat operation before it reaches Pi and send it no snapshots or editor offers.
-- REQ-MOB-016: Given a paired device with View, or Control without Workspace management, should allow `sync`, `sessions` and `history` and deliver snapshots/editor offers, and reject `send` (all modes), `stop`, `new`, `resume` and `answer` before they reach Pi; Control with Workspace management allows all chat operations.
-- REQ-MOB-017: Given the owner lowers a device's grants, should fence its chat operations and broadcasts before the trust write completes, re-check access before a queued chat action (send, stop, new, resume) or a dialog answer runs, withhold results of chat requests still in flight, and push a `permissions` event; the app should lock chat (Off) or disable sending (read-only) without disconnecting, keep that access per Mac, and never resurface an Off Mac's cached transcript. A queued Stop that loses access must not cancel later extension dialogs.
+- REQ-MOB-008: Given an unsupported version, or a request whose `clientId` isn't the session's member ID, should reject; bound inbound/outbound network data and never expose arbitrary RPC commands or filesystem paths as operations.
+- REQ-MOB-015: Given a device whose grants on that computer give chat Off (no `point_guard`, or neither View nor Control), should reject every chat operation before it reaches Pi and send it no snapshots or editor offers.
+- REQ-MOB-016: Given a device with `point_guard` and View, or Control without `create_worktree`, should allow `sync`, `sessions` and `history` and deliver snapshots/editor offers, and reject `send` (all modes), `stop`, `new`, `resume` and `answer` before they reach Pi; `point_guard` with Control and `create_worktree` (the Manage preset) allows all chat operations.
+- REQ-MOB-017: Given a signed policy that lowers a device's grants, should fence its chat operations and broadcasts as soon as the daemon applies it, re-check access before a queued chat action (send, stop, new, resume) or a dialog answer runs, withhold results of chat requests still in flight, and push a `permissions` event; the app should lock chat (Off) or disable sending (read-only) without disconnecting, keep that access per computer, and never resurface an Off computer's cached transcript. A queued Stop that loses access must not cancel later extension dialogs.
 
 ## Interface
 
@@ -111,13 +111,13 @@ Gesture grounding: Apple's [simultaneousGesture documentation](https://developer
 
 - The standalone mobile module lives at apps/purepoint-mobile, alongside apps/purepoint-macos. PurePoint.xcodeproj and the app/test source folders are at the module root; bridge and dedicated docs/verification remain within that module. The owner's relocation instruction supersedes the original experiments-only path restriction.
 
-- Connection settings should offer real pairing/connection controls without an on-device Preview/demo entry point. Developer-only SwiftUI previews and the deterministic fake bridge remain available for implementation/testing.
+- Devices should offer real mesh controls (join from an invite, open a computer) without an on-device Preview/demo entry point. Developer-only SwiftUI previews and the deterministic fake bridge remain available for implementation/testing.
 
-- Connection/loading status should occupy the existing single-line subtitle under PurePoint in the navigation header. Disconnected/connecting/connection-lost states take priority over a cached Working state; connected sessions show Connected or Working. The header opens connection settings. No connection-status row should be inserted below the composer, so reconnect transitions cannot change its height.
+- Connection/loading status should occupy the existing single-line subtitle under PurePoint in the navigation header. Disconnected/connecting/connection-lost states take priority over a cached Working state; connected sessions show Connected or Working. The header opens Devices. No connection-status row should be inserted below the composer, so reconnect transitions cannot change its height.
 
 ### Review corrections
 
-- Numeric-looking public hostnames must never pass tailnet IPv4 validation. IPv4 endpoints require exactly four nonempty ASCII decimal components, no leading-zero ambiguity, octets in 0...255 and the 100.64.0.0/10 range. The same validator applies to manual addresses and scanned QR payloads.
+- Numeric-looking public hostnames must never pass the address rule. IPv4 addresses require exactly four nonempty ASCII decimal components, no leading-zero ambiguity and octets in 0...255. The same rule applies to an invite's endpoints, however entered, and to the addresses `mesh.presence` reports.
 - Selection dialogs expose bounded display `options` and aligned opaque `optionIds`. The app answers with `optionId`; only the bridge maps that ID back to the exact original native value for that dialog. Originals are kept outside snapshots, limited to the first 100 options and a 256 KiB aggregate per dialog; unsupported oversized selections cancel visibly. Legacy label answers are accepted only when every matching display label equals its original value; clipped/ambiguous labels fail rather than change the native selection.
 - The app's Debug target configuration must enable testability, matching all three schemes' Debug TestAction and the XCTest target's @testable import. Personal local signing edits remain outside the committed project.
 
@@ -128,19 +128,21 @@ Gesture grounding: Apple's [simultaneousGesture documentation](https://developer
 - Given racing idle sends, the bridge should accept one and reject the now-busy send with recoverable local input; explicit busy sends can queue.
 - Given competing session switches or dialog answers, one should win and the stale action should reject visibly.
 - Given Stop from either client, canceled queued text should return to its original submitter, including duplicate text and lost Stop acknowledgements.
-- Given unsupported protocol versions or label-only selections, the bridge should reject them. Both apps use chat protocol v1; enrollment QR uses v1 and pinned remote WSS. The legacy shared-secret QRv1 prototype cannot authorize remote access.
+- Given unsupported protocol versions or label-only selections, the bridge should reject them. Both apps use chat protocol v1. A device reaches a computer only over `pu-device/1` with its member certificate; the desktop's loopback shared secret authorizes nothing remote.
 - Given many clients, use one broadcaster per event, a 32-client cap, 16 in-flight requests per socket, 16 serialized mutations globally, bounded native queue metadata, and independent per-client heartbeats/backlog handling.
 
 ## Computers over the mesh device session — 2026-12-15 (C47)
 
 Maturity: SPECIFIED. The phone's only transport is its mesh device session (`pu-device/1`, C45). LAN phone pairing (pairing codes, per-device bearer, self-signed LAN TLS) is deleted. The phone joins a mesh from an invite; Devices lists the mesh's computers and opens one session at a time.
 
-! [MOB-007] Devices shows the open computer, its session state and route, the mesh membership and its computers, and joining from an invite (scan, paste or manual). Computers carry their mesh names; the phone doesn't rename them.
+! [MOB-007] Devices shows the open computer, its session state and route, the mesh membership and its computers, and joining from an invite (scan, paste or manual) over `pu-enroll/1` (see "Mesh device enrolment"). Computers carry their mesh names; the phone doesn't rename them.
 ! [MOB-008] The session is the chat's transport. `device_hello.features` decides what the phone uses: `point_guard` (chat), `terminals` (agents), `conversations`, `workspaces`, `browser`, `push`. Nothing unnamed is requested; a computer lacking Point Guard or agents says to update it. Requests carry the device's member ID as `clientId`. Point Guard reads `permissions.chat` (missing or unknown is Off) before `sync`.
 ! [MOB-009] The app reopens the computer last open at launch and ends the session in the background; closing a computer forgets it.
 ! [MOB-010] One session follows the open computer. Ending it never Stops; host-scoped (`mesh:<mesh>/<computer>`) draft/session keys, attachment drafts, submissions and canceled-ID history stay. Only that computer's transcript is cached for return, without actionable stale dialogs/queue/run state; native history is fetched on reopen and the cache never replays a submission. Session generations fence snapshots, receipts, history and session actions; selection tokens fence queued UI actions, imports, dialogs, persistence errors and pre-send work. A late receipt updates only its originating computer's recovery. Session events apply in arrival order.
 
 - REQ-MOB-009: Given a computer chosen in Devices, should open its session, show its Point Guard and agents, and reopen it at the next launch.
+- REQ-MOB-010: Given a mesh invite (scanned, pasted or typed), should join over `pu-enroll/1`: show the fingerprint (the member ID's first 8 characters) to compare with the approving computer, and store the membership only after the approval checks (the root hash the invite pinned, this device's member certificate, a signed policy listing it). An expired, malformed or foreign invite says why and dials nothing.
+- REQ-MOB-011: Given a session's `device_hello`, should take what that computer serves from its `features` alone and offer each part (Point Guard, agents, conversations, workspaces, browser, push, policy, presence) only where it is named.
 - REQ-MOB-012: Given A/B/back switches, should isolate state by computer and never Stop, replay or send recovery to another computer.
 - REQ-MOB-013: Given old async snapshot/receipt/history/dialog/import/error/timer callbacks, should reject stale visible effects and retain recoverable originating-computer input. Delayed startup hydration should merge by computer, preserve newer edits and explicit file removals, and never replay.
 - REQ-MOB-014: Given a computer whose hello lacks a feature, should never request that feature's operations.
