@@ -1,5 +1,24 @@
 import Foundation
 
+/// What a computer's device bridge serves this device, by `device_hello.features` (C45, C47). The
+/// device uses each part only when its computer names it; an older computer simply lacks the newer.
+nonisolated enum DeviceFeature {
+    /// The agent list and their terminals (`permissions`, `agents`, `terminal.*`, `agent.*`).
+    static let terminals = "terminals"
+    /// The computer's Point Guard chat (`sync`, `send`, `stop`, `sessions`, `history`, `new`,
+    /// `resume`, `answer`, `point_guard_*`) and its snapshot and editor events.
+    static let pointGuard = "point_guard"
+    /// Chat agents' conversations (`conversation_*`).
+    static let conversations = "conversations"
+    /// Workspace management (`workspace.*`).
+    static let workspaces = "workspaces"
+    /// Browser streams (`browser.*`).
+    static let browser = "browser"
+    /// Push registration (`push.register`, `push.unregister`).
+    static let push = "push"
+    static let all: Set<String> = [terminals, pointGuard, conversations, workspaces, browser, push]
+}
+
 nonisolated enum AgentTerminalPermission: String, Decodable, Sendable {
     case off, view, control
 }

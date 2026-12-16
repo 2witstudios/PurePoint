@@ -4,8 +4,8 @@ import Foundation
 // One `pu-device/1` session at a time from an iPhone or iPad to a computer in its mesh (C45;
 // MESH-PHONE): opening it over the membership's routes, its state for the screens, the
 // newer-policy notice, and closing it when the app goes to the background or the membership goes.
-// What runs over the session is the owner's: the iPhone drives its agent model through it, the
-// iPad its agent list. Both compile this.
+// What runs over the session is the owner's: the agent model on both, and the iPhone's Point Guard
+// chat, each part only where the computer's hello names it. Both compile this.
 
 @MainActor final class MeshDeviceConnection: ObservableObject {
     enum Status: Equatable {
@@ -22,9 +22,11 @@ import Foundation
     @Published private(set) var policyNotice: MeshPolicyNotice?
     /// The route the session came over.
     @Published private(set) var route: String?
+    /// What the open session's computer serves (`device_hello.features`; `DeviceFeature`).
+    @Published private(set) var features: Set<String> = []
 
     /// A session opened: `host` names it apart from every other (one per computer per mesh).
-    var onOpen: (_ channel: MeshDeviceChannel, _ host: String) -> Void = { _, _ in }
+    var onOpen: (_ channel: MeshDeviceChannel, _ host: String, _ features: Set<String>) -> Void = { _, _, _ in }
     /// The session `host` ended, from either side.
     var onEnd: (_ host: String) -> Void = { _ in }
     /// Opens the session; tests replace it.
@@ -81,6 +83,9 @@ import Foundation
         if current != computer { self.computer = current }
     }
 
+    /// Names a session apart from every other: one per computer per mesh.
+    nonisolated static func host(mesh: String, computer: String) -> String { "mesh:\(mesh)/\(computer)" }
+
     /// The open computer as `next` lists it, or nil when it left the mesh. A computer is its member
     /// ID: a renamed one keeps its session and shows the new name.
     nonisolated static func follow(_ computer: MeshComputer, in next: MeshMembership?) -> MeshComputer? {
@@ -108,23 +113,20 @@ import Foundation
     }
 
     private func adopt(_ session: MeshDeviceSession, computer: MeshComputer, mesh: MeshMembership, token: Int) {
-        guard session.hello.features.contains("terminals") else {
-            session.close()
-            status = .failed("That computer's PurePoint doesn't serve terminals to devices yet. Update it.")
-            return
-        }
         let channel = MeshDeviceChannel(session: session, memberID: mesh.memberID)
         channel.onClose = { [weak self] reason in
             guard let self, token == attempt else { return }
             end(reason: reason ?? "The computer closed the session.")
         }
-        let host = "mesh:\(mesh.meshID)/\(computer.id)"
+        let host = Self.host(mesh: mesh.meshID, computer: computer.id)
         self.channel = channel
         self.host = host
         route = session.route
         policyNotice = session.policyNotice
+        let features = Set(session.hello.features)
+        self.features = features
         status = .connected
-        onOpen(channel, host)
+        onOpen(channel, host, features)
         channel.start()
     }
 
@@ -142,6 +144,7 @@ import Foundation
             onEnd(host)
         }
         route = nil
+        features = []
         if computer != nil { status = reason.map { .failed($0) } ?? .idle }
     }
 }

@@ -1,9 +1,9 @@
 #if os(iOS)
 // iPad client of a Mac's Point Guard bridge (IPAD-011). The device trust record, Keychain
-// storage and pinned session come from the iPhone app's shared `PairingSecret.swift`.
+// storage and pinned session come from `PairingSecret+iOS.swift`.
 import Foundation
 
-/// The shared `PairingSecret.swift` validates endpoints with the iPhone's name for this check.
+/// `PairingSecret+iOS.swift` validates endpoints with the iPhone's name for this check.
 typealias ConnectionAddress = PiConnectionAddress
 
 /// A Mac's one-time enrollment QR (PGSET-004, QR v1).

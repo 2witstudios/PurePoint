@@ -140,7 +140,7 @@ private struct IPadMeshScreen: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(agent.displayName).lineLimit(1)
-                    Text(agent.isChat ? "Chat isn't served over the mesh yet" : agent.agentType)
+                    Text(agent.isChat ? "Chat agents open on the computer or iPhone" : agent.agentType)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()

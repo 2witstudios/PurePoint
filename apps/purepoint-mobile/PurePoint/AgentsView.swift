@@ -343,7 +343,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
 
     func run(_ launch: QuickLaunch, model: AgentControlModel, open: @escaping (AgentMachine, ControlledAgent) -> Void) {
         guard model.canManage, model.bridgeIdentity == launch.host else {
-            failure = "Managing workspaces needs Full access for this phone, set on the computer you paired with."; return
+            failure = "Managing workspaces needs Full access for this phone, set in Devices on a computer in your mesh."; return
         }
         if launch.createsWork, let blocker = blocking(WorkspaceTarget(host: launch.host, machine: launch.machine, machineName: launch.machineName, project: launch.project, projectName: launch.projectName, worktree: launch.worktree)) {
             if blocker.state == "pending" { failure = "\(blocker.title) is still in progress here." } else { presentReview(blocker) }
@@ -401,7 +401,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
 
     /// Refreshes the authoritative workspace; only a complete read of the project lets the person clear the request.
     /// Status and inventory come from the connected bridge, so they only describe a request made through it.
-    static let otherHostMessage = "This request was made through another paired computer. Select it in Devices to review it."
+    static let otherHostMessage = "This request was made through another computer. Open it in Devices to review it."
 
     func reviewWorkspace(_ launch: QuickLaunch, model: AgentControlModel) async {
         guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
@@ -619,7 +619,7 @@ struct LaunchDialog: View {
                         }.padding(.horizontal, 12).padding(.top, 10)
                     }
                     if !model.canManage {
-                        NoticeBanner(text: "Launching needs Full access for this phone, set on the computer you paired with.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
+                        NoticeBanner(text: "Launching needs Full access for this phone, set in Devices on a computer in your mesh.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
                     }
                     if loading && catalog == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                     if let catalog {
@@ -805,7 +805,9 @@ struct HomeView: View {
     let openAgent: (AgentMachine, ControlledAgent) -> Void
     var openBrowser: (PhoneBrowserRoute) -> Void = { _ in }
     let openConnections: () -> Void
-    /// Replaces the Point Guard row: a mesh device session has no Point Guard chat.
+    /// Whether the open computer serves Point Guard (`DeviceFeature.pointGuard`).
+    var showsPointGuard = true
+    /// The device session's computer and state, above everything else.
     var header: AnyView? = nil
     @AppStorage("pi.workspaceCollapsedRows") private var collapsedRows = Data()
     @State private var collapsed: Set<String> = []
@@ -820,7 +822,8 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let header { header } else { pointGuardRow }
+                if let header { header }
+                if showsPointGuard { pointGuardRow }
                 notices
                 if model.permission != .off {
                     // Project-first (MESH-TREE.3): project → checkout (branch, computer badge) →
@@ -909,13 +912,15 @@ struct HomeView: View {
     }
     @ViewBuilder private var notices: some View {
         if !model.connected {
-            NoticeBanner(text: "Bridge disconnected. Agents below are cached and can't be opened.", systemImage: "wifi.slash").padding(.horizontal, 4).padding(.top, 6)
+            NoticeBanner(text: "Not connected to a computer. Agents below are cached and can't be opened.", systemImage: "wifi.slash").padding(.horizontal, 4).padding(.top, 6)
+        } else if !model.served(DeviceFeature.terminals) {
+            NoticeBanner(text: "This computer's PurePoint doesn't serve agents to devices yet. Update it.", systemImage: "arrow.down.circle").padding(.horizontal, 4).padding(.top, 6)
         }
-        if model.permission == .off {
+        if model.permission == .off && (!model.connected || model.served(DeviceFeature.terminals)) {
             VStack(spacing: 10) {
                 Image(systemName: "lock").font(.title2).foregroundStyle(Theme.muted)
                     .frame(width: 56, height: 56).background(Color(hex: 0x1F1F23), in: Circle())
-                Text("Terminal access is off. Enable it on the computer you paired with (Devices on a Mac, pu phone on Linux).")
+                Text("Terminal access is off. Change this device's grants in Devices on a computer in your mesh.")
                     .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity).padding(.horizontal, 32).padding(.top, 48).accessibilityElement(children: .combine)
         }

@@ -1,3 +1,6 @@
+#if os(iOS)
+// The iPad's LAN-paired Point Guard trust (IPAD-011). The iPhone no longer pairs this way (C47); the
+// iPad moves onto its mesh device session next, and this file goes with it.
 import Foundation
 import Security
 import CryptoKit
@@ -295,3 +298,4 @@ nonisolated final class PinnedHostSession: NSObject, URLSessionDelegate, URLSess
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
 }
+#endif
