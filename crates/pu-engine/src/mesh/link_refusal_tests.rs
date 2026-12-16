@@ -175,10 +175,12 @@ async fn given_a_new_hub_that_missed_the_move_should_learn_it_from_a_member() {
         start_link(member);
     }
     hub.engine.start_mesh_edge();
+    // Both ends: the hub registers a link before the member marks it up.
     until("X and B link", || {
-        [&x, &b]
-            .iter()
-            .all(|m| hub.engine.mesh_hub_links().is_linked(&m.member_id))
+        [&x, &b].iter().all(|m| {
+            hub.engine.mesh_hub_links().is_linked(&m.member_id)
+                && m.engine.mesh_link().linked().is_some()
+        })
     })
     .await;
     let moved = x

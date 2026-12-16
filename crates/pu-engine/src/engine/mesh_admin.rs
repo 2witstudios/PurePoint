@@ -425,7 +425,8 @@ fn update_command(version: Option<&str>) -> Result<tokio::process::Command, Stri
         ));
     }
     let mut command = if cfg!(windows) {
-        let mut command = tokio::process::Command::new("powershell.exe");
+        let mut command =
+            tokio::process::Command::from(pu_core::process::command("powershell.exe"));
         command.args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -435,7 +436,7 @@ fn update_command(version: Option<&str>) -> Result<tokio::process::Command, Stri
         ]);
         command
     } else {
-        let mut command = tokio::process::Command::new("sh");
+        let mut command = tokio::process::Command::from(pu_core::process::command("sh"));
         command.args([
             "-c",
             &installer_script(false, &installer_url("install.sh", version)),

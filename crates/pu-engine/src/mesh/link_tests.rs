@@ -492,9 +492,12 @@ async fn hub_mesh() -> (
     set_hub(&hub, &hub, hub_address, &[&a, &b]).await;
     start_link(&a);
     start_link(&b);
+    // Both ends: the hub registers a link before the member marks it up.
     until("both link", || {
         hub.engine.mesh_hub_links().is_linked(&a.member_id)
             && hub.engine.mesh_hub_links().is_linked(&b.member_id)
+            && a.engine.mesh_link().linked().is_some()
+            && b.engine.mesh_link().linked().is_some()
     })
     .await;
     (hub, a, b, hub_address, a_address)
@@ -665,10 +668,12 @@ async fn admin_mesh() -> (
         start_link(member);
     }
     hub.engine.start_mesh_edge();
+    // Both ends: the hub registers a link before the member marks it up.
     until("all link", || {
-        [&x, &a, &b]
-            .iter()
-            .all(|m| hub.engine.mesh_hub_links().is_linked(&m.member_id))
+        [&x, &a, &b].iter().all(|m| {
+            hub.engine.mesh_hub_links().is_linked(&m.member_id)
+                && m.engine.mesh_link().linked().is_some()
+        })
     })
     .await;
     (x, hub, a, b, a_address)

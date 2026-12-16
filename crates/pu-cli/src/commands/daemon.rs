@@ -125,7 +125,7 @@ async fn supervise(engine: &Path, socket: &Path) -> Result<(), CliError> {
     let mut failures = 0u32;
     loop {
         let started = std::time::Instant::now();
-        let status = tokio::process::Command::new(engine)
+        let status = tokio::process::Command::from(pu_core::process::command(engine))
             .arg("--socket")
             .arg(socket)
             .env("PU_SUPERVISED", "1")
