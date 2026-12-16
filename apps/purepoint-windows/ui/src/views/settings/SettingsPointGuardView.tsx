@@ -1,19 +1,15 @@
 // Settings › Point Guard (WIN-8.11, WIN-9.5). The Mac pane is `PointGuardSetupView` (providers,
-// model, working folder, Allow phones on this network): agent options only; devices and their
-// access are in Settings › Devices (LANP-12/13, LANP-15), which `onOpenDevices` opens. Given the
+// model, working folder): agent options only; devices and their access are in Settings › Devices
+// (mesh only, C47), which `onOpenDevices` opens. Given the
 // app's chat, this pane hosts it (WIN-9.5) beside what Windows adds:
 // - the owned runtime's connection status, with Start / Stop / Restart (state/pointGuardService.ts);
-// - importing a pairing (a pasted pairing code, or an address and secret) through the
-//   `pointguard_pairing_import` command, which validates and saves it in Credential Manager
-//   (services/pairingSecret.ts);
 // - the launch command agents start with and whether they skip permission prompts: Claude's All
 //   Projects command and its `--dangerously-skip-permissions` argument, the same machine settings
 //   the Agents pane edits (`update_global_agent_settings`).
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useStore } from 'zustand';
 import type { AgentConfigState } from '../../state/agentConfigState.ts';
 import { PointGuardServiceState } from '../../state/pointGuardService.ts';
-import { type PairingImport, importPairing } from '../../services/pairingSecret.ts';
 import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
 import type { PiChatModel } from '../../state/piChat.ts';
 import { PointGuardBackendSettings } from './PointGuardBackendSettings.tsx';
@@ -39,130 +35,16 @@ function describeError(error: unknown): string {
   return String(error);
 }
 
-type PairingMode = 'code' | 'address';
-
-function PairingImportForm({
-  onImport,
-}: {
-  onImport: (request: PairingImport) => Promise<string>;
-}) {
-  const [mode, setMode] = useState<PairingMode>('code');
-  const [code, setCode] = useState('');
-  const [address, setAddress] = useState('');
-  const [secret, setSecret] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
-
-  const ready = mode === 'code' ? code.trim() !== '' : address.trim() !== '' && secret !== '';
-  const submit = async () => {
-    setBusy(true);
-    setResult(null);
-    try {
-      const endpoint = await onImport(
-        mode === 'code' ? { code: code.trim() } : { endpoint: address.trim(), secret },
-      );
-      setResult({ ok: true, text: `Saved pairing for ${endpoint}.` });
-      setCode('');
-      setSecret('');
-    } catch (error) {
-      setResult({ ok: false, text: describeError(error) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form
-      className="settings-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (ready && !busy) void submit();
-      }}
-    >
-      <div className="settings-segmented" role="radiogroup" aria-label="Pairing import">
-        <button
-          type="button"
-          role="radio"
-          aria-checked={mode === 'code'}
-          onClick={() => {
-            setMode('code');
-          }}
-        >
-          Pairing code
-        </button>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={mode === 'address'}
-          onClick={() => {
-            setMode('address');
-          }}
-        >
-          Address and secret
-        </button>
-      </div>
-      {mode === 'code' ? (
-        <textarea
-          className="settings-text-field settings-code-field"
-          aria-label="Pairing code"
-          placeholder='{"type":"pi-mobile-pairing","version":1,…}'
-          spellCheck={false}
-          value={code}
-          onChange={(event) => {
-            setCode(event.target.value);
-          }}
-        />
-      ) : (
-        <>
-          <input
-            className="settings-text-field"
-            aria-label="Point Guard address"
-            placeholder="ws://100.100.1.2:8787/v1"
-            spellCheck={false}
-            value={address}
-            onChange={(event) => {
-              setAddress(event.target.value);
-            }}
-          />
-          <input
-            className="settings-text-field"
-            type="password"
-            aria-label="Pairing secret"
-            placeholder="Pairing secret"
-            autoComplete="off"
-            value={secret}
-            onChange={(event) => {
-              setSecret(event.target.value);
-            }}
-          />
-        </>
-      )}
-      <div className="settings-row">
-        <button type="submit" className="settings-button" disabled={!ready || busy}>
-          Import
-        </button>
-        {result !== null && (
-          <span className={result.ok ? 'settings-secondary' : 'settings-error'} role="status">
-            {result.text}
-          </span>
-        )}
-      </div>
-    </form>
-  );
-}
-
 export function SettingsPointGuardView({
   config,
   service: injected,
   chat,
-  onImport = importPairing,
   onOpenDevices,
 }: {
   config: AgentConfigState;
   service?: PointGuardServiceState;
   /** The app's chat: with it the pane hosts the setup view (provider, model, folder, phones). */
   chat?: PiChatModel;
-  onImport?: (request: PairingImport) => Promise<string>;
   /** Opens Settings › Devices. */
   onOpenDevices?: () => void;
 }) {
@@ -246,14 +128,6 @@ export function SettingsPointGuardView({
           />
         </SettingsGroup>
       )}
-
-      <SettingsGroup label="Pairing">
-        <SettingsCaption>
-          Import a pairing from another Point Guard: paste its pairing code, or enter its address
-          and pairing secret. The secret is saved in Windows Credential Manager.
-        </SettingsCaption>
-        <PairingImportForm onImport={onImport} />
-      </SettingsGroup>
 
       <SettingsGroup label="Agent launch">
         <fieldset className="settings-form" disabled={launchDisabled}>

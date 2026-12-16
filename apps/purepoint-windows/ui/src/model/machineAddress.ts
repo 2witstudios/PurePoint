@@ -8,13 +8,16 @@
 //   drive letter included, is not an address.
 // - Resolution, in order: this computer (`local`, or its own member ID or roster name); a roster
 //   computer by member ID or roster name (exact, no case folding; never a device); an SSH machine
-//   of that name; otherwise `UNKNOWN_MACHINE`, naming where it looked. A roster computer wins over
-//   an SSH machine of the same name.
+//   of that name in any case, which is its raw forward when trusted, the roster computer it was
+//   enrolled as, or else `NOT_ENROLLED` (MESH-SSH); otherwise `UNKNOWN_MACHINE`, naming where it
+//   looked. A roster computer wins over an SSH machine of the same name.
 
 /** The machine name that always means this computer. */
 export const LOCAL = 'local';
 /** The error code for a machine that resolves nowhere. */
 export const UNKNOWN_MACHINE = 'UNKNOWN_MACHINE';
+/** The error code for an SSH machine neither in the mesh nor trusted (MESH-SSH). */
+export const NOT_ENROLLED = 'NOT_ENROLLED';
 
 export type MachineAddressKind = 'agent' | 'worktree';
 
@@ -30,10 +33,17 @@ export interface MeshRosterMember {
   readonly name: string;
 }
 
+/** A registered SSH machine: the member it was enrolled as, if it was, and trusted SSH. */
+export interface SshMachinePlace {
+  readonly name: string;
+  readonly member_id?: string | null;
+  readonly trusted?: boolean;
+}
+
 /** Where an address can lead from this computer: its mesh, when it is in one, and its SSH machines. */
 export interface MachinePlaces {
   readonly mesh: { readonly me: string; readonly roster: readonly MeshRosterMember[] } | null;
-  readonly ssh: readonly string[];
+  readonly ssh: readonly SshMachinePlace[];
 }
 
 export type MachineTarget =
@@ -47,7 +57,7 @@ export type MachineTarget =
   | { readonly target: 'ssh'; readonly name: string };
 
 export interface MachineUnresolved {
-  readonly error: typeof UNKNOWN_MACHINE;
+  readonly error: typeof UNKNOWN_MACHINE | typeof NOT_ENROLLED;
   readonly message: string;
 }
 
@@ -84,9 +94,10 @@ export function resolveMachine(
   places: MachinePlaces,
 ): MachineTarget | MachineUnresolved {
   if (machine === LOCAL) return { target: 'local' };
-  const ssh = places.ssh.includes(machine);
-  if (places.mesh) {
-    const computers = places.mesh.roster.filter((member) => member.kind === 'computer');
+  const ssh = places.ssh.find((m) => m.name.toLowerCase() === machine.toLowerCase());
+  const mesh = places.mesh;
+  if (mesh) {
+    const computers = mesh.roster.filter((member) => member.kind === 'computer');
     const byId = computers.find((member) => member.id === machine);
     const byName = computers.filter((member) => member.name === machine);
     if (!byId && byName.length > 1) {
@@ -97,19 +108,47 @@ export function resolveMachine(
       };
     }
     const entry = byId ?? byName[0];
-    if (entry) {
-      if (entry.id === places.mesh.me) return { target: 'local' };
-      return { target: 'mesh', member_id: entry.id, name: entry.name, shadows_ssh: ssh };
-    }
+    // The same computer under both names is one computer (R14).
+    if (entry) return member(entry, mesh.me, ssh !== undefined && ssh.member_id !== entry.id);
   }
-  if (ssh) return { target: 'ssh', name: machine };
+  if (ssh) return sshTarget(ssh, mesh);
   const list = (names: readonly string[]) => (names.length === 0 ? 'none' : names.join(', '));
-  const mesh = places.mesh
-    ? `the mesh roster (${list(places.mesh.roster.filter((m) => m.kind === 'computer').map((m) => m.name))})`
+  const looked = mesh
+    ? `the mesh roster (${list(mesh.roster.filter((m) => m.kind === 'computer').map((m) => m.name))})`
     : 'no mesh (this computer is not in one)';
   return {
     error: UNKNOWN_MACHINE,
-    message: `no computer is called ${quoted(machine)}: looked in ${mesh} and the SSH machines (${list(places.ssh)}); \`${LOCAL}\` means this computer`,
+    message: `no computer is called ${quoted(machine)}: looked in ${looked} and the SSH machines (${list(places.ssh.map((m) => m.name))}); \`${LOCAL}\` means this computer`,
+  };
+}
+
+function member(entry: MeshRosterMember, me: string, shadowsSsh: boolean): MachineTarget {
+  if (entry.id === me) return { target: 'local' };
+  return { target: 'mesh', member_id: entry.id, name: entry.name, shadows_ssh: shadowsSsh };
+}
+
+/**
+ * An SSH machine (MESH-SSH): trusted, its raw forward; enrolled, the roster computer it is;
+ * otherwise not reachable until it is one of them.
+ */
+function sshTarget(
+  machine: SshMachinePlace,
+  mesh: MachinePlaces['mesh'],
+): MachineTarget | MachineUnresolved {
+  const name = machine.name;
+  if (machine.trusted) return { target: 'ssh', name };
+  const choices =
+    `enrol it with \`pu mesh join --ssh ${name}\` (its requests then run under the mesh policy), ` +
+    `or turn on trusted SSH with \`pu machine trust ${name}\` (a raw forward with full authority)`;
+  const memberId = machine.member_id;
+  if (!memberId) {
+    return { error: NOT_ENROLLED, message: `SSH machine ${name} is not in the mesh: ${choices}` };
+  }
+  const entry = mesh?.roster.find((m) => m.kind === 'computer' && m.id === memberId);
+  if (mesh && entry) return member(entry, mesh.me, false);
+  return {
+    error: NOT_ENROLLED,
+    message: `SSH machine ${name} was enrolled as ${memberId}, which is not in this computer's mesh roster: ${choices}`,
   };
 }
 
@@ -121,7 +160,7 @@ function quoted(text: string): string {
 /** The one line a mesh-over-SSH tie gets, or null. */
 export function machineTargetNote(target: MachineTarget): string | null {
   if (target.target !== 'mesh' || !target.shadows_ssh) return null;
-  return `note: ${target.name} is both a mesh computer (${target.member_id}) and an SSH machine; using the mesh (use --machine ${target.name} for SSH)`;
+  return `note: ${target.name} is both a mesh computer (${target.member_id}) and an SSH machine that is another computer; using the mesh computer`;
 }
 
 /** `--machine <flag>` beside an address is allowed only when both name the same computer. */

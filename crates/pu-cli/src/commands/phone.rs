@@ -1,12 +1,16 @@
 #[cfg(unix)]
 use pu_core::canon::CanonicalPath;
-use std::io::{BufRead, IsTerminal, Read, Write};
+#[cfg(unix)]
+use std::io::IsTerminal;
+use std::io::{BufRead, Read, Write};
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use clap::Subcommand;
 use serde_json::{Value, json};
@@ -18,16 +22,13 @@ use crate::phone::{self, Admin};
 
 #[derive(Subcommand)]
 pub enum PhoneAction {
-    /// Run Point Guard as a systemd user service (Windows: a logon Run entry) so phones can pair with this host
+    /// Run Point Guard as a systemd user service (Windows: a logon Run entry) so mesh devices get Point Guard chat from this host
     Install {
         /// Also start it now
         #[arg(long)]
         now: bool,
-        /// Tailnet TCP port phones connect to
-        #[arg(long, default_value_t = phone::DEFAULT_PORT)]
-        port: u16,
     },
-    /// Stop and remove the service (device trust and Point Guard state are kept)
+    /// Stop and remove the service (Point Guard state is kept)
     Uninstall,
     /// Start the service
     Start,
@@ -43,66 +44,14 @@ pub enum PhoneAction {
         #[arg(long)]
         force: bool,
     },
-    /// Service, phone reachability and provider state
+    /// Service, Point Guard and provider state
     Status {
         /// Output as JSON
         #[arg(long)]
         json: bool,
     },
     /// Run Point Guard in the foreground (for hosts without systemd or autostart)
-    Run {
-        /// Tailnet TCP port phones connect to
-        #[arg(long, default_value_t = phone::DEFAULT_PORT)]
-        port: u16,
-    },
-    /// Show a one-time QR code to pair a phone or iPad
-    Pair {
-        /// Seconds the code stays valid (1-300)
-        #[arg(long, default_value_t = 120)]
-        ttl: u32,
-        /// Print the enrollment as text to paste into the app instead of a QR
-        #[arg(long)]
-        text: bool,
-    },
-    /// List paired devices and their grants
-    Devices {
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Change what a paired device may do
-    Grant {
-        /// Device name or id prefix
-        device: String,
-        /// Agents and terminals: off, view or control
-        #[arg(long, value_parser = ["off", "view", "control"])]
-        terminals: Option<String>,
-        /// Workspace management and chat: on or off
-        #[arg(long, value_parser = ["on", "off"])]
-        workspace: Option<String>,
-    },
-    /// Grant or revoke access to one machine account's Home sessions
-    GrantHome {
-        /// Device name or id prefix
-        device: String,
-        /// Machine registry ID, or local for this host
-        #[arg(long, default_value = "local")]
-        machine_id: String,
-        #[arg(value_parser = ["on", "off"])]
-        access: String,
-    },
-    /// Rename a paired device
-    Rename {
-        /// Device name or id prefix
-        device: String,
-        /// New name
-        name: String,
-    },
-    /// Revoke a paired device (it must pair again with a new QR)
-    Revoke {
-        /// Device name or id prefix
-        device: String,
-    },
+    Run,
     /// Sign in to a model provider for Point Guard
     Login {
         /// Provider id (omit to list providers)
@@ -126,47 +75,18 @@ pub enum PhoneAction {
 pub async fn run(action: PhoneAction) -> Result<(), CliError> {
     if !cfg!(target_os = "linux") && !cfg!(windows) {
         return Err(CliError::Other(
-            "`pu phone` runs Point Guard on headless Linux hosts. On a Mac, use the PurePoint app: Settings › Devices › Add device."
+            "`pu phone` runs Point Guard on headless Linux and Windows hosts. On a Mac, the PurePoint app runs it."
                 .into(),
         ));
     }
     match action {
-        PhoneAction::Install { now, port } => install(now, port),
+        PhoneAction::Install { now } => install(now),
         PhoneAction::Uninstall => uninstall(),
         PhoneAction::Start => start(),
         PhoneAction::Stop { force } => stop(force),
         PhoneAction::Restart { force } => restart(force),
         PhoneAction::Status { json } => status(json),
-        PhoneAction::Run { port } => run_foreground(port),
-        PhoneAction::Pair { ttl, text } => pair(&admin()?, ttl, text).await,
-        PhoneAction::Devices { json } => devices(&admin()?, json),
-        PhoneAction::Grant {
-            device,
-            terminals,
-            workspace,
-        } => grant(&admin()?, &device, terminals, workspace),
-        PhoneAction::GrantHome {
-            device,
-            machine_id,
-            access,
-        } => {
-            let admin = admin()?;
-            let id = device_id(&admin, &device)?;
-            admin.call(json!({
-                "operation": "devices.machineHome", "deviceId": id,
-                "machineId": machine_id, "enabled": access == "on"
-            }))?;
-            println!("Home access for {machine_id}: {access}");
-            Ok(())
-        }
-        PhoneAction::Rename { device, name } => {
-            let admin = admin()?;
-            let id = device_id(&admin, &device)?;
-            admin.call(json!({"operation": "devices.rename", "deviceId": id, "name": name}))?;
-            println!("renamed to {name:?}");
-            Ok(())
-        }
-        PhoneAction::Revoke { device } => revoke(&admin()?, &device),
+        PhoneAction::Run => run_foreground(),
         PhoneAction::Login {
             provider,
             api_key_stdin,
@@ -188,13 +108,6 @@ pub async fn run(action: PhoneAction) -> Result<(), CliError> {
             Ok(())
         }
     }
-}
-
-fn revoke(admin: &Admin, device: &str) -> Result<(), CliError> {
-    let id = device_id(admin, device)?;
-    admin.call(json!({"operation": "devices.revoke", "deviceId": id}))?;
-    println!("revoked; its live connections are closed and it must pair again");
-    Ok(())
 }
 
 fn select_model(admin: &Admin, provider: &str, id: &str) -> Result<(), CliError> {
@@ -300,7 +213,7 @@ fn current_payload() -> Result<(PathBuf, PathBuf), CliError> {
 }
 
 #[cfg(unix)]
-fn render_unit(port: u16) -> Result<(String, PathBuf), CliError> {
+fn render_unit() -> Result<(String, PathBuf), CliError> {
     let (payload, pu) = current_payload()?;
     let home = home()?;
     let state = phone::state_dir()?;
@@ -309,22 +222,8 @@ fn render_unit(port: u16) -> Result<(String, PathBuf), CliError> {
         state: &state,
         home: &home,
         pu: &pu,
-        port,
     })?;
     Ok((unit, payload))
-}
-
-#[cfg(unix)]
-fn installed_port() -> u16 {
-    phone::unit_file()
-        .ok()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|unit| {
-            unit.lines()
-                .find_map(|l| l.strip_prefix("Environment=\"PI_MOBILE_PORT="))
-                .and_then(|v| v.trim_end_matches('"').parse().ok())
-        })
-        .unwrap_or(phone::DEFAULT_PORT)
 }
 
 #[cfg(unix)]
@@ -336,29 +235,20 @@ fn write_unit(unit: &str) -> Result<PathBuf, CliError> {
 }
 
 #[cfg(unix)]
-fn install(now: bool, port: u16) -> Result<(), CliError> {
-    let (unit, payload) = render_unit(port)?;
+fn install(now: bool) -> Result<(), CliError> {
+    let (unit, payload) = render_unit()?;
     let file = write_unit(&unit)?;
     systemctl(&["enable", phone::UNIT])?;
     println!("wrote {} (runs {})", file.display(), payload.display());
     if now {
         systemctl(&["start", phone::UNIT])?;
-        println!("started; pair a phone with `pu phone pair`");
+        println!("started; check `pu phone status`");
     } else {
         println!("start it with `pu phone start`");
     }
     if !linger_enabled() {
         println!(
             "lingering is off: Point Guard stops when your last session ends. Enable it with `sudo loginctl enable-linger $USER`"
-        );
-    }
-    if !Path::new("/usr/bin/tailscale").exists()
-        && !Path::new("/usr/sbin/tailscale").exists()
-        && !Path::new("/usr/local/bin/tailscale").exists()
-        && !Path::new("/snap/bin/tailscale").exists()
-    {
-        println!(
-            "Tailscale is not installed; phones reach this host on the same Wi-Fi or wired network (install Tailscale to reach it from anywhere)"
         );
     }
     Ok(())
@@ -391,7 +281,7 @@ fn uninstall() -> Result<(), CliError> {
     pu_core::fs_retry::remove_file(&file)?;
     let _ = systemctl(&["daemon-reload"]);
     println!(
-        "removed {}; paired devices and Point Guard state are kept in {}",
+        "removed {}; Point Guard state is kept in {}",
         file.display(),
         phone::state_dir()?.display()
     );
@@ -427,7 +317,7 @@ fn stop_idle() -> Result<bool, CliError> {
 
 #[cfg(unix)]
 fn start() -> Result<(), CliError> {
-    let (unit, payload) = render_unit(installed_port())?;
+    let (unit, payload) = render_unit()?;
     let installed = std::fs::read_to_string(phone::unit_file()?).ok();
     phone::check_startable(installed.as_deref(), &unit, &payload)?;
     systemctl(&["start", phone::UNIT])?;
@@ -447,8 +337,7 @@ fn stop(force: bool) -> Result<(), CliError> {
 
 #[cfg(unix)]
 fn restart(force: bool) -> Result<(), CliError> {
-    let port = installed_port();
-    let (unit, payload) = render_unit(port)?;
+    let (unit, payload) = render_unit()?;
     if !force {
         stop_idle()?;
     }
@@ -516,15 +405,6 @@ fn status(as_json: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The remote route's message and recovery, indented under the `phones:` line.
-fn push_remote_detail(lines: &mut Vec<String>, remote: &Value) {
-    for key in ["message", "recovery"] {
-        if let Some(text) = remote[key].as_str() {
-            lines.push(format!("           {text}"));
-        }
-    }
-}
-
 /// The bridge's own status (`status` admin operation) as `pu phone status` lines.
 pub(crate) fn bridge_status_lines(s: &Value) -> Vec<String> {
     let mut lines = vec![
@@ -535,30 +415,6 @@ pub(crate) fn bridge_status_lines(s: &Value) -> Vec<String> {
         ),
         format!("phase:     {}", s["phase"].as_str().unwrap_or("?")),
     ];
-    // Every route the bridge listens on (LANP-2), falling back to the single
-    // compatibility endpoint older bridges report.
-    let endpoints: Vec<&str> = s["endpoints"]
-        .as_array()
-        .map(|list| list.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    match (endpoints.split_first(), s["chatURL"].as_str()) {
-        (Some((first, rest)), _) => {
-            lines.push(format!("phones:    ready at {first}"));
-            lines.extend(rest.iter().map(|url| format!("           also {url}")));
-            if s["remote"]["lan"].as_bool() == Some(false) {
-                lines.push("           phones on this network are off (Tailscale only)".into());
-            }
-            // Recovery is reported even while other routes work (an address another program holds).
-            if s["remote"]["recovery"].is_string() {
-                push_remote_detail(&mut lines, &s["remote"]);
-            }
-        }
-        (None, Some(url)) => lines.push(format!("phones:    ready at {url}")),
-        (None, None) => {
-            lines.push("phones:    not reachable".into());
-            push_remote_detail(&mut lines, &s["remote"]);
-        }
-    }
     let model = match (s["provider"].as_str(), s["model"].as_str()) {
         (Some(p), Some(m)) => format!("{p}/{m}"),
         _ => "none (sign in with `pu phone login`)".into(),
@@ -581,8 +437,8 @@ fn print_lines(lines: Vec<String>) -> Result<(), CliError> {
 }
 
 #[cfg(windows)]
-fn install(now: bool, port: u16) -> Result<(), CliError> {
-    print_lines(crate::phone_windows::Host::real()?.install(now, port)?)
+fn install(now: bool) -> Result<(), CliError> {
+    print_lines(crate::phone_windows::Host::real()?.install(now)?)
 }
 
 #[cfg(windows)]
@@ -617,12 +473,12 @@ fn status(as_json: bool) -> Result<(), CliError> {
 }
 
 #[cfg(windows)]
-fn run_foreground(port: u16) -> Result<(), CliError> {
-    crate::phone_windows::Host::real()?.run_foreground(port)
+fn run_foreground() -> Result<(), CliError> {
+    crate::phone_windows::Host::real()?.run_foreground()
 }
 
 #[cfg(unix)]
-fn run_foreground(port: u16) -> Result<(), CliError> {
+fn run_foreground() -> Result<(), CliError> {
     let (payload, pu) = current_payload()?;
     let home = home()?;
     let state = phone::state_dir()?;
@@ -631,7 +487,6 @@ fn run_foreground(port: u16) -> Result<(), CliError> {
         state: &state,
         home: &home,
         pu: &pu,
-        port,
     };
     let mut command = Command::new(payload.join("bin/node"));
     command
@@ -644,8 +499,7 @@ fn run_foreground(port: u16) -> Result<(), CliError> {
     }
     // Foreground runs have no systemd restart overlap to wait for.
     command.env_remove("POINT_GUARD_SUPERVISOR");
-    // `PI_MOBILE_LAN=off pu phone run` keeps the bridge tailnet-only (LANP-6).
-    for key in ["USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "PI_MOBILE_LAN"] {
+    for key in ["USER", "LOGNAME", "LANG", "LC_ALL", "TZ"] {
         if let Ok(value) = std::env::var(key) {
             command.env(key, value);
         }
@@ -661,203 +515,6 @@ fn run_foreground(port: u16) -> Result<(), CliError> {
         Ok(())
     } else {
         Err(CliError::Other(format!("Point Guard exited ({status})")))
-    }
-}
-
-fn devices_list(admin: &Admin) -> Result<Vec<Value>, CliError> {
-    let result = admin.call(json!({"operation": "devices.list"}))?;
-    Ok(result["devices"].as_array().cloned().unwrap_or_default())
-}
-
-fn device_id(admin: &Admin, query: &str) -> Result<String, CliError> {
-    let devices = devices_list(admin)?;
-    let device = phone::resolve_device(&devices, query)?;
-    Ok(device["deviceId"].as_str().unwrap_or_default().to_string())
-}
-
-fn describe(device: &Value) -> String {
-    format!(
-        "terminals {}, workspace {}, chat {}",
-        device["terminals"].as_str().unwrap_or("off"),
-        if device["workspaceManagement"].as_bool() == Some(true) {
-            "on"
-        } else {
-            "off"
-        },
-        phone::chat_level(device)
-    )
-}
-
-fn devices(admin: &Admin, as_json: bool) -> Result<(), CliError> {
-    let devices = devices_list(admin)?;
-    if as_json {
-        let list: Vec<Value> = devices
-            .iter()
-            .map(|d| {
-                json!({
-                    "deviceId": d["deviceId"],
-                    "name": d["name"],
-                    "createdAt": d["createdAt"],
-                    "revokedAt": d["revokedAt"],
-                    "terminals": d["terminals"],
-                    "workspaceManagement": d["workspaceManagement"],
-                    "machineHomes": d["machineHomes"].as_object().map(|grants| grants.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
-                    "chat": phone::chat_level(d),
-                })
-            })
-            .collect();
-        println!("{}", serde_json::to_string_pretty(&list)?);
-        return Ok(());
-    }
-    let active: Vec<&Value> = devices
-        .iter()
-        .filter(|d| d["revokedAt"].is_null())
-        .collect();
-    if active.is_empty() {
-        println!("No paired devices. Pair one with `pu phone pair`.");
-        return Ok(());
-    }
-    for d in active {
-        let id = d["deviceId"].as_str().unwrap_or("");
-        println!(
-            "{:<8}  {:<24}  {}",
-            &id[..id.len().min(8)],
-            d["name"].as_str().unwrap_or("?"),
-            describe(d)
-        );
-    }
-    Ok(())
-}
-
-fn grant(
-    admin: &Admin,
-    device: &str,
-    terminals: Option<String>,
-    workspace: Option<String>,
-) -> Result<(), CliError> {
-    if terminals.is_none() && workspace.is_none() {
-        return Err(CliError::Other(
-            "pass --terminals off|view|control and/or --workspace on|off".into(),
-        ));
-    }
-    let id = device_id(admin, device)?;
-    // Downgrades first, so a combined change never briefly widens access.
-    let mut ops = Vec::new();
-    if let Some(w) = &workspace {
-        ops.push((w == "off", json!({"operation": "devices.workspaceManagement", "deviceId": id, "workspaceManagement": w == "on"})));
-    }
-    if let Some(t) = &terminals {
-        ops.push((
-            t != "control",
-            json!({"operation": "devices.terminals", "deviceId": id, "terminals": t}),
-        ));
-    }
-    ops.sort_by_key(|(downgrade, _)| !*downgrade);
-    if terminals.as_deref() == Some("control") || workspace.as_deref() == Some("on") {
-        println!(
-            "note: Control plus workspace management lets this device chat with Point Guard, which can run commands and manage agents on this host"
-        );
-    }
-    for (_, op) in ops {
-        admin.call(op)?;
-    }
-    let devices = devices_list(admin)?;
-    if let Some(d) = devices
-        .iter()
-        .find(|d| d["deviceId"].as_str() == Some(id.as_str()))
-    {
-        println!("{}: {}", d["name"].as_str().unwrap_or("?"), describe(d));
-    }
-    Ok(())
-}
-
-/// What `pu phone pair` shows for `payload`: the QR, or the paste code when
-/// asked for text, when stdout is not a terminal, or when the QR is too wide.
-fn pairing_output(
-    payload: &str,
-    ttl: u32,
-    text: bool,
-    terminal: bool,
-    columns: Option<usize>,
-) -> Result<String, CliError> {
-    let (qr, size) = phone::render_qr(payload)?;
-    let mut out = String::new();
-    if text || !terminal || columns.is_some_and(|c| c < size) {
-        if !text && columns.is_some_and(|c| c < size) {
-            out.push_str(&format!(
-                "Terminal is narrower than the QR ({size} columns); showing the paste code instead.\n"
-            ));
-        }
-        out.push_str(
-            "In the PurePoint app: Connections → Pair a computer → Paste code, then paste:\n\n",
-        );
-        out.push_str(&format!("purepoint-pair:{payload}\n\n"));
-    } else {
-        out.push_str(&qr);
-        out.push_str(
-            "Scan with the PurePoint app: Connections → Pair a computer → Scan pairing code.\n",
-        );
-    }
-    out.push_str(&format!(
-        "One phone can use this code within {ttl}s. Press Ctrl-C to cancel; the code is revoked when this command ends.\n"
-    ));
-    Ok(out)
-}
-
-async fn pair(admin: &Admin, ttl: u32, text: bool) -> Result<(), CliError> {
-    if !(1..=300).contains(&ttl) {
-        return Err(CliError::Other("--ttl must be 1-300 seconds".into()));
-    }
-    // Handlers exist before the enrollment does, so no signal can end this
-    // process between creation and the revoke guard.
-    let signals = Signals::new()?;
-    let created = admin.call(json!({"operation": "pairing.create", "ttlSeconds": ttl}))?;
-    let enrollment = created["enrollmentId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let payload = created["payload"].as_str().unwrap_or_default().to_string();
-    let expires = created["expiresAt"].as_i64().unwrap_or_default();
-    // Revoke whatever happens next unless the enrollment was consumed.
-    let guard = RevokeGuard {
-        admin,
-        enrollment: &enrollment,
-        expires,
-        armed: true,
-    };
-    print!(
-        "{}",
-        pairing_output(
-            &payload,
-            ttl,
-            text,
-            std::io::stdout().is_terminal(),
-            terminal_columns()
-        )?
-    );
-    let _ = std::io::stdout().flush();
-    let mut guard = guard;
-    let mut signals = signals;
-    match wait_for_enrollment(admin, &enrollment, &mut signals).await? {
-        Enrolled::Device(id) => {
-            guard.armed = false;
-            let devices = devices_list(admin)?;
-            match devices
-                .iter()
-                .find(|d| d["deviceId"].as_str() == Some(id.as_str()))
-            {
-                Some(d) => println!(
-                    "Paired {:?}: {}. Change it with `pu phone grant`.",
-                    d["name"].as_str().unwrap_or("device"),
-                    describe(d)
-                ),
-                None => println!("Paired a device. Check it with `pu phone devices`."),
-            }
-            Ok(())
-        }
-        Enrolled::Ended(status) => Err(CliError::Other(format!(
-            "pairing code {status}; run `pu phone pair` again"
-        ))),
     }
 }
 
@@ -914,93 +571,6 @@ impl Signals {
             _ = self.hup.recv() => "session ended",
             _ = self.int.recv() => "canceled",
         }
-    }
-}
-
-enum Enrolled {
-    Device(String),
-    Ended(String),
-}
-
-async fn wait_for_enrollment(
-    admin: &Admin,
-    enrollment: &str,
-    signals: &mut Signals,
-) -> Result<Enrolled, CliError> {
-    let mut consumed_at: Option<Instant> = None;
-    loop {
-        tokio::select! {
-            reason = signals.any() => return Err(CliError::Other(reason.into())),
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-        }
-        let status =
-            admin.call(json!({"operation": "pairing.status", "enrollmentId": enrollment}))?;
-        match (status["status"].as_str(), status["deviceId"].as_str()) {
-            (Some("pending"), _) => {}
-            // Consumed but not yet durable: wait briefly for the device id. A
-            // failed write never retries, so the phone must pair again.
-            (Some("consumed"), None) => {
-                if consumed_at.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(15)
-                {
-                    return Ok(Enrolled::Ended(
-                        "was used but the device was not saved".into(),
-                    ));
-                }
-            }
-            (Some("consumed"), Some(id)) => return Ok(Enrolled::Device(id.to_string())),
-            (Some(other), _) => return Ok(Enrolled::Ended(other.to_string())),
-            (None, _) => return Ok(Enrolled::Ended("unknown".into())),
-        }
-    }
-}
-
-struct RevokeGuard<'a> {
-    admin: &'a Admin,
-    enrollment: &'a str,
-    expires: i64,
-    armed: bool,
-}
-
-impl Drop for RevokeGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let revoked = self
-            .admin
-            .call(json!({"operation": "pairing.revoke", "enrollmentId": self.enrollment}))
-            .is_ok();
-        if !revoked {
-            let left = (self.expires - chrono::Utc::now().timestamp_millis()).max(0) / 1000;
-            eprintln!(
-                "warning: could not confirm the code was revoked; it may stay valid for {left}s more"
-            );
-        }
-    }
-}
-
-#[cfg(windows)]
-fn terminal_columns() -> Option<usize> {
-    use windows_sys::Win32::System::Console::{
-        CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE,
-    };
-    // SAFETY: the info struct is zeroed and filled by the call; a non-console
-    // handle just fails.
-    unsafe {
-        let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
-        let ok = GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) != 0;
-        let width = i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1;
-        (ok && width > 0).then_some(width as usize)
-    }
-}
-
-#[cfg(unix)]
-fn terminal_columns() -> Option<usize> {
-    // SAFETY: TIOCGWINSZ fills a winsize struct for a terminal fd.
-    unsafe {
-        let mut size: libc::winsize = std::mem::zeroed();
-        (libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) == 0 && size.ws_col > 0)
-            .then_some(size.ws_col as usize)
     }
 }
 
@@ -1239,158 +809,41 @@ impl Drop for CancelLogin<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    pub(super) const PAYLOAD: &str =
-        r#"{"type":"pi-mobile-pairing","version":1,"endpoint":"wss://100.64.1.2:8787/v1"}"#;
-
     #[test]
-    fn given_a_bridge_on_wifi_and_tailscale_status_should_list_every_endpoint() {
+    fn given_a_bridge_status_should_show_host_model_and_folder() {
         let lines = super::bridge_status_lines(&serde_json::json!({
             "phase": "ready", "hostLabel": "studio", "hostKind": "linux", "cwd": "/w",
-            "chatURL": "wss://100.64.1.2:8787/v1",
-            "endpoints": ["wss://192.168.1.20:8787/v1", "wss://100.64.1.2:8787/v1"],
-            "remote": {"state": "listening", "lan": true},
+            "provider": "anthropic", "model": "claude",
+        }));
+        assert_eq!(
+            lines,
+            [
+                "host:      studio (linux)",
+                "phase:     ready",
+                "model:     anthropic/claude",
+                "folder:    /w",
+            ]
+        );
+        let unset = super::bridge_status_lines(&serde_json::json!({
+            "recovery": "Restart the owned service.",
         }))
         .join("\n");
+        assert!(unset.contains("sign in with `pu phone login`"), "{unset}");
         assert!(
-            lines.contains("phones:    ready at wss://192.168.1.20:8787/v1"),
-            "{lines}"
+            unset.contains("recovery:  Restart the owned service."),
+            "{unset}"
         );
-        assert!(lines.contains("also wss://100.64.1.2:8787/v1"), "{lines}");
-        let held = super::bridge_status_lines(&serde_json::json!({
-            "endpoints": ["wss://192.168.1.20:8787/v1"],
-            "remote": {"state": "listening", "lan": true, "code": "remote_bind_failed",
-                "message": "Phones cannot reach this computer on its network address 10.0.0.5.",
-                "recovery": "Quit the program using the phone port."},
-        }))
-        .join("\n");
-        assert!(held.contains("address 10.0.0.5"), "{held}");
-        assert!(held.contains("Quit the program"), "{held}");
-        let old = super::bridge_status_lines(&serde_json::json!({
-            "chatURL": "wss://100.64.1.2:8787/v1",
-        }))
-        .join("\n");
-        assert!(
-            old.contains("phones:    ready at wss://100.64.1.2:8787/v1"),
-            "{old}"
-        );
-    }
-
-    #[test]
-    fn given_pairing_payload_should_print_qr_or_paste_code() {
-        let qr = pairing_output(PAYLOAD, 120, false, true, Some(200)).unwrap();
-        assert!(qr.contains("\x1b[30;107m") && qr.contains("Scan with the PurePoint app"));
-        assert!(!qr.contains("purepoint-pair:"));
-        let text = pairing_output(PAYLOAD, 120, true, true, Some(200)).unwrap();
-        assert!(
-            text.contains(&format!("purepoint-pair:{PAYLOAD}\n")),
-            "{text}"
-        );
-        let piped = pairing_output(PAYLOAD, 120, false, false, None).unwrap();
-        assert!(piped.contains("purepoint-pair:"));
-        let narrow = pairing_output(PAYLOAD, 120, false, true, Some(20)).unwrap();
-        assert!(narrow.contains("narrower than the QR") && narrow.contains("purepoint-pair:"));
-        assert!(narrow.contains("within 120s"));
     }
 }
 
 /// The admin subcommands on Windows, against a fake bridge on the owner pipe.
 #[cfg(all(test, windows))]
 mod windows_tests {
-    use super::tests::PAYLOAD;
     use super::*;
     use crate::phone_windows::fakes::{bridge, operations};
 
-    fn device() -> Value {
-        json!({"deviceId": "aaaa1111-0000-4000-8000-000000000000", "name": "iPhone", "terminals": "control", "workspaceManagement": true})
-    }
-
     fn connect(state: &std::path::Path) -> Admin {
         Admin::connect(state).unwrap()
-    }
-
-    #[tokio::test]
-    async fn given_a_phone_scanning_the_code_should_pair_and_show_its_grants() {
-        let root = tempfile::tempdir().unwrap();
-        let state = root.path().join("state");
-        let fake = bridge(&state, |r| match r["operation"].as_str() {
-            Some("pairing.create") => {
-                Ok(json!({"enrollmentId": "e1", "payload": PAYLOAD, "expiresAt": 1}))
-            }
-            Some("pairing.status") => {
-                Ok(json!({"status": "consumed", "deviceId": device()["deviceId"]}))
-            }
-            Some("devices.list") => Ok(json!({"devices": [device()]})),
-            _ => Err("unexpected".into()),
-        });
-        pair(&connect(&state), 30, true).await.unwrap();
-        assert_eq!(
-            operations(&fake),
-            ["pairing.create", "pairing.status", "devices.list"]
-        );
-        assert_eq!(fake.requests.lock().unwrap()[0]["ttlSeconds"], 30);
-    }
-
-    #[tokio::test]
-    async fn given_an_expired_code_should_fail_and_revoke_it() {
-        let root = tempfile::tempdir().unwrap();
-        let state = root.path().join("state");
-        let fake = bridge(&state, |r| match r["operation"].as_str() {
-            Some("pairing.create") => {
-                Ok(json!({"enrollmentId": "e1", "payload": PAYLOAD, "expiresAt": 1}))
-            }
-            Some("pairing.status") => Ok(json!({"status": "expired"})),
-            Some("pairing.revoke") => Ok(json!({})),
-            _ => Err("unexpected".into()),
-        });
-        let err = pair(&connect(&state), 30, true)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("expired") && err.contains("pu phone pair"),
-            "{err}"
-        );
-        assert_eq!(
-            operations(&fake),
-            ["pairing.create", "pairing.status", "pairing.revoke"]
-        );
-        assert!(pair(&connect(&state), 0, true).await.is_err(), "ttl bounds");
-    }
-
-    #[test]
-    fn given_devices_grant_and_revoke_should_resolve_names_and_downgrade_first() {
-        let root = tempfile::tempdir().unwrap();
-        let state = root.path().join("state");
-        let fake = bridge(&state, |r| match r["operation"].as_str() {
-            Some("devices.list") => Ok(json!({"devices": [device()]})),
-            Some(_) => Ok(json!({})),
-            None => Err("unexpected".into()),
-        });
-        let admin = connect(&state);
-        devices(&admin, true).unwrap();
-        grant(&admin, "iPhone", Some("control".into()), Some("off".into())).unwrap();
-        revoke(&admin, "aaaa1").unwrap();
-        assert!(grant(&admin, "iPhone", None, None).is_err());
-        assert!(revoke(&admin, "nobody").is_err());
-        assert_eq!(
-            operations(&fake),
-            [
-                "devices.list",
-                "devices.list",
-                "devices.workspaceManagement",
-                "devices.terminals",
-                "devices.list",
-                "devices.list",
-                "devices.revoke",
-                "devices.list",
-            ]
-        );
-        let requests = fake.requests.lock().unwrap();
-        assert_eq!(requests[2]["workspaceManagement"], false);
-        assert_eq!(requests[3]["terminals"], "control");
-        assert_eq!(requests[6]["deviceId"], device()["deviceId"]);
     }
 
     #[tokio::test]

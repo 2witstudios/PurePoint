@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/
 
 This puts static `pu` and `pu-engine` binaries (x86_64 or aarch64) in `~/.pu/bin`. Set `PU_VERSION=1.2.3` to pin a release. Before installing, the script checks the release signature against the PurePoint key it embeds (using `minisign`, or OpenSSL 3, which most distributions ship), and, if the GitHub CLI is installed and signed in, the build provenance with `gh attestation verify`. If it can't verify the download it stops; set `PU_INSTALL_SKIP_VERIFY=1` to install anyway (it warns). A failed check always stops the install. Add `~/.pu/bin` to your `PATH` in `~/.profile`, or call it by full path.
 
-To pair a phone or iPad directly with this server, also install phone access:
+To give phones and iPads in your mesh Point Guard chat on this server, also install phone access:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/install.sh | PU_WITH_PHONE=1 sh
@@ -67,44 +67,28 @@ The client forwards its connection over SSH to `~/.pu/daemon.sock` on the server
 
 Run `pu doctor --machine server` once to check the server for settings that drop connections: sshd's `MaxStartups` and `ClientAliveInterval`, fail2ban, sshguard, `ufw limit` and sleep. It names the fix for each and changes nothing. If you connect from more than one network, give the server a stable address with Tailscale or WireGuard. See [Reliable machine connections](reliable-machine-connections.md).
 
-## 5. Pair a phone or iPad (optional)
+## 5. Point Guard chat for phones and iPads (optional)
 
-With phone access installed (step 1), the phone talks to this server directly over your tailnet. No Mac is involved. Both devices need [Tailscale](https://tailscale.com) connected.
+Phones and iPads join your mesh as devices (`pu mesh device invite`, then `pu mesh device approve` on an admin) and reach this server through the mesh. With phone access installed (step 1), they also get Point Guard chat on this server:
 
 ```sh
 pu phone install --now        # systemd user service pu-pointguard.service
 pu phone login                # list providers; then: pu phone login <provider>
 pu phone restart              # apply the sign-in
 pu phone model                # list models; then: pu phone model <provider>/<model>
-pu phone pair                 # show a one-time QR code in this terminal
+pu phone cwd ~/src            # Point Guard's working folder (applies on restart)
 ```
 
-In the PurePoint app, open **Connections → Pair a computer → Scan pairing code**. If the terminal can't show the QR (it's too narrow, or output isn't a terminal), or you pass `--text`, `pu phone pair` prints a `purepoint-pair:` code instead. Copy it to the phone and use **Paste code**. The code works once and expires within 2 minutes (`--ttl`, at most 300 s). Leaving `pu phone pair` early in any way (Ctrl-C, closing the SSH session) revokes it.
-
-A new device pairs with full access: agents, terminals, workspace management and Point Guard chat. Lower it per device:
-
-```sh
-pu phone devices                                   # names, grants, chat level
-pu phone grant iPhone --workspace off --terminals view   # watch agents and read Point Guard chat
-pu phone grant iPhone --terminals off --workspace off    # no access
-pu phone grant iPhone --terminals control --workspace on # full control again, including chat
-pu phone rename iPhone "Work phone"
-pu phone revoke "Work phone"                       # closes its connections now
-```
-
-Point Guard chat can run `pu` on this server, so sending chat needs the broadest grant (terminals Control plus workspace management). Machines this server reaches with `pu machine` appear on the phone under the same grants.
+What each device may do is its mesh grant: set it when approving (`--preset view|control|manage`) or change it with `pu mesh grant` / `pu mesh ungrant`, and remove a device with `pu mesh revoke`. Point Guard itself listens on no network port.
 
 How it stays private:
 
-- The phone listener binds only this host's Tailscale address, confirmed by both `tailscale ip -4` and the network interfaces. It never binds a public or LAN address. Without Tailscale it doesn't listen at all, and it starts by itself once Tailscale comes up.
-- In userspace-networking mode (containers, some VMs), it listens on loopback and needs `tailscale serve --bg --tcp 8787 tcp://127.0.0.1:8787`. That is TCP passthrough, so the phone still checks the pinned certificate end to end. `pu phone status` prints the exact command when one is needed.
-- Every connection must present the host certificate pinned in the QR code and a per-device credential. Every message is checked against that device's current grant.
 - The owner channel is a Unix socket in a private `0700` directory under `~/.local/state/purepoint/point-guard/`, and it still needs a token. `pu` refuses to use it unless the directory, socket and token are private to you. There is no admin TCP port.
 - The service runs with an explicit environment (`NODE_OPTIONS`, `LD_PRELOAD` and similar inherited variables are removed), `UMask=0077` and `NoNewPrivileges=yes`.
 
 On hosts without systemd, run `pu phone run` under your own supervisor instead.
 
-On a Windows PC the same commands work without a service: `pu phone install --now` registers the logon entry `HKCU\…\Run\PurePoint Point Guard` and starts Point Guard in the background, state lives in `%LOCALAPPDATA%\PurePoint\point-guard`, and the owner channel is a token-guarded named pipe that `pu` uses only when its server runs as you. Tailscale is found only at `C:\Program Files\Tailscale\tailscale.exe`. Nothing restarts Point Guard after a crash; run `pu phone start`.
+On a Windows PC the same commands work without a service: `pu phone install --now` registers the logon entry `HKCU\…\Run\PurePoint Point Guard` and starts Point Guard in the background, state lives in `%LOCALAPPDATA%\PurePoint\point-guard`, and the owner channel is a token-guarded named pipe that `pu` uses only when its server runs as you. Nothing restarts Point Guard after a crash; run `pu phone start`.
 
 ## Upgrading
 
@@ -123,6 +107,5 @@ Client and server must speak the same protocol version. `pu daemon status` on th
 - **Agents can't find `claude`/`codex`**: the daemon takes agent environments from your login shell (`$SHELL -li`). Make sure your `PATH` is exported from `~/.profile` (or `~/.bash_profile`), not only from `~/.bashrc`.
 - **`systemctl --user` fails with "Failed to connect to bus"**: you're in a session without a user manager (e.g. `su`). Log in over SSH directly as that user.
 - **`pu phone` says the payload is for another pu version**: phone access runs only with the exact `pu` it was released with. Re-run the installer with `PU_WITH_PHONE=1`, then `pu phone restart`.
-- **`pu phone pair` says there is no tailnet address**: run `tailscale up` (and the `tailscale serve` command from `pu phone status` in userspace mode). The listener binds on its own within a minute.
 - **Point Guard stops when you log out**: enable lingering with `sudo loginctl enable-linger $USER`.
-- **Logs**: `journalctl --user -u pu-pointguard`. They never contain credentials, pairing codes, prompts or terminal content.
+- **Logs**: `journalctl --user -u pu-pointguard`. They never contain credentials, prompts or terminal content.

@@ -25,8 +25,6 @@ import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
 import { AddMachineSheet } from './AddMachineSheet.tsx';
-import { AddDeviceSheet } from '../settings/AddDeviceSheet.tsx';
-import { pointGuardSessionFor } from '../../state/pointGuardSession.ts';
 import { RemoteFolderPicker } from './RemoteFolderPicker.tsx';
 import { ConnectionLogDialog } from './ConnectionLogDialog.tsx';
 import { PublishProjectSheet } from './PublishProjectSheet.tsx';
@@ -199,13 +197,12 @@ function SidebarLocationFilterMenu() {
 }
 
 /**
- * Add device, Add Machine, the remote folder picker, a connection log and Publish…, when one is up
+ * Add Machine, the remote folder picker, a connection log and Publish…, when one is up
  * (WIN-8.14, MESH-PROJ.3).
  */
 function MachineSheets() {
   const app = useAppState();
   const addMachine = useMachineSheets((state) => state.addMachine);
-  const addDevice = useMachineSheets((state) => state.addDevice);
   const pickerMachineId = useMachineSheets((state) => state.folderPickerMachineId);
   const homeScope = useMachineSheets((state) => state.folderPickerHomeScope);
   const logMachineId = useMachineSheets((state) => state.connectionLogMachineId);
@@ -239,14 +236,6 @@ function MachineSheets() {
       : machines.find((machine) => machine.machine.id === logMachineId);
   return (
     <>
-      {addDevice && (
-        <AddDeviceSheet
-          service={pointGuardSessionFor(app).service}
-          onDismiss={() => {
-            useMachineSheets.getState().showAddDevice(false);
-          }}
-        />
-      )}
       {addMachine && (
         <AddMachineSheet
           onDismiss={() => {

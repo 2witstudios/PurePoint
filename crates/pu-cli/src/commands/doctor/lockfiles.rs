@@ -2,8 +2,9 @@
 //! up from the app and takes the highest folder holding one of
 //! [`NEXT_ROOT_LOCKFILES`] as its root, and Turbopack then watches that whole
 //! tree: a stray `~/pnpm-lock.yaml` makes a dev server index the home folder.
-//! Worktrees live at `<project>/.pu/worktrees/<id>`, so the main checkout's
-//! own lockfile is always above every worktree.
+//! Worktrees live in the project's worktree home, outside the checkout, so
+//! only a home set inside the checkout (`worktrees.dir`) puts the main
+//! checkout's own lockfile above a worktree.
 //!
 //! [`candidates_above`] lists the paths to look at and [`findings`] judges the
 //! ones that exist; both are pure, so the rules are tested without touching
@@ -24,7 +25,7 @@ pub const NEXT_ROOT_LOCKFILES: [&str; 5] = [
 
 const CHECK: &str = "lockfile above";
 const FIX: &str = "remove the stray lockfile, or pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in next.config";
-const LAYOUT_FIX: &str = "in each Next.js app run from a worktree, pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in next.config";
+const LAYOUT_FIX: &str = "set `worktrees.dir` in .pu/config.yaml to a folder outside the checkout (or remove it for ~/.pu/worktrees), or pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in each Next.js app's next.config";
 
 /// Every lockfile path in a folder above `checkout`, nearest first. A lockfile
 /// in the checkout itself is not one of them.
@@ -89,7 +90,7 @@ pub fn findings(
             "worktree layout",
             Status::Note,
             format!(
-                "{} in {} is above {below} {}: worktrees live inside the checkout at .pu/worktrees/<id>, so a Next.js app in a worktree takes {} as its root unless it pins one",
+                "{} in {} is above {below} {}: worktrees.dir puts worktrees inside the checkout, so a Next.js app in a worktree takes {} as its root unless it pins one",
                 names.join(", "),
                 folder.display(),
                 if below == 1 { "worktree" } else { "worktrees" },
@@ -111,15 +112,11 @@ pub fn findings(
     warnings
 }
 
-/// The project a path belongs to: a worktree at `<project>/.pu/worktrees/<id>`
-/// (or a folder inside one) resolves to `<project>`; any other path is its own.
+/// The project a path belongs to: a worktree (or a folder inside one)
+/// resolves to the project its worktree home's marker names; any other path
+/// is its own.
 pub fn project_of(path: &Path) -> PathBuf {
-    path.ancestors()
-        .filter(|folder| folder.ends_with(".pu/worktrees"))
-        .last()
-        .and_then(|worktrees| worktrees.parent()?.parent())
-        .unwrap_or(path)
-        .to_path_buf()
+    pu_core::worktree_layout::project_for_worktree(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 /// The section `pu doctor` prints after the agents.
@@ -163,7 +160,12 @@ mod tests {
     }
 
     fn worktree(id: &str) -> PathBuf {
-        PathBuf::from(format!("/Users/me/code/app/.pu/worktrees/{id}"))
+        PathBuf::from(format!("/Users/me/.pu/worktrees/app-1a2b3c4d/{id}"))
+    }
+
+    /// A worktree in a home `worktrees.dir` put inside the checkout.
+    fn inside_worktree(id: &str) -> PathBuf {
+        PathBuf::from(format!("/Users/me/code/app/trees/{id}"))
     }
 
     const ROOT: &str = "/Users/me/code/app";
@@ -238,13 +240,31 @@ mod tests {
     }
 
     #[test]
+    fn given_worktrees_outside_the_checkout_should_not_see_its_lockfile() {
+        // given: the default home, ~/.pu/worktrees/<key>
+        let present = set(&["/Users/me/code/app/pnpm-lock.yaml"]);
+        let worktrees = [worktree("wt-a"), worktree("wt-b")];
+
+        // when
+        let found = findings(Path::new(ROOT), &worktrees, &present);
+
+        // then
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].status, Status::Ok);
+    }
+
+    #[test]
     fn given_the_main_checkout_lockfile_above_worktrees_should_note_the_layout_once() {
         // given
         let present = set(&[
             "/Users/me/code/app/pnpm-lock.yaml",
             "/Users/me/code/app/bun.lock",
         ]);
-        let worktrees = [worktree("wt-a"), worktree("wt-b"), worktree("wt-c")];
+        let worktrees = [
+            inside_worktree("wt-a"),
+            inside_worktree("wt-b"),
+            inside_worktree("wt-c"),
+        ];
 
         // when
         let found = findings(Path::new(ROOT), &worktrees, &present);
@@ -254,7 +274,7 @@ mod tests {
         assert_eq!(found[0].status, Status::Note);
         assert!(found[0].detail.contains("pnpm-lock.yaml"), "{found:#?}");
         assert!(found[0].detail.contains("bun.lock"), "{found:#?}");
-        assert!(found[0].detail.contains(".pu/worktrees"), "{found:#?}");
+        assert!(found[0].detail.contains("worktrees.dir"), "{found:#?}");
         assert!(found[0].detail.contains("3 worktrees"), "{found:#?}");
         let fix = found[0].fix.as_deref().unwrap_or_default();
         assert!(fix.contains("turbopack.root"), "{fix}");
@@ -262,8 +282,8 @@ mod tests {
 
     #[test]
     fn given_a_lockfile_between_a_worktree_and_the_project_should_warn_once() {
-        // given: a stray lockfile in .pu/worktrees itself
-        let present = set(&["/Users/me/code/app/.pu/worktrees/package-lock.json"]);
+        // given: a stray lockfile in the worktree home itself
+        let present = set(&["/Users/me/.pu/worktrees/app-1a2b3c4d/package-lock.json"]);
         let worktrees = [worktree("wt-a"), worktree("wt-b")];
 
         // when
@@ -275,7 +295,7 @@ mod tests {
         assert!(
             found[0]
                 .detail
-                .contains("package-lock.json in /Users/me/code/app/.pu/worktrees"),
+                .contains("package-lock.json in /Users/me/.pu/worktrees/app-1a2b3c4d"),
             "{found:#?}"
         );
     }
@@ -287,7 +307,7 @@ mod tests {
             "/Users/me/pnpm-lock.yaml",
             "/Users/me/code/app/pnpm-lock.yaml",
         ]);
-        let worktrees = [worktree("wt-a")];
+        let worktrees = [inside_worktree("wt-a")];
 
         // when
         let found = findings(Path::new(ROOT), &worktrees, &present);
@@ -299,15 +319,31 @@ mod tests {
 
     #[test]
     fn given_a_worktree_path_should_resolve_the_project_that_holds_it() {
-        // given
-        let inside = Path::new("/Users/me/code/app/.pu/worktrees/wt-a/crates/x");
+        // given: a project whose home (worktrees.dir, in the temp folder)
+        // has its marker
+        let temp = tempfile::tempdir().unwrap();
+        let base = pu_core::canon::canonicalize(temp.path()).unwrap();
+        let root = base.join("app");
+        std::fs::create_dir_all(pu_core::paths::pu_dir(&root)).unwrap();
+        std::fs::write(
+            pu_core::paths::config_path(&root),
+            format!(
+                "worktrees:\n  dir: {:?}\n",
+                base.join("trees").to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let layout = pu_core::worktree_layout::WorktreeLayout::for_project(&root).unwrap();
+        layout.ensure_home().unwrap();
+        let inside = layout.new_path("wt-a").join("crates/x");
+        std::fs::create_dir_all(&inside).unwrap();
 
         // when
-        let project = project_of(inside);
+        let project = project_of(&inside);
 
         // then
-        assert_eq!(project, PathBuf::from(ROOT));
-        assert_eq!(project_of(Path::new(ROOT)), PathBuf::from(ROOT));
+        assert_eq!(project, root);
+        assert_eq!(project_of(&root), root);
     }
 
     #[test]

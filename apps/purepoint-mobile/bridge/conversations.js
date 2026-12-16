@@ -50,7 +50,8 @@ export const conversationOperations = Object.freeze([
   ...conversationReadOperations,
   ...conversationActOperations,
 ]);
-export const conversationOperation = (op) => conversationOperations.includes(op);
+export const conversationOperation = (op) =>
+  conversationOperations.includes(op);
 export const conversationActs = (op) => conversationActOperations.includes(op);
 
 /**
@@ -77,8 +78,16 @@ export const conversationPolling = Object.freeze({
 export const conversationFileLimit = 5000;
 /** Folders the index skips, the same noise the Mac's file index skips. */
 const skippedFolders = new Set([
-  ".git", ".DS_Store", ".build", ".swiftpm", "xcuserdata",
-  "DerivedData", "__pycache__", ".tsbuildinfo", "node_modules", "target",
+  ".git",
+  ".DS_Store",
+  ".build",
+  ".swiftpm",
+  "xcuserdata",
+  "DerivedData",
+  "__pycache__",
+  ".tsbuildinfo",
+  "node_modules",
+  "target",
 ]);
 
 /** The daemon's write backlog is 256 KiB; leave room for the newline frame. */
@@ -96,10 +105,21 @@ const queuePreviewBytes = 256 * 1024;
 const queuePreviewRows = 64;
 const queueTextBytes = 512;
 export const conversationProtocolVersion = 24;
-const conversationCompatibleVersions = new Set([17, 18, 19, 20, 21, 22, 23, conversationProtocolVersion]);
+const conversationCompatibleVersions = new Set([
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  conversationProtocolVersion,
+]);
 /** Requests a daemon before protocol 20 cannot parse. */
 const chatControlOperations = new Set([
-  "conversation_set_effort", "conversation_set_setting", "conversation_action",
+  "conversation_set_effort",
+  "conversation_set_setting",
+  "conversation_action",
   "conversation_review_sources",
 ]);
 const chatControlsProtocolVersion = 20;
@@ -109,19 +129,33 @@ const loginCommands = new Map([
   ["opencode", "opencode auth login"],
 ]);
 const envelope = new Set([
-  "op", "id", "version", "clientId", "machine",
-  "include_health", "queue_preview",
+  "op",
+  "id",
+  "version",
+  "clientId",
+  "machine",
+  "include_health",
+  "queue_preview",
   // The ordinary relay never carries Point Guard launch or authorization fields.
-  "authorization", "backend_scope", "session", "command", "args", "cwd", "request",
+  "authorization",
+  "backend_scope",
+  "session",
+  "command",
+  "args",
+  "cwd",
+  "request",
 ]);
 const agentPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 
 /** Queue deltas from older daemons cannot refill a projected queue or update its total. */
 export function conversationPollNeedsSnapshot(reply) {
-  return reply.type === "conversation_updates" && (
-    reply.events?.some(({ type }) => type === "queued" || type === "unqueued") ||
-    bytes(reply) > conversationReplyBytes
+  return (
+    reply.type === "conversation_updates" &&
+    (reply.events?.some(
+      ({ type }) => type === "queued" || type === "unqueued",
+    ) ||
+      bytes(reply) > conversationReplyBytes)
   );
 }
 
@@ -129,7 +163,10 @@ export function conversationPollNeedsSnapshot(reply) {
 function shortened(value) {
   if (typeof value === "string")
     return Buffer.byteLength(value) > itemStringBytes
-      ? `${Buffer.from(value).subarray(0, itemStringBytes).toString("utf8").replace(/\uFFFD$/, "")}…`
+      ? `${Buffer.from(value)
+          .subarray(0, itemStringBytes)
+          .toString("utf8")
+          .replace(/\uFFFD$/, "")}…`
       : value;
   if (Array.isArray(value)) return value.map(shortened);
   if (value && typeof value === "object")
@@ -140,7 +177,10 @@ function shortened(value) {
 }
 
 function previewText(text, projected) {
-  if (typeof text !== "string" || Buffer.byteLength(text) <= queueTextBytes + (projected ? 3 : 0))
+  if (
+    typeof text !== "string" ||
+    Buffer.byteLength(text) <= queueTextBytes + (projected ? 3 : 0)
+  )
     return text;
   const data = Buffer.from(text);
   let end = queueTextBytes;
@@ -158,7 +198,10 @@ function projectQueue(reply, limit) {
   const queued = [];
   let used = 2; // JSON array brackets
   for (const message of snapshot.queued.slice(0, queuePreviewRows)) {
-    const entry = { ...message, text: previewText(message.text, snapshot.queued_total !== undefined) };
+    const entry = {
+      ...message,
+      text: previewText(message.text, snapshot.queued_total !== undefined),
+    };
     const entryBytes = bytes(entry) + Number(queued.length > 0);
     if (used + entryBytes > Math.min(queuePreviewBytes, limit)) break;
     used += entryBytes;
@@ -195,11 +238,13 @@ export function fitConversation(reply, limit = conversationReplyBytes) {
   while (items.length > 1 && bytes(candidate) > limit) {
     const excess = bytes(candidate) - limit;
     const each = Math.max(1, Math.floor(bytes(items) / items.length));
-    items.splice(0, Math.min(items.length - 1, Math.max(1, Math.floor(excess / each))));
+    items.splice(
+      0,
+      Math.min(items.length - 1, Math.max(1, Math.floor(excess / each))),
+    );
     candidate = fitted();
   }
-  if (bytes(candidate) > limit && items.length)
-    items[0] = shortened(items[0]);
+  if (bytes(candidate) > limit && items.length) items[0] = shortened(items[0]);
   candidate = fitted();
   if (bytes(candidate) > limit)
     throw new Error("Conversation reply exceeds the phone's message size");
@@ -242,10 +287,20 @@ async function relayFiles(agent, ask) {
   const files = [];
   let truncated = listing.truncated === true;
   for (const entry of listing.entries) {
-    if (!entry || entry.is_dir || entry.ignored === true || typeof entry.path !== "string") continue;
+    if (
+      !entry ||
+      entry.is_dir ||
+      entry.ignored === true ||
+      typeof entry.path !== "string"
+    )
+      continue;
     const path = normalize(entry.path);
     const relative = path.startsWith(prefix) ? path.slice(prefix.length) : null;
-    if (!relative || relative.split("/").some((part) => skippedFolders.has(part))) continue;
+    if (
+      !relative ||
+      relative.split("/").some((part) => skippedFolders.has(part))
+    )
+      continue;
     if (files.length === conversationFileLimit) {
       truncated = true;
       break;
@@ -259,10 +314,16 @@ async function chatHealth(agent, ask) {
   if (!agent.project_root) return {};
   const can_sign_in = loginCommands.has(agent.agent_type);
   try {
-    const health = await ask({ type: "agent_health", project_root: agent.project_root });
-    const status = health.agents?.find((entry) => entry.agent === agent.agent_type);
+    const health = await ask({
+      type: "agent_health",
+      project_root: agent.project_root,
+    });
+    const status = health.agents?.find(
+      (entry) => entry.agent === agent.agent_type,
+    );
     return {
-      signed_in: typeof status?.signed_in === "boolean" ? status.signed_in : null,
+      signed_in:
+        typeof status?.signed_in === "boolean" ? status.signed_in : null,
       can_sign_in,
     };
   } catch {
@@ -272,7 +333,8 @@ async function chatHealth(agent, ask) {
 
 async function launchLogin(agent, ask) {
   const command = loginCommands.get(agent.agent_type);
-  if (!command || !agent.project_root) throw new Error("Sign in is unavailable for this agent");
+  if (!command || !agent.project_root)
+    throw new Error("Sign in is unavailable for this agent");
   const reply = await ask({
     type: "spawn",
     project_root: agent.project_root,
@@ -290,7 +352,8 @@ async function launchLogin(agent, ask) {
 }
 
 async function relayTemplates(agent, ask, check) {
-  if (!agent.project_root) return { type: "conversation_templates", prompts: [] };
+  if (!agent.project_root)
+    return { type: "conversation_templates", prompts: [] };
   const project_root = agent.project_root;
   const listing = await ask({ type: "list_templates", project_root });
   if (listing.type !== "template_list" || !Array.isArray(listing.templates))
@@ -300,14 +363,22 @@ async function relayTemplates(agent, ask, check) {
     if (typeof entry.name !== "string") continue;
     let detail;
     try {
-      detail = await ask({ type: "get_template", project_root, name: entry.name });
+      detail = await ask({
+        type: "get_template",
+        project_root,
+        name: entry.name,
+      });
     } catch {
       check();
       continue;
     }
-    if (detail.type !== "template_detail" || typeof detail.body !== "string") continue;
+    if (detail.type !== "template_detail" || typeof detail.body !== "string")
+      continue;
     const prompt = {
-      name: entry.name, description: entry.description ?? "", body: detail.body, file: `${entry.name}.md`,
+      name: entry.name,
+      description: entry.description ?? "",
+      body: detail.body,
+      file: `${entry.name}.md`,
     };
     if (bytes(prompt) > conversationRequestBytes) continue;
     if (bytes(reply) + bytes(prompt) + 1 > conversationReplyBytes) break;
@@ -318,59 +389,109 @@ async function relayTemplates(agent, ask, check) {
 
 /** Relay one conversation op. `check` re-reads the grant after every await. */
 export async function relayConversation(r, { daemons, signal, check }) {
-  if (!conversationOperation(r.op)) throw new Error("Unsupported conversation operation");
+  if (!conversationOperation(r.op))
+    throw new Error("Unsupported conversation operation");
   const agentId = r.op === "conversation_attach" ? r.agentId : r.agent_id;
-  if (typeof r.machine !== "string" || typeof agentId !== "string" || !agentPattern.test(agentId))
+  if (
+    typeof r.machine !== "string" ||
+    typeof agentId !== "string" ||
+    !agentPattern.test(agentId)
+  )
     throw new Error("Conversation requires machine and agent_id");
-  const payload = Object.fromEntries(Object.entries(r).filter(([key]) => !envelope.has(key)));
+  const payload = Object.fromEntries(
+    Object.entries(r).filter(([key]) => !envelope.has(key)),
+  );
   const reads = r.op === "conversation_get" || r.op === "conversation_poll";
   if (reads) {
     payload.queue_preview = true;
-    if (payload.limit === undefined) payload.limit = conversationPolling.itemLimit;
+    if (payload.limit === undefined)
+      payload.limit = conversationPolling.itemLimit;
   }
-  if (r.op === "conversation_submit" || r.op === "conversation_submit_steered") {
+  if (
+    r.op === "conversation_submit" ||
+    r.op === "conversation_submit_steered"
+  ) {
     delete payload.sender_agent_id;
     payload.ui = true;
   }
   const request = { ...payload, type: r.op };
   if (bytes(request) > conversationRequestBytes)
-    throw new Error(`Conversation requests are at most ${conversationRequestBytes} bytes; attach files instead`);
+    throw new Error(
+      `Conversation requests are at most ${conversationRequestBytes} bytes; attach files instead`,
+    );
 
   const machine = await daemons.resolve(r.machine);
   check();
   const ask = async (frame, options = {}) => {
     const reply = await daemonRequest(machine.socket, frame, {
-      signal, timeout: 30000, maxFrameBytes: conversationFrameBytes, ...options,
+      signal,
+      timeout: 30000,
+      maxFrameBytes: conversationFrameBytes,
+      ...options,
     });
     check();
     return reply;
   };
   const health = await ask({ type: "health" }, { timeout: 5000 });
-  if (health.type !== "health_report" || !conversationCompatibleVersions.has(health.protocol_version) ||
-      (chatControlOperations.has(r.op) && health.protocol_version < chatControlsProtocolVersion)) {
+  if (
+    health.type !== "health_report" ||
+    !conversationCompatibleVersions.has(health.protocol_version) ||
+    (chatControlOperations.has(r.op) &&
+      health.protocol_version < chatControlsProtocolVersion)
+  ) {
     throw Object.assign(
-      new Error(`Conversation protocol incompatible. Update the phone or computer (expected ${conversationProtocolVersion}, received ${health.protocol_version ?? "unknown"}).`),
+      new Error(
+        `Conversation protocol incompatible. Update the phone or computer (expected ${conversationProtocolVersion}, received ${health.protocol_version ?? "unknown"}).`,
+      ),
       { daemonCode: "PROTOCOL_MISMATCH" },
     );
   }
   if (r.op === "conversation_attach")
-    return relayAttachmentChunk(r, { daemons, daemonRequest, signal, check, machine });
+    return relayAttachmentChunk(r, {
+      daemons,
+      daemonRequest,
+      signal,
+      check,
+      machine,
+    });
   if (r.op === "conversation_attachment_read") {
     const { item_id, attachment_index, offset } = r;
-    if (typeof item_id !== "string" || item_id.length === 0 || item_id.length > 512 ||
-        !Number.isSafeInteger(attachment_index) || attachment_index < 0 ||
-        !Number.isSafeInteger(offset) || offset < 0 || offset > 64 * 1024 * 1024)
+    if (
+      typeof item_id !== "string" ||
+      item_id.length === 0 ||
+      item_id.length > 512 ||
+      !Number.isSafeInteger(attachment_index) ||
+      attachment_index < 0 ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > 64 * 1024 * 1024
+    )
       throw new Error("Invalid conversation attachment");
-    const reply = await ask({ type: r.op, agent_id: agentId, item_id, attachment_index, offset });
-    if (reply.type !== "conversation_attachment_data" || typeof reply.done !== "boolean" ||
-        typeof reply.data_base64 !== "string" || bytes(reply) > conversationReplyBytes)
+    const reply = await ask({
+      type: r.op,
+      agent_id: agentId,
+      item_id,
+      attachment_index,
+      offset,
+    });
+    if (
+      reply.type !== "conversation_attachment_data" ||
+      typeof reply.done !== "boolean" ||
+      typeof reply.data_base64 !== "string" ||
+      bytes(reply) > conversationReplyBytes
+    )
       throw new Error("Invalid conversation attachment reply");
     return reply;
   }
-  if (r.op === "conversation_files" || r.op === "conversation_templates" || r.op === "conversation_sign_in") {
+  if (
+    r.op === "conversation_files" ||
+    r.op === "conversation_templates" ||
+    r.op === "conversation_sign_in"
+  ) {
     const agent = await readChatAgent(agentId, ask);
     if (r.op === "conversation_files") return relayFiles(agent, ask);
-    if (r.op === "conversation_templates") return relayTemplates(agent, ask, check);
+    if (r.op === "conversation_templates")
+      return relayTemplates(agent, ask, check);
     return launchLogin(agent, ask);
   }
   if (!reads) return ask(request);
@@ -380,13 +501,19 @@ export async function relayConversation(r, { daemons, signal, check }) {
   } catch (error) {
     if (!error.frameTooLarge) throw error;
   }
-  if (!reply || conversationPollNeedsSnapshot(
-    r.include_health === true ? { ...reply, signed_in: false, can_sign_in: false } : reply,
-  )) {
+  if (
+    !reply ||
+    conversationPollNeedsSnapshot(
+      r.include_health === true
+        ? { ...reply, signed_in: false, can_sign_in: false }
+        : reply,
+    )
+  ) {
     /** @type {number} */
-    let limit = Number.isSafeInteger(payload.limit) && payload.limit > 0
-      ? payload.limit
-      : conversationPolling.itemLimit;
+    let limit =
+      Number.isSafeInteger(payload.limit) && payload.limit > 0
+        ? payload.limit
+        : conversationPolling.itemLimit;
     // A get that overflowed asks again for fewer items straight away.
     if (!reply && r.op === "conversation_get") {
       if (limit === 1) throw new Error("Daemon frame too large");
@@ -395,8 +522,13 @@ export async function relayConversation(r, { daemons, signal, check }) {
     for (;;) {
       try {
         reply = await ask({
-          type: "conversation_get", agent_id: agentId, limit, queue_preview: true,
-          ...(payload.before_item_id === undefined ? {} : { before_item_id: payload.before_item_id }),
+          type: "conversation_get",
+          agent_id: agentId,
+          limit,
+          queue_preview: true,
+          ...(payload.before_item_id === undefined
+            ? {}
+            : { before_item_id: payload.before_item_id }),
         });
         break;
       } catch (error) {
@@ -407,7 +539,10 @@ export async function relayConversation(r, { daemons, signal, check }) {
   }
   if (r.include_health === true) {
     try {
-      reply = { ...reply, ...await chatHealth(await readChatAgent(agentId, ask), ask) };
+      reply = {
+        ...reply,
+        ...(await chatHealth(await readChatAgent(agentId, ask), ask)),
+      };
       check();
     } catch {
       check();

@@ -4,11 +4,10 @@
 //! computer being a long-lived machine of the owner's (§3.8): a location is
 //! anywhere a daemon in the mesh can run worktrees.
 //!
-//! The default location is kept per project ID on this computer
-//! (`<state dir>/locations.json`) until a hub keeps it (MESH-PROJ.6).
+//! The default is the project's `last_location` in the hub-kept project
+//! settings (MESH-PROJ.6): this computer's member ID is `local` here, and
+//! a location that is no longer one of the project's is no default.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -39,100 +38,30 @@ fn state_of(code: &str) -> &'static str {
     }
 }
 
+/// The picker's key for the stored `last_location`: this computer's member
+/// ID is `local`; a computer that has left the roster, or a location only
+/// some other client knows (an SSH computer), is no default here.
+fn default_location(
+    stored: Option<String>,
+    me: Option<&str>,
+    locations: &[LocationOption],
+) -> String {
+    let Some(stored) = stored else {
+        return LOCAL_LOCATION.into();
+    };
+    if me.is_some_and(|me| me.eq_ignore_ascii_case(&stored)) {
+        return LOCAL_LOCATION.into();
+    }
+    locations
+        .iter()
+        .find(|option| option.key.eq_ignore_ascii_case(&stored))
+        .map_or_else(|| LOCAL_LOCATION.into(), |option| option.key.clone())
+}
+
 impl Engine {
-    fn locations_path(&self) -> Option<PathBuf> {
-        self.engine_state()
-            .map(|state| state.path().with_file_name("locations.json"))
-    }
-
-    fn read_default_locations(&self) -> BTreeMap<String, String> {
-        self.locations_path()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
-    }
-
-    fn write_default_location(&self, project_id: &str, key: &str) -> Result<(), Box<Response>> {
-        let Some(path) = self.locations_path() else {
-            return Err(Box::new(Self::inventory_error(
-                "STATE_ERROR",
-                "this daemon keeps no state to remember a location in".into(),
-            )));
-        };
-        // One read-modify-write at a time, so two choices made at once
-        // both land.
-        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _writing = WRITING
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut all = self.read_default_locations();
-        if key == LOCAL_LOCATION {
-            all.remove(project_id);
-        } else {
-            all.insert(project_id.to_owned(), key.to_owned());
-        }
-        let bytes = serde_json::to_vec_pretty(&all).unwrap_or_default();
-        pu_core::private_fs::write_private_file(&path, &bytes).map_err(|error| {
-            Box::new(Self::inventory_error(
-                "STATE_ERROR",
-                format!("could not save the location: {error}"),
-            ))
-        })
-    }
-
-    /// `local`, or the member ID `location` names (an ID or roster name)
-    /// when it is another computer in the roster.
-    fn location_key(&self, location: &str) -> Result<String, Box<Response>> {
-        if location == LOCAL_LOCATION {
-            return Ok(LOCAL_LOCATION.into());
-        }
-        let member = self.resolve_member(location)?;
-        let me = self
-            .mesh_identity()
-            .ok()
-            .map(|identity| identity.me.member_id);
-        if me.as_deref() == Some(member.as_str()) {
-            return Ok(LOCAL_LOCATION.into());
-        }
-        let computer = self
-            .mesh_policy()
-            .and_then(|policy| {
-                policy
-                    .member(&member)
-                    .map(|entry| entry.kind == MemberKind::Computer)
-            })
-            .unwrap_or(false);
-        if !computer {
-            return Err(Box::new(Self::inventory_error(
-                "INVALID_ARGUMENT",
-                format!("{location} is a device, not a computer: it runs no worktrees"),
-            )));
-        }
-        Ok(member)
-    }
-
     /// `ProjectLocations` (MESH-PLACE).
-    pub(super) async fn handle_project_locations(
-        &self,
-        project_root: &str,
-        set_default: Option<String>,
-    ) -> Response {
+    pub(super) async fn handle_project_locations(&self, project_root: &str) -> Response {
         let project_id = self.git_identity(project_root).await.project_id;
-        if let Some(location) = set_default {
-            let Some(id) = project_id.as_deref() else {
-                return Self::inventory_error(
-                    "INVALID_ARGUMENT",
-                    "this project has no ID (no git remote), so it has only this computer".into(),
-                );
-            };
-            let key = match self.location_key(&location) {
-                Ok(key) => key,
-                Err(error) => return *error,
-            };
-            if let Err(error) = self.write_default_location(id, &key) {
-                return *error;
-            }
-        }
         let mut locations = vec![LocationOption {
             key: LOCAL_LOCATION.into(),
             name: LOCAL_LOCATION.into(),
@@ -144,12 +73,17 @@ impl Engine {
         if let Some(id) = project_id.as_deref() {
             locations.extend(self.mesh_locations(id).await);
         }
-        // A remembered computer that has left the roster is no default.
-        let default_location = project_id
-            .as_deref()
-            .and_then(|id| self.read_default_locations().remove(id))
-            .filter(|key| locations.iter().any(|option| &option.key == key))
-            .unwrap_or_else(|| LOCAL_LOCATION.into());
+        let stored = project_id.as_deref().and_then(|id| {
+            self.project_settings()
+                .projects
+                .get(id)
+                .and_then(|entry| entry.last_location.clone())
+        });
+        let me = self
+            .mesh_identity()
+            .ok()
+            .map(|identity| identity.me.member_id);
+        let default_location = default_location(stored, me.as_deref(), &locations);
         Response::ProjectLocations(ProjectLocationsReport {
             project_root: project_root.to_owned(),
             project_id,

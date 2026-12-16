@@ -43,6 +43,19 @@ async fn send_on(stream: &mut BufReader<pu_transport::Stream>, request: &Request
     serde_json::from_str(&reply).unwrap()
 }
 
+/// Keeps `root`'s worktrees in `dir` (`worktrees.dir`), so the test's
+/// in-process daemon and its `pu` processes agree on them and the user's
+/// `~/.pu/worktrees` is left alone.
+fn keep_worktrees_in(root: &Path, dir: &Path) {
+    let config = pu_core::paths::config_path(root);
+    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+    text.push_str(&format!(
+        "\nworktrees:\n  dir: {:?}\n",
+        dir.to_string_lossy()
+    ));
+    std::fs::write(config, text).unwrap();
+}
+
 fn cli_output(
     socket: Option<&Path>,
     root: Option<&Path>,
@@ -149,6 +162,7 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
             .await,
             Response::InitResult { created: true }
         ));
+        keep_worktrees_in(&root, &home.join("worktrees").join(name));
         let Response::CreateWorktreeResult { worktree_id } = send(
             &socket,
             &Request::CreateWorktree {
@@ -164,7 +178,7 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
         else {
             panic!("fixture worktree was not created");
         };
-        let checkout = pu_core::worktree_layout::new_worktree_path(&root, &worktree_id);
+        let checkout = pu_core::worktree_layout::new_worktree_path(&root, &worktree_id).unwrap();
         std::fs::write(checkout.join("local-change.txt"), name).unwrap();
         let head = git(&checkout, &["rev-parse", "HEAD"]);
         let manifest = if name == "current" {
@@ -373,6 +387,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
         send(&socket, &init).await,
         Response::InitResult { created: true }
     ));
+    keep_worktrees_in(&root, &tmp.path().join("worktrees"));
 
     let create = |name: &str| Request::CreateWorktree {
         project_root: project_root.clone(),
@@ -424,7 +439,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
     assert!(path.is_file());
     assert!(!pu_core::paths::legacy_manifest_path(&root).exists());
 
-    let parent = pu_core::worktree_layout::new_worktree_path(&root, &parent_id);
+    let parent = pu_core::worktree_layout::new_worktree_path(&root, &parent_id).unwrap();
     std::fs::write(parent.join("parent.txt"), "integration context\n").unwrap();
     git(&parent, &["add", "parent.txt"]);
     git(&parent, &["commit", "-m", "integration context"]);
@@ -444,7 +459,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
         let Response::CreateWorktreeResult { worktree_id } = response else {
             panic!("child was not created: {response:?}");
         };
-        let checkout = pu_core::worktree_layout::new_worktree_path(&root, &worktree_id);
+        let checkout = pu_core::worktree_layout::new_worktree_path(&root, &worktree_id).unwrap();
         let base = cli(Some(&socket), None, &checkout, &["worktree-base", "--json"]);
         assert_eq!(base["base_branch"], "pu/integration");
         assert_eq!(base["parent_worktree_id"], parent_id);

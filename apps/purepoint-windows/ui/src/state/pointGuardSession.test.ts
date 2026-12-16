@@ -46,7 +46,6 @@ function setup() {
       request: () => Promise.resolve(null),
       chatConnection: () => Promise.reject(new Error('unused')),
       validateFolder: (path) => Promise.resolve(path),
-      setAllowsLAN: () => Promise.resolve(),
       onState: () => Promise.resolve(() => undefined),
     },
   });

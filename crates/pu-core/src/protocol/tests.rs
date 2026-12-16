@@ -3494,3 +3494,58 @@ fn given_check_grant_should_carry_any_project_only_when_asked() {
         serde_json::json!(true)
     );
 }
+
+/// Ruling 33's wire: `device_sessions` frames carry the whole list, each
+/// row says whether it came through the hub, and a snapshot always carries
+/// `pending`, `device_sessions` and `project_settings`: one without any of
+/// them is no frame.
+#[test]
+fn given_device_sessions_frames_should_have_ruling_33s_wire() {
+    let row = |via_hub: bool| MeshDeviceSession {
+        session: "0123456789abcdef0123456789abcdef".into(),
+        member_id: "d-abcdefghijklmnop".into(),
+        since: 1_797_000_000,
+        address: "127.0.0.1:50000".into(),
+        via_hub,
+    };
+    let frame = MeshFrame::DeviceSessions {
+        sessions: vec![row(false), row(true)],
+    };
+    assert_eq!(
+        serde_json::to_value(&frame).unwrap(),
+        serde_json::json!({"type": "device_sessions", "sessions": [
+            {"session": "0123456789abcdef0123456789abcdef", "member_id": "d-abcdefghijklmnop",
+             "since": 1_797_000_000, "address": "127.0.0.1:50000", "via_hub": false},
+            {"session": "0123456789abcdef0123456789abcdef", "member_id": "d-abcdefghijklmnop",
+             "since": 1_797_000_000, "address": "127.0.0.1:50000", "via_hub": true},
+        ]})
+    );
+    let whole = r#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":{"version":0}}"#;
+    assert_eq!(
+        serde_json::from_str::<MeshFrame>(whole).unwrap(),
+        MeshFrame::Snapshot {
+            members: vec![],
+            pending: vec![],
+            device_sessions: vec![],
+            project_settings: Default::default(),
+        }
+    );
+    for field in ["pending", "device_sessions", "project_settings"] {
+        let mut without: serde_json::Value = serde_json::from_str(whole).unwrap();
+        without.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<MeshFrame>(without).is_err(),
+            "a snapshot without {field}"
+        );
+    }
+    let snapshot = MeshFrame::Snapshot {
+        members: vec![],
+        pending: vec![],
+        device_sessions: vec![row(false)],
+        project_settings: Default::default(),
+    };
+    assert_eq!(
+        serde_json::to_value(&snapshot).unwrap()["device_sessions"][0]["member_id"],
+        "d-abcdefghijklmnop"
+    );
+}

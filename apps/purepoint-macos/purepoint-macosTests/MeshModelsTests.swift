@@ -96,7 +96,11 @@ final class MachineAddressFixtureTests: XCTestCase {
     }
 
     private static func places(_ json: [String: Any]) throws -> MachinePlaces {
-        let ssh = try XCTUnwrap(json["ssh"] as? [String])
+        let ssh = try XCTUnwrap(json["ssh"] as? [[String: Any]]).map { machine in
+            MachinePlaces.SSHMachine(name: try XCTUnwrap(machine["name"] as? String),
+                                     memberID: machine["member_id"] as? String,
+                                     trusted: machine["trusted"] as? Bool ?? false)
+        }
         guard let me = json["me"] as? String else { return MachinePlaces(mesh: nil, ssh: ssh) }
         let roster = try XCTUnwrap(json["roster"] as? [[String: String]]).map { member in
             MeshRosterMember(id: try XCTUnwrap(member["id"]),
@@ -115,12 +119,12 @@ final class MachineAddressTests: XCTestCase {
             MeshRosterMember(id: "m-me", kind: .computer, name: "laptop"),
             MeshRosterMember(id: "m-studio", kind: .computer, name: "studio"),
         ]),
-        ssh: ["studio"])
+        ssh: [MachinePlaces.SSHMachine(name: "studio")])
 
     func testGivenAMeshComputerThatShadowsAnSSHMachineShouldSaySoOnce() {
         let target = try? MachineAddress.resolve("studio", in: mesh).get()
         XCTAssertEqual(target?.note,
-                       "note: studio is both a mesh computer (m-studio) and an SSH machine; using the mesh (use --machine studio for SSH)")
+                       "note: studio is both a mesh computer (m-studio) and an SSH machine that is another computer; using the mesh computer")
         XCTAssertNil(MachineTarget.local.note)
         XCTAssertNil(MachineTarget.ssh(name: "studio").note)
     }

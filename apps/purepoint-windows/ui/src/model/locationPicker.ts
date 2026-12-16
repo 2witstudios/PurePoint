@@ -19,11 +19,6 @@ import type { ProjectLocationsReport } from '../protocol/generated/ProjectLocati
 /** The stored value of this computer's checkouts (C6: a machine ID or `local`). */
 export const LOCAL_LOCATION_KEY = 'local';
 
-/** C6's per-client key for the picker's default in project `projectId`. */
-export function lastLocationKey(projectId: string): string {
-  return `lastLocation.${projectId}`;
-}
-
 /** The stored value naming `location`: its machine ID, or `local` for this computer. */
 export function locationKey(location: CheckoutLocation): string {
   return location.machineId ?? LOCAL_LOCATION_KEY;

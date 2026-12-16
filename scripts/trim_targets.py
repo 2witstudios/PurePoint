@@ -3,12 +3,15 @@
     python3 scripts/trim_targets.py <label>
 
 heavy-build.sh and local-gate.sh run it when the host is under their free-disk floor, then
-check again. In every `<project>/.pu/worktrees/*/target` that no cargo or rustc is using,
-it removes each profile's `incremental` directory and the `deps` files not modified for
-6 hours; cargo rebuilds what it needs. It prints what it freed, one line per target, to
-stderr. It never follows a link and never touches anything outside `.pu/worktrees`.
+check again. Worktrees live in each project's home under `~/.pu/worktrees/<home>/` (#594,
+`pu_core::worktree_layout`); a checkout whose daemon has not moved them yet still has them in
+`<project>/.pu/worktrees/`. In every worktree target in either that no cargo or rustc is
+using, it removes each profile's `incremental` directory and the `deps` files not modified
+for 6 hours; cargo rebuilds what it needs. It prints what it freed, one line per target, to
+stderr. It never follows a link and never touches anything outside those directories.
 
-PU_TRIM_WORKTREES overrides the worktrees directory (tests).
+PU_TRIM_WORKTREES overrides this checkout's worktrees directory and PU_TRIM_HOMES the
+homes root (tests). With PU_TRIM_WORKTREES set and PU_TRIM_HOMES not, no homes are scanned.
 """
 
 from __future__ import annotations
@@ -40,6 +43,33 @@ def worktrees_dir() -> Path | None:
     except (OSError, subprocess.CalledProcessError):
         return None
     return Path(common).parent / ".pu" / "worktrees"
+
+
+def homes_root() -> Path | None:
+    """`~/.pu/worktrees`, holding each project's worktree home (#594)."""
+    override = os.environ.get("PU_TRIM_HOMES")
+    if override:
+        return Path(override)
+    if os.environ.get("PU_TRIM_WORKTREES"):
+        return None
+    return Path.home() / ".pu" / "worktrees"
+
+
+def worktree_dirs() -> list[tuple[Path, str]]:
+    """(directory whose children are worktrees, label prefix): this checkout's legacy
+    `.pu/worktrees`, then every home under the homes root. A home is a real directory
+    (never a link) directly in the root; its `.trash` and markers are not worktrees."""
+    found = []
+    legacy = worktrees_dir()
+    if legacy is not None:
+        found.append((legacy, ""))
+    root = homes_root()
+    if root is not None and root.is_dir() and not root.is_symlink():
+        for home in sorted(root.iterdir()):
+            if home.name.startswith(".") or home.is_symlink() or not home.is_dir():
+                continue
+            found.append((home, home.name + "/"))
+    return found
 
 
 def build_processes() -> list[tuple[str, list[str]]]:
@@ -171,10 +201,12 @@ def remove_tree(root: Path, keep_newer_than: float | None) -> int:
 def trim(worktrees: Path, processes, now: float) -> list[tuple[Path, int | None]]:
     """(target, bytes freed, or None when skipped as in use) for each worktree target."""
     results = []
-    if not worktrees.is_dir():
+    if worktrees.is_symlink() or not worktrees.is_dir():
         return results
     root = Path(os.path.realpath(worktrees))
     for worktree in sorted(root.iterdir()):
+        if worktree.name.startswith("."):  # a home's .trash
+            continue
         target = worktree / "target"
         if worktree.is_symlink() or target.is_symlink() or not target.is_dir():
             continue
@@ -193,14 +225,20 @@ def trim(worktrees: Path, processes, now: float) -> list[tuple[Path, int | None]
 
 def main() -> int:
     label = sys.argv[1] if len(sys.argv) > 1 else "trim-targets"
-    worktrees = worktrees_dir()
-    if worktrees is None:
+    dirs = worktree_dirs()
+    if not dirs:
         print(f"{label}: no worktrees directory found; nothing trimmed", file=sys.stderr)
         return 0
-    results = trim(worktrees, build_processes(), time.time())
+    processes = build_processes()
+    now = time.time()
+    results = [
+        (prefix, target, freed)
+        for directory, prefix in dirs
+        for target, freed in trim(directory, processes, now)
+    ]
     total = 0
-    for target, freed in results:
-        name = target.parent.name
+    for prefix, target, freed in results:
+        name = prefix + target.parent.name
         if freed is None:
             print(f"{label}: kept {name}/target: a cargo or rustc is using it", file=sys.stderr)
         else:

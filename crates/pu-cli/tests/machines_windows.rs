@@ -129,9 +129,13 @@ impl Env {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    /// Registers `studio` with trusted SSH (its relay, which these tests
+    /// exercise) and returns its id.
     async fn add_studio(&self) -> String {
         let added = self
             .ok_json(&["machine", "add", "studio", "fakehost", "--json"], &[])
+            .await;
+        self.ok_json(&["machine", "trust", "studio", "--json"], &[])
             .await;
         added["id"].as_str().unwrap().to_string()
     }
@@ -419,13 +423,14 @@ async fn given_localhost_sshd_should_add_probe_and_target_the_machine() {
             .output()
             .unwrap()
     };
-    let added = pu(&["machine", "add", "local", "localhost", "--json"]);
+    let added = pu(&["machine", "add", "loopback", "localhost", "--json"]);
     assert!(
         added.status.success(),
         "{}",
         String::from_utf8_lossy(&added.stderr)
     );
-    let status = pu(&["machine", "status", "local", "--json"]);
+    assert!(pu(&["machine", "trust", "loopback"]).status.success());
+    let status = pu(&["machine", "status", "loopback", "--json"]);
     assert!(status.status.success());
     let state: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     let label = state[0]["status"].as_str().unwrap().to_string();
@@ -433,7 +438,7 @@ async fn given_localhost_sshd_should_add_probe_and_target_the_machine() {
         label == "running" || label == "stopped",
         "localhost relay failed: {state}"
     );
-    let targeted = pu(&["--machine", "local", "status", "--json"]);
+    let targeted = pu(&["--machine", "loopback", "status", "--json"]);
     let stderr = String::from_utf8_lossy(&targeted.stderr);
     if label == "running" {
         // `status` needs a project on the machine; the relay itself worked.
@@ -442,7 +447,10 @@ async fn given_localhost_sshd_should_add_probe_and_target_the_machine() {
             "{stderr}"
         );
     } else {
-        assert!(stderr.contains("daemon not running on local"), "{stderr}");
+        assert!(
+            stderr.contains("daemon not running on loopback"),
+            "{stderr}"
+        );
     }
 }
 

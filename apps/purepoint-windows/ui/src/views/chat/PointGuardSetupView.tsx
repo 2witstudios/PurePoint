@@ -1,9 +1,9 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Chat/PointGuardSetupView.swift (WIN-9.5):
-// Point Guard setup — the owned runtime's status with Start/Stop/Restart, the working folder,
-// "Allow phones on this network", the provider sign-in (browser OAuth or API key, with the
-// provider's prompts) and the model: agent options only. Pairing, devices and their access live in
-// Settings › Devices (LANP-12/13, LANP-15), which `onOpenDevices` opens. The same view is the
-// Settings › Point Guard pane and the chat's Setup sheet.
+// Point Guard setup — the owned runtime's status with Start/Stop/Restart, the working folder, the
+// provider sign-in (browser OAuth or API key, with the provider's prompts) and the model: agent
+// options only. Devices and their access live in Settings › Devices (mesh devices only; LANP phone
+// pairing is gone, C47), which `onOpenDevices` opens. The same view is the Settings › Point Guard
+// pane and the chat's Setup sheet.
 //
 // Differences from Swift: the working folder is picked with the Tauri folder dialog
 // (`pickFolder`); the provider sign-in link opens through the opener plugin, and "this PC"
@@ -129,15 +129,6 @@ export function PointGuardSetupView({
           Retry pending login cancellations
         </button>
       )}
-      {pg.hasPendingEnrollmentCleanup && (
-        <button
-          type="button"
-          className="pg-button"
-          onClick={() => void service.retryEnrollmentCleanup()}
-        >
-          Retry pending pairing revocations
-        </button>
-      )}
       {pg.restartRequired && (
         <div className="pg-setup-row">
           <span>Setup saved. Apply when Point Guard is idle.</span>
@@ -177,23 +168,9 @@ export function PointGuardSetupView({
         </div>
       </fieldset>
 
-      <fieldset className="pg-setup-group">
-        <legend>Phones and tablets</legend>
-        <label className="pg-setup-row">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={pg.allowsLAN}
-            onChange={(event) => void service.setAllowsLAN(event.currentTarget.checked, busy)}
-          />
-          Allow phones on this network
-        </label>
-        <p className="pg-setup-caption">
-          {pg.allowsLAN
-            ? 'Phones and tablets on the same Wi-Fi or Tailscale network can reach this PC. Turn off to allow Tailscale only.'
-            : 'Only phones and tablets on your Tailscale network can reach this PC.'}
-        </p>
-        {onOpenDevices !== undefined && (
+      {onOpenDevices !== undefined && (
+        <fieldset className="pg-setup-group">
+          <legend>Devices</legend>
           <div className="pg-setup-row">
             <span className="pg-setup-caption">
               Add devices and choose what each may do in Devices.
@@ -203,8 +180,8 @@ export function PointGuardSetupView({
               Open Devices
             </button>
           </div>
-        )}
-      </fieldset>
+        </fieldset>
+      )}
 
       {pg.ready && (
         <fieldset className="pg-setup-group">

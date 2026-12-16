@@ -417,7 +417,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
     },
-    /// Pair phones directly with this Linux or Windows host and manage them
+    /// Run Point Guard on this Linux or Windows host so mesh devices get its chat
     Phone {
         #[command(subcommand)]
         action: commands::phone::PhoneAction,
@@ -1098,6 +1098,78 @@ fn addressed_elsewhere(args: impl IntoIterator<Item = String>) -> Option<String>
     addressed.then(|| names.join(" "))
 }
 
+/// Resolve `machine` (C28's order, MESH-SSH): this computer, a roster
+/// computer, or a trusted SSH machine. Outside a mesh (no membership on
+/// disk) only SSH names resolve, and the local daemon isn't started.
+async fn resolve_machine(
+    socket_flag: Option<&std::path::PathBuf>,
+    machine: &str,
+) -> Result<address::Target, error::CliError> {
+    use error::CliError;
+    if machine == address::LOCAL {
+        return Ok(address::Target::Local);
+    }
+    let socket = match socket_flag {
+        Some(socket) => socket.clone(),
+        None => pu_core::paths::daemon_socket_path().map_err(|e| CliError::Other(e.to_string()))?,
+    };
+    let mesh = if address::has_membership(&socket) {
+        if socket_flag.is_none() {
+            daemon_ctrl::ensure_daemon(&socket).await?;
+        }
+        address::local_mesh(&socket).await?
+    } else {
+        None
+    };
+    let registry = machine_target::load_registry().unwrap_or_default();
+    let places = address::Places {
+        mesh: mesh
+            .as_ref()
+            .map(|(me, roster)| address::MeshView { me, roster }),
+        ssh: &registry.machines,
+    };
+    address::resolve(machine, places).map_err(|e| CliError::DaemonError {
+        code: e.code.into(),
+        message: e.message,
+        detail: None,
+    })
+}
+
+/// `--machine <name>` (MESH-SSH): resolved as an address's machine is. A
+/// mesh computer, an enrolled SSH machine included, is reached through the
+/// local daemon's router; only a trusted SSH machine keeps `--machine` for
+/// its raw forward; this computer drops the flag.
+async fn route_machine_flag(cli: &mut Cli) -> Result<(), error::CliError> {
+    use address::Target;
+    let Some(name) = cli.machine.clone() else {
+        return Ok(());
+    };
+    if let Some(command) = local_only_command(&cli.command) {
+        return Err(error::CliError::Other(format!(
+            "`pu {command}` works with files on this computer and cannot be used with --machine"
+        )));
+    }
+    let target = resolve_machine(cli.socket.as_ref(), &name).await?;
+    match &target {
+        Target::Ssh { .. } => return Ok(()),
+        Target::Local => cli.machine = None,
+        Target::Mesh { member_id, .. } => {
+            if cli.socket.is_some() {
+                return Err(error::CliError::Other(format!(
+                    "{name} is a mesh computer; --socket can't be used with --machine for it"
+                )));
+            }
+            if let Some(note) = target.note() {
+                eprintln!("{note}");
+            }
+            cli.machine = None;
+            client::set_mesh_member(member_id.clone());
+        }
+    }
+    address::set_routed(target);
+    Ok(())
+}
+
 /// Resolve a `<machine>:<id>` target and choose its route (C28, C29):
 /// this computer runs as usual; an SSH machine is `--machine <name>`; a
 /// mesh computer relays every request through the local daemon. The
@@ -1132,53 +1204,15 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
     }
     let (machine, id) = (parsed.machine.to_string(), parsed.id.to_string());
     if let Some(flag) = cli.machine.as_deref() {
-        // `--machine` is SSH; beside an address it must name the same one.
+        // Beside an address `--machine` must name the same computer; the
+        // flag is then routed as the address would be.
         address::check_machine_flag(flag, &parsed).map_err(CliError::Other)?;
         *slot = id;
         return Ok(());
     }
-    let target = resolve_machine(cli.socket.clone(), &machine).await?;
+    let target = resolve_machine(cli.socket.as_ref(), &machine).await?;
     *slot = id;
     route_to(cli, target)
-}
-
-/// Where `<machine>` (`local`, a mesh computer, or an SSH machine) is, by
-/// the C28 resolution order.
-async fn resolve_machine(
-    custom_socket: Option<std::path::PathBuf>,
-    machine: &str,
-) -> Result<address::Target, error::CliError> {
-    use address::{Target, resolve};
-    use error::CliError;
-    if machine == address::LOCAL {
-        return Ok(Target::Local);
-    }
-    let socket = match &custom_socket {
-        Some(socket) => socket.clone(),
-        None => pu_core::paths::daemon_socket_path().map_err(|e| CliError::Other(e.to_string()))?,
-    };
-    // Not in a mesh (no membership on disk): only SSH names resolve, and
-    // the local daemon isn't started for them.
-    let mesh = if address::has_membership(&socket) {
-        if custom_socket.is_none() {
-            daemon_ctrl::ensure_daemon(&socket).await?;
-        }
-        address::local_mesh(&socket).await?
-    } else {
-        None
-    };
-    let registry = machine_target::load_registry().unwrap_or_default();
-    let places = address::Places {
-        mesh: mesh
-            .as_ref()
-            .map(|(me, roster)| address::MeshView { me, roster }),
-        ssh: &registry.machines,
-    };
-    resolve(machine, places).map_err(|e| CliError::DaemonError {
-        code: e.code.into(),
-        message: e.message,
-        detail: None,
-    })
 }
 
 /// Send this invocation to `target`: SSH through `--machine`, a mesh
@@ -1213,7 +1247,7 @@ async fn async_main() {
     // computer (through the router), or an SSH machine (`--machine`).
     if let Commands::Spawn { at: Some(at), .. } = &cli.command {
         let at = at.clone();
-        let routed = match resolve_machine(cli.socket.clone(), &at).await {
+        let routed = match resolve_machine(cli.socket.as_ref(), &at).await {
             Ok(target) => route_to(&mut cli, target),
             Err(e) => Err(e),
         };
@@ -1273,11 +1307,16 @@ async fn async_main() {
         }
         return;
     }
+    // `--machine <name>`: a mesh computer or a trusted SSH machine (MESH-SSH).
+    if let Err(e) = route_machine_flag(&mut cli).await {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
     let custom_socket = cli.socket.is_some() || cli.machine.is_some();
     // Held until the command finishes: dropping it closes a private ssh forward.
     let mut endpoint = None;
     let socket = if let Some(name) = cli.machine.as_deref() {
-        match connect_machine(name, &cli.command).await {
+        match connect_machine(name).await {
             Ok(connected) => {
                 #[cfg(unix)]
                 if matches!(connected, machine_target::Endpoint::Private(_)) {
@@ -1312,6 +1351,8 @@ async fn async_main() {
         cli.command,
         Commands::Daemon {
             action: commands::daemon::DaemonAction::Proxy { .. }
+        } | Commands::Mesh {
+            action: commands::mesh::MeshAction::Relay
         }
     );
 
@@ -1877,15 +1918,8 @@ fn local_only_command(command: &Commands) -> Option<&'static str> {
     }
 }
 
-async fn connect_machine(
-    name: &str,
-    command: &Commands,
-) -> Result<machine_target::Endpoint, error::CliError> {
-    if let Some(command) = local_only_command(command) {
-        return Err(error::CliError::Other(format!(
-            "`pu {command}` works with files on this computer and cannot be used with --machine"
-        )));
-    }
+/// A trusted SSH machine's raw forward (`route_machine_flag` let it through).
+async fn connect_machine(name: &str) -> Result<machine_target::Endpoint, error::CliError> {
     let machine = machine_target::find_machine(name)?;
     machine_target::set_remote_machine(machine.name.clone());
     machine_target::connect(&machine).await

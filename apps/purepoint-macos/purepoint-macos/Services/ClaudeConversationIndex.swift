@@ -86,6 +86,12 @@ nonisolated enum ClaudeConversationIndex {
 
     // MARK: - Shared Helpers (used by Codex/OpenCode indexes)
 
+    /// The file in a worktree home that names its project (`pu_core::worktree_layout::HOME_MARKER`).
+    static let worktreeHomeMarker = ".pu-project.json"
+
+    /// The PurePoint project a session's cwd belongs to: the nearest folder that is a project
+    /// (holds `.pu/manifest-v2.json`), or a worktree home whose marker names a project. Worktrees
+    /// live outside their project, in a home such as `~/.pu/worktrees/<project-key>`.
     static func locatePurePointProjectRoot(
         startingAt path: String,
         cache: inout [String: String?]
@@ -96,16 +102,15 @@ nonisolated enum ClaudeConversationIndex {
         let fileManager = FileManager.default
 
         while true {
-            let manifestPath =
-                currentURL
-                .appendingPathComponent(".pu", isDirectory: true)
-                .appendingPathComponent(DaemonWorkspaceService.manifestFilename)
-                .path
-
-            if fileManager.fileExists(atPath: manifestPath) {
+            if isPurePointProject(currentURL, fileManager: fileManager) {
                 let result = currentURL.path
                 cache[path] = result
                 return result
+            }
+
+            if let root = markedProjectRoot(home: currentURL, fileManager: fileManager) {
+                cache[path] = root
+                return root
             }
 
             let parent = currentURL.deletingLastPathComponent()
@@ -115,6 +120,27 @@ nonisolated enum ClaudeConversationIndex {
             }
             currentURL = parent
         }
+    }
+
+    private static func isPurePointProject(_ url: URL, fileManager: FileManager) -> Bool {
+        let manifestPath =
+            url
+            .appendingPathComponent(".pu", isDirectory: true)
+            .appendingPathComponent(DaemonWorkspaceService.manifestFilename)
+            .path
+        return fileManager.fileExists(atPath: manifestPath)
+    }
+
+    /// The project a worktree home's marker names, when that project exists.
+    private static func markedProjectRoot(home: URL, fileManager: FileManager) -> String? {
+        let marker = home.appendingPathComponent(worktreeHomeMarker)
+        guard fileManager.fileExists(atPath: marker.path),
+            let data = try? Data(contentsOf: marker),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let root = object["projectRoot"] as? String,
+            isPurePointProject(URL(fileURLWithPath: root), fileManager: fileManager)
+        else { return nil }
+        return root
     }
 
     static func parseTimestamp(_ value: String?) -> Date? {

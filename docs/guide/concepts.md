@@ -6,7 +6,7 @@ PurePoint orchestrates AI coding agents in isolated git worktrees. This page def
 
 A git worktree is a separate checkout of your repository with its own working directory and branch. PurePoint creates worktrees automatically when you spawn agents, so each agent works in isolation without interfering with your main branch or other agents.
 
-Worktrees live in `.pu/worktrees/` and use branches prefixed with `pu/` (e.g., `pu/fix-auth`).
+Worktrees live outside the project, in `~/.pu/worktrees/<project>-<hash>/` (set `worktrees.dir` in `.pu/config.yaml` to put them elsewhere), and use branches prefixed with `pu/` (e.g., `pu/fix-auth`).
 
 ## Agent
 

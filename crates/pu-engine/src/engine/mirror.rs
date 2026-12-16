@@ -2,9 +2,11 @@
 //! for exact-commit placement.
 //!
 //! The hub keeps a bare mirror per project ID (`<state dir>/mirrors/<project
-//! ID>.git`), only for a project it has a checkout of: the mirror's origin
-//! is always that checkout's remote, set again on every use and sync, and
-//! never a URL a caller names. It syncs with the hub's own git credentials:
+//! ID>.git`), only for a project it has a checkout of or has in its project
+//! settings (MESH-PROJ.6), never for any project ID a caller names. The
+//! mirror's origin is always the hub's checkout's remote, set again on every
+//! use and sync, and never a URL a caller names; with no checkout the mirror
+//! has no origin and keeps only what computers push. It syncs with the hub's own git credentials:
 //! on demand when it lacks a commit asked of it (a full fetch at most once
 //! per caller per [`FULL_FETCH_EVERY`]), and every [`SYNC_INTERVAL`].
 //!
@@ -29,7 +31,7 @@
 //! `refs/pu/<pushed|fetched>/<unix seconds>/<commit>`; one is dropped once a
 //! branch or tag reaches it or after [`KEEP_FOR`], and the mirror is then
 //! collected. A mirror unused for [`UNUSED_FOR`], or whose project the hub
-//! no longer has a checkout of, is removed.
+//! no longer mirrors, is removed.
 
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
@@ -504,15 +506,28 @@ impl Engine {
         None
     }
 
+    /// Whether the hub mirrors `project_id`: it has a checkout of it, or
+    /// the project is in its project settings (MESH-PROJ.6).
+    async fn mirrors_project(&self, project_id: &str) -> bool {
+        let settings = self.project_settings();
+        settings.projects.contains_key(project_id)
+            || settings.order.iter().any(|id| id == project_id)
+            || self.checkout_origin(project_id).await.is_some()
+    }
+
     /// Point `repo`'s origin at the remote of the hub's own checkout of
-    /// `project_id`; `false` when the hub has none.
+    /// `project_id`; with no checkout, the mirror has no origin (it keeps
+    /// only what computers push) and this answers `false`.
     async fn set_origin(&self, project_id: &str, repo: &Path) -> Result<bool, std::io::Error> {
-        let Some(url) = self.checkout_origin(project_id).await else {
-            return Ok(false);
-        };
         let current = local_git(&["config", "--get", "remote.origin.url"], repo)
             .await
             .unwrap_or_default();
+        let Some(url) = self.checkout_origin(project_id).await else {
+            if !current.trim().is_empty() {
+                local_git(&["config", "--unset", "remote.origin.url"], repo).await?;
+            }
+            return Ok(false);
+        };
         if current.trim() != url {
             local_git(&["config", "--", "remote.origin.url", &url], repo).await?;
         }
@@ -520,8 +535,9 @@ impl Engine {
     }
 
     /// This hub's mirror of `project_id`, made if it has none and there is
-    /// room for another, its origin set from the hub's own checkout. A
-    /// project the hub has no checkout of gets no mirror.
+    /// room for another, its origin set from the hub's own checkout. Only a
+    /// project the hub has a checkout of, or has in its project settings,
+    /// gets a mirror: never any project ID a caller names.
     async fn mirror_repo(&self, project_id: &str) -> Result<PathBuf, Response> {
         let dir = self.keeps_mirrors().map_err(|refusal| *refusal)?;
         if !gid::is_project_id(project_id) {
@@ -530,13 +546,11 @@ impl Engine {
                 format!("{project_id:?} is not a project ID"),
             ));
         }
-        let no_checkout = || {
-            unavailable(format!(
-                "this hub has no checkout of {project_id}, so it keeps no mirror of it"
-            ))
-        };
-        if self.checkout_origin(project_id).await.is_none() {
-            return Err(no_checkout());
+        if !self.mirrors_project(project_id).await {
+            return Err(unavailable(format!(
+                "this hub has no checkout of {project_id} and it is not in the project settings, \
+                 so it keeps no mirror of it"
+            )));
         }
         let repo = dir.join(format!("{project_id}.git"));
         let failed = |e: std::io::Error| unavailable(format!("the mirror could not be made: {e}"));
@@ -557,9 +571,7 @@ impl Engine {
                 .await
                 .map_err(failed)?;
         }
-        if !self.set_origin(project_id, &repo).await.map_err(failed)? {
-            return Err(no_checkout());
-        }
+        self.set_origin(project_id, &repo).await.map_err(failed)?;
         let _ = std::fs::write(repo.join(USED_MARK), now_secs().to_string());
         Ok(repo)
     }
@@ -609,6 +621,12 @@ impl Engine {
         commit: Option<&str>,
         by: Option<&LaunchedBy>,
     ) -> Result<(), String> {
+        let has_origin = local_git(&["config", "--get", "remote.origin.url"], repo)
+            .await
+            .is_ok_and(|url| !url.trim().is_empty());
+        if !has_origin {
+            return Err("the hub has no checkout of the project to sync its mirror from".into());
+        }
         let _fetching = self.lock_repository_fetch(repo).await;
         if let Some(commit) = commit {
             if has_commit(repo, commit).await {
@@ -903,8 +921,9 @@ impl Engine {
     }
 
     /// One round of upkeep over the mirrors in `dir`: remove those unused
-    /// for [`UNUSED_FOR`] or whose project the hub has no checkout of; sync
-    /// the rest from their origin and expire their kept commits.
+    /// for [`UNUSED_FOR`] or whose project the hub no longer mirrors; sync
+    /// the rest from their origin (when they have one) and expire their
+    /// kept commits.
     async fn tend_mirrors(&self, dir: &Path, now: u64) {
         for (project_id, repo) in mirrors_in(dir) {
             let used = std::fs::read_to_string(repo.join(USED_MARK))
@@ -912,15 +931,15 @@ impl Engine {
                 .and_then(|at| at.trim().parse::<u64>().ok())
                 .unwrap_or(0);
             let unused = now.saturating_sub(used) > UNUSED_FOR.as_secs();
-            let checked_out = !matches!(self.set_origin(&project_id, &repo).await, Ok(false));
-            if unused || !checked_out {
+            if unused || !self.mirrors_project(&project_id).await {
                 let _fetching = self.lock_repository_fetch(&repo).await;
                 if let Err(error) = std::fs::remove_dir_all(&repo) {
                     tracing::info!(mirror = %repo.display(), %error, "mirror not removed");
                 }
                 continue;
             }
-            if let Err(why) = self.sync_mirror(&repo, None, None).await {
+            let has_origin = matches!(self.set_origin(&project_id, &repo).await, Ok(true));
+            if has_origin && let Err(why) = self.sync_mirror(&repo, None, None).await {
                 tracing::info!(mirror = %repo.display(), "mirror sync failed: {why}");
             }
             let _fetching = self.lock_repository_fetch(&repo).await;

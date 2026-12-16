@@ -67,6 +67,10 @@ impl Engine {
         let _git = self.lock_worktree_git(root).await;
         drop(_wait);
         let _perf = crate::perf::span("worktree_add");
+        let layout = WorktreeLayout::for_project(root)?;
+        tokio::task::spawn_blocking(move || layout.ensure_home())
+            .await
+            .map_err(std::io::Error::other)??;
         if let Some(commit) = pinned_commit {
             git::create_child_worktree(root, path, branch, commit).await
         } else {
@@ -174,8 +178,9 @@ impl Engine {
             ));
         }
 
-        let path = WorktreeLayout::for_project(root_path)
-            .locate(&parent_id, Some(Path::new(&parent.path)));
+        let layout = WorktreeLayout::for_project(root_path)
+            .map_err(|error| Self::inventory_error("CONFIG_ERROR", error.to_string()))?;
+        let path = layout.locate(&parent_id, Some(Path::new(&parent.path)));
         if !pu_core::canon::same_path(&path, &parent.path)
             || !super::fs_ops::is_trusted_worktree(project_root, &path).await
         {
@@ -295,7 +300,16 @@ impl Engine {
         };
         let pinned_commit = base_commit.or(pinned_commit);
         let wt_id = pu_core::id::worktree_id();
-        let wt_path = WorktreeLayout::for_project(root_path).new_path(&wt_id);
+        let wt_path = match WorktreeLayout::for_project(root_path) {
+            Ok(layout) => layout.new_path(&wt_id),
+            Err(e) => {
+                return Response::Error {
+                    code: "CONFIG_ERROR".into(),
+                    message: format!("cannot place the worktree: {e}"),
+                    detail: None,
+                };
+            }
+        };
         let branch = format!("pu/{worktree_name}");
         let rollback_branch = branch.clone();
 
@@ -417,6 +431,18 @@ impl Engine {
             );
         }
 
+        let root_path = Path::new(project_root);
+        let layout = match WorktreeLayout::for_project(root_path) {
+            Ok(layout) => layout,
+            Err(e) => {
+                return Response::Error {
+                    code: "CONFIG_ERROR".into(),
+                    message: format!("cannot find the worktree home: {e}"),
+                    detail: None,
+                };
+            }
+        };
+
         // 1. Kill all agents in the worktree, and wait for them to be gone: on
         // Windows an exiting agent's open handles block deleting its files.
         let agent_ids: Vec<String> = wt.agents.keys().cloned().collect();
@@ -427,14 +453,11 @@ impl Engine {
         // 2. Remove git worktree directory: move it to the trash, so the reply
         // does not wait for its files (a `target/` can be gigabytes), and let
         // git forget it. The files are deleted in the background.
-        let root_path = Path::new(project_root);
-        let layout = WorktreeLayout::for_project(root_path);
         let wt_path = layout.locate(worktree_id, Some(Path::new(&wt.path)));
         let mut directory_error: Option<String> = None;
 
         let removing = crate::perf::span("worktree_remove");
-        let trashed = match move_to_trash(&layout.trash_for(&wt_path), worktree_id, &wt_path).await
-        {
+        let trashed = match move_to_trash(&layout.trash(), worktree_id, &wt_path).await {
             Ok(trashed) => Some(trashed),
             Err(e) => {
                 tracing::debug!(
@@ -460,7 +483,7 @@ impl Engine {
                     "git still registers the worktree ({why}), so its branch is not deleted"
                 );
             }
-            self.empty_trash_in_background(layout.trash_for(&wt_path));
+            self.empty_trash_in_background(layout.trash());
         } else if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
             tracing::warn!(worktree_id, "git worktree remove failed: {e}");
             if wt_path.exists() {
@@ -577,9 +600,14 @@ impl Engine {
     ) {
         let _git = self.lock_worktree_git(root_path).await;
         if let Some(wt_id) = worktree_id {
-            let wt_path = WorktreeLayout::for_project(root_path).new_path(wt_id);
-            if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
-                tracing::warn!("rollback: failed to remove worktree directory: {e}");
+            match WorktreeLayout::for_project(root_path) {
+                Ok(layout) => {
+                    let wt_path = layout.new_path(wt_id);
+                    if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
+                        tracing::warn!("rollback: failed to remove worktree directory: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("rollback: no worktree layout: {e}"),
             }
         }
         if let Some(b) = branch {
@@ -602,8 +630,8 @@ impl Engine {
         let projects = self.registered_projects();
         tokio::task::spawn_blocking(move || {
             for project in projects {
-                for trash in WorktreeLayout::for_project(Path::new(&project)).trash_dirs() {
-                    empty_trash(&lock, &trash);
+                if let Ok(layout) = WorktreeLayout::for_project(Path::new(&project)) {
+                    empty_trash(&lock, &layout.trash());
                 }
             }
         })
@@ -627,7 +655,7 @@ impl Engine {
     /// daemon stopped in between. A worktree is removed, with its branch,
     /// only when every rule holds:
     ///
-    /// - it is a linked checkout directly in the project's `.pu/worktrees/`,
+    /// - it is a linked checkout directly in the project's worktree home,
     ///   on a `pu/` branch;
     /// - the manifest does not list it, by id or by path, read again under
     ///   the repository's worktree-git lock right before removing it;
@@ -647,10 +675,12 @@ impl Engine {
             .unwrap_or(std::time::UNIX_EPOCH);
         for project in self.registered_projects() {
             let root = Path::new(&project);
-            let managed = WorktreeLayout::for_project(root).canonical_homes();
-            if managed.is_empty() {
+            let Some(managed) = WorktreeLayout::for_project(root)
+                .ok()
+                .and_then(|layout| layout.canonical_home())
+            else {
                 continue;
-            }
+            };
             let Ok(linked) = git::linked_worktrees(root).await else {
                 continue;
             };
@@ -664,7 +694,7 @@ impl Engine {
                 let in_managed = path
                     .parent()
                     .and_then(|p| p.canonical().ok())
-                    .is_some_and(|parent| managed.contains(&parent));
+                    .is_some_and(|parent| parent == managed);
                 let old_enough = std::fs::metadata(path.join(".git"))
                     .and_then(|m| m.modified())
                     .is_ok_and(|made| made < cut_off);
@@ -906,7 +936,7 @@ mod tests {
         // Created directly (not through CreateWorktree, whose path handling
         // is WIN-3.11's), exactly as the engine records it.
         let worktree_id = pu_core::id::worktree_id();
-        let wt_path = pu_core::worktree_layout::new_worktree_path(&project, &worktree_id);
+        let wt_path = pu_core::worktree_layout::new_worktree_path(&project, &worktree_id).unwrap();
         git(
             &project,
             &[
@@ -1055,7 +1085,7 @@ mod tests {
     async fn given_an_initial_chat_send_error_should_remove_only_the_new_child_checkout() {
         let (engine, root, parent, _temp) = worktree_fixture().await;
         let project = Path::new(&root);
-        let parent_path = pu_core::worktree_layout::new_worktree_path(project, &parent);
+        let parent_path = pu_core::worktree_layout::new_worktree_path(project, &parent).unwrap();
         std::fs::write(
             paths::config_path(project),
             "agents:\n  fake:\n    name: fake\n    command: git\n    driver: acp\n",
@@ -1093,12 +1123,12 @@ mod tests {
         assert_eq!(snapshot.worktrees.len(), 1);
         assert!(snapshot.worktrees[&parent].agents.is_empty());
         assert!(parent_path.is_dir());
-        assert_eq!(
-            std::fs::read_dir(parent_path.parent().unwrap())
-                .unwrap()
-                .count(),
-            1
-        );
+        let checkouts = std::fs::read_dir(parent_path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .count();
+        assert_eq!(checkouts, 1);
         let branches = pu_core::git_env::git()
             .args(["branch", "--list", "pu/chat-child"])
             .current_dir(project)
@@ -1120,7 +1150,7 @@ mod tests {
      {
         let (engine, root, parent, _temp) = worktree_fixture().await;
         let project = Path::new(&root);
-        let parent_dir = pu_core::worktree_layout::new_worktree_path(project, &parent);
+        let parent_dir = pu_core::worktree_layout::new_worktree_path(project, &parent).unwrap();
         std::fs::write(parent_dir.join("parent.txt"), "committed in parent\n").unwrap();
         git(&parent_dir, &["add", "parent.txt"]);
         git(&parent_dir, &["commit", "-qm", "parent only"]);
@@ -1189,7 +1219,7 @@ mod tests {
         }
         git(project, &["show-ref", "--verify", "refs/heads/pu/already"]);
 
-        let parent_dir = pu_core::worktree_layout::new_worktree_path(project, &parent);
+        let parent_dir = pu_core::worktree_layout::new_worktree_path(project, &parent).unwrap();
         git(&parent_dir, &["checkout", "--detach"]);
         let detached = engine
             .handle_request(create_child(&root, &parent, "detached", None))
@@ -1201,12 +1231,13 @@ mod tests {
             "{detached:?}"
         );
         assert_eq!(manifest::read_manifest(project).unwrap().worktrees.len(), 1);
-        assert_eq!(
-            std::fs::read_dir(pu_core::worktree_layout::legacy_home(project))
-                .unwrap()
-                .count(),
-            1
-        );
+        let home = WorktreeLayout::for_project(project).unwrap();
+        let checkouts = std::fs::read_dir(home.home())
+            .unwrap()
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .count();
+        assert_eq!(checkouts, 1);
     }
 
     #[tokio::test]
@@ -1288,7 +1319,11 @@ mod tests {
             } if error.contains("manifest") && error.contains("retry the same removal option")),
             "{result:?}"
         );
-        assert!(!pu_core::worktree_layout::new_worktree_path(root_path, &worktree_id).exists());
+        assert!(
+            !pu_core::worktree_layout::new_worktree_path(root_path, &worktree_id)
+                .unwrap()
+                .exists()
+        );
         assert!(
             manifest::read_manifest(root_path)
                 .unwrap()
@@ -1330,7 +1365,8 @@ mod tests {
     }
 
     fn trash_entries(root: &Path) -> Vec<std::path::PathBuf> {
-        let Ok(entries) = std::fs::read_dir(pu_core::worktree_layout::legacy_trash(root)) else {
+        let trash = WorktreeLayout::for_project(root).unwrap().trash();
+        let Ok(entries) = std::fs::read_dir(trash) else {
             return Vec::new();
         };
         entries
@@ -1397,7 +1433,8 @@ mod tests {
     async fn delete_a_worktree_holding_its_files() -> (Duration, Duration) {
         let (engine, root, worktree_id, _temp) = worktree_fixture().await;
         let root_path = Path::new(&root).to_path_buf();
-        let wt_path = pu_core::worktree_layout::new_worktree_path(&root_path, &worktree_id);
+        let wt_path =
+            pu_core::worktree_layout::new_worktree_path(&root_path, &worktree_id).unwrap();
         write_build_tree(&wt_path.join("target"), 2000);
         let mut status = engine.subscribe_status(&root).await;
         // Hold background deletion so the reply cannot have waited for it.
@@ -1480,13 +1517,10 @@ mod tests {
         let trashed = trash_entries(&root_path);
         assert_eq!(trashed.len(), 1, "{trashed:?}");
         assert!(trashed[0].join("target").is_dir());
-        let ignored = pu_core::git_env::git()
-            .args(["check-ignore", "-q"])
-            .arg(&trashed[0])
-            .current_dir(&root_path)
-            .status()
-            .unwrap();
-        assert!(ignored.success(), "the trash is not ignored by git");
+        assert!(
+            !trashed[0].starts_with(&root_path),
+            "the trash is outside the project"
+        );
 
         release.send(()).unwrap();
         holder.join().unwrap();
@@ -1559,7 +1593,7 @@ mod tests {
     async fn given_a_locked_worktree_should_keep_its_registration_and_branch() {
         let (engine, root, worktree_id, _temp) = worktree_fixture().await;
         let root_path = Path::new(&root);
-        let wt_path = pu_core::worktree_layout::new_worktree_path(root_path, &worktree_id);
+        let wt_path = pu_core::worktree_layout::new_worktree_path(root_path, &worktree_id).unwrap();
         git(root_path, &["worktree", "lock", wt_path.to_str().unwrap()]);
 
         let result = engine
@@ -1586,13 +1620,10 @@ mod tests {
     async fn given_the_trash_cannot_be_created_should_delete_the_worktree_inline() {
         let (engine, root, worktree_id, _temp) = worktree_fixture().await;
         let root_path = Path::new(&root);
-        let wt_path = pu_core::worktree_layout::new_worktree_path(root_path, &worktree_id);
+        let wt_path = pu_core::worktree_layout::new_worktree_path(root_path, &worktree_id).unwrap();
         write_build_tree(&wt_path.join("target"), 50);
-        std::fs::write(
-            pu_core::worktree_layout::legacy_trash(root_path),
-            b"not a directory",
-        )
-        .unwrap();
+        let trash = WorktreeLayout::for_project(root_path).unwrap().trash();
+        std::fs::write(&trash, b"not a directory").unwrap();
 
         let result = engine
             .handle_request(remove_local(&root, &worktree_id))
@@ -1611,7 +1642,7 @@ mod tests {
             "{result:?}"
         );
         assert!(!wt_path.exists());
-        assert!(pu_core::worktree_layout::legacy_trash(root_path).is_file());
+        assert!(trash.is_file());
     }
 
     /// A daemon that stopped mid-deletion left a worktree in the trash; the
@@ -1620,8 +1651,10 @@ mod tests {
     async fn given_a_restart_mid_deletion_should_finish_deleting_the_leftover_directory() {
         let (_engine, root, _worktree_id, _temp) = worktree_fixture().await;
         let root_path = Path::new(&root);
-        let leftover =
-            pu_core::worktree_layout::legacy_trash(root_path).join("wt-old-1700000000000");
+        let leftover = WorktreeLayout::for_project(root_path)
+            .unwrap()
+            .trash()
+            .join("wt-old-1700000000000");
         write_build_tree(&leftover.join("target"), 50);
 
         let restarted = Engine::new();
@@ -1652,10 +1685,9 @@ mod tests {
                 ..
             }
         ));
-        std::fs::create_dir_all(pu_core::worktree_layout::new_worktree_path(
-            Path::new(&root),
-            &worktree_id,
-        ))
+        std::fs::create_dir_all(
+            pu_core::worktree_layout::new_worktree_path(Path::new(&root), &worktree_id).unwrap(),
+        )
         .unwrap();
 
         let response = engine
@@ -1781,7 +1813,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn given_file_held_open_in_worktree_should_name_it_then_delete_after_close() {
         let (engine, root, worktree_id, _temp) = worktree_fixture().await;
-        let wt_path = pu_core::worktree_layout::new_worktree_path(Path::new(&root), &worktree_id);
+        let wt_path =
+            pu_core::worktree_layout::new_worktree_path(Path::new(&root), &worktree_id).unwrap();
         let held = wt_path.join("held.log");
         std::fs::write(&held, b"busy").unwrap();
         let mut holder = hold_open(&held);
@@ -1847,7 +1880,7 @@ mod orphan_sweep_tests {
     }
 
     fn add_orphan(root: &Path, id: &str) -> std::path::PathBuf {
-        let path = pu_core::worktree_layout::new_worktree_path(root, id);
+        let path = pu_core::worktree_layout::new_worktree_path(root, id).unwrap();
         git(
             root,
             &[
@@ -1951,7 +1984,7 @@ mod orphan_sweep_tests {
             &late,
             &secret,
             &listed,
-            &pu_core::worktree_layout::new_worktree_path(root, &published),
+            &pu_core::worktree_layout::new_worktree_path(root, &published).unwrap(),
         ] {
             assert!(kept.exists(), "{} was removed", kept.display());
         }

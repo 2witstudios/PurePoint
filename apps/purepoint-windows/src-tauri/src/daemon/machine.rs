@@ -404,9 +404,35 @@ pub fn add(
             id,
             name: name.to_owned(),
             ssh_host: ssh_host.to_owned(),
+            member_id: None,
+            trusted: false,
         };
         registry.machines.push(machine.clone());
         Ok(machine)
+    })
+    .map_err(message)
+}
+
+/// Change the machine with id `id` under the registry lock: its trusted SSH (`trusted`), or the
+/// mesh member its daemon reported it is (`member_id`, R14).
+pub fn set(
+    path: &std::path::Path,
+    id: &str,
+    change: impl FnOnce(
+        &mut machines::MachineRegistry,
+        &str,
+    ) -> Result<Machine, pu_core::error::PuError>,
+) -> Result<Machine, String> {
+    machines::update(path, |registry| {
+        let name = registry
+            .machines
+            .iter()
+            .find(|machine| machine.id.eq_ignore_ascii_case(id))
+            .map(|machine| machine.name.clone())
+            .ok_or_else(|| {
+                pu_core::error::PuError::InvalidArgument(format!("Unknown machine {id}"))
+            })?;
+        change(registry, &name)
     })
     .map_err(message)
 }
@@ -543,6 +569,39 @@ pub async fn machines_remove(
     tauri::async_runtime::spawn_blocking(move || remove(&path, &id))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Turn trusted SSH on or off (Devices): the raw relay, with the daemon's full authority (D-H5).
+#[tauri::command]
+pub async fn machines_set_trusted(
+    clients: State<'_, MachineClients>,
+    id: String,
+    trusted: bool,
+) -> Result<Machine, String> {
+    // The relay resolves the machine again on its next connection.
+    clients.forget(&id);
+    let path = registry_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        set(&path, &id, |registry, name| {
+            registry.set_trusted(name, trusted)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Record the mesh member a trusted machine's daemon reports it is (R14): the registry, not the
+/// app, keeps it, so the CLI and every app merge the machine with its mesh computer.
+#[tauri::command]
+pub async fn machines_set_member(id: String, member_id: String) -> Result<Machine, String> {
+    let path = registry_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        set(&path, &id, |registry, name| {
+            registry.set_member(name, Some(&member_id))
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// `%USERPROFILE%\.ssh\config`, for the Add Machine host list; empty when there is none.
@@ -698,7 +757,9 @@ mod tests {
             [Machine {
                 id: ID.into(),
                 name: "studio".into(),
-                ssh_host: "studio-mac".into()
+                ssh_host: "studio-mac".into(),
+                member_id: None,
+                trusted: false,
             }]
         );
     }
@@ -740,6 +801,29 @@ mod tests {
         assert!(remove(&path, &ID.to_uppercase()).unwrap());
         assert!(!remove(&path, ID).unwrap());
         assert_eq!(machines::load(&path).unwrap().machines, [second]);
+    }
+
+    #[test]
+    fn given_trust_and_a_reported_member_should_keep_them_in_the_registry() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join(".pu").join("machines.json");
+        add(&path, "studio", "studio-mac", Some(ID)).unwrap();
+        let trusted = set(&path, &ID.to_uppercase(), |r, name| {
+            r.set_trusted(name, true)
+        })
+        .unwrap();
+        assert!(trusted.trusted);
+        let member = set(&path, ID, |r, name| r.set_member(name, Some("m-studio"))).unwrap();
+        assert_eq!(member.member_id.as_deref(), Some("m-studio"));
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(json["machines"][0]["trusted"], true);
+        assert_eq!(json["machines"][0]["member_id"], "m-studio");
+        // Adding another machine keeps both fields.
+        add(&path, "build", "build-box", None).unwrap();
+        let kept = &machines::load(&path).unwrap().machines[0];
+        assert!(kept.trusted && kept.member_id.as_deref() == Some("m-studio"));
+        assert!(set(&path, "nope", |r, name| r.set_trusted(name, true)).is_err());
     }
 
     #[test]

@@ -24,11 +24,23 @@
 // Device joins (C46, ruling 31): `invite` asks for a new QR. The joins waiting for an admin come
 // only from the stream: the snapshot's `pending`, then a `pending` frame with the full list on every
 // change (Approve and Refuse included). Nothing reads them by request.
+//
+// The hub-side project settings (MESH-PROJ.6) come from the stream too: the snapshot's
+// `project_settings`, then a `project_settings` frame with the whole document on each change. They
+// stay shown while the stream is down. `updateProjectSettings` shows a change at once and sends it
+// to the local daemon, which forwards it to the hub; a refusal puts back the daemon's document.
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { PendingDevice, Request, Response } from '../protocol';
+import {
+  EMPTY_PROJECT_SETTINGS,
+  type ProjectSettings,
+  type ProjectSettingsChange,
+  applyProjectSettingsChange,
+  projectSettingsFromFrame,
+} from '../model/projectSettings';
 import type { Machine } from '../model/machine';
 import {
   applyMeshStream,
@@ -44,12 +56,13 @@ import {
 } from '../model/meshMachines';
 import { type MeshEffectiveGrants, meshEffectiveGrantsFrom } from '../model/meshGrants';
 import {
+  type DeviceSession,
   type MeshDeviceInvite,
   approveRequest,
   inviteFrom,
-  isPendingFrame,
   pendingFromFrame,
   refuseRequest,
+  sessionsFromFrame,
 } from '../model/meshDeviceJoin';
 import type { MeshPreset } from '../model/meshGrants';
 import { daemonRequest } from './daemon';
@@ -57,6 +70,12 @@ import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscription
 
 /** What Devices' admin actions send. */
 export type MeshAdminRequest = Request;
+
+/** An SSH machine enrolled into the mesh: the member it joined as, and that member's name. */
+export interface MeshSshEnrolment {
+  readonly memberId: string;
+  readonly name: string;
+}
 
 /** Raised by the backend with each `SubscribeMesh` frame. */
 export const MESH_EVENT = 'mesh-changed';
@@ -115,6 +134,18 @@ export const tauriMeshBackend: MeshBackend = {
     }),
 };
 
+/**
+ * The backend of an app that follows no daemon (tests): no stream, no mesh, and every change it
+ * sends is taken.
+ */
+export const detachedMeshBackend: MeshBackend = {
+  status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'not in a mesh' }),
+  request: () => Promise.resolve({ type: 'ok' }),
+  start: () => Promise.resolve(false),
+  stop: () => Promise.resolve(false),
+  onMessage: () => () => {},
+};
+
 export interface MeshFollowState {
   /** Null outside a mesh (or before the first read). */
   readonly roster: MeshRoster | null;
@@ -131,6 +162,10 @@ export interface MeshFollowState {
   readonly grants: ReadonlyMap<string, MeshEffectiveGrants | null>;
   /** The device joins waiting for an admin (C46), from the stream; null when not known (none listed). */
   readonly pending: readonly PendingDevice[] | null;
+  /** This computer's device sessions (C45, ruling 33), from the stream; null when not known. */
+  readonly sessions: readonly DeviceSession[] | null;
+  /** The hub-side project settings (MESH-PROJ.6) as shown: the daemon's, with a change in flight. */
+  readonly projectSettings: ProjectSettings;
 }
 
 function machineIds(roster: MeshRoster | null): string {
@@ -156,7 +191,25 @@ export class MeshFollower {
       live: false,
       grants: new Map(),
       pending: null,
+      sessions: null,
+      projectSettings: EMPTY_PROJECT_SETTINGS,
     }));
+  }
+
+  /** The project settings as the local daemon last sent them. */
+  private daemonProjectSettings: ProjectSettings = EMPTY_PROJECT_SETTINGS;
+
+  /**
+   * Ask the local daemon for `change` to the hub-side project settings (it forwards it to the
+   * hub), showing it at once. A refusal puts back the document the daemon last sent; returns it.
+   */
+  async updateProjectSettings(change: ProjectSettingsChange): Promise<DaemonRefusal | null> {
+    this.store.setState({
+      projectSettings: applyProjectSettingsChange(this.store.getState().projectSettings, change),
+    });
+    const { refusal } = await this.send({ type: 'project_settings_update', change });
+    if (refusal !== null) this.store.setState({ projectSettings: this.daemonProjectSettings });
+    return refusal;
   }
 
   /** A new device invite (C46): the QR's payload and expiry, or why not. */
@@ -174,6 +227,22 @@ export class MeshFollower {
   /** Refuse… : the phone is told; the stream then drops it from the list. */
   async refuseDevice(member: string): Promise<DaemonRefusal | null> {
     return (await this.send(refuseRequest(member))).refusal;
+  }
+
+  /**
+   * Enrol… (MESH-SSH): this admin computer signs SSH machine `machine` (its registry name) into
+   * the mesh over SSH, and the daemon records the member in machines.json. The member it joined
+   * as, or why not; the roster is read again either way.
+   */
+  async enrolSsh(machine: string): Promise<MeshSshEnrolment | DaemonRefusal> {
+    const reply = await this.send({ type: 'mesh_join_ssh', machine });
+    await this.reading;
+    await this.refreshRoster();
+    if (reply.refusal !== null) return reply.refusal;
+    if (reply.response.type !== 'mesh_enrolled') {
+      return { code: '', message: 'The daemon did not enrol it.' };
+    }
+    return { memberId: reply.response.member_id, name: reply.response.name };
   }
 
   /** One request to the local daemon: its reply, or a refusal (a failed send has no code). */
@@ -295,7 +364,7 @@ export class MeshFollower {
   stop(): void {
     this.stopListening?.();
     this.stopListening = null;
-    this.store.setState({ entries: new Map(), live: false, pending: null });
+    this.store.setState({ entries: new Map(), live: false, pending: null, sessions: null });
     void this.backend.stop().catch(() => false);
   }
 
@@ -370,16 +439,27 @@ export class MeshFollower {
       this.store.setState({ live: true });
       return;
     }
-    this.store.setState({ entries: new Map(), live: false, pending: null });
+    this.store.setState({ entries: new Map(), live: false, pending: null, sessions: null });
   }
 
   /** One stream frame (exposed for tests). */
   handle(message: MeshStreamMessage): void {
-    // A frame is a stream that is up. Its joins, if it carries them, replace the list (ruling 31).
+    // A frame is a stream that is up. Its joins, if it carries them, replace the list (ruling 31);
+    // a snapshot always does.
     const pending = pendingFromFrame(message);
     if (pending !== undefined) this.store.setState({ pending });
-    // A `pending` frame names no member and changes no roster.
-    if (isPendingFrame(message)) {
+    // So do this computer's device sessions (ruling 33).
+    const sessions = sessionsFromFrame(message);
+    if (sessions !== undefined) this.store.setState({ sessions });
+    // So does the hub-side project settings document (MESH-PROJ.6).
+    const settings = projectSettingsFromFrame(message);
+    if (settings !== undefined) {
+      this.daemonProjectSettings = settings;
+      this.store.setState({ projectSettings: settings });
+    }
+    // Only a snapshot or an event names computers: any other frame (pending joins, device
+    // sessions, project settings, or a type this client doesn't know) changes no entry or roster.
+    if (message.type !== 'snapshot' && message.type !== 'event') {
       this.store.setState({ live: true });
       return;
     }

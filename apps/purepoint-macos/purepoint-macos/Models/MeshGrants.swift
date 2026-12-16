@@ -115,13 +115,13 @@ nonisolated enum MeshGrants {
     }
 
     /// The operations that act on the whole computer: never limited to projects (ruling 11).
-    static let groupOps = ["projects", "machine_home", "push_register", "mesh_join"]
+    static let groupOps = ["projects", "machine_home", "push_register", "mesh_join", "point_guard"]
 
     private static let view = [
         "status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health", "subscribe_projects",
         "subscribe_status", "subscribe_workspace", "subscribe_fs", "attach", "conversation_get",
         "conversation_poll", "conversation_subscribe", "conversation_attachment_read", "diff", "pulse", "fs_list",
-        "fs_stat", "fs_read", "channel_read",
+        "fs_stat", "fs_read", "channel_read", "browser_attach", "point_guard",
     ]
     private static let control = [
         "input", "resize", "claim_size", "spawn", "mirror_fetch", "kill", "suspend", "resume", "rename",
@@ -129,7 +129,7 @@ nonisolated enum MeshGrants {
         "conversation_steer_tracked", "conversation_delivery", "conversation_unqueue", "conversation_interrupt",
         "conversation_respond", "conversation_retry", "conversation_compact", "conversation_set_model",
         "conversation_set_mode", "conversation_set_effort", "conversation_set_setting", "conversation_action",
-        "channel_send", "channel_edit", "channel_react",
+        "channel_send", "channel_edit", "channel_react", "browser",
     ]
     private static let manage = [
         "projects", "machine_home", "push_register", "fs_write", "fs_delete", "git_exec", "suggest_clone_dir",

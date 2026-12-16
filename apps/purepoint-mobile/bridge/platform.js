@@ -18,7 +18,6 @@ export function platformDefaults({
       hostKind: "linux",
       stateDirectory: path.join(state, "purepoint/point-guard"),
       adminTransport: "unix",
-      discoverTailnet: true,
     };
   }
   if (platform === "win32") {
@@ -32,9 +31,6 @@ export function platformDefaults({
       stateDirectory: path.win32.join(local, "PurePoint", "point-guard"),
       // Token-guarded named pipe; see ownerPipeName.
       adminTransport: "pipe",
-      // Like the Mac, the app discovers the address and passes PI_MOBILE_HOST;
-      // headless `pu phone` asks the bridge to discover it, as on Linux.
-      discoverTailnet: env.POINT_GUARD_DISCOVER_TAILNET === "1",
     };
   }
   return {
@@ -44,8 +40,6 @@ export function platformDefaults({
       "Library/Application Support/PurePoint/PointGuard",
     ),
     adminTransport: "tcp",
-    // The Mac app discovers the address and passes PI_MOBILE_HOST.
-    discoverTailnet: false,
   };
 }
 
@@ -70,21 +64,15 @@ export function hostCopy(hostKind) {
   if (hostKind === "windows")
     return {
       host: "this PC",
-      unreachable:
-        "Connect Tailscale and select this PC’s tailnet address before pairing.",
       reinstall: "Reinstall the complete PurePoint app.",
     };
   return hostKind === "linux"
     ? {
         host: "this host",
-        unreachable:
-          "No tailnet address. Connect Tailscale (`tailscale up`), then run `pu phone status`.",
-        reinstall: "Reinstall phone access with `pu phone install`.",
+        reinstall: "Reinstall Point Guard with `pu phone install`.",
       }
     : {
         host: "this Mac",
-        unreachable:
-          "Connect Tailscale and select this Mac’s tailnet address before pairing.",
         reinstall: "Reinstall the complete PurePoint app.",
       };
 }

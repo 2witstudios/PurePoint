@@ -41,18 +41,6 @@ struct SidebarOutlineModelTests {
 
     // MARK: - Tree
 
-    @Test func givenAMergedMachineMovedToAnotherHostShouldForgetWhichComputerItWas() {
-        let id = UUID()
-        let key = "PurePointMachineReportedId." + id.uuidString.lowercased()
-        UserDefaults.standard.set("m-studio", forKey: key)
-        defer { UserDefaults.standard.removeObject(forKey: key) }
-        let machine = MachineState(machine: Machine(id: id, name: "studio", sshHost: "me@studio"), appState: nil, registry: nil)
-        #expect(machine.reportedMachineId == "m-studio")
-        machine.update(from: Machine(id: id, name: "studio", sshHost: "me@other"))
-        #expect(machine.reportedMachineId == nil)
-        #expect(UserDefaults.standard.string(forKey: key) == nil)
-    }
-
     @Test func givenAMeshComputerShouldShowNoSSHHostInItsTooltip() {
         #expect(SidebarNode.machineTooltip(name: "studio", sshHost: nil, status: "Can't reach studio")
             == "studio: Can't reach studio")

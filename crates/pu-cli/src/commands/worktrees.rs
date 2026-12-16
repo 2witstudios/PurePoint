@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use pu_core::canon::{canonicalize, same_path};
 use pu_core::error::PuError;
 use pu_core::protocol::{InventoryKind, Request, Response};
+use pu_core::worktree_layout::same_dir;
 use pu_core::{manifest, paths};
 
 use crate::{client, commands, daemon_ctrl, error::CliError, output};
@@ -51,9 +52,9 @@ fn checked_out_branch(cwd: &Path) -> Result<String, CliError> {
 }
 
 fn worktree_at(project_root: &Path, cwd: &Path) -> Result<Option<String>, CliError> {
-    let layout = pu_core::worktree_layout::WorktreeLayout::for_project(project_root);
+    let layout = pu_core::worktree_layout::WorktreeLayout::for_project(project_root)?;
     let cwd = canonicalize(cwd)?;
-    let Some(managed) = layout.home_containing(&cwd) else {
+    let Some(worktree) = layout.worktree_dir_of(&cwd) else {
         return Ok(None);
     };
     let top = commands::project_command("git", &cwd)
@@ -66,7 +67,8 @@ fn worktree_at(project_root: &Path, cwd: &Path) -> Result<Option<String>, CliErr
     let workspace = manifest::read_manifest(project_root)
         .map_err(|error| CliError::Other(error.to_string()))?;
     for (id, entry) in &workspace.worktrees {
-        if same_path(managed.join(id), &checkout) && same_path(&entry.path, &checkout) {
+        let named = worktree.file_name().is_some_and(|name| name == id.as_str());
+        if named && same_dir(&worktree, &checkout) && same_dir(&entry.path, &checkout) {
             return Ok(Some(id.clone()));
         }
     }
@@ -413,10 +415,20 @@ mod tests {
     #[test]
     fn given_a_checkout_subdirectory_should_resolve_the_registered_worktree() {
         let temp = tempfile::tempdir().unwrap();
-        let root = canonicalize(temp.path()).unwrap();
+        let base = canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "--quiet"]);
         git(&root, &["commit", "--allow-empty", "-m", "initial"]);
-        let checkout = pu_core::worktree_layout::new_worktree_path(&root, "wt-demo");
+        // Keep the worktree in the temp folder, not the user's ~/.pu.
+        std::fs::create_dir_all(paths::pu_dir(&root)).unwrap();
+        let trees = base.join("trees");
+        std::fs::write(
+            paths::config_path(&root),
+            format!("worktrees:\n  dir: {:?}\n", trees.to_string_lossy()),
+        )
+        .unwrap();
+        let checkout = pu_core::worktree_layout::new_worktree_path(&root, "wt-demo").unwrap();
         git(
             &root,
             &[

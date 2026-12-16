@@ -242,8 +242,14 @@ const GROUPED: &[&str] = &[
 /// Whether a grant naming `op` can allow anything: an operation's name, or
 /// one of C42's group names (a grant hint is offered only for these).
 pub fn is_grantable(op: &str) -> bool {
-    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_PROJECTS, OP_PUSH_REGISTER};
-    [OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER].contains(&op)
+    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_POINT_GUARD, OP_PROJECTS, OP_PUSH_REGISTER};
+    [
+        OP_PROJECTS,
+        OP_MACHINE_HOME,
+        OP_PUSH_REGISTER,
+        OP_POINT_GUARD,
+    ]
+    .contains(&op)
         || PEER_OPERATIONS
             .iter()
             .any(|name| !GROUPED.contains(name) && snake(name) == op)
@@ -276,6 +282,8 @@ request_classes! {
         MeshStatus,
         MeshSign,
         MeshJoin,
+        // Runs ssh as this computer's user and signs (MESH-SSH).
+        MeshJoinSsh,
         MeshLeave,
         MeshPolicyApply,
         MeshGrant,
@@ -290,6 +298,9 @@ request_classes! {
         MeshPeerRemove,
         MeshPeers,
         MeshPeerCall,
+        // The SSH route's far end (MESH-SSH): only the owner's own
+        // connection (its SSH login) hands bytes to the edge.
+        MeshRelay,
         // The hub (C33, C36, P4).
         MeshHubSet,
         MeshPresence,
@@ -312,6 +323,9 @@ request_classes! {
         // locally, and a grant check answered only on a bound connection.
         BindDeviceSession,
         CheckGrant,
+        // A client's change to the hub-side project settings (MESH-PROJ.6):
+        // local only; its daemon forwards it to the hub.
+        ProjectSettingsUpdate,
         // Removing a project is destructive and no remote flow needs it
         // (Rev 2.8 ruling 2): local only. Adding and ordering projects is
         // the `projects` grant (C42).
@@ -432,6 +446,13 @@ request_classes! {
         // The hub's project mirror (MESH-MIRROR): a location fetching an
         // exact commit. Granted per project, like `fs_read`.
         MirrorFetch,
+        // The hub-side project settings between roster computers
+        // (MESH-PROJ.6): reading and the hub's push are baseline ops, a
+        // change an admin's only (P5b review #3); the handler takes them
+        // from a computer only, and a push from the hub only.
+        MeshProjectSettingsGet,
+        MeshProjectSettingsUpdate,
+        MeshProjectSettingsPush,
     ],
     // Operations that change disk or the registry on the target: a peer needs
     // a grant naming each one (C8).

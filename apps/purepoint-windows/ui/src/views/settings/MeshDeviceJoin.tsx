@@ -15,7 +15,7 @@ import {
 import { MESH_ADMIN_TEXTS, MESH_PRESETS, type MeshPreset } from '../../model/meshGrants.ts';
 import type { DaemonRefusal } from '../../model/meshMachines.ts';
 import { ChatSheet } from '../chat/pointGuardParts.tsx';
-import { PairingQrCode } from './AddDeviceSheet.tsx';
+import { InviteQrCode } from './InviteQrCode.tsx';
 import type { MeshGrantTarget } from './MeshMemberAdmin.tsx';
 
 /** Unix seconds now. */
@@ -89,7 +89,7 @@ export function MeshInviteSheet({
         )}
         {shown !== null && !expired && (
           <>
-            <PairingQrCode payload={shown.payload} />
+            <InviteQrCode payload={shown.payload} />
             <p className="settings-caption" data-testid="devices-mesh-invite-expires">
               {deviceJoinText(TEXTS.inviteExpires, { time: localTime(shown.expiresAt) })}
             </p>

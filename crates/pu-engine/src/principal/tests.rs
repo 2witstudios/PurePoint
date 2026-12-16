@@ -134,11 +134,15 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_device_refuse", "member": "d-x"}),
         json!({"type": "bind_device_session", "session": "00"}),
         json!({"type": "check_grant", "op": "point_guard"}),
+        // MESH-PROJ.6: a client's change to the hub-side project settings.
+        json!({"type": "project_settings_update", "change": {"kind": "order", "order": []}}),
         json!({"type": "mesh_effective_grants", "member": "m-x"}),
         json!({"type": "project_locations", "project_root": "/p"}),
         json!({"type": "mirror_publish", "project_root": "/p", "commit": "c"}),
         json!({"type": "subscribe_mesh"}),
         json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
+        json!({"type": "mesh_relay"}),
+        json!({"type": "mesh_join_ssh", "machine": "box"}),
     ]
     .into_iter()
     .map(request)
@@ -155,6 +159,7 @@ fn cert(member_id: &str) -> MemberCert {
         mesh_id: "x-test".into(),
         serial: format!("s-{member_id}"),
         spki: Vec::new(),
+        se_spki: None,
         expires_at: i64::MAX,
     }
 }
@@ -704,6 +709,17 @@ fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
             "control",
             "spawn an agent",
             vec![json!({"type": "spawn", "project_root": "/p", "prompt": "p", "agent": "claude"})],
+        ),
+        (
+            "view",
+            "watch a browser tab",
+            vec![json!({"type": "browser_attach", "project_root": "/p", "tab_id": "t1"})],
+        ),
+        (
+            "control",
+            "drive a browser tab",
+            vec![json!({"type": "browser", "project_root": "/p",
+                        "op": {"action": "click", "tab_id": "t1", "ref": "e1"}})],
         ),
         (
             "manage",

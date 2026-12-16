@@ -138,11 +138,16 @@ impl Env {
             .join(machine_id)
     }
 
-    /// Registers `studio` -> `fakehost` and returns its id.
+    /// Registers `studio` -> `fakehost` with trusted SSH (its raw forward,
+    /// which these tests exercise) and returns its id.
     async fn add_studio(&self) -> String {
         let added = self
             .ok_json(&["machine", "add", "studio", "fakehost", "--json"])
             .await;
+        let trusted = self
+            .ok_json(&["machine", "trust", "studio", "--json"])
+            .await;
+        assert_eq!(trusted["trusted"], true);
         added["id"].as_str().unwrap().to_string()
     }
 
@@ -240,6 +245,8 @@ async fn given_machine_registry_should_add_list_and_remove_machines() {
     let listed = env.ok_json(&["machine", "list", "--json"]).await;
     assert_eq!(listed[0]["name"], "studio");
     assert_eq!(listed[0]["ssh_host"], "fakehost");
+    assert_eq!(listed[0]["trusted"], true);
+    assert_eq!(listed[0]["member_id"], serde_json::Value::Null);
     assert!(
         env.fails(&["machine", "add", "STUDIO", "other"])
             .await
@@ -249,6 +256,30 @@ async fn given_machine_registry_should_add_list_and_remove_machines() {
         .await;
     let listed = env.ok_json(&["machine", "list", "--json"]).await;
     assert_eq!(listed, serde_json::json!([]));
+}
+
+/// MESH-SSH (D-H5): a machine neither enrolled into the mesh nor trusted
+/// gets no raw forward of its owner socket; the error says how to reach it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_untrusted_machine_outside_the_mesh_should_refuse_before_running_ssh() {
+    let env = Env::new();
+    env.ok_json(&["machine", "add", "studio", "fakehost", "--json"])
+        .await;
+    let error = env.fails(&["--machine", "studio", "health"]).await;
+    assert!(
+        error.contains("pu mesh join --ssh studio") && error.contains("pu machine trust studio"),
+        "{error}"
+    );
+    assert_eq!(env.ssh_log(), "", "ssh ran for an untrusted machine");
+    // Trust turned off again refuses the same way.
+    env.ok_json(&["machine", "trust", "studio", "--json"]).await;
+    env.ok_json(&["machine", "trust", "studio", "--off", "--json"])
+        .await;
+    assert!(
+        env.fails(&["--machine", "studio", "health"])
+            .await
+            .contains("not in the mesh")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -381,7 +412,7 @@ async fn given_machine_target_should_refuse_local_only_and_unknown_targets() {
         .await;
     assert!(error.contains("cannot be used with --machine"), "{error}");
     let error = env.fails(&["--machine", "nowhere", "health"]).await;
-    assert!(error.contains("unknown machine"), "{error}");
+    assert!(error.contains("no computer is called"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -541,6 +572,10 @@ async fn given_socket_path_too_long_should_fail_before_running_ssh() {
         )
         .await;
     assert!(output.status.success());
+    let trusted = env
+        .pu(&["machine", "trust", "studio"], &[("HOME", home_s)])
+        .await;
+    assert!(trusted.status.success());
     let output = env
         .pu(&["--machine", "studio", "health"], &[("HOME", home_s)])
         .await;

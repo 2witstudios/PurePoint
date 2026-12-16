@@ -31,12 +31,11 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
         vc.workspacesByProject = registry.workspacesByProject
 
         // Rebuild tree when data changes
-        _ = appState.projectGroupOrderRevision
         vc.projectGroupRenames = appState.projectGroupRenames
         vc.rebuildNodes(
             projects: appState.projects, machines: appState.sidebarMachines,
             localName: appState.localMachineName, localHome: appState.localMachineHome,
-            order: appState.projectGroupOrder.order, filter: locationFilter, localHealth: appState.localDaemonHealth)
+            order: appState.projectSettings.order, filter: locationFilter, localHealth: appState.localDaemonHealth)
 
         // Handle incoming programmatic selection (e.g., pendingSelectAgentId)
         vc.setCompact(compact)

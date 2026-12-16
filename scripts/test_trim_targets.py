@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -99,6 +100,35 @@ class TrimTests(unittest.TestCase):
 
     def test_given_no_worktrees_directory_should_trim_nothing(self):
         self.assertEqual(self.trim(), {})
+
+    def test_given_a_worktree_home_should_trim_its_worktrees_but_not_its_trash(self):
+        home = self.base / "homes" / "app-12345678"
+        write(home / ".pu-project.json", 10)
+        incremental = write(home / "wt-b/target/debug/incremental/q.bin")
+        trashed = write(home / ".trash/wt-old/target/debug/incremental/q.bin")
+        results = dict(trim_targets.trim(home, [], time.time()))
+        self.assertEqual(list(results), [home / "wt-b" / "target"])
+        self.assertFalse(incremental.exists())
+        self.assertTrue(trashed.exists())
+
+    def test_given_both_layouts_should_list_the_legacy_directory_then_each_real_home(self):
+        homes = self.base / "homes"
+        (homes / "app-12345678").mkdir(parents=True)
+        (homes / ".hidden").mkdir()
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        (homes / "linked-00000000").symlink_to(elsewhere)
+        env = {"PU_TRIM_WORKTREES": str(self.worktrees), "PU_TRIM_HOMES": str(homes)}
+        with unittest.mock.patch.dict(os.environ, env):
+            self.assertEqual(
+                trim_targets.worktree_dirs(),
+                [(self.worktrees, ""), (homes / "app-12345678", "app-12345678/")],
+            )
+
+    def test_given_only_the_test_override_should_never_scan_the_real_homes(self):
+        with unittest.mock.patch.dict(os.environ, {"PU_TRIM_WORKTREES": str(self.worktrees)}):
+            os.environ.pop("PU_TRIM_HOMES", None)
+            self.assertEqual(trim_targets.worktree_dirs(), [(self.worktrees, "")])
 
 
 if __name__ == "__main__":

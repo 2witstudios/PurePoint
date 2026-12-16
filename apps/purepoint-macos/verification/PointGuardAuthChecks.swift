@@ -1,20 +1,17 @@
 import Foundation
 
 @MainActor private final class AdminFixture {
-    var starts: [String: CheckedContinuation<PiJSONValue, Never>] = [:]
-    var enrollment: CheckedContinuation<PiJSONValue, Never>?
+    var starts: [String: CheckedContinuation<JSONValue, Never>] = [:]
     var canceled: [String] = []
-    var revoked: [String] = []
     var failReplacement = false
     var failCancel = false
-    var failRevoke = false
     var failStop = false
-    var authStatus: PiJSONValue?
-    var heldStatus: CheckedContinuation<PiJSONValue, Never>?
+    var authStatus: JSONValue?
+    var heldStatus: CheckedContinuation<JSONValue, Never>?
     var holdStatus = false
-    var savedProviders: [PiJSONValue] = []
+    var savedProviders: [JSONValue] = []
     var runtimeCwd = ""
-    func request(_ operation: String, _ fields: [String: PiJSONValue]) async throws -> PiJSONValue {
+    func request(_ operation: String, _ fields: [String: JSONValue]) async throws -> JSONValue {
         switch operation {
         case "status": return .object(["cwd": .string(runtimeCwd)])
         case "providers": return .object(["providers": .array(savedProviders)])
@@ -31,10 +28,6 @@ import Foundation
             if holdStatus { return await withCheckedContinuation { heldStatus = $0 } }
             if let authStatus { return authStatus }
             return .object(["attemptId": fields["attemptId"] ?? .null, "status": .string("pending")])
-        case "pairing.create": return await withCheckedContinuation { enrollment = $0 }
-        case "pairing.revoke":
-            if failRevoke { throw PiChatError("Fixture revocation transport unavailable") }
-            revoked.append(fields["enrollmentId"]?.text ?? ""); return .object([:])
         default: return .object([:])
         }
     }
@@ -130,7 +123,7 @@ import Foundation
         if case .bool(true) = reopened.providers.first?["configured"] {} else { fatalError("Saved credentials must remain visible") }
         precondition(reopened.authMessage == nil, "Saved credentials alone must not claim a new successful OAuth login")
         let fixture = AdminFixture()
-        let service = PointGuardServiceModel(requestOverride: { try await fixture.request($0, $1) }, remoteEndpoint: "wss://100.64.0.1:8787/v1")
+        let service = PointGuardServiceModel(requestOverride: { try await fixture.request($0, $1) })
         let first = Task { await service.login(provider: "first", type: "oauth") }
         await wait { fixture.starts["first"] != nil }
         await service.cancelLogin()
@@ -171,15 +164,6 @@ import Foundation
         fixture.failCancel = false
         await service.cancelLogin()
         precondition(fixture.canceled.contains("retry-id"))
-        // Given dismissal during creation, revoke the late code and never show its payload.
-        let create = Task { await service.createPairingCode() }
-        await wait { fixture.enrollment != nil }
-        await service.closeEnrollment()
-        fixture.enrollment?.resume(returning: .object(["enrollmentId": .string("dismissed"), "payload": .string("private-qr")]))
-        fixture.enrollment = nil
-        await create.value
-        precondition(fixture.revoked == ["dismissed"])
-        precondition(service.enrollment["payload"].text == nil)
         // Given a late attempt and a failed cleanup transport, retain its ID for explicit retry.
         let lateFailure = Task { await service.login(provider: "late-failure", type: "oauth") }
         await wait { fixture.starts["late-failure"] != nil }
@@ -191,19 +175,8 @@ import Foundation
         fixture.failCancel = false
         await service.retryAuthCleanup()
         precondition(fixture.canceled.contains("cleanup-id") && !service.hasPendingAuthCleanup)
-        let lateQrFailure = Task { await service.createPairingCode() }
-        await wait { fixture.enrollment != nil }
-        await service.closeEnrollment()
-        fixture.failRevoke = true
-        fixture.enrollment?.resume(returning: .object(["enrollmentId": .string("cleanup-qr"), "payload": .string("late-qr")]))
-        fixture.enrollment = nil
-        await lateQrFailure.value
-        precondition(service.hasPendingEnrollmentCleanup && service.enrollment["payload"].text == nil)
-        fixture.failRevoke = false
-        await service.retryEnrollmentCleanup()
-        precondition(fixture.revoked.contains("cleanup-qr") && !service.hasPendingEnrollmentCleanup)
-        // Cleanup belongs to one owned runtime. Its exit invalidates SDK attempts
-        // and memory-only enrollments, including completions arriving after exit.
+        // Cleanup belongs to one owned runtime. Its exit invalidates SDK attempts,
+        // including completions arriving after exit.
         let dying = Task { await service.login(provider: "dying", type: "oauth") }
         await wait { fixture.starts["dying"] != nil }
         await service.cancelLogin()
@@ -231,7 +204,7 @@ import Foundation
         await afterStop.value
         precondition(service.hasPendingAuthCleanup)
         try! await service.stop() // No child remains: cleanup is still invalidated.
-        precondition(!service.hasPendingAuthCleanup && !service.hasPendingEnrollmentCleanup)
+        precondition(!service.hasPendingAuthCleanup)
         // A rejected authoritative Stop leaves both the exact child and login alive.
         fixture.failCancel = false
         let liveLogin = Task { await service.login(provider: "live-stop", type: "oauth") }
@@ -239,43 +212,15 @@ import Foundation
         fixture.starts.removeValue(forKey: "live-stop")?.resume(returning: .object(["attemptId": .string("live-stop-id")]))
         await liveLogin.value
         await wait { service.auth["attemptId"].text == "live-stop-id" }
-        let liveQr = Task { await service.createPairingCode() }
-        await wait { fixture.enrollment != nil }
-        fixture.enrollment?.resume(returning: .object(["enrollmentId": .string("live-stop-qr"), "payload": .string("live-qr")]))
-        fixture.enrollment = nil
-        await liveQr.value
         let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sleep"); child.arguments = ["30"]
         try! child.run(); service.fixtureAttach(child)
         fixture.failStop = true
         do { try await service.stop(); fatalError("Stop must reject") } catch { }
         precondition(child.isRunning && service.ready && service.auth["attemptId"].text == "live-stop-id")
-        precondition(service.enrollment["enrollmentId"].text == "live-stop-qr")
-        await service.closeEnrollment()
-        precondition(fixture.revoked.contains("live-stop-qr"), "Rejected Stop must preserve QR revocation")
         await service.cancelLogin()
         precondition(fixture.canceled.contains("live-stop-id"), "Rejected Stop must preserve explicit cancellation")
         try! await service.stopOwnedForQuit()
         precondition(!child.isRunning && !service.ready, "Deliberate quit must await its exact child exit")
-        // Device labels say what each tier allows, including Point Guard chat.
-        precondition(PointGuardPhoneAccess.summary(terminals: "control", workspaceManagement: true).contains("run commands"))
-        precondition(PointGuardPhoneAccess.summary(terminals: "control", workspaceManagement: false).contains("reads Point Guard chat"))
-        precondition(PointGuardPhoneAccess.summary(terminals: "view", workspaceManagement: true).contains("reads Point Guard chat"))
-        precondition(PointGuardPhoneAccess.summary(terminals: "off", workspaceManagement: true).contains("No access"))
-        precondition(PointGuardPhoneAccess.summary(terminals: "admin", workspaceManagement: true).contains("No access"))
-        for level in PointGuardPhoneAccess.Level.allCases {
-            precondition(PointGuardPhoneAccess.Level(terminals: level.terminals, workspaceManagement: level.workspaceManagement) == level)
-        }
-        precondition(PointGuardPhoneAccess.Level(terminals: "view", workspaceManagement: true) == .view)
-        precondition(PointGuardPhoneAccess.Level(terminals: "admin", workspaceManagement: true) == .off)
-        // Access writes come from the stored grants, so a legacy management grant under View is cleared.
-        precondition(PointGuardPhoneAccess.steps(terminals: "view", workspaceManagement: true, to: .terminals)
-            == [.workspaceManagement(false), .terminals("control")])
-        precondition(PointGuardPhoneAccess.steps(terminals: "off", workspaceManagement: true, to: .off) == [.workspaceManagement(false)])
-        precondition(PointGuardPhoneAccess.steps(terminals: "view", workspaceManagement: false, to: .full)
-            == [.terminals("control"), .workspaceManagement(true)])
-        precondition(PointGuardPhoneAccess.steps(terminals: "control", workspaceManagement: true, to: .view)
-            == [.workspaceManagement(false), .terminals("view")])
-        precondition(PointGuardPhoneAccess.steps(terminals: "control", workspaceManagement: true, to: .full).isEmpty)
-        print("Native auth/enrollment late-response and failed-cleanup retry checks passed")
+        print("Native auth late-response and failed-cleanup retry checks passed")
     }
 }

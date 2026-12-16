@@ -707,38 +707,15 @@
   font-weight: 500;
 }
 
-.devices-empty {
-  margin: 4px 0;
-  font-size: 12px;
-}
-
 .devices-add {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
-.devices-pairing {
-  align-items: center;
-  text-align: center;
-}
-
 .devices-qr {
   padding: 14px;
   background: #fff;
-}
-
-.devices-pairing-text {
-  width: 100%;
-  max-width: 420px;
-  resize: none;
-  font-family: var(--pp-font-mono);
-  font-size: 11px;
-  word-break: break-all;
-}
-
-.devices-pairing-buttons {
-  align-self: flex-end;
 }
 
 /* Settings › Devices admin actions on a mesh member (MeshMemberAdmin.tsx). */

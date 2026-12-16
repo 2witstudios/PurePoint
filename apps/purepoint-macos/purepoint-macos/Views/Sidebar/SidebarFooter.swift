@@ -5,8 +5,10 @@ struct SidebarFooter: View {
     @Environment(AppState.self) private var appState
     let selection: SidebarSelection?
     @State private var showAddDevice = false
-    /// Add device opens on pairing; the DEBUG Add Machine routes open it on SSH.
-    @State private var addMethod: AddDeviceSheet.Method = .code
+    #if os(iOS)
+    /// Add computer opens on joining a mesh; the DEBUG Add Machine routes open it on SSH.
+    @State private var addMethod: AddDeviceSheet.Method = .primary
+    #endif
 
     var width: CGFloat = SidebarWidth.ideal
     private var iconOnly: Bool { width < 104 }
@@ -56,8 +58,12 @@ struct SidebarFooter: View {
         .sheet(isPresented: $showAddDevice) {
             #if os(iOS) && DEBUG
             AddDeviceSheet(method: addMethod, sshFlow: debugAddMachine.flow)
-            #else
+            #elseif os(iOS)
             AddDeviceSheet(method: addMethod)
+            #else
+            // On the Mac this adds a computer over SSH; phones and tablets join the mesh from
+            // Settings › Devices (C47: no LANP pairing).
+            AddMachineSheet()
             #endif
         }
         #if os(iOS) && DEBUG
@@ -87,13 +93,23 @@ struct SidebarFooter: View {
     }
 
     private var machineButton: some View {
-        Button { addMethod = .code; showAddDevice = true } label: {
+        #if os(iOS)
+        Button { addMethod = .primary; showAddDevice = true } label: {
             Image(systemName: "laptopcomputer.and.iphone")
                 .frame(maxWidth: iconOnly ? .infinity : nil)
         }
         .buttonStyle(SidebarButtonStyle(navigation: false))
         .help("Add device…")
         .accessibilityLabel("Add device")
+        #else
+        Button { showAddDevice = true } label: {
+            Image(systemName: "laptopcomputer")
+                .frame(maxWidth: iconOnly ? .infinity : nil)
+        }
+        .buttonStyle(SidebarButtonStyle(navigation: false))
+        .help("Add computer…")
+        .accessibilityLabel("Add computer")
+        #endif
     }
 
     private var openButton: some View {

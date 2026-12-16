@@ -18,6 +18,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 const { AppState, isTooBroadProjectRoot } = await import('./appState');
+const { MeshFollower } = await import('../services/meshStream');
 const { WorkspaceRegistry } = await import('./workspaceRegistry');
 const { ManualScheduler, MemoryWorkspacePersistence } =
   await import('./workspaceRegistry.fixtures');
@@ -66,6 +67,18 @@ function setup(answer: (request: Request) => Response = () => ({ type: 'ok' })) 
   const requests: Request[] = [];
   const started: string[] = [];
   const storage = memoryStorage();
+  // The hub-side project settings (MESH-PROJ.6) go to the local daemon through the mesh follower.
+  const meshSent: Request[] = [];
+  const mesh = new MeshFollower({
+    status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'not in a mesh' }),
+    request: (request) => {
+      meshSent.push(request);
+      return Promise.resolve({ type: 'ok' });
+    },
+    start: () => Promise.resolve(false),
+    stop: () => Promise.resolve(false),
+    onMessage: () => () => undefined,
+  });
   const app = new AppState({
     registry,
     client: {
@@ -78,8 +91,9 @@ function setup(answer: (request: Request) => Response = () => ({ type: 'ok' })) 
     followsLocalDaemon: false,
     storage,
     homeDirectory: 'C:\\Users\\me',
+    mesh,
   });
-  return { app, registry, requests, started, storage };
+  return { app, registry, requests, started, storage, mesh, meshSent };
 }
 
 beforeEach(() => {
@@ -172,8 +186,8 @@ describe('AppState project management', () => {
     expect(isTooBroadProjectRoot('C:\\Users\\meet', 'C:\\Users\\me')).toBe(false);
   });
 
-  it('moves a whole project by its ID and keeps the order on this PC', () => {
-    const { app, requests, storage } = setup();
+  it('moves a whole project by its ID and sends the order to the hub-side settings', () => {
+    const { app, requests, meshSent } = setup();
     for (const root of ['C:\\a', 'C:\\b', 'C:\\c']) app.openProject(root);
     app.applyLocalProjects(['C:\\a', 'C:\\b', 'C:\\c']);
     const [a, b, c] = app.projectGroups.map((group) => group.id);
@@ -184,9 +198,52 @@ describe('AppState project management', () => {
     expect(app.projectGroups.map((group) => group.id)).toEqual([c, a, b]);
     app.moveProjectGroupBefore(a, null);
     expect(app.projectGroups.map((group) => group.id)).toEqual([c, b, a]);
-    // The order is this client's: saved locally, and the daemon is not asked to reorder.
-    expect(JSON.parse(storage.map.get('PurePointProjectGroupOrder') ?? '[]')).toEqual([c, b, a]);
+    // The order is the hub-side one (MESH-PROJ.6): each move sends the whole order, and the
+    // daemon's own project list is not reordered.
+    expect(meshSent).toEqual([
+      { type: 'project_settings_update', change: { kind: 'order', order: [c, a, b] } },
+      { type: 'project_settings_update', change: { kind: 'order', order: [c, b, a] } },
+    ]);
     expect(requests.filter((request) => request.type === 'reorder_projects')).toEqual([]);
+  });
+
+  it('puts the order back and says why when the daemon refuses a move', async () => {
+    const { app, mesh } = setup();
+    for (const root of ['C:\\a', 'C:\\b']) app.openProject(root);
+    app.applyLocalProjects(['C:\\a', 'C:\\b']);
+    const [a, b] = app.projectGroups.map((group) => group.id);
+    if (a === undefined || b === undefined) throw new Error('missing groups');
+    mesh.handle({
+      type: 'project_settings',
+      settings: { version: 1, order: [a, b], projects: {} },
+    });
+    const refusing = new MeshFollower({
+      status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'x' }),
+      request: () =>
+        Promise.resolve({
+          type: 'error',
+          code: 'PEER_UNREACHABLE',
+          message: 'The hub did not answer.',
+        }),
+      start: () => Promise.resolve(false),
+      stop: () => Promise.resolve(false),
+      onMessage: () => () => undefined,
+    });
+    refusing.handle({
+      type: 'project_settings',
+      settings: { version: 1, order: [a, b], projects: {} },
+    });
+    const showError = vi.fn();
+    const refused = new AppState({ followsLocalDaemon: false, storage: null, mesh: refusing });
+    for (const root of ['C:\\a', 'C:\\b']) refused.openProject(root);
+    refused.applyLocalProjects(['C:\\a', 'C:\\b']);
+    refused.showError = showError;
+    refused.moveProjectGroup(b, 0);
+    expect(refused.store.getState().projectGroupOrder).toEqual([b, a]);
+    await vi.waitFor(() => {
+      expect(refused.store.getState().projectGroupOrder).toEqual([a, b]);
+    });
+    expect(showError).toHaveBeenCalledWith('The hub did not answer.');
   });
 });
 
@@ -387,7 +444,7 @@ describe('AppState routing and selection', () => {
         {
           id: 'wt-1',
           name: 'wt',
-          path: 'C:\\a\\.pu\\worktrees\\wt-1',
+          path: 'C:\\Users\\u\\.pu\\worktrees\\a-1a2b3c4d\\wt-1',
           branch: 'b',
           baseBranch: null,
           status: 'active',
@@ -413,7 +470,7 @@ describe('AppState routing and selection', () => {
       expect(app.projectStateForAgent('w')).toBe(project);
       expect(app.projectStateForWorktree('wt-1')).toBe(project);
       expect(app.agentIdForSession('sess-1')).toBe('w');
-      expect(app.worktreeIdForPath('c:/a/.pu/worktrees/wt-1/')).toBe('wt-1');
+      expect(app.worktreeIdForPath('c:/users/u/.pu/worktrees/a-1a2b3c4d/wt-1/')).toBe('wt-1');
       expect(app.client('w')).toBe(project.client);
       expect(app.projectSnapshots()[0]).toMatchObject({
         projectId: 'C:\\a',
@@ -587,6 +644,14 @@ describe('AppState machines', () => {
       load: () => Promise.resolve([...machines]),
       add: (name, sshHost, id) => Promise.resolve({ id: id ?? 'new', name, sshHost }),
       remove: () => Promise.resolve(),
+      setTrusted: (id, trusted) => {
+        const index = machines.findIndex((machine) => machine.id === id);
+        const machine = machines[index];
+        if (machine === undefined) return Promise.reject(new Error(`no machine ${id}`));
+        const next = { ...machine, trusted };
+        machines.splice(index, 1, next);
+        return Promise.resolve(next);
+      },
       isUserDisconnected: (id) => id === 'off',
       makeState: (machine) => {
         const record = { connected: 0, disconnected: 0, machine, pushes: [] as ProjectsChanged[] };
@@ -654,6 +719,38 @@ describe('AppState machines', () => {
     expect(app.machines.map((m) => m.machine.name)).toEqual(['Renamed']);
     expect(states[1]?.disconnected).toBe(1);
     expect(app.machineSnapshots()[0]?.name).toBe('Renamed');
+  });
+
+  it('given trusted SSH turned on, should save it and update that machine (D-H5)', async () => {
+    const machines: Machine[] = [{ id: 'm1', name: 'Box', sshHost: 'box' }];
+    const { directory, states } = fakeDirectory(machines);
+    const app = new AppState({
+      machines: directory,
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    await app.loadMachines();
+    const [box] = app.machines;
+    if (box === undefined) throw new Error('no machine');
+    await app.setMachineTrusted(box, true);
+    expect(machines[0]?.trusted).toBe(true);
+    expect(states[0]?.machine.trusted).toBe(true);
+    expect(app.store.getState().toast).toBeNull();
+  });
+
+  it('given trusted SSH cannot be saved, should say so and leave the machine as it was', async () => {
+    const { directory, states } = fakeDirectory([{ id: 'm1', name: 'Box', sshHost: 'box' }]);
+    const app = new AppState({
+      machines: { ...directory, setTrusted: () => Promise.reject(new Error('registry locked')) },
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    await app.loadMachines();
+    const [box] = app.machines;
+    if (box === undefined) throw new Error('no machine');
+    await app.setMachineTrusted(box, true);
+    expect(states[0]?.machine.trusted).toBeUndefined();
+    expect(app.store.getState().toast).toBe('Could not trust Box for SSH: registry locked');
   });
 
   it("hands a computer's projects push to that computer, not to this PC (C16)", async () => {
@@ -1123,6 +1220,7 @@ describe('AppState pinned project rows and Local health (#449)', () => {
         load: () => Promise.resolve([...machines]),
         add: (name, sshHost, id) => Promise.resolve({ id: id ?? 'new', name, sshHost }),
         remove: () => Promise.resolve(),
+        setTrusted: () => Promise.reject(new Error('unused')),
         isUserDisconnected: () => true,
         makeState: (machine) => liveMachine(machine, []).state,
         retainSnapshots: (ids) => retained.push([...ids]),

@@ -61,6 +61,7 @@ the file is saved.
 | `defaultAgent` | string | `"claude"` | Agent type used when `--agent` is not specified |
 | `envFiles` | string[] | `[".env", ".env.local"]` | Environment files loaded into agent processes |
 | `agents` | map | (built-in defaults) | Per-agent configuration; see below |
+| `worktrees.dir` | string | `~/.pu/worktrees/<name>-<hash8>` | Folder that holds this project's worktrees: `~/…`, absolute, or relative to the project root. Every child of it is treated as a worktree, so `/`, the home folder, `~/.pu`, `~/.pu/worktrees`, the project root and its ancestors are refused. Changing it does not move existing worktrees, and PurePoint stops trusting them: remove them first |
 
 ## Agent configuration
 

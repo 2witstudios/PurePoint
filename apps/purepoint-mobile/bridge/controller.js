@@ -270,7 +270,9 @@ export class Controller extends EventEmitter {
       runId: this.runId,
       busy: this.busy,
       sessionId: this.state.sessionId ?? "",
-      title: this.titleOverride ?? clip(this.state.sessionName ?? "Point Guard", 200),
+      title:
+        this.titleOverride ??
+        clip(this.state.sessionName ?? "Point Guard", 200),
       // While a run is active, withhold the in-progress assistant reply; it
       // arrives whole at message_end and clients show a typing pill meanwhile.
       // Once settled, include it so an interrupted reply is never lost.
@@ -487,7 +489,9 @@ export class Controller extends EventEmitter {
         );
       const queued = r.mode !== "send";
       if (queued && this.nativeQueue.length >= 100)
-        throw new Error("Queue is full. Wait for Point Guard before sending more.");
+        throw new Error(
+          "Queue is full. Wait for Point Guard before sending more.",
+        );
       const pending = queued ? { mode: r.mode, item: null } : null;
       this.pendingEnqueue = pending;
       const acknowledge = (result) => {
@@ -597,7 +601,9 @@ export class Controller extends EventEmitter {
             sessionPath: await this.sessions.path(r.sessionId),
           });
     if (result.cancelled)
-      throw new Error("A Point Guard extension canceled the conversation change.");
+      throw new Error(
+        "A Point Guard extension canceled the conversation change.",
+      );
     // Explicitly reselecting the same session still invalidates old actions.
     await this.refreshFresh(true);
     return { sessionId: this.state.sessionId };

@@ -193,8 +193,14 @@ struct PerfFixture {
         root.appendingPathComponent("project-\(projectName(index))")
     }
 
+    /// A project's worktree home, outside the project as the daemon makes it
+    /// (`~/.pu/worktrees/<project-key>`).
+    private nonisolated static func worktreeHomeURL(_ root: URL, _ index: Int) -> URL {
+        root.appendingPathComponent("worktrees").appendingPathComponent("project-\(projectName(index))")
+    }
+
     private nonisolated static func worktreeURL(_ root: URL, _ index: Int, _ suffix: String) -> URL {
-        projectURL(root, index).appendingPathComponent(".pu/worktrees/wt-\(projectName(index))-\(suffix)")
+        worktreeHomeURL(root, index).appendingPathComponent("wt-\(projectName(index))-\(suffix)")
     }
 
     /// One repository per project with a branch worktree per agent row, each with a committed and
@@ -212,14 +218,15 @@ struct PerfFixture {
             printf '.pu/\\n' > .gitignore
             git add -A
             git -c user.name=PurePoint -c user.email=perf@purepoint.invalid -c commit.gpgsign=false commit -q -m fixture
+            mkdir -p "$PERF_HOME"
             for wt in $PERF_WORKTREES; do
-              git worktree add -q -b "perf/$wt" ".pu/worktrees/$wt"
-              printf '// changed on %s\\n' "$wt" >> ".pu/worktrees/$wt/src/File1.swift"
-              git -C ".pu/worktrees/$wt" -c user.name=PurePoint -c user.email=perf@purepoint.invalid \
+              git worktree add -q -b "perf/$wt" "$PERF_HOME/$wt"
+              printf '// changed on %s\\n' "$wt" >> "$PERF_HOME/$wt/src/File1.swift"
+              git -C "$PERF_HOME/$wt" -c user.name=PurePoint -c user.email=perf@purepoint.invalid \
                 -c commit.gpgsign=false commit -q -am "change on $wt"
-              printf '// uncommitted\\n' >> ".pu/worktrees/$wt/src/File2.swift"
+              printf '// uncommitted\\n' >> "$PERF_HOME/$wt/src/File2.swift"
             done
-            for wt in $PERF_EMPTY_WORKTREES; do mkdir -p ".pu/worktrees/$wt"; done
+            for wt in $PERF_EMPTY_WORKTREES; do mkdir -p "$PERF_HOME/$wt"; done
             printf '// uncommitted\\n' >> src/File3.swift
             """
         let jobs = (1...projectCount).map { index -> (URL, [String: String]) in
@@ -228,6 +235,7 @@ struct PerfFixture {
             var environment = ProcessInfo.processInfo.environment
             environment["PERF_WORKTREES"] = suffixes.filter { $0 != "c" }.map { "wt-\(name)-\($0)" }.joined(separator: " ")
             environment["PERF_EMPTY_WORKTREES"] = suffixes.filter { $0 == "c" }.map { "wt-\(name)-\($0)" }.joined(separator: " ")
+            environment["PERF_HOME"] = worktreeHomeURL(root, index).path
             return (projectURL(root, index), environment)
         }
         DispatchQueue.concurrentPerform(iterations: jobs.count) { index in

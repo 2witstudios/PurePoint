@@ -153,6 +153,36 @@ export function daemonRequest(
   });
 }
 
+/**
+ * Several requests down one connection, answered in order: every reply
+ * frame, error frames included, for the caller to read one by one. A
+ * connection that fails (or a bind the daemon refuses) rejects them all.
+ */
+export function daemonRequests(socketPath, requests, { timeout = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const frames = [];
+    const connection = connectDaemon(socketPath, {
+      timeout,
+      onFrame(frame) {
+        frames.push(frame);
+        if (frames.length < requests.length) return;
+        connection.close();
+        resolve(frames);
+      },
+      onClose(error) {
+        if (frames.length < requests.length)
+          reject(error ?? new Error("Daemon disconnected"));
+      },
+    });
+    try {
+      for (const request of requests) connection.send(request);
+    } catch (error) {
+      connection.close();
+      reject(error);
+    }
+  });
+}
+
 export const inventoryAgent = (a, version) => ({
   id: a.id,
   name: a.name,

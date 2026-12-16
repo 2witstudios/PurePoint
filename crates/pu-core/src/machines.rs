@@ -3,6 +3,13 @@
 //! Shared by the app and the CLI. A machine is a user-chosen name plus an SSH
 //! destination; its id (a UUID) names its private directory of forwarded
 //! sockets under `~/.pu/machines/<id>/`.
+//!
+//! MESH-SSH (D-H5, R14): a machine enrolled into the mesh (`pu mesh join
+//! --ssh <name>`) records its member ID, and from then on is that mesh
+//! computer: `--machine` and the apps use mesh sessions, and its SSH host is
+//! one of the routes those sessions take (`ssh <host> pu mesh relay`). A raw
+//! forward of the remote daemon's owner socket, which runs every request
+//! with full authority, is used only for a machine marked `trusted`.
 
 use std::path::{Path, PathBuf};
 
@@ -21,6 +28,14 @@ pub struct Machine {
     pub id: String,
     pub name: String,
     pub ssh_host: String,
+    /// The computer's mesh member ID once it is enrolled (its
+    /// `HealthReport.machine_id`): the roster computer this machine is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
+    /// "Trusted SSH" (D-H5): reach the daemon by a raw forward of its owner
+    /// socket, with full authority, instead of a mesh session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +62,51 @@ impl MachineRegistry {
             .find(|m| m.name.eq_ignore_ascii_case(name))
     }
 
+    /// The machine enrolled as mesh member `member_id` (R14).
+    pub fn find_member(&self, member_id: &str) -> Option<&Machine> {
+        self.machines
+            .iter()
+            .find(|m| m.member_id.as_deref() == Some(member_id))
+    }
+
+    fn find_mut(&mut self, name: &str) -> Result<&mut Machine, PuError> {
+        self.machines
+            .iter_mut()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| PuError::InvalidArgument(format!("no machine named {name:?}")))
+    }
+
+    /// Record that machine `name` is mesh member `member_id` (`None`: no
+    /// longer enrolled). Another machine holding that ID loses it: one
+    /// computer is one machine.
+    pub fn set_member(&mut self, name: &str, member_id: Option<&str>) -> Result<Machine, PuError> {
+        if let Some(id) = member_id {
+            validate_member_id(id)?;
+            for other in &mut self.machines {
+                if other.member_id.as_deref() == Some(id) {
+                    other.member_id = None;
+                }
+            }
+        }
+        let machine = self.find_mut(name)?;
+        machine.member_id = member_id.map(str::to_string);
+        Ok(machine.clone())
+    }
+
+    /// Turn "trusted SSH" on or off for machine `name`.
+    pub fn set_trusted(&mut self, name: &str, trusted: bool) -> Result<Machine, PuError> {
+        let machine = self.find_mut(name)?;
+        machine.trusted = trusted;
+        Ok(machine.clone())
+    }
+
     pub fn add(&mut self, name: &str, ssh_host: &str) -> Result<Machine, PuError> {
         validate_name(name)?;
+        if name == crate::mesh::machine_address::LOCAL {
+            return Err(PuError::InvalidArgument(format!(
+                "{name:?} always means this computer; pick another machine name"
+            )));
+        }
         validate_ssh_host(ssh_host)?;
         if let Some(existing) = self.find(name) {
             return Err(PuError::InvalidArgument(format!(
@@ -60,6 +118,8 @@ impl MachineRegistry {
             id: uuid::Uuid::new_v4().to_string(),
             name: name.to_string(),
             ssh_host: ssh_host.to_string(),
+            member_id: None,
+            trusted: false,
         };
         self.machines.push(machine.clone());
         Ok(machine)
@@ -84,6 +144,17 @@ impl MachineRegistry {
             validate_id(&machine.id)?;
             validate_name(&machine.name)?;
             validate_ssh_host(&machine.ssh_host)?;
+            if let Some(member_id) = &machine.member_id {
+                validate_member_id(member_id)?;
+                if self.machines[..i]
+                    .iter()
+                    .any(|m| m.member_id.as_ref() == Some(member_id))
+                {
+                    return Err(PuError::InvalidArgument(format!(
+                        "two machines are mesh member {member_id:?} in the registry"
+                    )));
+                }
+            }
             if self.machines[..i]
                 .iter()
                 .any(|m| m.name.eq_ignore_ascii_case(&machine.name))
@@ -127,6 +198,22 @@ pub fn validate_ssh_host(host: &str) -> Result<(), PuError> {
     } else {
         Err(PuError::InvalidArgument(format!(
             "invalid SSH destination {host:?} — use an ~/.ssh/config alias or user@host[:port]"
+        )))
+    }
+}
+
+/// A mesh member ID as the roster writes it: short, printable, no spaces.
+pub fn validate_member_id(id: &str) -> Result<(), PuError> {
+    let valid = !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if valid {
+        Ok(())
+    } else {
+        Err(PuError::InvalidArgument(format!(
+            "invalid mesh member ID {id:?}"
         )))
     }
 }
@@ -325,6 +412,29 @@ mod tests {
         assert!(load(&path).unwrap_err().to_string().contains("machine id"));
         std::fs::write(&path, r#"{"version":2,"machines":[]}"#).unwrap();
         assert!(load(&path).unwrap_err().to_string().contains("version"));
+    }
+
+    #[test]
+    fn given_an_enrolled_machine_should_find_it_by_member_and_keep_one_machine_per_member() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("machines.json");
+        update(&path, |r| r.add("a", "ha")).unwrap();
+        update(&path, |r| r.add("b", "hb")).unwrap();
+        update(&path, |r| r.set_member("a", Some("m-1"))).unwrap();
+        update(&path, |r| r.set_trusted("b", true)).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"member_id\": \"m-1\""), "{raw}");
+        assert!(raw.contains("\"trusted\": true"), "{raw}");
+        let registry = load(&path).unwrap();
+        assert_eq!(registry.find_member("m-1").unwrap().name, "a");
+        assert!(registry.find("b").unwrap().trusted);
+        // The same computer enrolled under another name moves there.
+        update(&path, |r| r.set_member("b", Some("m-1"))).unwrap();
+        let registry = load(&path).unwrap();
+        assert_eq!(registry.find_member("m-1").unwrap().name, "b");
+        assert_eq!(registry.find("a").unwrap().member_id, None);
+        assert!(update(&path, |r| r.set_member("a", Some("has space"))).is_err());
+        assert!(update(&path, |r| r.set_trusted("nobody", true)).is_err());
     }
 
     #[test]

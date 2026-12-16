@@ -2,7 +2,7 @@
 // live state, plus the Windows relay's probe verdicts.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from '../protocol';
-import type { HealthProbe, Machine } from '../model/machine';
+import { type HealthProbe, type Machine, NOT_IN_MESH_STATE } from '../model/machine';
 import type { MachineConnectionState } from '../model/sidebarItem';
 import { MachineConnection, WAITING_FOR_NETWORK, type MachineBackend } from '../services/machines';
 import type { NetworkEvent } from '../model/machineConnectionPolicy';
@@ -18,6 +18,8 @@ import {
 import type { ProjectState } from './projectState';
 
 const MACHINE: Machine = { id: 'm1', name: 'studio', sshHost: 'studio-mac' };
+/** Relayed over SSH: trusted (MESH-SSH, D-H5). */
+const TRUSTED: Machine = { ...MACHINE, trusted: true };
 const RUNNING: MachineConnectionState = { kind: 'connected', daemon: { kind: 'running' } };
 const STOPPED: MachineConnectionState = { kind: 'connected', daemon: { kind: 'stopped' } };
 
@@ -156,20 +158,27 @@ function owner(): MachineStateOwner & { followed: Set<ProjectState>; active: str
   return self;
 }
 
-function setup() {
+function setup(from: Machine = MACHINE) {
   const daemon = new FakeDaemon();
   const connection = new FakeConnection();
+  const members: string[] = [];
+  const connections: string[] = [];
   const storage = new MemoryStorage();
   const appState = owner();
   const subscriptions: string[] = [];
   const projectsStream: string[] = [];
   const machine = new LiveMachineState({
-    machine: MACHINE,
+    machine: from,
     owner: appState,
     storage,
     snapshots: new MachineCheckoutSnapshotStore(storage),
     makeClient: () => ({ send: daemon.send }),
-    makeConnection: (_machine, onState) => {
+    recordMember: (machineId, memberId) => {
+      members.push(`${machineId}:${memberId}`);
+      return Promise.resolve();
+    },
+    makeConnection: (machine, onState) => {
+      connections.push(machine.id);
       connection.onState = onState;
       return connection;
     },
@@ -195,7 +204,17 @@ function setup() {
       },
     },
   });
-  return { machine, daemon, connection, storage, appState, subscriptions, projectsStream };
+  return {
+    machine,
+    daemon,
+    connection,
+    storage,
+    appState,
+    subscriptions,
+    projectsStream,
+    members,
+    connections,
+  };
 }
 
 const clock = { now: 1_000_000 };
@@ -211,21 +230,7 @@ async function settle() {
 }
 
 describe('LiveMachineState', () => {
-  function relaunchOver(t: ReturnType<typeof setup>, machine: Machine = MACHINE) {
-    const relaunched = new LiveMachineState({
-      machine,
-      owner: owner(),
-      storage: t.storage,
-      snapshots: new MachineCheckoutSnapshotStore(t.storage),
-      makeClient: () => ({ send: t.daemon.send }),
-      makeConnection: () => new FakeConnection(),
-      resumeDelayMs: () => 0,
-    });
-    live.push(relaunched);
-    return relaunched;
-  }
-
-  it('given its daemon answered a machine id, should still know it after a relaunch (R14)', async () => {
+  it('given its daemon reports a machine id the registry lacks, should record it as its member (R14)', async () => {
     const t = setup();
     live.push(t.machine);
     t.daemon.machineId = 'M-STUDIO';
@@ -233,36 +238,33 @@ describe('LiveMachineState', () => {
     await settle();
     t.connection.onState(RUNNING);
     await settle();
-    expect(t.machine.daemonMachineId).toBe('m-studio');
-    expect(relaunchOver(t).daemonMachineId).toBe('m-studio');
+    expect(t.members).toEqual(['m1:m-studio']);
   });
 
-  it('given its SSH host or kind changes, should forget the daemon machine id and its saved copy', async () => {
-    const t = setup();
+  it('given the registry already names the member its daemon reports, should not write it again', async () => {
+    const t = setup({ ...MACHINE, memberId: 'm-studio', trusted: true });
     live.push(t.machine);
-    t.daemon.machineId = 'm-studio';
+    t.daemon.machineId = 'M-Studio';
     t.machine.connect();
     await settle();
     t.connection.onState(RUNNING);
     await settle();
-    expect(t.machine.daemonMachineId).toBe('m-studio');
-    // A rename alone keeps it.
-    t.machine.update({ ...MACHINE, name: 'Studio' });
-    expect(t.machine.daemonMachineId).toBe('m-studio');
-    t.machine.update({ ...MACHINE, sshHost: 'attic-mac' });
-    expect(t.machine.daemonMachineId).toBeNull();
-    expect(relaunchOver(t).daemonMachineId).toBeNull();
+    expect(t.members).toEqual([]);
+  });
 
-    const u = setup();
-    live.push(u.machine);
-    u.daemon.machineId = 'm-studio';
-    u.machine.connect();
+  it('given trusted SSH turns off, should reconnect so the relay stops (D-H5)', async () => {
+    const t = setup({ ...MACHINE, trusted: true });
+    live.push(t.machine);
+    t.machine.connect();
     await settle();
-    u.connection.onState(RUNNING);
+    const before = t.connections.length;
+    // A rename alone keeps the connection.
+    t.machine.update({ ...MACHINE, name: 'Studio', trusted: true });
     await settle();
-    u.machine.update({ ...MACHINE, kind: 'mesh' });
-    expect(u.machine.daemonMachineId).toBeNull();
-    expect(relaunchOver(u).daemonMachineId).toBeNull();
+    expect(t.connections.length).toBe(before);
+    t.machine.update({ ...MACHINE, name: 'Studio' });
+    await settle();
+    expect(t.connections.length).toBe(before + 1);
   });
 
   it('given its daemon pushes an identity change, should show the new upstream divergence at once (C16)', async () => {
@@ -851,6 +853,24 @@ class FakeNetwork implements NetworkMonitor {
 }
 
 describe('MachineConnection', () => {
+  it('given an untrusted SSH machine, should say it is not in the mesh and never probe it (D-H5)', async () => {
+    const c = connection([], { machine: MACHINE });
+    c.subject.connect();
+    await settle();
+    expect(c.states).toEqual([NOT_IN_MESH_STATE]);
+    expect(c.probes()).toBe(0);
+    c.subject.disconnect();
+  });
+
+  it('given an enrolled but untrusted SSH machine, should still not relay it (D-H5)', async () => {
+    const c = connection([], { machine: { ...MACHINE, memberId: 'm-studio' } });
+    c.subject.connect();
+    await settle();
+    expect(c.states).toEqual([NOT_IN_MESH_STATE]);
+    expect(c.probes()).toBe(0);
+    c.subject.disconnect();
+  });
+
   function connection(
     probes: HealthProbe[],
     options: { random?: () => number; machine?: Machine } = {},
@@ -882,7 +902,7 @@ describe('MachineConnection', () => {
     };
     const network = new FakeNetwork();
     const subject = new MachineConnection(
-      options.machine ?? MACHINE,
+      options.machine ?? TRUSTED,
       (state) => {
         states.push(state);
       },
@@ -1051,7 +1071,7 @@ describe('MachineConnection', () => {
     const pending: ((probe: HealthProbe) => void)[] = [];
     const delays: number[] = [];
     const network = new FakeNetwork();
-    const subject = new MachineConnection(MACHINE, () => {}, {
+    const subject = new MachineConnection(TRUSTED, () => {}, {
       backend: {
         probe: () =>
           new Promise<HealthProbe>((resolve) => {
@@ -1290,7 +1310,7 @@ describe('MachineConnection', () => {
       startDaemon: () => Promise.resolve('no ssh'),
     };
     const states: MachineConnectionState[] = [];
-    const subject = new MachineConnection(MACHINE, (s) => states.push(s), {
+    const subject = new MachineConnection(TRUSTED, (s) => states.push(s), {
       backend,
       network: new FakeNetwork(),
       sleep: () => new Promise(() => {}),

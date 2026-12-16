@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Settings/SettingsSection.swift (WIN-8.11).
 // About is the Mac build's (it holds the update check), so it is always present on Windows.
-// Devices lists, adds and gives access to every computer, phone and tablet (LANP-12/13, LANP-15).
+// Devices lists, adds and gives access to every computer, phone and tablet (C44-C46; mesh only, C47).
 import type { SfSymbolName } from '../../theme/icons.ts';
 
 export const SETTINGS_SECTIONS = [

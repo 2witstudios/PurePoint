@@ -6,6 +6,7 @@ import fixtureText from '../../../../../docs/reference/fixtures/machine-address/
 import {
   type MachinePlaces,
   type MeshRosterMember,
+  type SshMachinePlace,
   machineFlagConflict,
   machineTargetNote,
   meshMemberNameProblem,
@@ -16,7 +17,7 @@ import {
 interface FixturePlace {
   me: string | null;
   roster: MeshRosterMember[] | null;
-  ssh: string[];
+  ssh: SshMachinePlace[];
 }
 
 const fixture = JSON.parse(fixtureText) as {
@@ -100,13 +101,13 @@ describe('what the table leaves to each client', () => {
         { id: 'm-studio', kind: 'computer', name: 'studio' },
       ],
     },
-    ssh: ['studio'],
+    ssh: [{ name: 'studio' }],
   };
 
   it('given a mesh computer that shadows an SSH machine, should say so once', () => {
     const target = resolveMachine('studio', mesh);
     expect('target' in target && machineTargetNote(target)).toBe(
-      'note: studio is both a mesh computer (m-studio) and an SSH machine; using the mesh (use --machine studio for SSH)',
+      'note: studio is both a mesh computer (m-studio) and an SSH machine that is another computer; using the mesh computer',
     );
   });
 

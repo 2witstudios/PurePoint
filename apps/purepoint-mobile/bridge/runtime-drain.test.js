@@ -11,7 +11,9 @@ import { openRuntimeState } from "./runtime-state.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 // Skipped on Windows: POSIX /bin/ps, /usr/bin/true and signals (Unix only).
 const posixOnly = {
-  skip: process.platform === "win32" && "POSIX /bin/ps, /usr/bin/true and signals (Unix only)",
+  skip:
+    process.platform === "win32" &&
+    "POSIX /bin/ps, /usr/bin/true and signals (Unix only)",
 };
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -71,7 +73,6 @@ async function checkDrain(loss) {
       {
         env: {
           ...process.env,
-          PI_MOBILE_LAN: "off",
           HOME: home,
           USERPROFILE: home, // Windows os.homedir()
           POINT_GUARD_STATE_DIR: stateDir,
@@ -161,7 +162,6 @@ async function checkDrain(loss) {
         {
           env: {
             ...process.env,
-            PI_MOBILE_LAN: "off",
             HOME: home,
             USERPROFILE: home, // Windows os.homedir()
             POINT_GUARD_STATE_DIR: stateDir,
@@ -251,6 +251,9 @@ async function checkDrain(loss) {
 }
 
 for (const loss of ["helper", "app"]) {
-  test(`${loss} loss retains runtime ownership until a dispatched controller action drains`, posixOnly, () =>
-    checkDrain(loss));
+  test(
+    `${loss} loss retains runtime ownership until a dispatched controller action drains`,
+    posixOnly,
+    () => checkDrain(loss),
+  );
 }

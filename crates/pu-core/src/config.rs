@@ -385,6 +385,7 @@ pub fn update_agent_config(
             agents: indexmap::IndexMap::new(),
             env_files: vec![".env".into(), ".env.local".into()],
             chat_idle_stop_minutes: None,
+            worktrees: None,
         },
         Err(e) => return Err(PuError::Io(e)),
     };

@@ -876,10 +876,10 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
     let t = now();
     let phone = computer().device_request("phone");
     let entry = pending_for(&phone, "m-holder", t);
-    assert_eq!(store.pending_add(&entry, t).unwrap(), Ok(()));
+    assert_eq!(store.pending_add(&entry, t).unwrap(), Ok(entry.clone()));
     assert_eq!(
         store.pending_add(&entry, t).unwrap(),
-        Ok(()),
+        Ok(entry.clone()),
         "the same again"
     );
     let mut other = entry.clone();
@@ -893,7 +893,8 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
         assert_eq!(
             store
                 .pending_add(&pending_for(&device, "m-holder", t), t)
-                .unwrap(),
+                .unwrap()
+                .map(|_| ()),
             Ok(())
         );
     }
@@ -926,7 +927,8 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
     assert_eq!(
         store
             .pending_add(&pending_for(&extra, "m-holder", t), t)
-            .unwrap(),
+            .unwrap()
+            .map(|_| ()),
         Ok(())
     );
 
@@ -967,7 +969,7 @@ fn given_a_pending_join_should_be_private_and_go_with_leave() {
 }
 
 /// C46: an approval signs the device's certificate and its preset's grants
-/// in one version; only a device, only grants from it, and not B2 yet.
+/// in one version; only a device, and only grants from it.
 #[test]
 fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
     let (admin, member, _) = mesh();
@@ -1020,6 +1022,46 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
             .approve_device(&computer().device_request("pad"), vec![], now())
             .is_err()
     );
+}
+
+/// Ruling 34 (outcome B2): approving a device with a Secure Enclave key
+/// beside its TLS key signs a certificate for the TLS key that carries the
+/// Secure Enclave key, and the roster names it by the Secure Enclave key.
+#[test]
+fn given_a_b2_device_approval_should_carry_its_secure_enclave_key() {
+    let (admin, _, _) = mesh();
+    let tls = computer();
+    let se = computer();
+    let request = MeshJoinRequest::new(MemberKind::Device, "phone", &tls.spki, now())
+        .unwrap()
+        .with_secure_enclave(&se.spki)
+        .sign_b2(
+            |bytes| {
+                tls.key
+                    .sign(&SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            },
+            |bytes| {
+                se.key
+                    .sign(&SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            },
+        )
+        .unwrap();
+
+    let (bundle, entry) = admin.store.approve_device(&request, vec![], now()).unwrap();
+
+    let se_id = crate::mesh::root::member_id_from_spki(MemberKind::Device, &se.spki);
+    assert_eq!(entry.id, se_id);
+    let root = crate::mesh::root::from_pem("CERTIFICATE", &bundle.root_cert_pem).unwrap();
+    let cert = crate::mesh::root::from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
+    let mesh_id = crate::mesh::root::mesh_id_of_root(&root).unwrap();
+    let member = crate::mesh::root::verify_member(&root, &cert, &mesh_id, now()).unwrap();
+    assert_eq!(member.member_id, se_id);
+    assert_eq!(member.spki, tls.spki);
+    assert_eq!(member.se_spki.as_deref(), Some(se.spki.as_slice()));
 }
 
 /// #578 code review 3: an approval that never reached its holder is taken
@@ -1075,4 +1117,35 @@ fn given_an_undelivered_approval_should_withdraw_it() {
             .is_ok(),
         "it may be approved again"
     );
+}
+
+/// #585 review: the same request again with a new invite's token keeps the
+/// join as held (its expiry) and takes that invite's redial hint; again with
+/// no token (a redial) keeps the hint it has.
+#[test]
+fn given_the_same_request_with_a_new_token_should_take_its_redial_hint() {
+    let (_admin, member, _) = mesh();
+    let store = &member.store;
+    let t = now();
+    let phone = computer().device_request("phone");
+    let mut first = pending_for(&phone, "m-holder", t);
+    first.redial_hint = Some("first".into());
+    store.pending_add(&first, t).unwrap().unwrap();
+
+    let mut again = pending_for(&phone, "m-holder", t + 60);
+    again.redial_hint = Some("second".into());
+    let held = store.pending_add(&again, t + 60).unwrap().unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some("second"));
+    assert_eq!(held.expires_at, first.expires_at, "held as it was");
+    let stored = store
+        .pending_get(&first.member_id, t + 60)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.redial_hint.as_deref(), Some("second"));
+
+    let mut redial = pending_for(&phone, "m-holder", t + 120);
+    redial.redial_hint = None;
+    let held = store.pending_add(&redial, t + 120).unwrap().unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some("second"));
+    assert_eq!(held.expires_at, first.expires_at);
 }

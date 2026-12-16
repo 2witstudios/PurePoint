@@ -45,6 +45,19 @@ pub enum MachineAction {
         /// Machine name
         name: String,
     },
+    /// Trusted SSH: reach the machine's daemon by a raw forward of its
+    /// owner socket, with full authority, instead of a mesh session
+    /// (enrol it with `pu mesh join --ssh <name>` for those)
+    Trust {
+        /// Machine name
+        name: String,
+        /// Turn trusted SSH off again
+        #[arg(long)]
+        off: bool,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub async fn run(action: MachineAction) -> Result<(), CliError> {
@@ -58,11 +71,43 @@ pub async fn run(action: MachineAction) -> Result<(), CliError> {
         MachineAction::Remove { name, json } => run_remove(&name, json),
         MachineAction::Status { name, json } => run_status(name.as_deref(), json).await,
         MachineAction::Start { name } => run_start(&name).await,
+        MachineAction::Trust { name, off, json } => run_trust(&name, !off, json),
     }
 }
 
 fn machine_json(machine: &Machine) -> serde_json::Value {
-    json!({ "id": machine.id, "name": machine.name, "ssh_host": machine.ssh_host })
+    json!({
+        "id": machine.id,
+        "name": machine.name,
+        "ssh_host": machine.ssh_host,
+        "member_id": machine.member_id,
+        "trusted": machine.trusted,
+    })
+}
+
+/// How a machine is reached, for `pu machine list`.
+fn reached_by(machine: &Machine) -> String {
+    match (&machine.member_id, machine.trusted) {
+        (_, true) => "trusted SSH".to_string(),
+        (Some(member_id), false) => format!("mesh {member_id}"),
+        (None, false) => "not enrolled".to_string(),
+    }
+}
+
+fn run_trust(name: &str, trusted: bool, json: bool) -> Result<(), CliError> {
+    let path = paths::machines_registry_path()?;
+    let machine = machines::update(&path, |r| r.set_trusted(name, trusted)).map_err(core_error)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&machine_json(&machine))?);
+    } else if trusted {
+        println!(
+            "Trusted SSH is on for {}: --machine {} forwards its daemon socket, with full authority",
+            machine.name, machine.name
+        );
+    } else {
+        println!("Trusted SSH is off for {}", machine.name);
+    }
+    Ok(())
 }
 
 fn run_list(json: bool) -> Result<(), CliError> {
@@ -82,8 +127,19 @@ fn run_list(json: bool) -> Result<(), CliError> {
         .map(|m| m.name.len())
         .max()
         .unwrap_or(0);
+    let host_width = registry
+        .machines
+        .iter()
+        .map(|m| m.ssh_host.len())
+        .max()
+        .unwrap_or(0);
     for machine in &registry.machines {
-        println!("  {:width$}  {}", machine.name, machine.ssh_host);
+        println!(
+            "  {:width$}  {:host_width$}  {}",
+            machine.name,
+            machine.ssh_host,
+            reached_by(machine)
+        );
     }
     Ok(())
 }
@@ -95,7 +151,7 @@ fn run_add(name: &str, ssh_host: &str, json: bool) -> Result<(), CliError> {
         println!("{}", serde_json::to_string_pretty(&machine_json(&machine))?);
     } else {
         println!(
-            "Added machine {} ({}) — check it with `pu machine status {}`",
+            "Added machine {} ({}) — enrol it into the mesh with `pu mesh join --ssh {}`",
             machine.name, machine.ssh_host, machine.name
         );
     }

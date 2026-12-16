@@ -1,15 +1,5 @@
 import Foundation
 
-/// A projection of current producer facts, independent of process liveness.
-nonisolated struct AgentSignalPresentation: Equatable, Sendable {
-    let label: String
-    let eventID: String?
-    let needsAttention: Bool
-    var detail = ""
-    var accessibilityDescription: String { detail.isEmpty ? label : "\(label), \(detail)" }
-    static let unknown = Self(label: "Unknown", eventID: nil, needsAttention: false)
-}
-
 nonisolated struct AgentSignalAlertPolicy {
     nonisolated struct Agent: Sendable {
         let identity: String

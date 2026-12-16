@@ -409,7 +409,11 @@ impl Engine {
                 .iter()
                 .filter_map(|address| address.parse().ok())
                 .collect();
-            return crate::mesh::route::Candidates { direct, hub };
+            return crate::mesh::route::Candidates {
+                direct,
+                hub,
+                ssh: ssh_route_host(member_id),
+            };
         }
         let me = self
             .mesh_identity()
@@ -442,7 +446,11 @@ impl Engine {
                 hub = resolved;
             }
         }
-        crate::mesh::route::Candidates { direct, hub }
+        crate::mesh::route::Candidates {
+            direct,
+            hub,
+            ssh: ssh_route_host(member_id),
+        }
     }
 
     /// The addresses to dial `member_id` at (C23): the kept ones first, each
@@ -554,10 +562,14 @@ impl Engine {
 
     /// Whether the edge offers `pu-device/1`, and why not (ruling 26).
     pub(crate) fn mesh_device_access(&self) -> pu_core::protocol::MeshDeviceAccess {
-        let available = self.mesh_bridge.available();
+        let offered = self.mesh_bridge.serves_devices();
         pu_core::protocol::MeshDeviceAccess {
-            offered: available.is_ok(),
-            reason: available.err(),
+            offered,
+            reason: if offered {
+                None
+            } else {
+                self.mesh_bridge.available().err()
+            },
             sessions: u32::try_from(self.mesh_device_sessions.count()).unwrap_or(u32::MAX),
         }
     }
@@ -583,6 +595,8 @@ impl Engine {
         // The snapshot's pending list is read now, not trusted from the
         // last change (ruling 31).
         self.mesh_pending_changed();
+        // And the project settings it serves (MESH-PROJ.6).
+        self.project_settings_told();
         self.mesh_monitor.subscribe(self)
     }
 
@@ -869,6 +883,14 @@ impl Engine {
 
     /// Keep `listener` as this daemon's mesh listener (tests start their
     /// own on loopback).
+    /// What `start_mesh_edge` records at daemon start, without its
+    /// listener: work this computer starts on its own (the hub's project
+    /// settings push) reaches the engine.
+    #[cfg(test)]
+    pub(crate) fn set_mesh_self_for_test(self: &Arc<Self>) {
+        let _ = self.mesh_self.set(Arc::downgrade(self));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_mesh_listener_for_test(&self, listener: crate::mesh::edge::Listener) {
         *self
@@ -2047,6 +2069,27 @@ pub(crate) fn configured_hub_addresses() -> Vec<String> {
     pu_core::config::load_global_agent_settings()
         .map(|config| config.hub_addresses)
         .unwrap_or_default()
+}
+
+impl Engine {
+    /// This daemon's edge admission state, for a session that does not
+    /// arrive on the listener: a dial-back (C34) or the SSH route.
+    pub(crate) fn mesh_accepting(self: &Arc<Self>) -> Arc<crate::mesh::edge::Accepting> {
+        self_accepting(self)
+    }
+}
+
+/// The SSH host of the registered SSH machine enrolled as `member_id`: its
+/// SSH route (MESH-SSH, R14). Read on each dial, so `pu machine` and the
+/// apps' edits apply at once.
+fn ssh_route_host(member_id: &str) -> Option<String> {
+    let path = pu_core::paths::machines_registry_path().ok()?;
+    let registry = pu_core::machines::load(&path)
+        .inspect_err(|error| tracing::debug!(%error, "could not read the SSH machines"))
+        .ok()?;
+    registry
+        .find_member(member_id)
+        .map(|machine| machine.ssh_host.clone())
 }
 
 /// This daemon's listener admission state, for a dial-back (ruling 7);

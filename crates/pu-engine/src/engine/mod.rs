@@ -21,9 +21,11 @@ mod machine_home;
 mod machine_identity;
 mod mesh;
 mod mesh_devices;
+mod mesh_ssh;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard;
+mod project_settings;
 mod projects_push;
 mod pty_operations;
 mod push;
@@ -44,6 +46,7 @@ mod subscriptions;
 pub use subscriptions::WorkspaceRequest;
 mod trigger_executor;
 mod worktree_ops;
+mod worktree_relocation;
 
 #[cfg(test)]
 use session_repair::repair_session_file;
@@ -175,6 +178,9 @@ pub struct Engine {
     mesh_link: crate::mesh::link::LinkState,
     /// Every roster computer's state for Devices (C44).
     mesh_monitor: Arc<crate::mesh::monitor::Monitor>,
+    /// The hub-side project settings this computer serves, read from disk
+    /// on first use (MESH-PROJ.6).
+    project_settings: std::sync::Mutex<Option<pu_core::protocol::ProjectSettings>>,
     /// The links this computer holds while it is the hub (C35).
     mesh_hub_links: crate::mesh::link::HubLinks,
     /// The splices waiting for a dial-back (C34).
@@ -404,6 +410,11 @@ impl Engine {
     }
 
     pub fn new() -> Self {
+        // In-process tests (this crate's, and pu-cli's integration tests through
+        // the `test-support` feature) keep their worktree homes out of the user's home.
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_isolation::isolate_worktrees();
+        let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
         Self {
             machine_identity: std::sync::OnceLock::new(),
             mesh: std::sync::OnceLock::new(),
@@ -411,7 +422,9 @@ impl Engine {
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
-            mesh_device_sessions: Default::default(),
+            mesh_device_sessions: Arc::new(crate::mesh::device::DeviceSessions::telling(
+                mesh_monitor.clone(),
+            )),
             mesh_bridge: Default::default(),
             mesh_routes: Default::default(),
             #[cfg(test)]
@@ -423,7 +436,8 @@ impl Engine {
             mesh_self: std::sync::OnceLock::new(),
             mesh_changed: tokio::sync::watch::channel(0).0,
             mesh_link: Default::default(),
-            mesh_monitor: Default::default(),
+            mesh_monitor,
+            project_settings: std::sync::Mutex::new(None),
             mesh_hub_links: Default::default(),
             mesh_splices: Default::default(),
             mesh_link_task: std::sync::OnceLock::new(),
@@ -1014,6 +1028,7 @@ impl Engine {
             | Request::MeshHubSet { .. }
             | Request::MeshPresence) => self.handle_mesh(request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
+            Request::MeshJoinSsh { machine } => self.mesh_join_ssh(&machine).await,
             request @ (Request::MeshDeviceInvite
             | Request::MeshDevicePending
             | Request::MeshDeviceApprove { .. }
@@ -1044,6 +1059,12 @@ impl Engine {
                 project_root,
                 commit,
             } => self.handle_mirror_publish(&project_root, &commit).await,
+            request @ (Request::ProjectSettingsUpdate { .. }
+            | Request::MeshProjectSettingsGet
+            | Request::MeshProjectSettingsUpdate { .. }
+            | Request::MeshProjectSettingsPush { .. }) => {
+                self.handle_project_settings(principal, request).await
+            }
             // A stream the connection that sent it serves (ipc_server).
             Request::SubscribeMesh => Response::error(
                 "INVALID_ARGUMENT",
@@ -1055,6 +1076,11 @@ impl Engine {
                 message: "MeshPeerCall is relayed over a daemon connection".into(),
                 detail: None,
             },
+            // The connection that sent it becomes the edge (ipc_server).
+            Request::MeshRelay => Response::error(
+                "INVALID_ARGUMENT",
+                "MeshRelay is served over a daemon connection",
+            ),
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,
@@ -1118,12 +1144,8 @@ impl Engine {
                 self.handle_resume(&project_root, &agent_id, principal.launched_by())
                     .await
             }
-            Request::ProjectLocations {
-                project_root,
-                set_default,
-            } => {
-                self.handle_project_locations(&project_root, set_default)
-                    .await
+            Request::ProjectLocations { project_root } => {
+                self.handle_project_locations(&project_root).await
             }
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
             Request::PointGuardConversation {

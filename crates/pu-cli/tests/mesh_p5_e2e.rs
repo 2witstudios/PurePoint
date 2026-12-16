@@ -590,7 +590,7 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     assert!(said.contains("granted without --projects"), "{said}");
     let policy = a.send(json!({"type": "mesh_policy_get"})).await;
     let grants = policy["envelope"]["policy"]["grants"].as_array().unwrap();
-    let groups = ["projects", "machine_home", "push_register"];
+    let groups = ["projects", "machine_home", "push_register", "point_guard"];
     let has = |grant: &serde_json::Value, op: &str| {
         grant["ops"].as_array().unwrap().iter().any(|o| o == op)
     };
@@ -690,8 +690,8 @@ async fn given_revocation_or_leave_should_close_the_virtual_sockets() {
 }
 
 /// C49 step 3's test device: a phone's `pu-enroll/1` client, with a P-256
-/// file key standing in for the Secure Enclave (outcome A, Rev 2.8.5
-/// ruling 20). It trusts the server only as the invite says: the root in
+/// file key standing in for the Secure Enclave (outcome A by default, Rev
+/// 2.8.5 ruling 20; [`device::Device::b2_request`] for outcome B2). It trusts the server only as the invite says: the root in
 /// the chain hashes to `root_sha256`, and the member certificate chains to
 /// it for the invite's `computer`.
 mod device {
@@ -733,6 +733,21 @@ mod device {
         /// Its join request, named `name` (unchecked: the computer checks).
         pub fn request(&self, name: &str) -> SignedJoinRequest {
             self.request_as(MemberKind::Device, name)
+        }
+
+        /// Outcome B2 (ruling 34): this key as the TLS key and `se` as the
+        /// Secure Enclave key beside it, both signing.
+        pub fn b2_request(&self, se: &Device, name: &str) -> SignedJoinRequest {
+            let sign = |key: &EcdsaKeyPair, bytes: &[u8]| {
+                key.sign(&SystemRandom::new(), bytes)
+                    .map(|s| s.as_ref().to_vec())
+                    .map_err(|_| "sign")
+            };
+            MeshJoinRequest::new(MemberKind::Device, name, &self.spki, super::now())
+                .unwrap()
+                .with_secure_enclave(&se.spki)
+                .sign_b2(|bytes| sign(&self.key, bytes), |bytes| sign(&se.key, bytes))
+                .unwrap()
         }
 
         /// A join request of `kind` for this key.
@@ -1352,6 +1367,26 @@ mod phone {
             .map_err(|e| e.to_string())
     }
 
+    /// Ruling 34: B2's `device_proof` line, `key` signing this session's
+    /// exporter (`EXPORTER-pu-device-se`, 32 bytes, empty context).
+    pub fn proof(tls: &Tls, key: &ring::signature::EcdsaKeyPair) -> Vec<u8> {
+        use base64::Engine as _;
+        let exporter = tls
+            .get_ref()
+            .1
+            .export_keying_material([0u8; 32], b"EXPORTER-pu-device-se", Some(&[]))
+            .unwrap();
+        let sig = key
+            .sign(&ring::rand::SystemRandom::new(), &exporter)
+            .unwrap();
+        let sig = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "device_proof", "sig": sig})
+        )
+        .into_bytes()
+    }
+
     /// Why a dial ends: the handshake's error, or what the first read gets.
     pub async fn refusal(me: &Identity, address: &str, computer: &str, alpn: &[u8]) -> String {
         let mut tls = match dial(me, address, computer, alpn).await {
@@ -1496,8 +1531,17 @@ async fn signed(
     kind: pu_core::mesh::root::MemberKind,
     name: &str,
 ) -> (String, phone::Identity) {
+    signed_request(h, phone, phone.request_as(kind, name)).await
+}
+
+/// Sign `request` on the admin `h`, for the TLS key `phone`.
+async fn signed_request(
+    h: &Daemon,
+    phone: &device::Device,
+    request: pu_core::mesh::join::SignedJoinRequest,
+) -> (String, phone::Identity) {
     let signed = h
-        .send(json!({"type": "mesh_sign", "request": phone.request_as(kind, name)}))
+        .send(json!({"type": "mesh_sign", "request": request}))
         .await;
     let bundle = &signed["bundle"];
     let pem = |key: &str| {
@@ -1513,6 +1557,20 @@ async fn signed(
             root,
         },
     )
+}
+
+/// The next `device_sessions` list a SubscribeMesh stream sends (ruling
+/// 33), skipping the other frames.
+async fn device_sessions(stream: &mut Machine) -> Value {
+    loop {
+        let frame = stream
+            .line(Duration::from_secs(10))
+            .await
+            .expect("the mesh stream ended");
+        if frame["type"] == "device_sessions" {
+            return frame["sessions"].clone();
+        }
+    }
 }
 
 /// H's policy in force, on `on` too (applied, unless the hub link brought
@@ -1539,8 +1597,10 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let hub_address = format!("127.0.0.1:{port}");
     let mut h = Daemon::start_with("hotel", &format!("meshPort: {port}\n")).await;
     let mut a = Daemon::start_env("alpha", SETTINGS, &bridge_env()).await;
-    let (_, ids) = mesh(&h, &[&a]).await;
+    let mut b = Daemon::start_env("bravo", SETTINGS, &bridge_env()).await;
+    let (h_id, ids) = mesh(&h, &[&a, &b]).await;
     let a_id = ids[0].clone();
+    let b_id = ids[1].clone();
     let on = h
         .pu(&["mesh", "hub", "on", "--address", &hub_address])
         .await;
@@ -1549,15 +1609,25 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let (member, me) = signed(&h, &phone_key, MemberKind::Device, "phone").await;
     assert!(member.starts_with("d-"), "{member}");
     grant(&h, &member, &a_id, &["--preset", "view"]).await;
+    grant(&h, &member, &b_id, &["--preset", "view"]).await;
     sync_policy(&h, &a).await;
+    sync_policy(&h, &b).await;
     let deadline = Instant::now() + Duration::from_secs(15);
-    while a.send(json!({"type": "mesh_status"})).await["hub"]["linked"] != true {
-        assert!(Instant::now() < deadline, "A never linked");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    for (name, on) in [("A", &a), ("B", &b)] {
+        while on.send(json!({"type": "mesh_status"})).await["hub"]["linked"] != true {
+            assert!(Instant::now() < deadline, "{name} never linked");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
     let status = a.send(json!({"type": "mesh_status"})).await;
     assert_eq!(status["devices"]["offered"], true, "{status}");
-    let (_dir, _root, agent, _project) = project_with_agent(&a).await;
+    let (_dir, root, agent, _project) = project_with_agent(&a).await;
+
+    // Ruling 33: A's SubscribeMesh lists its device sessions, none yet.
+    let mut watching = Machine::connect(&a.socket).await;
+    let snapshot = watching.send(json!({"type": "subscribe_mesh"})).await;
+    assert_eq!(snapshot["type"], "snapshot", "{snapshot}");
+    assert_eq!(snapshot["device_sessions"], json!([]), "{snapshot}");
 
     // Through the hub: device_hello from A's bridge.
     let tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
@@ -1574,9 +1644,22 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let audit = a.audit();
     assert!(
         audit.contains(&format!("event=open peer={member}"))
-            && audit.contains("alpn=pu-device/1 outcome=ok via_hub="),
+            && audit.contains(&format!("alpn=pu-device/1 outcome=ok via_hub={h_id}")),
         "{audit}"
     );
+    let sessions = device_sessions(&mut watching).await;
+    assert_eq!(sessions.as_array().map(Vec::len), Some(1), "{sessions}");
+    assert_eq!(sessions[0]["member_id"], member.as_str(), "{sessions}");
+    assert_eq!(sessions[0]["via_hub"], true, "{sessions}");
+    let session = sessions[0]["session"].as_str().unwrap().to_string();
+    assert_eq!(session.len(), 32);
+    let mut later = Machine::connect(&a.socket).await;
+    let snapshot = later.send(json!({"type": "subscribe_mesh"})).await;
+    assert_eq!(
+        snapshot["device_sessions"], sessions,
+        "a new subscriber's snapshot"
+    );
+    drop(later);
 
     // View: the bridge shows what A's grants allow (it asks A), so the
     // terminal opens but a key is refused before it reaches A.
@@ -1593,6 +1676,44 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     assert_eq!(
         permissions["data"]["workspaceManagement"], false,
         "{permissions}"
+    );
+    // C46 "After joining": the device refreshes A's signed policy over
+    // its session, which it checks itself (C19).
+    assert!(
+        hello["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("policy")),
+        "{hello}"
+    );
+    ws.send(&request("g1", "policy_get", json!({}))).await;
+    let refreshed = ws.receipt("g1").await;
+    let held = a.send(json!({"type": "mesh_policy_get"})).await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(
+        refreshed["data"]["envelope"], held["envelope"],
+        "{refreshed}"
+    );
+    assert_eq!(refreshed["data"]["version"], hello["policy_version"]);
+    // C47: the device's routes come from the hub's presence, read here.
+    assert!(
+        hello["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("presence")),
+        "{hello}"
+    );
+    ws.send(&request("m1", "mesh.presence", json!({}))).await;
+    let presence = ws.receipt("m1").await;
+    assert_eq!(presence["ok"], true, "{presence}");
+    assert_eq!(presence["data"]["hub"], h_id.as_str(), "{presence}");
+    assert!(
+        presence["data"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["member_id"] == a_id.as_str()),
+        "{presence}"
     );
     ws.send(&request(
         "o1",
@@ -1634,21 +1755,80 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         a.audit()
     );
     assert_eq!(occurrences(&a, &agent, "c45-view").await, 0);
-    // A device op outside the terminals is refused by the bridge.
+    // A prompt needs Control: View's is refused by the bridge, never sent.
     ws.send(&request(
         "w1",
         "agent.prompt",
         json!({"machine": "local", "agentId": agent, "text": "c45-prompt"}),
     ))
     .await;
-    let unavailable = ws.receipt("w1").await;
-    assert_eq!(unavailable["ok"], false, "{unavailable}");
+    let prompt = ws.receipt("w1").await;
+    assert_eq!(prompt["ok"], false, "{prompt}");
     assert!(
-        unavailable["error"]
+        prompt["error"]
             .as_str()
             .unwrap_or_default()
-            .contains("isn't available"),
-        "{unavailable}"
+            .contains("permission"),
+        "{prompt}"
+    );
+    assert_eq!(occurrences(&a, &agent, "c45-prompt").await, 0);
+    // View reads Point Guard chat (`point_guard`), but the daemon's own
+    // headless bridge runs no Point Guard: it says so, and offers no
+    // `point_guard`.
+    assert!(
+        !hello["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("point_guard")),
+        "{hello}"
+    );
+    ws.send(&request("c1", "sync", json!({}))).await;
+    let chat = ws.receipt("c1").await;
+    assert_eq!(chat["ok"], false, "{chat}");
+    assert!(
+        chat["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("isn't running on this computer"),
+        "{chat}"
+    );
+    // C49 step 6, browsers: View watches a tab (`browser_attach`), so the
+    // attach reaches A bound to the session (no such tab there), but View
+    // never drives one: the bridge refuses before A.
+    ws.send(&request(
+        "b1",
+        "browser.open",
+        json!({"machine": "local", "projectId": root, "tabId": "c49-no-tab"}),
+    ))
+    .await;
+    let watched = ws.receipt("b1").await;
+    assert!(
+        !watched["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Browsers need"),
+        "{watched}"
+    );
+    until("A answers the device's browser attach", || {
+        a.audit().lines().any(|line| {
+            line.contains(&format!("peer={member}")) && line.contains("op=browser_attach")
+        })
+    })
+    .await;
+    ws.send(&request(
+        "b2",
+        "browser.navigate",
+        json!({"streamId": "c49", "url": "https://example.com"}),
+    ))
+    .await;
+    let drive = ws.receipt("b2").await;
+    assert_eq!(drive["ok"], false, "{drive}");
+    assert!(
+        drive["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("view-only"),
+        "{drive}"
     );
 
     // Control: the same keys go through.
@@ -1688,6 +1868,46 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // C49 step 6, push: Control holds no `push_register`, so the bridge
+    // refuses a registration before A; Manage's reaches A as this device's.
+    let registration = json!({"device": {
+        "label": "c49 phone",
+        "relay": "https://push.example.dev",
+        "ticket": "pt1.c49",
+        "preview_key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "previews": false,
+        "kinds": {"question": true, "permission": true, "finished": false, "error": false},
+    }});
+    ws.send(&request("u1", "push.register", registration.clone()))
+        .await;
+    let refused = ws.receipt("u1").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Push permission required"),
+        "{refused}"
+    );
+    grant(&h, &member, &a_id, &["--preset", "manage"]).await;
+    sync_policy(&h, &a).await;
+    ws.send(&request("u2", "push.register", registration)).await;
+    let registered = ws.receipt("u2").await;
+    assert_eq!(registered["ok"], true, "{registered}");
+    assert_eq!(
+        registered["data"]["device_id"],
+        format!("phone-{member}"),
+        "{registered}"
+    );
+    until("A registers the device's push", || {
+        a.audit().lines().any(|line| {
+            line.contains(&format!("peer={member}"))
+                && line.contains("op=push_register")
+                && line.contains("outcome=ok")
+        })
+    })
+    .await;
+
     let refusals = a
         .audit()
         .lines()
@@ -1719,18 +1939,44 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let refused = phone::refusal(&me, &hub_address, &a_id, b"pu-peer/1").await;
     assert!(refused.contains("BadCertificate"), "{refused}");
 
-    // Revoked: the open session ends within a second of A learning it.
+    // A session on B too, so revocation is seen to end both (C49 step 5).
+    let tls = phone::dial(&me, &hub_address, &b_id, b"pu-device/1")
+        .await
+        .expect("TLS to B through the hub");
+    let (status, on_b) = phone::upgrade(tls, &member, "").await;
+    let mut on_b = on_b.unwrap_or_else(|| panic!("{status}\n{}", b.audit()));
+    let hello = on_b.next(Duration::from_secs(15)).await.unwrap();
+    assert_eq!(hello["computer"], b_id.as_str(), "{hello}");
+
+    // Revoked: each open session ends within a second of its computer
+    // learning it.
     let revoked = h.pu(&["mesh", "revoke", &member]).await;
     assert!(revoked.status.success(), "{revoked:?}");
-    let learned = Instant::now();
-    sync_policy(&h, &a).await;
-    let ended = loop {
-        match tokio::time::timeout(Duration::from_secs(2), ws.next(Duration::from_secs(2))).await {
-            Ok(None) | Err(_) => break learned.elapsed(),
-            Ok(Some(_)) => {}
+    for (name, on, ws) in [("A", &a, &mut ws), ("B", &b, &mut on_b)] {
+        let learned = Instant::now();
+        sync_policy(&h, on).await;
+        let ended = loop {
+            match tokio::time::timeout(Duration::from_secs(2), ws.next(Duration::from_secs(2)))
+                .await
+            {
+                Ok(None) | Err(_) => break learned.elapsed(),
+                Ok(Some(_)) => {}
+            }
+        };
+        assert!(
+            ended < Duration::from_secs(1),
+            "{name} closed after {ended:?}"
+        );
+    }
+    // Lists from the sessions since (the 403 one) may come first.
+    let left = loop {
+        let sessions = device_sessions(&mut watching).await;
+        let listed = sessions.as_array().unwrap().iter();
+        if !listed.clone().any(|row| row["session"] == session.as_str()) {
+            break sessions;
         }
     };
-    assert!(ended < Duration::from_secs(1), "closed after {ended:?}");
+    assert_eq!(left, json!([]), "the revoked session left A's list");
     let refused = phone::refusal(&me, &hub_address, &a_id, b"pu-device/1").await;
     assert_ne!(refused, "data", "no session for a revoked device");
     until(
@@ -1746,5 +1992,279 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     .await;
 
     a.stop().await;
+    b.stop().await;
     h.stop().await;
+}
+
+/// Ruling 34 (outcome B2) end to end: a device whose certificate carries its
+/// Secure Enclave key reaches A through the hub by proving that key over
+/// the TLS exporter first, and is A's member by the Secure Enclave key's
+/// ID. With no proof (its `GET` first), or one its TLS key signed, A closes
+/// with nothing sent and says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_b2_device_should_prove_its_secure_enclave_key_through_the_hub() {
+    let port = free_port();
+    let hub_address = format!("127.0.0.1:{port}");
+    let mut h = Daemon::start_with("hotel", &format!("meshPort: {port}\n")).await;
+    let mut a = Daemon::start_env("alpha", SETTINGS, &bridge_env()).await;
+    let (_, ids) = mesh(&h, &[&a]).await;
+    let a_id = ids[0].clone();
+    let on = h
+        .pu(&["mesh", "hub", "on", "--address", &hub_address])
+        .await;
+    assert!(on.status.success(), "{on:?}");
+    let (tls_key, se_key) = (device::Device::new(), device::Device::new());
+    let (member, me) = signed_request(&h, &tls_key, tls_key.b2_request(&se_key, "phone")).await;
+    assert_eq!(
+        member,
+        pu_core::mesh::root::member_id_from_spki(
+            pu_core::mesh::root::MemberKind::Device,
+            &se_key.spki
+        ),
+        "the Secure Enclave key's ID"
+    );
+    let carried = pu_core::mesh::root::verify_member(&me.root, &me.cert, &me.mesh_id, now())
+        .unwrap()
+        .se_spki;
+    assert_eq!(carried.as_deref(), Some(se_key.spki.as_slice()));
+    grant(&h, &member, &a_id, &["--preset", "view"]).await;
+    sync_policy(&h, &a).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while a.send(json!({"type": "mesh_status"})).await["hub"]["linked"] != true {
+        assert!(Instant::now() < deadline, "A never linked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // The proof, then the bridge's wire: device_hello under the SE key's ID.
+    let mut tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
+        .await
+        .expect("TLS through the hub");
+    tls.write_all(&phone::proof(&tls, &se_key.key))
+        .await
+        .unwrap();
+    let (status, ws) = phone::upgrade(tls, &member, "").await;
+    let mut ws = ws.unwrap_or_else(|| panic!("{status}\n{}", a.audit()));
+    let hello = ws.next(Duration::from_secs(15)).await.unwrap();
+    assert_eq!(hello["type"], "device_hello", "{hello}");
+    assert_eq!(hello["member_id"], member.as_str());
+    let audit = a.audit();
+    assert!(
+        audit.contains(&format!("event=open peer={member}"))
+            && audit.contains("alpn=pu-device/1 outcome=ok via_hub="),
+        "{audit}"
+    );
+
+    // No proof: its GET is no proof line, and nothing comes back.
+    let tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
+        .await
+        .expect("TLS through the hub");
+    let (status, ws) = phone::upgrade(tls, &member, "").await;
+    assert!(ws.is_none() && status.is_empty(), "{status}");
+    until("A audits the missing proof", || {
+        a.audit().contains("outcome=error:proof:malformed")
+    })
+    .await;
+
+    // A proof the TLS key signed is not the Secure Enclave key's.
+    let mut tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
+        .await
+        .expect("TLS through the hub");
+    tls.write_all(&phone::proof(&tls, &tls_key.key))
+        .await
+        .unwrap();
+    let (status, ws) = phone::upgrade(tls, &member, "").await;
+    assert!(ws.is_none() && status.is_empty(), "{status}");
+    until("A audits the wrong key", || {
+        a.audit().contains("outcome=error:proof:signature")
+    })
+    .await;
+
+    drop(ws);
+    a.stop().await;
+    h.stop().await;
+}
+
+/// A's local `status` round trips, sorted: `count` samples 5 ms apart.
+async fn status_samples(a: &Daemon, root: &str, count: usize) -> Vec<Duration> {
+    let mut samples = Vec::with_capacity(count);
+    for _ in 0..count {
+        let started = Instant::now();
+        let status = a
+            .send(json!({"type": "status", "project_root": root}))
+            .await;
+        samples.push(started.elapsed());
+        assert_eq!(status["type"], "status_report", "{status}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    samples.sort();
+    samples
+}
+
+fn p99(sorted: &[Duration]) -> Duration {
+    sorted[(sorted.len() * 99).div_ceil(100) - 1]
+}
+
+/// A device session on A that got its `device_hello`.
+async fn device_session(
+    me: &phone::Identity,
+    member: &str,
+    address: &str,
+    a_id: &str,
+) -> phone::Ws {
+    let tls = phone::dial(me, address, a_id, b"pu-device/1")
+        .await
+        .expect("TLS to A");
+    let (status, ws) = phone::upgrade(tls, member, "").await;
+    let mut ws = ws.unwrap_or_else(|| panic!("{member}: {status}"));
+    let hello = ws.next(Duration::from_secs(15)).await.unwrap();
+    assert_eq!(hello["type"], "device_hello", "{hello}");
+    ws
+}
+
+/// C49 step 7 (C48): A's device caps hold at their boundaries over real
+/// daemons and the real bridge: a device's 5th session and a 17th device
+/// are closed with nothing sent and audited `PEER_BUSY`, and with 16
+/// devices on A keeping 32 requests in flight between them A's local
+/// `status` p99 stays within C15 of its own without them (the same
+/// process's baseline, MESH-ISSUE.43). Quiet and loaded samples alternate in
+/// rounds, so the host's own load (other builds) falls on both alike. The per-device in-flight cap (32) and the
+/// enrolment caps are held by the daemon's own tests (`mesh/device_tests.rs`,
+/// `ipc_server/device_tests.rs`, `mesh/enroll_tests.rs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_c48s_device_caps_should_hold_at_their_boundaries_and_keep_status_within_c15() {
+    use pu_core::mesh::root::MemberKind;
+    // Every test device dials from 127.0.0.1: C25's per-source rate (20 new
+    // sessions a minute) would refuse the 21st before any device cap.
+    let mut a = Daemon::start_env(
+        "alpha",
+        "meshPort: 0\nmeshLimits:\n  newSessionsPerMinute: 1000\n",
+        &bridge_env(),
+    )
+    .await;
+    let (a_id, _) = mesh(&a, &[]).await;
+    let address = a.listening().await;
+    let (_dir, root, _agent, _project) = project_with_agent(&a).await;
+    let mut devices = Vec::new();
+    for i in 0..17 {
+        let key = device::Device::new();
+        devices.push(signed(&a, &key, MemberKind::Device, &format!("phone{i}")).await);
+    }
+
+    // One device: 4 sessions, and its 5th is refused.
+    let (first, me) = &devices[0];
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        open.push(device_session(me, first, &address, &a_id).await);
+    }
+    assert_ne!(
+        phone::refusal(me, &address, &a_id, b"pu-device/1").await,
+        "data",
+        "closed with nothing sent"
+    );
+    until("A audits the 5th session's refusal", || {
+        a.audit()
+            .lines()
+            .any(|l| l.contains(&format!("peer={first}")) && l.contains("PEER_BUSY:sessions"))
+    })
+    .await;
+
+    // 16 devices, and the 17th is refused.
+    for (member, me) in &devices[1..16] {
+        open.push(device_session(me, member, &address, &a_id).await);
+    }
+    let (last, me) = &devices[16];
+    assert_ne!(
+        phone::refusal(me, &address, &a_id, b"pu-device/1").await,
+        "data",
+        "closed with nothing sent"
+    );
+    until("A audits the 17th device's refusal", || {
+        a.audit()
+            .lines()
+            .any(|l| l.contains(&format!("peer={last}")) && l.contains("PEER_BUSY:devices"))
+    })
+    .await;
+    let status = a.send(json!({"type": "mesh_status"})).await;
+    assert_eq!(status["devices"]["sessions"], 19, "{status}");
+
+    // Each device may see A's agents (View), so every request below does
+    // a daemon's work: health and inventory over its bound connections.
+    for (member, _) in &devices[..16] {
+        grant(&a, member, &a_id, &["--preset", "view"]).await;
+    }
+    // One session per device keeps 2 requests in flight: 32 in all.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Paused, the devices hold their next request: nothing in flight.
+    let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut load = Vec::new();
+    // `open` holds device 0's 4 sessions, then one each of devices 1–15.
+    let idle: Vec<phone::Ws> = open.drain(..3).collect();
+    let members = devices[..16].iter().map(|(member, _)| member.clone());
+    for (ws, member) in open.drain(..).zip(members) {
+        let (stop, paused, answered) = (stop.clone(), paused.clone(), answered.clone());
+        load.push(tokio::spawn(async move {
+            let mut ws = ws;
+            let mut n = 0u64;
+            let request = |n: u64| {
+                json!({"version": 1, "clientId": member, "id": format!("a{n}"), "op": "agents"})
+            };
+            ws.send(&request(n)).await;
+            ws.send(&request(n + 1)).await;
+            // Two in flight: each receipt, whichever comes first, sends the next.
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let message = ws
+                    .next(Duration::from_secs(15))
+                    .await
+                    .expect("the session ended under load");
+                if message["type"] != "receipt" {
+                    continue;
+                }
+                assert_eq!(message["ok"], true, "{message}");
+                answered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                while paused.load(std::sync::atomic::Ordering::Relaxed)
+                    && !stop.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                n += 1;
+                ws.send(&request(n + 1)).await;
+            }
+            ws
+        }));
+    }
+    assert_eq!(load.len(), 16, "one loaded session per device");
+    // Alternate rounds of 25: quiet (paused, drained), then loaded.
+    let (mut baseline, mut loaded) = (Vec::new(), Vec::new());
+    for _ in 0..8 {
+        paused.store(true, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        baseline.extend(status_samples(&a, &root, 25).await);
+        paused.store(false, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        loaded.extend(status_samples(&a, &root, 25).await);
+    }
+    baseline.sort();
+    loaded.sort();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut kept = Vec::new();
+    for task in load {
+        kept.push(task.await.unwrap());
+    }
+    let answered = answered.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!(
+        "C49 step 7: status p99 {:?} with 16 devices and 32 requests in flight ({answered} answered) vs {:?} without",
+        p99(&loaded),
+        p99(&baseline)
+    );
+    assert!(answered > 32, "the requests went on: {answered}");
+    assert!(
+        p99(&loaded) <= p99(&baseline) + Duration::from_millis(50),
+        "A's status p99 {:?} under 16 devices, {:?} without",
+        p99(&loaded),
+        p99(&baseline)
+    );
+    drop(kept);
+    drop(idle);
+    a.stop().await;
 }

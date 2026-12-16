@@ -9,8 +9,7 @@
 //! exec relay running `pu daemon proxy` on the machine (MACH-012), with the
 //! relay command chosen by a `uname -s` probe once per connection.
 //!
-//! `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`; on Windows the
-//! `ssh` found on `PATH`, normally `System32\OpenSSH\ssh.exe`), e.g. for tests.
+//! The ssh binary and options are `pu_core::ssh`'s (`PU_SSH` overrides it).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -26,9 +25,10 @@ use pu_core::ssh_failure::SshFailureCause;
 use crate::daemon_ctrl::{self, HealthProbe};
 use crate::error::CliError;
 
-pub const SSH_ENV: &str = "PU_SSH";
-#[cfg(unix)]
-const DEFAULT_SSH: &str = "/usr/bin/ssh";
+pub use pu_core::ssh::{
+    CONNECT_OPTIONS, RemoteOs, batch_args, remote_os_from_probe, ssh_destination, ssh_program,
+};
+use pu_core::ssh::{NO_CONTROL_MASTER, OS_PROBE_COMMAND, SERVER_ALIVE};
 #[cfg(unix)]
 const FORWARD_READY_TIMEOUT: Duration = Duration::from_secs(10);
 const HOME_QUERY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -58,67 +58,6 @@ pub fn remote_machine() -> Option<&'static str> {
 pub fn is_remote() -> bool {
     remote_machine().is_some()
 }
-
-pub fn ssh_program() -> OsString {
-    std::env::var_os(SSH_ENV)
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(default_ssh)
-}
-
-#[cfg(unix)]
-fn default_ssh() -> OsString {
-    DEFAULT_SSH.into()
-}
-
-/// The `ssh` on `PATH` (Win32-OpenSSH ships in `System32\OpenSSH`, which is
-/// on the default `PATH`), else that install location itself.
-#[cfg(windows)]
-fn default_ssh() -> OsString {
-    which::which("ssh").map(Into::into).unwrap_or_else(|_| {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        PathBuf::from(root)
-            .join("System32")
-            .join("OpenSSH")
-            .join("ssh.exe")
-            .into()
-    })
-}
-
-/// ssh destinations have no `host:port` form; `user@host:port` needs the
-/// `ssh://` URI form. Aliases and bare hosts pass through unchanged.
-pub fn ssh_destination(host: &str) -> String {
-    if host.starts_with("ssh://") {
-        return host.to_string();
-    }
-    match host.rsplit_once(':') {
-        Some((head, port))
-            if !head.is_empty()
-                && !head.contains(':')
-                && !port.is_empty()
-                && port.chars().all(|c| c.is_ascii_digit()) =>
-        {
-            format!("ssh://{host}")
-        }
-        _ => host.to_string(),
-    }
-}
-
-/// Keeps a user's ControlMaster config from routing a command through (or
-/// parking it on) a shared master connection.
-const NO_CONTROL_MASTER: [&str; 4] = ["-o", "ControlMaster=no", "-o", "ControlPath=none"];
-
-/// On every ssh command (MACH-017): a dial to an unreachable host fails within
-/// 10 s, and the kernel notices a dead path even when ssh's own keepalive is
-/// blocked.
-pub const CONNECT_OPTIONS: [&str; 4] = ["-o", "ConnectTimeout=10", "-o", "TCPKeepAlive=yes"];
-
-/// On every long-lived ssh command: ssh gives up after 45 s of silence.
-const SERVER_ALIVE: [&str; 4] = [
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-];
 
 #[cfg(unix)]
 pub fn home_query_args(host: &str) -> Vec<OsString> {
@@ -541,14 +480,6 @@ pub async fn start_command_args(machine: &Machine) -> Result<Vec<OsString>, CliE
     Ok(start_args(&machine.ssh_host))
 }
 
-/// What a machine's sshd runs commands under, from the `uname -s` probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(unix, allow(dead_code))]
-pub enum RemoteOs {
-    Unix,
-    Windows,
-}
-
 /// The relay on a Unix machine: the iPad's exec string (MACH-009), wrapped
 /// like the start command so `pu` resolves under any login shell.
 #[cfg_attr(unix, allow(dead_code))]
@@ -560,8 +491,6 @@ pub const WINDOWS_RELAY_COMMAND: &str = "pu daemon proxy";
 /// The start command on a Windows machine.
 #[cfg_attr(unix, allow(dead_code))]
 pub const WINDOWS_START_COMMAND: &str = "pu health";
-#[cfg_attr(unix, allow(dead_code))]
-const OS_PROBE_COMMAND: &str = "uname -s";
 /// ssh's own failure status (connection, auth, host key), as opposed to the
 /// remote command's.
 #[cfg_attr(unix, allow(dead_code))]
@@ -591,32 +520,6 @@ pub fn relay_args(host: &str, os: RemoteOs) -> Vec<OsString> {
 #[cfg_attr(unix, allow(dead_code))]
 pub fn os_probe_args(host: &str) -> Vec<OsString> {
     batch_args(host, OS_PROBE_COMMAND)
-}
-
-/// `ssh -T -o BatchMode=yes` plus the connect and no-ControlMaster options,
-/// running `command`: a short command that must never prompt.
-pub fn batch_args(host: &str, command: &str) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec!["-T".into(), "-o".into(), "BatchMode=yes".into()];
-    args.extend(CONNECT_OPTIONS.map(OsString::from));
-    args.extend(NO_CONTROL_MASTER.map(OsString::from));
-    args.extend([ssh_destination(host).into(), command.into()]);
-    args
-}
-
-/// A machine is Windows when `uname -s` fails or prints nothing (cmd.exe and
-/// PowerShell have no `uname`), or names a Windows POSIX layer (an MSYS or
-/// Cygwin `uname` on the remote `PATH` still runs under cmd.exe).
-#[cfg_attr(unix, allow(dead_code))]
-pub fn remote_os_from_probe(success: bool, stdout: &str) -> RemoteOs {
-    let name = stdout.trim().to_ascii_uppercase();
-    let windows_layer = ["MINGW", "MSYS", "CYGWIN"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix));
-    if !success || name.is_empty() || windows_layer {
-        RemoteOs::Windows
-    } else {
-        RemoteOs::Unix
-    }
 }
 
 /// `pu machine start` for a machine of kind `os`: the Unix start command, or
@@ -1369,6 +1272,8 @@ mod tests {
             id: "id".into(),
             name: "box".into(),
             ssh_host: "me@box".into(),
+            member_id: None,
+            trusted: true,
         };
         assert!(matches!(
             relay_exit_error(&machine, Some(69), "error: no daemon"),

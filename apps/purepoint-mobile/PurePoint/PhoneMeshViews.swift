@@ -1,92 +1,30 @@
 import SwiftUI
 
-// A mesh computer on the iPhone (C45; MESH-PHONE): the same agent list and terminals as the paired
-// bridge's, over this device's `pu-device/1` session, with the session's state, its key mode and
-// any newer-policy notice above them.
-
-enum MeshComputerRoute: Hashable { case agent }
-
-/// Covers the app with the chosen mesh computer's screens while one is chosen, once Devices (where
-/// it is chosen) has closed: one presentation can't start while another is dismissing.
-/// `devicesClosed` counts Devices' completed dismissals.
-struct MeshComputerCover: ViewModifier {
-    @ObservedObject var mesh: PhoneMesh
-    let devicesShown: Bool
-    let devicesClosed: Int
-    @State private var presented = false
-
-    func body(content: Content) -> some View {
-        content
-            .fullScreenCover(isPresented: $presented, onDismiss: { mesh.connection.close() }) {
-                MeshComputerScreen(mesh: mesh).preferredColorScheme(.dark)
-            }
-            .onReceive(mesh.connection.$computer) { computer in
-                if computer == nil { presented = false } else if !devicesShown { presented = true }
-            }
-            .onChange(of: devicesClosed) { _, _ in
-                if mesh.connection.computer != nil { presented = true }
-            }
-    }
-}
-
-struct MeshComputerScreen: View {
-    let mesh: PhoneMesh
-    @ObservedObject var control: AgentControlModel
-    @StateObject private var actions = WorkspaceActions()
-    @State private var path: [MeshComputerRoute] = []
-
-    init(mesh: PhoneMesh) {
-        self.mesh = mesh
-        control = mesh.agentControl
-    }
-
-    var body: some View {
-        NavigationStack(path: $path) {
-            HomeView(
-                model: control, actions: actions,
-                pointGuardStatus: "", pointGuardTone: .clear,
-                openPointGuard: {}, openAgent: openAgent,
-                openConnections: { mesh.connection.close() },
-                header: AnyView(MeshSessionHeader(connection: mesh.connection, close: { mesh.connection.close() })))
-            .navigationDestination(for: MeshComputerRoute.self) { _ in
-                AgentScreen(model: control, actions: actions, open: openAgent)
-            }
-        }
-        .tint(Theme.accentText)
-        .onChange(of: path) { previous, next in
-            if previous.last == .agent && next.last != .agent && control.selected != nil { control.closeScreen() }
-            control.setInventoryVisible(true)
-        }
-        .onAppear { control.setInventoryVisible(true); control.setInventoryForeground(true) }
-        .onDisappear { control.setInventoryVisible(false) }
-    }
-
-    private func openAgent(_ machine: AgentMachine, _ agent: ControlledAgent) {
-        control.open(machine: machine, agent: agent, context: control.contextToken)
-        guard control.selected?.machine == machine.id && control.selected?.agent == agent.id else { return }
-        if path.last != .agent { path = [.agent] }
-    }
-}
+// The iPhone's mesh (C45, C47): the open computer's session above its Point Guard and agents, and
+// Devices' membership, computers and join.
 
 /// The session's computer, state, route and key mode, and the policy notice when there is one.
-private struct MeshSessionHeader: View {
+struct MeshSessionHeader: View {
     @ObservedObject var connection: MeshDeviceConnection
-    let close: () -> Void
+    /// Opens Devices, where a computer is chosen.
+    let openDevices: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Button(action: close) {
-                    Image(systemName: "chevron.left").font(.body.weight(.semibold)).frame(width: 32, height: 44)
-                }.buttonStyle(.plain).accessibilityLabel("Close mesh computer")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(connection.computer?.name ?? "Computer").font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                    HStack(spacing: 5) {
-                        StatusDot(color: tone, size: 6)
-                        Text(statusText).lineLimit(2)
-                    }.font(.caption).foregroundStyle(Theme.muted)
-                }
-                Spacer()
+                Button(action: openDevices) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "desktopcomputer").font(.body).foregroundStyle(Theme.muted).frame(width: 28).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(connection.computer?.name ?? "No computer open").font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                            HStack(spacing: 5) {
+                                StatusDot(color: MeshSessionCopy.tone(connection.status), size: 6)
+                                Text(MeshSessionCopy.status(connection)).lineLimit(2)
+                            }.font(.caption).foregroundStyle(Theme.muted)
+                        }
+                        Spacer()
+                    }.contentShape(Rectangle()).frame(minHeight: 44)
+                }.buttonStyle(.plain).accessibilityHint("Open Devices").accessibilityIdentifier("mesh-session-header")
                 if let mode = connection.membership.membership?.keyMode {
                     Text("Key \(mode.code)")
                         .font(.system(.caption, design: .monospaced).weight(.bold))
@@ -97,7 +35,7 @@ private struct MeshSessionHeader: View {
                 }
             }
             if case .failed = connection.status {
-                Button("Try again") { connection.retry() }.font(.subheadline.weight(.semibold)).padding(.leading, 42)
+                Button("Try again") { connection.retry() }.font(.subheadline.weight(.semibold)).padding(.leading, 38)
             }
             if let notice = connection.policyNotice {
                 MeshPolicyNoticeView(notice: notice)
@@ -106,17 +44,21 @@ private struct MeshSessionHeader: View {
         }.padding(.horizontal, 4).padding(.top, 4)
     }
 
-    private var statusText: String {
+}
+
+/// How the device session reads on the iPhone's screens.
+enum MeshSessionCopy {
+    @MainActor static func status(_ connection: MeshDeviceConnection) -> String {
         switch connection.status {
-        case .idle: "Not connected"
+        case .idle: connection.computer == nil ? "Open a computer in Devices" : "Not connected"
         case .connecting: "Connecting over the mesh…"
         case .connected: connection.route.map { "Connected via \($0)" } ?? "Connected"
         case let .failed(message): message
         }
     }
 
-    private var tone: Color {
-        switch connection.status {
+    static func tone(_ status: MeshDeviceConnection.Status) -> Color {
+        switch status {
         case .connected: Theme.online
         case .connecting: Color(hex: 0xFF9F0A)
         case .idle, .failed: Color(uiColor: .tertiaryLabel)
@@ -130,7 +72,7 @@ struct PhoneMeshSections: View {
     @ObservedObject var membership: MeshMembershipModel
     let showJoin: () -> Void
 
-    init(mesh: PhoneMesh, showJoin: @escaping () -> Void) {
+    init(mesh: DeviceMesh, showJoin: @escaping () -> Void) {
         connection = mesh.connection
         membership = mesh.membership
         self.showJoin = showJoin
@@ -181,4 +123,23 @@ struct PhoneMeshSections: View {
 struct MeshJoinTarget: Identifiable {
     let id = UUID()
     let invite: MeshInvite?
+}
+
+/// The device session drives the Point Guard chat beside the agent model (C47).
+extension ChatModel: DeviceSessionClient {
+    func sessionOpened(_ link: DeviceSessionLink) {
+        open(host: link.host, clientId: link.memberID, pointGuard: link.features.contains(DeviceFeature.pointGuard), request: link.request)
+    }
+    func sessionEnded(host: String) { end(host: host) }
+    func sessionEvent(_ bytes: Data) { receive(event: bytes) }
+
+    /// The connection's state as the chat shows it.
+    func show(_ status: MeshDeviceConnection.Status, computer: MeshComputer?) {
+        switch status {
+        case .idle: show(.none, computer: computer?.name)
+        case .connecting: show(.connecting, computer: computer?.name)
+        case .connected: show(.open, computer: computer?.name)
+        case let .failed(message): show(.failed(message), computer: computer?.name)
+        }
+    }
 }

@@ -3,6 +3,8 @@ use tempfile::TempDir;
 
 use crate::engine::Engine;
 
+pub(crate) use crate::test_isolation::isolate_worktrees;
+
 /// Shared test helper: initialise a project and spawn a root agent.
 /// Returns (engine, agent_id, _tmp).
 pub(crate) async fn init_and_spawn() -> (Engine, String, TempDir) {
@@ -429,6 +431,7 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
             mesh_id: "x-test".into(),
             serial: "00".into(),
             spki: Vec::new(),
+            se_spki: None,
             expires_at: i64::MAX,
         },
         project: None,
