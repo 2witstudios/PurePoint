@@ -353,7 +353,7 @@ async fn given_a_bound_request_answered_with_an_error_should_audit_that_error() 
 async fn given_a_session_ending_mid_line_should_finish_the_line_before_revoked() {
     use tokio::io::AsyncReadExt as _;
     let (server, client) = pair().await;
-    let (_read, write) = server.into_conn();
+    let (server_read, write) = server.into_conn();
     let mut writer = write.into_device();
     writer
         .write_all(b"{\"type\":\"output\",\"data\":\"cut")
@@ -361,11 +361,20 @@ async fn given_a_session_ending_mid_line_should_finish_the_line_before_revoked()
         .unwrap();
 
     device::close(&mut writer, REVOKED).await;
+    // The session ends whole. On Windows a named pipe's halves share one
+    // handle, so the client sees the end only once both are gone.
     drop(writer);
+    drop(server_read);
 
     let (mut read, _write) = client.into_conn();
     let mut text = String::new();
-    read.read_to_string(&mut text).await.unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        read.read_to_string(&mut text),
+    )
+    .await
+    .expect("the client sees the session end")
+    .unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2, "{text}");
     assert_eq!(lines[0], r#"{"type":"output","data":"cut"#);
