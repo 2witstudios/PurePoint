@@ -67,6 +67,8 @@ export function machineDeviceStatus(state: MachineConnectionState): string {
     case 'connecting':
       return 'Connecting…';
     case 'offline':
+      // An untrusted SSH machine outside the mesh says so ("Not in the mesh"), as the sidebar does.
+      if (state.label !== undefined) return state.label;
       return state.waitingForNetwork === true ? 'Waiting for a network' : 'Offline';
     case 'disconnected':
       return 'Not connected';

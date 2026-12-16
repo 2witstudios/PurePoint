@@ -172,8 +172,6 @@ export interface MachineState {
    * or absent while unknown. Open at… is offered only from protocol 24 (C5 Rev 2.1, C7).
    */
   readonly daemonProtocol?: number | null;
-  /** The `machine_id` its daemon last reported (the merge rule, decision R14); null while unknown. */
-  readonly daemonMachineId?: string | null;
   discoverHome?(): Promise<ProjectState>;
   addGitProject?(root: string, scope: string): Promise<void>;
   /** The machine's daemon, through the backend's ssh relay. */
@@ -209,6 +207,8 @@ export interface MachineDirectory {
   load(): Promise<Machine[]>;
   add(name: string, sshHost: string, id?: string): Promise<Machine>;
   remove(id: string): Promise<void>;
+  /** Turn trusted SSH on or off (D-H5): only a trusted machine is relayed over SSH. */
+  setTrusted(id: string, trusted: boolean): Promise<Machine>;
   isUserDisconnected(id: string): boolean;
   makeState(machine: Machine, appState: AppState): MachineState;
   /** Watch the registry file; returns the stop function. */
@@ -1572,6 +1572,22 @@ export class AppState implements ProjectStateOwner {
     this.store.setState({ machines: [...this.machines, state] });
     state.connect();
     return state;
+  }
+
+  /**
+   * Trusted SSH on or off (MESH-SSH, D-H5): the registry keeps it, and the machine reconnects
+   * (relayed over SSH when trusted; otherwise only as its mesh computer).
+   */
+  async setMachineTrusted(state: MachineState, trusted: boolean): Promise<void> {
+    const directory = this.machineDirectory;
+    if (directory === null) return;
+    try {
+      state.update(await directory.setTrusted(state.machine.id, trusted));
+    } catch (error) {
+      this.showError(
+        `Could not ${trusted ? 'trust' : 'stop trusting'} ${state.machine.name} for SSH: ${errorMessage(error)}`,
+      );
+    }
   }
 
   /** Forget a machine: its forward closes and it leaves the registry; its daemon is untouched. */

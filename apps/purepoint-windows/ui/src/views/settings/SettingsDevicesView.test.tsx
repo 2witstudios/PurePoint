@@ -240,8 +240,9 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     },
   } as Response;
 
-  function meshMachine(id: string, name: string, daemonMachineId: string | null): MachineState {
-    return { ...machine(id, name, 'jono@' + name), daemonMachineId };
+  function meshMachine(id: string, name: string, memberId: string | null): MachineState {
+    const base = machine(id, name, 'jono@' + name);
+    return { ...base, machine: { ...base.machine, memberId } };
   }
 
   it('given the roster and the stream, should list every computer with its state, once', async () => {
@@ -295,6 +296,104 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     expect(screen.queryByTestId('devices-computer-ssh-studio')).toBeNull();
     expect(screen.getByTestId('devices-computer-ssh-other')).toHaveTextContent('other-box');
     expect(screen.getByTestId('devices-mesh-device-d-phone')).toHaveTextContent('phone:d-phone');
+  });
+
+  it('given an admin and an SSH machine not in the mesh, should enrol it and show the progress, then success (MESH-SSH)', async () => {
+    let finish: (response: Response) => void = () => {};
+    const mesh = meshFollower(ROSTER, (request) =>
+      request.type === 'mesh_join_ssh'
+        ? new Promise<Response>((resolve) => {
+            finish = resolve;
+          })
+        : Promise.resolve({ type: 'ok' } as Response),
+    );
+    const { app } = await renderDevices(READY, [], {
+      mesh: mesh.follower,
+      machines: [meshMachine('ssh-other', 'other-box', null)],
+    });
+    const reload = vi.spyOn(app, 'reloadMachines').mockResolvedValue(undefined);
+    const enrol = await screen.findByTestId('devices-enrol-ssh-other');
+    fireEvent.click(enrol);
+    expect(mesh.request).toHaveBeenCalledWith({ type: 'mesh_join_ssh', machine: 'other-box' });
+    expect(screen.getByTestId('devices-enrol-progress-ssh-other')).toHaveTextContent(
+      'Enrolling other-box into the mesh over SSH…',
+    );
+    expect(enrol).toBeDisabled();
+    await act(async () => {
+      finish({ type: 'mesh_enrolled', machine: 'other-box', member_id: 'm-other', name: 'other' });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('devices-enrol-done-ssh-other')).toHaveTextContent(
+        'other-box joined the mesh.',
+      );
+    });
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('given the enrolment is refused, should show why', async () => {
+    const mesh = meshFollower(ROSTER, (request) =>
+      Promise.resolve(
+        (request.type === 'mesh_join_ssh'
+          ? {
+              type: 'error',
+              code: 'MESH_JOIN_FAILED',
+              message: 'machine other-box: already in a mesh',
+            }
+          : { type: 'ok' }) as Response,
+      ),
+    );
+    await renderDevices(READY, [], {
+      mesh: mesh.follower,
+      machines: [meshMachine('ssh-other', 'other-box', null)],
+    });
+    fireEvent.click(await screen.findByTestId('devices-enrol-ssh-other'));
+    await waitFor(() => {
+      expect(screen.getByTestId('devices-enrol-error-ssh-other')).toHaveTextContent(
+        'already in a mesh',
+      );
+    });
+    expect(screen.queryByTestId('devices-enrol-done-ssh-other')).toBeNull();
+  });
+
+  it('given this computer is not a mesh admin, should not offer Enrol…', async () => {
+    // This computer is the roster's studio, not an admin.
+    const notAdmin = {
+      ...ROSTER,
+      mesh: { ...(ROSTER as { mesh: object }).mesh, member_id: 'm-studio', admin: false },
+    } as Response;
+    const mesh = meshFollower(notAdmin);
+    await renderDevices(READY, [], {
+      mesh: mesh.follower,
+      machines: [meshMachine('ssh-other', 'other-box', null)],
+    });
+    await screen.findByTestId('devices-mesh-not-admin');
+    expect(screen.getByTestId('devices-computer-ssh-other')).toBeVisible();
+    expect(screen.queryByTestId('devices-enrol-ssh-other')).toBeNull();
+  });
+
+  it('given Trusted SSH is switched, should save it for that machine, here and on its mesh computer (D-H5)', async () => {
+    const mesh = meshFollower(ROSTER);
+    const { app } = await renderDevices(READY, [], {
+      mesh: mesh.follower,
+      machines: [
+        meshMachine('ssh-other', 'other-box', null),
+        meshMachine('ssh-studio', 'studio-ssh', 'm-studio'),
+      ],
+    });
+    const trust = vi.spyOn(app, 'setMachineTrusted').mockResolvedValue(undefined);
+    const other = await screen.findByTestId('devices-trusted-ssh-other');
+    expect(other).toHaveTextContent(
+      'Reach it by forwarding its daemon over SSH, with full authority (no mesh grants apply).',
+    );
+    fireEvent.click(within(other).getByRole('switch', { name: 'Trusted SSH' }));
+    expect(trust.mock.lastCall?.[0].machine.id).toBe('ssh-other');
+    expect(trust.mock.lastCall?.[1]).toBe(true);
+    // The merged entry's switch sits on its mesh computer's row.
+    const studio = await screen.findByTestId('devices-mesh-computer-m-studio');
+    fireEvent.click(within(studio).getByRole('switch', { name: 'Trusted SSH (studio-ssh)' }));
+    expect(trust.mock.lastCall?.[0].machine.id).toBe('ssh-studio');
+    expect(trust.mock.lastCall?.[1]).toBe(true);
   });
 
   it('given the mesh stream drops, should clear the states and wait for the daemon', async () => {

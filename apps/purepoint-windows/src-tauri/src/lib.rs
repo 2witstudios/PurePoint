@@ -143,6 +143,8 @@ pub fn run() {
             daemon::daemon_status,
             daemon::machine::machines_load,
             daemon::machine::machines_add,
+            daemon::machine::machines_set_trusted,
+            daemon::machine::machines_set_member,
             daemon::machine::machines_remove,
             daemon::machine::machines_ssh_config,
             daemon::machine::machine_request,

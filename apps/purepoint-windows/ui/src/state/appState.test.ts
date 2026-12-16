@@ -587,6 +587,14 @@ describe('AppState machines', () => {
       load: () => Promise.resolve([...machines]),
       add: (name, sshHost, id) => Promise.resolve({ id: id ?? 'new', name, sshHost }),
       remove: () => Promise.resolve(),
+      setTrusted: (id, trusted) => {
+        const index = machines.findIndex((machine) => machine.id === id);
+        const machine = machines[index];
+        if (machine === undefined) return Promise.reject(new Error(`no machine ${id}`));
+        const next = { ...machine, trusted };
+        machines.splice(index, 1, next);
+        return Promise.resolve(next);
+      },
       isUserDisconnected: (id) => id === 'off',
       makeState: (machine) => {
         const record = { connected: 0, disconnected: 0, machine, pushes: [] as ProjectsChanged[] };
@@ -654,6 +662,38 @@ describe('AppState machines', () => {
     expect(app.machines.map((m) => m.machine.name)).toEqual(['Renamed']);
     expect(states[1]?.disconnected).toBe(1);
     expect(app.machineSnapshots()[0]?.name).toBe('Renamed');
+  });
+
+  it('given trusted SSH turned on, should save it and update that machine (D-H5)', async () => {
+    const machines: Machine[] = [{ id: 'm1', name: 'Box', sshHost: 'box' }];
+    const { directory, states } = fakeDirectory(machines);
+    const app = new AppState({
+      machines: directory,
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    await app.loadMachines();
+    const [box] = app.machines;
+    if (box === undefined) throw new Error('no machine');
+    await app.setMachineTrusted(box, true);
+    expect(machines[0]?.trusted).toBe(true);
+    expect(states[0]?.machine.trusted).toBe(true);
+    expect(app.store.getState().toast).toBeNull();
+  });
+
+  it('given trusted SSH cannot be saved, should say so and leave the machine as it was', async () => {
+    const { directory, states } = fakeDirectory([{ id: 'm1', name: 'Box', sshHost: 'box' }]);
+    const app = new AppState({
+      machines: { ...directory, setTrusted: () => Promise.reject(new Error('registry locked')) },
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    await app.loadMachines();
+    const [box] = app.machines;
+    if (box === undefined) throw new Error('no machine');
+    await app.setMachineTrusted(box, true);
+    expect(states[0]?.machine.trusted).toBeUndefined();
+    expect(app.store.getState().toast).toBe('Could not trust Box for SSH: registry locked');
   });
 
   it("hands a computer's projects push to that computer, not to this PC (C16)", async () => {
@@ -1123,6 +1163,7 @@ describe('AppState pinned project rows and Local health (#449)', () => {
         load: () => Promise.resolve([...machines]),
         add: (name, sshHost, id) => Promise.resolve({ id: id ?? 'new', name, sshHost }),
         remove: () => Promise.resolve(),
+        setTrusted: () => Promise.reject(new Error('unused')),
         isUserDisconnected: () => true,
         makeState: (machine) => liveMachine(machine, []).state,
         retainSnapshots: (ids) => retained.push([...ids]),

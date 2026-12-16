@@ -37,7 +37,6 @@ function studio(): MachineState {
   const machine = {
     machine: { id: 'm-studio', name: 'Studio', sshHost: '', kind: 'mesh' },
     projects: [],
-    daemonMachineId: null,
     actionError: 'Not allowed on Studio. inventory needs a grant from an admin.',
     actionRefusal: REFUSAL,
     snapshot: () => ({

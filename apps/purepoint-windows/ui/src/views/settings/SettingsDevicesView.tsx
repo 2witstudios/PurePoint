@@ -247,20 +247,29 @@ export function SettingsDevicesView({
             id: machine.machine.id,
             name: machine.machine.name,
             host: machine.machine.sshHost,
-            machineId: machine.daemonMachineId ?? null,
+            machineId: machine.machine.memberId ?? null,
           })),
           // Legacy LANP phones are listed under Phones & tablets, from Point Guard.
           lanpPhones: [],
           entries: meshState.entries,
         });
   const nowSeconds = now();
+  // Enrol… (MESH-SSH): the machine joins the mesh, then the registry (now naming its member) is
+  // read again, so it merges into its mesh computer row. A refusal reads as the admin actions'.
+  const enrolSsh = async (machine: MachineState): Promise<string | null> => {
+    const name = machine.machine.name;
+    const result = await mesh.enrolSsh(name);
+    if (!('memberId' in result)) return refusalMessage(result, name, mesh.roster);
+    await app.reloadMachines();
+    return null;
+  };
   // SSH machines that are a listed mesh computer (R14): shown as it, each still removable there.
   const mergedSsh = (memberId: string | null): MachineState[] =>
     meshCatalog === null || memberId === null
       ? []
       : sshMachines.filter(
           (machine) =>
-            machine.daemonMachineId?.toLowerCase() === memberId.toLowerCase() &&
+            machine.machine.memberId?.toLowerCase() === memberId.toLowerCase() &&
             !meshCatalog.computers.some(
               (row) => row.source === 'ssh' && row.id === machine.machine.id,
             ),
@@ -351,6 +360,8 @@ export function SettingsDevicesView({
               entry={entry}
               machine={machines.find((machine) => machine.machine.id === entry.id)}
               onRemove={setRemoving}
+              app={app}
+              enrol={admin ? enrolSsh : null}
             />
           ) : null,
         )}
@@ -362,6 +373,7 @@ export function SettingsDevicesView({
               nowSeconds={nowSeconds}
               merged={mergedSsh(row.memberId)}
               onRemove={setRemoving}
+              app={app}
               admin={memberAdmin(row.memberId, row.name)}
             />
           ) : null,
@@ -642,13 +654,15 @@ function MeshComputerRowView({
   nowSeconds,
   merged,
   onRemove,
+  app,
   admin,
 }: {
   row: MeshComputerRow;
   nowSeconds: number;
-  /** SSH machines that are this computer (R14): each can still be removed here. */
+  /** SSH machines that are this computer (R14): each can still be removed or trusted here. */
   merged: readonly MachineState[];
   onRemove: (machine: MachineState) => void;
+  app: AppState;
   /** The admin actions, on an admin computer. */
   admin: ReactNode;
 }) {
@@ -698,6 +712,14 @@ function MeshComputerRowView({
           </button>
         ))}
       </div>
+      {merged.map((machine) => (
+        <TrustedSshToggle
+          key={machine.machine.id}
+          app={app}
+          machine={machine}
+          label={`Trusted SSH (${machine.machine.name})`}
+        />
+      ))}
       {admin}
     </div>
   );
@@ -753,21 +775,95 @@ function MeshDeviceRowView({
   );
 }
 
+/** The caption under Trusted SSH: what turning it on gives the machine. */
+export const TRUSTED_SSH_CAPTION =
+  'Reach it by forwarding its daemon over SSH, with full authority (no mesh grants apply).';
+
+/** Enrol…'s progress and outcome, under an SSH machine's row. */
+type EnrolState =
+  | { kind: 'idle' }
+  | { kind: 'enrolling' }
+  | { kind: 'enrolled' }
+  | { kind: 'failed'; message: string };
+
+/** Trusted SSH (MESH-SSH, D-H5) for one SSH machine: the switch and what it means. */
+function TrustedSshToggle({
+  app,
+  machine,
+  label = 'Trusted SSH',
+}: {
+  app: AppState;
+  machine: MachineState;
+  label?: string;
+}) {
+  const [saving, setSaving] = useState(false);
+  return (
+    <div data-testid={`devices-trusted-${machine.machine.id}`}>
+      <SettingsToggle
+        label={label}
+        checked={machine.machine.trusted === true}
+        disabled={saving}
+        onChange={(trusted) => {
+          setSaving(true);
+          void app.setMachineTrusted(machine, trusted).finally(() => {
+            setSaving(false);
+          });
+        }}
+      />
+      <SettingsCaption>{TRUSTED_SSH_CAPTION}</SettingsCaption>
+    </div>
+  );
+}
+
 function SshComputerRow({
   entry,
   machine,
   onRemove,
+  app,
+  enrol,
 }: {
   entry: DeviceEntry;
   machine: MachineState | undefined;
   onRemove: (machine: MachineState) => void;
+  app: AppState;
+  /** Enrol… into the mesh; null when this computer is not a mesh admin. Resolves to the error, or null. */
+  enrol: ((machine: MachineState) => Promise<string | null>) | null;
 }) {
+  const [enrolState, setEnrolState] = useState<EnrolState>({ kind: 'idle' });
   if (machine === undefined) return null;
+  const name = machine.machine.name;
   return (
     <div className="devices-row" data-testid={`devices-computer-${entry.id}`}>
       <div className="settings-row devices-row-top">
         <DeviceRowLabel entry={entry} caption={machineDeviceStatus(machine.snapshot().state)} />
         <span className="settings-spacer" />
+        {enrol !== null && (
+          <button
+            type="button"
+            className="settings-button"
+            data-testid={`devices-enrol-${entry.id}`}
+            disabled={enrolState.kind === 'enrolling'}
+            title={`Sign ${name} into the mesh over SSH`}
+            onClick={() => {
+              setEnrolState({ kind: 'enrolling' });
+              void enrol(machine).then(
+                (error) => {
+                  setEnrolState(
+                    error === null ? { kind: 'enrolled' } : { kind: 'failed', message: error },
+                  );
+                },
+                (error: unknown) => {
+                  setEnrolState({
+                    kind: 'failed',
+                    message: error instanceof Error ? error.message : String(error),
+                  });
+                },
+              );
+            }}
+          >
+            {enrolState.kind === 'enrolling' ? 'Enrolling…' : 'Enrol…'}
+          </button>
+        )}
         <button
           type="button"
           className="settings-button settings-button-destructive"
@@ -778,6 +874,22 @@ function SshComputerRow({
           Remove…
         </button>
       </div>
+      {enrolState.kind === 'enrolling' && (
+        <p className="settings-caption" data-testid={`devices-enrol-progress-${entry.id}`}>
+          Enrolling {name} into the mesh over SSH…
+        </p>
+      )}
+      {enrolState.kind === 'enrolled' && (
+        <p className="settings-caption" data-testid={`devices-enrol-done-${entry.id}`}>
+          {name} joined the mesh.
+        </p>
+      )}
+      {enrolState.kind === 'failed' && (
+        <p className="settings-error" role="alert" data-testid={`devices-enrol-error-${entry.id}`}>
+          {enrolState.message}
+        </p>
+      )}
+      <TrustedSshToggle app={app} machine={machine} />
     </div>
   );
 }

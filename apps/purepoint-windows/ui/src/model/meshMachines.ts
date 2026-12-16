@@ -105,17 +105,12 @@ export function mergeMachineLists(
 }
 
 /** What the merge rule needs of a machine. */
-export interface MergeCandidate {
-  readonly id: string;
-  readonly kind?: Machine['kind'];
-  /** The `Health.machine_id` its daemon last answered; null when not known. */
-  readonly daemonMachineId: string | null;
-}
+export type MergeCandidate = Pick<Machine, 'id' | 'kind' | 'memberId'>;
 
 /**
- * SSH machines that are a listed mesh computer (decision R14): their daemon answered with that
- * member's ID. The mesh endpoint is used, so the SSH entry is hidden while the mesh computer is
- * listed; its connection stays until MESH-SSH decides about "trusted SSH".
+ * SSH machines that are a listed mesh computer (decision R14): the registry names that member as
+ * the one the machine is (enrolled with `pu mesh join --ssh`, or its trusted daemon reported it).
+ * The mesh endpoint is used, so the SSH entry is hidden while the mesh computer is listed.
  */
 export function sshMachinesMergedIntoMesh(machines: readonly MergeCandidate[]): Set<string> {
   const mesh = new Set(
@@ -126,8 +121,8 @@ export function sshMachinesMergedIntoMesh(machines: readonly MergeCandidate[]): 
       .filter(
         (machine) =>
           machine.kind !== 'mesh' &&
-          machine.daemonMachineId !== null &&
-          mesh.has(machine.daemonMachineId.toLowerCase()),
+          machine.memberId != null &&
+          mesh.has(machine.memberId.toLowerCase()),
       )
       .map((machine) => machine.id),
   );
@@ -135,8 +130,7 @@ export function sshMachinesMergedIntoMesh(machines: readonly MergeCandidate[]): 
 
 /** What the sidebar's machine selector needs of a machine state. */
 export interface SidebarMachineCandidate {
-  readonly machine: Pick<Machine, 'id' | 'kind'>;
-  readonly daemonMachineId?: string | null;
+  readonly machine: MergeCandidate;
 }
 
 /**
@@ -144,13 +138,7 @@ export interface SidebarMachineCandidate {
  * but an SSH machine merged into a listed mesh computer (R14), which shows once, as that computer.
  */
 export function sidebarMachines<T extends SidebarMachineCandidate>(machines: readonly T[]): T[] {
-  const merged = sshMachinesMergedIntoMesh(
-    machines.map((machine) => ({
-      id: machine.machine.id,
-      ...(machine.machine.kind === undefined ? {} : { kind: machine.machine.kind }),
-      daemonMachineId: machine.daemonMachineId ?? null,
-    })),
-  );
+  const merged = sshMachinesMergedIntoMesh(machines.map((machine) => machine.machine));
   return machines.filter((machine) => !merged.has(machine.machine.id));
 }
 

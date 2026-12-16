@@ -1082,15 +1082,9 @@ describe('Sidebar location filter', () => {
 
   it('given an SSH machine merged into a mesh computer, should list the computer once (R14)', () => {
     const app = makeTestApp();
-    const fakeMachine = (
-      id: string,
-      name: string,
-      kind: 'ssh' | 'mesh',
-      daemonMachineId: string | null,
-    ) =>
+    const fakeMachine = (id: string, name: string, kind: 'ssh' | 'mesh', memberId: string | null) =>
       ({
-        machine: { id, name, sshHost: kind === 'mesh' ? '' : name, kind },
-        daemonMachineId,
+        machine: { id, name, sshHost: kind === 'mesh' ? '' : name, kind, memberId },
         projects: [],
         snapshot: () => ({
           id,

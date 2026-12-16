@@ -105,18 +105,19 @@ describe('mesh computers as machines (C41)', () => {
 });
 
 describe('one computer, two ways in (R14)', () => {
-  it('given an SSH machine whose daemon is a listed mesh computer, should merge it into that one', () => {
+  it('given an SSH machine the registry names as a listed mesh computer, should merge it into that one', () => {
     const merged = sshMachinesMergedIntoMesh([
-      { id: 'ssh-1', daemonMachineId: 'M-STUDIO' },
-      { id: 'ssh-2', daemonMachineId: 'm-elsewhere' },
-      { id: 'ssh-3', daemonMachineId: null },
-      { id: 'm-studio', kind: 'mesh', daemonMachineId: null },
+      { id: 'ssh-1', memberId: 'M-STUDIO' },
+      { id: 'ssh-2', memberId: 'm-elsewhere' },
+      { id: 'ssh-3', memberId: null },
+      { id: 'ssh-4' },
+      { id: 'm-studio', kind: 'mesh' },
     ]);
     expect([...merged]).toEqual(['ssh-1']);
   });
 
   it('given no listed mesh computer, should merge nothing', () => {
-    expect(sshMachinesMergedIntoMesh([{ id: 'ssh-1', daemonMachineId: 'm-studio' }]).size).toBe(0);
+    expect(sshMachinesMergedIntoMesh([{ id: 'ssh-1', memberId: 'm-studio' }]).size).toBe(0);
   });
 });
 
