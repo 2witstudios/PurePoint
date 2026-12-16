@@ -1,15 +1,42 @@
 import Foundation
+import Testing
+@testable import PurePoint
 
-@main struct ChannelStateCheck {
-    @MainActor static func main() async throws {
-        let fixture = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
-        guard case .channelHistory(let decoded) = try JSONDecoder().decode(DaemonResponse.self, from: fixture) else { fatalError("wire response") }
-        precondition(decoded.oldestSequence == 7 && decoded.messages.count == 2 && decoded.selfAuthorId == "human:501")
-        for request in [DaemonRequest.channelRead(projectRoot: "/project", before: 7, parentId: "parent"), .channelSend(projectRoot: "/project", text: "hello\nworld"), .channelEdit(projectRoot: "/project", messageId: "m", text: "edit"), .channelReact(projectRoot: "/project", messageId: "m", active: true)] {
-            let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as! [String: Any]
-            precondition(json["project_root"] as? String == "/project")
-            precondition((json["type"] as? String)?.hasPrefix("channel_") == true)
+/// ChannelState and the channel wire against the shared fixture
+/// (docs/reference/fixtures/channel-history.json, which Windows' channelModel tests load too):
+/// old-history refresh, parent cursors, thread search isolation, unread catch-up, durable
+/// draft/read state, an uncertain send that keeps its draft and never replays, and a reply
+/// that keeps the newly selected thread's draft.
+@MainActor struct ChannelStateTests {
+    struct UnexpectedRequest: Error {}
+
+    static let fixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // purepoint-macosTests
+        .deletingLastPathComponent()  // purepoint-macos
+        .deletingLastPathComponent()  // apps
+        .deletingLastPathComponent()  // repository root
+        .appendingPathComponent("docs/reference/fixtures/channel-history.json")
+
+    @Test func sharedFixtureDecodesAndChannelRequestsNameTheProject() throws {
+        let response = try JSONDecoder().decode(DaemonResponse.self, from: Data(contentsOf: Self.fixture))
+        guard case .channelHistory(let decoded) = response else {
+            Issue.record("the fixture is not a channel_history response")
+            return
         }
+        #expect(decoded.oldestSequence == 7 && decoded.messages.count == 2 && decoded.selfAuthorId == "human:501")
+        for request in [
+            DaemonRequest.channelRead(projectRoot: "/project", before: 7, parentId: "parent"),
+            .channelSend(projectRoot: "/project", text: "hello\nworld"),
+            .channelEdit(projectRoot: "/project", messageId: "m", text: "edit"),
+            .channelReact(projectRoot: "/project", messageId: "m", active: true),
+        ] {
+            let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+            #expect(json["project_root"] as? String == "/project")
+            #expect((json["type"] as? String)?.hasPrefix("channel_") == true)
+        }
+    }
+
+    @Test func historyThreadsDraftsAndUncertainSends() async throws {
         let suite = "channel-check.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -25,7 +52,7 @@ import Foundation
             switch request {
             case .channelRead(_, let after, let before, _, let query, let parent, let known):
                 if parent != nil {
-                    precondition(query == nil, "thread must not inherit search")
+                    #expect(query == nil, "thread must not inherit search")
                     return .channelHistory(ChannelHistory(messages: [message(1), message(250, parent: "m1")], revision: revision, latestSequence: 250, hasMore: false, oldestSequence: 250, unchanged: false, selfAuthorId: "human:501", replyCounts: ["m1": 1]))
                 }
                 if let after {
@@ -39,28 +66,28 @@ import Foundation
             case .channelSend:
                 sends += 1
                 throw NSError(domain: "unconfirmed", code: 1)
-            default: fatalError("unexpected request")
+            default: throw UnexpectedRequest()
             }
         }
         state.draft = "keep this draft"
-        precondition(ChannelState(projectRoot: "/project", defaults: defaults).draft == "keep this draft")
+        #expect(ChannelState(projectRoot: "/project", defaults: defaults).draft == "keep this draft")
         await state.refresh()
-        precondition(state.unreadCount == 250, "must count history beyond latest page")
+        #expect(state.unreadCount == 250, "must count history beyond latest page")
         state.markVisible(message(200))
-        precondition(state.unreadCount == 249 && state.readSequence == 0, "viewing latest must not clear older messages or collapsed replies")
+        #expect(state.unreadCount == 249 && state.readSequence == 0, "viewing latest must not clear older messages or collapsed replies")
         await state.loadOlder()
-        precondition(beforeCursors == [200], "parent context must not move pagination cursor")
+        #expect(beforeCursors == [200], "parent context must not move pagination cursor")
         revision = 2; edited = true
         await state.refresh()
-        precondition(state.messages.first(where: { $0.id == "m100" })?.text == "edited old message", "refresh loaded old edits")
+        #expect(state.messages.first(where: { $0.id == "m100" })?.text == "edited old message", "refresh loaded old edits")
         state.query = "search"
         await state.openThread("m1")
-        precondition(state.threadMessages.count == 1 && state.threadMessages.first?.sequence == 250)
+        #expect(state.threadMessages.count == 1 && state.threadMessages.first?.sequence == 250)
         await state.send()
-        precondition(sends == 1 && state.draft == "keep this draft" && state.error != nil, "uncertain send must retain draft and never replay")
-        await state.refresh(); precondition(state.mutationError != nil, "poll must not erase uncertain delivery warning")
-        state.query = ""; state.markRead(); precondition(state.unreadCount == 0)
-        precondition(ChannelState(projectRoot: "/project", defaults: defaults).readSequence == 250)
+        #expect(sends == 1 && state.draft == "keep this draft" && state.error != nil, "uncertain send must retain draft and never replay")
+        await state.refresh(); #expect(state.mutationError != nil, "poll must not erase uncertain delivery warning")
+        state.query = ""; state.markRead(); #expect(state.unreadCount == 0)
+        #expect(ChannelState(projectRoot: "/project", defaults: defaults).readSequence == 250)
         var continuation: CheckedContinuation<DaemonResponse, Never>?
         var capturedParent: String?
         let switching = ChannelState(projectRoot: "/thread-switch", defaults: defaults) { request in
@@ -70,7 +97,7 @@ import Foundation
             case .channelSend(_, _, let parent, _):
                 capturedParent = parent
                 return await withCheckedContinuation { continuation = $0 }
-            default: fatalError("unexpected mutation")
+            default: throw UnexpectedRequest()
             }
         }
         await switching.openThread("A")
@@ -81,9 +108,8 @@ import Foundation
         switching.replyDraft = "same text"; switching.saveReplyDraft()
         continuation!.resume(returning: .channelMessage(ChannelMutation(message: message(1), revision: 2)))
         await delivery.value
-        precondition(capturedParent == "A" && switching.replyDraft == "same text", "reply must preserve newly selected thread draft")
-        precondition(defaults.string(forKey: "channel./thread-switch.reply.A") == nil)
-        precondition(defaults.string(forKey: "channel./thread-switch.reply.B") == "same text")
-        print("PASS channel wire, old-history refresh, parent cursors, thread search isolation, unread catch-up, durable draft/read and uncertain send")
+        #expect(capturedParent == "A" && switching.replyDraft == "same text", "reply must preserve newly selected thread draft")
+        #expect(defaults.string(forKey: "channel./thread-switch.reply.A") == nil)
+        #expect(defaults.string(forKey: "channel./thread-switch.reply.B") == "same text")
     }
 }

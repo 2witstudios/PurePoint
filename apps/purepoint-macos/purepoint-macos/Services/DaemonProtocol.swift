@@ -1257,54 +1257,6 @@ nonisolated struct ConversationSentPayload: Decodable {
     }
 }
 
-nonisolated struct AgentStatusReport: Decodable {
-    let id: String
-    let name: String
-    let agentType: String
-    let status: String
-    let pid: Int?
-    let exitCode: Int?
-    let idleSeconds: Int?
-    let worktreeId: String?
-    let startedAt: String?
-    let sessionId: String?
-    let prompt: String?
-    let suspended: Bool
-    let signal: AgentSignalSnapshot?
-    let placement: SpawnPlacement?
-    /// `chat` when the daemon drives the agent; absent for terminal agents.
-    let mode: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case id, name, status, pid, prompt, suspended, signal, placement, mode
-        case agentType = "agent_type"
-        case exitCode = "exit_code"
-        case idleSeconds = "idle_seconds"
-        case worktreeId = "worktree_id"
-        case startedAt = "started_at"
-        case sessionId = "session_id"
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        name = try container.decode(String.self, forKey: .name)
-        agentType = try container.decodeIfPresent(String.self, forKey: .agentType) ?? "unknown"
-        status = try container.decode(String.self, forKey: .status)
-        pid = try container.decodeIfPresent(Int.self, forKey: .pid)
-        exitCode = try container.decodeIfPresent(Int.self, forKey: .exitCode)
-        idleSeconds = try container.decodeIfPresent(Int.self, forKey: .idleSeconds)
-        worktreeId = try container.decodeIfPresent(String.self, forKey: .worktreeId)
-        startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt)
-        sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
-        prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
-        signal = try? container.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
-        suspended = try container.decodeIfPresent(Bool.self, forKey: .suspended) ?? false
-        placement = try? container.decodeIfPresent(SpawnPlacement.self, forKey: .placement)
-        mode = try? container.decodeIfPresent(String.self, forKey: .mode)
-    }
-}
-
 nonisolated struct TemplateInfo: Decodable {
     let name: String
     let description: String
@@ -1549,11 +1501,6 @@ private nonisolated struct HealthReportPayload: Decodable {
         case protocolVersion = "protocol_version"
         case agentCount = "agent_count"
     }
-}
-
-private nonisolated struct StatusReportPayload: Decodable {
-    let worktrees: [WorktreeEntry]
-    let agents: [AgentStatusReport]
 }
 
 private nonisolated struct AttachReadyPayload: Decodable {

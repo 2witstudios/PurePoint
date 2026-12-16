@@ -1091,6 +1091,76 @@ async fn given_no_hub_should_keep_project_settings_here() {
     assert_eq!(a.engine.subscribe_mesh().project_settings, settings);
 }
 
+/// P5b review #8: changes at once each get their own version, and none is
+/// lost; #9: subscribers joining meanwhile never leave the monitor holding an
+/// older document than the one kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn given_changes_at_once_should_keep_every_one_in_order_and_tell_the_newest() {
+    use pu_core::protocol::ProjectSettingsChange;
+    let a = MeshComputer::create();
+    const CHANGES: u64 = 64;
+    let mut tasks = Vec::new();
+    for n in 0..CHANGES {
+        let engine = a.engine.clone();
+        tasks.push(tokio::spawn(async move {
+            // A subscriber joins between changes (its snapshot tells the document).
+            let _ = engine.subscribe_mesh();
+            engine
+                .handle_request(Request::ProjectSettingsUpdate {
+                    change: ProjectSettingsChange::LastLocation {
+                        project_id: format!("p{n}"),
+                        location: Some("local".into()),
+                    },
+                })
+                .await
+        }));
+    }
+    let mut versions = std::collections::BTreeSet::new();
+    for task in tasks {
+        let Response::ProjectSettingsResult { settings } = task.await.unwrap() else {
+            panic!("refused")
+        };
+        versions.insert(settings.version);
+    }
+    assert_eq!(versions, (1..=CHANGES).collect());
+    let kept = a.engine.project_settings();
+    assert_eq!(kept.version, CHANGES);
+    assert_eq!(kept.projects.len(), CHANGES as usize);
+    let mut monitor = a.engine.mesh_monitor_for_test().subscribe(&a.engine);
+    let pu_core::protocol::MeshFrame::Snapshot {
+        project_settings, ..
+    } = monitor.resnapshot()
+    else {
+        panic!("not a snapshot")
+    };
+    assert_eq!(project_settings, kept);
+}
+
+/// P5b review #10: a hub that took over serves the document it holds as its
+/// own, so a computer still holding the old hub's takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_that_took_over_should_serve_its_document_so_followers_take_it() {
+    let (hub, a, _, _, _) = hub_mesh().await;
+    for computer in [&hub, &a] {
+        computer.engine.set_mesh_self_for_test();
+    }
+    // Both hold what the previous hub kept.
+    let previous = pu_core::protocol::ProjectSettings {
+        version: 7,
+        source: Some("m-previous-hub".into()),
+        order: vec!["p2".into(), "p1".into()],
+        ..Default::default()
+    };
+    hub.engine.set_project_settings_for_test(previous.clone());
+    a.engine.set_project_settings_for_test(previous.clone());
+
+    a.engine.project_settings_sync().await;
+    let taken = a.engine.project_settings();
+    assert_eq!(taken.source.as_deref(), Some(hub.member_id.as_str()));
+    assert_eq!((taken.version, &taken.order), (7, &previous.order));
+    assert_eq!(hub.engine.project_settings(), taken);
+}
+
 /// MESH-PROJ.6: in a mesh with a hub, a member's change goes to the hub,
 /// which keeps it and pushes it to every other computer; only the hub
 /// serves or pushes the document.

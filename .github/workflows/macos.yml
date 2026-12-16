@@ -347,6 +347,8 @@ jobs:
           python3 apps/purepoint-macos/verification/check-point-guard-sidebar.py
       - name: Check app bundle seal before bridge launch
         run: python3 apps/purepoint-macos/verification/check-bundle-seal.py
+      - name: Check native agent signal policy, wire and routing
+        run: sh apps/purepoint-macos/verification/check-signals.sh
 
       - name: Compile app and test bundles
         # Leave time to link the test bundles when Swift module caches are cold.

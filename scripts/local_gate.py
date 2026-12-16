@@ -140,6 +140,7 @@ def lane_steps(lane):
             step(mac, "macos", "Check managed Point Guard service model"),
             step(mac, "macos", "Check pane-local Point Guard conversation sidebar"),
             step(mac, "macos", "Check app bundle seal before bridge launch"),
+            step(mac, "macos", "Check native agent signal policy, wire and routing"),
         ]
     if lane == "mobile_swift":
         job = "mobile-swift"
