@@ -607,12 +607,23 @@ impl GitDaemon {
             .local_addr()
             .unwrap()
             .port();
-        let child = std::process::Command::new("git")
-            .arg("daemon")
-            .args(["--reuseaddr", "--export-all", "--enable=receive-pack"])
+        // The daemon lives exactly as long as this test's end of a pipe: a
+        // shell holds it and kills it when the pipe closes, which happens on
+        // drop and also when the test process dies outright, so it is never
+        // left behind holding a port (or a heavy-build lock).
+        let child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"git daemon "$@" </dev/null & d=$!; cat >/dev/null; kill "$d"; wait "$d""#,
+                "sh",
+                "--reuseaddr",
+                "--export-all",
+                "--enable=receive-pack",
+            ])
             .arg(format!("--base-path={}", base.display()))
             .args(["--listen=127.0.0.1", &format!("--port={port}")])
             .arg(base)
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -633,7 +644,8 @@ impl GitDaemon {
 
 impl Drop for GitDaemon {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // Closing the pipe makes the shell kill the daemon and wait for it.
+        drop(self.child.stdin.take());
         let _ = self.child.wait();
     }
 }
