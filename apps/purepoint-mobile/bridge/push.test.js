@@ -42,7 +42,7 @@ function fleet() {
 
 test("given a paired phone, push.register should register it on every v22 machine under its own id", async () => {
   const { daemons, request, sent } = fleet();
-  const prefix = "0B5E2C1A-0000-4000-8000-000000000001";
+  const prefix = "m-qrstuvwxyz234567";
   const reply = await registerPush(
     {
       op: "push.register",
@@ -67,13 +67,14 @@ test("given a paired phone, push.register should register it on every v22 machin
   // The phone cannot choose the device it registers or the machine tag.
   assert.equal(sent[0].frame.device.device_id, "phone-3f2a-uuid");
   assert.equal(sent[0].frame.device.host_tag, `${prefix}/local`);
-  await assert.rejects(
-    registerPush(
-      { device, host_prefix: "../x" },
-      { deviceId: "3f2a-uuid", daemons, request },
-    ),
-    /Invalid/,
-  );
+  for (const host_prefix of ["../x", "m-a/b", "", "x".repeat(65), 7])
+    await assert.rejects(
+      registerPush(
+        { device, host_prefix },
+        { deviceId: "3f2a-uuid", daemons, request },
+      ),
+      /Invalid/,
+    );
   assert.deepEqual(sent[0].frame.device.kinds, device.kinds);
 });
 

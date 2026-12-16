@@ -129,11 +129,12 @@ export async function registerPush(
 ) {
   const device_id = pushDeviceId(deviceId);
   const registration = pushRegistration(r.device);
-  // The phone's own id for this computer, so a tap finds it among several paired ones.
+  // This computer's mesh member ID (`m-…`), so a tap finds it among the
+  // phone's computers. One path segment: it prefixes each machine's tag.
   const prefix = r.host_prefix;
   if (
     prefix !== undefined &&
-    (typeof prefix !== "string" || !/^[0-9A-Fa-f-]{36}$/.test(prefix))
+    (typeof prefix !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(prefix))
   )
     throw new Error("Invalid push registration");
   const machines = await eachMachine(
