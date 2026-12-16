@@ -14,10 +14,10 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     @Published private(set) var phase = "Stopped"
     @Published var error: String?
     @Published private(set) var ready = false
-    @Published private(set) var providers: [PiJSONValue] = []
-    @Published private(set) var auth: PiJSONValue = .null
-    @Published private(set) var enrollment: PiJSONValue = .null
-    @Published private(set) var devices: [PiJSONValue] = []
+    @Published private(set) var providers: [JSONValue] = []
+    @Published private(set) var auth: JSONValue = .null
+    @Published private(set) var enrollment: JSONValue = .null
+    @Published private(set) var devices: [JSONValue] = []
     /// Devices with an access change or revoke in flight; their row stays disabled until it lands.
     @Published private(set) var deviceUpdates: Set<String> = []
     /// Apply and restart is needed: for new credentials or folder, or a LAN setting the running
@@ -60,7 +60,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     private var activeAttemptId: String?
     private var pendingAuthCleanup = Set<String>()
     private var pendingEnrollmentCleanup = Set<String>()
-    private let requestOverride: (@MainActor (String, [String: PiJSONValue]) async throws -> PiJSONValue)?
+    private let requestOverride: (@MainActor (String, [String: JSONValue]) async throws -> JSONValue)?
     private var startTask: Task<Void, Never>?
     private var launchCwd: URL?
     private var expectedStop = false
@@ -75,7 +75,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     private static let launchRestoreWait: Duration = .seconds(5)
 
     init(stateDirectory: URL? = nil,
-         requestOverride: (@MainActor (String, [String: PiJSONValue]) async throws -> PiJSONValue)? = nil,
+         requestOverride: (@MainActor (String, [String: JSONValue]) async throws -> JSONValue)? = nil,
          remoteEndpoint: String? = nil,
          defaults: UserDefaults = .standard) {
         self.requestOverride = requestOverride
@@ -214,7 +214,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         }
         throw PiChatError("Point Guard did not become ready in 30 seconds. Retry after checking its private state and ports.")
     }
-    func request(_ operation: String, fields: [String: PiJSONValue] = [:]) async throws -> PiJSONValue {
+    func request(_ operation: String, fields: [String: JSONValue] = [:]) async throws -> JSONValue {
         if let requestOverride { return try await requestOverride(operation, fields) }
         guard ready, let descriptor, let child = process, child.isRunning,
             descriptor.belongs(to: child.processIdentifier, instanceId: instanceId),
@@ -224,11 +224,11 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         var request = URLRequest(url: url); request.httpMethod = "POST"; request.timeoutInterval = 15
         request.setValue("Bearer " + adminToken, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(PiJSONValue.object(body))
+        request.httpBody = try JSONEncoder().encode(JSONValue.object(body))
         let (data, response) = try await session.data(for: request)
         guard launchId == instanceId, data.count <= 1024 * 1024,
             let http = response as? HTTPURLResponse, (200...499).contains(http.statusCode) else { throw PiChatError("Point Guard setup request failed. Retry after checking the service.") }
-        let result = try JSONDecoder().decode(PiJSONValue.self, from: data)
+        let result = try JSONDecoder().decode(JSONValue.self, from: data)
         guard case .bool(true) = result["ok"] else { throw PiChatError(result["error"]["message"].text ?? "Point Guard rejected this setup request.") }
         return result["result"]
     }
@@ -271,7 +271,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
             guard await retryAuthCleanup(), generation == authGeneration else { return }
             activeAttemptId = nil
             let name = providers.first { $0["id"].text == provider }?["name"].text ?? provider
-            let identity: [String: PiJSONValue] = ["provider": .string(provider), "providerName": .string(name), "type": .string(type)]
+            let identity: [String: JSONValue] = ["provider": .string(provider), "providerName": .string(name), "type": .string(type)]
             auth = .object(identity.merging(["status": .string("pending")]) { _, new in new })
             let result = try await request("auth.start", fields: ["provider": .string(provider), "type": .string(type)])
             guard lifetime == runtimeGeneration else { return }
@@ -556,8 +556,8 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         while child.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
     }
 }
-private extension PiJSONValue {
-    var values: [PiJSONValue] { if case .array(let values) = self { return values }; return [] }
+private extension JSONValue {
+    var values: [JSONValue] { if case .array(let values) = self { return values }; return [] }
 }
 
 /// What a paired device's grants allow, including Point Guard chat, which follows them:

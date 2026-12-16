@@ -1,20 +1,20 @@
 import Foundation
 
 @MainActor private final class AdminFixture {
-    var starts: [String: CheckedContinuation<PiJSONValue, Never>] = [:]
-    var enrollment: CheckedContinuation<PiJSONValue, Never>?
+    var starts: [String: CheckedContinuation<JSONValue, Never>] = [:]
+    var enrollment: CheckedContinuation<JSONValue, Never>?
     var canceled: [String] = []
     var revoked: [String] = []
     var failReplacement = false
     var failCancel = false
     var failRevoke = false
     var failStop = false
-    var authStatus: PiJSONValue?
-    var heldStatus: CheckedContinuation<PiJSONValue, Never>?
+    var authStatus: JSONValue?
+    var heldStatus: CheckedContinuation<JSONValue, Never>?
     var holdStatus = false
-    var savedProviders: [PiJSONValue] = []
+    var savedProviders: [JSONValue] = []
     var runtimeCwd = ""
-    func request(_ operation: String, _ fields: [String: PiJSONValue]) async throws -> PiJSONValue {
+    func request(_ operation: String, _ fields: [String: JSONValue]) async throws -> JSONValue {
         switch operation {
         case "status": return .object(["cwd": .string(runtimeCwd)])
         case "providers": return .object(["providers": .array(savedProviders)])

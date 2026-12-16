@@ -75,7 +75,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
-    private var pending: [String: CheckedContinuation<PiJSONValue, Error>] = [:]
+    private var pending: [String: CheckedContinuation<JSONValue, Error>] = [:]
     private var timeouts: [String: Task<Void, Never>] = [:]
     private var drafts: [String: String] = [:]
     private var attachmentDrafts: [String: [PiComposerAttachment]] = [:]
@@ -444,7 +444,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
     }
     private func receive(_ incoming: PiIncomingRecord) throws {
-        let record: PiWireEnvelope
+        let record: WireEnvelope
         switch incoming {
         case .snapshot(let state, let rows): try apply(state, rows: rows); return
         case .envelope(let envelope): record = envelope
@@ -579,7 +579,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     }
     #endif
 
-    func pointGuardRequest(_ op: String, fields: [String: Any] = [:]) async throws -> PiJSONValue {
+    func pointGuardRequest(_ op: String, fields: [String: Any] = [:]) async throws -> JSONValue {
         let current = generation
         let value = try await call(op, fields: fields)
         guard current == generation else { throw PiChatError("The Point Guard connection changed.") }
@@ -595,7 +595,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     private func call(
         _ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString,
         expectedWriteScope: WriteScope? = nil
-    ) async throws -> PiJSONValue {
+    ) async throws -> JSONValue {
         guard let socket else { throw PiChatError("Connect to Point Guard before sending.") }
         guard pending.count < 16 else {
             throw PiChatError("Too many actions in flight. Wait for Point Guard before trying again.")

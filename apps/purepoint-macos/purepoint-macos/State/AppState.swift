@@ -132,7 +132,7 @@ final class AppState {
     @ObservationIgnored lazy var pointGuardChat = PiChatModel()
     #if os(iOS)
     /// The iPad's mesh membership and its `pu-device/1` sessions (C45, C46).
-    @ObservationIgnored lazy var deviceMesh = IPadMesh()
+    @ObservationIgnored lazy var deviceMesh = DeviceMesh()
     #endif
     /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
     @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
@@ -1457,11 +1457,13 @@ final class AppState {
         if phase == .background {
             persistSidebarSelection()
             registry?.saveAll()
-            deviceMesh.connection.setForeground(false)
+            deviceMesh.setForeground(false)
         } else if returned {
-            deviceMesh.connection.setForeground(true)
+            deviceMesh.setForeground(true)
             refreshAfterBackground()
         }
+        // A join waiting for an admin resumes as soon as the app is up, not when Devices opens.
+        if phase == .active { deviceMesh.membership.resumePendingJoin() }
     }
 
     private func refreshAfterBackground() {

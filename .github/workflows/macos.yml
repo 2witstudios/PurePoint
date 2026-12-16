@@ -177,9 +177,9 @@ jobs:
         run: sh ../shared/Notifications/check-push.sh
       - name: Swift domain and recovery checks
         run: |
-          swiftc PurePoint/ChatDomain.swift verification/LogicChecks.swift -o "$RUNNER_TEMP/mobile-logic"
+          swiftc PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift verification/LogicChecks.swift -o "$RUNNER_TEMP/mobile-logic"
           "$RUNNER_TEMP/mobile-logic"
-          swiftc PurePoint/ChatDomain.swift verification/ResponsivenessChecks.swift -o "$RUNNER_TEMP/mobile-responsiveness"
+          swiftc PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift verification/ResponsivenessChecks.swift -o "$RUNNER_TEMP/mobile-responsiveness"
           "$RUNNER_TEMP/mobile-responsiveness"
           sh verification/check-recovery.sh
           sh verification/check-agent-control.sh
@@ -188,8 +188,8 @@ jobs:
           sh verification/check-trust-rollback.sh
           python3 verification/check-machine-network.py
           python3 verification/check-trust.py
-          swiftc -typecheck -strict-concurrency=complete -warnings-as-errors PurePoint/ChatDomain.swift PurePoint/PairingSecret.swift PurePoint/AgentControlDomain.swift PurePoint/AgentControlModel.swift PurePoint/PhoneConversation.swift ../shared/AgentChat/AgentConversationControls.swift ../shared/AgentChat/AgentChatReviewModel.swift ../purepoint-macos/purepoint-macos/Models/Conversation.swift PurePoint/ChatModel.swift
-          swiftc -frontend -parse PurePoint/*.swift PurePointTests/*.swift
+          swiftc -typecheck -strict-concurrency=complete -warnings-as-errors PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift PurePoint/PairingSecret.swift ../shared/AgentControl/AgentControlDomain.swift ../shared/AgentControl/AgentControlModel.swift ../shared/AgentControl/PhoneConversation.swift ../shared/AgentChat/AgentConversationControls.swift ../shared/AgentChat/AgentChatReviewModel.swift ../purepoint-macos/purepoint-macos/Models/Conversation.swift PurePoint/ChatModel.swift
+          swiftc -frontend -parse PurePoint/*.swift ../shared/AgentControl/*.swift PurePointTests/*.swift
           plutil -lint PurePoint.xcodeproj/project.pbxproj PurePoint/Info.plist
       - name: Prepare pinned iPhone tree-sitter grammars
         working-directory: .

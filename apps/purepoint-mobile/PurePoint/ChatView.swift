@@ -11,7 +11,7 @@ enum MobileRoute: Hashable { case pointGuard, history, agent, browser(PhoneBrows
 struct ChatView: View {
     @StateObject private var model: ChatModel
     @StateObject private var actions = WorkspaceActions()
-    @StateObject private var mesh = PhoneMesh()
+    @StateObject private var mesh = DeviceMesh()
     @MainActor init(model: ChatModel? = nil) { _model = StateObject(wrappedValue: model ?? ChatModel()) }
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [MobileRoute] = []

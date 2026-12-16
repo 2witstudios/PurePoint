@@ -113,13 +113,13 @@ Run only the standalone checks from this directory:
 npm test
 npm run check
 npm audit
-swiftc PurePoint/ChatDomain.swift verification/LogicChecks.swift -o /tmp/pi-mobile-logic-checks
+swiftc PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift verification/LogicChecks.swift -o /tmp/pi-mobile-logic-checks
 /tmp/pi-mobile-logic-checks
-swiftc PurePoint/ChatDomain.swift verification/ResponsivenessChecks.swift -o /tmp/pi-mobile-responsiveness-checks
+swiftc PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift verification/ResponsivenessChecks.swift -o /tmp/pi-mobile-responsiveness-checks
 /tmp/pi-mobile-responsiveness-checks
 sh verification/check-recovery.sh
 python3 verification/check-trust.py
-swiftc -typecheck PurePoint/ChatDomain.swift PurePoint/PairingSecret.swift PurePoint/ChatModel.swift
+swiftc -typecheck PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift PurePoint/PairingSecret.swift PurePoint/ChatModel.swift
 swiftc -frontend -parse PurePoint/*.swift PurePointTests/*.swift
 plutil -lint PurePoint.xcodeproj/project.pbxproj PurePoint/Info.plist
 ```

@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='pointguard-service-', dir='/tmp') as fo
                     str(root / 'verification/PointGuardServiceChecks.swift'), '-o', binary], check=True)
     subprocess.run([binary], check=True, timeout=30)
 subprocess.run(['swiftc', '-typecheck', '-strict-concurrency=complete', '-warnings-as-errors',
-                *[str(source / path) for path in ['Models/PiChatDomain.swift', 'Models/PointGuardRuntime.swift',
+                *[str(source / path) for path in ['Models/PiChatDomain.swift', '../../shared/AgentControl/BridgeWire.swift', 'Models/PointGuardRuntime.swift',
                 'Services/PiPairingSecret.swift', 'Services/PointGuardTailnet.swift', 'Services/PointGuardPhoneNetwork.swift', 'Services/BundleSeal.swift', 'Services/BundleFingerprint.swift',
                 'Models/AgentSignalPolicy.swift', 'Models/AgentSignalSnapshot.swift',
                 'Models/AgentSignalRouting.swift', 'Models/AgentSignalPendingTaps.swift',
@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='pointguard-service-', dir='/tmp') as fo
     func fixtureAttach(_ child: Process) { process = child; ready = true }
 }
 ''')
-    paths = ['Models/PiChatDomain.swift' , 'Models/PointGuardRuntime.swift', 'Services/PiPairingSecret.swift',
+    paths = ['Models/PiChatDomain.swift', '../../shared/AgentControl/BridgeWire.swift' , 'Models/PointGuardRuntime.swift', 'Services/PiPairingSecret.swift',
              'Services/PointGuardTailnet.swift', 'Services/PointGuardPhoneNetwork.swift', 'Services/BundleSeal.swift', 'Services/BundleFingerprint.swift', 'State/PiChatModel.swift', 'State/PointGuardServiceModel.swift',
              'Utilities/AppPerf.swift']
     subprocess.run(['swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors',

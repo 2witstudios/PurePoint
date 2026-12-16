@@ -181,7 +181,7 @@ This is dependency order, not permission to ship fake management controls. No ap
 At the audit baseline:
 - apps/purepoint-mobile/PurePoint/ChatView.swift and SetupViews.swift: existing shell/sidebar, composer, pairing, history and dialogs.
 - apps/purepoint-mobile/PurePoint/ChatModel.swift and ChatDomain.swift: one selected paired host, native sessions, pinned transport, identities and recovery.
-- apps/purepoint-mobile/PurePoint/AgentsView.swift, AgentControlModel.swift and AgentControlDomain.swift: inventory fields, readiness, controls, outcomes and scoped persistence.
+- apps/purepoint-mobile/PurePoint/AgentsView.swift, with apps/shared/AgentControl/AgentControlModel.swift and AgentControlDomain.swift (shared with the iPad): inventory fields, readiness, controls, outcomes and scoped persistence.
 - apps/purepoint-mobile/PurePoint/AgentTerminalView.swift: read-only SwiftTerm and geometry.
 - apps/purepoint-mobile/bridge/daemon.js and terminals.js: fleet socket resolution and current fixed agents API.
 - apps/purepoint-mobile/bridge/trust.js and admin.js: current device permissions.
