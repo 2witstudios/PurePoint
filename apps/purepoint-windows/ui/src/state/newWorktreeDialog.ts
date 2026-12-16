@@ -26,6 +26,11 @@ interface NewWorktreeDialogState {
   /** Bumped on every open, so a dialog opened again starts afresh. */
   readonly serial: number;
   open(target: NewWorktreeDialogTarget | null): void;
+  /**
+   * Replaces the options of `target` while it is still the dialog up (the `ProjectLocations` report
+   * arriving after it opened), keeping the person's choice.
+   */
+  update(target: NewWorktreeDialogTarget, options: readonly LocationOption[]): void;
 }
 
 export const useNewWorktreeDialog = create<NewWorktreeDialogState>()((set) => ({
@@ -33,5 +38,8 @@ export const useNewWorktreeDialog = create<NewWorktreeDialogState>()((set) => ({
   serial: 0,
   open: (target) => {
     set((state) => ({ target, serial: state.serial + 1 }));
+  },
+  update: (target, options) => {
+    set((state) => (state.target === target ? { target: { ...target, options } } : {}));
   },
 }));

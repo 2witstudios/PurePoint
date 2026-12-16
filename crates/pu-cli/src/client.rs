@@ -334,6 +334,8 @@ mod tests {
             placement: None,
             fetch_base: false,
             allow_local_base: false,
+            base_commit: None,
+            op_id: None,
         };
         assert_eq!(timeout_for(&spawn("review", false)), DELIVERY_TIMEOUT);
         assert_eq!(timeout_for(&spawn("  ", true)), DELIVERY_TIMEOUT);

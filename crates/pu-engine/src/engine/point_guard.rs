@@ -162,6 +162,7 @@ impl Engine {
             );
         }
         let launch = Launch {
+            disclaim: crate::run_responsibility::local_runs_disclaim(),
             kind: DriverKind::Acp,
             command: owner.command,
             project_program: false,

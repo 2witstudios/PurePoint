@@ -137,6 +137,11 @@ pub struct ProjectInventoryEntry {
     pub available: bool,
     pub error: Option<String>,
     pub counts: InventoryCounts,
+    /// This computer is macOS and the checkout is in a folder its privacy
+    /// settings (TCC) guard (MESH-PLACE): the computer holding it decides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub tcc_protected: bool,
     #[serde(flatten)]
     pub identity: ProjectGitIdentity,
 }

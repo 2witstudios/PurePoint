@@ -1,3 +1,4 @@
+use pu_core::types::LaunchedBy;
 use std::path::Path;
 
 use pu_core::paths;
@@ -188,6 +189,8 @@ impl Engine {
         project_root: &str,
         swarm_name: &str,
         vars: std::collections::HashMap<String, String>,
+        base_commit: Option<String>,
+        launched_by: LaunchedBy,
     ) -> Response {
         // Read the swarm definition
         let pr = project_root.to_string();
@@ -284,6 +287,13 @@ impl Engine {
         // Each worktree first, in order, so every spawn below joins an
         // existing one. A worktree the roster leaves empty is never made.
         let has_agents = resolved_roster.iter().any(|(.., quantity)| *quantity > 0);
+        if let Some(refusal) = Self::refuse_unpinned(
+            &launched_by,
+            has_agents && swarm_def.worktree_count > 0,
+            base_commit.as_deref(),
+        ) {
+            return refusal;
+        }
         let mut worktrees = Vec::new();
         let mut failure: Option<(String, String)> = None;
         for wt_index in 0..swarm_def.worktree_count {
@@ -298,7 +308,15 @@ impl Engine {
                     .replace("{index}", &wt_index.to_string())
             };
             match self
-                .handle_create_worktree(project_root, Some(wt_name.clone()), None, None, false)
+                .handle_create_worktree(
+                    project_root,
+                    crate::engine::worktree_ops::NewWorktree {
+                        name: Some(wt_name.clone()),
+                        base_commit: base_commit.clone(),
+                        ..Default::default()
+                    },
+                    &launched_by,
+                )
                 .await
             {
                 Response::CreateWorktreeResult { worktree_id } => {
@@ -348,6 +366,7 @@ impl Engine {
                             prompt.clone(),
                             agent_def.agent_type.clone(),
                             command,
+                            launched_by.clone(),
                         ),
                     });
                 }
@@ -363,6 +382,7 @@ impl Engine {
                         String::new(),
                         "terminal".into(),
                         None,
+                        launched_by.clone(),
                     ),
                 });
             }
@@ -456,13 +476,14 @@ struct SwarmSpawn {
     params: SpawnParams,
 }
 
-fn swarm_spawn_params(
+pub(in crate::engine) fn swarm_spawn_params(
     project_root: &str,
     worktree_id: &str,
     name: String,
     prompt: String,
     agent_type: String,
     terminal_command: Option<String>,
+    launched_by: LaunchedBy,
 ) -> SpawnParams {
     SpawnParams {
         mode: None,
@@ -482,6 +503,8 @@ fn swarm_spawn_params(
         trigger: None,
         placement: None,
         fetch_base: false,
+        base_commit: None,
+        launched_by,
     }
 }
 
@@ -537,6 +560,7 @@ mod tests {
                 project_root: pr.clone(),
                 swarm_name: "crew".into(),
                 vars: Default::default(),
+                base_commit: None,
             })
             .await;
         let swarm_time = started.elapsed();
@@ -595,6 +619,7 @@ mod tests {
                 project_root: pr.clone(),
                 swarm_name: "crew".into(),
                 vars: Default::default(),
+                base_commit: None,
             })
             .await;
 

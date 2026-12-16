@@ -126,6 +126,8 @@ impl Engine {
                         placement: None,
                         fetch_base: false,
                         allow_local_base: false,
+                        base_commit: None,
+                        op_id: None,
                     })
                     .await
                 } else {
@@ -141,6 +143,7 @@ impl Engine {
                     project_root: schedule.project_root.clone(),
                     swarm_name: name.clone(),
                     vars: vars.clone(),
+                    base_commit: None,
                 })
                 .await
             }
@@ -164,6 +167,8 @@ impl Engine {
                     placement: None,
                     fetch_base: false,
                     allow_local_base: false,
+                    base_commit: None,
+                    op_id: None,
                 })
                 .await
             }

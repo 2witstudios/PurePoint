@@ -681,6 +681,8 @@ async fn given_real_daemon_should_stream_a_shell_and_apply_resizes() {
             placement: None,
             fetch_base: false,
             allow_local_base: false,
+            base_commit: None,
+            op_id: None,
         })
         .await
         .unwrap();

@@ -88,6 +88,7 @@ fn inventory_entry() -> ProjectInventoryEntry {
             ..Default::default()
         },
         identity: identity(),
+        tcc_protected: false,
     }
 }
 
@@ -263,6 +264,7 @@ fn given_inventory_entries_should_carry_identity_and_read_old_entries() {
         error: None,
         counts: InventoryCounts::default(),
         identity: identity(),
+        tcc_protected: false,
     };
     let json = serde_json::to_value(&entry).unwrap();
     assert_eq!(json["project_id"], "p-abcdefghijklmnop");
@@ -356,6 +358,8 @@ fn given_spawn_request_with_all_fields_should_round_trip() {
         placement: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -412,6 +416,8 @@ fn given_spawn_request_with_no_auto_true_should_round_trip() {
         placement: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -452,6 +458,8 @@ fn given_spawn_request_with_extra_args_should_round_trip() {
         placement: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -484,6 +492,8 @@ fn given_spawn_request_with_plan_mode_should_round_trip() {
         placement: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -1119,6 +1129,7 @@ fn given_resume_request_should_round_trip() {
     let req = Request::Resume {
         project_root: "/test".into(),
         agent_id: "ag-abc".into(),
+        op_id: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -1126,6 +1137,7 @@ fn given_resume_request_should_round_trip() {
         Request::Resume {
             project_root,
             agent_id,
+            op_id: _,
         } => {
             assert_eq!(project_root, "/test");
             assert_eq!(agent_id, "ag-abc");
@@ -1807,6 +1819,7 @@ fn given_run_swarm_request_should_round_trip() {
         project_root: "/test".into(),
         swarm_name: "full-stack".into(),
         vars,
+        base_commit: None,
     };
 
     // when
@@ -1819,6 +1832,7 @@ fn given_run_swarm_request_should_round_trip() {
             project_root,
             swarm_name,
             vars,
+            base_commit: _,
         } => {
             assert_eq!(project_root, "/test");
             assert_eq!(swarm_name, "full-stack");
@@ -2185,6 +2199,7 @@ fn given_create_worktree_request_should_round_trip() {
         base: Some("develop".into()),
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();

@@ -105,6 +105,10 @@ final class AppState {
     /// daemon. Tests set it to see what an admin action sends, and count the roster re-reads. It
     /// answers the reply line, nil when the daemon didn't answer.
     @ObservationIgnored var meshAdminSendForTesting: (@MainActor (DaemonRequest) async -> Data?)?
+    /// Answers `ProjectLocations` in place of the local daemon, in tests.
+    /// Receives `MirrorPublish` in place of the local daemon, in tests.
+    @ObservationIgnored var mirrorPublishForTesting: (@MainActor (DaemonRequest) async -> Void)?
+    @ObservationIgnored var projectLocationsForTesting: (@MainActor (String) async -> ProjectLocationsReport?)?
     @ObservationIgnored var meshAdminRefreshesForTesting = 0
     var showSettings = false
     /// The section Settings shows next; set by `openSettings(_:)`, cleared once shown.
@@ -828,6 +832,46 @@ final class AppState {
         return computers.filter(\.isReachable)
     }
 
+    /// The exact commit a new top-level worktree at `checkout` starts at when the checkout is on a
+    /// mesh computer (MESH-BRIDGE R2): that daemon takes the app as a peer, which must pin it. As
+    /// `pu spawn --at` does, it is this computer's checkout's HEAD, else (no checkout here) that
+    /// checkout's own HEAD. Nil on this computer or an SSH one, or with no HEAD to name.
+    func pinnedBaseCommit(at checkout: ProjectState) -> String? {
+        pinSource(at: checkout)?.commit
+    }
+
+    /// Before a launch pinned to this computer's commit, puts it in the hub's mirror (MESH-MIRROR),
+    /// as `pu spawn --at` does, unless the checkout's branch is known to be on its upstream (nothing
+    /// ahead). Best effort: without a hub (`MIRROR_UNAVAILABLE`) or on any error the launch goes
+    /// on, and a target that can't get the commit says `SOURCE_UNAVAILABLE`.
+    func publishPinnedBase(at checkout: ProjectState) async {
+        guard let source = pinSource(at: checkout), let root = source.publishFrom else { return }
+        let request = DaemonRequest.mirrorPublish(projectRoot: root, commit: source.commit)
+        if let send = mirrorPublishForTesting {
+            await send(request)
+            return
+        }
+        #if os(macOS)
+        _ = try? await DaemonEndpoint.local.makeClient().sendRaw(request)
+        #endif
+    }
+
+    private func pinSource(at checkout: ProjectState) -> (commit: String, publishFrom: String?)? {
+        let group = projectGroup(containing: checkout)
+        let location = group?.checkouts.first { $0.project === checkout }?.location
+        guard let machineId = location.map(\.machineId) ?? checkout.endpoint.machineId,
+            machines.first(where: { $0.machine.id == machineId })?.machine.isMesh == true
+        else { return nil }
+        if let here = group?.checkouts.first(where: { $0.location.isLocal })?.project,
+            let head = here.identity?.head, WorktreeLocationPicker.isFullCommit(head)
+        {
+            let pushed = (here.identity?.upstream).map { $0.ahead == 0 && !$0.gone } ?? false
+            return (head, pushed ? nil : here.projectRoot)
+        }
+        guard let own = checkout.identity?.head, WorktreeLocationPicker.isFullCommit(own) else { return nil }
+        return (own, nil)
+    }
+
     /// Whether a new worktree at `checkout` fetches its base first: it has a remote and its own
     /// daemon speaks protocol 24 (C6, C7).
     func fetchesBase(at checkout: ProjectState) -> Bool {
@@ -1000,10 +1044,40 @@ final class AppState {
         let choice = WorktreeLocationPicker.defaultOption(
             options, stored: pickerLocation(stored: projectSettings.lastLocations[group.id]),
             pinnedCheckout: checkout.projectId)
-        newWorktree = NewWorktreeModel(
+        let model = NewWorktreeModel(
             projectId: group.id, projectName: group.name, kind: kind, options: options, showsPicker: true,
             selectedId: choice?.id)
+        newWorktree = model
+        if let local = group.checkouts.first(where: { $0.location.isLocal }) {
+            let root = local.project.projectRoot
+            Task { [weak self, weak model] in
+                guard let self, let report = await self.projectLocations(projectRoot: root), let model else { return }
+                model.update(WorktreeLocationPicker.applying(
+                    report, to: model.options, forSpawn: model.forSpawn, reportKey: self.locationReportKey))
+            }
+        }
         return true
+    }
+
+    /// This computer's daemon's `ProjectLocations` for a local checkout (MESH-PLACE); nil when it
+    /// can't say (the iPad has no local daemon).
+    private func projectLocations(projectRoot: String) async -> ProjectLocationsReport? {
+        if let answer = projectLocationsForTesting { return await answer(projectRoot) }
+        #if os(macOS)
+        guard let line = try? await DaemonEndpoint.local.makeClient().sendRaw(.projectLocations(projectRoot: projectRoot)),
+            case .projectLocations(let report) = DaemonClient.parse(line)
+        else { return nil }
+        return report
+        #else
+        return nil
+        #endif
+    }
+
+    /// A picker location's key in `ProjectLocations`: `local`, or the mesh computer's member ID
+    /// (nil for an SSH computer, which the report doesn't name).
+    func locationReportKey(_ locationId: String) -> String? {
+        if locationId == ProjectSettings.localValue { return locationId }
+        return machines.first { $0.machine.id.uuidString == locationId }?.machine.meshMemberId
     }
 
     /// A worktree created with no picker whose base could not be fetched: the sheet opens on
@@ -1033,9 +1107,11 @@ final class AppState {
         guard let option = model.selected, let checkout = projectState(forId: option.checkoutId) else { return }
         updateProjectSettings(.lastLocation(projectId: model.projectId, location: storedLocation(of: option)))
         model.beginCreate()
+        let pinned = pinnedBaseCommit(at: checkout)
         let fetch = WorktreeFetch(
-            fetchBase: !allowLocalBase && fetchesBase(at: checkout),
-            allowLocalBase: allowLocalBase
+            fetchBase: pinned == nil && !allowLocalBase && fetchesBase(at: checkout),
+            allowLocalBase: pinned == nil && allowLocalBase,
+            baseCommit: pinned
         ) { [weak self, weak model] result in
             guard let self, let model else { return }
             switch result {

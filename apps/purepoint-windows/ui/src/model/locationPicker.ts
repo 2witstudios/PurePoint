@@ -14,6 +14,7 @@ import {
   unreachableReason,
 } from './projectGroup.ts';
 import type { FetchFirstFlags, WorktreeFetchFailed } from '../services/subscriptions.ts';
+import type { ProjectLocationsReport } from '../protocol/generated/ProjectLocationsReport.ts';
 
 /** The stored value of this computer's checkouts (C6: a machine ID or `local`). */
 export const LOCAL_LOCATION_KEY = 'local';
@@ -46,6 +47,8 @@ export interface LocationOption {
    * the worktree starts from its local base, and the picker says so.
    */
   readonly baseIsLocal: boolean;
+  /** A caution that leaves the option enabled (a macOS-protected folder); null without one. */
+  readonly warning: string | null;
 }
 
 /**
@@ -71,6 +74,7 @@ function option(
     baseIsLocal:
       (checkout.project.identity?.remoteKey ?? null) !== null &&
       !speaks(checkout.location.machineId),
+    warning: null,
   };
 }
 
@@ -140,7 +144,25 @@ export function fetchFirstFlags(
   return allowLocalBase ? { allow_local_base: true } : { fetch_base: true };
 }
 
-/** `request` with `flags` added, each only when true. */
+/** A full commit ID (SHA-1 or SHA-256, lowercase hex), the only form `base_commit` takes. */
+export function isFullCommit(text: string): boolean {
+  return (text.length === 40 || text.length === 64) && /^[0-9a-f]+$/.test(text);
+}
+
+/**
+ * The flags for a new top-level worktree in a checkout on a mesh computer (MESH-BRIDGE R2): its
+ * daemon takes the app's connection as a peer, which must name the exact commit the worktree
+ * starts at, and with one nothing is fetched by branch, so `pinned` replaces the C6 flags.
+ * Elsewhere (`pinned` null) the C6 flags stand.
+ */
+export function newWorktreeFlags(
+  pinned: string | null,
+  fetchFirst: FetchFirstFlags,
+): FetchFirstFlags {
+  return pinned === null ? fetchFirst : { base_commit: pinned };
+}
+
+/** `request` with `flags` added, each only when set. */
 export function withFetchFirstFlags<T extends object>(
   request: T,
   flags: FetchFirstFlags,
@@ -149,6 +171,7 @@ export function withFetchFirstFlags<T extends object>(
     ...request,
     ...(flags.fetch_base === true ? { fetch_base: true } : {}),
     ...(flags.allow_local_base === true ? { allow_local_base: true } : {}),
+    ...(flags.base_commit != null ? { base_commit: flags.base_commit } : {}),
   };
 }
 
@@ -164,8 +187,100 @@ export function localBaseChoiceLabel(failure: WorktreeFetchFailed): string | nul
     : `Use local ${failure.base} at ${failure.local_tip.slice(0, 7)}`;
 }
 
+/**
+ * Why `ProjectLocations` (MESH-PLACE) says a location can't be used, by its C31 state; null for
+ * `self` and `ok`.
+ */
+export function locationStateReason(state: string, name: string): string | null {
+  switch (state) {
+    case 'self':
+    case 'ok':
+      return null;
+    case 'unreachable':
+      return `Can't reach ${name}`;
+    case 'timeout':
+      return `${name} didn't answer in time`;
+    case 'not_granted':
+      return `Not allowed on ${name}`;
+    case 'revoked':
+      return `${name} was removed from the mesh`;
+    case 'identity':
+      return `${name} answered with the wrong identity`;
+    case 'version':
+      return `${name} runs an older PurePoint`;
+    case 'expired':
+      return `${name}'s certificate expired`;
+    default:
+      return `${name} reported an error`;
+  }
+}
+
+/** A location whose policy doesn't grant this computer `spawn` there. */
+export function spawnNotGrantedReason(name: string): string {
+  return `This computer isn't allowed to start agents on ${name}`;
+}
+
+/** The checkout is under a folder macOS protects (TCC): agents there can stall on a prompt. */
+export function tccWarning(name: string): string {
+  return `This checkout on ${name} is in a folder macOS protects (Desktop, Documents, Downloads, iCloud Drive or a removable volume). Agents there may stop at a permission prompt no one can answer.`;
+}
+
+/**
+ * `options` with the local daemon's `ProjectLocations` report laid over them: a location whose C31
+ * state is not `self`/`ok` is disabled with that reason; for an agent (`forSpawn`), one where the
+ * policy doesn't grant `spawn` is too; a TCC-protected checkout keeps its option with a warning.
+ * A location the report doesn't name (an SSH computer) is left as it was. Report keys are
+ * `local` or a member ID, which is a mesh machine's ID lowercased.
+ */
+export function withProjectLocations(
+  options: readonly LocationOption[],
+  report: ProjectLocationsReport,
+  forSpawn: boolean,
+): LocationOption[] {
+  const rows = new Map(report.locations.map((row) => [row.key.toLowerCase(), row]));
+  return options.map((candidate) => {
+    const row = rows.get(candidate.locationKey.toLowerCase());
+    if (row === undefined) return candidate;
+    const reason =
+      candidate.reason ??
+      locationStateReason(row.state, candidate.label) ??
+      (forSpawn && !row.can_spawn ? spawnNotGrantedReason(candidate.label) : null);
+    return {
+      ...candidate,
+      isEnabled: reason === null,
+      reason,
+      warning: row.tcc_protected === true ? tccWarning(candidate.label) : null,
+    };
+  });
+}
+
 /** What creating a worktree with fetch-first came to. */
 export type NewWorktreeOutcome =
   | { readonly kind: 'created'; readonly worktreeId: string | null }
   | { readonly kind: 'fetchFailed'; readonly failure: WorktreeFetchFailed }
-  | { readonly kind: 'error'; readonly message: string };
+  | { readonly kind: 'error'; readonly message: string; readonly code?: string };
+
+/**
+ * What a refused launch at `computer` says (MESH-BRIDGE codes): readable text for the codes a
+ * new worktree can meet, else the daemon's own message.
+ */
+export function launchErrorMessage(
+  code: string | undefined,
+  message: string,
+  computer: string,
+): string {
+  switch (code) {
+    case 'SOURCE_UNAVAILABLE':
+      return `${computer} couldn't get the starting commit from the project's remote, so nothing was created. Push the branch, or choose another location.`;
+    case 'PROJECT_NOT_REGISTERED':
+      return `${computer} doesn't have this project open. Open it there, then try again.`;
+    case 'OP_IN_PROGRESS':
+      return `${computer} is still working on this request. Wait a moment, then check the sidebar.`;
+    case 'OP_UNKNOWN':
+      return `${computer} restarted while starting this, so it may or may not have started. Check the sidebar before trying again.`;
+    case 'OP_CONFLICT':
+      return `${computer} already used this request's ID for a different request. Try again.`;
+    default:
+      return message;
+  }
+}

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use pu_core::protocol::{InventoryKind, Request};
+use pu_core::protocol::{InventoryKind, Request, Response};
 
 use crate::error::CliError;
 use crate::{ProjectsAction, client, daemon_ctrl, output};
@@ -45,6 +45,14 @@ pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> 
             .await
         }
         ProjectsAction::Clone { remote, dir, json } => clone(socket, remote, dir, json).await,
+        ProjectsAction::Location { location, json } => {
+            let project_root = resolve(None, RootDefault::Explicit)?;
+            daemon_ctrl::ensure_daemon(socket).await?;
+            if let Some(location) = location {
+                set_location(socket, &project_root, &location).await?;
+            }
+            send(socket, Request::ProjectLocations { project_root }, json).await
+        }
         ProjectsAction::Remove {
             path,
             suspend_agents,
@@ -163,4 +171,92 @@ fn resolve(path: Option<String>, default: RootDefault) -> Result<String, CliErro
         return Ok(path);
     }
     Ok(std::path::absolute(&path)?.to_string_lossy().into_owned())
+}
+
+/// `pu projects location <location>`: store `location` (`local`, or one of
+/// the project's locations by key or name) as the project's last location
+/// in the project settings (MESH-PROJ.6), as the apps' picker does: this
+/// computer is stored as its member ID in a mesh, so every computer reads it
+/// the same way.
+async fn set_location(socket: &Path, project_root: &str, location: &str) -> Result<(), CliError> {
+    use pu_core::protocol::{LOCAL_LOCATION, ProjectSettingsChange};
+    let answer = crate::client::send_local_request(
+        socket,
+        &Request::ProjectLocations {
+            project_root: project_root.to_owned(),
+        },
+    )
+    .await?;
+    let report = match crate::output::check_response(answer, false)? {
+        Response::ProjectLocations(report) => report,
+        other => {
+            return Err(CliError::Other(format!(
+                "unexpected locations answer: {other:?}"
+            )));
+        }
+    };
+    let Some(project_id) = report.project_id else {
+        return Err(CliError::Other(
+            "this project has no ID (no git remote), so it has only this computer".into(),
+        ));
+    };
+    let Some(option) = report.locations.iter().find(|option| {
+        option.key.eq_ignore_ascii_case(location) || option.name.eq_ignore_ascii_case(location)
+    }) else {
+        let known: Vec<&str> = report.locations.iter().map(|o| o.name.as_str()).collect();
+        return Err(CliError::Other(format!(
+            "{location} is not one of this project's locations ({})",
+            known.join(", ")
+        )));
+    };
+    let stored = if option.key == LOCAL_LOCATION {
+        crate::address::local_mesh(socket)
+            .await?
+            .map_or_else(|| LOCAL_LOCATION.to_owned(), |(me, _)| me)
+    } else {
+        option.key.clone()
+    };
+    let answer = crate::client::send_local_request(
+        socket,
+        &Request::ProjectSettingsUpdate {
+            change: ProjectSettingsChange::LastLocation {
+                project_id,
+                location: Some(stored),
+            },
+        },
+    )
+    .await?;
+    crate::output::check_response(answer, false)?;
+    Ok(())
+}
+
+/// `pu projects location`: one line per location, the default marked.
+pub fn location_lines(report: &pu_core::protocol::ProjectLocationsReport) -> String {
+    let mut text = String::new();
+    if let Some(id) = &report.project_id {
+        text.push_str(&format!("project {id}\n"));
+    }
+    for option in &report.locations {
+        let mark = if option.key == report.default_location {
+            "*"
+        } else {
+            " "
+        };
+        let place = if option.key == option.name {
+            option.name.clone()
+        } else {
+            format!("{} ({})", option.name, option.key)
+        };
+        let checkout = option.checkout.as_deref().unwrap_or("no checkout");
+        let spawn = if option.can_spawn {
+            ""
+        } else {
+            ", no spawn grant"
+        };
+        text.push_str(&format!(
+            "{mark} {place}  {}  {checkout}{spawn}\n",
+            option.state
+        ));
+    }
+    text
 }

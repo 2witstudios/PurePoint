@@ -47,10 +47,10 @@ private func checkout(_ root: String, machine: UUID? = nil, identity: ProjectIde
 @MainActor
 private func machine(
     _ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState],
-    protocol version: Int? = DaemonProtocol.projectPlacementProtocol
+    protocol version: Int? = DaemonProtocol.projectPlacementProtocol, meshMemberId: String? = nil
 ) -> MachineState {
     let machine = MachineState(
-        machine: Machine(name: name, sshHost: name), appState: nil, registry: nil,
+        machine: Machine(name: name, sshHost: name, meshMemberId: meshMemberId), appState: nil, registry: nil,
         snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)
@@ -88,6 +88,8 @@ struct LocationPickerTests {
         app.projects = projects
         app.machines = machines
         app.noteLocalDaemonProtocol(localProtocol)
+        // Never the real local daemon; a test that wants a report sets its own.
+        app.projectLocationsForTesting = { _ in nil }
         return app
     }
 
@@ -381,5 +383,131 @@ struct LocationPickerTests {
             fetches.append(fetch)
         }
         #expect(fetches.first?.fetchBase == false)
+    }
+
+    // MARK: - ProjectLocations (MESH-PLACE)
+
+    private static let locationsFixture = """
+        {"type":"project_locations","project_root":"/Users/me/notes","project_id":"p-abcdefghijklmnop",\
+        "default_location":"local","locations":[\
+        {"key":"local","name":"local","state":"self","checkout":"/Users/me/notes","can_spawn":true,"tcc_protected":false},\
+        {"key":"m-attic","name":"attic","state":"unreachable","can_spawn":true},\
+        {"key":"m-lab","name":"lab","state":"ok","checkout":"/srv/notes","can_spawn":false,"tcc_protected":false},\
+        {"key":"m-mac","name":"mac","state":"ok","checkout":"/Users/me/Desktop/notes","can_spawn":true,"tcc_protected":true}]}
+        """
+
+    private func locationsReport() throws -> ProjectLocationsReport {
+        guard case .projectLocations(let report) = try decode(Self.locationsFixture) else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        return report
+    }
+
+    @Test func givenProjectLocationsShouldEncodeTheRequestAndDecodeTheReport() throws {
+        #expect(
+            try json(DaemonRequest.projectLocations(projectRoot: "/Users/me/notes"))
+                == json(#"{"type":"project_locations","project_root":"/Users/me/notes"}"#))
+        let report = try locationsReport()
+        #expect(report.locations.map(\.key) == ["local", "m-attic", "m-lab", "m-mac"])
+        #expect(report.locations.map(\.canSpawn) == [true, true, false, true])
+        #expect(report.locations.map(\.tccProtected) == [false, false, false, true])
+    }
+
+    @Test func givenAReportShouldDisableByStateAndSpawnGrantAndWarnOnAProtectedFolder() throws {
+        let report = try locationsReport()
+        let options = ["local", "attic", "lab", "mac", "studio"].map { name in
+            WorktreeLocationOption(locationId: name, name: name, checkoutId: name, unavailableReason: nil)
+        }
+        let key: (String) -> String? = { $0 == "local" ? "local" : $0 == "studio" ? nil : "m-\($0)" }
+        let worktree = WorktreeLocationPicker.applying(report, to: options, forSpawn: false, reportKey: key)
+        #expect(worktree.map(\.unavailableReason) == [nil, "Can't reach attic", nil, nil, nil])
+        let agent = WorktreeLocationPicker.applying(report, to: options, forSpawn: true, reportKey: key)
+        #expect(agent[2].unavailableReason == "This computer isn't allowed to start agents on lab")
+        #expect(agent[3].isEnabled)
+        #expect(agent[3].warning?.contains("a folder macOS protects") == true)
+        #expect(agent.filter { $0.warning != nil }.map(\.name) == ["mac"])
+        #expect(agent[4] == options[4])
+    }
+
+    @Test func givenTheSheetOpenShouldLayTheLocalDaemonsReportOverItsOptions() async throws {
+        let local = checkout("/Users/me/notes", identity: notes)
+        let attic = machine(
+            "attic", projects: [checkout("/home/me/notes", machine: UUID(), identity: notes)], meshMemberId: "m-attic")
+        let app = app([local], machines: [attic])
+        var asked: [String] = []
+        let report = try locationsReport()
+        app.projectLocationsForTesting = { root in
+            asked.append(root)
+            return report
+        }
+        #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
+        let model = try #require(app.newWorktree)
+        let selected = model.selectedId
+        for _ in 0..<50 where model.options.allSatisfy(\.isEnabled) { await Task.yield() }
+        #expect(asked == ["/Users/me/notes"])
+        #expect(model.options.map(\.unavailableReason) == [nil, "Can't reach attic"])
+        #expect(model.selectedId == selected)
+    }
+
+    @Test func givenARefusedLaunchShouldSayEachCodeReadablyAndKeepAnyOtherMessage() {
+        let say = { (code: String) in
+            WorktreeLocationPicker.launchErrorMessage(code: code, message: "raw", computer: "studio")
+        }
+        #expect(say("SOURCE_UNAVAILABLE").hasPrefix("studio couldn't get the starting commit"))
+        #expect(say("PROJECT_NOT_REGISTERED").hasPrefix("studio doesn't have this project open"))
+        #expect(say("OP_IN_PROGRESS").contains("still working"))
+        #expect(say("OP_UNKNOWN").contains("may or may not"))
+        #expect(say("OP_CONFLICT").contains("different request"))
+        #expect(say("INTERNAL") == "raw")
+    }
+
+    // MARK: - Pinned base (MESH-BRIDGE R2)
+
+    @Test func givenAMeshComputerShouldPinItsNewWorktreeToThisComputersHeadWithNoC6Flags() async throws {
+        let localHead = "1111111111111111111111111111111111111111"
+        let local = checkout(
+            "/Users/me/notes",
+            identity: ProjectIdentity(
+                projectId: "p-abcdefghijklmnop", remoteKey: "github.com/me/notes",
+                remoteURL: "git@github.com:me/notes.git", defaultBranch: "main", currentBranch: "main",
+                head: localHead))
+        let studio = machine(
+            "studio", projects: [checkout("/srv/notes", machine: UUID(), identity: notes)], meshMemberId: "m-studio")
+        let app = app([local], machines: [studio])
+        let studioCheckout = try #require(studio.projects.first)
+        #expect(app.pinnedBaseCommit(at: studioCheckout) == localHead)
+        #expect(app.pinnedBaseCommit(at: local) == nil)
+
+        #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
+        let model = try #require(app.newWorktree)
+        model.choose(studioCheckout.projectId)
+        var fetches: [WorktreeFetch] = []
+        app.confirmNewWorktree(model) { _, _, fetch in fetches.append(fetch) }
+        #expect(fetches.first?.baseCommit == localHead)
+        // The local checkout has no upstream known to hold it: it goes to the hub's mirror first.
+        var published: [NSDictionary] = []
+        app.mirrorPublishForTesting = { request in published.append((try? json(request)) ?? [:]) }
+        await app.publishPinnedBase(at: studioCheckout)
+        #expect(published == [(try json(#"{"type":"mirror_publish","project_root":"/Users/me/notes","commit":"1111111111111111111111111111111111111111"}"#))])
+        local.applyIdentity(ProjectIdentity(
+            projectId: "p-abcdefghijklmnop", remoteKey: "github.com/me/notes",
+            remoteURL: "git@github.com:me/notes.git", defaultBranch: "main", currentBranch: "main",
+            head: localHead, upstream: UpstreamStatus(upstreamRef: "origin/main", ahead: 0, behind: 0)))
+        await app.publishPinnedBase(at: studioCheckout)
+        #expect(published.count == 1)
+        #expect(!WorktreeLocationPicker.isFullCommit("abc123"))
+        #expect(!WorktreeLocationPicker.isFullCommit(String(repeating: "A", count: 40)))
+        #expect(fetches.first?.fetchBase == false)
+        #expect(fetches.first?.allowLocalBase == false)
+
+        let create = try json(DaemonRequest.createWorktree(projectRoot: "/srv/notes", name: nil, baseCommit: localHead))
+        #expect(create == (try json(#"{"type":"create_worktree","project_root":"/srv/notes","base_commit":"1111111111111111111111111111111111111111"}"#)))
+        let swarm = try json(DaemonRequest.runSwarm(projectRoot: "/srv/notes", swarmName: "s", vars: [:], baseCommit: localHead))
+        #expect(swarm["base_commit"] as? String == localHead)
+    }
+
+    @Test func givenAnSSHComputerShouldPinNothing() throws {
+        let (app, _, studio, _) = threeLocations()
+        #expect(app.pinnedBaseCommit(at: try #require(studio.projects.first)) == nil)
     }
 }

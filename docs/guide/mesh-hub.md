@@ -73,3 +73,19 @@ There is no remote reboot.
 The hub bounds what it passes, so a busy or hostile client can't starve the others. The defaults can be changed in the hub's daemon config under `meshHubLimits`: `splices` (64 sessions in all), `memberSplices` (8 to one computer), `sourceSplices` (8 from one address), `pending` (32 waiting for their computer), `spliceMibPerSecond` (16) and `memberMibPerSecond` (32).
 
 **Windows root key = machine DPAPI + DACL.** On Windows the mesh root (`root.key`) is sealed for the computer, so the boot task can open it. The file's permissions are then what keeps it from other accounts: only you and SYSTEM can open it, and administrators can read it, as they could anyway. That is the same protection as the owner-only file on macOS and Linux. Anyone holding a copy of the disk, or of a backup of `~/.pu`, can recover the key without your password unless the disk is encrypted (BitLocker), which a seal for your account alone would have needed. A root key sealed for your account by an older version is sealed for the computer the first time it is used. (Not yet checked on Windows hardware.)
+
+## Project mirror
+
+The hub keeps a copy of each project it has a checkout of, made the first time a computer asks for it, so worktrees can start at exact commits without the project's origin. That includes commits nobody has pushed yet, and a mesh with no internet at all. A project the hub has no checkout of gets no mirror: register it on the hub first.
+
+When you run `pu spawn --at <computer>` on a commit that no remote branch here contains, `pu` first puts that commit into the hub's mirror (it prints that it does). Your unpushed work is then on the hub, readable by every computer with `mirror_fetch` on the project, though never pushed to the origin. Pass `--no-publish` to keep it on this computer; the target then has to find the commit some other way, or the spawn is refused. The target computer fetches the commit from the project's remote, or from the hub when the remote doesn't have it or can't be reached.
+
+The hub keeps its copy up to date from the origin of its own checkout, with its own git credentials, every 15 minutes and whenever it is asked for a commit it lacks. It never pushes anything to the origin. It keeps at most 64 mirrors, 64 GiB in all and 8 GiB each, refuses a push that doesn't fit, lets go of pushed commits once a branch contains them or after 30 days, and removes a mirror nobody has used for 30 days.
+
+Computers need grants on the hub for the projects involved. `mirror_fetch` is part of the Control preset and `mirror_push` of Manage, or grant them alone:
+
+```sh
+pu mesh grant --from '*computers' --to <hub> --ops mirror_fetch,mirror_push --projects <project ID>
+```
+
+`mirror_fetch` lets a computer fetch commits from the mirror; `mirror_push` lets it put commits there. To turn the mirror off, set `hubMirror: false` in the hub's daemon config.

@@ -17,6 +17,7 @@ const LOCAL: LocationOption = {
   isEnabled: true,
   reason: null,
   baseIsLocal: false,
+  warning: null,
 };
 const STUDIO: LocationOption = {
   key: 's1',
@@ -27,6 +28,7 @@ const STUDIO: LocationOption = {
   isEnabled: true,
   reason: null,
   baseIsLocal: false,
+  warning: null,
 };
 const ATTIC: LocationOption = {
   key: 'a1',
@@ -37,6 +39,7 @@ const ATTIC: LocationOption = {
   isEnabled: false,
   reason: 'attic is offline: Connection refused',
   baseIsLocal: false,
+  warning: null,
 };
 
 const FAILURE: WorktreeFetchFailed = {
@@ -79,6 +82,26 @@ describe('NewWorktreeLocationDialog', () => {
     expect(screen.getByRole('radio', { name: 'Windows' })).not.toBeChecked();
     expect(screen.getByRole('radio', { name: /attic/ })).toBeDisabled();
     expect(screen.getByText(/attic is offline: Connection refused/)).toBeInTheDocument();
+  });
+
+  it("should show the chosen location's TCC warning, and none for another (MESH-PLACE)", () => {
+    show([], { options: [LOCAL, ATTIC, { ...STUDIO, warning: 'macOS protects this folder' }] });
+    expect(screen.getByTestId('new-worktree-location-warning').textContent).toBe(
+      'macOS protects this folder',
+    );
+    fireEvent.click(screen.getByDisplayValue('local'));
+    expect(screen.queryByTestId('new-worktree-location-warning')).toBeNull();
+  });
+
+  it("should say a refused launch's code readably, naming the chosen computer", async () => {
+    show([{ kind: 'error', message: 'raw', code: 'SOURCE_UNAVAILABLE' }]);
+    await act(async () => {
+      fireEvent.click(screen.getByText('Create'));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('alert').textContent).toContain(
+      "studio couldn't get the starting commit",
+    );
   });
 
   it('should label a location below protocol 24 as base is local', () => {

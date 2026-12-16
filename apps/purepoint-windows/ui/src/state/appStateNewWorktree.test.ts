@@ -16,8 +16,10 @@ type Request = import('../protocol').Request;
 type Response = import('../protocol').Response;
 type MachineState = import('./appState').MachineState;
 type NewWorktreeDialogTarget = import('./newWorktreeDialog').NewWorktreeDialogTarget;
+type LocationOption = import('../model/locationPicker').LocationOption;
 
 const PROJECT_ID = 'p-abcdefghijklmnop';
+const LOCAL_HEAD = '1111111111111111111111111111111111111111';
 const ROOT = '/Users/me/notes';
 const FAILED_FIXTURE =
   '{"type":"worktree_fetch_failed","project_root":"/Users/me/notes","base":"main","reason":"Could not resolve host: github.com","local_tip":"0123456789abcdef0123456789abcdef01234567"}';
@@ -39,6 +41,7 @@ function daemon(answers: unknown[] = []) {
 function studio(
   answers: unknown[] = [],
   daemonProtocol: number | null = PROJECT_PLACEMENT_PROTOCOL,
+  kind: 'ssh' | 'mesh' = 'ssh',
 ) {
   const remote = daemon(answers);
   const project = new ProjectState({
@@ -56,7 +59,7 @@ function studio(
     gitIdentityError: null,
   });
   const state: MachineState = {
-    machine: { id: 's1', name: 'studio', sshHost: 'studio' },
+    machine: { id: 's1', name: 'studio', sshHost: 'studio', kind },
     daemonProtocol,
     projects: [project],
     snapshot: () => ({
@@ -93,10 +96,13 @@ function setup(
     withStudio?: boolean;
     studioAnswers?: unknown[];
     studioProtocol?: number | null;
+    locations?: (projectRoot: string) => Promise<Response | null>;
+    studioKind?: 'ssh' | 'mesh';
   } = {},
 ) {
   const local = daemon(options.localAnswers);
   const dialogs: (NewWorktreeDialogTarget | null)[] = [];
+  const updates: { target: NewWorktreeDialogTarget; options: readonly LocationOption[] }[] = [];
   // The hub-side project settings (MESH-PROJ.6) come from this follower's stream.
   const mesh = new MeshFollower(detachedMeshBackend);
   const app = new AppState({
@@ -108,6 +114,10 @@ function setup(
     showNewWorktreeDialog: (target) => {
       dialogs.push(target);
     },
+    updateNewWorktreeDialog: (target, next) => {
+      updates.push({ target, options: next });
+    },
+    projectLocations: options.locations ?? (() => Promise.resolve(null)),
   });
   app.handleProjectsChanged({
     projects: [ROOT],
@@ -117,6 +127,7 @@ function setup(
         project_id: PROJECT_ID,
         ...(options.remote === false ? {} : { remote_key: 'github.com/me/notes' }),
         current_branch: 'main',
+        head: LOCAL_HEAD,
       },
     ],
   });
@@ -124,6 +135,7 @@ function setup(
   const remote = studio(
     options.studioAnswers,
     options.studioProtocol === undefined ? PROJECT_PLACEMENT_PROTOCOL : options.studioProtocol,
+    options.studioKind,
   );
   // As MachineState does for the projects it opens.
   remote.project.owner = app;
@@ -132,7 +144,7 @@ function setup(
   if (project === null) throw new Error('missing checkout');
   /** The last location stored for the project. */
   const stored = () => mesh.store.getState().projectSettings.projects[PROJECT_ID]?.last_location;
-  return { app, local, remote, project, dialogs, mesh, stored };
+  return { app, local, remote, project, dialogs, mesh, stored, updates };
 }
 
 const lastDialog = (dialogs: readonly (NewWorktreeDialogTarget | null)[]) => {
@@ -159,6 +171,48 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     expect(target.options[1]?.label).toBe('studio');
     expect(target.initialKey).toBe(ROOT);
     expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
+  });
+
+  it("should lay this computer's ProjectLocations report over the open picker (MESH-PLACE)", async () => {
+    const asked: string[] = [];
+    const { project, dialogs, updates } = setup({
+      locations: (projectRoot) => {
+        asked.push(projectRoot);
+        return Promise.resolve({
+          type: 'project_locations',
+          project_root: projectRoot,
+          project_id: PROJECT_ID,
+          default_location: 'local',
+          locations: [
+            {
+              key: 'local',
+              name: 'local',
+              state: 'self',
+              checkout: ROOT,
+              can_spawn: true,
+              tcc_protected: false,
+            },
+            {
+              key: 's1',
+              name: 'studio',
+              state: 'timeout',
+              checkout: null,
+              can_spawn: true,
+              tcc_protected: false,
+            },
+          ],
+        } as Response);
+      },
+    });
+    project.handlePaletteResult(NEW_WORKTREE, null);
+    await settle();
+    expect(asked).toEqual([ROOT]);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.target).toBe(lastDialog(dialogs));
+    expect(updates[0]?.options.map((option) => [option.label, option.reason])).toEqual([
+      [expect.any(String), null],
+      ['studio', "studio didn't answer in time"],
+    ]);
   });
 
   it('should start on the location last chosen in the project, then the pinned checkout', () => {
@@ -191,6 +245,61 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     ]);
     expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
     expect(stored()).toBe(studioOption.locationKey);
+  });
+
+  it("should pin a mesh computer's new worktree to this computer's HEAD, with no C6 flags (MESH-BRIDGE R2)", async () => {
+    const { project, dialogs, remote, app, local } = setup({
+      studioAnswers: [CREATED, { type: 'spawn_result', agent_id: 'ag-1', worktree_id: 'wt-2' }],
+      studioKind: 'mesh',
+    });
+    project.handlePaletteResult(NEW_WORKTREE, null);
+    const target = lastDialog(dialogs);
+    const studioOption = target.options.find((option) => option.label === 'studio');
+    if (studioOption === undefined) throw new Error('no studio option');
+    expect(await target.submit(studioOption, false)).toEqual({
+      kind: 'created',
+      worktreeId: 'wt-feature',
+    });
+    expect(remote.sent[0]).toEqual({
+      type: 'create_worktree',
+      project_root: '/srv/notes',
+      name: 'feature',
+      base_commit: LOCAL_HEAD,
+    });
+    // With no upstream known to hold it, the commit went to the hub's mirror first, through this
+    // computer's own daemon (MESH-MIRROR).
+    expect(local.sent.filter((request) => request.type === 'mirror_publish')).toEqual([
+      { type: 'mirror_publish', project_root: ROOT, commit: LOCAL_HEAD },
+    ]);
+    // This computer's checkout is never pinned.
+    expect(app.pinnedBaseCommit(ROOT)).toBeNull();
+    expect(app.pinnedBaseCommit(remote.project.projectId)).toBe(LOCAL_HEAD);
+  });
+
+  it('should not publish a pinned commit whose branch is on its upstream', async () => {
+    const { project, dialogs, local, app } = setup({
+      studioAnswers: [CREATED],
+      studioKind: 'mesh',
+    });
+    app.handleProjectsChanged({
+      projects: [ROOT],
+      identities: [
+        {
+          project_root: ROOT,
+          project_id: PROJECT_ID,
+          remote_key: 'github.com/me/notes',
+          current_branch: 'main',
+          head: LOCAL_HEAD,
+          upstream: { upstream_ref: 'origin/main', ahead: 0, behind: 0 },
+        },
+      ],
+    });
+    project.handlePaletteResult(NEW_WORKTREE, null);
+    const target = lastDialog(dialogs);
+    const studioOption = target.options.find((option) => option.label === 'studio');
+    if (studioOption === undefined) throw new Error('no studio option');
+    await target.submit(studioOption, false);
+    expect(local.sent.filter((request) => request.type === 'mirror_publish')).toEqual([]);
   });
 
   it('should create from the local base, with no C6 flags, on a daemon below protocol 24, and label it', async () => {

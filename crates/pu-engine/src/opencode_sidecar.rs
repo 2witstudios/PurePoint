@@ -70,6 +70,9 @@ pub struct SidecarLaunch {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
+    /// The chat's own decision: a sidecar of a chat launched for another
+    /// computer disclaims responsibility as the chat does (C14).
+    pub disclaim: bool,
 }
 
 /// Canonical form of a worktree path. OpenCode records file snapshots (and so
@@ -137,9 +140,14 @@ impl Sidecar {
         let password = api::new_password();
         let mut args = launch.args.clone();
         args.extend(api::launch_args().iter().map(|a| (*a).to_owned()));
-        let mut command =
-            crate::chat::agent_command(&launch.command, &args, &launch.env, &directory)
-                .map_err(|e| SidecarError::Spawn(format!("{}: {e}", launch.command)))?;
+        let mut command = crate::chat::agent_command(
+            &launch.command,
+            &args,
+            &launch.env,
+            &directory,
+            launch.disclaim,
+        )
+        .map_err(|e| SidecarError::Spawn(format!("{}: {e}", launch.command)))?;
         command
             .current_dir(&directory)
             .env_clear()
@@ -373,6 +381,8 @@ impl Sidecar {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidecarHealth {
     pub directory: String,
+    /// Whether it disclaims macOS responsibility (it serves a peer's chats).
+    pub disclaim: bool,
     pub users: usize,
     pub running: bool,
     pub pid: Option<u32>,
@@ -387,12 +397,17 @@ struct Slot {
     last_error: Arc<StdMutex<Option<String>>>,
 }
 
-/// The daemon's sidecars, one per worktree, shared by that worktree's
-/// OpenCode chats. Started lazily, restarted when found dead, stopped when
-/// the last chat lets go.
+/// Which sidecar: a worktree's, and whether it disclaims macOS
+/// responsibility. A peer's chats and a local one's never share a sidecar,
+/// so each runs attributed as its chat is (C14).
+type SlotKey = (PathBuf, bool);
+
+/// The daemon's sidecars, one per worktree and responsibility, shared by
+/// that worktree's OpenCode chats. Started lazily, restarted when found
+/// dead, stopped when the last chat lets go.
 #[derive(Default)]
 pub struct Sidecars {
-    slots: StdMutex<HashMap<PathBuf, Slot>>,
+    slots: StdMutex<HashMap<SlotKey, Slot>>,
     /// Where each sidecar is recorded as a daemon-owned process, so the
     /// guardian kills it with the daemon (C14 Rev 2.2.5). Not a run: it
     /// takes no capacity.
@@ -423,14 +438,14 @@ impl Sidecars {
     }
 
     /// Note one more chat using the worktree's sidecar.
-    pub fn retain(&self, directory: &Path) {
-        let key = canonical_dir(directory);
+    pub fn retain(&self, directory: &Path, disclaim: bool) {
+        let key = (canonical_dir(directory), disclaim);
         self.slots.lock().unwrap().entry(key).or_default().users += 1;
     }
 
     /// One chat let go; the last one stops the sidecar.
-    pub async fn release(&self, directory: &Path) {
-        let key = canonical_dir(directory);
+    pub async fn release(&self, directory: &Path, disclaim: bool) {
+        let key = (canonical_dir(directory), disclaim);
         let finished = {
             let mut slots = self.slots.lock().unwrap();
             let Some(slot) = slots.get_mut(&key) else {
@@ -455,7 +470,7 @@ impl Sidecars {
         directory: &Path,
         launch: &SidecarLaunch,
     ) -> Result<Arc<Sidecar>, SidecarError> {
-        let key = canonical_dir(directory);
+        let key = (canonical_dir(directory), launch.disclaim);
         let (cell, last_error) = {
             let mut slots = self.slots.lock().unwrap();
             let slot = slots.entry(key.clone()).or_default();
@@ -469,7 +484,7 @@ impl Sidecars {
             sidecar.shutdown().await;
             *current = None;
         }
-        match Sidecar::start(&key, launch).await {
+        match Sidecar::start(&key.0, launch).await {
             Ok(sidecar) => {
                 self.own(&sidecar).await;
                 *last_error.lock().unwrap() = None;
@@ -490,9 +505,10 @@ impl Sidecars {
             .lock()
             .unwrap()
             .iter()
-            .map(|(dir, slot)| {
+            .map(|((dir, disclaim), slot)| {
                 (
                     dir.clone(),
+                    *disclaim,
                     slot.users,
                     Arc::clone(&slot.sidecar),
                     slot.last_error.lock().unwrap().clone(),
@@ -500,7 +516,7 @@ impl Sidecars {
             })
             .collect();
         let mut out = Vec::new();
-        for (dir, users, cell, last_error) in slots {
+        for (dir, disclaim, users, cell, last_error) in slots {
             let sidecar = cell.lock().await.clone();
             let running = match &sidecar {
                 Some(s) => s.healthy().await,
@@ -508,6 +524,7 @@ impl Sidecars {
             };
             out.push(SidecarHealth {
                 directory: dir.to_string_lossy().into_owned(),
+                disclaim,
                 users,
                 running,
                 pid: sidecar.as_ref().and_then(|s| s.pid()),
@@ -515,7 +532,7 @@ impl Sidecars {
                 last_error,
             });
         }
-        out.sort_by(|a, b| a.directory.cmp(&b.directory));
+        out.sort_by(|a, b| (&a.directory, a.disclaim).cmp(&(&b.directory, b.disclaim)));
         out
     }
 

@@ -237,6 +237,7 @@ async fn ag4(ctx: &Ctx) -> Result<Samples> {
                 project_root: root(&p),
                 swarm_name: swarm_name.clone(),
                 vars: Default::default(),
+                base_commit: None,
             })
             .await?;
         let swarm = ms(t);
@@ -431,6 +432,7 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
                 base: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
             })
             .await?;
         let Response::CreateWorktreeResult { worktree_id } = reply else {
@@ -753,6 +755,7 @@ async fn launch3(ctx: &Ctx) -> Result<Samples> {
                         .request(&Request::Resume {
                             project_root: root(p),
                             agent_id: agent.clone(),
+                            op_id: None,
                         })
                         .await
                 }))

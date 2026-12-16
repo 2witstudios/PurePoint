@@ -490,6 +490,8 @@ fn main() {
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
         save(dir, "spawn.json", &response)?;
@@ -593,6 +595,7 @@ fn main() {
                     .handle_request(Request::Resume {
                         project_root: project.clone(),
                         agent_id: id.clone(),
+                        op_id: None,
                     })
                     .await;
                 save(dir, "resumed.json", &resumed)?;

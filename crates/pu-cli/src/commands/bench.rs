@@ -63,6 +63,9 @@ pub async fn run_play(socket: &Path, agent_id: &str, json: bool) -> Result<(), C
         &Request::Resume {
             project_root,
             agent_id: agent_id.to_string(),
+            // Through the mesh a resume names its operation (MESH-BRIDGE),
+            // so a repeat answers from the target's receipt.
+            op_id: client::mesh_member().map(|_| format!("o-{}", pu_core::id::session_id())),
         },
     )
     .await?;

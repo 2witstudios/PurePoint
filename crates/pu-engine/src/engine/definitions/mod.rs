@@ -1,5 +1,5 @@
 mod agent_defs;
 mod schedules;
-mod swarm_defs;
+pub(in crate::engine) mod swarm_defs;
 mod templates;
 mod triggers;

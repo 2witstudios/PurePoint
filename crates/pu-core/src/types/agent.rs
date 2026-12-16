@@ -105,6 +105,45 @@ pub struct SpawnPlacement {
     pub surface: u32,
 }
 
+/// Who an agent was launched for (MESH-BRIDGE): this computer, or another
+/// computer in the mesh, named by its member ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LaunchedBy {
+    #[default]
+    Local,
+    Peer {
+        member: String,
+    },
+}
+
+impl LaunchedBy {
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::Local)
+    }
+
+    pub fn is_peer(&self) -> bool {
+        !self.is_local()
+    }
+
+    /// Launched by another computer in the mesh (an `m-` member), not by
+    /// this computer or a paired device (`d-`), which has no checkout of
+    /// its own.
+    pub fn is_computer(&self) -> bool {
+        matches!(self, Self::Peer { member } if member.starts_with("m-"))
+    }
+
+    /// After a launch for `by`: a peer's launch makes the agent the peer's
+    /// for good; a local one leaves a peer's agent the peer's.
+    pub fn and(&self, by: &LaunchedBy) -> LaunchedBy {
+        match self {
+            Self::Local => by.clone(),
+            peer => peer.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +183,12 @@ pub struct AgentEntry {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_mode: bool,
+    /// Who the agent was launched for. A peer's launch (or resume) makes it
+    /// `Peer` for good: every later start of it disclaims macOS
+    /// responsibility under the `remote` policy (C14 Rev 2.2.6).
+    #[serde(default, skip_serializing_if = "LaunchedBy::is_local")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub launched_by: LaunchedBy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_seq_index: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,6 +247,8 @@ impl<'de> Deserialize<'de> for AgentEntry {
             #[serde(default)]
             plan_mode: bool,
             #[serde(default)]
+            launched_by: LaunchedBy,
+            #[serde(default)]
             trigger_seq_index: Option<u32>,
             #[serde(default)]
             trigger_state: Option<TriggerState>,
@@ -246,6 +293,7 @@ impl<'de> Deserialize<'de> for AgentEntry {
             suspended,
             command: raw.command,
             plan_mode: raw.plan_mode,
+            launched_by: raw.launched_by,
             trigger_seq_index: raw.trigger_seq_index,
             trigger_state: raw.trigger_state,
             trigger_total: raw.trigger_total,
@@ -364,6 +412,7 @@ mod tests {
             bare_launch: false,
             has_chat_launch_args: false,
             placement: None,
+            launched_by: Default::default(),
         };
         let json = serde_json::to_string(&entry).unwrap();
         // Should use camelCase per manifest compat
@@ -444,6 +493,7 @@ mod tests {
             bare_launch: false,
             has_chat_launch_args: false,
             placement: None,
+            launched_by: Default::default(),
         };
 
         // when

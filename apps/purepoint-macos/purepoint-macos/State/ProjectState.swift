@@ -667,9 +667,23 @@ final class ProjectState: Identifiable {
             projectRoot: isMachineHome ? "" : root, prompt: prompt, agent: agent,
             name: name, root: target.root, worktree: target.worktree,
             command: command, placement: placement, mode: AgentChatPreference.spawnMode(),
-            fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false)
+            fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
+            baseCommit: fetch?.baseCommit)
         let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
-        sendReservedSpawn(request, placement: placement, fetch: fetch)
+        afterPublishing(fetch?.baseCommit) { self.sendReservedSpawn(request, placement: placement, fetch: fetch) }
+    }
+
+    /// Runs `send` once a pinned commit is in the hub's mirror (MESH-MIRROR); at once when nothing
+    /// is pinned.
+    private func afterPublishing(_ pinned: String?, _ send: @escaping () -> Void) {
+        guard pinned != nil, let appState else {
+            send()
+            return
+        }
+        Task {
+            await appState.publishPinnedBase(at: self)
+            send()
+        }
     }
 
     /// A spawn with no placeholder, for a project whose layout could not be loaded: the agent
@@ -681,21 +695,22 @@ final class ProjectState: Identifiable {
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             name: name, root: target.root, worktree: target.worktree,
             command: command, mode: AgentChatPreference.spawnMode(),
-            fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false)
-        sendDaemonRequest(
-            isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId),
-            onFailure: { fetch?.onResult(.failed) }
-        ) { response in
-            if case .worktreeFetchFailed(let failure) = response {
-                fetch?.onResult(.fetchFailed(failure))
-                return
-            }
-            fetch?.onResult(.created)
-            if case .spawnResult(_, let agentId, _) = response {
-                if self.appState?.projectState(forId: self.projectId) != nil {
-                    self.appState?.activeProjectRoot = self.projectId
+            fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
+            baseCommit: fetch?.baseCommit)
+        let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
+        afterPublishing(fetch?.baseCommit) {
+            self.sendDaemonRequest(request, onFailure: { fetch?.onResult(.failed) }) { response in
+                if case .worktreeFetchFailed(let failure) = response {
+                    fetch?.onResult(.fetchFailed(failure))
+                    return
                 }
-                self.appState?.pendingSelectAgentId = agentId
+                fetch?.onResult(.created)
+                if case .spawnResult(_, let agentId, _) = response {
+                    if self.appState?.projectState(forId: self.projectId) != nil {
+                        self.appState?.activeProjectRoot = self.projectId
+                    }
+                    self.appState?.pendingSelectAgentId = agentId
+                }
             }
         }
     }
@@ -908,21 +923,21 @@ final class ProjectState: Identifiable {
         let fetch = fetch ?? (parentWorktreeId == nil ? defaultWorktreeFetch(kind: .worktree(name: name)) : nil)
         let create = DaemonRequest.createWorktree(
             projectRoot: projectRoot, name: name, fetchBase: fetch?.fetchBase ?? false,
-            allowLocalBase: fetch?.allowLocalBase ?? false)
-        sendDaemonRequest(
-            worktreeCreationRequest(create, under: parentWorktreeId),
-            onFailure: { fetch?.onResult(.failed) }
-        ) { response in
-            if case .worktreeFetchFailed(let failure) = response {
-                fetch?.onResult(.fetchFailed(failure))
-                return
-            }
-            fetch?.onResult(.created)
-            if case .createWorktreeResult(let worktreeId) = response {
-                if self.appState?.projectState(forId: self.projectId) != nil {
-                    self.appState?.activeProjectRoot = self.projectId
+            allowLocalBase: fetch?.allowLocalBase ?? false, baseCommit: fetch?.baseCommit)
+        let request = worktreeCreationRequest(create, under: parentWorktreeId)
+        afterPublishing(fetch?.baseCommit) {
+            self.sendDaemonRequest(request, onFailure: { fetch?.onResult(.failed) }) { response in
+                if case .worktreeFetchFailed(let failure) = response {
+                    fetch?.onResult(.fetchFailed(failure))
+                    return
                 }
-                self.appState?.pendingSelectWorktree = .worktree(worktreeId, projectId: self.projectId)
+                fetch?.onResult(.created)
+                if case .createWorktreeResult(let worktreeId) = response {
+                    if self.appState?.projectState(forId: self.projectId) != nil {
+                        self.appState?.activeProjectRoot = self.projectId
+                    }
+                    self.appState?.pendingSelectWorktree = .worktree(worktreeId, projectId: self.projectId)
+                }
             }
         }
     }
@@ -930,6 +945,9 @@ final class ProjectState: Identifiable {
     /// A new worktree here with no picker: its base is fetched when the project has a remote and
     /// its daemon speaks protocol 24, and a fetch failure opens the New worktree sheet with its message (MESH-PROJ.5).
     private func defaultWorktreeFetch(kind: NewWorktreeKind) -> WorktreeFetch? {
+        if let pinned = appState?.pinnedBaseCommit(at: self) {
+            return WorktreeFetch(fetchBase: false, allowLocalBase: false, baseCommit: pinned) { _ in }
+        }
         guard appState?.fetchesBase(at: self) == true else { return nil }
         return WorktreeFetch(fetchBase: true, allowLocalBase: false) { [weak self] result in
             guard let self, case .fetchFailed(let failure) = result else { return }
@@ -976,7 +994,10 @@ final class ProjectState: Identifiable {
             let root = projectRoot
             if isRemote {
                 // The swarm runs on this project's machine, resolved by its daemon.
-                sendDaemonCommand(.runSwarm(projectRoot: root, swarmName: def.name, vars: [:]))
+                let pinned = appState?.pinnedBaseCommit(at: self)
+                afterPublishing(pinned) {
+                    self.sendDaemonCommand(.runSwarm(projectRoot: root, swarmName: def.name, vars: [:], baseCommit: pinned))
+                }
             } else {
                 Task { await hub.runSwarm(projectRoot: root, name: def.name) }
             }
@@ -1154,7 +1175,9 @@ final class ProjectState: Identifiable {
                     } else if code == "PARSE_ERROR", case .nestedWorktree = request {
                         self.appState?.showError("Update the daemon to create nested worktrees.")
                     } else {
-                        self.appState?.showError(message)
+                        self.appState?.showError(
+                            WorktreeLocationPicker.launchErrorMessage(
+                                code: code, message: message, computer: self.locationName))
                     }
                     onFailure?()
                 } else {
@@ -1179,6 +1202,12 @@ final class ProjectState: Identifiable {
                 onFailure?()
             }
         }
+    }
+
+    /// The name of the computer this checkout is on, as the location picker shows it.
+    var locationName: String {
+        appState?.projectGroup(containing: self)?.checkouts.first { $0.project === self }?.location.name
+            ?? appState?.localMachineName ?? "This computer"
     }
 
     /// How long `sendDaemonRequest` waits before its one retry; tests set it to zero.
@@ -1382,5 +1411,8 @@ struct WorktreeFetch {
 
     var fetchBase: Bool
     var allowLocalBase: Bool
+    /// On a mesh computer, the exact commit the worktree starts at (MESH-BRIDGE R2), in place of
+    /// the C6 flags: that daemon takes the app as a peer, which must pin it.
+    var baseCommit: String? = nil
     var onResult: (Result) -> Void
 }

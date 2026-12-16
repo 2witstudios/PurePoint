@@ -79,15 +79,23 @@ pub(super) fn project_command(program: &str, directory: &std::path::Path) -> std
 /// (its marker names it), then the current working directory. With --machine or a mesh address only --project counts:
 /// local paths mean nothing on another machine.
 pub fn project_root_string() -> Result<String, CliError> {
+    if explicit_project().is_none()
+        && let Some((_, name)) = crate::address::routed_member()
+    {
+        // A mesh address (C29): a local path means nothing on that computer.
+        return Err(remote_project_required(name));
+    }
+    local_project_root_string()
+}
+
+/// The project here, even when the command is routed to a mesh computer:
+/// `pu spawn --at` finds that computer's checkout of this one.
+pub fn local_project_root_string() -> Result<String, CliError> {
     if let Some(root) = explicit_project() {
         return Ok(root);
     }
     if let Some(machine) = crate::machine_target::remote_machine() {
         return Err(remote_project_required(machine));
-    }
-    // A mesh address (C29): a local path means nothing on that computer.
-    if let Some((_, name)) = crate::address::routed_member() {
-        return Err(remote_project_required(name));
     }
     if let Ok(root) = std::env::var("PU_PROJECT_ROOT")
         && !root.is_empty()

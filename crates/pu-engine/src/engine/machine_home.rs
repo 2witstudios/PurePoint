@@ -1,4 +1,5 @@
 //! The daemon owns one Home workspace per account and listener.
+use pu_core::types::LaunchedBy;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -148,6 +149,7 @@ impl Engine {
         scope: &str,
         request_id: &str,
         mut launch: Request,
+        launched_by: LaunchedBy,
     ) -> Response {
         if request_id.is_empty()
             || request_id.len() > 80
@@ -228,7 +230,7 @@ impl Engine {
             return home_error(error);
         }
         drop(_admission);
-        let response = self.dispatch_spawn(launch, None).await;
+        let response = self.dispatch_spawn(launch, None, launched_by).await;
         receipt.response = Some(response.clone());
         if let Err(error) = save_receipt(path, &receipt).await {
             tracing::error!(%error, request_id, "could not complete Home launch receipt");

@@ -36,9 +36,14 @@ pub fn policy() -> MacosResponsibility {
     POLICY.get().copied().unwrap_or_default()
 }
 
+/// Whether a run launched for `by` (this computer itself, or another
+/// computer in the mesh, MESH-BRIDGE) disclaims responsibility.
+pub fn disclaims(by: &pu_core::types::LaunchedBy) -> bool {
+    cfg!(target_os = "macos") && policy().disclaims(by.is_peer())
+}
+
 /// Whether a run spawned on this machine's own behalf disclaims
-/// responsibility. Nothing is spawned for another machine yet: MESH-BRIDGE
-/// passes `remote` when it is.
+/// responsibility.
 pub fn local_runs_disclaim() -> bool {
-    cfg!(target_os = "macos") && policy().disclaims(false)
+    disclaims(&pu_core::types::LaunchedBy::Local)
 }

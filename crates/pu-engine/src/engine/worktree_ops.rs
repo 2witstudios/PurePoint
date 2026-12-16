@@ -1,3 +1,4 @@
+use pu_core::types::LaunchedBy;
 use std::path::Path;
 
 use indexmap::IndexMap;
@@ -20,6 +21,18 @@ pub(super) struct WorktreeBase {
     pub pinned_commit: Option<String>,
     pub parent_worktree_id: Option<String>,
     pub _parent_activity: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+}
+
+/// A worktree to create: its name, where it starts, and under which parent.
+#[derive(Default)]
+pub(super) struct NewWorktree {
+    pub name: Option<String>,
+    pub base: Option<String>,
+    pub parent_worktree_id: Option<String>,
+    /// Fetch `base` first (C6).
+    pub fetch_base: bool,
+    /// Start at exactly this commit (MESH-BRIDGE).
+    pub base_commit: Option<String>,
 }
 
 impl Engine {
@@ -196,13 +209,33 @@ impl Engine {
     pub(super) async fn handle_create_worktree(
         &self,
         project_root: &str,
-        name: Option<String>,
-        base: Option<String>,
-        parent_worktree_id: Option<String>,
-        fetch_base: bool,
+        new: NewWorktree,
+        launched_by: &LaunchedBy,
     ) -> Response {
+        let NewWorktree {
+            name,
+            base,
+            parent_worktree_id,
+            fetch_base,
+            base_commit,
+        } = new;
         if let Some(error) = self.project_removed(project_root) {
             return error;
+        }
+        // MESH-BRIDGE: an exact base commit is the whole start point of a
+        // new top-level worktree: nothing is fetched by branch.
+        if let Some(commit) = &base_commit {
+            if parent_worktree_id.is_some() || fetch_base {
+                return Self::inventory_error(
+                    "INVALID_ARGUMENT",
+                    "base_commit starts a new top-level worktree; it can't be used with a \
+                     parent worktree or fetch_base"
+                        .into(),
+                );
+            }
+            if let Err(error) = self.obtain_commit(project_root, commit, launched_by).await {
+                return error;
+            }
         }
         // The network first, without the project lock: a slow or offline
         // fetch must not hold up removal or other creates (gate review #5).
@@ -265,6 +298,7 @@ impl Engine {
             Ok(base) => base,
             Err(error) => return error,
         };
+        let pinned_commit = base_commit.or(pinned_commit);
         let wt_id = pu_core::id::worktree_id();
         let wt_path = match WorktreeLayout::for_project(root_path) {
             Ok(layout) => layout.new_path(&wt_id),
@@ -967,6 +1001,7 @@ mod tests {
                 base: base.map(str::to_owned),
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
             }),
         }
     }
@@ -1023,6 +1058,7 @@ mod tests {
                     base: None,
                     fetch_base: false,
                     allow_local_base: false,
+                    base_commit: None,
                 },
                 spawn,
                 create_child(&root, &parent, "colliding", None),

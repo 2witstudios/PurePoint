@@ -30,6 +30,7 @@ import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
+import type { ProjectLocationsReport } from './ProjectLocationsReport';
 import type { ProjectSettings } from './ProjectSettings';
 import type { PushDeviceSummary } from './PushDeviceSummary';
 import type { ReadReport } from './ReadReport';
@@ -445,6 +446,10 @@ export type Response =
       all?: boolean;
       ops: Array<EffectiveOp>;
     }
+  | ({ type: 'project_locations' } & ProjectLocationsReport)
+  | { type: 'mirror_push_ready'; has: boolean; tips: Array<string> }
+  | { type: 'mirror_chunk'; data: string }
+  | { type: 'mirror_done'; bytes: number; sha256: string }
   | { type: 'mesh_admin_result'; op: string; member: string; via?: string }
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }

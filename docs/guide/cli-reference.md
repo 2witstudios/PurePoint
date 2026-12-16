@@ -106,7 +106,12 @@ pu spawn [prompt] [options]
 | `--plan` | Launch in the agent’s plan/architect mode |
 | `--no-trigger` | Disable event triggers for this agent |
 | `--trigger <name>` | Bind an idle trigger to this agent (conflicts with `--no-trigger`) |
+| `--at <location>` | Where to run: `local`, a computer in the mesh (its name or ID), or a registered SSH machine (conflicts with `--machine`) |
+| `--op-id <id>` | Repeat an earlier `--at` spawn by its operation ID: its answer comes back and nothing launches twice |
+| `--no-publish` | With `--at <computer>`: don't put a base commit no remote branch contains into the hub's mirror first |
 | `--json` | Machine-readable output |
+
+With `--at <computer>` the agent runs on that computer, in its own checkout of this project (found by project ID; the project must be registered there), and needs a `spawn` grant there for this project. A new worktree starts at exactly the commit the base names here (`--base`, else the current branch), so the remote run sees what you see; `--base` may also be a full commit ID, the start itself. `--fetch` and `--allow-local-base` don't apply: that computer never starts from a branch tip it fetches by name. That computer uses the commit if it has it, else fetches it from its own copy of the project's remote, then from the hub's mirror. A commit that no remote branch here contains is first put into the hub's mirror, when the mesh has a hub (see [Mesh hub](mesh-hub.md#project-mirror)), so a mesh with no internet still works; `--no-publish` keeps it on this computer. If no source has it, the spawn is refused with `SOURCE_UNAVAILABLE` and nothing is created: push the commit first. It never falls back to a branch tip. Run from inside the checkout, `--at` needs no `--project`. If that computer is a Mac and keeps the project in a folder macOS guards (Desktop, Documents, Downloads, iCloud Drive or a removable volume), the CLI warns that its daemon may need access to it. A spawn whose connection drops, or whose computer is busy or unreachable, is retried once; one still running there is waited for (up to 10 minutes). If it still gets no answer, the CLI prints the flags to repeat it with (`--op-id <id> --base <commit>`): the computer answers a repeat from its record, and starts nothing twice, even if the branch here has moved since. Without `--at`, `pu spawn` runs here; the project's default location (see [`pu projects location`](#projects-location)) is what the apps' location picker starts from.
 
 ### Examples
 
@@ -119,7 +124,17 @@ pu spawn --root --agent terminal --command "npm run dev"
 pu spawn --template code-review --var BRANCH=main
 pu spawn --file prompt.md --name task1
 pu spawn "review code" --plan --name review
+pu spawn "fix the flaky test" --at studio --name flaky
 ```
+
+### projects location
+
+```sh
+pu projects location [--json]               # where this project's new worktrees can go
+pu projects location <local|computer>       # set the default location
+```
+
+Lists this computer first, then each computer in the mesh, with its state, its checkout of this project (by project ID), and whether this computer's grants let it spawn there. The default is the project's last location, kept by the mesh hub for every computer and app in the mesh (the location New worktree last used, or the one set here by its key or name). A default that is no longer listed reads as `local`.
 
 ## status
 

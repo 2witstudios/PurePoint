@@ -110,6 +110,10 @@ pub struct Launch {
     /// jobs) keeps running too. Even when set, a process that still has
     /// processes of its own running is never stopped for being idle.
     pub idle_stop: Option<Duration>,
+    /// macOS: the host process starts responsible for itself (C14 Rev
+    /// 2.2.6), as [`crate::run_responsibility::disclaims`] decides for who
+    /// the chat was launched for.
+    pub disclaim: bool,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -3380,6 +3384,7 @@ impl ChatSession {
             &args,
             env,
             Path::new(&self.launch.cwd),
+            self.launch.disclaim,
         )
         .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         command
@@ -4858,19 +4863,28 @@ pub(crate) fn agent_command(
     args: &[String],
     env: &[(String, String)],
     cwd: &Path,
+    disclaim: bool,
 ) -> std::io::Result<Command> {
     let program = unix_agent_program(command, env, cwd)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"))?;
     // macOS: start through the daemon's trampoline, which becomes the program
     // in place, responsible for itself (C14 Rev 2.2.6).
+    // A launch that must disclaim fails rather than start attributed to
+    // the daemon, as the PTY path does.
     #[cfg(target_os = "macos")]
-    if crate::run_responsibility::local_runs_disclaim()
-        && let Some(trampoline) = crate::guardian::responsibility::trampoline()
-    {
+    if disclaim {
+        let trampoline = crate::guardian::responsibility::trampoline().ok_or_else(|| {
+            std::io::Error::other(
+                "this macOS refused a spawn that disclaims responsibility, so the run was not \
+                 started (set macosResponsibility: off to run it attributed to the daemon)",
+            )
+        })?;
         let mut cmd = Command::new(trampoline);
         cmd.args(["responsible-exec", "--"]).arg(program).args(args);
         return Ok(cmd);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = disclaim;
     let mut cmd = Command::new(program);
     cmd.args(args);
     Ok(cmd)
@@ -4914,6 +4928,7 @@ pub(crate) fn agent_command(
     args: &[String],
     env: &[(String, String)],
     cwd: &Path,
+    _disclaim: bool,
 ) -> std::io::Result<Command> {
     let (program, rest) = crate::pty_manager::windows_launch(command, args, env, cwd)?;
     let mut cmd = Command::from(pu_core::process::command(program));
@@ -5421,6 +5436,7 @@ done
             origin: None,
             host_capabilities: Capabilities::default(),
             idle_stop: Some(IDLE_STOP),
+            disclaim: false,
         }
     }
 
@@ -9216,6 +9232,7 @@ rl.on('line', (line) => {
             remote_control: None,
             allow_safety_checks: false,
             launch_notes: Vec::new(),
+            disclaim: false,
             workspace_context: None,
             idle_stop: None,
         };
@@ -9341,7 +9358,7 @@ rl.on('line', (line) => {
         let args: Vec<String> = vec!["hello world".into(), "a&echo INJECTED".into()];
 
         // when
-        let output = agent_command(&shim.display().to_string(), &args, &env, dir.path())
+        let output = agent_command(&shim.display().to_string(), &args, &env, dir.path(), false)
             .unwrap()
             .stdin(std::process::Stdio::null())
             .output()
@@ -9401,7 +9418,7 @@ rl.on('line', (line) => {
         .unwrap();
         let env: Vec<(String, String)> = std::env::vars().collect();
         let mut command =
-            agent_command(&shim.display().to_string(), &[], &env, dir.path()).unwrap();
+            agent_command(&shim.display().to_string(), &[], &env, dir.path(), false).unwrap();
         command.env_clear().envs(env.iter().cloned());
         // The same start the chat host uses: suspended, into its job, then run.
         let spawned = Instant::now();

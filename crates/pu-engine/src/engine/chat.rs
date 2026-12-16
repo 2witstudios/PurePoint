@@ -348,6 +348,9 @@ impl Engine {
         crate::signals::strip_inherited(&mut env);
         driver_env(kind, &mut env);
         Ok(Launch {
+            // Whoever reopens it, a chat launched for another computer keeps
+            // disclaiming: its origin is on its entry.
+            disclaim: crate::run_responsibility::disclaims(&entry.launched_by),
             version: health.version.clone(),
             version_note: health.tested_version.as_ref().map(|tested| {
                 format!(
@@ -1591,7 +1594,7 @@ async fn probe(
     use std::process::Stdio;
 
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    let mut cmd = crate::chat::agent_command(command, &args, env, Path::new(cwd))
+    let mut cmd = crate::chat::agent_command(command, &args, env, Path::new(cwd), false)
         .map_err(|_| ProbeError::CouldNotRun)?;
     cmd.current_dir(cwd)
         .env_clear()
@@ -2298,6 +2301,8 @@ mod tests {
             placement: None,
             fetch_base: false,
             allow_local_base: false,
+            base_commit: None,
+            op_id: None,
         }
     }
 
@@ -2816,6 +2821,8 @@ mod tests {
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = response else {
@@ -3121,6 +3128,7 @@ mod tests {
                 base: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
             })
             .await;
         let Response::CreateWorktreeResult { worktree_id } = worktree else {
@@ -3421,6 +3429,8 @@ mod tests {
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
 
@@ -3815,6 +3825,8 @@ done
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
 
@@ -3877,6 +3889,8 @@ done
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await
     }
@@ -5155,6 +5169,8 @@ esac
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
 
@@ -6082,6 +6098,7 @@ sequence:
                 project_root: pr.clone(),
                 swarm_name: "chat-build".into(),
                 vars: Default::default(),
+                base_commit: None,
             })
             .await;
         let Response::RunSwarmResult { spawned_agents } = result else {

@@ -277,6 +277,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 println!("{root}");
             }
         }
+        Response::ProjectLocations(report) => {
+            print!("{}", crate::commands::projects::location_lines(report));
+        }
         Response::SpawnResult {
             worktree_id,
             agent_id,
@@ -360,6 +363,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         }
         // `pu mesh` prints its own replies; anything else gets the JSON.
         Response::MeshResult { .. }
+        | Response::MirrorPushReady { .. }
+        | Response::MirrorChunk { .. }
+        | Response::MirrorDone { .. }
         | Response::MeshPresenceResult { .. }
         | Response::MeshAdminResult { .. }
         | Response::MeshEffectiveGrantsResult { .. }

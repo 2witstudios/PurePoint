@@ -157,6 +157,7 @@ pub async fn run_run(
             project_root,
             swarm_name: name.to_string(),
             vars: var_map,
+            base_commit: None,
         },
     )
     .await?;

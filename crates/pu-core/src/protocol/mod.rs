@@ -258,6 +258,21 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         allow_local_base: bool,
+        /// Start the new worktree at exactly this commit (MESH-BRIDGE, R2
+        /// source preparation): the receiver takes it from its own objects or
+        /// fetches it from one of its sources (the identifying remote; later
+        /// the hub mirror), verifies it, and otherwise answers
+        /// `SOURCE_UNAVAILABLE` and creates nothing. Never a branch tip in
+        /// its place. `base` still names the branch the worktree is based on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        base_commit: Option<String>,
+        /// The caller's operation ID (C11, MESH-BRIDGE): a repeat with the
+        /// same request returns the first one's answer instead of launching
+        /// again; with another request it is `OP_CONFLICT`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        op_id: Option<String>,
     },
     /// Local Point Guard bridge only. The inner request is an allowlisted conversation
     /// operation; it cannot resolve a manifest agent or another host.
@@ -492,6 +507,10 @@ pub enum Request {
     Resume {
         project_root: String,
         agent_id: String,
+        /// The caller's operation ID, as on `Spawn` (MESH-BRIDGE).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        op_id: Option<String>,
     },
     Logs {
         agent_id: String,
@@ -608,6 +627,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         allow_local_base: bool,
+        /// Start the new worktree at exactly this full commit ID, from the
+        /// receiver's sources (MESH-BRIDGE); a peer's must carry it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        base_commit: Option<String>,
     },
     /// Create a checkout under a managed worktree. Older daemons reject the
     /// operation instead of ignoring a parent field on a top-level request.
@@ -718,6 +742,11 @@ pub enum Request {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         vars: std::collections::HashMap<String, String>,
+        /// Start each worktree the swarm creates at exactly this full commit ID, from the
+        /// receiver's sources (MESH-BRIDGE); a peer's must carry it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        base_commit: Option<String>,
     },
     // Schedule CRUD
     ListSchedules {
@@ -1043,6 +1072,46 @@ pub enum Request {
     /// a decision. Answered by `MeshEffectiveGrantsResult`.
     MeshEffectiveGrants {
         member: String,
+    },
+    /// Where `project_root`'s new worktrees can go (MESH-PLACE): this
+    /// computer and each mesh computer, with that project's checkout there
+    /// and whether this computer may spawn there; the default is the
+    /// project's `last_location` in the project settings (MESH-PROJ.6),
+    /// set with `ProjectSettingsUpdate`. Answered by `ProjectLocations`.
+    /// Local only: it is this computer's view.
+    ProjectLocations {
+        project_root: String,
+    },
+    /// From a location, to the hub (MESH-MIRROR): the hub's mirror of
+    /// `project_id` sends a git bundle holding `commit` and whatever it
+    /// needs that `have` (commits the caller holds) does not reach, as
+    /// `MirrorChunk` lines ending in `MirrorDone`. The hub fetches from
+    /// the origin of its own checkout first if its mirror lacks the
+    /// commit; a hub mirrors only projects it has a checkout of.
+    /// `SOURCE_UNAVAILABLE` when no copy has it.
+    MirrorFetch {
+        project_id: String,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        have: Vec<String>,
+    },
+    /// To the hub (MESH-MIRROR): keep `commit` in the mirror of
+    /// `project_id`. Answered `MirrorPushReady`; unless the hub `has` it,
+    /// the caller then sends a bundle of it, without what `tips` reach, as
+    /// `MirrorChunk` lines ending in `MirrorDone`, answered `Ok`. A bundle
+    /// that would take the mirror past its quota is refused.
+    MirrorPush {
+        project_id: String,
+        commit: String,
+    },
+    /// Put `commit` (in `project_root`'s repository) into the hub's mirror
+    /// of the project (MESH-MIRROR), so every location can start from it
+    /// without the project's origin. Answered `Ok`; `MIRROR_UNAVAILABLE`
+    /// when the mesh has no hub or the hub keeps no mirror. Local only.
+    MirrorPublish {
+        project_root: String,
+        commit: String,
     },
     /// From the bridge, the first request on a connection: act for the
     /// device session `session` (the ID its `device_session` line named;
@@ -1942,6 +2011,25 @@ pub enum Response {
         #[serde(default)]
         ops: Vec<crate::mesh::policy::EffectiveOp>,
     },
+    ProjectLocations(ProjectLocationsReport),
+    /// `MirrorPush`'s first answer: whether the hub's mirror already `has`
+    /// the commit, and the commits its refs point at (at most 256), which
+    /// the bundle need not carry.
+    MirrorPushReady {
+        has: bool,
+        #[serde(default)]
+        tips: Vec<String>,
+    },
+    /// Part of a git bundle (MESH-MIRROR), base64: in a `MirrorFetch`
+    /// answer, and from the caller after `MirrorPushReady`.
+    MirrorChunk {
+        data: String,
+    },
+    /// The end of a bundle: its length and lowercase-hex SHA-256.
+    MirrorDone {
+        bytes: u64,
+        sha256: String,
+    },
     /// A mesh admin action was accepted (C51): `op` on `member`, through
     /// `via` for a wake.
     MeshAdminResult {
@@ -2104,6 +2192,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::Init {
+                project_root: $root,
+                ..
+            }
+            | Self::MirrorPublish {
                 project_root: $root,
                 ..
             }

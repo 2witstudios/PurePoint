@@ -10,7 +10,15 @@ use pu_core::{manifest, paths};
 use crate::{client, commands, daemon_ctrl, error::CliError, output};
 
 pub(super) fn project() -> Result<String, CliError> {
-    let route = commands::project_root_string()?;
+    project_from(commands::project_root_string()?)
+}
+
+/// [`project`] here, even when the command is routed to a mesh computer.
+pub(super) fn local_project() -> Result<String, CliError> {
+    project_from(commands::local_project_root_string()?)
+}
+
+fn project_from(route: String) -> Result<String, CliError> {
     if crate::machine_target::is_remote()
         || commands::explicit_project().is_some()
         || std::env::var_os("PU_PROJECT_ROOT").is_some_and(|value| !value.is_empty())

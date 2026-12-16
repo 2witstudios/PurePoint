@@ -6,11 +6,15 @@ import {
   defaultLocation,
   fetchFailureMessage,
   fetchFirstFlags,
+  newWorktreeFlags,
+  launchErrorMessage,
   locationOptions,
   showsLocationPicker,
   localBaseChoiceLabel,
   withFetchFirstFlags,
+  withProjectLocations,
 } from './locationPicker.ts';
+import type { ProjectLocationsReport } from '../protocol/generated/ProjectLocationsReport.ts';
 import type { CheckoutLocation, ProjectCheckout, ProjectGroup } from './projectGroup.ts';
 import type { ProjectSnapshot } from './sidebarItem.ts';
 import { decodeWorktreeFetchFailed } from '../services/daemonConnection.ts';
@@ -206,5 +210,85 @@ describe('a failed fetch', () => {
     if (failure === null || noTip === null) throw new Error('fixture did not decode');
     expect(localBaseChoiceLabel(failure)).toBe('Use local main at 0123456');
     expect(localBaseChoiceLabel(noTip)).toBeNull();
+  });
+});
+
+describe('the ProjectLocations report (MESH-PLACE)', () => {
+  const ATTIC_MESH = checkout('m-attic|/srv/notes', location('m-attic', 'attic'));
+  const LAB = checkout('m-lab|/srv/notes', location('m-lab', 'lab'));
+  const MAC = checkout('m-mac|/Users/me/Desktop/notes', location('m-mac', 'mac'));
+  const options = locationOptions(group([LOCAL, STUDIO, ATTIC_MESH, LAB, MAC]), SPEAKS_24);
+  const row = (key: string, state: string, canSpawn: boolean, tcc = false) => ({
+    key,
+    name: key,
+    state,
+    checkout: '/srv/notes',
+    can_spawn: canSpawn,
+    tcc_protected: tcc,
+  });
+  const report: ProjectLocationsReport = {
+    project_root: '/Users/me/notes',
+    project_id: 'p-abcdefghijklmnop',
+    default_location: 'local',
+    locations: [
+      row('local', 'self', true),
+      { key: 'm-attic', name: 'attic', state: 'unreachable', checkout: null, can_spawn: true },
+      row('m-lab', 'ok', false),
+      row('m-mac', 'ok', true, true),
+    ],
+  };
+
+  it("should disable a location by its C31 state, leaving one the report doesn't name as it was", () => {
+    const applied = withProjectLocations(options, report, false);
+    expect(applied.map((option) => [option.label, option.isEnabled, option.reason])).toEqual([
+      ['Windows', true, null],
+      ['attic', false, "Can't reach attic"],
+      ['lab', true, null],
+      ['mac', true, null],
+      ['studio', true, null],
+    ]);
+  });
+
+  it("should disable, for an agent only, a computer whose policy doesn't grant spawn", () => {
+    const lab = withProjectLocations(options, report, true).find((o) => o.label === 'lab');
+    expect(lab?.isEnabled).toBe(false);
+    expect(lab?.reason).toBe("This computer isn't allowed to start agents on lab");
+  });
+
+  it('should warn, and still offer, a checkout in a folder macOS protects', () => {
+    const applied = withProjectLocations(options, report, true);
+    const mac = applied.find((o) => o.label === 'mac');
+    expect(mac?.isEnabled).toBe(true);
+    expect(mac?.warning).toContain('a folder macOS protects');
+    expect(applied.filter((o) => o.warning !== null).map((o) => o.label)).toEqual(['mac']);
+  });
+});
+
+describe('a refused launch (MESH-BRIDGE codes)', () => {
+  it('should say each launch code readably, and keep any other message as the daemon sent it', () => {
+    expect(launchErrorMessage('SOURCE_UNAVAILABLE', 'raw', 'studio')).toContain(
+      "studio couldn't get the starting commit",
+    );
+    expect(launchErrorMessage('PROJECT_NOT_REGISTERED', 'raw', 'studio')).toContain(
+      "studio doesn't have this project open",
+    );
+    expect(launchErrorMessage('OP_IN_PROGRESS', 'raw', 'studio')).toContain('still working');
+    expect(launchErrorMessage('OP_UNKNOWN', 'raw', 'studio')).toContain('may or may not');
+    expect(launchErrorMessage('OP_CONFLICT', 'raw', 'studio')).toContain('different request');
+    expect(launchErrorMessage('INTERNAL', 'disk full', 'studio')).toBe('disk full');
+    expect(launchErrorMessage(undefined, 'disk full', 'studio')).toBe('disk full');
+  });
+});
+
+describe('a new worktree on a mesh computer (MESH-BRIDGE R2)', () => {
+  it('should send the pinned commit alone, and the C6 flags where nothing is pinned', () => {
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    expect(withFetchFirstFlags(CREATE, newWorktreeFlags(sha, { fetch_base: true }))).toEqual({
+      ...CREATE,
+      base_commit: sha,
+    });
+    expect(withFetchFirstFlags(CREATE, newWorktreeFlags(null, { fetch_base: true }))).toEqual(
+      JSON.parse(CREATE_FIXTURE),
+    );
   });
 });

@@ -42,6 +42,7 @@ const CONTROL: readonly string[] = [
   'resize',
   'claim_size',
   'spawn',
+  'mirror_fetch',
   'kill',
   'suspend',
   'resume',
@@ -83,6 +84,7 @@ const MANAGE: readonly string[] = [
   'delete_worktree',
   'delete_worktree_local',
   'attach_file',
+  'mirror_push',
 ];
 
 export const MESH_PRESETS: Readonly<Record<MeshPreset, readonly string[]>> = {

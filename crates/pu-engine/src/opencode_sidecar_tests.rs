@@ -147,6 +147,7 @@ pub(crate) fn fake_launch(dir: &Path, port: u16, announce_host: &str) -> Sidecar
         args: vec!["-c".into(), script, "opencode".into()],
         env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
         env_remove: Vec::new(),
+        disclaim: false,
     }
 }
 
@@ -331,14 +332,34 @@ async fn given_a_shutdown_should_end_the_server_process() {
 }
 
 #[tokio::test]
+async fn given_a_peers_chat_and_a_local_one_in_one_worktree_should_keep_their_sidecars_apart() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let sidecars = Sidecars::default();
+
+    // when
+    sidecars.retain(dir.path(), false);
+    sidecars.retain(dir.path(), true);
+
+    // then: one slot each, so neither reuses a sidecar attributed otherwise
+    let health = sidecars.health().await;
+    let slots: Vec<_> = health.iter().map(|h| (h.disclaim, h.users)).collect();
+    assert_eq!(slots, [(false, 1), (true, 1)]);
+    sidecars.release(dir.path(), true).await;
+    let health = sidecars.health().await;
+    assert_eq!(health.len(), 1);
+    assert!(!health[0].disclaim);
+}
+
+#[tokio::test]
 async fn given_chats_in_one_worktree_should_share_one_sidecar_and_stop_it_after_the_last() {
     // given
     let dir = tempfile::tempdir().unwrap();
     let stub = stub(info_ok()).await;
     let launch = fake_launch(dir.path(), stub.port, "127.0.0.1");
     let sidecars = Sidecars::default();
-    sidecars.retain(dir.path());
-    sidecars.retain(dir.path());
+    sidecars.retain(dir.path(), false);
+    sidecars.retain(dir.path(), false);
 
     // when
     let a = sidecars.get(dir.path(), &launch).await.unwrap();
@@ -347,13 +368,13 @@ async fn given_chats_in_one_worktree_should_share_one_sidecar_and_stop_it_after_
     // then
     assert!(Arc::ptr_eq(&a, &b));
     let pid = a.pid().unwrap();
-    sidecars.release(dir.path()).await;
+    sidecars.release(dir.path(), false).await;
     assert!(alive(pid), "one chat still uses it");
     let health = sidecars.health().await;
     assert_eq!(health.len(), 1);
     assert!(health[0].running);
     assert_eq!(health[0].users, 1);
-    sidecars.release(dir.path()).await;
+    sidecars.release(dir.path(), false).await;
     assert!(wait_dead(pid).await, "the last chat stops it");
     assert!(sidecars.health().await.is_empty());
 }
@@ -365,7 +386,7 @@ async fn given_a_dead_sidecar_should_restart_it_on_the_next_use() {
     let stub = stub(info_ok()).await;
     let launch = fake_launch(dir.path(), stub.port, "127.0.0.1");
     let sidecars = Sidecars::default();
-    sidecars.retain(dir.path());
+    sidecars.retain(dir.path(), false);
     let first = sidecars.get(dir.path(), &launch).await.unwrap();
     let first_pid = first.pid().unwrap();
 
@@ -397,12 +418,13 @@ async fn given_a_dead_sidecar_should_restart_it_on_the_next_use() {
 async fn given_a_failed_start_should_report_it_in_health() {
     let dir = tempfile::tempdir().unwrap();
     let sidecars = Sidecars::default();
-    sidecars.retain(dir.path());
+    sidecars.retain(dir.path(), false);
     let launch = SidecarLaunch {
         command: "/nonexistent/opencode".into(),
         args: Vec::new(),
         env: Vec::new(),
         env_remove: Vec::new(),
+        disclaim: false,
     };
     assert!(sidecars.get(dir.path(), &launch).await.is_err());
     let health = sidecars.health().await;
@@ -483,6 +505,7 @@ async fn live_given_real_opencode_should_start_authenticate_and_stop() {
         args: Vec::new(),
         env: std::env::vars().collect(),
         env_remove: Vec::new(),
+        disclaim: false,
     };
     let sidecar = Sidecar::start(dir.path(), &launch).await.unwrap();
     assert!(sidecar.url().starts_with("http://127.0.0.1:"));
@@ -523,6 +546,7 @@ async fn given_a_server_that_ignores_stdin_should_end_it_and_what_it_started() {
         args: vec!["-c".into(), script, "opencode".into()],
         env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
         env_remove: Vec::new(),
+        disclaim: false,
     };
     let sidecar = Sidecar::start(dir.path(), &launch).await.unwrap();
     let pid = sidecar.pid().unwrap();

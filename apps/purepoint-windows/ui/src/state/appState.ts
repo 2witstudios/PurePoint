@@ -26,7 +26,7 @@
 import { samePath } from '../model/fileNode';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
-import type { WorkspaceAnswer } from '../protocol';
+import type { Response, WorkspaceAnswer } from '../protocol';
 import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
 import type { DaemonRefusal } from '../model/meshMachines';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
@@ -51,6 +51,7 @@ import {
   groupIndexBefore,
   identitiesByRoot,
   identityFromWire,
+  isLocalLocation,
   localLocation,
   machineLocation,
   movingGroup,
@@ -136,9 +137,12 @@ import {
   type LocationOption,
   type NewWorktreeOutcome,
   defaultLocation,
+  isFullCommit,
+  launchErrorMessage,
   locationKey,
   locationOptions,
   showsLocationPicker,
+  withProjectLocations,
 } from '../model/locationPicker.ts';
 import {
   type MeshFollower,
@@ -310,6 +314,16 @@ export interface AppStateOptions {
   readonly mesh?: MeshFollower;
   /** Shows the New worktree dialog (tests pass their own); defaults to the shell's. */
   readonly showNewWorktreeDialog?: (target: NewWorktreeDialogTarget | null) => void;
+  /** Replaces an open dialog's options; the shell's dialog store by default. */
+  readonly updateNewWorktreeDialog?: (
+    target: NewWorktreeDialogTarget,
+    options: readonly LocationOption[],
+  ) => void;
+  /**
+   * Asks this computer's daemon where a project's worktrees can go (`ProjectLocations`); null when
+   * it can't say. The local daemon by default.
+   */
+  readonly projectLocations?: (projectRoot: string) => Promise<Response | null>;
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
@@ -423,6 +437,11 @@ export class AppState implements ProjectStateOwner {
   private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester;
   private readonly mesh: MeshFollower;
   private readonly showNewWorktreeDialog: (target: NewWorktreeDialogTarget | null) => void;
+  private readonly updateNewWorktreeDialog: (
+    target: NewWorktreeDialogTarget,
+    options: readonly LocationOption[],
+  ) => void;
+  private readonly projectLocations: (projectRoot: string) => Promise<Response | null>;
   private readonly sidebarExpansion: {
     getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
   };
@@ -459,6 +478,17 @@ export class AppState implements ProjectStateOwner {
       ((target) => {
         useNewWorktreeDialog.getState().open(target);
       });
+    this.updateNewWorktreeDialog =
+      options.updateNewWorktreeDialog ??
+      ((target, next) => {
+        useNewWorktreeDialog.getState().update(target, next);
+      });
+    this.projectLocations =
+      options.projectLocations ??
+      ((projectRoot) =>
+        this.daemon
+          .send({ type: 'project_locations', project_root: projectRoot })
+          .catch(() => null));
     this.store = createStore<AppStateFields>()(() => ({
       projects: [],
       machines: [],
@@ -615,7 +645,7 @@ export class AppState implements ProjectStateOwner {
       });
       return true;
     }
-    this.showLocationPicker(group, projectId, options, submit);
+    this.showLocationPicker(group, projectId, options, false, submit);
     return true;
   }
 
@@ -628,7 +658,7 @@ export class AppState implements ProjectStateOwner {
     const group = this.groupContaining(projectId);
     if (group === undefined || !showsLocationPicker(group)) return false;
     const options = locationOptions(group, (machineId) => this.speaksProjectPlacement(machineId));
-    this.showLocationPicker(group, projectId, options, (option, allowLocalBase) =>
+    this.showLocationPicker(group, projectId, options, true, (option, allowLocalBase) =>
       this.createWorktreeAt(group.id, option, (project) =>
         project.spawnNewWorktree(spawn, allowLocalBase),
       ),
@@ -642,11 +672,16 @@ export class AppState implements ProjectStateOwner {
     );
   }
 
-  /** The picker, starting on the last location chosen, else the pinned checkout, else the first. */
+  /**
+   * The picker, starting on the last location chosen, else the pinned checkout, else the first.
+   * Once this computer's daemon reports the project's locations (MESH-PLACE), the options take its
+   * states, spawn grants (for an agent) and TCC warnings.
+   */
   private showLocationPicker(
     group: ProjectGroup,
     projectId: string,
     options: readonly LocationOption[],
+    forSpawn: boolean,
     submit: (option: LocationOption, allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
   ): void {
     const selection = this.activeSidebarSelection;
@@ -656,13 +691,20 @@ export class AppState implements ProjectStateOwner {
         : projectId;
     const stored = storedLastLocation(this.mesh.store.getState().projectSettings, group.id);
     const initial = defaultLocation(options, pickerLocation(stored, this.thisMember), pinned);
-    this.showNewWorktreeDialog({
+    const target: NewWorktreeDialogTarget = {
       projectName: group.name,
       options,
       showsPicker: true,
       initialKey: initial?.key ?? null,
       initialFailure: null,
       submit,
+    };
+    this.showNewWorktreeDialog(target);
+    const local = group.checkouts.find((checkout) => isLocalLocation(checkout.location));
+    if (local === undefined) return;
+    void this.projectLocations(local.project.projectRoot).then((response) => {
+      if (response?.type !== 'project_locations') return;
+      this.updateNewWorktreeDialog(target, withProjectLocations(options, response, forSpawn));
     });
   }
 
@@ -687,6 +729,7 @@ export class AppState implements ProjectStateOwner {
       reason: null,
       // Only a protocol 24 daemon reports a failed fetch.
       baseIsLocal: false,
+      warning: null,
     };
     this.showNewWorktreeDialog({
       projectName: project.projectName,
@@ -730,7 +773,10 @@ export class AppState implements ProjectStateOwner {
     },
   ): void {
     if (outcome.kind === 'error') {
-      if (outcome.message !== '') this.showError(outcome.message);
+      const at =
+        dialog.options.find((option) => option.key === dialog.key)?.label ?? 'That computer';
+      const shown = launchErrorMessage(outcome.code, outcome.message, at);
+      if (shown !== '') this.showError(shown);
       return;
     }
     if (outcome.kind !== 'fetchFailed') return;
@@ -1328,6 +1374,51 @@ export class AppState implements ProjectStateOwner {
   }
 
   /** The protocol that computer's daemon reported; null while unknown or for a gone machine. */
+  /**
+   * The exact commit a new top-level worktree in checkout `projectId` starts at, when the checkout
+   * is on a mesh computer (MESH-BRIDGE R2): that daemon takes the app as a peer, which must pin it.
+   * As `pu spawn --at` does, it is this computer's checkout's HEAD, else (no checkout here) that
+   * checkout's own HEAD. Null on this computer or an SSH one, or with no HEAD to name.
+   */
+  pinnedBaseCommit(projectId: string): string | null {
+    return this.pinSource(projectId)?.commit ?? null;
+  }
+
+  /**
+   * Before a launch pinned to this computer's commit, puts it in the hub's mirror (MESH-MIRROR),
+   * as `pu spawn --at` does, unless the checkout's branch is known to be on its upstream (nothing
+   * ahead). Best effort: without a hub (`MIRROR_UNAVAILABLE`) or on any error the launch goes on,
+   * and a target that can't get the commit says `SOURCE_UNAVAILABLE`.
+   */
+  async publishPinnedBase(projectId: string): Promise<void> {
+    const source = this.pinSource(projectId);
+    if (source?.publishFrom == null) return;
+    await this.daemon
+      .send({ type: 'mirror_publish', project_root: source.publishFrom, commit: source.commit })
+      .catch(() => null);
+  }
+
+  private pinSource(
+    projectId: string,
+  ): { readonly commit: string; readonly publishFrom: string | null } | null {
+    const project = this.projectState(projectId);
+    if (project?.machineId == null) return null;
+    const machine = this.machines.find((candidate) => candidate.machine.id === project.machineId);
+    if (machine?.machine.kind !== 'mesh') return null;
+    const here = this.groupContaining(projectId)?.checkouts.find((checkout) =>
+      isLocalLocation(checkout.location),
+    );
+    const local = here === undefined ? null : this.projectState(here.project.projectId);
+    const localHead = local?.identity?.head ?? null;
+    if (local !== null && localHead !== null && isFullCommit(localHead)) {
+      const upstream = local.identity?.upstream;
+      const pushed = upstream !== undefined && upstream.ahead === 0 && !upstream.gone;
+      return { commit: localHead, publishFrom: pushed ? null : local.projectRoot };
+    }
+    const own = project.identity?.head ?? null;
+    return own !== null && isFullCommit(own) ? { commit: own, publishFrom: null } : null;
+  }
+
   /** Whether the daemon at `machineId` (null: this computer) speaks protocol 24 (C7). */
   speaksProjectPlacement(machineId: string | null): boolean {
     return speaksProjectPlacement(this.computerProtocol(machineId));

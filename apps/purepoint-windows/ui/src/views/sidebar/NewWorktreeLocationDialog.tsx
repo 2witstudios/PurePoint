@@ -11,6 +11,7 @@ import { useId, useState } from 'react';
 import {
   type LocationOption,
   fetchFailureMessage,
+  launchErrorMessage,
   localBaseChoiceLabel,
 } from '../../model/locationPicker.ts';
 import type { NewWorktreeDialogTarget } from '../../state/newWorktreeDialog.ts';
@@ -55,7 +56,11 @@ export function NewWorktreeLocationDialog({ target, onDismiss }: NewWorktreeLoca
             return;
           case 'error':
             setFailure(null);
-            setError(outcome.message === '' ? 'The worktree was not created.' : outcome.message);
+            setError(
+              outcome.message === '' && outcome.code === undefined
+                ? 'The worktree was not created.'
+                : launchErrorMessage(outcome.code, outcome.message, selected.label),
+            );
             return;
         }
       },
@@ -127,6 +132,11 @@ export function NewWorktreeLocationDialog({ target, onDismiss }: NewWorktreeLoca
           </fieldset>
         )}
         <div aria-live="polite">
+          {selected?.warning != null && (
+            <p className="sidebar-sheet-note" data-testid="new-worktree-location-warning">
+              {selected.warning}
+            </p>
+          )}
           {failedHere !== null && selected !== undefined && (
             <p className="sidebar-sheet-note" data-ok="false" role="alert">
               {fetchFailureMessage(failedHere.failure, selected.label)}

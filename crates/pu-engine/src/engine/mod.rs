@@ -33,9 +33,13 @@ mod push;
 pub(crate) mod workspace_context;
 pub(crate) use launch_runs::RunLauncher;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
+mod launch;
+mod locations;
+mod mirror;
 mod read;
 mod scheduler;
 mod session_repair;
+mod source;
 mod spawn;
 mod status;
 mod status_feed;
@@ -47,6 +51,8 @@ mod worktree_relocation;
 
 #[cfg(test)]
 use session_repair::repair_session_file;
+
+use pu_core::types::LaunchedBy;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -94,6 +100,12 @@ pub(super) struct SpawnParams {
     /// Fetch the base before creating a new worktree (C6): the request's
     /// `fetch_base` unless `allow_local_base` overrides it.
     fetch_base: bool,
+    /// Start a new worktree at exactly this commit, from this computer's
+    /// sources (MESH-BRIDGE, see `source`).
+    base_commit: Option<String>,
+    /// Launched for another computer in the mesh: on macOS its run
+    /// disclaims responsibility (C14 Rev 2.2.6).
+    launched_by: LaunchedBy,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -813,6 +825,12 @@ impl Engine {
             return *refusal;
         }
         principal.strip_peer_claims(&mut request);
+        if let Some(refusal) = self.refuse_unregistered_root(principal, &request) {
+            return refusal;
+        }
+        if let Some((kind, op_id)) = launch::take_op_id(&mut request) {
+            return Box::pin(self.launch_once(principal, kind, op_id, request)).await;
+        }
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
                 project_root,
@@ -910,8 +928,13 @@ impl Engine {
                 request_id,
                 launch,
             } => {
-                self.handle_spawn_machine_home(&scope, &request_id, *launch)
-                    .await
+                self.handle_spawn_machine_home(
+                    &scope,
+                    &request_id,
+                    *launch,
+                    principal.launched_by(),
+                )
+                .await
             }
             Request::AddProject {
                 project_root,
@@ -1038,6 +1061,15 @@ impl Engine {
                 "INVALID_ARGUMENT",
                 "BindDeviceSession is the first request on a daemon connection",
             ),
+            // Streams the connection that sent them serves (ipc_server).
+            Request::MirrorFetch { .. } | Request::MirrorPush { .. } => Response::error(
+                "INVALID_ARGUMENT",
+                "the mirror is served over a daemon connection",
+            ),
+            Request::MirrorPublish {
+                project_root,
+                commit,
+            } => self.handle_mirror_publish(&project_root, &commit).await,
             request @ (Request::ProjectSettingsUpdate { .. }
             | Request::MeshProjectSettingsGet
             | Request::MeshProjectSettingsUpdate { .. }
@@ -1068,9 +1100,15 @@ impl Engine {
                 project_root,
                 agent_id,
             } => self.handle_status(&project_root, agent_id.as_deref()).await,
-            Request::SpawnShell { cwd } => self.handle_spawn_shell(&cwd).await,
+            Request::SpawnShell { cwd } => {
+                self.handle_spawn_shell(&cwd, principal.launched_by()).await
+            }
+            // Boxed, like the other launches: a spawn's future (placement,
+            // fetching an exact commit) is the largest of the dispatcher's
+            // and would otherwise sit inline in every request's future.
             request @ Request::Spawn { .. } => {
-                self.dispatch_spawn(request, parent_worktree_id).await
+                Box::pin(self.dispatch_spawn(request, parent_worktree_id, principal.launched_by()))
+                    .await
             }
             Request::CreateWorktree {
                 project_root,
@@ -1078,16 +1116,28 @@ impl Engine {
                 base,
                 fetch_base,
                 allow_local_base,
+                base_commit,
             } => {
+                if let Some(refusal) = Self::refuse_unpinned(
+                    &principal.launched_by(),
+                    parent_worktree_id.is_none(),
+                    base_commit.as_deref(),
+                ) {
+                    return refusal;
+                }
                 // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
                 let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
-                self.handle_create_worktree(
+                Box::pin(self.handle_create_worktree(
                     &project_root,
-                    name,
-                    base,
-                    parent_worktree_id,
-                    fetch_base,
-                )
+                    worktree_ops::NewWorktree {
+                        name,
+                        base,
+                        parent_worktree_id,
+                        fetch_base,
+                        base_commit,
+                    },
+                    &principal.launched_by(),
+                ))
                 .await
             }
             Request::NestedWorktree { .. } => unreachable!("validated above"),
@@ -1103,7 +1153,14 @@ impl Engine {
             Request::Resume {
                 project_root,
                 agent_id,
-            } => self.handle_resume(&project_root, &agent_id).await,
+                op_id: _,
+            } => {
+                self.handle_resume(&project_root, &agent_id, principal.launched_by())
+                    .await
+            }
+            Request::ProjectLocations { project_root } => {
+                self.handle_project_locations(&project_root).await
+            }
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
             Request::PointGuardConversation {
                 authorization,
@@ -1270,7 +1327,8 @@ impl Engine {
                     .await
             }
             Request::ConversationAction { agent_id, action } => {
-                self.handle_conversation_action(&agent_id, action).await
+                self.handle_conversation_action(&agent_id, action, principal.launched_by())
+                    .await
             }
             Request::ConversationReviewSources { agent_id } => {
                 self.handle_conversation_review_sources(&agent_id).await
@@ -1511,9 +1569,16 @@ impl Engine {
                 project_root,
                 swarm_name,
                 vars,
+                base_commit,
             } => {
-                self.handle_run_swarm(&project_root, &swarm_name, vars)
-                    .await
+                self.handle_run_swarm(
+                    &project_root,
+                    &swarm_name,
+                    vars,
+                    base_commit,
+                    principal.launched_by(),
+                )
+                .await
             }
             // Schedule CRUD
             Request::ListSchedules { project_root } => {
@@ -1634,10 +1699,12 @@ impl Engine {
         }
     }
 
+    /// `remote`: launched for another computer in the mesh (MESH-BRIDGE).
     async fn dispatch_spawn(
         &self,
         request: Request,
         parent_worktree_id: Option<String>,
+        launched_by: LaunchedBy,
     ) -> Response {
         let Request::Spawn {
             project_root,
@@ -1658,10 +1725,18 @@ impl Engine {
             prefer_chat: _,
             fetch_base,
             allow_local_base,
+            base_commit,
+            op_id: _,
         } = request
         else {
             unreachable!("spawn variant checked by dispatcher");
         };
+        let new_top_level = !root && worktree.is_none() && parent_worktree_id.is_none();
+        if let Some(refusal) =
+            Self::refuse_unpinned(&launched_by, new_top_level, base_commit.as_deref())
+        {
+            return refusal;
+        }
         // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
         let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
         self.handle_spawn(SpawnParams {
@@ -1682,6 +1757,8 @@ impl Engine {
             placement,
             mode,
             fetch_base,
+            base_commit,
+            launched_by,
         })
         .await
     }
@@ -2030,6 +2107,8 @@ mod tests {
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
 
@@ -2095,6 +2174,8 @@ mod tests {
                 placement: Some(placement.clone()),
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
         let agent_id = match resp {
@@ -2637,6 +2718,7 @@ mod workspace_catalog_tests {
                 base: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
             })
             .await
         else {

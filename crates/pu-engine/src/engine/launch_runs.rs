@@ -137,6 +137,7 @@ impl Engine {
         let incarnation_id = incarnation_id.unwrap_or_else(|| crate::engine_state::new_id("i"));
         let state = EngineState::open_as(home, incarnation_id, mechanism, None, limits)?;
         let report = state.reconcile(Arc::new(LocalSweeper)).await?;
+        state.settle_unanswered_launches().await?;
         // Cgroup bases earlier incarnations of this state left behind, with
         // whatever their leaves still hold (P0 gate A2).
         #[cfg(unix)]

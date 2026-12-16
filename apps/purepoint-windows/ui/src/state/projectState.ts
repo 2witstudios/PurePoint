@@ -58,6 +58,7 @@ import {
 import {
   type NewWorktreeOutcome,
   fetchFirstFlags,
+  newWorktreeFlags,
   withFetchFirstFlags,
 } from '../model/locationPicker.ts';
 import {
@@ -148,6 +149,16 @@ export interface ProjectStateOwner {
    * flags go only to one that does; without an owner none are sent.
    */
   speaksProjectPlacement?(machineId: string | null): boolean;
+  /**
+   * The exact commit a new top-level worktree in checkout `projectId` starts at when that checkout
+   * is on a mesh computer (MESH-BRIDGE R2); null on this computer or an SSH one.
+   */
+  pinnedBaseCommit?(projectId: string): string | null;
+  /**
+   * Before a launch pinned to this computer's commit: puts the commit in the hub's mirror when no
+   * remote branch is known to hold it (MESH-MIRROR, as `pu spawn --at` does). Best effort.
+   */
+  publishPinnedBase?(projectId: string): Promise<void>;
   /**
    * A spawn into a new worktree whose base could not be fetched (C6): nothing was created, and
    * `retry` sends it again, with the local tip when `allowLocalBase`.
@@ -816,6 +827,7 @@ export class ProjectState {
     const flagged = withFetchFirstFlags(request, this.fetchFlags(allowLocalBase));
     let response: Response;
     try {
+      if (flagged.base_commit != null) await this.owner?.publishPinnedBase?.(this.projectId);
       response = await this.send(flagged);
     } catch (error) {
       // A cancelled request (the project closed) says nothing.
@@ -823,7 +835,9 @@ export class ProjectState {
     }
     const failure = decodeWorktreeFetchFailed(response);
     if (failure !== null) return { kind: 'fetchFailed', failure };
-    if (response.type === 'error') return { kind: 'error', message: response.message };
+    if (response.type === 'error') {
+      return { kind: 'error', message: response.message, code: response.code };
+    }
     if (response.type !== 'spawn_result') {
       return {
         kind: 'error',
@@ -956,13 +970,28 @@ export class ProjectState {
         };
   }
 
-  /** The C6 flags for a new top-level worktree here, gated on this checkout's daemon (C7). */
+  /**
+   * The flags for a new top-level worktree here: the pinned commit on a mesh computer, else the C6
+   * flags gated on this checkout's daemon (C7).
+   */
   private fetchFlags(allowLocalBase: boolean): FetchFirstFlags {
-    return fetchFirstFlags(
-      this.identity?.remoteKey ?? null,
-      this.owner?.speaksProjectPlacement?.(this.machineId) ?? false,
-      allowLocalBase,
+    return newWorktreeFlags(
+      this.pinnedBase(),
+      fetchFirstFlags(
+        this.identity?.remoteKey ?? null,
+        this.owner?.speaksProjectPlacement?.(this.machineId) ?? false,
+        allowLocalBase,
+      ),
     );
+  }
+
+  private pinnedSwarmBase(): { base_commit?: string } {
+    const pinned = this.pinnedBase();
+    return pinned === null ? {} : { base_commit: pinned };
+  }
+
+  private pinnedBase(): string | null {
+    return this.owner?.pinnedBaseCommit?.(this.projectId) ?? null;
   }
 
   /**
@@ -981,6 +1010,7 @@ export class ProjectState {
     );
     let response: Response;
     try {
+      if (request.base_commit != null) await this.owner?.publishPinnedBase?.(this.projectId);
       response = await this.send(request);
     } catch (error) {
       // A cancelled request (the project closed) says nothing.
@@ -988,7 +1018,9 @@ export class ProjectState {
     }
     const failure = decodeWorktreeFetchFailed(response);
     if (failure !== null) return { kind: 'fetchFailed', failure };
-    if (response.type === 'error') return { kind: 'error', message: response.message };
+    if (response.type === 'error') {
+      return { kind: 'error', message: response.message, code: response.code };
+    }
     if (response.type !== 'create_worktree_result') {
       return {
         kind: 'error',
@@ -1007,17 +1039,31 @@ export class ProjectState {
   }
 
   createWorktree(name: string | null, parentWorktreeId: string | null = null): void {
-    const request = { type: 'create_worktree', project_root: this.projectRoot, name } as const;
-    this.sendDaemonRequest(this.withWorktreeParent(request, parentWorktreeId), (response) => {
-      if (response.type !== 'create_worktree_result') return;
-      if (this.owner?.projectState(this.projectId) != null) {
-        this.owner.setActiveProjectRoot(this.projectId);
-      }
-      this.owner?.setPendingWorktreeDestination({
-        projectId: this.projectId,
-        worktreeId: response.worktree_id,
+    const pinned = parentWorktreeId === null ? this.pinnedBase() : null;
+    const request = {
+      type: 'create_worktree',
+      project_root: this.projectRoot,
+      name,
+      ...(pinned === null ? {} : { base_commit: pinned }),
+    } as const;
+    void this.publishedFirst(pinned).then(() => {
+      this.sendDaemonRequest(this.withWorktreeParent(request, parentWorktreeId), (response) => {
+        if (response.type !== 'create_worktree_result') return;
+        if (this.owner?.projectState(this.projectId) != null) {
+          this.owner.setActiveProjectRoot(this.projectId);
+        }
+        this.owner?.setPendingWorktreeDestination({
+          projectId: this.projectId,
+          worktreeId: response.worktree_id,
+        });
       });
     });
+  }
+
+  /** Resolves once a pinned commit is published (nothing to do when `pinned` is null). */
+  private publishedFirst(pinned: string | null): Promise<void> {
+    if (pinned === null) return Promise.resolve();
+    return this.owner?.publishPinnedBase?.(this.projectId) ?? Promise.resolve();
   }
 
   /**
@@ -1052,11 +1098,15 @@ export class ProjectState {
       case 'runSwarm':
         if (this.isRemote || runLocalSwarm === undefined) {
           // The swarm runs on this project's machine, resolved by its daemon.
-          this.sendDaemonCommand({
+          const swarm = {
             type: 'run_swarm',
             project_root: this.projectRoot,
             swarm_name: result.def.name,
             vars: {},
+            ...this.pinnedSwarmBase(),
+          } as const;
+          void this.publishedFirst(swarm.base_commit ?? null).then(() => {
+            this.sendDaemonCommand(swarm);
           });
         } else {
           void runLocalSwarm(this.projectRoot, result.def.name);

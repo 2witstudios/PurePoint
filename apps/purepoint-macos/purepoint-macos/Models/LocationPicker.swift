@@ -46,6 +46,36 @@ nonisolated struct WorktreeFetchFailure: Decodable, Equatable, Sendable {
     }
 }
 
+/// `ProjectLocations`' answer (MESH-PLACE): this computer and each mesh computer, with its C31
+/// state, whether this computer may spawn there, and whether the checkout is in a folder macOS
+/// protects. `default_location` is not read: the picker's seed is the client's last location.
+nonisolated struct ProjectLocationsReport: Decodable, Equatable, Sendable {
+    nonisolated struct Location: Decodable, Equatable, Sendable {
+        /// `local`, or the computer's member ID.
+        let key: String
+        let state: String
+        let canSpawn: Bool
+        let tccProtected: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case key, state
+            case canSpawn = "can_spawn"
+            case tccProtected = "tcc_protected"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            key = try c.decode(String.self, forKey: .key)
+            state = try c.decode(String.self, forKey: .state)
+            canSpawn = try c.decode(Bool.self, forKey: .canSpawn)
+            // Left off the wire when false.
+            tccProtected = try c.decodeIfPresent(Bool.self, forKey: .tccProtected) ?? false
+        }
+    }
+
+    let locations: [Location]
+}
+
 /// One place New worktree can create at: a checkout of the project. Options are keyed by
 /// checkout, not by location, so two clones on one computer are both offered.
 struct WorktreeLocationOption: Identifiable, Equatable {
@@ -55,12 +85,14 @@ struct WorktreeLocationOption: Identifiable, Equatable {
     /// The checkout's `ProjectState.projectId` (its `ProjectKey` ID): what the picker selects.
     let checkoutId: String
     /// Why this location cannot be chosen now, or nil when it can.
-    let unavailableReason: String?
+    var unavailableReason: String?
     /// The checkout's folder, shown when its computer holds another checkout of the project.
     var root: String?
     /// The checkout has a remote but its daemon is older than protocol 24, so it cannot fetch
     /// first: the worktree starts from its local base, and the picker says so.
     var baseIsLocal = false
+    /// A caution that leaves the option enabled (a folder macOS protects); nil without one.
+    var warning: String?
 
     var id: String { checkoutId }
 
@@ -119,6 +151,77 @@ enum WorktreeLocationPicker {
         return pinned ?? enabled.first
     }
 
+    /// Why `ProjectLocations` says a location can't be used, by its C31 state; nil for `self`/`ok`.
+    static func stateReason(_ state: String, name: String) -> String? {
+        switch state {
+        case "self", "ok": nil
+        case "unreachable": "Can't reach \(name)"
+        case "timeout": "\(name) didn't answer in time"
+        case "not_granted": "Not allowed on \(name)"
+        case "revoked": "\(name) was removed from the mesh"
+        case "identity": "\(name) answered with the wrong identity"
+        case "version": "\(name) runs an older PurePoint"
+        case "expired": "\(name)'s certificate expired"
+        default: "\(name) reported an error"
+        }
+    }
+
+    static func spawnNotGrantedReason(_ name: String) -> String {
+        "This computer isn't allowed to start agents on \(name)"
+    }
+
+    static func tccWarning(_ name: String) -> String {
+        "This checkout on \(name) is in a folder macOS protects (Desktop, Documents, Downloads, iCloud "
+            + "Drive or a removable volume). Agents there may stop at a permission prompt no one can answer."
+    }
+
+    /// `options` with the report laid over them: a location whose C31 state is not `self`/`ok` is
+    /// disabled with that reason; for an agent (`forSpawn`), one whose policy doesn't grant `spawn`
+    /// is too; a TCC-protected checkout keeps its option with a warning. `reportKey` maps an
+    /// option's `locationId` to its report key (`local`, or the computer's member ID); a location
+    /// with none, or one the report doesn't name (an SSH computer), is left as it was.
+    static func applying(
+        _ report: ProjectLocationsReport, to options: [WorktreeLocationOption], forSpawn: Bool,
+        reportKey: (String) -> String?
+    ) -> [WorktreeLocationOption] {
+        options.map { option in
+            guard let key = reportKey(option.locationId),
+                let row = report.locations.first(where: { $0.key.lowercased() == key.lowercased() })
+            else { return option }
+            var applied = option
+            applied.unavailableReason = option.unavailableReason
+                ?? stateReason(row.state, name: option.name)
+                ?? (forSpawn && !row.canSpawn ? spawnNotGrantedReason(option.name) : nil)
+            applied.warning = row.tccProtected ? tccWarning(option.name) : nil
+            return applied
+        }
+    }
+
+    /// A full commit ID (SHA-1 or SHA-256, lowercase hex), the only form `base_commit` takes.
+    static func isFullCommit(_ text: String) -> Bool {
+        (text.count == 40 || text.count == 64) && text.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    /// What a refused launch at `computer` says (MESH-BRIDGE codes): readable text for the codes a
+    /// new worktree can meet, else the daemon's own message.
+    static func launchErrorMessage(code: String, message: String, computer: String) -> String {
+        switch code {
+        case "SOURCE_UNAVAILABLE":
+            "\(computer) couldn't get the starting commit from the project's remote, so nothing was created. "
+                + "Push the branch, or choose another location."
+        case "PROJECT_NOT_REGISTERED":
+            "\(computer) doesn't have this project open. Open it there, then try again."
+        case "OP_IN_PROGRESS":
+            "\(computer) is still working on this request. Wait a moment, then check the sidebar."
+        case "OP_UNKNOWN":
+            "\(computer) restarted while starting this, so it may or may not have started. "
+                + "Check the sidebar before trying again."
+        case "OP_CONFLICT":
+            "\(computer) already used this request's ID for a different request. Try again."
+        default: message
+        }
+    }
+
     /// Fetch the base first only for a project with an identifying remote (C6), on a daemon that
     /// speaks protocol 24 (C7): an older one ignores `fetch_base` and creates from its local base,
     /// so nothing is sent and the picker says the base is local. Otherwise the worktree is created
@@ -142,7 +245,7 @@ final class NewWorktreeModel: Identifiable {
     let projectId: String
     let projectName: String
     let kind: NewWorktreeKind
-    let options: [WorktreeLocationOption]
+    private(set) var options: [WorktreeLocationOption]
     let showsPicker: Bool
     var selectedId: String?
     /// The last fetch failure, shown inline; the sheet stays open.
@@ -190,6 +293,15 @@ final class NewWorktreeModel: Identifiable {
         selectedId = optionId
         failure = nil
         failedAt = nil
+    }
+
+    /// The `ProjectLocations` report arrived after the sheet opened: the options take it, and the
+    /// person's choice stays.
+    func update(_ options: [WorktreeLocationOption]) { self.options = options }
+
+    var forSpawn: Bool {
+        if case .agent = kind { return true }
+        return false
     }
 
     func beginCreate() { isCreating = true }

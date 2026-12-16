@@ -103,6 +103,7 @@ fn launch_of(fixed: Option<&SidecarLaunch>, session: &ChatSession) -> SidecarLau
         args: Vec::new(),
         env: launch.env.clone(),
         env_remove: launch.env_remove.clone(),
+        disclaim: launch.disclaim,
     }
 }
 
@@ -121,6 +122,8 @@ struct RouteState {
 struct Followed {
     project_root: String,
     directory: String,
+    /// Whether the chat's sidecar disclaims macOS responsibility.
+    disclaim: bool,
     last_refresh_ms: Option<i64>,
     last_error: Option<String>,
 }
@@ -875,6 +878,7 @@ impl ActionRoute for OpencodeRoute {
     /// Hold the worktree's sidecar while the chat lives, and refresh the
     /// session info after every turn end and every server event.
     fn attach(&self, context: ActionContext) {
+        let launch = launch_of(self.launch.as_ref(), &context.session);
         {
             let mut agents = self.state.agents.lock().unwrap();
             if agents.contains_key(&context.agent_id) {
@@ -885,29 +889,30 @@ impl ActionRoute for OpencodeRoute {
                 Followed {
                     project_root: context.project_root.clone(),
                     directory: context.cwd.clone(),
+                    disclaim: launch.disclaim,
                     ..Default::default()
                 },
             );
         }
         let sidecars = Arc::clone(&self.sidecars);
         let state = Arc::clone(&self.state);
-        let launch = launch_of(self.launch.as_ref(), &context.session);
         let ActionContext {
             agent_id,
             cwd,
             session,
             ..
         } = context;
-        sidecars.retain(Path::new(&cwd));
+        sidecars.retain(Path::new(&cwd), launch.disclaim);
         // Weak: the follower must not keep a closed chat alive.
         let session = Arc::downgrade(&session);
         tokio::spawn(async move {
+            let disclaim = launch.disclaim;
             follow(&sidecars, &agent_id, &cwd, launch, &state, session).await;
             // Forget the chat before the sidecar's (up to 5 s) release, so a
             // chat reopened meanwhile is followed and holds the sidecar again.
             state.agents.lock().unwrap().remove(&agent_id);
             state.actions.lock().unwrap().remove(&agent_id);
-            sidecars.release(Path::new(&cwd)).await;
+            sidecars.release(Path::new(&cwd), disclaim).await;
         });
     }
 }
@@ -922,7 +927,9 @@ fn companion_row(
     let directory = canonical_dir(Path::new(&followed.directory))
         .to_string_lossy()
         .into_owned();
-    let sidecar = sidecars.iter().find(|s| s.directory == directory);
+    let sidecar = sidecars
+        .iter()
+        .find(|s| s.directory == directory && s.disclaim == followed.disclaim);
     let address = sidecar
         .and_then(|s| s.url.as_deref())
         .and_then(|url| reqwest::Url::parse(url).ok());

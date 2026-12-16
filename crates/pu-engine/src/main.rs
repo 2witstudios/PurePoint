@@ -28,8 +28,16 @@ fn main() {
     daemon_main();
 }
 
-#[tokio::main]
-async fn daemon_main() {
+fn daemon_main() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(pu_engine::WORKER_STACK)
+        .build()
+        .expect("the daemon's runtime")
+        .block_on(daemon_run());
+}
+
+async fn daemon_run() {
     // Parse args
     let args: Vec<String> = std::env::args().collect();
     // `pu-engine guardian ...`: the run guardian (C14), started by the daemon.

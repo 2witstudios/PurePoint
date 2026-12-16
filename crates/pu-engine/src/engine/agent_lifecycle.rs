@@ -1,3 +1,4 @@
+use pu_core::types::LaunchedBy;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -367,7 +368,14 @@ impl Engine {
         .map_err(|error| PuError::Io(std::io::Error::other(error)))?
     }
 
-    pub(super) async fn handle_resume(&self, project_root: &str, agent_id: &str) -> Response {
+    /// `remote`: resumed for another computer in the mesh (MESH-BRIDGE), so
+    /// on macOS the new run disclaims responsibility (C14 Rev 2.2.6).
+    pub(super) async fn handle_resume(
+        &self,
+        project_root: &str,
+        agent_id: &str,
+        launched_by: LaunchedBy,
+    ) -> Response {
         let _perf = crate::perf::span("resume");
         // One resume per agent at a time, and never for an agent this daemon is
         // already running: either would put a second `--resume` process on the
@@ -444,6 +452,9 @@ impl Engine {
                     if let Some(agent) = m.find_agent_mut(&id) {
                         agent.suspended = false;
                         agent.suspended_at = None;
+                        // Resumed for another computer: its next start (the
+                        // message that reopens it) disclaims, as a spawn would.
+                        agent.launched_by = agent.launched_by.and(&launched_by);
                     }
                     m
                 })
@@ -627,7 +638,10 @@ impl Engine {
                 return error;
             }
         }
-        let mut spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
+        // Launched or resumed for another computer: it disclaims (C14).
+        let launched_by = agent_entry.launched_by.and(&launched_by);
+        let mut spawn_config =
+            SpawnConfig::for_launch(launch_type, command, args, cwd, env, &launched_by);
         spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
 
         let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
@@ -695,6 +709,7 @@ impl Engine {
                 if let Some(agent) = m.find_agent_mut(&aid) {
                     agent.status = AgentStatus::Running;
                     agent.suspended = false;
+                    agent.launched_by = agent.launched_by.and(&launched_by);
                     agent.pid = Some(pid);
                     agent.completed_at = None;
                     agent.exit_code = None;
@@ -1126,6 +1141,8 @@ mod bare_launch_resume_tests {
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await
         {
@@ -1142,6 +1159,7 @@ mod bare_launch_resume_tests {
             .handle_request(Request::Resume {
                 project_root: pr.clone(),
                 agent_id: agent_id.clone(),
+                op_id: None,
             })
             .await;
         assert!(
@@ -1282,6 +1300,8 @@ exec /bin/cat
                 placement: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
+                op_id: None,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = result else {
@@ -1333,6 +1353,7 @@ exec /bin/cat
             .handle_request(Request::Resume {
                 project_root,
                 agent_id: agent_id.clone(),
+                op_id: None,
             })
             .await;
         assert!(

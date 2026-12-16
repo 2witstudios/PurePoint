@@ -353,6 +353,11 @@ pub struct SpawnConfig {
     /// A run's cgroup leaf (`cgroup.procs`, open for writing): the child
     /// joins it before exec (C14, Linux). `None` everywhere else.
     pub cgroup_procs: Option<std::sync::Arc<std::fs::File>>,
+    /// macOS: start the process responsible for itself, so the guardian
+    /// follows everything it starts (C14 Rev 2.2.6): see
+    /// [`crate::run_responsibility::disclaims`]. A spawn that asks for it
+    /// fails rather than start without it. Ignored elsewhere.
+    pub disclaim: bool,
 }
 
 /// Variables an agent never inherits from the daemon. A daemon started
@@ -364,13 +369,16 @@ pub(crate) const AGENT_STRIPPED_ENV: [&str; 2] = ["NO_COLOR", "CLAUDECODE"];
 impl SpawnConfig {
     /// A spawned session's PTY. The child forks from the daemon, so an
     /// agent's inherited markers must be unset, not just left out of `env`;
-    /// a user terminal only drops the nesting marker.
+    /// a user terminal only drops the nesting marker. Whether it disclaims
+    /// macOS responsibility follows who it is launched for, so no launch
+    /// path can leave it at this computer's own default.
     pub(crate) fn for_launch(
         launch_type: &str,
         command: String,
         args: Vec<String>,
         cwd: String,
         env: Vec<(String, String)>,
+        launched_by: &pu_core::types::LaunchedBy,
     ) -> Self {
         let env_remove = if launch_type == "terminal" {
             vec!["CLAUDECODE".into()]
@@ -386,6 +394,7 @@ impl SpawnConfig {
             cols: 120,
             rows: 40,
             cgroup_procs: None,
+            disclaim: crate::run_responsibility::disclaims(launched_by),
         }
     }
 }
@@ -548,10 +557,18 @@ impl NativePtyHost {
         // so the guardian can follow everything it starts (C14 Rev 2.2.6).
         // Prepared before the fork: the child allocates nothing.
         #[cfg(target_os = "macos")]
-        let disclaim = crate::run_responsibility::local_runs_disclaim()
-            .then(crate::guardian::responsibility::DisclaimingExec::new)
-            .flatten()
-            .map(|exec| (exec, crate::guardian::responsibility::Argv::new(&c_args)));
+        let disclaim = if config.disclaim {
+            let exec =
+                crate::guardian::responsibility::DisclaimingExec::new().ok_or_else(|| {
+                    std::io::Error::other(
+                        "this macOS refused a spawn that disclaims responsibility, so the run \
+                     could outlive the daemon",
+                    )
+                })?;
+            Some((exec, crate::guardian::responsibility::Argv::new(&c_args)))
+        } else {
+            None
+        };
         let (exit_tx, exit_rx) = watch::channel(None);
 
         // Fork — safe because:
@@ -972,6 +989,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -986,8 +1004,15 @@ mod tests {
     fn given_an_agent_spawn_should_unset_the_markers_a_launching_claude_shell_leaks() {
         // given / when
         let spawn = |launch_type| {
-            SpawnConfig::for_launch(launch_type, "claude".into(), vec![], "/tmp".into(), vec![])
-                .env_remove
+            SpawnConfig::for_launch(
+                launch_type,
+                "claude".into(),
+                vec![],
+                "/tmp".into(),
+                vec![],
+                &Default::default(),
+            )
+            .env_remove
         };
 
         // then: agents lose both markers; a terminal keeps NO_COLOR
@@ -1011,6 +1036,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1034,6 +1060,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1062,6 +1089,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1090,6 +1118,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1113,6 +1142,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1140,6 +1170,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1172,6 +1203,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1197,6 +1229,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1237,6 +1270,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1267,6 +1301,7 @@ mod tests {
             cols: 80,
             rows: 24,
             cgroup_procs: None,
+            disclaim: false,
         }
     }
 
@@ -1425,6 +1460,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();
@@ -1484,6 +1520,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 cgroup_procs: None,
+                disclaim: false,
             })
             .await
             .unwrap();

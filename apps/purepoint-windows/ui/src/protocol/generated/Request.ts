@@ -158,6 +158,21 @@ export type Request =
        * `WorktreeFetchFailed`: branch from the local base without fetching.
        */
       allow_local_base?: boolean;
+      /**
+       * Start the new worktree at exactly this commit (MESH-BRIDGE, R2
+       * source preparation): the receiver takes it from its own objects or
+       * fetches it from one of its sources (the identifying remote; later
+       * the hub mirror), verifies it, and otherwise answers
+       * `SOURCE_UNAVAILABLE` and creates nothing. Never a branch tip in
+       * its place. `base` still names the branch the worktree is based on.
+       */
+      base_commit?: string;
+      /**
+       * The caller's operation ID (C11, MESH-BRIDGE): a repeat with the
+       * same request returns the first one's answer instead of launching
+       * again; with another request it is `OP_CONFLICT`.
+       */
+      op_id?: string;
     }
   | { type: 'point_guard_conversation'; authorization: string; session: string; request: Request }
   | {
@@ -278,7 +293,15 @@ export type Request =
   | { type: 'status'; project_root: string; agent_id?: string | null }
   | { type: 'kill'; project_root: string; target: KillTarget; exclude?: Array<string> }
   | { type: 'suspend'; project_root: string; target: SuspendTarget }
-  | { type: 'resume'; project_root: string; agent_id: string }
+  | {
+      type: 'resume';
+      project_root: string;
+      agent_id: string;
+      /**
+       * The caller's operation ID, as on `Spawn` (MESH-BRIDGE).
+       */
+      op_id?: string;
+    }
   | { type: 'logs'; agent_id: string; tail?: number }
   | { type: 'spawn_shell'; cwd: string }
   | { type: 'attach'; agent_id: string; replay?: Replay | null; client_id?: string | null }
@@ -340,6 +363,11 @@ export type Request =
        * `WorktreeFetchFailed`: branch from the local base without fetching.
        */
       allow_local_base?: boolean;
+      /**
+       * Start the new worktree at exactly this full commit ID, from the
+       * receiver's sources (MESH-BRIDGE); a peer's must carry it.
+       */
+      base_commit?: string | null;
     }
   | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
   | { type: 'delete_worktree'; project_root: string; worktree_id: string }
@@ -391,6 +419,11 @@ export type Request =
       project_root: string;
       swarm_name: string;
       vars?: { [key in string]: string };
+      /**
+       * Start each worktree the swarm creates at exactly this full commit ID, from the
+       * receiver's sources (MESH-BRIDGE); a peer's must carry it.
+       */
+      base_commit?: string | null;
     }
   | { type: 'list_schedules'; project_root: string }
   | { type: 'get_schedule'; project_root: string; name: string }
@@ -523,6 +556,10 @@ export type Request =
   | { type: 'mesh_project_settings_update'; change: ProjectSettingsChange }
   | { type: 'mesh_project_settings_push'; settings: ProjectSettings }
   | { type: 'mesh_effective_grants'; member: string }
+  | { type: 'project_locations'; project_root: string }
+  | { type: 'mirror_fetch'; project_id: string; commit: string; have?: Array<string> }
+  | { type: 'mirror_push'; project_id: string; commit: string }
+  | { type: 'mirror_publish'; project_root: string; commit: string }
   | { type: 'bind_device_session'; session: string }
   | { type: 'check_grant'; op: string; project_id?: string | null; any_project?: boolean }
   | { type: 'subscribe_mesh' }
