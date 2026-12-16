@@ -771,32 +771,47 @@ async fn given_floods_at_the_front_door_should_stay_bounded() {
     // connections arriving all along, each refused at the front door. A
     // head-of-line stall in the accept loop, a permit or blocking work on a
     // worker would show here against the baseline.
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The flood is under way before the measurement starts and goes on
+    // through it, however quick the samples are: a count tied to how long
+    // they take failed on a fast run (9 connections in the window).
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let stop = Arc::new(AtomicBool::new(false));
+    let refused = Arc::new(AtomicUsize::new(0));
     let flood = {
-        let stop = stop.clone();
+        let (stop, refused) = (stop.clone(), refused.clone());
         tokio::spawn(async move {
-            let mut refused = 0usize;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            while !stop.load(Ordering::Relaxed) {
                 if let Ok(mut extra) = TcpStream::connect(address).await {
                     let _ = extra.write_all(b"P").await;
-                    refused += 1;
+                    refused.fetch_add(1, Ordering::Relaxed);
                 }
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-            refused
         })
     };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while refused.load(Ordering::Relaxed) < 100 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the flood never got going: {} connections",
+            refused.load(Ordering::Relaxed)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let before = refused.load(Ordering::Relaxed);
     let flooded = status_samples(&hub, &root).await;
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let refused = flood.await.unwrap();
+    let during = refused.load(Ordering::Relaxed) - before;
+    stop.store(true, Ordering::Relaxed);
+    flood.await.unwrap();
+    let refused = refused.load(Ordering::Relaxed);
     eprintln!(
-        "front-door flood: status p99 {:?} (slowest {:?}) vs {:?} before (slowest {:?}); {refused} refused",
+        "front-door flood: status p99 {:?} (slowest {:?}) vs {:?} before (slowest {:?}); {refused} refused, {during} while measuring",
         p99(&flooded),
         slowest(&flooded),
         p99(&baseline),
         slowest(&baseline)
     );
-    assert!(refused > 100, "the flood went on: {refused} connections");
+    assert!(during > 0, "the flood went on while measuring");
     assert!(
         p99(&flooded) <= p99(&baseline) + Duration::from_millis(50),
         "the hub's status p99 {:?} under the flood, {:?} before it (slowest {:?} and {:?})",
