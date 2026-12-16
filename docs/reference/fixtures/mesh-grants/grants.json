@@ -3138,6 +3138,15 @@
     "removeTitle": "Remove <name> from the mesh?",
     "removeMessage": "<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.",
     "removeConfirm": "Remove",
+    "restart": "Restart Daemon…",
+    "restartTitle": "Restart the daemon on <name>?",
+    "restartMessage": "Its agents stop, and can be resumed once the daemon is back in a few seconds.",
+    "restartConfirm": "Restart",
+    "update": "Update…",
+    "updateTitle": "Update PurePoint on <name>?",
+    "updateMessage": "<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back.",
+    "updateConfirm": "Update",
+    "wake": "Wake",
     "notAdmin": "Only an admin can change grants or remove members. Ask an admin."
   }
 }

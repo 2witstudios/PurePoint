@@ -437,6 +437,7 @@ export type Response =
       all?: boolean;
       ops: Array<EffectiveOp>;
     }
+  | { type: 'mesh_admin_result'; op: string; member: string; via?: string }
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }

@@ -1019,3 +1019,56 @@ async fn given_a_held_join_should_announce_it_only_after_the_link_has_stood() {
     until("the hub hears of the join", heard).await;
     assert!(linked.elapsed() >= super::ANNOUNCE_AFTER - Duration::from_millis(300));
 }
+
+/// C51: a member's wake targets reach the hub on its presence update; the
+/// hub keeps only valid private ones, records them, and hands them out in
+/// presence, so another computer can wake the member once it sleeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_wake_targets_on_a_presence_update_should_keep_only_valid_ones() {
+    use pu_core::mesh::wake::WakeTarget;
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let hub_address = listen(&hub).await;
+    set_hub(&hub, &hub, hub_address, &[&a]).await;
+    let identity = a.engine.mesh_identity().unwrap();
+    let mut opened = super::open(&a.engine, &identity, &hub.member_id, hub_address)
+        .await
+        .unwrap();
+    let target = |mac: &str, network: &str| WakeTarget {
+        mac: mac.into(),
+        network: network.into(),
+    };
+    let valid = target("AA:BB:CC:00:11:22", "192.168.1.20/24");
+    let update = super::Control::PresenceUpdate {
+        addresses: Vec::new(),
+        wake: vec![
+            valid.clone(),
+            target("aa:bb:cc:00:11:23", "8.8.8.8/24"),
+            target("ff:ff:ff:ff:ff:ff", "10.0.0.2/8"),
+            target("aa:bb:cc:00:11:24", "127.0.0.1/8"),
+        ],
+    };
+    crate::mesh::peer::write_json(&mut opened.write, &update)
+        .await
+        .unwrap();
+    until("the hub records A's wake target and hands it out", || {
+        hub.engine.mesh_wake().get(&a.member_id).is_some()
+            && hub
+                .engine
+                .mesh_hub_links()
+                .presence()
+                .iter()
+                .any(|entry| entry.member_id == a.member_id && !entry.wake.is_empty())
+    })
+    .await;
+    let kept = hub.engine.mesh_wake().get(&a.member_id).unwrap().targets;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].network, valid.network);
+    assert!(kept[0].mac.eq_ignore_ascii_case(&valid.mac));
+    let presence = hub.engine.mesh_hub_links().presence();
+    let entry = presence
+        .iter()
+        .find(|entry| entry.member_id == a.member_id)
+        .unwrap();
+    assert_eq!(entry.wake, kept);
+}

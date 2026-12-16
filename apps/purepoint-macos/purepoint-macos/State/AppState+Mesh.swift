@@ -153,6 +153,15 @@ extension AppState {
         return nil
     }
 
+    /// On an admin: restart, update or wake a computer (C51). Nil when its daemon took it, else why
+    /// not. Nothing in the roster changes, so it isn't read again.
+    func meshComputerAction(_ request: DaemonRequest) async -> String? {
+        #if os(macOS)
+        if let failure = await meshAdminRequest(request) { return failure }
+        #endif
+        return nil
+    }
+
     #if os(macOS)
     /// After an admin change: read the roster again (with the test seam, count it instead).
     private func meshAdminDone() async {

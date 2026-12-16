@@ -65,8 +65,13 @@ pub enum Control {
         mesh_id: String,
         policy_version: u64,
     },
-    /// Member to hub: its bound edge addresses (C36).
-    PresenceUpdate { addresses: Vec<String> },
+    /// Member to hub: its bound edge addresses (C36), and the interfaces
+    /// it can be woken on (C51).
+    PresenceUpdate {
+        addresses: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        wake: Vec<pu_core::mesh::wake::WakeTarget>,
+    },
     /// Hub to member: everyone linked, and where.
     Presence { members: Vec<PresenceEntry> },
     /// Either way: a newer policy is here.
@@ -581,7 +586,7 @@ async fn serve_member(
         });
     }
     let mut changed = engine.mesh_changes();
-    let mut reported = Vec::new();
+    let mut reported = (Vec::new(), Vec::new());
     let my_version = |engine: &Engine| engine.mesh_policy_version().unwrap_or(0);
     // Hand on whichever policy is newer.
     let first = if hub_version > my_version(engine) {
@@ -647,11 +652,13 @@ async fn serve_member(
                 ok.map_err(|e| unreachable(&e))?;
             }
             _ = tick.tick() => {
-                let now = own_addresses(engine);
+                let now = (own_addresses(engine), super::wake::own_targets());
                 if now != reported {
-                    write_json(&mut write, &Control::PresenceUpdate { addresses: now.clone() })
-                        .await
-                        .map_err(|e| unreachable(&e))?;
+                    let update = Control::PresenceUpdate {
+                        addresses: now.0.clone(),
+                        wake: now.1.clone(),
+                    };
+                    write_json(&mut write, &update).await.map_err(|e| unreachable(&e))?;
                     reported = now;
                 }
                 // Revoked, or out of the roster, since the link opened.
@@ -687,6 +694,11 @@ fn own_addresses(engine: &Engine) -> Vec<String> {
 pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Option<Control> {
     match control {
         Control::Presence { members } => {
+            for member in &members {
+                engine
+                    .mesh_wake()
+                    .record(&member.member_id, &member.wake, member.last_seen);
+            }
             engine.mesh_link().set_presence(members);
             None
         }
@@ -918,6 +930,7 @@ struct HubLink {
     key: SpliceKey,
     last_seen: i64,
     addresses: Vec<String>,
+    wake: Vec<pu_core::mesh::wake::WakeTarget>,
     observed: String,
     close: tokio::sync::watch::Sender<bool>,
 }
@@ -948,6 +961,7 @@ impl HubLinks {
                 addresses: link.addresses.clone(),
                 observed: Some(link.observed.clone()),
                 last_seen: link.last_seen,
+                wake: link.wake.clone(),
             })
             .collect();
         members.sort_by(|a, b| a.member_id.cmp(&b.member_id));
@@ -1041,6 +1055,7 @@ impl HubLinks {
                 key,
                 last_seen: now,
                 addresses: Vec::new(),
+                wake: Vec::new(),
                 observed,
                 close,
             },
@@ -1050,11 +1065,18 @@ impl HubLinks {
         Ok((generation, closed))
     }
 
-    fn update(&self, member_id: &str, generation: u64, addresses: Vec<String>) {
+    fn update(
+        &self,
+        member_id: &str,
+        generation: u64,
+        addresses: Vec<String>,
+        wake: Vec<pu_core::mesh::wake::WakeTarget>,
+    ) {
         if let Some(link) = self.lock().get_mut(member_id)
             && link.generation == generation
         {
             link.addresses = addresses;
+            link.wake = wake;
             link.last_seen = super::unix_now();
         }
         self.broadcast_presence();
@@ -1200,10 +1222,12 @@ async fn serve_hub_control(
                 let Some(line) = line else { break };
                 let Ok(control) = serde_json::from_str::<Control>(line.trim()) else { continue };
                 let answer = match control {
-                    Control::PresenceUpdate { addresses } => {
+                    Control::PresenceUpdate { addresses, wake } => {
                         let mut addresses = addresses;
                         addresses.truncate(MAX_ADDRESSES);
-                        links.update(&member, generation, addresses);
+                        let wake = pu_core::mesh::wake::clean(&wake);
+                        engine.mesh_wake().record(&member, &wake, super::unix_now());
+                        links.update(&member, generation, addresses, wake);
                         None
                     }
                     Control::PolicyGet => engine.mesh_envelope().map(|envelope| Control::Policy { envelope }),

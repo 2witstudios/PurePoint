@@ -21,6 +21,7 @@ import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TriggerActionPayload } from './TriggerActionPayload';
+import type { WakeTarget } from './WakeTarget';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 
@@ -79,6 +80,9 @@ export type Request =
   | { type: 'push_unregister'; device_id: string }
   | { type: 'push_devices' }
   | { type: 'push_test'; device_id: string }
+  | { type: 'daemon_restart' }
+  | { type: 'daemon_update'; version?: string | null }
+  | { type: 'wake'; member: string; targets: Array<WakeTarget> }
   | { type: 'health' }
   | { type: 'open_machine_home' }
   | { type: 'spawn_machine_home'; scope: string; request_id: string; launch: Request }
@@ -490,6 +494,9 @@ export type Request =
   | { type: 'mesh_peers' }
   | { type: 'mesh_hub_set'; member?: string | null; addresses: Array<string> }
   | { type: 'mesh_presence' }
+  | { type: 'mesh_restart'; member: string }
+  | { type: 'mesh_update'; member: string; version?: string | null }
+  | { type: 'mesh_wake'; member: string; via?: string | null }
   | { type: 'mesh_device_invite' }
   | { type: 'mesh_device_pending' }
   | {

@@ -200,6 +200,8 @@ private struct MeshDevicesGroup: View {
     @State private var granting: MeshDeviceCatalog.RosterMember?
     @State private var removingMember: MeshDeviceCatalog.RosterMember?
     @State private var revoking: RevokingGrant?
+    /// C51: the Restart Daemon… or Update… being confirmed.
+    @State private var computerAction: ComputerAction?
     @State private var adminFailure: String?
     /// C46: the invite sheet, and the pending join being approved or refused.
     @State private var inviting = false
@@ -286,6 +288,24 @@ private struct MeshDevicesGroup: View {
             Text(MeshDeviceJoin.Text.fill(MeshDeviceJoin.Text.refuseMessage, name: row.name))
         }
         .confirmationDialog(
+            computerAction.map { MeshGrants.Text.named($0.update ? MeshGrants.Text.updateTitle : MeshGrants.Text.restartTitle, $0.member.name) } ?? "",
+            isPresented: Binding(get: { computerAction != nil }, set: { if !$0 { computerAction = nil } }),
+            presenting: computerAction
+        ) { action in
+            Button(action.update ? MeshGrants.Text.updateConfirm : MeshGrants.Text.restartConfirm) {
+                computerAction = nil
+                let id = action.member.id
+                Task {
+                    adminFailure = await appState.meshComputerAction(
+                        action.update ? .meshUpdate(member: id) : .meshRestart(member: id))
+                }
+            }
+            Button("Cancel", role: .cancel) { computerAction = nil }
+        } message: { action in
+            Text(MeshGrants.Text.named(
+                action.update ? MeshGrants.Text.updateMessage : MeshGrants.Text.restartMessage, action.member.name))
+        }
+        .confirmationDialog(
             revoking.map { MeshGrants.Text.revoke($0.grant, member: $0.member).title } ?? "",
             isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
             presenting: revoking
@@ -298,6 +318,12 @@ private struct MeshDevicesGroup: View {
         } message: { revoke in
             Text(MeshGrants.Text.revoke(revoke.grant, member: revoke.member).message)
         }
+    }
+
+    /// The computer whose Restart Daemon… or Update… is being confirmed (C51).
+    private struct ComputerAction {
+        let member: MeshDeviceCatalog.RosterMember
+        let update: Bool
     }
 
     /// The grant whose Revoke… is being confirmed, and its member's name.
@@ -343,8 +369,10 @@ private struct MeshDevicesGroup: View {
         }
     }
 
-    /// Under a member's row on an admin: its grants, then Grant… and Remove from Mesh….
-    @ViewBuilder private func adminControls(memberId: String?) -> some View {
+    /// Under a member's row on an admin: its grants, then Grant… and Remove from Mesh…; on a
+    /// computer (`offline` given) also Restart Daemon… and Update… while online, Wake while
+    /// offline (C51).
+    @ViewBuilder private func adminControls(memberId: String?, offline: Bool? = nil) -> some View {
         if admin.isAdmin, let memberId, memberId != admin.thisMember, let member = admin.member(memberId) {
             ForEach(Array(admin.grants(of: memberId).enumerated()), id: \.offset) { _, grant in
                 HStack(spacing: 6) {
@@ -356,6 +384,14 @@ private struct MeshDevicesGroup: View {
                 }
             }
             HStack(spacing: 8) {
+                if offline == true {
+                    Button(MeshGrants.Text.wake) {
+                        Task { adminFailure = await appState.meshComputerAction(.meshWake(member: memberId)) }
+                    }
+                } else if offline == false {
+                    Button(MeshGrants.Text.restart) { computerAction = ComputerAction(member: member, update: false) }
+                    Button(MeshGrants.Text.update) { computerAction = ComputerAction(member: member, update: true) }
+                }
                 Button(MeshGrants.Text.grant) { granting = member }
                 Button(MeshGrants.Text.remove, role: .destructive) { removingMember = member }
             }
@@ -397,7 +433,7 @@ private struct MeshDevicesGroup: View {
                 if let host = row.sshHost {
                     Text("Also added over SSH as \(host)").font(.caption).foregroundStyle(.secondary)
                 }
-                adminControls(memberId: row.memberId)
+                adminControls(memberId: row.memberId, offline: row.offline)
             }
             Spacer()
             if let member = row.memberId, let ssh = mergedSSH[member] {

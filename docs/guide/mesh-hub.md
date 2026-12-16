@@ -51,6 +51,23 @@ pu status --mesh          # each computer, reached direct or through the hub
 
 If the hub goes away, every computer keeps running its agents and keeps any direct connections. They link again on their own when the hub comes back.
 
+## Restart, update or wake a computer
+
+From an admin, look after any computer in the mesh without logging into it:
+
+```sh
+pu mesh restart studio          # restart its daemon
+pu mesh update studio           # install the latest release, then restart
+pu mesh wake studio             # wake it from sleep with Wake-on-LAN
+```
+
+Settings › Devices has the same actions under each computer: Restart Daemon… and Update… while it's online, Wake while it's offline. A restart stops the computer's agents; resume them once its daemon is back, a few seconds later.
+
+- **Update** works on a computer installed from a release (`pu` and `pu-engine` in `~/.pu/bin`). Give `--version 0.9.2` for a particular release. A Mac running the app updates from the app.
+- **Wake** needs Wake-on-LAN turned on for the sleeping computer's network adapter, and another computer in the mesh on the same network, online: the hub, or any other. The sleeping computer must have been online once since joining, so the mesh knows its adapter's address. Give `--via <computer>` to choose which computer sends the packet.
+
+There is no remote reboot.
+
 ## Limits
 
 The hub bounds what it passes, so a busy or hostile client can't starve the others. The defaults can be changed in the hub's daemon config under `meshHubLimits`: `splices` (64 sessions in all), `memberSplices` (8 to one computer), `sourceSplices` (8 from one address), `pending` (32 waiting for their computer), `spliceMibPerSecond` (16) and `memberMibPerSecond` (32).

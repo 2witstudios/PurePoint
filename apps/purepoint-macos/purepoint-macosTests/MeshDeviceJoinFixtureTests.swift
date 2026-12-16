@@ -125,5 +125,9 @@ struct MeshDeviceJoinFixtureTests {
         }
         #expect(try json(.meshDeviceInvite) == ["type": "mesh_device_invite"])
         #expect(try json(.meshDeviceRefuse(member: "d-x")) == ["type": "mesh_device_refuse", "member": "d-x"])
+        // C51: a computer's restart, update and wake.
+        #expect(try json(.meshRestart(member: "m-x")) == ["type": "mesh_restart", "member": "m-x"])
+        #expect(try json(.meshUpdate(member: "m-x")) == ["type": "mesh_update", "member": "m-x"])
+        #expect(try json(.meshWake(member: "m-x")) == ["type": "mesh_wake", "member": "m-x"])
     }
 }

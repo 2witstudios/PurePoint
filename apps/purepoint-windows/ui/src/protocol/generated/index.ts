@@ -185,6 +185,7 @@ export type * from './UnboundMachineSocket';
 export type * from './UncommittedChanges';
 export type * from './UpstreamStatus';
 export type * from './Usage';
+export type * from './WakeTarget';
 export type * from './WebResult';
 export type * from './WorkspaceAnswer';
 export type * from './WorkspaceCommand';

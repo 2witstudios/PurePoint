@@ -1,0 +1,67 @@
+use super::*;
+
+#[tokio::test]
+async fn given_daemon_restart_should_answer_then_ask_the_server_to_restart() {
+    let engine = Engine::new();
+    assert!(!engine.restart_requested());
+
+    let answer = engine
+        .handle_mesh_admin(&Principal::Local, Request::DaemonRestart)
+        .await;
+
+    assert!(matches!(answer, Response::Ok), "{answer:?}");
+    tokio::time::timeout(Duration::from_secs(2), engine.restart_wanted())
+        .await
+        .expect("the server is asked to restart");
+    assert!(engine.restart_requested());
+}
+
+#[tokio::test]
+async fn given_a_daemon_not_from_a_release_should_refuse_to_update_it() {
+    let engine = Engine::new();
+
+    let answer = engine
+        .handle_mesh_admin(&Principal::Local, Request::DaemonUpdate { version: None })
+        .await;
+
+    match answer {
+        Response::Error { code, message, .. } => {
+            assert_eq!(code, UPDATE_UNSUPPORTED, "{message}");
+            assert!(
+                message.contains("not installed from a release"),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!engine.restart_requested());
+}
+
+#[test]
+fn given_a_version_that_is_not_a_release_should_refuse_it() {
+    for bad in ["1.0; rm -rf ~", "$(id)", "1.0 2.0", "`x`"] {
+        let refused = update_command(Some(bad)).err().unwrap();
+        assert!(
+            refused.contains("not a release version"),
+            "{bad}: {refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn given_a_wake_outside_a_mesh_should_refuse_it() {
+    let engine = Engine::new();
+    let answer = engine
+        .handle_mesh_admin(
+            &Principal::Local,
+            Request::Wake {
+                member: "m-x".into(),
+                targets: Vec::new(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(&answer, Response::Error { code, .. } if code == crate::engine_state::codes::NOT_IN_MESH),
+        "{answer:?}"
+    );
+}

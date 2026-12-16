@@ -120,6 +120,25 @@ pub enum Request {
     PushTest {
         device_id: String,
     },
+    /// Restart this daemon (MESH-ADMIN, C51): it answers, stops its agents
+    /// as a shutdown does (they resume), and starts again. Operation
+    /// `daemon_restart`, granted by name only.
+    DaemonRestart,
+    /// Install a published release with the installer this computer came
+    /// from, then restart (C51). Operation `daemon_update`, granted by name
+    /// only.
+    DaemonUpdate {
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        version: Option<String>,
+    },
+    /// Send magic packets for `member`'s published `targets` on this
+    /// computer's own networks (C51). Operation `wake`, granted by name
+    /// only.
+    Wake {
+        member: String,
+        targets: Vec<crate::mesh::wake::WakeTarget>,
+    },
     Health,
     /// Negotiate the authenticated daemon account's durable Home workspace.
     OpenMachineHome,
@@ -927,6 +946,29 @@ pub enum Request {
     /// Who the hub reports online, and where (C36). `HUB_UNREACHABLE`
     /// without a link to the hub.
     MeshPresence,
+    /// Restart `member`'s daemon (MESH-ADMIN, C51): `daemon_restart` on it,
+    /// or this computer's own when it names this computer. Answered by
+    /// `MeshAdminResult` once the target accepted it.
+    MeshRestart {
+        member: String,
+    },
+    /// Install a published release on `member` and restart its daemon
+    /// (C51): `daemon_update` on it. `version` defaults to the latest.
+    MeshUpdate {
+        member: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        version: Option<String>,
+    },
+    /// Wake `member` with Wake-on-LAN (C51) from a computer online on its
+    /// network: `via`, or the first that is (this one first). Uses the
+    /// interfaces `member` last published.
+    MeshWake {
+        member: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        via: Option<String>,
+    },
     /// Show a device invite (C46): a new single-use token for 5 minutes,
     /// replacing any live one; `pu-enroll/1` is offered while it lives
     /// (Rev 2.8 ruling 4). Answered by `MeshDeviceInviteResult`.
@@ -1262,6 +1304,13 @@ pub struct PresenceEntry {
     pub observed: Option<String>,
     /// Unix seconds.
     pub last_seen: i64,
+    /// The interfaces the member can be woken on (C51).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(as = "Option<Vec<crate::mesh::wake::WakeTarget>>", optional)
+    )]
+    pub wake: Vec<crate::mesh::wake::WakeTarget>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1774,6 +1823,15 @@ pub enum Response {
         all: bool,
         #[serde(default)]
         ops: Vec<crate::mesh::policy::EffectiveOp>,
+    },
+    /// A mesh admin action was accepted (C51): `op` on `member`, through
+    /// `via` for a wake.
+    MeshAdminResult {
+        op: String,
+        member: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        via: Option<String>,
     },
     /// Who the hub reports online (C36).
     MeshPresenceResult {

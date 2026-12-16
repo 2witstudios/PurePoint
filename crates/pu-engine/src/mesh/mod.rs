@@ -26,6 +26,7 @@ pub mod route;
 mod session_tests;
 pub mod sessions;
 pub mod verify;
+pub mod wake;
 
 /// What this computer presents and trusts in a session, read from the
 /// mesh state when a session starts.

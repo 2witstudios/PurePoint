@@ -497,6 +497,56 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
     });
   });
 
+  it('given an online computer, should restart or update its daemon only after asking', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    const studio = await studioRow(mesh);
+    expect(within(studio).queryByRole('button', { name: 'Wake' })).toBeNull();
+    fireEvent.click(within(studio).getByRole('button', { name: 'Restart Daemon…' }));
+    const asked = screen.getByRole('alertdialog', { name: 'Restart the daemon on studio?' });
+    expect(asked).toHaveTextContent('Its agents stop, and can be resumed');
+    fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
+    expect(mesh.request).not.toHaveBeenCalled();
+
+    fireEvent.click(within(studio).getByRole('button', { name: 'Update…' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Update PurePoint on studio?' })).getByRole(
+        'button',
+        { name: 'Update' },
+      ),
+    );
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({
+        type: 'mesh_update',
+        member: 'm-studio',
+        version: null,
+      });
+    });
+  });
+
+  it('given an offline computer, should offer Wake and send mesh_wake at once', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    await studioRow(mesh);
+    mesh.send({
+      type: 'snapshot',
+      members: [{ member_id: 'm-studio', state: 'unreachable', since: 1, last_seen: 700 }],
+    });
+    const studio = screen.getByTestId('devices-mesh-computer-m-studio');
+    expect(within(studio).queryByRole('button', { name: 'Restart Daemon…' })).toBeNull();
+    fireEvent.click(within(studio).getByRole('button', { name: 'Wake' }));
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({
+        type: 'mesh_wake',
+        member: 'm-studio',
+        via: null,
+      });
+    });
+    expect(
+      within(screen.getByTestId('devices-mesh-device-d-phone')).queryByRole('button', {
+        name: 'Wake',
+      }),
+    ).toBeNull();
+  });
+
   it("given a member's grant, should list it and revoke it after asking", async () => {
     const grant = {
       from: 'm-studio',

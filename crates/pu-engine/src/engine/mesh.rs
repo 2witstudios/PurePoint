@@ -98,6 +98,7 @@ impl Engine {
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "the mesh policy does not verify"),
         }
+        self.mesh_wake.open(pu_core::mesh::store::mesh_dir(pu_dir));
         let _ = self.mesh.set(store);
     }
 

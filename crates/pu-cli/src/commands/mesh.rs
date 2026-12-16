@@ -151,6 +151,34 @@ pub enum MeshAction {
         #[command(subcommand)]
         action: HubAction,
     },
+    /// Restart a member's daemon (its agents stop, resumable once it is back)
+    Restart {
+        /// A member ID or roster name
+        member: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update a member to a published release, then restart its daemon
+    Update {
+        /// A member ID or roster name
+        member: String,
+        /// The release to install (default: the latest)
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wake a sleeping member with Wake-on-LAN, from the hub or any online
+    /// computer on its network
+    Wake {
+        /// A member ID or roster name
+        member: String,
+        /// Send the packet from this member (default: the first that can)
+        #[arg(long)]
+        via: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Send one request (IPC JSON) to a member over the mesh and print each
     /// line it answers with, until it ends (plumbing)
     #[command(hide = true)]
@@ -289,6 +317,35 @@ pub enum AdminAction {
     },
     /// Take the root key (base64 PKCS#8) from stdin
     Import,
+}
+
+/// A restart, update or wake: one answer, printed as a line.
+async fn admin_op(socket: &Path, request: Request, json: bool) -> Result<(), CliError> {
+    let reply = send(socket, request, json).await?;
+    if json {
+        return print_json(&reply);
+    }
+    match &reply {
+        Response::MeshAdminResult { op, member, via } => {
+            println!("{}", admin_line(op, member, via.as_deref()));
+            Ok(())
+        }
+        other => unexpected(other.clone()),
+    }
+}
+
+fn admin_line(op: &str, member: &str, via: Option<&str>) -> String {
+    use pu_core::mesh::policy::{OP_DAEMON_RESTART, OP_DAEMON_UPDATE, OP_WAKE};
+    let done = match op {
+        OP_DAEMON_RESTART => format!("{member} is restarting its daemon"),
+        OP_DAEMON_UPDATE => format!("{member} is updating, then restarting its daemon"),
+        OP_WAKE => format!("Sent a wake packet to {member}"),
+        other => format!("{other}: {member}"),
+    };
+    match via {
+        Some(via) => format!("{done} (via {via})"),
+        None => done,
+    }
 }
 
 pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
@@ -659,6 +716,17 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         }
         MeshAction::Hub { action } => hub(socket, action).await,
         MeshAction::Call { member, request } => call(socket, member, &request).await,
+        MeshAction::Restart { member, json } => {
+            admin_op(socket, Request::MeshRestart { member }, json).await
+        }
+        MeshAction::Update {
+            member,
+            version,
+            json,
+        } => admin_op(socket, Request::MeshUpdate { member, version }, json).await,
+        MeshAction::Wake { member, via, json } => {
+            admin_op(socket, Request::MeshWake { member, via }, json).await
+        }
         MeshAction::Recover { json } => {
             // One line, not echoed on a terminal.
             let key = super::phone::read_secret("Enter the recovery key: ")?;
@@ -1081,7 +1149,19 @@ fn unexpected<T>(reply: Response) -> Result<T, CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ServiceReport, preset_split};
+    use super::{ServiceReport, admin_line, preset_split};
+
+    #[test]
+    fn given_an_admin_answer_should_say_what_the_member_is_doing() {
+        assert_eq!(
+            admin_line("daemon_restart", "d-a", None),
+            "d-a is restarting its daemon"
+        );
+        assert_eq!(
+            admin_line("wake", "d-a", Some("d-hub")),
+            "Sent a wake packet to d-a (via d-hub)"
+        );
+    }
 
     #[test]
     fn given_a_service_should_say_whether_it_starts_at_boot() {

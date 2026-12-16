@@ -128,12 +128,18 @@ async fn supervise(engine: &Path, socket: &Path) -> Result<(), CliError> {
         let status = tokio::process::Command::new(engine)
             .arg("--socket")
             .arg(socket)
+            .env("PU_SUPERVISED", "1")
             .stdin(std::process::Stdio::null())
             .status()
             .await
             .map_err(|e| CliError::Other(format!("can't start {}: {e}", engine.display())))?;
         if status.success() {
             return Ok(());
+        }
+        // A restart the daemon asked for (MESH-ADMIN): start it at once.
+        if status.code() == Some(pu_core::paths::RESTART_EXIT_CODE) {
+            failures = 0;
+            continue;
         }
         failures = if started.elapsed() >= SUPERVISE_STABLE {
             1

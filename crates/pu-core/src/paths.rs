@@ -159,6 +159,10 @@ pub fn home_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<Pat
     })
 }
 
+/// The exit code with which a daemon asks `pu daemon supervise` to start it
+/// again at once (MESH-ADMIN restart, C51).
+pub const RESTART_EXIT_CODE: i32 = 75;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -276,6 +276,9 @@ pu mesh policy apply <file> | --stdin
 pu mesh admin add --ssh <member-host> [--json]   # sends the root key over SSH
 pu mesh admin import                     # reads the root key from stdin
 pu mesh recover                          # reads one line, not echoed on a terminal
+pu mesh restart <member> [--json]        # restart its daemon (an admin)
+pu mesh update <member> [--version <v>] [--json]
+pu mesh wake <member> [--via <member>] [--json]
 ```
 
 Computers may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every computer that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). An admin cannot be revoked, because it holds the root key: to remove one, re-create the mesh. A computer refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the computer that created it unless `--name` is given. With `--json`, the per-member push lines go to stderr.

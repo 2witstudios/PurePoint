@@ -541,6 +541,7 @@ async fn given_presence_on_a_refusal_should_take_none_of_it() {
     raw.asked(mine).await;
     let presence = Control::PresenceUpdate {
         addresses: vec!["192.168.1.9:7878".into()],
+        wake: Vec::new(),
     };
     raw.send(&presence).await;
     raw.send(&Control::DialBackRefused {

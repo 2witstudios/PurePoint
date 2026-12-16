@@ -1,6 +1,7 @@
 // Settings › Devices admin actions on a mesh member (C42, C44; Rev 2.8.4 ruling 16), shown only on
 // an admin computer: Grant… a preset (View, Control, Manage) on every computer or one, the
-// member's grants each with Revoke…, and Remove from Mesh…. Every change goes to this computer's
+// member's grants each with Revoke…, Remove from Mesh…, and on a computer Restart Daemon…,
+// Update… or Wake (C51). Every change goes to this computer's
 // daemon (`MeshFollower.adminRequests`), which signs a new policy; the roster is read again after.
 // The words are the shared fixture's (`docs/reference/fixtures/mesh-grants`, `MESH_ADMIN_TEXTS`).
 import { useState } from 'react';
@@ -18,16 +19,29 @@ export interface MeshGrantTarget {
   readonly name: string;
 }
 
+/**
+ * A computer's own admin actions (C51): Restart Daemon… and Update… while it is online, Wake while
+ * it is offline. Phones and tablets have none.
+ */
+export interface MeshComputerAdmin {
+  readonly offline: boolean;
+  readonly onRestart: () => void;
+  readonly onUpdate: () => void;
+  readonly onWake: () => void;
+}
+
 /** The admin actions under one member's row. */
 export function MeshMemberAdmin({
   name,
   grants,
+  computer,
   onGrant,
   onRevoke,
   onRemove,
 }: {
   name: string;
   grants: readonly MeshMemberGrant[];
+  computer?: MeshComputerAdmin | undefined;
   onGrant: () => void;
   onRevoke: (grant: MeshMemberGrant) => void;
   onRemove: () => void;
@@ -56,6 +70,21 @@ export function MeshMemberAdmin({
       )}
       <div className="settings-row">
         <span className="settings-spacer" />
+        {computer !== undefined && computer.offline && (
+          <button type="button" className="settings-button" onClick={computer.onWake}>
+            {MESH_ADMIN_TEXTS.wake}
+          </button>
+        )}
+        {computer !== undefined && !computer.offline && (
+          <>
+            <button type="button" className="settings-button" onClick={computer.onRestart}>
+              {MESH_ADMIN_TEXTS.restart}
+            </button>
+            <button type="button" className="settings-button" onClick={computer.onUpdate}>
+              {MESH_ADMIN_TEXTS.update}
+            </button>
+          </>
+        )}
         <button type="button" className="settings-button" onClick={onGrant}>
           {MESH_ADMIN_TEXTS.grant}
         </button>

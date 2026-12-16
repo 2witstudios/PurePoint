@@ -273,6 +273,17 @@ nonisolated enum MeshGrants {
         static let removeMessage =
             "<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite."
         static let removeConfirm = "Remove"
+        static let restart = "Restart Daemon\u{2026}"
+        static let restartTitle = "Restart the daemon on <name>?"
+        static let restartMessage =
+            "Its agents stop, and can be resumed once the daemon is back in a few seconds."
+        static let restartConfirm = "Restart"
+        static let update = "Update\u{2026}"
+        static let updateTitle = "Update PurePoint on <name>?"
+        static let updateMessage =
+            "<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back."
+        static let updateConfirm = "Update"
+        static let wake = "Wake"
         static let notAdmin = "Only an admin can change grants or remove members. Ask an admin."
 
         static func named(_ text: String, _ name: String) -> String {

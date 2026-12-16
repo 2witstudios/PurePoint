@@ -196,12 +196,47 @@ export function SettingsDevicesView({
     });
   };
   // The admin actions under member `memberId`'s row; null when this computer may not, or it is this one.
-  const memberAdmin = (memberId: string | null, name: string) => {
+  const memberAdmin = (memberId: string | null, name: string, offline?: boolean) => {
     if (!admin || roster === null || memberId === null) return null;
     if (memberId.toLowerCase() === roster.thisMember.toLowerCase()) return null;
+    const confirmed = (kind: 'restart' | 'update', request: MeshAdminRequest): (() => void) => {
+      const t = MESH_ADMIN_TEXTS;
+      const confirmation =
+        kind === 'restart'
+          ? {
+              title: meshAdminText(t.restartTitle, name),
+              message: meshAdminText(t.restartMessage, name),
+              confirmTitle: t.restartConfirm,
+            }
+          : {
+              title: meshAdminText(t.updateTitle, name),
+              message: meshAdminText(t.updateMessage, name),
+              confirmTitle: t.updateConfirm,
+            };
+      return () => {
+        setConfirming({
+          confirmation,
+          requests: [request],
+          name,
+        });
+      };
+    };
+    // A computer's own actions (C51); a phone's row has none.
+    const computer =
+      offline === undefined
+        ? undefined
+        : {
+            offline,
+            onRestart: confirmed('restart', { type: 'mesh_restart', member: memberId }),
+            onUpdate: confirmed('update', { type: 'mesh_update', member: memberId, version: null }),
+            onWake: () => {
+              runAdmin([{ type: 'mesh_wake', member: memberId, via: null }], name);
+            },
+          };
     return (
       <MeshMemberAdmin
         name={name}
+        computer={computer}
         grants={meshMemberGrants(roster.grants, memberId, names)}
         onGrant={() => {
           setGranting({ id: memberId, name });
@@ -358,7 +393,7 @@ export function SettingsDevicesView({
               nowSeconds={nowSeconds}
               merged={mergedSsh(row.memberId)}
               onRemove={setRemoving}
-              admin={memberAdmin(row.memberId, row.name)}
+              admin={memberAdmin(row.memberId, row.name, row.offline)}
             />
           ) : null,
         )}

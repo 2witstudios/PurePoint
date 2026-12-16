@@ -198,6 +198,12 @@ nonisolated enum DaemonRequest: Encodable {
     case meshDeviceApprove(member: String, preset: MeshGrants.Preset, to: String)
     /// On an admin: refuse a pending device (C46).
     case meshDeviceRefuse(member: String)
+    /// On an admin: restart `member`'s daemon (C51).
+    case meshRestart(member: String)
+    /// On an admin: update `member` to the latest release, then restart its daemon (C51).
+    case meshUpdate(member: String)
+    /// On an admin: wake `member` with Wake-on-LAN from a computer on its network (C51).
+    case meshWake(member: String)
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
     case addGitProject(projectRoot: String, scope: String)
@@ -420,6 +426,15 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(to, forKey: .key("to"))
         case .meshDeviceRefuse(let member):
             try container.encode("mesh_device_refuse", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshRestart(let member):
+            try container.encode("mesh_restart", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshUpdate(let member):
+            try container.encode("mesh_update", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshWake(let member):
+            try container.encode("mesh_wake", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
         case .meshUngrant(let ungrant):
             try container.encode("mesh_ungrant", forKey: .key("type"))

@@ -65,9 +65,22 @@ pub const OP_PUSH_REGISTER: &str = "push_register";
 /// computer holds (`MeshJoinClaim`, `MeshJoinDeliver`; Rev 2.8.5 ruling
 /// 23). In no preset: admins hold every grant.
 pub const OP_MESH_JOIN: &str = "mesh_join";
-/// The group operations: each acts on the computer, not inside a project,
-/// so a grant naming one is never limited to projects.
-pub const GROUP_OPS: &[&str] = &[OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER, OP_MESH_JOIN];
+/// `daemon_restart`, `daemon_update`, `wake`: looking after the computer
+/// itself (MESH-ADMIN, C51). Each is its own grant, in no preset.
+pub const OP_DAEMON_RESTART: &str = "daemon_restart";
+pub const OP_DAEMON_UPDATE: &str = "daemon_update";
+pub const OP_WAKE: &str = "wake";
+/// The operations on the computer, not inside a project: a grant naming
+/// one is never limited to projects.
+pub const GROUP_OPS: &[&str] = &[
+    OP_PROJECTS,
+    OP_MACHINE_HOME,
+    OP_PUSH_REGISTER,
+    OP_MESH_JOIN,
+    OP_DAEMON_RESTART,
+    OP_DAEMON_UPDATE,
+    OP_WAKE,
+];
 
 /// The presets an admin grants from Devices (C42): each expands into named
 /// operations in the signed policy, so no preset name is on the wire.
