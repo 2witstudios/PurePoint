@@ -262,7 +262,7 @@ nonisolated struct MeshDeviceDialer: Sendable {
             do { session.hello = try MeshDeviceHello.parse(first, trust: trust, computer: computer) } catch let failure as MeshDeviceHello.Failure {
                 throw Failure.hello(failure)
             }
-            session.policyNotice = MeshPolicyNotice(ours: trust.policyVersion, theirs: session.hello.policyVersion)
+            session.policyNotice = MeshPolicyNotice(ours: trust.policy, theirs: session.hello.policy)
             return session
         case nil: throw Failure.closed
         }
@@ -279,7 +279,7 @@ nonisolated final class MeshDeviceSession: @unchecked Sendable {
     private var pending: [MeshWebSocketReader.Event] = []
     private var closed = false
     /// The bridge's hello, checked against the TLS peer and this device.
-    fileprivate(set) var hello = MeshDeviceHello(features: [], policyVersion: 0)
+    fileprivate(set) var hello = MeshDeviceHello(features: [], policy: MeshPolicyRank(adminEpoch: 0, version: 0))
     /// The route that worked, to try first next time (C47).
     let route: String
     /// Set when the computer holds a newer signed policy than the device's cached one, whose

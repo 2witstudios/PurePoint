@@ -133,6 +133,19 @@ struct MeshGrantsFixtureTests {
         #expect(texts["removeTitle"] as? String == MeshGrants.Text.removeTitle)
         #expect(texts["removeMessage"] as? String == MeshGrants.Text.removeMessage)
         #expect(texts["removeConfirm"] as? String == MeshGrants.Text.removeConfirm)
+        #expect(texts["recoveryTitle"] as? String == MeshGrants.Text.recoveryTitle)
+        #expect(texts["recoveryMessage"] as? String == MeshGrants.Text.recoveryMessage)
+        #expect(texts["recoveryField"] as? String == MeshGrants.Text.recoveryField)
+        #expect(texts["recoveryConfirm"] as? String == MeshGrants.Text.recoveryConfirm)
+        #expect(texts["restart"] as? String == MeshGrants.Text.restart)
+        #expect(texts["restartTitle"] as? String == MeshGrants.Text.restartTitle)
+        #expect(texts["restartMessage"] as? String == MeshGrants.Text.restartMessage)
+        #expect(texts["restartConfirm"] as? String == MeshGrants.Text.restartConfirm)
+        #expect(texts["update"] as? String == MeshGrants.Text.update)
+        #expect(texts["updateTitle"] as? String == MeshGrants.Text.updateTitle)
+        #expect(texts["updateMessage"] as? String == MeshGrants.Text.updateMessage)
+        #expect(texts["updateConfirm"] as? String == MeshGrants.Text.updateConfirm)
+        #expect(texts["wake"] as? String == MeshGrants.Text.wake)
         #expect(texts["notAdmin"] as? String == MeshGrants.Text.notAdmin)
     }
 
@@ -143,6 +156,15 @@ struct MeshGrantsFixtureTests {
         #expect(MeshGrants.Effective.decode(Data(#"{"type":"mesh_effective_grants_result","member_id":"m-s","all":true}"#.utf8))
             == .init(all: true, ops: []))
         #expect(MeshGrants.Effective.decode(Data(#"{"type":"error","code":"PARSE_ERROR","message":"x"}"#.utf8)) == nil)
+    }
+
+    @Test func givenEffectiveGrantsShouldAllowComputerActionsOnlyWhenGrantedOnTheWholeComputer() {
+        let granted = MeshGrants.Effective(all: false, ops: [.init(op: "daemon_restart"), .init(op: "wake", projects: ["p-a"])])
+        #expect(granted.allowsOnComputer("daemon_restart"))
+        #expect(!granted.allowsOnComputer("daemon_update"))
+        // A project-limited grant can't allow an action on the whole computer.
+        #expect(!granted.allowsOnComputer("wake"))
+        #expect(MeshGrants.Effective(all: true, ops: []).allowsOnComputer("daemon_update"))
     }
 
     @Test func givenARosterShouldKeepItsGrantsAndKnowWhetherThisComputerIsAnAdmin() throws {
@@ -166,6 +188,8 @@ struct MeshGrantsFixtureTests {
         }
         #expect(try json(.meshEffectiveGrants(member: "m-s")) == ["type": "mesh_effective_grants", "member": "m-s"])
         #expect(try json(.meshRevoke(member: "m-s")) == ["type": "mesh_revoke", "member": "m-s"])
+        #expect(try json(.meshRevoke(member: "m-s", recoveryKey: "paper"))
+            == ["type": "mesh_revoke", "member": "m-s", "recovery_key": "paper"])
         #expect(try json(.meshUngrant(.init(
             from: "m-s", to: "*computers", exact: .init(from: "m-s", to: "*computers", ops: ["spawn"]))))
             == ["type": "mesh_ungrant", "from": "m-s", "to": "*computers", "exact": [

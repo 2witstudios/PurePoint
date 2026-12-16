@@ -210,7 +210,7 @@ struct MeshMembershipSections: View {
         Section {
             MeshKeyModeRow(mode: membership.keyMode)
             LabeledContent("Fingerprint", value: membership.fingerprint).font(.system(.body, design: .monospaced))
-            LabeledContent("Policy", value: "v\(membership.policyVersion)")
+            LabeledContent("Policy", value: membership.policy.description)
             Button("Leave mesh", role: .destructive) { confirmLeave = true }
         } header: { Text("This device") }
         .confirmationDialog("Leave the mesh on this device?", isPresented: $confirmLeave, titleVisibility: .visible) {

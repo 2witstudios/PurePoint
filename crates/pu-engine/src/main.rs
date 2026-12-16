@@ -47,6 +47,20 @@ async fn daemon_main() {
         pu_engine::guardian::run(&guardian);
         std::process::exit(0);
     }
+    // Recorded before anything can replace the binary: a restart after an
+    // update (C51) starts what is at this path now.
+    let exe_at_start = std::env::current_exe().ok();
+    // A replacement a restart started on Windows (C51) waits for the
+    // daemon it replaces to let go of the socket.
+    #[cfg(windows)]
+    if let Some(pid) = args
+        .windows(2)
+        .find(|w| w[0] == "--after-pid")
+        .and_then(|w| w[1].parse::<u32>().ok())
+    {
+        let _ =
+            tokio::task::spawn_blocking(move || daemon_lifecycle::wait_for_process_exit(pid)).await;
+    }
     let managed = args.contains(&"--managed".to_string());
     let socket_path = args
         .windows(2)
@@ -297,8 +311,68 @@ async fn daemon_main() {
 
     tracing::info!("pu-engine stopped");
 
+    if engine.restart_requested() {
+        restart(exe_at_start.as_deref(), &args);
+    }
+
     // Exit now rather than returning: dropping the runtime waits on every
     // blocking PTY reader, and one whose terminal a surviving grandchild still
     // holds open never returns, leaving a socketless daemon lingering.
     std::process::exit(0);
+}
+
+/// Start this daemon again with the arguments it was started with (C51).
+/// Unix: exec, which keeps the PID, so launchd, systemd and the app still
+/// see the same daemon. Windows: under `pu daemon supervise` exit with
+/// [`pu_core::paths::RESTART_EXIT_CODE`] for it to start one at once; else
+/// start a replacement that waits for this process to exit.
+fn restart(exe: Option<&std::path::Path>, args: &[String]) -> ! {
+    let exe = exe
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| std::env::current_exe().ok());
+    let Some(exe) = exe else {
+        eprintln!("pu-engine: can't find itself to restart");
+        std::process::exit(1);
+    };
+    let mut rest = Vec::new();
+    let mut skip = false;
+    for arg in args.iter().skip(1) {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if arg == "--after-pid" {
+            skip = true;
+            continue;
+        }
+        rest.push(arg.clone());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let error = std::process::Command::new(&exe).args(&rest).exec();
+        eprintln!("pu-engine: restart failed: {error}");
+        std::process::exit(1);
+    }
+    #[cfg(windows)]
+    {
+        if std::env::var_os("PU_SUPERVISED").is_some() {
+            std::process::exit(pu_core::paths::RESTART_EXIT_CODE);
+        }
+        use std::os::windows::process::CommandExt as _;
+        use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+        // The replacement outlives this process and has no console.
+        let started = pu_core::process::command(&exe)
+            .args(&rest)
+            .arg("--after-pid")
+            .arg(std::process::id().to_string())
+            .stdin(std::process::Stdio::null())
+            .creation_flags(DETACHED_PROCESS | pu_core::process::HELPER_CREATION_FLAGS)
+            .spawn();
+        if let Err(error) = started {
+            eprintln!("pu-engine: restart failed: {error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
 }

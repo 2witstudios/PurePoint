@@ -30,7 +30,7 @@ private nonisolated func verifies(_ signature: String?, by key: SoftwareKey, ove
 private nonisolated func trust(member: String = F.device, revokedMembers: Set<String> = [],
                                revokedSerials: Set<String> = []) -> MeshDeviceTrust {
     MeshDeviceTrust(meshID: F.meshId, memberID: member, rootCertDER: F.root, revokedMembers: revokedMembers,
-                    revokedSerials: revokedSerials, policyVersion: 7)
+                    revokedSerials: revokedSerials, policy: MeshPolicyRank(adminEpoch: 1, version: 7))
 }
 
 // MARK: - Which outcome
@@ -144,18 +144,23 @@ final class MeshDeviceTrustTests: XCTestCase {
 
     func testGivenAnEnrolmentTrustShouldReadItsPolicysRevocations() throws {
         let policy: [String: Any] = ["mesh_id": F.meshId, "version": 9, "revoked": [["id": "m-aaaaaaaaaaaaaaaa", "cert_serial": "0a"]]]
-        let envelope = try JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy, "sig": ""])
+        let envelope = try JSONSerialization.data(withJSONObject: ["format": 2, "alg": "ES256", "policy": policy, "sig": ""])
         let enrollment = MeshEnrollment(meshID: F.meshId, memberID: F.device, memberCertDER: F.deviceCert, rootCertDER: F.root,
-                                        policyEnvelope: envelope, policyVersion: 9)
-        let trust = MeshDeviceTrust(enrollment: enrollment)
+                                        policyEnvelope: envelope, policy: MeshPolicyRank(adminEpoch: 1, version: 9))
+        let trust = MeshDeviceTrust(enrollment: enrollment, carried: [])
         XCTAssertEqual(trust, MeshDeviceTrust(meshID: F.meshId, memberID: F.device, rootCertDER: F.root,
-                                              revokedMembers: ["m-aaaaaaaaaaaaaaaa"], revokedSerials: ["0a"], policyVersion: 9))
+                                              revokedMembers: ["m-aaaaaaaaaaaaaaaa"], revokedSerials: ["0a"], policy: MeshPolicyRank(adminEpoch: 1, version: 9)))
+        // Revocations carried from an earlier admin set (delta review N1) are in force too.
+        let carried = try MeshJSON.canonical(["id": "m-bbbbbbbbbbbbbbbb", "cert_serial": "0b"])
+        let carrying = MeshDeviceTrust(enrollment: enrollment, carried: [carried])
+        XCTAssertEqual(carrying.revokedMembers, ["m-aaaaaaaaaaaaaaaa", "m-bbbbbbbbbbbbbbbb"])
+        XCTAssertEqual(carrying.revokedSerials, ["0a", "0b"])
     }
 }
 
 // MARK: - Ruling 34: the Secure Enclave key in the certificate
 
-/// A policy envelope signed by the fixture root, listing `device` with `cert`.
+/// A policy envelope signed by the fixture computer, an admin, listing `device` with `cert`.
 private nonisolated func envelope(device: String, cert: Data) throws -> Data {
     let policy: [String: Any] = [
         "mesh_id": F.meshId, "name": "home", "version": 7, "issued_at": 1_796_000_000, "hub": NSNull(), "revoked": [],
@@ -164,9 +169,7 @@ private nonisolated func envelope(device: String, cert: Data) throws -> Data {
             ["id": device, "kind": "device", "name": "iphone", "cert_serial": try XCTUnwrap(X509(der: cert)).serialHex, "admin": false],
         ],
     ]
-    let sig = try P256.Signing.PrivateKey(rawRepresentation: F.rootKey).signature(for: try MeshJSON.canonical(policy))
-    return try JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy,
-                                                      "sig": sig.derRepresentation.base64EncodedString()])
+    return try F.envelope(policy: policy)
 }
 
 private nonisolated func pem(_ der: Data) -> String {
@@ -410,7 +413,7 @@ final class MeshWebSocketFrameTests: XCTestCase {
 final class MeshDeviceHelloTests: XCTestCase {
     private func hello(_ changes: [String: Any] = [:], drop: String? = nil) throws -> String {
         var object: [String: Any] = ["type": "device_hello", "versions": [1], "features": ["terminals"], "member_id": F.device,
-                                     "mesh_id": F.meshId, "policy_version": 8, "computer": F.computer]
+                                     "mesh_id": F.meshId, "admin_epoch": 1, "policy_version": 8, "computer": F.computer]
         object.merge(changes) { $1 }
         if let drop { object[drop] = nil }
         return String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
@@ -418,7 +421,7 @@ final class MeshDeviceHelloTests: XCTestCase {
 
     func testGivenAHelloThatEchoesThePeerShouldAccept() throws {
         XCTAssertEqual(try MeshDeviceHello.parse(try hello(), trust: trust(), computer: F.computer),
-                       MeshDeviceHello(features: ["terminals"], policyVersion: 8))
+                       MeshDeviceHello(features: ["terminals"], policy: MeshPolicyRank(adminEpoch: 1, version: 8)))
     }
 
     func testGivenAHelloForAnotherPeerShouldRefuse() throws {
@@ -429,6 +432,10 @@ final class MeshDeviceHelloTests: XCTestCase {
             ("no version 1", ["versions": [2]], nil, .unsupportedVersion),
             ("a string version", ["versions": ["1"]], nil, .unsupportedVersion),
             ("no policy version", [:], "policy_version", .wrong("policy_version")),
+            // The admin epoch ranks the policy before its version (MESH-ISSUE.23).
+            ("no admin epoch", [:], "admin_epoch", .wrong("admin_epoch")),
+            ("admin epoch 0", ["admin_epoch": 0], nil, .wrong("admin_epoch")),
+            ("a string admin epoch", ["admin_epoch": "2"], nil, .wrong("admin_epoch")),
             ("another event", ["type": "terminal.output"], nil, .notHello),
         ]
         for (name, changes, drop, failure) in cases {
@@ -712,8 +719,9 @@ private nonisolated final class CancellingStream: MeshByteStream, @unchecked Sen
 }
 
 final class MeshDeviceSessionTests: XCTestCase {
-    private func hello(computer: String = F.computer, member: String = F.device, policyVersion: Int = 8) -> String {
-        #"{"type":"device_hello","versions":[1],"features":["terminals"],"member_id":"\#(member)","mesh_id":"\#(F.meshId)","policy_version":\#(policyVersion),"computer":"\#(computer)"}"#
+    private func hello(computer: String = F.computer, member: String = F.device, adminEpoch: String = "1",
+                       policyVersion: Int = 8) -> String {
+        #"{"type":"device_hello","versions":[1],"features":["terminals"],"member_id":"\#(member)","mesh_id":"\#(F.meshId)","admin_epoch":\#(adminEpoch),"policy_version":\#(policyVersion),"computer":"\#(computer)"}"#
     }
 
     private static let enclaveKey = SoftwareKey(try! P256.Signing.PrivateKey(rawRepresentation: F.otherDeviceKey))
@@ -752,7 +760,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         defer { server.stop() }
         let session = try await open(port)
         defer { session.close() }
-        XCTAssertEqual(session.hello, MeshDeviceHello(features: ["terminals"], policyVersion: 8))
+        XCTAssertEqual(session.hello, MeshDeviceHello(features: ["terminals"], policy: MeshPolicyRank(adminEpoch: 1, version: 8)))
         XCTAssertEqual(session.policyNotice, .newer(ours: 7, theirs: 8), "the hello's policy 8 is newer than the cached 7")
         XCTAssertEqual(session.route, "127.0.0.1:\(port)")
         XCTAssertEqual(server.clientCertificate, F.deviceCert, "the device presents its member certificate")

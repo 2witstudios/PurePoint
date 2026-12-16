@@ -122,6 +122,25 @@ pub enum Request {
     PushTest {
         device_id: String,
     },
+    /// Restart this daemon (MESH-ADMIN, C51): it answers, stops its agents
+    /// as a shutdown does (they resume), and starts again. Operation
+    /// `daemon_restart`, granted by name only.
+    DaemonRestart,
+    /// Install a published release with the installer this computer came
+    /// from, then restart (C51). Operation `daemon_update`, granted by name
+    /// only.
+    DaemonUpdate {
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        version: Option<String>,
+    },
+    /// Send magic packets for `member` on this computer's own networks
+    /// (C51), to the targets this computer recorded for it from the hub's
+    /// presence, never ones the caller names. Operation `wake`, granted by
+    /// name only.
+    Wake {
+        member: String,
+    },
     Health,
     /// Negotiate the authenticated daemon account's durable Home workspace.
     OpenMachineHome,
@@ -887,12 +906,9 @@ pub enum Request {
     MeshPolicyApply {
         envelope: crate::mesh::policy::Envelope,
     },
-    /// On an admin: add a grant, or mark a member an admin, and re-sign.
+    /// On an admin: add a grant and re-sign.
     MeshGrant {
-        #[serde(default)]
-        grant: Option<crate::mesh::policy::Grant>,
-        #[serde(default)]
-        admin: Option<String>,
+        grant: crate::mesh::policy::Grant,
     },
     /// On an admin: re-sign without the grants from `from` to `to`: with
     /// `ops` only those ops; without `projects` from every grant, with
@@ -917,22 +933,20 @@ pub enum Request {
         member: String,
         #[serde(default)]
         reason: Option<String>,
+        /// The paper recovery key: revoking an admin takes it
+        /// (`RECOVERY_KEY_NEEDED` without it; MESH-ISSUE.23).
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        recovery_key: Option<String>,
     },
-    /// Take the mesh root (PKCS#8, base64), which must match the pin.
-    MeshAdminImport {
-        root_key_b64: String,
-    },
-    /// Take the mesh root from its paper recovery key; this computer becomes
-    /// an admin.
+    /// Take the mesh root and recovery key from the paper key; this computer
+    /// keeps the root and joins the admin set (MESH-ISSUE.23).
     MeshRecover {
         recovery_key: String,
     },
     /// The signed policy in force here, as an envelope to distribute
     /// (answered by `MeshPolicyResult`).
     MeshPolicyGet,
-    /// On an admin: the mesh root (PKCS#8, base64) for `pu mesh admin add`
-    /// to hand a member over SSH (answered by `MeshRootKey`).
-    MeshAdminExport,
     /// Keep an address for a member (its ID or roster name) to dial:
     /// `host` or `host:port` (default port 47950). A local hint, never a
     /// trust anchor (C23). Answered by `MeshPeersResult`.
@@ -958,6 +972,29 @@ pub enum Request {
     /// Who the hub reports online, and where (C36). `HUB_UNREACHABLE`
     /// without a link to the hub.
     MeshPresence,
+    /// Restart `member`'s daemon (MESH-ADMIN, C51): `daemon_restart` on it,
+    /// or this computer's own when it names this computer. Answered by
+    /// `MeshAdminResult` once the target accepted it.
+    MeshRestart {
+        member: String,
+    },
+    /// Install a published release on `member` and restart its daemon
+    /// (C51): `daemon_update` on it. `version` defaults to the latest.
+    MeshUpdate {
+        member: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        version: Option<String>,
+    },
+    /// Wake `member` with Wake-on-LAN (C51) from a computer online on its
+    /// network: `via`, or the first that is (this one first). Uses the
+    /// interfaces `member` last published.
+    MeshWake {
+        member: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        via: Option<String>,
+    },
     /// Show a device invite (C46): a new single-use token for 5 minutes,
     /// replacing any live one; `pu-enroll/1` is offered while it lives
     /// (Rev 2.8 ruling 4). Answered by `MeshDeviceInviteResult`.
@@ -1445,6 +1482,13 @@ pub struct PresenceEntry {
     pub observed: Option<String>,
     /// Unix seconds.
     pub last_seen: i64,
+    /// The interfaces the member can be woken on (C51).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(as = "Option<Vec<crate::mesh::wake::WakeTarget>>", optional)
+    )]
+    pub wake: Vec<crate::mesh::wake::WakeTarget>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1986,6 +2030,15 @@ pub enum Response {
         bytes: u64,
         sha256: String,
     },
+    /// A mesh admin action was accepted (C51): `op` on `member`, through
+    /// `via` for a wake.
+    MeshAdminResult {
+        op: String,
+        member: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        via: Option<String>,
+    },
     /// Who the hub reports online (C36).
     MeshPresenceResult {
         hub: String,
@@ -2011,10 +2064,6 @@ pub enum Response {
         bundle: crate::mesh::join::JoinBundle,
         member_id: String,
         name: String,
-    },
-    /// The mesh root, for a second admin (never logged).
-    MeshRootKey {
-        root_key_b64: String,
     },
     /// The policy now in force here, and the members it newly revoked.
     MeshPolicyResult {

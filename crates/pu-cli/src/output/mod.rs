@@ -367,6 +367,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::MirrorChunk { .. }
         | Response::MirrorDone { .. }
         | Response::MeshPresenceResult { .. }
+        | Response::MeshAdminResult { .. }
         | Response::MeshEffectiveGrantsResult { .. }
         | Response::MeshJoinRequestResult { .. }
         | Response::MeshSigned { .. }
@@ -379,8 +380,6 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::MeshJoinClaimResult { .. } => {
             println!("{}", serde_json::to_string_pretty(response)?);
         }
-        // The root key is never printed.
-        Response::MeshRootKey { .. } => println!("mesh root key exported (not shown)"),
         Response::RecoverRunResult { agent_id, runs } => {
             print!(
                 "{}",

@@ -27,6 +27,10 @@ test("a device session line is checked before anything else is read", () => {
   assert.equal(parseSessionLine(sessionLine({ type: "other" })), null);
   assert.equal(parseSessionLine(sessionLine({ member_id: "" })), null);
   assert.equal(parseSessionLine(sessionLine({ policy_version: "7" })), null);
+  // The admin epoch ranks a policy before its version (MESH-ISSUE.23).
+  assert.equal(parseSessionLine(sessionLine({ admin_epoch: undefined })), null);
+  assert.equal(parseSessionLine(sessionLine({ admin_epoch: 0 })), null);
+  assert.equal(parseSessionLine(sessionLine({ admin_epoch: "2" })), null);
   assert.equal(parseSessionLine("not json"), null);
 });
 
@@ -41,11 +45,14 @@ test("the bridge parks connections at the daemon's hand-off socket, replaces one
   });
   let handoff;
   try {
-    // Nothing listens yet: the bridge keeps trying.
+    // Nothing listens yet: the bridge keeps trying, and a connection still
+    // trying isn't parked (its first tries are in flight now).
+    assert.equal(served.parked(), 0);
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(served.parked(), 0);
     handoff = await fakeHandoff(dir);
     await until(() => handoff.parked.length === 2);
+    await until(() => served.parked() === 2);
     const { ws, next } = await deviceSocket(handoff);
     assert.equal((await next()).type, "device_hello");
     await until(() => handoff.parked.length === 2);
@@ -76,6 +83,7 @@ test("a device gets device_hello first, and its requests reach the daemon bound 
       ],
       member_id: "d-phone",
       mesh_id: "x-mesh",
+      admin_epoch: 2,
       policy_version: 7,
       computer: "m-this",
     });

@@ -47,7 +47,7 @@ pub struct Hello {
     pub features: Vec<String>,
     pub member_id: String,
     pub mesh_id: String,
-    pub policy_version: u64,
+    pub policy: pu_core::mesh::policy::Rank,
 }
 
 impl Hello {
@@ -60,7 +60,7 @@ impl Hello {
             features: FEATURES.iter().map(|f| f.to_string()).collect(),
             member_id: identity.me.member_id.clone(),
             mesh_id: identity.trust.mesh_id.clone(),
-            policy_version: identity.policy_version,
+            policy: identity.policy,
         }
     }
 }
@@ -151,11 +151,11 @@ pub fn negotiate(ours: &Hello, theirs: &Hello, peer: &MemberCert) -> Result<Agre
                 ),
             )
         })?;
-    if theirs.policy_version > ours.policy_version {
+    if theirs.policy > ours.policy {
         tracing::info!(
             member_id = %theirs.member_id,
-            theirs = theirs.policy_version,
-            ours = ours.policy_version,
+            theirs = %theirs.policy,
+            ours = %ours.policy,
             "a peer holds a newer mesh policy: pull the newest policy"
         );
     }
@@ -447,9 +447,9 @@ pub struct Outbound {
     /// The server's verified certificate, checked again on route reuse.
     pub peer: MemberCert,
     pub agreed: Agreed,
-    /// The policy version the peer held when the session opened (its
-    /// hello), for Devices (C44).
-    pub peer_policy_version: u64,
+    /// Where the policy the peer held when the session opened (its hello)
+    /// stands, for Devices (C44).
+    pub peer_policy: pu_core::mesh::policy::Rank,
     /// The code the session closed with, once it did (by either side), and
     /// whether the server named it (its `session_closing` notice).
     closing: Arc<std::sync::Mutex<Option<(String, bool)>>>,
@@ -490,9 +490,9 @@ impl Outbound {
             let theirs: Hello = serde_json::from_str(line.trim())
                 .map_err(|e| PeerError::new(PEER_VERSION, format!("not a peer hello: {e}")))?;
             let agreed = negotiate(&ours, &theirs, &peer)?;
-            Ok::<_, PeerError>((agreed, theirs.policy_version, control_read, control_write))
+            Ok::<_, PeerError>((agreed, theirs.policy, control_read, control_write))
         };
-        let (agreed, peer_policy_version, mut control_read, control_write) =
+        let (agreed, peer_policy, mut control_read, control_write) =
             match tokio::time::timeout(hello_deadline, hello).await {
                 Ok(Ok(done)) => done,
                 Ok(Err(error)) => {
@@ -552,7 +552,7 @@ impl Outbound {
             member_id: peer.member_id.clone(),
             peer,
             agreed,
-            peer_policy_version,
+            peer_policy,
             closing,
             ended,
             _task: task,

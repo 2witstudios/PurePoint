@@ -185,6 +185,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
       name: 'Home',
       version: 4,
       issued_at: 1,
+      admin_epoch: 1,
       hub: null,
       members: [
         { id: 'm-this', kind: 'computer', name: 'laptop', cert_serial: '1', admin: true },
@@ -512,6 +513,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         name: 'Home',
         version: 4,
         issued_at: 1,
+        admin_epoch: 1,
         hub: null,
         members: MEMBERS.map((member) =>
           member.id === 'm-this' ? { ...member, admin: thisIsAdmin } : member,
@@ -594,6 +596,107 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
     await waitFor(() => {
       expect(mesh.request).toHaveBeenCalledWith({ type: 'mesh_revoke', member: 'm-studio' });
     });
+  });
+
+  it('given an admin member, Remove from Mesh… should ask for the paper key and send it', async () => {
+    const mesh = meshFollower(rosterReply(true), (request) =>
+      Promise.resolve(
+        (request.type === 'mesh_revoke' && request.recovery_key == null
+          ? {
+              type: 'error',
+              code: 'RECOVERY_KEY_NEEDED',
+              message: 'Revoking an admin takes the paper key.',
+            }
+          : { type: 'ok' }) as Response,
+      ),
+    );
+    const studio = await studioRow(mesh);
+    fireEvent.click(within(studio).getByRole('button', { name: 'Remove from Mesh…' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }),
+    );
+    const asked = await screen.findByRole('dialog', {
+      name: 'Enter the paper key to remove studio',
+    });
+    expect(asked).toHaveTextContent(
+      "studio is an admin. Removing an admin takes the mesh's paper key",
+    );
+    const remove = within(asked).getByRole('button', { name: 'Remove' });
+    expect(remove).toBeDisabled();
+    fireEvent.change(within(asked).getByLabelText('Paper key'), { target: { value: ' paper ' } });
+    fireEvent.click(remove);
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenLastCalledWith({
+        type: 'mesh_revoke',
+        member: 'm-studio',
+        recovery_key: 'paper',
+      });
+    });
+    expect(screen.queryByTestId('devices-mesh-recovery-key')).toBeNull();
+    expect(screen.queryByTestId('devices-mesh-admin-error')).toBeNull();
+  });
+
+  it('given a non-admin granted daemon_restart, should offer Restart Daemon… and nothing else', async () => {
+    const mesh = meshFollower(rosterReply(false));
+    mesh.follower.store.setState({
+      grants: new Map([['m-studio', { all: false, ops: [{ op: 'daemon_restart' }] }]]),
+    });
+    const studio = await studioRow(mesh);
+    expect(within(studio).getByRole('button', { name: 'Restart Daemon…' })).toBeVisible();
+    expect(within(studio).queryByRole('button', { name: 'Update…' })).toBeNull();
+    expect(within(studio).queryByRole('button', { name: 'Grant…' })).toBeNull();
+    expect(within(studio).queryByRole('button', { name: 'Remove from Mesh…' })).toBeNull();
+  });
+
+  it('given an online computer, should restart or update its daemon only after asking', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    const studio = await studioRow(mesh);
+    expect(within(studio).queryByRole('button', { name: 'Wake' })).toBeNull();
+    fireEvent.click(within(studio).getByRole('button', { name: 'Restart Daemon…' }));
+    const asked = screen.getByRole('alertdialog', { name: 'Restart the daemon on studio?' });
+    expect(asked).toHaveTextContent('Its agents stop, and can be resumed');
+    fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
+    expect(mesh.request).not.toHaveBeenCalled();
+
+    fireEvent.click(within(studio).getByRole('button', { name: 'Update…' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Update PurePoint on studio?' })).getByRole(
+        'button',
+        { name: 'Update' },
+      ),
+    );
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({
+        type: 'mesh_update',
+        member: 'm-studio',
+        version: null,
+      });
+    });
+  });
+
+  it('given an offline computer, should offer Wake and send mesh_wake at once', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    await studioRow(mesh);
+    mesh.send(
+      meshSnapshot({
+        members: [{ member_id: 'm-studio', state: 'unreachable', since: 1, last_seen: 700 }],
+      }),
+    );
+    const studio = screen.getByTestId('devices-mesh-computer-m-studio');
+    expect(within(studio).queryByRole('button', { name: 'Restart Daemon…' })).toBeNull();
+    fireEvent.click(within(studio).getByRole('button', { name: 'Wake' }));
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({
+        type: 'mesh_wake',
+        member: 'm-studio',
+        via: null,
+      });
+    });
+    expect(
+      within(screen.getByTestId('devices-mesh-device-d-phone')).queryByRole('button', {
+        name: 'Wake',
+      }),
+    ).toBeNull();
   });
 
   it("given a member's grant, should list it and revoke it after asking", async () => {

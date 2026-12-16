@@ -256,6 +256,10 @@ impl IpcServer {
                     tracing::info!("shutdown requested via IPC");
                     return Ok(());
                 }
+                () = self.engine.restart_wanted() => {
+                    tracing::info!("restart requested (MESH-ADMIN)");
+                    return Ok(());
+                }
                 name = signals.recv() => {
                     tracing::info!("received {name}, shutting down");
                     return Ok(());

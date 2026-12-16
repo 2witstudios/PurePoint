@@ -35,20 +35,20 @@ private func pem(_ der: Data) -> String {
         + "\n-----END CERTIFICATE-----\n"
 }
 
-/// A policy envelope signed by the fixture root (C19), listing the fixture device unless told otherwise.
+/// A policy envelope signed by the fixture computer, an admin (C19, MESH-ISSUE.23), listing the
+/// fixture device unless told otherwise.
 private func envelope(meshID: String = F.meshId, roster: [[String: Any]]? = nil, revoked: [[String: Any]] = [],
-                      signer: Data = F.rootKey, deviceCert: Data = F.deviceCert) throws -> Data {
+                      signer: Data = F.computerKey, setKey: Data = F.recoveryKey, epoch: Int = 1,
+                      deviceCert: Data = F.deviceCert) throws -> Data {
     let serial = try XCTUnwrap(X509(der: deviceCert)).serialHex
     let policy: [String: Any] = [
-        "mesh_id": meshID, "name": "home", "version": 7, "issued_at": 1_796_000_000, "hub": NSNull(), "revoked": revoked,
-        "grants": [], "members": roster ?? [
+        "mesh_id": meshID, "name": "home", "version": 7, "issued_at": 1_796_000_000, "admin_epoch": epoch, "hub": NSNull(),
+        "revoked": revoked, "grants": [], "members": roster ?? [
             ["id": F.computer, "kind": "computer", "name": "studio", "cert_serial": "01", "admin": true],
             ["id": F.device, "kind": "device", "name": "iphone", "cert_serial": serial, "admin": false],
         ],
     ]
-    let key = try P256.Signing.PrivateKey(rawRepresentation: signer)
-    let sig = try key.signature(for: try MeshJSON.canonical(policy)).derRepresentation.base64EncodedString()
-    return try JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy, "sig": sig])
+    return try F.envelope(policy: policy, signerKey: signer, setKey: setKey)
 }
 
 private func approvedLine(member: Data = F.deviceCert, root: Data = F.root, envelope: Data) throws -> String {
@@ -532,9 +532,12 @@ final class MeshEnrollCertificateTests: XCTestCase {
         let enrollment = try MeshCertificates.verifyBundle(bundle, invite: invite(), request: request, now: fixtureNow).get()
         XCTAssertEqual(enrollment.memberID, F.device)
         XCTAssertEqual(enrollment.meshID, F.meshId)
-        XCTAssertEqual(enrollment.policyVersion, 7)
+        XCTAssertEqual(enrollment.policy, MeshPolicyRank(adminEpoch: 1, version: 7))
         XCTAssertEqual(enrollment.memberCertDER, F.deviceCert)
         XCTAssertEqual(enrollment.rootCertDER, F.root)
+        XCTAssertEqual(MeshCertificates.recoverySPKI(rootDER: F.root, meshID: F.meshId),
+                       try P256.Signing.PrivateKey(rawRepresentation: F.recoveryKey).publicKey.derRepresentation)
+        XCTAssertNil(MeshCertificates.recoverySPKI(rootDER: F.otherRoot, meshID: F.otherMeshId), "a root without a recovery key")
     }
 
     func testGivenAnApprovalThePinDoesntMatchShouldRefuseIt() throws {
@@ -551,6 +554,15 @@ final class MeshEnrollCertificateTests: XCTestCase {
         XCTAssertEqual(try verify(member: F.otherDeviceCert), .wrongDevice)
         XCTAssertEqual(try verify(member: F.computerCert), .wrongDevice)
         guard case .policy = try verify(policy: try envelope(signer: F.deviceKey)) else { return XCTFail("a forged policy was accepted") }
+        guard case .policy = try verify(policy: try envelope(setKey: F.rootKey)) else {
+            return XCTFail("an admin set the recovery key didn't sign")
+        }
+        guard case .policy = try verify(policy: try envelope(epoch: 2)) else { return XCTFail("a policy under another admin set") }
+        guard case .policy = try verify(policy: try envelope(roster: [
+            ["id": F.computer, "kind": "computer", "name": "studio", "cert_serial": "01", "admin": false],
+            ["id": F.device, "kind": "device", "name": "iphone", "cert_serial": try XCTUnwrap(X509(der: F.deviceCert)).serialHex,
+             "admin": false],
+        ])) else { return XCTFail("a roster whose admins are not the admin set's") }
         guard case .policy = try verify(policy: try envelope(meshID: F.otherMeshId)) else { return XCTFail("another mesh's policy") }
         guard case .policy = try verify(policy: try envelope(roster: [])) else { return XCTFail("a roster without this device") }
         guard case .policy = try verify(policy: try envelope(revoked: [["id": F.device, "at": 1, "reason": "lost"]])) else { return XCTFail("a revoked device") }

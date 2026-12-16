@@ -88,7 +88,6 @@ describe('ShellBanners Grant… on a refusal (ruling 17)', () => {
             projects: ['p-aaaaaaaaaaaaaaaa'],
             expires_at: null,
           },
-          admin: null,
         },
       ]);
     });

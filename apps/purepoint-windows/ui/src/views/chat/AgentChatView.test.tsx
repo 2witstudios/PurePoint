@@ -2211,6 +2211,7 @@ describe('AgentChatView: composer', () => {
                 name: 'Home',
                 version: 1,
                 issued_at: 0,
+                admin_epoch: 1,
                 hub: null,
                 members: [
                   {

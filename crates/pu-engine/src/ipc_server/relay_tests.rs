@@ -127,19 +127,19 @@ async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_b
     assert_eq!(outbound.len(), 1);
 }
 
-/// C43, ruling 7: a relay on a computer holding the root key completes the
+/// C43, ruling 7: a relay on an admin computer completes the
 /// member's refusal with the grant that would allow it.
 #[tokio::test]
 async fn given_an_admin_relaying_a_refusal_should_add_its_grant_hint() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
-    // B holds the root key (as a second admin's computer does) while the
-    // policy grants it nothing on A: A refuses, B may sign the grant.
-    std::fs::copy(
-        a.store.dir().join("root.key"),
-        b.store.dir().join("root.key"),
-    )
-    .unwrap();
+    // B becomes an admin with the paper key (MESH-ISSUE.23); A hasn't
+    // heard yet, so its policy grants B nothing: A refuses, B may sign the
+    // grant.
+    b.store
+        .recover(a.paper.as_deref().unwrap(), crate::mesh::unix_now())
+        .unwrap();
+    b.engine.invalidate_mesh_edge();
     let listener = Listener::start(
         a.engine.clone(),
         ListenConfig {
@@ -208,6 +208,7 @@ async fn given_an_admin_or_nested_call_should_refuse_it_locally_before_dialling(
         Request::MeshRevoke {
             member: b.member_id.clone(),
             reason: None,
+            recovery_key: None,
         },
     )
     .await;

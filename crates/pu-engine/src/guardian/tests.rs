@@ -127,6 +127,32 @@ fn given_group_and_session_recorded_before_setsid_should_never_sweep_them() {
 }
 
 #[test]
+fn given_a_later_incarnation_of_the_same_pid_should_be_superseded() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("engine.db");
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE incarnations (incarnation_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL,
+             pid INTEGER NOT NULL, guardian_pid INTEGER, lifetime_mechanism TEXT NOT NULL);
+         INSERT INTO incarnations VALUES ('i-old', 100, 42, NULL, 'tree-sweep');
+         INSERT INTO incarnations VALUES ('i-other', 200, 7, NULL, 'tree-sweep');",
+    )
+    .unwrap();
+    assert!(!superseded(&database, "i-old", 42), "another pid's daemon");
+    conn.execute(
+        "INSERT INTO incarnations VALUES ('i-new', 100, 42, NULL, 'tree-sweep')",
+        [],
+    )
+    .unwrap();
+    assert!(superseded(&database, "i-old", 42), "the same pid, exec'd");
+    assert!(
+        !superseded(&database, "i-new", 42),
+        "the newest is never superseded"
+    );
+    assert!(!superseded(&dir.path().join("missing.db"), "i-old", 42));
+}
+
+#[test]
 fn given_guardian_command_line_should_parse_back() {
     let args = Args {
         daemon_pid: 42,

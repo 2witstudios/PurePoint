@@ -185,9 +185,11 @@ impl Engine {
                     Err(error) => Err(error.to_string()),
                 }
             }
+            // Boxed: the mirror's futures (a bundle made, carried and
+            // taken) would otherwise sit inline in every launch's future
+            // and overflow a worker's stack.
             Source::Mirror { hub, project_id } => {
-                self.fetch_from_mirror(root, hub, project_id, commit, by)
-                    .await
+                Box::pin(self.fetch_from_mirror(root, hub, project_id, commit, by)).await
             }
         }
     }

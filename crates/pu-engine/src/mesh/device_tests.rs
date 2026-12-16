@@ -44,7 +44,7 @@ fn bridge_found(computer: &MeshComputer) {
 fn device_of(a: &MeshComputer, name: &str) -> Credentials {
     use pu_core::identity::MachineIdentity as _;
     use pu_core::mesh::join::MeshJoinRequest;
-    let key = TestKey::new();
+    let key = TestKey::generate();
     let request = MeshJoinRequest::new(MemberKind::Device, name, key.public_key_spki(), unix_now())
         .unwrap()
         .sign(|bytes| key.sign(bytes))
@@ -62,7 +62,7 @@ fn device_of(a: &MeshComputer, name: &str) -> Credentials {
 fn b2_device_of(a: &MeshComputer, name: &str) -> (Credentials, Arc<TestKey>) {
     use pu_core::identity::MachineIdentity as _;
     use pu_core::mesh::join::MeshJoinRequest;
-    let (key, se) = (TestKey::new(), TestKey::new());
+    let (key, se) = (TestKey::generate(), TestKey::generate());
     let request = MeshJoinRequest::new(MemberKind::Device, name, key.public_key_spki(), unix_now())
         .unwrap()
         .with_secure_enclave(se.public_key_spki())
@@ -100,7 +100,7 @@ fn proof_line(tls: &Tls, key: &dyn pu_core::identity::MachineIdentity, label: &[
 /// A computer certificate in `a`'s mesh, not in its roster.
 fn computer_of(a: &MeshComputer) -> Credentials {
     use pu_core::identity::MachineIdentity as _;
-    let key = TestKey::new();
+    let key = TestKey::generate();
     let spki = key.public_key_spki().to_vec();
     let root = a.store.root().unwrap().unwrap();
     Credentials {
@@ -845,8 +845,17 @@ async fn given_a_parked_connection_whose_bridge_went_should_use_the_next() {
 fn given_a_hub_should_name_it_in_the_session_line() {
     let (bound, _close) = bound("d-a");
     let address: SocketAddr = "10.0.0.2:4433".parse().unwrap();
-    let line =
-        crate::mesh::device::session_line("ab", &bound.cert, "m-me", 7, address, Some("m-hub"));
+    let line = crate::mesh::device::session_line(
+        "ab",
+        &bound.cert,
+        "m-me",
+        pu_core::mesh::policy::Rank {
+            admin_epoch: 2,
+            version: 7,
+        },
+        address,
+        Some("m-hub"),
+    );
     assert!(line.ends_with('\n'));
     let line: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
@@ -858,6 +867,7 @@ fn given_a_hub_should_name_it_in_the_session_line() {
             "mesh_id": "x-test",
             "computer": "m-me",
             "cert_serial": "01",
+            "admin_epoch": 2,
             "policy_version": 7,
             "address": "10.0.0.2:4433",
             "via_hub": "m-hub",

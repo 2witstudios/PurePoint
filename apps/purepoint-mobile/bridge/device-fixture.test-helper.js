@@ -40,6 +40,7 @@ export const sessionLine = (overrides = {}) =>
     mesh_id: "x-mesh",
     computer: "m-this",
     cert_serial: "01",
+    admin_epoch: 2,
     policy_version: 7,
     address: "10.0.0.2:4433",
     ...overrides,

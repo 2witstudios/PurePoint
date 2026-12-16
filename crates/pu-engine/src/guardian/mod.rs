@@ -89,6 +89,13 @@ pub fn run(args: &Args) {
     let mut last_read: Option<std::time::Instant> = None;
     loop {
         if last_read.is_none_or(|at| at.elapsed() >= SCAN_INTERVAL) {
+            // A daemon restart (C51) execs in place, so the pid never exits:
+            // the daemon stopped its runs first, and the new incarnation
+            // starts its own guardian and settles anything left (DAEMON-010).
+            // Leave without a sweep, which could reach the new daemon's runs.
+            if superseded(&args.database, &args.incarnation_id, args.daemon_pid) {
+                return;
+            }
             read_runs(&mut runs, &args.database, &args.incarnation_id);
             last_read = Some(std::time::Instant::now());
         }
@@ -235,6 +242,26 @@ fn read_runs(runs: &mut HashMap<String, RunTree>, database: &Path, incarnation_i
                 cgroup::existing_leaf(recorded_cgroup.as_deref(), incarnation_id, &run_id);
         }
     }
+}
+
+/// True once the daemon's pid has started a later incarnation (a restart
+/// that exec'd in place). Unreadable reads as not superseded.
+fn superseded(database: &Path, incarnation_id: &str, daemon_pid: u32) -> bool {
+    let read = || -> rusqlite::Result<bool> {
+        let conn = rusqlite::Connection::open_with_flags(
+            database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_millis(200))?;
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM incarnations AS later, incarnations AS mine
+             WHERE mine.incarnation_id = ?1 AND later.pid = ?2
+               AND later.rowid > mine.rowid)",
+            rusqlite::params![incarnation_id, daemon_pid],
+            |row| row.get(0),
+        )
+    };
+    read().unwrap_or(false)
 }
 
 type LiveRuns = Vec<(String, Option<ProcessIdentity>)>;

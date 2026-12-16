@@ -156,6 +156,29 @@ struct MeshGrantsMenuTests {
         #expect(app.toast?.grant == nil)
     }
 
+    @Test func givenAnAdminMemberRemovingShouldAskForThePaperKeyThenSendIt() async throws {
+        let app = AppState(service: GrantsTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        var sent: [DaemonRequest] = []
+        app.meshAdminSendForTesting = { request in
+            sent.append(request)
+            if case .meshRevoke(_, nil) = request {
+                return Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"Revoking an admin takes the paper key."}"#.utf8)
+            }
+            return Data(#"{"type":"mesh_result","mesh":null}"#.utf8)
+        }
+        #expect(await app.meshRemoveMember("m-admin") == .needsRecoveryKey)
+        #expect(await app.meshRemoveMember("m-admin", recoveryKey: "paper") == .removed)
+        guard sent.count == 2, case .meshRevoke("m-admin", "paper") = sent[1] else {
+            Issue.record("sent \(sent)")
+            return
+        }
+        // A wrong key is a failure to show, not another prompt.
+        app.meshAdminSendForTesting = { _ in
+            Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"That isn't this mesh's paper key."}"#.utf8)
+        }
+        #expect(await app.meshRemoveMember("m-admin", recoveryKey: "wrong") == .failed("That isn't this mesh's paper key."))
+    }
+
     @Test func givenTheDialogClearedTheDraftAsItClosedConfirmingShouldStillSignIt() async throws {
         let draft = ToastMessage.GrantDraft(
             grant: MeshGrants.Grant(from: "m-me", to: "m-studio", ops: ["kill"]), title: "t", message: "m")

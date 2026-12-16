@@ -113,20 +113,22 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_join"}),
         json!({"type": "mesh_leave"}),
         json!({"type": "mesh_policy_apply", "envelope": {
-            "format": 1, "alg": "ES256", "policy": {}, "sig": ""}}),
-        json!({"type": "mesh_grant"}),
+            "format": 2, "alg": "ES256", "policy": {}, "signer": "m-x", "sig": "",
+            "admins": {"set": {}, "sig": ""}}}),
+        json!({"type": "mesh_grant", "grant": {"from": "m-x", "to": "m-y", "ops": ["status"]}}),
         json!({"type": "mesh_ungrant", "from": "m-x", "to": "m-y"}),
         json!({"type": "mesh_revoke", "member": "m-x"}),
-        json!({"type": "mesh_admin_import", "root_key_b64": ""}),
         json!({"type": "mesh_recover", "recovery_key": ""}),
         json!({"type": "mesh_policy_get"}),
-        json!({"type": "mesh_admin_export"}),
         // Explicit peers and relayed calls (MESH-EDGE C23).
         json!({"type": "mesh_peer_add", "member": "m-x", "address": "10.0.0.2"}),
         json!({"type": "mesh_peer_remove", "member": "m-x"}),
         json!({"type": "mesh_peers"}),
         json!({"type": "mesh_hub_set", "member": "m-x", "addresses": ["h:1"]}),
         json!({"type": "mesh_presence"}),
+        json!({"type": "mesh_restart", "member": "m-x"}),
+        json!({"type": "mesh_update", "member": "m-x"}),
+        json!({"type": "mesh_wake", "member": "m-x"}),
         // Device enrolment (C46): an admin's own invites and approvals.
         json!({"type": "mesh_device_invite"}),
         json!({"type": "mesh_device_pending"}),
@@ -270,6 +272,10 @@ fn grouped_samples() -> Vec<(serde_json::Value, &'static str)> {
             json!({"type": "mesh_join_deliver", "member": "d-x"}),
             "mesh_join",
         ),
+        // C51: an admin looks after a computer from another.
+        (json!({"type": "daemon_restart"}), "daemon_restart"),
+        (json!({"type": "daemon_update"}), "daemon_update"),
+        (json!({"type": "wake", "member": "m-x"}), "wake"),
     ]
 }
 

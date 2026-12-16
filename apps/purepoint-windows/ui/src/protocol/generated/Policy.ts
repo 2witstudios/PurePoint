@@ -11,6 +11,10 @@ export type Policy = {
   name: string;
   version: number;
   /**
+   * The epoch of the admin set this policy was signed under.
+   */
+  admin_epoch: number;
+  /**
    * Unix seconds.
    */
   issued_at: number;

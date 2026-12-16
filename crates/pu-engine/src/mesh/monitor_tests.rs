@@ -116,7 +116,7 @@ async fn given_a_revoked_computer_should_leave_the_snapshot() {
     assert!(listed(&before, &c.member_id) && listed(&before, &a.member_id));
     assert!(!listed(&before, &b.member_id), "never this computer");
 
-    let (envelope, _) = a.store.revoke(&c.member_id, "lost", now()).unwrap();
+    let (envelope, _) = a.store.revoke(&c.member_id, "lost", None, now()).unwrap();
     b.engine.apply_mesh_policy(&envelope).await.unwrap();
     let after = b.engine.subscribe_mesh();
 
@@ -203,7 +203,7 @@ async fn given_a_computer_leaving_the_roster_should_send_a_snapshot_without_it()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let (envelope, _) = a.store.revoke(&c.member_id, "lost", now).unwrap();
+    let (envelope, _) = a.store.revoke(&c.member_id, "lost", None, now).unwrap();
     b.engine.apply_mesh_policy(&envelope).await.unwrap();
     // A revocation takes C out of the roster.
     let members = next_snapshot(&mut subscription).await;

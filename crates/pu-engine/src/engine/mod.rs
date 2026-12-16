@@ -20,6 +20,7 @@ pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
 mod mesh;
+mod mesh_admin;
 mod mesh_devices;
 mod mesh_ssh;
 mod placement;
@@ -139,6 +140,10 @@ pub struct Engine {
     machine_identity: std::sync::OnceLock<MachineIdentityState>,
     /// This computer's mesh state (MESH-ROOT); unset without a state home.
     mesh: std::sync::OnceLock<pu_core::mesh::store::MeshStore>,
+    /// Every member's last published wake interfaces (C51).
+    mesh_wake: crate::mesh::wake::WakeBook,
+    /// A restart asked for by `daemon_restart` or an update (C51).
+    restart: mesh_admin::RestartSignal,
     /// The mesh audit's writer thread, started by the first line.
     mesh_audit_writer: std::sync::OnceLock<mesh::AuditWriter>,
     /// Revoked mesh members' principal keys (C20).
@@ -419,6 +424,8 @@ impl Engine {
             machine_identity: std::sync::OnceLock::new(),
             mesh: std::sync::OnceLock::new(),
             mesh_audit_writer: std::sync::OnceLock::new(),
+            mesh_wake: Default::default(),
+            restart: Default::default(),
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
@@ -1018,15 +1025,19 @@ impl Engine {
             | Request::MeshGrant { .. }
             | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }
-            | Request::MeshAdminImport { .. }
             | Request::MeshRecover { .. }
             | Request::MeshPolicyGet
-            | Request::MeshAdminExport
             | Request::MeshPeerAdd { .. }
             | Request::MeshPeerRemove { .. }
             | Request::MeshPeers
             | Request::MeshHubSet { .. }
             | Request::MeshPresence) => self.handle_mesh(request).await,
+            request @ (Request::MeshRestart { .. }
+            | Request::MeshUpdate { .. }
+            | Request::MeshWake { .. }
+            | Request::DaemonRestart
+            | Request::DaemonUpdate { .. }
+            | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
             Request::MeshJoinSsh { machine } => self.mesh_join_ssh(&machine).await,
             request @ (Request::MeshDeviceInvite

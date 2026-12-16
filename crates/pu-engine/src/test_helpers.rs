@@ -190,49 +190,12 @@ pub(crate) struct TestMesh {
     pub home: std::path::PathBuf,
     store: pu_core::mesh::store::MeshStore,
     pub me: String,
+    /// This computer's machine key, an admin's.
+    pub key: std::sync::Arc<TestKey>,
 }
 
-fn test_key() -> (ring::signature::EcdsaKeyPair, Vec<u8>) {
-    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
-    let rng = ring::rand::SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let pair =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
-    let spki = pu_core::identity::p256_spki(pair.public_key().as_ref()).unwrap();
-    (pair, spki)
-}
-
-/// A machine key held in memory: the file backend's algorithm without the
-/// file.
-#[derive(Debug)]
-pub(crate) struct TestKey {
-    pair: ring::signature::EcdsaKeyPair,
-    spki: Vec<u8>,
-}
-
-impl TestKey {
-    pub(crate) fn new() -> std::sync::Arc<Self> {
-        let (pair, spki) = test_key();
-        std::sync::Arc::new(Self { pair, spki })
-    }
-}
-
-impl pu_core::identity::MachineIdentity for TestKey {
-    fn backend(&self) -> pu_core::identity::Backend {
-        pu_core::identity::Backend::File
-    }
-
-    fn public_key_spki(&self) -> &[u8] {
-        &self.spki
-    }
-
-    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, pu_core::identity::IdentityError> {
-        self.pair
-            .sign(&ring::rand::SystemRandom::new(), message)
-            .map(|signature| signature.as_ref().to_vec())
-            .map_err(|_| pu_core::identity::IdentityError::Key("could not sign".into()))
-    }
-}
+/// A machine key held in memory.
+pub(crate) type TestKey = pu_core::identity::MemoryKey;
 
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -245,14 +208,15 @@ impl TestMesh {
     pub(crate) fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let home = dir.path().join("home");
-        let store = pu_core::mesh::store::MeshStore::new(&home);
-        let (_, spki) = test_key();
-        let (summary, _) = store.create(&spki, "this", None, unix_now()).unwrap();
+        let key = TestKey::generate();
+        let store = pu_core::mesh::store::MeshStore::new(&home).with_key(key.clone());
+        let (summary, _) = store.create("this", None, unix_now()).unwrap();
         Self {
             _dir: dir,
             home,
             store,
             me: summary.member_id,
+            key,
         }
     }
 
@@ -270,16 +234,13 @@ impl TestMesh {
         name: &str,
         ops: &[&str],
     ) -> crate::principal::Principal {
+        use pu_core::identity::MachineIdentity as _;
         use pu_core::mesh::join::MeshJoinRequest;
         use pu_core::mesh::root::{from_pem, mesh_id_of_root, verify_member};
-        let (pair, spki) = test_key();
-        let request = MeshJoinRequest::new(kind, name, &spki, unix_now())
+        let key = TestKey::generate();
+        let request = MeshJoinRequest::new(kind, name, key.public_key_spki(), unix_now())
             .unwrap()
-            .sign(|bytes| {
-                pair.sign(&ring::rand::SystemRandom::new(), bytes)
-                    .map(|s| s.as_ref().to_vec())
-                    .map_err(|_| "sign")
-            })
+            .sign(|bytes| key.sign(bytes))
             .unwrap();
         let (bundle, entry) = self.store.sign_join(&request, unix_now()).unwrap();
         if !ops.is_empty() {
@@ -329,6 +290,7 @@ impl TestMesh {
 
     /// The mesh state this daemon authorizes peers against.
     pub(crate) fn install(&self, engine: &Engine) {
+        engine.set_machine_identity_for_test(self.key.clone());
         engine.init_mesh(&self.home);
     }
 }
@@ -340,10 +302,14 @@ pub(crate) struct MeshComputer {
     pub store: pu_core::mesh::store::MeshStore,
     pub engine: std::sync::Arc<Engine>,
     pub member_id: String,
+    /// The paper recovery key, on the computer that created the mesh.
+    pub paper: Option<String>,
 }
 
 impl MeshComputer {
-    fn new(join: impl FnOnce(&pu_core::mesh::store::MeshStore, &TestKey) -> String) -> Self {
+    fn new(
+        join: impl FnOnce(&pu_core::mesh::store::MeshStore, &TestKey) -> (String, Option<String>),
+    ) -> Self {
         // A short home: its virtual machine sockets (C41) must fit a Unix
         // socket path, which macOS's temporary directory would not.
         #[cfg(unix)]
@@ -351,9 +317,9 @@ impl MeshComputer {
         #[cfg(not(unix))]
         let dir = TempDir::new().unwrap();
         let home = dir.path().join("home");
-        let store = pu_core::mesh::store::MeshStore::new(&home);
-        let key = TestKey::new();
-        let member_id = join(&store, &key);
+        let key = TestKey::generate();
+        let store = pu_core::mesh::store::MeshStore::new(&home).with_key(key.clone());
+        let (member_id, paper) = join(&store, &key);
         let engine = std::sync::Arc::new(Engine::new());
         engine.set_machine_identity_for_test(key.clone());
         engine.init_mesh(&home);
@@ -363,18 +329,15 @@ impl MeshComputer {
             store,
             engine,
             member_id,
+            paper,
         }
     }
 
     /// A new mesh with this computer as its admin.
     pub(crate) fn create() -> Self {
-        Self::new(|store, key| {
-            use pu_core::identity::MachineIdentity as _;
-            store
-                .create(key.public_key_spki(), "a", None, unix_now())
-                .unwrap()
-                .0
-                .member_id
+        Self::new(|store, _| {
+            let (summary, paper) = store.create("a", None, unix_now()).unwrap();
+            (summary.member_id, Some(paper))
         })
     }
 
@@ -394,11 +357,19 @@ impl MeshComputer {
             .sign(|bytes| key.sign(bytes))
             .unwrap();
             let (bundle, _) = admin.store.sign_join(&request, unix_now()).unwrap();
-            store
+            let member_id = store
                 .join(&bundle, key.public_key_spki(), unix_now())
                 .unwrap()
-                .member_id
+                .member_id;
+            (member_id, None)
         })
+    }
+
+    /// Apply `admin`'s policy, listing every member that joined since this
+    /// one did: a certificate outside the roster gets no session.
+    pub(crate) async fn learn(&self, admin: &MeshComputer) {
+        let envelope = admin.store.envelope().unwrap().unwrap();
+        self.engine.apply_mesh_policy(&envelope).await.unwrap();
     }
 
     /// Grant `peer` `ops` on this computer, and give `peer` the new policy.

@@ -289,10 +289,8 @@ request_classes! {
         MeshGrant,
         MeshUngrant,
         MeshRevoke,
-        MeshAdminImport,
         MeshRecover,
         MeshPolicyGet,
-        MeshAdminExport,
         // Explicit peer addresses and relayed calls (C23, P2).
         MeshPeerAdd,
         MeshPeerRemove,
@@ -304,6 +302,11 @@ request_classes! {
         // The hub (C33, C36, P4).
         MeshHubSet,
         MeshPresence,
+        // Looking after a computer from here (MESH-ADMIN, C51): each routes
+        // one operation below to the target or a relay.
+        MeshRestart,
+        MeshUpdate,
+        MeshWake,
         // What this computer may call elsewhere, and every computer's
         // state (C43, C44, P5): this computer's own view.
         MeshEffectiveGrants,
@@ -486,6 +489,11 @@ request_classes! {
         MeshJoinDeliver,
         // Storing a commit in the hub's project mirror (MESH-MIRROR).
         MirrorPush,
+        // MESH-ADMIN (C51): restart this daemon, update it, send magic
+        // packets for a member on this computer's networks. In no preset.
+        DaemonRestart,
+        DaemonUpdate,
+        Wake,
     ],
 }
 

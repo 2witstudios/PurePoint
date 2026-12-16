@@ -450,12 +450,12 @@ export type Response =
   | { type: 'mirror_push_ready'; has: boolean; tips: Array<string> }
   | { type: 'mirror_chunk'; data: string }
   | { type: 'mirror_done'; bytes: number; sha256: string }
+  | { type: 'mesh_admin_result'; op: string; member: string; via?: string }
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
   | { type: 'mesh_enrolled'; machine: string; member_id: string; name: string }
   | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }
-  | { type: 'mesh_root_key'; root_key_b64: string }
   | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | {
