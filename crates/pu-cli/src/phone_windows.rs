@@ -1147,7 +1147,7 @@ mod tests {
         f.host.install(false).unwrap();
         let lines = f.host.uninstall().unwrap();
         assert_eq!(installed(&f), None);
-        assert!(lines[0].contains("are kept in"), "{lines:?}");
+        assert!(lines[0].contains("state is kept in"), "{lines:?}");
     }
 
     #[test]
