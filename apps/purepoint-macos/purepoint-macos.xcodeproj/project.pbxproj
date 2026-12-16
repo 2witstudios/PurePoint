@@ -121,6 +121,7 @@
 		FBAD02162F80000000000000 /* TreeSitterTypeScript in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01162F80000000000000 /* TreeSitterTypeScript */; };
 		DD0900000000000000000101 /* BridgeWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000001 /* BridgeWire.swift */; };
 		DD0900000000000000000201 /* BridgeWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000001 /* BridgeWire.swift */; };
+		DD0900000000000000000202 /* AgentControlDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000002 /* AgentControlDomain.swift */; };
 		DD0900000000000000000102 /* AgentControlDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000002 /* AgentControlDomain.swift */; };
 		DD0900000000000000000103 /* AgentControlModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000003 /* AgentControlModel.swift */; };
 		DD0900000000000000000104 /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000004 /* PhoneConversation.swift */; };
@@ -804,6 +805,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				DD0900000000000000000201 /* BridgeWire.swift in Sources */,
+				DD0900000000000000000202 /* AgentControlDomain.swift in Sources */,
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
 				B7055E0000000000000000A2 /* BrowserInput.swift in Sources */,
 				C4D5E60000000000000000A2 /* PushPayload.swift in Sources */,
