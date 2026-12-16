@@ -118,6 +118,8 @@ jobs:
           cargo test -p pu-engine --test browser --
           given_shutdown_while_the_last_tab_closes
           given_take_control_then_an_immediate_disconnect
+          given_a_sign_in_just_before_the_last_tab_closes
+          given_a_session_cookie_when_the_last_tab_closes
       # Repeat the real CDP suite with Windows 11's inbox browser, independent of
       # the default browser discovery used by the workspace run above.
       - name: Browser integration tests against Microsoft Edge
