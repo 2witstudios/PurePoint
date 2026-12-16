@@ -70,7 +70,6 @@ test("native session list and read-only branch history skip corrupt/partial reco
         cwd: new URL("../", import.meta.url),
         env: {
           PATH: process.env.PATH,
-          PI_MOBILE_LAN: "off",
           HOME: dir,
           PI_CODING_AGENT_DIR: path.join(dir, "agent"),
         },

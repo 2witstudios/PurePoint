@@ -8,6 +8,7 @@ fn peer(id: &str, kind: MemberKind, serial: &str) -> MemberCert {
         mesh_id: "x-test".into(),
         serial: serial.into(),
         spki: Vec::new(),
+        se_spki: None,
         expires_at: i64::MAX,
     }
 }

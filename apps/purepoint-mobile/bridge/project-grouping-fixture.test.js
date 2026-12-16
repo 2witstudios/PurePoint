@@ -8,12 +8,16 @@ import { projectIdentity, upstreamStatus } from "./project-identity.js";
 
 const fixture = JSON.parse(
   readFileSync(
-    new URL("../../../docs/reference/fixtures/project-grouping/grouping.json", import.meta.url),
+    new URL(
+      "../../../docs/reference/fixtures/project-grouping/grouping.json",
+      import.meta.url,
+    ),
     "utf8",
   ),
 );
 
-const camel = (name) => name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+const camel = (name) =>
+  name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
 
 /** The report as the phone should receive it: every non-empty field, renamed. */
 function relayed(report) {
@@ -56,6 +60,9 @@ for (const fixtureCase of fixture.cases) {
 // C16: the bridge relays `upstream` whole or not at all, as every client decodes it.
 for (const upstreamCase of fixture.upstream) {
   test(`bridge relays upstream as clients decode it: ${upstreamCase.name}`, () => {
-    assert.deepEqual(upstreamStatus(upstreamCase.wire), upstreamCase.decoded ?? undefined);
+    assert.deepEqual(
+      upstreamStatus(upstreamCase.wire),
+      upstreamCase.decoded ?? undefined,
+    );
   });
 }

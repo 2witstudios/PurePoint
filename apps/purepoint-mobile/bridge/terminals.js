@@ -27,7 +27,12 @@ import {
   conversationOperations,
   relayConversation,
 } from "./conversations.js";
-import { pushOperation, pushOperations, registerPush, unregisterPush } from "./push.js";
+import {
+  pushOperation,
+  pushOperations,
+  registerPush,
+  unregisterPush,
+} from "./push.js";
 
 const keys = Object.freeze({
   Esc: "\x1b",
@@ -78,6 +83,8 @@ export function terminalConnection({
   management = () => false,
   homeGrants = () => ({}),
   chat = () => "off",
+  // A mesh device registers for push only under `push_register` (C42).
+  push = () => true,
   ledger = new Map(),
   send,
   daemons = createDaemons(),
@@ -125,7 +132,9 @@ export function terminalConnection({
     terminals: permission(),
     conversations: conversationAccess(permission()),
     workspaceManagement: management(),
-    ...(permission() !== "off" && Object.keys(homeGrants()).length ? { machineHomes: homeGrants() } : {}),
+    ...(permission() !== "off" && Object.keys(homeGrants()).length
+      ? { machineHomes: homeGrants() }
+      : {}),
     chat: chat(),
     workspace: workspaceFeatures,
   });
@@ -348,29 +357,69 @@ export function terminalConnection({
         (signal, check) => browsers.request(r, signal, check),
         browserAllowed,
       );
-    // Push carries previews of agent questions: any device that may view agents (PUSH-4.2).
+    // Push carries previews of agent questions: a device that may view
+    // agents (PUSH-4.2) and holds the push grant.
     if (pushOperation(r.op))
-      return operation(false, (signal, check) =>
-        r.op === "push.register"
-          ? registerPush(r, { deviceId: identity?.deviceId, daemons, signal, check })
-          : unregisterPush(identity?.deviceId, { daemons, signal, check }));
+      return operation(
+        false,
+        (signal, check) =>
+          r.op === "push.register"
+            ? registerPush(r, {
+                deviceId: identity?.deviceId,
+                daemons,
+                signal,
+                check,
+              })
+            : unregisterPush(identity?.deviceId, { daemons, signal, check }),
+        (control) => {
+          allowed(control);
+          if (!push()) throw new Error("Push permission required");
+        },
+      );
     if (conversationOperation(r.op)) {
       const agentId = r.op === "conversation_attach" ? r.agentId : r.agent_id;
-      return operation(conversationActs(r.op), async (signal, check, trackHome) => {
-        if (!isHomeAgent(agentId)) return relayConversation(r, { daemons, signal, check });
-        const scope = homeGrant(r.machine);
-        if (scope == null) throw new Error("Machine Home permission required");
-        trackHome(r.machine, scope);
-        const fenced = () => { check(); checkHome(r.machine, scope); };
-        const machine = await daemons.resolve(r.machine);
-        fenced();
-        const home = await grantedHome(machine, homeGrant, { signal }, fenced);
-        if (!home) throw new Error("Machine Home unavailable");
-        const agents = await readHomeAgents(machine, home, { signal }, fenced);
-        if (!agents.some((agent) => agent.id === agentId && agent.mode === "chat"))
-          throw new Error("Home chat agent not found");
-        return relayConversation(r, { daemons: { ...daemons, resolve: () => machine }, signal, check: fenced });
-      }, conversationAllowed);
+      return operation(
+        conversationActs(r.op),
+        async (signal, check, trackHome) => {
+          if (!isHomeAgent(agentId))
+            return relayConversation(r, { daemons, signal, check });
+          const scope = homeGrant(r.machine);
+          if (scope == null)
+            throw new Error("Machine Home permission required");
+          trackHome(r.machine, scope);
+          const fenced = () => {
+            check();
+            checkHome(r.machine, scope);
+          };
+          const machine = await daemons.resolve(r.machine);
+          fenced();
+          const home = await grantedHome(
+            machine,
+            homeGrant,
+            { signal },
+            fenced,
+          );
+          if (!home) throw new Error("Machine Home unavailable");
+          const agents = await readHomeAgents(
+            machine,
+            home,
+            { signal },
+            fenced,
+          );
+          if (
+            !agents.some(
+              (agent) => agent.id === agentId && agent.mode === "chat",
+            )
+          )
+            throw new Error("Home chat agent not found");
+          return relayConversation(r, {
+            daemons: { ...daemons, resolve: () => machine },
+            signal,
+            check: fenced,
+          });
+        },
+        conversationAllowed,
+      );
     }
     return operation(
       [
@@ -403,13 +452,27 @@ export function terminalConnection({
                       agentsInventory: inventory,
                     });
                     const scope = homeGrant(machine.id);
-                    const fenced = () => { check(); checkHome(machine.id, scope); };
+                    const fenced = () => {
+                      check();
+                      checkHome(machine.id, scope);
+                    };
                     let home = null;
                     let homeAgents = [];
                     if (scope != null) {
                       try {
-                        home = await grantedHome(machine, homeGrant, { signal }, fenced);
-                        if (home) homeAgents = await readHomeAgents(machine, home, { signal }, fenced);
+                        home = await grantedHome(
+                          machine,
+                          homeGrant,
+                          { signal },
+                          fenced,
+                        );
+                        if (home)
+                          homeAgents = await readHomeAgents(
+                            machine,
+                            home,
+                            { signal },
+                            fenced,
+                          );
                       } catch {
                         home = null;
                         homeAgents = [];
@@ -420,7 +483,15 @@ export function terminalConnection({
                       id: machine.id,
                       name: machine.name,
                       ...metadata,
-                      ...(home ? { machineHome: { id: home.scope, name: "Home", available: home.available } } : {}),
+                      ...(home
+                        ? {
+                            machineHome: {
+                              id: home.scope,
+                              name: "Home",
+                              available: home.available,
+                            },
+                          }
+                        : {}),
                       online: true,
                       protocolVersion: version,
                       screenMayBeInexact: version < 10,
@@ -493,12 +564,23 @@ export function terminalConnection({
             let homeScope = null;
             if (isHomeAgent(r.agentId)) {
               homeScope = homeGrant(machine.id);
-              if (homeScope == null) throw new Error("Machine Home permission required");
+              if (homeScope == null)
+                throw new Error("Machine Home permission required");
               trackHome(machine.id, homeScope);
-              const fenced = () => { check(); checkHome(machine.id, homeScope); };
-              const home = await grantedHome(machine, homeGrant, { signal }, fenced);
+              const fenced = () => {
+                check();
+                checkHome(machine.id, homeScope);
+              };
+              const home = await grantedHome(
+                machine,
+                homeGrant,
+                { signal },
+                fenced,
+              );
               if (!home) throw new Error("Machine Home unavailable");
-              agent = (await readHomeAgents(machine, home, { signal }, fenced)).find((a) => a.id === r.agentId);
+              agent = (
+                await readHomeAgents(machine, home, { signal }, fenced)
+              ).find((a) => a.id === r.agentId);
               fenced();
             }
             if (!agent) throw new Error("Agent not found");
@@ -669,7 +751,10 @@ export function terminalConnection({
         if (grant && homeGrant(grant.machineId) !== grant.scope) abort.abort();
       }
       for (const stream of streams.values()) {
-        if (stream.homeScope != null && homeGrant(stream.machine.id) !== stream.homeScope)
+        if (
+          stream.homeScope != null &&
+          homeGrant(stream.machine.id) !== stream.homeScope
+        )
           closeStream(stream, "Machine Home permission removed");
       }
       const current = permission();

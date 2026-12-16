@@ -26,6 +26,9 @@
 //!   to that list sends the whole list (Rev 2.8.6 ruling 31). The engine
 //!   tells the monitor the list after anything that may change it
 //!   ([`Monitor::set_pending`]); an unchanged list sends nothing.
+//! - Likewise this computer's device sessions (C45, ruling 33): the
+//!   registry tells [`Monitor::set_device_sessions`] on every open and
+//!   close. Only this computer's; they never travel to peers.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -33,7 +36,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use pu_core::mesh::reach::State;
-use pu_core::protocol::{MeshFrame, MeshMemberError, MeshMemberState, PendingDevice, Response};
+use pu_core::protocol::{
+    MeshDeviceSession, MeshFrame, MeshMemberError, MeshMemberState, PendingDevice, Response,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 
@@ -57,6 +62,8 @@ struct Inner {
     /// The pending device joins last told (ruling 31); kept while the
     /// prober stops, since no probe finds them.
     pending: Vec<PendingDevice>,
+    /// This computer's device sessions (ruling 33), as last told.
+    device_sessions: Vec<MeshDeviceSession>,
     subscribers: usize,
     /// When the last subscriber left.
     idle_since: Option<Instant>,
@@ -72,6 +79,8 @@ pub enum Change {
     Reset,
     /// The whole pending list, changed.
     Pending(Vec<PendingDevice>),
+    /// The whole list of this computer's device sessions, changed.
+    DeviceSessions(Vec<MeshDeviceSession>),
 }
 
 /// The mesh monitor an engine keeps.
@@ -103,6 +112,8 @@ pub struct Subscription {
     pub snapshot: Vec<MeshMemberState>,
     /// The pending device joins when it opened (ruling 31).
     pub pending: Vec<PendingDevice>,
+    /// This computer's device sessions when it opened (ruling 33).
+    pub device_sessions: Vec<MeshDeviceSession>,
     pub events: broadcast::Receiver<Change>,
     monitor: Arc<Monitor>,
 }
@@ -112,9 +123,14 @@ impl Subscription {
     /// computers were dropped.
     pub fn resnapshot(&mut self) -> MeshFrame {
         self.events = self.monitor.events.subscribe();
+        let (pending, device_sessions) = {
+            let inner = self.monitor.lock();
+            (inner.pending.clone(), inner.device_sessions.clone())
+        };
         MeshFrame::Snapshot {
             members: self.monitor.snapshot(),
-            pending: self.monitor.lock().pending.clone(),
+            pending,
+            device_sessions,
         }
     }
 
@@ -126,6 +142,7 @@ impl Subscription {
         match self.events.recv().await {
             Ok(Change::Entry(entry)) => Some(MeshFrame::Event(entry)),
             Ok(Change::Pending(pending)) => Some(MeshFrame::Pending { pending }),
+            Ok(Change::DeviceSessions(sessions)) => Some(MeshFrame::DeviceSessions { sessions }),
             Ok(Change::Reset) | Err(RecvError::Lagged(_)) => Some(self.resnapshot()),
             Err(RecvError::Closed) => None,
         }
@@ -193,7 +210,10 @@ impl Monitor {
         // Listen before the snapshot is read, so no change falls between.
         let events = self.events.subscribe();
         let snapshot = self.snapshot();
-        let pending = self.lock().pending.clone();
+        let (pending, device_sessions) = {
+            let inner = self.lock();
+            (inner.pending.clone(), inner.device_sessions.clone())
+        };
         if start {
             tokio::spawn(run(self.clone(), Arc::downgrade(engine)));
         } else {
@@ -204,9 +224,21 @@ impl Monitor {
         Subscription {
             snapshot,
             pending,
+            device_sessions,
             events,
             monitor: self.clone(),
         }
+    }
+
+    /// This computer's device sessions now: subscribers hear the whole list
+    /// when it differs from the last one told (ruling 33).
+    pub fn set_device_sessions(&self, sessions: Vec<MeshDeviceSession>) {
+        let mut inner = self.lock();
+        if inner.device_sessions == sessions {
+            return;
+        }
+        inner.device_sessions = sessions.clone();
+        let _ = self.events.send(Change::DeviceSessions(sessions));
     }
 
     /// The pending device joins now: subscribers hear the whole list when

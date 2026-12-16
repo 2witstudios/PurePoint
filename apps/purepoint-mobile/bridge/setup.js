@@ -107,16 +107,28 @@ export async function launchArguments(cwd, env) {
   const bundledPackage = path.join(root, "support/pointguard");
   const configured = env.POINT_GUARD_WORKFLOW_SOURCE;
   if (configured && !path.isAbsolute(configured))
-    throw new Error("POINT_GUARD_WORKFLOW_SOURCE must be an absolute Pi package root.");
-  const workflowPackage = await realpath(configured ?? path.join(root, "support/pointguard-workflows"));
-  const manifest = JSON.parse(await readFile(path.join(workflowPackage, "package.json"), "utf8"));
+    throw new Error(
+      "POINT_GUARD_WORKFLOW_SOURCE must be an absolute Pi package root.",
+    );
+  const workflowPackage = await realpath(
+    configured ?? path.join(root, "support/pointguard-workflows"),
+  );
+  const manifest = JSON.parse(
+    await readFile(path.join(workflowPackage, "package.json"), "utf8"),
+  );
   if (!manifest.pi || !Array.isArray(manifest.pi.skills))
-    throw new Error("Point Guard workflow source must be a Pi package root declaring pi.skills.");
+    throw new Error(
+      "Point Guard workflow source must be a Pi package root declaring pi.skills.",
+    );
   await access(path.join(bundledPackage, "package.json"));
   const args = [
-    cli, "--mode", "rpc",
-    "--extension", bundledPackage,
-    "--extension", workflowPackage,
+    cli,
+    "--mode",
+    "rpc",
+    "--extension",
+    bundledPackage,
+    "--extension",
+    workflowPackage,
   ];
   // Explicit legacy custom pu skill remains supported without scanning developer homes.
   if (env.PI_MOBILE_PU_SKILL) {

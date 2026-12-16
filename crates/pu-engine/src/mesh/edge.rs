@@ -1163,9 +1163,19 @@ async fn serve_tls<S>(
         ));
     };
     if tls.get_ref().1.alpn_protocol() == Some(super::ALPN_DEVICE) {
+        // Ruling 34: what a B2 device's proof signs, this session's alone.
+        let Ok(exporter) = tls.get_ref().1.export_keying_material(
+            [0u8; 32],
+            super::device::PROOF_LABEL,
+            Some(&[]),
+        ) else {
+            audit("-", "error:exporter");
+            return;
+        };
         serve_device(
             &shared,
             tls,
+            exporter,
             cert,
             address,
             origin,
@@ -1316,7 +1326,8 @@ async fn serve_tls<S>(
 #[allow(clippy::too_many_arguments)]
 async fn serve_device<S>(
     shared: &Accepting,
-    tls: S,
+    mut tls: S,
+    exporter: [u8; 32],
     cert: pu_core::mesh::root::MemberCert,
     address: SocketAddr,
     origin: Origin,
@@ -1333,10 +1344,10 @@ async fn serve_device<S>(
         audit("-", "error:not_a_device");
         return;
     }
-    let mut tls = tls;
-    // B2's proof comes first: nothing is admitted, registered, audited
-    // open or handed off for a device that hasn't given it.
-    if let Err(why) = super::device::device_proof(&mut tls, &cert).await {
+    // Ruling 34: a B2 device proves its Secure Enclave key before anything
+    // else, holding its handshake slot meanwhile; a bad or late proof
+    // closes with nothing sent.
+    if let Err(why) = super::device::device_proof(&mut tls, &cert, &exporter).await {
         audit("-", &format!("error:proof:{why}"));
         return;
     }
@@ -1398,6 +1409,12 @@ async fn serve_device<S>(
                 .mesh_sessions()
                 .set_route(guard.id, super::sessions::RouteKind::Hub);
             Some(hub)
+        }
+        Origin::Ssh => {
+            engine
+                .mesh_sessions()
+                .set_route(guard.id, super::sessions::RouteKind::Ssh);
+            None
         }
         Origin::Direct => None,
     };

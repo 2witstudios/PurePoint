@@ -15,7 +15,9 @@ import { privateTemp } from "./private-temp.test-helper.js";
 import { assertPrivate } from "./acl.js";
 // Skipped on Windows: symlinks need Developer Mode on Windows (Unix only); the rest run there with the lock helper.
 const posixOnly = {
-  skip: process.platform === "win32" && "symlinks need Developer Mode on Windows (Unix only)",
+  skip:
+    process.platform === "win32" &&
+    "symlinks need Developer Mode on Windows (Unix only)",
 };
 test("given two owned starts should reject collision and preserve durable selection after replacement", async () => {
   const dir = await privateTemp("pointguard-state-");
@@ -62,18 +64,22 @@ test("given corrupt or public state should fail closed without replacing content
     await rm(dir, { recursive: true, force: true });
   }
 });
-test("given symlink state should reject rather than read or overwrite target", posixOnly, async () => {
-  const dir = await privateTemp("pointguard-link-");
-  try {
-    const target = path.join(dir, "target");
-    await writeFile(target, "{}", { mode: 0o600 });
-    await symlink(target, path.join(dir, "runtime.json"));
-    await assert.rejects(openRuntimeState(dir));
-    assert.equal(await readFile(target, "utf8"), "{}");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+test(
+  "given symlink state should reject rather than read or overwrite target",
+  posixOnly,
+  async () => {
+    const dir = await privateTemp("pointguard-link-");
+    try {
+      const target = path.join(dir, "target");
+      await writeFile(target, "{}", { mode: 0o600 });
+      await symlink(target, path.join(dir, "runtime.json"));
+      await assert.rejects(openRuntimeState(dir));
+      assert.equal(await readFile(target, "utf8"), "{}");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("given exact owned runtime crash should reopen permanent inode and restore selection", async () => {
   const { spawn } = await import("node:child_process");
@@ -155,11 +161,21 @@ test("unchanged serialized selections preserve the durable file inode", async ()
   try {
     await state.save({ provider: "anthropic", model: "selected" });
     const before = await stat(path.join(dir, "runtime.json"));
-    await Promise.all(Array.from({ length: 25 }, () => state.save({ provider: "anthropic", model: "selected" })));
+    await Promise.all(
+      Array.from({ length: 25 }, () =>
+        state.save({ provider: "anthropic", model: "selected" }),
+      ),
+    );
     const after = await stat(path.join(dir, "runtime.json"));
     assert.equal(after.ino, before.ino);
     assert.equal(after.mtimeMs, before.mtimeMs);
     await state.save({ model: "changed" });
-    assert.notEqual((await stat(path.join(dir, "runtime.json"))).ino, before.ino);
-  } finally { await state.close(); await rm(dir, { recursive: true, force: true }); }
+    assert.notEqual(
+      (await stat(path.join(dir, "runtime.json"))).ino,
+      before.ino,
+    );
+  } finally {
+    await state.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

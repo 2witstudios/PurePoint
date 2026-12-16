@@ -24,7 +24,9 @@ export class Rpc extends EventEmitter {
           record.success
             ? p.resolve(record.data ?? {})
             : p.reject(
-                new Error(clip(record.error ?? "Point Guard rejected command", 4000)),
+                new Error(
+                  clip(record.error ?? "Point Guard rejected command", 4000),
+                ),
               );
         }
       } else this.emit("event", record);
@@ -94,13 +96,17 @@ export class Rpc extends EventEmitter {
     if (this.closing) throw new Error("Bridge shutting down");
     if (this.failure) throw this.failure;
     if (this.child.stdin.writableLength > 1024 * 1024)
-      throw new Error("Point Guard input is backlogged; inspect state before retrying.");
+      throw new Error(
+        "Point Guard input is backlogged; inspect state before retrying.",
+      );
     this.child.stdin.write(JSON.stringify(record) + "\n");
   }
   /** @returns {Promise<any>} */
   call(type, data = {}, timeout = 30000, onResponse = undefined) {
     if (this.pending.size >= 32)
-      return Promise.reject(new Error("Too many Point Guard commands in flight"));
+      return Promise.reject(
+        new Error("Too many Point Guard commands in flight"),
+      );
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

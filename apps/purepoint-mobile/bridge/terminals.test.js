@@ -1,16 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
-import { EventEmitter, once } from "node:events";
+import { once } from "node:events";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import WebSocket from "ws";
 import { createDaemons } from "./daemon.js";
 import { terminalConnection } from "./terminals.js";
-import { serve } from "./network.js";
-import { openTrustStore } from "./trust.js";
+import {
+  CONTROL,
+  MEMBER,
+  VIEW,
+  bridge,
+  deviceSocket,
+  tempDir,
+} from "./device-fixture.test-helper.js";
 import { daemonEndpoint } from "./pipe-name.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 
@@ -52,13 +57,20 @@ async function fixture(t) {
         if (r.type === "health")
           send({ type: "health_report", protocol_version: version });
         if (r.type === "open_machine_home")
-          send({ type: "machine_home", scope: homeScope, cwd: home, available: true });
+          send({
+            type: "machine_home",
+            scope: homeScope,
+            cwd: home,
+            available: true,
+          });
         if (r.type === "inventory" && r.project_root === homeScope) {
           send({
             type: "inventory",
             complete: true,
             project_root: homeScope,
-            agents: [{ id: homeAgentId, project_root: homeScope, mode: "terminal" }],
+            agents: [
+              { id: homeAgentId, project_root: homeScope, mode: "terminal" },
+            ],
           });
         } else if (r.type === "inventory")
           send({
@@ -120,7 +132,9 @@ async function fixture(t) {
     attached,
     inputs,
     requests,
-    signal(value) { signalSnapshot = value; },
+    signal(value) {
+      signalSnapshot = value;
+    },
     phase(value) {
       phase = value;
     },
@@ -227,10 +241,12 @@ test("Unix daemon inventory includes offline registered machines, actual idle va
 });
 
 test("revoking a paired Home grant closes its terminal and leaves project terminals attached", async (t) => {
-  const f = await fixture(t), c = client(f);
+  const f = await fixture(t),
+    c = client(f);
   t.after(c.connection.dispose);
   f.version(19);
-  const open = (agentId) => c.request({ op: "terminal.open", machine: "local", agentId });
+  const open = (agentId) =>
+    c.request({ op: "terminal.open", machine: "local", agentId });
   await assert.rejects(open(homeAgentId), /Home permission required/);
   assert.equal(f.attached.length, 0);
 
@@ -240,10 +256,19 @@ test("revoking a paired Home grant closes its terminal and leaves project termin
   await until(() => f.attached.length === 2);
   c.grantHome(null);
 
-  assert.ok(c.records.some((record) =>
-    record.type === "terminal.closed" && record.streamId === home.streamId));
-  assert.ok(!c.records.some((record) =>
-    record.type === "terminal.closed" && record.streamId === project.streamId));
+  assert.ok(
+    c.records.some(
+      (record) =>
+        record.type === "terminal.closed" && record.streamId === home.streamId,
+    ),
+  );
+  assert.ok(
+    !c.records.some(
+      (record) =>
+        record.type === "terminal.closed" &&
+        record.streamId === project.streamId,
+    ),
+  );
   await assert.rejects(open(homeAgentId), /Home permission required/);
 });
 
@@ -305,7 +330,8 @@ test("a prompt Enter submitted but the screen never echoed is sent, never failed
   f.fail({
     type: "error",
     code: "DELIVERY_FAILED",
-    message: "text was not delivered to ag-one: Enter did not submit the prompt",
+    message:
+      "text was not delivered to ag-one: Enter did not submit the prompt",
   });
   assert.equal((await prompt()).outcome, "failed");
 });
@@ -631,40 +657,27 @@ test("incremental UTF-8 preserves split bytes and resync discards old partial se
   );
 });
 
-// Real TLS/WebSocket + Unix socket boundary, including durable trust changes.
-test("authenticated WebSocket fences inventory/input on immediate trust downgrade and revocation", async (t) => {
+// A real mesh device session (WebSocket down the daemon's hand-off socket,
+// grants asked with check_grant) + the Unix socket boundary, with grant changes.
+test("a device session fences inventory/input on a grant downgrade and ends on revocation", async (t) => {
   const f = await fixture(t);
-  const trust = await openTrustStore({ directory: path.join(f.home, "trust") });
-  t.after(() => trust.close());
-  const controller = new EventEmitter();
-  controller.request = async () => ({});
-  const server = await serve(controller, {
-    host: "127.0.0.1",
-    port: 0,
-    trust,
-    tls: trust.tls,
-    daemons: f.daemons,
-    terminalQueueLimit: 20000,
+  // Off and no management: the device holds no grant yet.
+  const grants = [];
+  const device = await bridge(tempDir(), {
+    grants,
+    // Terminals reach this test's daemon; grants come from the device's.
+    connection: (options) =>
+      terminalConnection({
+        ...options,
+        daemons: f.daemons,
+        queueLimit: 20000,
+      }),
   });
-  t.after(server.shutdown);
-  const url = `wss://127.0.0.1:${server.address().port}/v1`;
-  const enrolled = await trust.enroll({
-    name: "Phone",
-    enrollmentToken: JSON.parse(
-      trust.createEnrollment({ endpoint: url }).payload,
-    ).enrollmentToken,
-  });
+  t.after(device.close);
   const open = async () => {
-    const ws = new WebSocket(url, {
-      rejectUnauthorized: false,
-      headers: {
-        Authorization: `Bearer ${enrolled.credential}`,
-        "X-PointGuard-Client-ID": enrolled.clientId,
-      },
-    });
+    const { ws } = await deviceSocket(device.handoff);
     const messages = [];
     ws.on("message", (b) => messages.push(JSON.parse(b.toString())));
-    await once(ws, "open");
     let next = 0;
     return {
       ws,
@@ -676,7 +689,7 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
             version: 1,
             id,
             op,
-            clientId: enrolled.clientId,
+            clientId: MEMBER,
             ...fields,
           }),
         );
@@ -687,8 +700,6 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
       },
     };
   };
-  await trust.setWorkspaceManagement(enrolled.deviceId, false);
-  await trust.setTerminals(enrolled.deviceId, "off");
   const a = await open(),
     b = await open();
   t.after(() => {
@@ -702,7 +713,7 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
   );
   assert.equal((await a.request("agents")).ok, false);
   assert.equal(f.requests.length, 0);
-  await trust.setTerminals(enrolled.deviceId, "control");
+  grants.push(...CONTROL);
   const opened = (
     await a.request("terminal.open", { machine: "local", agentId: "ag-one" })
   ).data;
@@ -745,15 +756,9 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
     text: "Hello",
   });
   await until(() => f.inputs.length === 1);
-  const changed = trust.setTerminals(enrolled.deviceId, "view");
-  assert.equal(
-    trust.authorize(enrolled.credential).terminals,
-    "view",
-    "fence exists before disk completion",
-  );
-  await changed;
-  assert.equal((await pending).ok, false);
-  await until(() => f.inputs[0].socket.destroyed);
+  // View: the grants change, and the device's next request asks them again,
+  // which fences the input still in flight.
+  grants.splice(0, grants.length, ...VIEW);
   assert.equal(
     (
       await a.request("terminal.keys", {
@@ -763,19 +768,23 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
     ).ok,
     false,
   );
-  await trust.setTerminals(enrolled.deviceId, "off");
+  assert.equal((await pending).ok, false);
+  await until(() => f.inputs[0].socket.destroyed);
+  grants.length = 0;
+  assert.equal((await a.request("permissions")).data.terminals, "off");
   await until(() =>
     a.messages.some(
       (r) => r.type === "terminal.closed" && r.streamId === opened.streamId,
     ),
   );
-  const close = once(a.ws, "close");
-  const revoke = trust.revokeDevice(enrolled.deviceId);
-  assert.equal(trust.authorize(enrolled.credential), null);
-  await revoke;
-  assert.equal((await close)[0], 4001);
-  // Windows cannot remove a held lock file: release it before the fixture cleanup.
-  await trust.close();
+  // Revoked: the daemon ends the session, and with it every socket and the
+  // terminals still attached over them.
+  const bAttach = f.attached[1].socket;
+  assert.equal(bAttach.destroyed, false);
+  const closed = Promise.all([once(a.ws, "close"), once(b.ws, "close")]);
+  device.revoke();
+  await closed;
+  await until(() => bAttach.destroyed);
 });
 
 test("isolated output bursts recover repeatedly after stable drained progress and own close is idempotent", async (t) => {
@@ -902,12 +911,24 @@ test("workspace-only grant events preserve held prompts and live attachments whi
 });
 
 test("additive authoritative signal forwards exact CORE inventory facts without affecting terminal readiness", async (t) => {
-  const producer = JSON.parse(await readFile(new URL("../../../crates/pu-core/tests/fixtures/signals-inventory-v1.json", import.meta.url), "utf8"));
-  const f = await fixture(t), c = client(f);
+  const producer = JSON.parse(
+    await readFile(
+      new URL(
+        "../../../crates/pu-core/tests/fixtures/signals-inventory-v1.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const f = await fixture(t),
+    c = client(f);
   t.after(c.connection.dispose);
   f.signal(producer.agents[0].signal);
   const inventory = await c.request({ op: "agents" });
-  assert.deepEqual(inventory.machines[0].agents[0].signal, producer.agents[0].signal);
+  assert.deepEqual(
+    inventory.machines[0].agents[0].signal,
+    producer.agents[0].signal,
+  );
   assert.equal(inventory.machines[0].agents[0].phase, "input_ready");
   f.signal(undefined);
   const legacy = await c.request({ op: "agents" });
@@ -927,11 +948,19 @@ test("attachments relay ordered chunks to the agent's daemon and return its path
     ...fields,
   });
   const first = await c.request(
-    chunk({ offset: 0, data: Buffer.from("abc").toString("base64"), done: false }),
+    chunk({
+      offset: 0,
+      data: Buffer.from("abc").toString("base64"),
+      done: false,
+    }),
   );
   assert.deepEqual(first, { received: 3, path: null });
   const last = await c.request(
-    chunk({ offset: 3, data: Buffer.from("def").toString("base64"), done: true }),
+    chunk({
+      offset: 3,
+      data: Buffer.from("def").toString("base64"),
+      done: true,
+    }),
   );
   assert.deepEqual(last, {
     received: 6,
@@ -969,8 +998,14 @@ test("attachments require Control, a known agent and canonical bounded chunks", 
     done: true,
     ...fields,
   });
-  await assert.rejects(c.request(chunk({ agentId: "missing" })), /Agent not found/);
-  await assert.rejects(c.request(chunk({ uploadId: "../up" })), /Attachment requires/);
+  await assert.rejects(
+    c.request(chunk({ agentId: "missing" })),
+    /Agent not found/,
+  );
+  await assert.rejects(
+    c.request(chunk({ uploadId: "../up" })),
+    /Attachment requires/,
+  );
   await assert.rejects(c.request(chunk({ name: " " })), /Attachment requires/);
   await assert.rejects(c.request(chunk({ offset: -1 })), /Attachment requires/);
   await assert.rejects(c.request(chunk({ data: "eA" })), /canonical base64/);

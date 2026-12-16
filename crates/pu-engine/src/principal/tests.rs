@@ -155,6 +155,7 @@ fn cert(member_id: &str) -> MemberCert {
         mesh_id: "x-test".into(),
         serial: format!("s-{member_id}"),
         spki: Vec::new(),
+        se_spki: None,
         expires_at: i64::MAX,
     }
 }
@@ -703,6 +704,17 @@ fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
             "control",
             "spawn an agent",
             vec![json!({"type": "spawn", "project_root": "/p", "prompt": "p", "agent": "claude"})],
+        ),
+        (
+            "view",
+            "watch a browser tab",
+            vec![json!({"type": "browser_attach", "project_root": "/p", "tab_id": "t1"})],
+        ),
+        (
+            "control",
+            "drive a browser tab",
+            vec![json!({"type": "browser", "project_root": "/p",
+                        "op": {"action": "click", "tab_id": "t1", "ref": "e1"}})],
         ),
         (
             "manage",

@@ -427,6 +427,7 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
             mesh_id: "x-test".into(),
             serial: "00".into(),
             spki: Vec::new(),
+            se_spki: None,
             expires_at: i64::MAX,
         },
         project: None,

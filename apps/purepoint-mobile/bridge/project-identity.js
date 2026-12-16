@@ -17,10 +17,21 @@ const text = (value) =>
 /** Wire name → phone name, with the check each value must pass.
  * @type {[string, string, (value: unknown) => boolean][]} */
 const fields = [
-  ["project_id", "projectId", (v) => typeof v === "string" && projectIdPattern.test(v)],
+  [
+    "project_id",
+    "projectId",
+    (v) => typeof v === "string" && projectIdPattern.test(v),
+  ],
   ["remote_key", "remoteKey", text],
   // The repository name in its original case (C1 Rev 2.1.2), for project titles.
-  ["repo_name", "repoName", (v) => text(v) && !/[\/\\]/.test(/** @type {string} */ (v)) && Buffer.byteLength(/** @type {string} */ (v)) <= 255],
+  [
+    "repo_name",
+    "repoName",
+    (v) =>
+      text(v) &&
+      !/[\/\\]/.test(/** @type {string} */ (v)) &&
+      Buffer.byteLength(/** @type {string} */ (v)) <= 255,
+  ],
   // The daemon strips credentials before it sends a URL (D-H21); the bridge forwards it as is.
   ["remote_url", "remoteUrl", text],
   ["default_branch", "defaultBranch", text],
@@ -40,7 +51,8 @@ export function projectIdentity(entry) {
   /** @type {Record<string, any>} */
   const identity = {};
   for (const [wire, name, valid] of fields) {
-    if (valid(entry[wire])) identity[name] = /** @type {string} */ (entry[wire]);
+    if (valid(entry[wire]))
+      identity[name] = /** @type {string} */ (entry[wire]);
   }
   const upstream = upstreamStatus(entry.upstream);
   if (upstream) identity.upstream = upstream;
@@ -56,8 +68,10 @@ const count = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 0xffffffff;
  * @returns {any}
  */
 export function upstreamStatus(value) {
-  if (value == null || typeof value !== "object" || Array.isArray(value)) return undefined;
-  if (!text(value.upstream_ref) || Buffer.byteLength(value.upstream_ref) > 512) return undefined;
+  if (value == null || typeof value !== "object" || Array.isArray(value))
+    return undefined;
+  if (!text(value.upstream_ref) || Buffer.byteLength(value.upstream_ref) > 512)
+    return undefined;
   if (!count(value.ahead) || !count(value.behind)) return undefined;
   const fetched = value.fetched_at_ms;
   return {
@@ -77,5 +91,7 @@ export function upstreamStatus(value) {
  */
 export function worktreeProjectId(entry) {
   const value = entry?.project_id;
-  return typeof value === "string" && projectIdPattern.test(value) ? value : undefined;
+  return typeof value === "string" && projectIdPattern.test(value)
+    ? value
+    : undefined;
 }

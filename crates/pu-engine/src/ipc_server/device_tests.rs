@@ -73,7 +73,7 @@ fn device_session(
     let (close, closed) = watch::channel(None);
     let open = engine
         .mesh_device_sessions()
-        .open_now(device.cert, closed, 7);
+        .open_now(device.cert, closed, 7, here());
     (mesh, engine, open, close)
 }
 
@@ -241,7 +241,7 @@ async fn given_32_requests_running_should_tell_the_next_peer_busy() {
     let (_close_other, closed) = watch::channel(None);
     let other = engine
         .mesh_device_sessions()
-        .open_now(bound.cert.clone(), closed, 8);
+        .open_now(bound.cert.clone(), closed, 8, here());
     let shared = engine.mesh_device_sessions().get(&other.id).unwrap();
     assert!(Arc::ptr_eq(&bound.in_flight, &shared.in_flight));
     let running = bound
@@ -399,7 +399,7 @@ async fn given_a_grant_in_one_project_should_answer_any_project_by_it() {
     let (_close, closed) = watch::channel(None);
     let open = engine
         .mesh_device_sessions()
-        .open_now(device.cert, closed, 7);
+        .open_now(device.cert, closed, 7, here());
     let mut client = connect(&engine).await;
     client
         .call(&Request::BindDeviceSession {
@@ -419,4 +419,105 @@ async fn given_a_grant_in_one_project_should_answer_any_project_by_it() {
     assert_eq!(code(&unscoped), Some(NOT_GRANTED), "{unscoped:?}");
     assert!(matches!(anywhere, Response::Ok), "{anywhere:?}");
     assert_eq!(code(&not_held), Some(NOT_GRANTED), "{not_held:?}");
+}
+
+/// A direct session from loopback, opened at 0.
+fn here() -> crate::mesh::device::Where {
+    crate::mesh::device::Where {
+        since: 0,
+        address: "127.0.0.1:1".into(),
+        via_hub: None,
+    }
+}
+
+/// C46 "After joining": a bound connection answers `MeshPolicyGet` with the
+/// signed policy in force, whatever the device's grants, so the device can
+/// refresh to a newer one (and checks it itself, C19); audited as the
+/// device's. A peer computer still can't call it.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_bound_connection_should_answer_the_signed_policy() {
+    let (mesh, engine, open, _close) = device_session(&[]);
+    let member = engine
+        .mesh_device_sessions()
+        .get(&open.id)
+        .unwrap()
+        .cert
+        .member_id;
+    let mut client = connect(&engine).await;
+    client
+        .call(&Request::BindDeviceSession {
+            session: open.id.clone(),
+        })
+        .await;
+
+    let from_device = client.call(&Request::MeshPolicyGet).await;
+    let from_local = engine.handle_request(Request::MeshPolicyGet).await;
+    // Presence (C47's routes) answers as it does locally: here there is no
+    // hub, so the same HUB_UNREACHABLE, not not_granted.
+    let presence = client.call(&Request::MeshPresence).await;
+    let local_presence = engine.handle_request(Request::MeshPresence).await;
+    assert_eq!(
+        serde_json::to_value(&presence).unwrap(),
+        serde_json::to_value(&local_presence).unwrap()
+    );
+    assert_eq!(
+        code(&presence),
+        Some(crate::engine_state::codes::HUB_UNREACHABLE),
+        "{presence:?}"
+    );
+    let (_, from_peer, _) = super::principal_tests::dispatch_on(
+        engine.clone(),
+        mesh.peer("b", &["health"]),
+        &Request::MeshPolicyGet,
+    )
+    .await;
+
+    let (
+        Response::MeshPolicyResult {
+            envelope, version, ..
+        },
+        Response::MeshPolicyResult {
+            envelope: local,
+            version: local_version,
+            ..
+        },
+    ) = (&from_device, &from_local)
+    else {
+        panic!("{from_device:?} {from_local:?}");
+    };
+    assert_eq!(
+        serde_json::to_value(envelope).unwrap(),
+        serde_json::to_value(local).unwrap()
+    );
+    assert_eq!(version, local_version);
+    assert_eq!(code(&from_peer), Some(NOT_GRANTED), "{from_peer:?}");
+    let audit = audit_of(&mesh, &engine).await;
+    assert!(
+        audit.lines().any(|line| line
+            .contains(&format!("peer={member} session=7 op=mesh_policy_get"))
+            && line.contains(" outcome=ok ")),
+        "{audit}"
+    );
+}
+
+/// A browser stream checks each frame that drives the tab as its own
+/// `browser` operation, so `browser_attach` alone (View) only watches: an
+/// acknowledged frame is all it sends unchecked.
+#[test]
+fn given_a_browser_stream_frame_should_check_all_but_an_ack_as_driving() {
+    use pu_core::protocol::BrowserOp;
+    assert!(!super::streams::drives_tab(&BrowserOp::FrameAck {
+        tab_id: None,
+        seq: 1
+    }));
+    for op in [
+        r#"{"action":"click","ref":"e1"}"#,
+        r#"{"action":"type","text":"x"}"#,
+        r#"{"action":"resize","width":10,"height":10}"#,
+        r#"{"action":"navigate","url":"https://example.com"}"#,
+        r#"{"action":"control","driver":"human"}"#,
+    ] {
+        let op: BrowserOp = serde_json::from_str(op).unwrap();
+        assert!(super::streams::drives_tab(&op), "{op:?}");
+    }
 }

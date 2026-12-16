@@ -596,13 +596,6 @@ impl MeshStore {
         if request.request.kind != MemberKind::Device {
             return Err(MeshError::Request("only a device is approved here".into()));
         }
-        // B2's certificate carries the Secure Enclave key beside the TLS
-        // key, which the C45 edge checks (ruling 20): not issued before it.
-        if request.request.se_spki_der_b64.is_some() {
-            return Err(MeshError::Request(
-                "a device with a separate Secure Enclave key needs a newer PurePoint (C45)".into(),
-            ));
-        }
         for grant in &grants {
             if grant.from != request.request.member_id {
                 return Err(MeshError::Request(
@@ -648,8 +641,18 @@ impl MeshStore {
                 request.member_id
             )));
         }
-        let cert = root.issue(request.kind, &spki)?;
+        // B2 (ruling 34): the Secure Enclave key rides in the certificate,
+        // and the member ID is its.
+        let cert = match request.se_spki()? {
+            Some(se_spki) => root.issue_device(&spki, &se_spki)?,
+            None => root.issue(request.kind, &spki)?,
+        };
         let member = verify_member(root.cert_der(), &cert, root.mesh_id(), now)?;
+        if member.member_id != request.member_id {
+            return Err(MeshError::Request(
+                "the member ID is not derived from its key".into(),
+            ));
+        }
         let admin = policy
             .member(&member.member_id)
             .is_some_and(|entry| entry.admin);

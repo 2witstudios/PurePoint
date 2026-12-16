@@ -5,13 +5,18 @@
 //!   the device offers exactly that ALPN and the bridge can run here
 //!   (ruling 26). Its verifier takes only a device certificate (ruling 21:
 //!   a computer certificate fails in the handshake with `bad_certificate`).
-//! - After the handshake, and before anything else, a device under outcome
-//!   B2 proves its Secure Enclave key ([`device_proof`], the one seam that
-//!   waits on the owner's spike). It is then admitted as a peer is (C22
-//!   step 4: revocation and the roster), takes a place among this
-//!   computer's device sessions ([`DeviceSessions::reserve`], their own
-//!   pool, apart from the computers'), and is registered in the session
-//!   registry (its close on revocation).
+//! - Right after the handshake, and before anything else, a device whose
+//!   certificate carries a Secure Enclave key (outcome B2, ruling 34)
+//!   proves it with one `device_proof` line over the TLS exporter within
+//!   [`PROOF_DEADLINE`] ([`device_proof`]); outcome A's certificate carries
+//!   none, its TLS key is the Secure Enclave key, and nothing is read. A bad
+//!   or late proof closes with nothing sent. Both are built; which one a
+//!   phone uses is the phone's (A by default).
+//! - Then the device is admitted as a peer is (C22 step 4: revocation and
+//!   the roster), takes a place among this computer's device sessions
+//!   ([`DeviceSessions::reserve`], their own pool, apart from the
+//!   computers'), and is registered in the session registry (its close on
+//!   revocation).
 //! - The daemon terminates TLS and hands the plaintext stream to the bridge
 //!   over the hand-off socket `~/.pu/mesh/device.sock` ([`SOCKET`]), which
 //!   the daemon serves with its own transport: owner-only (0600 and a peer
@@ -72,6 +77,19 @@ pub struct Bound {
     pub mesh_session: u64,
     /// The device's requests in flight, shared by all its sessions.
     pub in_flight: Arc<tokio::sync::Semaphore>,
+    /// Where it is from and since when, for SubscribeMesh (ruling 33).
+    pub from: Where,
+}
+
+/// Where a device session is from (ruling 33).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Where {
+    /// Unix seconds it opened.
+    pub since: i64,
+    /// The device's `ip:port` as this computer saw it.
+    pub address: String,
+    /// The hub it came through.
+    pub via_hub: Option<String>,
 }
 
 /// The device sessions open on this computer, by session ID, and the
@@ -81,6 +99,8 @@ pub struct Bound {
 #[derive(Default)]
 pub struct DeviceSessions {
     live: Mutex<Live>,
+    /// Told the whole list on every open and close (ruling 33).
+    monitor: Option<Arc<super::monitor::Monitor>>,
 }
 
 #[derive(Default)]
@@ -132,6 +152,35 @@ impl NoRoom {
 }
 
 impl DeviceSessions {
+    /// A registry that tells `monitor` (SubscribeMesh) its sessions.
+    pub fn telling(monitor: Arc<super::monitor::Monitor>) -> Self {
+        Self {
+            live: Mutex::default(),
+            monitor: Some(monitor),
+        }
+    }
+
+    /// Tell the monitor the list, under the registry's lock so two changes
+    /// are told in the order they happened.
+    fn tell(&self, live: &Live) {
+        let Some(monitor) = &self.monitor else {
+            return;
+        };
+        let mut sessions: Vec<pu_core::protocol::MeshDeviceSession> = live
+            .open
+            .iter()
+            .map(|(id, bound)| pu_core::protocol::MeshDeviceSession {
+                session: id.clone(),
+                member_id: bound.cert.member_id.clone(),
+                since: bound.from.since,
+                address: bound.from.address.clone(),
+                via_hub: bound.from.via_hub.is_some(),
+            })
+            .collect();
+        sessions.sort_by(|a, b| (a.since, &a.session).cmp(&(b.since, &b.session)));
+        monitor.set_device_sessions(sessions);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Live> {
         self.live
             .lock()
@@ -166,6 +215,7 @@ impl DeviceSessions {
         cert: MemberCert,
         closed: watch::Receiver<Option<String>>,
         mesh_session: u64,
+        from: Where,
     ) -> Open {
         let id = new_id();
         let mut live = self.lock();
@@ -187,8 +237,10 @@ impl DeviceSessions {
                 closed,
                 mesh_session,
                 in_flight,
+                from,
             },
         );
+        self.tell(&live);
         Open {
             sessions: self.clone(),
             id,
@@ -202,9 +254,10 @@ impl DeviceSessions {
         cert: MemberCert,
         closed: watch::Receiver<Option<String>>,
         mesh_session: u64,
+        from: Where,
     ) -> Open {
         let reservation = self.reserve(&cert.member_id).expect("room");
-        self.open(reservation, cert, closed, mesh_session)
+        self.open(reservation, cert, closed, mesh_session, from)
     }
 
     /// The session `id` names, while it is open and not told to close.
@@ -253,7 +306,9 @@ pub struct Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
-        self.sessions.lock().open.remove(&self.id);
+        let mut live = self.sessions.lock();
+        live.open.remove(&self.id);
+        self.sessions.tell(&live);
     }
 }
 
@@ -264,18 +319,41 @@ fn new_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// B2's seam (Rev 2.8.5 ruling 20), the one part of C45 that waits on the
-/// owner's Secure Enclave run. Outcome A: the TLS key *is* the Secure
-/// Enclave key, so the handshake was the proof and nothing more is read.
-/// Outcome B2 reads the device's `device_proof` from `tls` here (a Secure
-/// Enclave signature over `EXPORTER-pu-device-se`, within 5 s) and checks
-/// it against the SE key the certificate names. The edge calls it first,
-/// before the device is admitted, registered, audited open or handed off.
-pub async fn device_proof<S>(tls: &mut S, cert: &MemberCert) -> Result<(), &'static str>
+/// Ruling 34: the TLS exporter label a B2 device's proof signs (32 bytes,
+/// empty context).
+pub const PROOF_LABEL: &[u8] = b"EXPORTER-pu-device-se";
+/// How long a B2 device has, from the handshake, to send its proof.
+#[cfg(not(test))]
+pub const PROOF_DEADLINE: Duration = Duration::from_secs(5);
+#[cfg(test)]
+pub const PROOF_DEADLINE: Duration = Duration::from_millis(300);
+/// The longest proof line read (a signature is ~100 base64 characters).
+const PROOF_LINE: usize = 1024;
+
+/// The proof a session's `exporter` (ruling 34): the Secure Enclave key's
+/// signature over it, standard base64 of ASN.1 DER ECDSA P-256 SHA-256.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proof {
+    r#type: String,
+    sig: String,
+}
+
+/// Ruling 34 (outcome B2): when `cert` carries a Secure Enclave key, read
+/// the device's one `device_proof` line within [`PROOF_DEADLINE`] and check
+/// its signature over this session's `exporter` against that key. Reads
+/// byte by byte, so nothing past the line (the device's `GET /v1`) is
+/// taken. Outcome A (no key in the certificate) reads nothing: the TLS key
+/// is the Secure Enclave key and the handshake was the proof.
+pub async fn device_proof<S>(
+    tls: &mut S,
+    cert: &MemberCert,
+    exporter: &[u8],
+) -> Result<(), &'static str>
 where
-    S: AsyncRead + AsyncWrite + Unpin + Send,
+    S: AsyncRead + Unpin,
 {
-    let _ = tls;
+    use tokio::io::AsyncReadExt as _;
     #[cfg(test)]
     if FAILING_PROOF
         .lock()
@@ -284,8 +362,46 @@ where
     {
         return Err("test");
     }
-    let _ = cert;
-    Ok(())
+    let Some(se_spki) = &cert.se_spki else {
+        return Ok(());
+    };
+    let read = async {
+        let mut line = Vec::new();
+        loop {
+            let byte = tls.read_u8().await.map_err(|_| "closed")?;
+            if byte == b'\n' {
+                return Ok(line);
+            }
+            if line.len() == PROOF_LINE {
+                return Err("too_long");
+            }
+            line.push(byte);
+        }
+    };
+    let line = tokio::time::timeout(PROOF_DEADLINE, read)
+        .await
+        .map_err(|_| "late")??;
+    check_proof(&line, se_spki, exporter)
+}
+
+/// Ruling 34: whether `line` (without its newline) is a `device_proof` by
+/// the Secure Enclave key `se_spki` over `exporter`: `malformed` unless it
+/// is exactly `{"type":"device_proof","sig":"<standard base64>"}`,
+/// `signature` unless that key signed those bytes. The shared vector is
+/// `docs/reference/fixtures/mesh-device/device-proof.json`.
+pub fn check_proof(line: &[u8], se_spki: &[u8], exporter: &[u8]) -> Result<(), &'static str> {
+    use base64::Engine as _;
+    let proof: Proof = serde_json::from_slice(line).map_err(|_| "malformed")?;
+    if proof.r#type != "device_proof" {
+        return Err("malformed");
+    }
+    let sig = base64::engine::general_purpose::STANDARD
+        .decode(proof.sig)
+        .map_err(|_| "malformed")?;
+    let point = pu_core::identity::p256_point(se_spki).ok_or("key")?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point)
+        .verify(exporter, &sig)
+        .map_err(|_| "signature")
 }
 
 /// Devices whose proof fails (tests: the seam's place, before B2 fills it).
@@ -343,9 +459,10 @@ async fn hand_off(engine: &Arc<Engine>, line: &str) -> Option<pu_transport::Stre
     None
 }
 
-/// Serve one admitted device session in the place `reservation` holds:
-/// the hand-off, then the bytes both ways until either side ends, the
-/// session is told to close, or the device's certificate expires.
+/// Serve one admitted (and, under B2, proven) device session in the place
+/// `reservation` holds: the hand-off, then the bytes both ways until either
+/// side ends, the session is told to close, or the device's certificate
+/// expires.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve<S>(
     engine: Arc<Engine>,
@@ -359,10 +476,18 @@ pub(crate) async fn serve<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let open =
-        engine
-            .mesh_device_sessions()
-            .open(reservation, cert.clone(), guard.watch(), guard.id);
+    let from = Where {
+        since: super::unix_now(),
+        address: address.to_string(),
+        via_hub: via_hub.clone(),
+    };
+    let open = engine.mesh_device_sessions().open(
+        reservation,
+        cert.clone(),
+        guard.watch(),
+        guard.id,
+        from,
+    );
     let using = super::bridge::Using::new(engine.clone());
     let ended = serve_open(
         &engine, &mut tls, &cert, address, via_hub, &mut guard, &open,

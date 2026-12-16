@@ -120,6 +120,15 @@ pub fn check_member_name(name: &str) -> Result<(), MeshError> {
 }
 
 impl MeshJoinRequest {
+    /// B2 (ruling 34): the Secure Enclave key's DER SPKI, when the device
+    /// has one beside its TLS key.
+    pub fn se_spki(&self) -> Result<Option<Vec<u8>>, MeshError> {
+        self.se_spki_der_b64
+            .as_deref()
+            .map(|text| b64().decode(text).map_err(request_error))
+            .transpose()
+    }
+
     /// A request for the key `spki`, issued `now`.
     pub fn new(kind: MemberKind, name: &str, spki: &[u8], now: i64) -> Result<Self, MeshError> {
         check_member_name(name)?;
@@ -154,6 +163,27 @@ impl MeshJoinRequest {
             sig: b64().encode(sig),
             se_sig: None,
         })
+    }
+
+    /// B2 (ruling 34): a device request for the TLS key it was made with
+    /// and the Secure Enclave key `se_spki`, whose member ID this is.
+    pub fn with_secure_enclave(mut self, se_spki: &[u8]) -> Self {
+        self.member_id = member_id_from_spki(self.kind, se_spki);
+        self.se_spki_der_b64 = Some(b64().encode(se_spki));
+        self
+    }
+
+    /// Sign a B2 request with both keys, over the same bytes.
+    pub fn sign_b2<E: std::fmt::Display>(
+        self,
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+        se_sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<SignedJoinRequest, MeshError> {
+        let bytes = self.signed_bytes()?;
+        let se_sig = se_sign(&bytes).map_err(request_error)?;
+        let mut signed = self.sign(sign)?;
+        signed.se_sig = Some(b64().encode(se_sig));
+        Ok(signed)
     }
 }
 
