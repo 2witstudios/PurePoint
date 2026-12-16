@@ -202,7 +202,7 @@ async fn given_a_mesh_should_serve_each_other_computer_and_relay_requests_one_by
     let (code, detail) = refusal(&kill);
     assert_eq!(code, NOT_GRANTED);
     assert_eq!(detail.op.as_deref(), Some("kill"));
-    assert_eq!(detail.grant_hint, None, "B holds no root key");
+    assert_eq!(detail.grant_hint, None, "B is no admin");
     // And still the connection answers.
     assert!(matches!(
         client.send(&Request::Health).await,
