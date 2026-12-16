@@ -93,6 +93,17 @@ describe('NewWorktreeLocationDialog', () => {
     expect(screen.queryByTestId('new-worktree-location-warning')).toBeNull();
   });
 
+  it("should say a refused launch's code readably, naming the chosen computer", async () => {
+    show([{ kind: 'error', message: 'raw', code: 'SOURCE_UNAVAILABLE' }]);
+    await act(async () => {
+      fireEvent.click(screen.getByText('Create'));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('alert').textContent).toContain(
+      "studio couldn't get the starting commit",
+    );
+  });
+
   it('should label a location below protocol 24 as base is local', () => {
     show([], { options: [LOCAL, { ...STUDIO, baseIsLocal: true }] });
     expect(screen.getByRole('radio', { name: /^studio ?\(base is local\)$/ })).toBeChecked();

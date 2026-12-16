@@ -137,6 +137,7 @@ import {
   type LocationOption,
   type NewWorktreeOutcome,
   defaultLocation,
+  launchErrorMessage,
   locationKey,
   locationOptions,
   showsLocationPicker,
@@ -735,7 +736,10 @@ export class AppState implements ProjectStateOwner {
     },
   ): void {
     if (outcome.kind === 'error') {
-      if (outcome.message !== '') this.showError(outcome.message);
+      const at =
+        dialog.options.find((option) => option.key === dialog.key)?.label ?? 'That computer';
+      const shown = launchErrorMessage(outcome.code, outcome.message, at);
+      if (shown !== '') this.showError(shown);
       return;
     }
     if (outcome.kind !== 'fetchFailed') return;

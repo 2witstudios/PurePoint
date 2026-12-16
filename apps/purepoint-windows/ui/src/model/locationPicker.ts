@@ -244,4 +244,29 @@ export function withProjectLocations(
 export type NewWorktreeOutcome =
   | { readonly kind: 'created'; readonly worktreeId: string | null }
   | { readonly kind: 'fetchFailed'; readonly failure: WorktreeFetchFailed }
-  | { readonly kind: 'error'; readonly message: string };
+  | { readonly kind: 'error'; readonly message: string; readonly code?: string };
+
+/**
+ * What a refused launch at `computer` says (MESH-BRIDGE codes): readable text for the codes a
+ * new worktree can meet, else the daemon's own message.
+ */
+export function launchErrorMessage(
+  code: string | undefined,
+  message: string,
+  computer: string,
+): string {
+  switch (code) {
+    case 'SOURCE_UNAVAILABLE':
+      return `${computer} couldn't get the starting commit from the project's remote, so nothing was created. Push the branch, or choose another location.`;
+    case 'PROJECT_NOT_REGISTERED':
+      return `${computer} doesn't have this project open. Open it there, then try again.`;
+    case 'OP_IN_PROGRESS':
+      return `${computer} is still working on this request. Wait a moment, then check the sidebar.`;
+    case 'OP_UNKNOWN':
+      return `${computer} restarted while starting this, so it may or may not have started. Check the sidebar before trying again.`;
+    case 'OP_CONFLICT':
+      return `${computer} already used this request's ID for a different request. Try again.`;
+    default:
+      return message;
+  }
+}

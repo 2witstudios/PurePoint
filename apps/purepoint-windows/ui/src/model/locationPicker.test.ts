@@ -7,6 +7,7 @@ import {
   fetchFailureMessage,
   fetchFirstFlags,
   lastLocationKey,
+  launchErrorMessage,
   locationOptions,
   showsLocationPicker,
   localBaseChoiceLabel,
@@ -279,5 +280,21 @@ describe('the ProjectLocations report (MESH-PLACE)', () => {
     expect(mac?.isEnabled).toBe(true);
     expect(mac?.warning).toContain('a folder macOS protects');
     expect(applied.filter((o) => o.warning !== null).map((o) => o.label)).toEqual(['mac']);
+  });
+});
+
+describe('a refused launch (MESH-BRIDGE codes)', () => {
+  it('should say each launch code readably, and keep any other message as the daemon sent it', () => {
+    expect(launchErrorMessage('SOURCE_UNAVAILABLE', 'raw', 'studio')).toContain(
+      "studio couldn't get the starting commit",
+    );
+    expect(launchErrorMessage('PROJECT_NOT_REGISTERED', 'raw', 'studio')).toContain(
+      "studio doesn't have this project open",
+    );
+    expect(launchErrorMessage('OP_IN_PROGRESS', 'raw', 'studio')).toContain('still working');
+    expect(launchErrorMessage('OP_UNKNOWN', 'raw', 'studio')).toContain('may or may not');
+    expect(launchErrorMessage('OP_CONFLICT', 'raw', 'studio')).toContain('different request');
+    expect(launchErrorMessage('INTERNAL', 'disk full', 'studio')).toBe('disk full');
+    expect(launchErrorMessage(undefined, 'disk full', 'studio')).toBe('disk full');
   });
 });

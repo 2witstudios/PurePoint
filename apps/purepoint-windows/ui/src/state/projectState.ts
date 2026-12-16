@@ -823,7 +823,9 @@ export class ProjectState {
     }
     const failure = decodeWorktreeFetchFailed(response);
     if (failure !== null) return { kind: 'fetchFailed', failure };
-    if (response.type === 'error') return { kind: 'error', message: response.message };
+    if (response.type === 'error') {
+      return { kind: 'error', message: response.message, code: response.code };
+    }
     if (response.type !== 'spawn_result') {
       return {
         kind: 'error',
@@ -988,7 +990,9 @@ export class ProjectState {
     }
     const failure = decodeWorktreeFetchFailed(response);
     if (failure !== null) return { kind: 'fetchFailed', failure };
-    if (response.type === 'error') return { kind: 'error', message: response.message };
+    if (response.type === 'error') {
+      return { kind: 'error', message: response.message, code: response.code };
+    }
     if (response.type !== 'create_worktree_result') {
       return {
         kind: 'error',
