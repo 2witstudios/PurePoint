@@ -62,6 +62,15 @@ nonisolated struct ProjectLocationsReport: Decodable, Equatable, Sendable {
             case canSpawn = "can_spawn"
             case tccProtected = "tcc_protected"
         }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            key = try c.decode(String.self, forKey: .key)
+            state = try c.decode(String.self, forKey: .state)
+            canSpawn = try c.decode(Bool.self, forKey: .canSpawn)
+            // Left off the wire when false.
+            tccProtected = try c.decodeIfPresent(Bool.self, forKey: .tccProtected) ?? false
+        }
     }
 
     let locations: [Location]

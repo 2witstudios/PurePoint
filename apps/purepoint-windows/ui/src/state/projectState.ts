@@ -58,6 +58,7 @@ import {
 import {
   type NewWorktreeOutcome,
   fetchFirstFlags,
+  newWorktreeFlags,
   withFetchFirstFlags,
 } from '../model/locationPicker.ts';
 import {
@@ -148,6 +149,11 @@ export interface ProjectStateOwner {
    * flags go only to one that does; without an owner none are sent.
    */
   speaksProjectPlacement?(machineId: string | null): boolean;
+  /**
+   * The exact commit a new top-level worktree in checkout `projectId` starts at when that checkout
+   * is on a mesh computer (MESH-BRIDGE R2); null on this computer or an SSH one.
+   */
+  pinnedBaseCommit?(projectId: string): string | null;
   /**
    * A spawn into a new worktree whose base could not be fetched (C6): nothing was created, and
    * `retry` sends it again, with the local tip when `allowLocalBase`.
@@ -958,13 +964,28 @@ export class ProjectState {
         };
   }
 
-  /** The C6 flags for a new top-level worktree here, gated on this checkout's daemon (C7). */
+  /**
+   * The flags for a new top-level worktree here: the pinned commit on a mesh computer, else the C6
+   * flags gated on this checkout's daemon (C7).
+   */
   private fetchFlags(allowLocalBase: boolean): FetchFirstFlags {
-    return fetchFirstFlags(
-      this.identity?.remoteKey ?? null,
-      this.owner?.speaksProjectPlacement?.(this.machineId) ?? false,
-      allowLocalBase,
+    return newWorktreeFlags(
+      this.pinnedBase(),
+      fetchFirstFlags(
+        this.identity?.remoteKey ?? null,
+        this.owner?.speaksProjectPlacement?.(this.machineId) ?? false,
+        allowLocalBase,
+      ),
     );
+  }
+
+  private pinnedSwarmBase(): { base_commit?: string } {
+    const pinned = this.pinnedBase();
+    return pinned === null ? {} : { base_commit: pinned };
+  }
+
+  private pinnedBase(): string | null {
+    return this.owner?.pinnedBaseCommit?.(this.projectId) ?? null;
   }
 
   /**
@@ -1011,7 +1032,13 @@ export class ProjectState {
   }
 
   createWorktree(name: string | null, parentWorktreeId: string | null = null): void {
-    const request = { type: 'create_worktree', project_root: this.projectRoot, name } as const;
+    const pinned = parentWorktreeId === null ? this.pinnedBase() : null;
+    const request = {
+      type: 'create_worktree',
+      project_root: this.projectRoot,
+      name,
+      ...(pinned === null ? {} : { base_commit: pinned }),
+    } as const;
     this.sendDaemonRequest(this.withWorktreeParent(request, parentWorktreeId), (response) => {
       if (response.type !== 'create_worktree_result') return;
       if (this.owner?.projectState(this.projectId) != null) {
@@ -1061,6 +1088,7 @@ export class ProjectState {
             project_root: this.projectRoot,
             swarm_name: result.def.name,
             vars: {},
+            ...this.pinnedSwarmBase(),
           });
         } else {
           void runLocalSwarm(this.projectRoot, result.def.name);

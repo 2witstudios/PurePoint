@@ -236,7 +236,9 @@ nonisolated enum DaemonRequest: Encodable {
         /// A new worktree's base is fetched from the identifying remote first (C6, MESH-PROJ.5).
         fetchBase: Bool = false,
         /// After `worktreeFetchFailed`: the person chose to create from the local base (C6).
-        allowLocalBase: Bool = false)
+        allowLocalBase: Bool = false,
+        /// The exact commit a new top-level worktree starts at (MESH-BRIDGE R2): a peer's must say.
+        baseCommit: String? = nil)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
     /// What Review… can target in the agent's folder (protocol 20).
@@ -299,7 +301,7 @@ nonisolated enum DaemonRequest: Encodable {
     /// are left out when false, so an older daemon sees the request it always has.
     case createWorktree(
         projectRoot: String, name: String?, base: String? = nil, fetchBase: Bool = false,
-        allowLocalBase: Bool = false)
+        allowLocalBase: Bool = false, baseCommit: String? = nil)
     indirect case nestedWorktree(projectRoot: String, parentWorktreeId: String, request: DaemonRequest)
     case deleteWorktree(projectRoot: String, worktreeId: String, localOnly: Bool)
     case listTemplates(projectRoot: String)
@@ -318,7 +320,7 @@ nonisolated enum DaemonRequest: Encodable {
         projectRoot: String, name: String, worktreeCount: Int, worktreeTemplate: String,
         roster: [SwarmRosterEntryPayload], includeTerminal: Bool, scope: String)
     case deleteSwarmDef(projectRoot: String, name: String, scope: String)
-    case runSwarm(projectRoot: String, swarmName: String, vars: [String: String])
+    case runSwarm(projectRoot: String, swarmName: String, vars: [String: String], baseCommit: String? = nil)
     case listSchedules(projectRoot: String)
     case saveSchedule(
         projectRoot: String, name: String, enabled: Bool, recurrence: String, startAt: String,
@@ -497,7 +499,7 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(rows, forKey: .key("rows"))
         case .spawn(
             let projectRoot, let prompt, let agent, let name, let base, let root, let worktree, let command,
-            let placement, let mode, let preferChat, let fetchBase, let allowLocalBase
+            let placement, let mode, let preferChat, let fetchBase, let allowLocalBase, let baseCommit
         ):
             try container.encode("spawn", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -513,6 +515,7 @@ nonisolated enum DaemonRequest: Encodable {
             if preferChat { try container.encode(true, forKey: .key("prefer_chat")) }
             if fetchBase { try container.encode(true, forKey: .key("fetch_base")) }
             if allowLocalBase { try container.encode(true, forKey: .key("allow_local_base")) }
+            try container.encodeIfPresent(baseCommit, forKey: .key("base_commit"))
         case .conversationGet(let agentId, let limit, let beforeItemId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -648,13 +651,14 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("browser_attach", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encodeIfPresent(tabId, forKey: .key("tab_id"))
-        case .createWorktree(let projectRoot, let name, let base, let fetchBase, let allowLocalBase):
+        case .createWorktree(let projectRoot, let name, let base, let fetchBase, let allowLocalBase, let baseCommit):
             try container.encode("create_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             if let name { try container.encode(name, forKey: .key("name")) }
             if let base { try container.encode(base, forKey: .key("base")) }
             if fetchBase { try container.encode(true, forKey: .key("fetch_base")) }
             if allowLocalBase { try container.encode(true, forKey: .key("allow_local_base")) }
+            try container.encodeIfPresent(baseCommit, forKey: .key("base_commit"))
         case .nestedWorktree(let projectRoot, let parentWorktreeId, let request):
             try container.encode("nested_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -726,11 +730,12 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(name, forKey: .key("name"))
             try container.encode(scope, forKey: .key("scope"))
-        case .runSwarm(let projectRoot, let swarmName, let vars):
+        case .runSwarm(let projectRoot, let swarmName, let vars, let baseCommit):
             try container.encode("run_swarm", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(swarmName, forKey: .key("swarm_name"))
             try container.encode(vars, forKey: .key("vars"))
+            try container.encodeIfPresent(baseCommit, forKey: .key("base_commit"))
         case .listSchedules(let projectRoot):
             try container.encode("list_schedules", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))

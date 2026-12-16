@@ -149,7 +149,20 @@ export function fetchFirstFlags(
   return allowLocalBase ? { allow_local_base: true } : { fetch_base: true };
 }
 
-/** `request` with `flags` added, each only when true. */
+/**
+ * The flags for a new top-level worktree in a checkout on a mesh computer (MESH-BRIDGE R2): its
+ * daemon takes the app's connection as a peer, which must name the exact commit the worktree
+ * starts at, and with one nothing is fetched by branch, so `pinned` replaces the C6 flags.
+ * Elsewhere (`pinned` null) the C6 flags stand.
+ */
+export function newWorktreeFlags(
+  pinned: string | null,
+  fetchFirst: FetchFirstFlags,
+): FetchFirstFlags {
+  return pinned === null ? fetchFirst : { base_commit: pinned };
+}
+
+/** `request` with `flags` added, each only when set. */
 export function withFetchFirstFlags<T extends object>(
   request: T,
   flags: FetchFirstFlags,
@@ -158,6 +171,7 @@ export function withFetchFirstFlags<T extends object>(
     ...request,
     ...(flags.fetch_base === true ? { fetch_base: true } : {}),
     ...(flags.allow_local_base === true ? { allow_local_base: true } : {}),
+    ...(flags.base_commit != null ? { base_commit: flags.base_commit } : {}),
   };
 }
 
@@ -235,7 +249,7 @@ export function withProjectLocations(
       ...candidate,
       isEnabled: reason === null,
       reason,
-      warning: row.tcc_protected ? tccWarning(candidate.label) : null,
+      warning: row.tcc_protected === true ? tccWarning(candidate.label) : null,
     };
   });
 }

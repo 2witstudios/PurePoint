@@ -399,7 +399,7 @@ struct LocationPickerTests {
         {"type":"project_locations","project_root":"/Users/me/notes","project_id":"p-abcdefghijklmnop",\
         "default_location":"local","locations":[\
         {"key":"local","name":"local","state":"self","checkout":"/Users/me/notes","can_spawn":true,"tcc_protected":false},\
-        {"key":"m-attic","name":"attic","state":"unreachable","can_spawn":true,"tcc_protected":false},\
+        {"key":"m-attic","name":"attic","state":"unreachable","can_spawn":true},\
         {"key":"m-lab","name":"lab","state":"ok","checkout":"/srv/notes","can_spawn":false,"tcc_protected":false},\
         {"key":"m-mac","name":"mac","state":"ok","checkout":"/Users/me/Desktop/notes","can_spawn":true,"tcc_protected":true}]}
         """
@@ -467,5 +467,42 @@ struct LocationPickerTests {
         #expect(say("OP_UNKNOWN").contains("may or may not"))
         #expect(say("OP_CONFLICT").contains("different request"))
         #expect(say("INTERNAL") == "raw")
+    }
+
+    // MARK: - Pinned base (MESH-BRIDGE R2)
+
+    @Test func givenAMeshComputerShouldPinItsNewWorktreeToThisComputersHeadWithNoC6Flags() throws {
+        let localHead = "1111111111111111111111111111111111111111"
+        let local = checkout(
+            "/Users/me/notes",
+            identity: ProjectIdentity(
+                projectId: "p-abcdefghijklmnop", remoteKey: "github.com/me/notes",
+                remoteURL: "git@github.com:me/notes.git", defaultBranch: "main", currentBranch: "main",
+                head: localHead))
+        let studio = machine(
+            "studio", projects: [checkout("/srv/notes", machine: UUID(), identity: notes)], meshMemberId: "m-studio")
+        let app = app([local], machines: [studio])
+        let studioCheckout = try #require(studio.projects.first)
+        #expect(app.pinnedBaseCommit(at: studioCheckout) == localHead)
+        #expect(app.pinnedBaseCommit(at: local) == nil)
+
+        #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
+        let model = try #require(app.newWorktree)
+        model.choose(studioCheckout.projectId)
+        var fetches: [WorktreeFetch] = []
+        app.confirmNewWorktree(model) { _, _, fetch in fetches.append(fetch) }
+        #expect(fetches.first?.baseCommit == localHead)
+        #expect(fetches.first?.fetchBase == false)
+        #expect(fetches.first?.allowLocalBase == false)
+
+        let create = try json(DaemonRequest.createWorktree(projectRoot: "/srv/notes", name: nil, baseCommit: localHead))
+        #expect(create == (try json(#"{"type":"create_worktree","project_root":"/srv/notes","base_commit":"1111111111111111111111111111111111111111"}"#)))
+        let swarm = try json(DaemonRequest.runSwarm(projectRoot: "/srv/notes", swarmName: "s", vars: [:], baseCommit: localHead))
+        #expect(swarm["base_commit"] as? String == localHead)
+    }
+
+    @Test func givenAnSSHComputerShouldPinNothing() throws {
+        let (app, _, studio, _) = threeLocations()
+        #expect(app.pinnedBaseCommit(at: try #require(studio.projects.first)) == nil)
     }
 }

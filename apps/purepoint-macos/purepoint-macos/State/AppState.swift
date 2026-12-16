@@ -820,6 +820,20 @@ final class AppState {
         return computers.filter(\.isReachable)
     }
 
+    /// The exact commit a new top-level worktree at `checkout` starts at when the checkout is on a
+    /// mesh computer (MESH-BRIDGE R2): that daemon takes the app as a peer, which must pin it. As
+    /// `pu spawn --at` does, it is this computer's checkout's HEAD, else (no checkout here) that
+    /// checkout's own HEAD. Nil on this computer or an SSH one, or with no HEAD to name.
+    func pinnedBaseCommit(at checkout: ProjectState) -> String? {
+        let group = projectGroup(containing: checkout)
+        let location = group?.checkouts.first { $0.project === checkout }?.location
+        guard let machineId = location.map(\.machineId) ?? checkout.endpoint.machineId,
+            machines.first(where: { $0.machine.id == machineId })?.machine.isMesh == true
+        else { return nil }
+        let here = group?.checkouts.first { $0.location.isLocal }?.project
+        return here?.identity?.head ?? checkout.identity?.head
+    }
+
     /// Whether a new worktree at `checkout` fetches its base first: it has a remote and its own
     /// daemon speaks protocol 24 (C6, C7).
     func fetchesBase(at checkout: ProjectState) -> Bool {
@@ -1054,9 +1068,11 @@ final class AppState {
         guard let option = model.selected, let checkout = projectState(forId: option.checkoutId) else { return }
         lastLocations.save(option.locationId, projectId: model.projectId)
         model.beginCreate()
+        let pinned = pinnedBaseCommit(at: checkout)
         let fetch = WorktreeFetch(
-            fetchBase: !allowLocalBase && fetchesBase(at: checkout),
-            allowLocalBase: allowLocalBase
+            fetchBase: pinned == nil && !allowLocalBase && fetchesBase(at: checkout),
+            allowLocalBase: pinned == nil && allowLocalBase,
+            baseCommit: pinned
         ) { [weak self, weak model] result in
             guard let self, let model else { return }
             switch result {

@@ -7,6 +7,7 @@ import {
   fetchFailureMessage,
   fetchFirstFlags,
   lastLocationKey,
+  newWorktreeFlags,
   launchErrorMessage,
   locationOptions,
   showsLocationPicker,
@@ -251,7 +252,7 @@ describe('the ProjectLocations report (MESH-PLACE)', () => {
     default_location: 'local',
     locations: [
       row('local', 'self', true),
-      row('m-attic', 'unreachable', true),
+      { key: 'm-attic', name: 'attic', state: 'unreachable', checkout: null, can_spawn: true },
       row('m-lab', 'ok', false),
       row('m-mac', 'ok', true, true),
     ],
@@ -296,5 +297,18 @@ describe('a refused launch (MESH-BRIDGE codes)', () => {
     expect(launchErrorMessage('OP_CONFLICT', 'raw', 'studio')).toContain('different request');
     expect(launchErrorMessage('INTERNAL', 'disk full', 'studio')).toBe('disk full');
     expect(launchErrorMessage(undefined, 'disk full', 'studio')).toBe('disk full');
+  });
+});
+
+describe('a new worktree on a mesh computer (MESH-BRIDGE R2)', () => {
+  it('should send the pinned commit alone, and the C6 flags where nothing is pinned', () => {
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    expect(withFetchFirstFlags(CREATE, newWorktreeFlags(sha, { fetch_base: true }))).toEqual({
+      ...CREATE,
+      base_commit: sha,
+    });
+    expect(withFetchFirstFlags(CREATE, newWorktreeFlags(null, { fetch_base: true }))).toEqual(
+      JSON.parse(CREATE_FIXTURE),
+    );
   });
 });

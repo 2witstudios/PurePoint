@@ -1337,6 +1337,24 @@ export class AppState implements ProjectStateOwner {
   }
 
   /** The protocol that computer's daemon reported; null while unknown or for a gone machine. */
+  /**
+   * The exact commit a new top-level worktree in checkout `projectId` starts at, when the checkout
+   * is on a mesh computer (MESH-BRIDGE R2): that daemon takes the app as a peer, which must pin it.
+   * As `pu spawn --at` does, it is this computer's checkout's HEAD, else (no checkout here) that
+   * checkout's own HEAD. Null on this computer or an SSH one, or with no HEAD to name.
+   */
+  pinnedBaseCommit(projectId: string): string | null {
+    const project = this.projectState(projectId);
+    if (project?.machineId == null) return null;
+    const machine = this.machines.find((candidate) => candidate.machine.id === project.machineId);
+    if (machine?.machine.kind !== 'mesh') return null;
+    const here = this.groupContaining(projectId)?.checkouts.find((checkout) =>
+      isLocalLocation(checkout.location),
+    );
+    const local = here === undefined ? null : this.projectState(here.project.projectId);
+    return local?.identity?.head ?? project.identity?.head ?? null;
+  }
+
   /** Whether the daemon at `machineId` (null: this computer) speaks protocol 24 (C7). */
   speaksProjectPlacement(machineId: string | null): boolean {
     return speaksProjectPlacement(this.computerProtocol(machineId));

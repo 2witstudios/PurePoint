@@ -81,7 +81,7 @@ export type CancelCloneRequest = Extract<Request, { type: 'cancel_clone' }>;
 /** C6: fetch the base from the identifying remote first; or, explicitly, use the local tip. */
 export type FetchFirstFlags = Pick<
   Extract<Request, { type: 'create_worktree' }>,
-  'fetch_base' | 'allow_local_base'
+  'fetch_base' | 'allow_local_base' | 'base_commit'
 >;
 
 /** The base branch could not be fetched, so nothing was created (C6). */
