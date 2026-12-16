@@ -4,7 +4,7 @@ module_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 task_dir=$(mktemp -d /tmp/pi-mobile-agent-control-XXXXXX)
 trap 'rm -rf "$task_dir"' EXIT HUP INT TERM
 swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors -D PHONE_CONTROL_CHECKS \
-  "$module_root/PurePoint/ChatDomain.swift" "$module_root/../shared/AgentControl/BridgeWire.swift" "$module_root/../shared/AgentControl/AgentControlDomain.swift" \
+  "$module_root/PurePoint/ChatDomain.swift" "$module_root/../shared/AgentControl/BridgeWire.swift" "$module_root/../shared/AgentControl/AgentControlDomain.swift" "$module_root/../purepoint-macos/purepoint-macos/Models/AgentSignalSnapshot.swift" \
   "$module_root/../shared/AgentControl/AgentControlModel.swift" "$module_root/../shared/AgentControl/PhoneConversation.swift" \
   "$module_root/../shared/AgentChat/AgentConversationControls.swift" "$module_root/../shared/AgentChat/AgentChatReviewModel.swift" \
   "$module_root/../purepoint-macos/purepoint-macos/Models/Conversation.swift" \

@@ -36,6 +36,7 @@
 		BB11223344556677889900A6 /* ChatRegexHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A6 /* ChatRegexHighlighter.swift */; };
 		BB11223344556677889900A9 /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A9 /* Conversation.swift */; };
 		CC0700000000000000000002 /* MeshErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0700000000000000000001 /* MeshErrors.swift */; };
+		CC0710000000000000000002 /* AgentSignalSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0710000000000000000001 /* AgentSignalSnapshot.swift */; };
 		CC0700000000000000000004 /* MeshErrorsFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0700000000000000000003 /* MeshErrorsFixtureTests.swift */; };
 		BB11223344556677889900A8 /* AgentChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A8 /* AgentChatTests.swift */; };
 		C3A2B0C1000000000000F041 /* AgentChatTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */; };
@@ -167,6 +168,7 @@
 		C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptTests.swift; path = ../shared/AgentChat/AgentChatTranscriptTests.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000901 /* AgentChatControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatControlsTests.swift; path = ../shared/AgentChat/AgentChatControlsTests.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A9 /* Conversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Conversation.swift; path = "../purepoint-macos/purepoint-macos/Models/Conversation.swift"; sourceTree = SOURCE_ROOT; };
+		CC0710000000000000000001 /* AgentSignalSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentSignalSnapshot.swift; path = "../purepoint-macos/purepoint-macos/Models/AgentSignalSnapshot.swift"; sourceTree = SOURCE_ROOT; };
 		CC0700000000000000000001 /* MeshErrors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshErrors.swift; path = "../purepoint-macos/purepoint-macos/Models/MeshErrors.swift"; sourceTree = SOURCE_ROOT; };
 		CC0700000000000000000003 /* MeshErrorsFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshErrorsFixtureTests.swift; sourceTree = "<group>"; };
 		1A15C1FE727B85D6A19B0C9E /* SetupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupViews.swift; sourceTree = "<group>"; };
@@ -308,6 +310,7 @@
 				C3B600000000000000000901 /* AgentChatControlsTests.swift */,
 				AA11223344556677889900A9 /* Conversation.swift */,
 				CC0700000000000000000001 /* MeshErrors.swift */,
+				CC0710000000000000000001 /* AgentSignalSnapshot.swift */,
 			);
 			name = AgentChat;
 			sourceTree = "<group>";
@@ -596,6 +599,7 @@
 				BB11223344556677889900A6 /* ChatRegexHighlighter.swift in Sources */,
 				BB11223344556677889900A9 /* Conversation.swift in Sources */,
 				CC0700000000000000000002 /* MeshErrors.swift in Sources */,
+				CC0710000000000000000002 /* AgentSignalSnapshot.swift in Sources */,
 				BB1122334455667788990001 /* ChatMarkdownView.swift in Sources */,
 				BB1122334455667788990002 /* ChatBubble.swift in Sources */,
 				BB1122334455667788990000 /* ChatMarkdown.swift in Sources */,
