@@ -517,25 +517,31 @@ fn given_mesh_join_for_a_device_should_refuse_the_grant() {
 /// nothing for it.
 #[test]
 fn given_a_signed_group_operation_limited_to_projects_should_allow_nothing() {
-    let mut policy = policy();
-    policy.grants.push(Grant {
-        from: "m-two".into(),
-        to: "m-admin".into(),
-        ops: vec![OP_MACHINE_HOME.into(), "spawn".into()],
-        projects: Some(vec!["p-one".into()]),
-        expires_at: None,
-    });
-    let two = peer("m-two", MemberKind::Computer, "02");
-    let local = LocalRestrictions::default();
-    for scope in [ProjectScope::None, ProjectScope::Id("p-one")] {
-        assert_eq!(
-            authorize(&policy, &local, &two, "m-admin", OP_MACHINE_HOME, scope, 0),
-            Decision::NotGranted
-        );
+    // `point_guard` among them (P5b review #1): a grant limited to projects
+    // never opens this computer's Point Guard chat.
+    assert!(GROUP_OPS.contains(&OP_POINT_GUARD));
+    for group in GROUP_OPS {
+        let mut policy = policy();
+        policy.grants.push(Grant {
+            from: "m-two".into(),
+            to: "m-admin".into(),
+            ops: vec![group.to_string(), "spawn".into()],
+            projects: Some(vec!["p-one".into()]),
+            expires_at: None,
+        });
+        let two = peer("m-two", MemberKind::Computer, "02");
+        let local = LocalRestrictions::default();
+        for scope in [ProjectScope::None, ProjectScope::Id("p-one")] {
+            assert_eq!(
+                authorize(&policy, &local, &two, "m-admin", group, scope, 0),
+                Decision::NotGranted,
+                "{group}"
+            );
+        }
+        let shown = effective_grants(&policy, &two, "m-admin", 0).unwrap();
+        assert!(!shown.iter().any(|g| g.op == *group), "{shown:?}");
+        assert!(shown.iter().any(|g| g.op == "spawn"), "{shown:?}");
     }
-    let shown = effective_grants(&policy, &two, "m-admin", 0).unwrap();
-    assert!(!shown.iter().any(|g| g.op == OP_MACHINE_HOME), "{shown:?}");
-    assert!(shown.iter().any(|g| g.op == "spawn"), "{shown:?}");
 }
 
 /// Review #3 on #545: what `effective_grants` shows a member is exactly

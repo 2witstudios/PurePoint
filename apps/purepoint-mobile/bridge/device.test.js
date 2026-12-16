@@ -246,13 +246,17 @@ test("a device's grants are asked on one bound connection, for any project; an e
     assert.deepEqual(
       daemon.connections[0].slice(1).map((l) => [l.type, l.op, l.any_project]),
       [
-        "input",
-        "attach",
-        "create_worktree",
-        "point_guard",
-        "machine_home",
-        "push_register",
-      ].map((op) => ["check_grant", op, true]),
+        ["input", true],
+        ["attach", true],
+        ["create_worktree", true],
+        ["machine_home", undefined],
+        ["push_register", undefined],
+        // Point Guard chat: each on no project, never for any project.
+        ["point_guard", undefined],
+        ["input", undefined],
+        ["attach", undefined],
+        ["create_worktree", undefined],
+      ].map(([op, any]) => ["check_grant", op, any]),
     );
     assert.deepEqual(
       await deviceGrants({ path: daemon.socket, bind: "f".repeat(32) }),
@@ -376,6 +380,58 @@ function fakeController() {
   };
   return controller;
 }
+
+test("Point Guard chat follows grants for the whole computer: Manage on one project is no chat, View on the computer reads it", async () => {
+  const dir = tempDir();
+  const project = "p-aaaaaaaaaaaaaaaa";
+  const grants = [];
+  const daemon = await fakeDaemon(dir, { grants });
+  const ask = () => deviceGrants({ path: daemon.socket, bind: SESSION });
+  try {
+    // Manage limited to one project: its terminals and management there,
+    // but `point_guard` (a group op, so granted unscoped beside it) opens
+    // no chat, since the chat acts across every project.
+    grants.push(
+      "point_guard",
+      ...["attach", "input", "create_worktree"].map((op) => `${op}@${project}`),
+    );
+    const scoped = await ask();
+    assert.equal(scoped.permission, "control");
+    assert.equal(scoped.management, true);
+    assert.equal(scoped.chat, "off");
+
+    // Each part granted in a different project is no chat either.
+    grants.splice(
+      0,
+      grants.length,
+      "point_guard",
+      "attach@p-aaaaaaaaaaaaaaaa",
+      "input@p-bbbbbbbbbbbbbbbb",
+      "create_worktree@p-cccccccccccccccc",
+    );
+    assert.equal((await ask()).chat, "off");
+
+    // View for the whole computer reads it; Manage for it sends.
+    grants.splice(0, grants.length, ...VIEW, "point_guard");
+    assert.equal((await ask()).chat, "read");
+    grants.push("input", "create_worktree");
+    assert.equal((await ask()).chat, "send");
+    // Sending's parts must be the computer's too.
+    grants.splice(
+      0,
+      grants.length,
+      ...VIEW,
+      "point_guard",
+      `input@${project}`,
+      `create_worktree@${project}`,
+    );
+    const mixed = await ask();
+    assert.equal(mixed.permission, "control");
+    assert.equal(mixed.chat, "read");
+  } finally {
+    await daemon.close();
+  }
+});
 
 test("a device reads Point Guard chat with point_guard and View, sends only with Control and management, and hears the controller's snapshots only while it may read", async () => {
   const grants = [...VIEW, "point_guard"];

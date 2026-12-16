@@ -141,6 +141,68 @@ async fn given_a_bound_connection_should_check_the_devices_grants() {
     assert_eq!(detail.project_id.as_deref(), Some("p-elsewhere"));
 }
 
+/// P5b review #1: Point Guard chat acts across every project, so the bridge
+/// asks its parts on no project. Manage limited to one project (its group
+/// ops unscoped beside it, as `pu mesh grant --preset` splits them) answers
+/// those for any project only: `point_guard` alone opens nothing. View for
+/// the whole computer answers `point_guard` and `attach` on no project.
+#[tokio::test(flavor = "current_thread")]
+async fn given_manage_on_one_project_should_grant_chats_parts_only_in_that_project() {
+    use pu_core::mesh::policy::{GROUP_OPS, presets};
+    let project = "p-aaaaaaaaaaaaaaaa";
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Arc::new(Engine::new().with_push_dir(mesh.home.join("push")));
+    mesh.install(&engine);
+    let device = mesh.member(MemberKind::Device, "phone", &[]);
+    let manage = presets::ops("manage").unwrap();
+    let (groups, rest): (Vec<&str>, Vec<&str>) = manage
+        .iter()
+        .map(String::as_str)
+        .partition(|op| GROUP_OPS.contains(op));
+    assert!(groups.contains(&"point_guard"), "{groups:?}");
+    mesh.grant(&device, &rest, Some(vec![project.into()]));
+    mesh.grant(&device, &groups, None);
+    let viewer = mesh.member(MemberKind::Device, "tablet", presets::VIEW);
+
+    let check = |op: &str, any_project: bool| Request::CheckGrant {
+        op: op.into(),
+        project_id: None,
+        any_project,
+    };
+    for (who, expect) in [
+        // [point_guard, attach, input, create_worktree] on no project, then
+        // attach for any project.
+        (device, [true, false, false, false, true]),
+        (viewer, [true, true, false, false, true]),
+    ] {
+        let Principal::Peer(peer) = who else {
+            unreachable!()
+        };
+        let (_close, closed) = watch::channel(None);
+        let open = engine
+            .mesh_device_sessions()
+            .open_now(peer.cert, closed, 7, here());
+        let mut client = connect(&engine).await;
+        let bound = client
+            .call(&Request::BindDeviceSession {
+                session: open.id.clone(),
+            })
+            .await;
+        assert!(matches!(bound, Response::Ok), "{bound:?}");
+        let mut answers = Vec::new();
+        for request in [
+            check("point_guard", false),
+            check("attach", false),
+            check("input", false),
+            check("create_worktree", false),
+            check("attach", true),
+        ] {
+            answers.push(matches!(client.call(&request).await, Response::Ok));
+        }
+        assert_eq!(answers, expect);
+    }
+}
+
 /// R20: every request on a bound connection is the device's, checked as a
 /// peer's: an admin request (binding again among them) is `not_granted`.
 #[tokio::test(flavor = "current_thread")]

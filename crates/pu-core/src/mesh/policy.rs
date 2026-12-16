@@ -41,7 +41,9 @@ pub const DEFAULT_READS: &[&str] = &[
 /// computer may tell an admin of a device join it holds, which only adds
 /// to the admin's list of pending joins. So are the hub-side project
 /// settings (MESH-PROJ.6): any roster computer reads the hub's document and
-/// forwards its clients' changes, and the hub pushes it to each one.
+/// the hub pushes it to each one. Changing it
+/// (`mesh_project_settings_update`) is an admin's only (P5b review #3):
+/// the document is everyone's project order and New-worktree default.
 pub const BASELINE_READS: &[&str] = &[
     "health",
     "inventory",
@@ -49,7 +51,6 @@ pub const BASELINE_READS: &[&str] = &[
     "agent_health",
     "mesh_join_announce",
     "mesh_project_settings_get",
-    "mesh_project_settings_update",
     "mesh_project_settings_push",
 ];
 
@@ -69,7 +70,10 @@ pub const OP_PUSH_REGISTER: &str = "push_register";
 /// `point_guard`: this computer's Point Guard chat, served by its bridge (no
 /// daemon request names it; the bridge asks with `CheckGrant`). Reading
 /// needs it and View; sending needs it with Control and `create_worktree`,
-/// since Point Guard holds a shell and the `pu` CLI.
+/// since Point Guard holds a shell and the `pu` CLI. A group operation:
+/// Point Guard acts as this computer's owner across every project, so the
+/// bridge asks for each of those on no project, and a grant limited to
+/// projects never opens the chat.
 pub const OP_POINT_GUARD: &str = "point_guard";
 /// `mesh_join`: an admin claiming and deciding a device join another
 /// computer holds (`MeshJoinClaim`, `MeshJoinDeliver`; Rev 2.8.5 ruling
@@ -77,7 +81,13 @@ pub const OP_POINT_GUARD: &str = "point_guard";
 pub const OP_MESH_JOIN: &str = "mesh_join";
 /// The group operations: each acts on the computer, not inside a project,
 /// so a grant naming one is never limited to projects.
-pub const GROUP_OPS: &[&str] = &[OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER, OP_MESH_JOIN];
+pub const GROUP_OPS: &[&str] = &[
+    OP_PROJECTS,
+    OP_MACHINE_HOME,
+    OP_PUSH_REGISTER,
+    OP_MESH_JOIN,
+    OP_POINT_GUARD,
+];
 
 /// The presets an admin grants from Devices (C42): each expands into named
 /// operations in the signed policy, so no preset name is on the wire.

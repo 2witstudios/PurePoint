@@ -69,6 +69,10 @@ export const ENVELOPE = Object.freeze({
  * `mesh_policy_get` whatever the grants (an error when `policy` is false).
  * Records every connection's lines.
  *
+ * A grant is an op, for the whole computer, or `op@p-…`, limited to that
+ * project: `check_grant` finds it only when asked for any project, and it
+ * serves no request.
+ *
  * `grants` is read on every request: a test changes a device's grants by
  * mutating the array it passed. `revoke()` is the daemon revoking the
  * device: its session closes, so every bound connection ends and a new bind
@@ -135,7 +139,9 @@ export async function fakeDaemon(
           reply = { type: "error", code: "PEER_BUSY", message: "busy" };
         else if (request.type === "check_grant")
           reply =
-            request.any_project === true && grants.includes(request.op)
+            grants.includes(request.op) ||
+            (request.any_project === true &&
+              grants.some((g) => g.startsWith(`${request.op}@`)))
               ? { type: "ok" }
               : refused;
         else if (!grants.includes(request.type)) reply = refused;

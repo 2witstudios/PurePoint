@@ -422,8 +422,9 @@ request_classes! {
         // Rev 2.8.5 ruling 23): a baseline op between roster computers.
         MeshJoinAnnounce,
         // The hub-side project settings between roster computers
-        // (MESH-PROJ.6): a baseline op; the handler takes them from a
-        // computer only, and a push from the hub only.
+        // (MESH-PROJ.6): reading and the hub's push are baseline ops, a
+        // change an admin's only (P5b review #3); the handler takes them
+        // from a computer only, and a push from the hub only.
         MeshProjectSettingsGet,
         MeshProjectSettingsUpdate,
         MeshProjectSettingsPush,

@@ -590,7 +590,7 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     assert!(said.contains("granted without --projects"), "{said}");
     let policy = a.send(json!({"type": "mesh_policy_get"})).await;
     let grants = policy["envelope"]["policy"]["grants"].as_array().unwrap();
-    let groups = ["projects", "machine_home", "push_register"];
+    let groups = ["projects", "machine_home", "push_register", "point_guard"];
     let has = |grant: &serde_json::Value, op: &str| {
         grant["ops"].as_array().unwrap().iter().any(|o| o == op)
     };
