@@ -20,6 +20,7 @@ import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { JoinBundle } from './JoinBundle';
+import type { MeshDeviceAccess } from './MeshDeviceAccess';
 import type { MeshHubStatus } from './MeshHubStatus';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
@@ -427,6 +428,11 @@ export type Response =
        * being retried (`MeshStatus` only, C41); left out when none.
        */
       unbound_machine_sockets?: Array<UnboundMachineSocket>;
+      /**
+       * Whether phones and tablets can connect here (`MeshStatus` only,
+       * C45, ruling 26).
+       */
+      devices?: MeshDeviceAccess;
     }
   | { type: 'mesh_device_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_device_pending_result'; pending: Array<PendingDevice> }

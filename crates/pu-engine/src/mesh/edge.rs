@@ -182,6 +182,7 @@ pub fn server_config(
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(ClientVerifier {
             trust: trust.clone(),
+            kind: pu_core::mesh::root::MemberKind::Computer,
         }))
         .with_cert_resolver(Arc::new(OwnName {
             name: super::server_name(&me.member_id),
@@ -195,6 +196,36 @@ pub fn server_config(
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.max_early_data_size = 0;
+    config.enable_secret_extraction = false;
+    if let Some(log) = key_log() {
+        config.key_log = log;
+    }
+    Ok(config)
+}
+
+/// `pu-device/1`'s TLS configuration (C45): as the listener's, for a
+/// device certificate only (ruling 21), and offering only `pu-device/1`.
+pub fn device_config(
+    trust: &Trust,
+    me: &Credentials,
+    clock: Arc<dyn TimeProvider>,
+) -> Result<rustls::ServerConfig, Error> {
+    let mut config = rustls::ServerConfig::builder_with_details(provider(), clock)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(Arc::new(ClientVerifier {
+            trust: trust.clone(),
+            kind: pu_core::mesh::root::MemberKind::Device,
+        }))
+        .with_cert_resolver(Arc::new(OwnName {
+            name: super::server_name(&me.member_id),
+            key: me.certified_key(),
+        }));
+    config.alpn_protocols = vec![super::ALPN_DEVICE.to_vec()];
+    config.send_tls13_tickets = 0;
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.max_early_data_size = 0;
+    // B2 (ruling 20) signs the TLS exporter: the device config alone may
+    // export keying material, never a secret.
     config.enable_secret_extraction = false;
     if let Some(log) = key_log() {
         config.key_log = log;
@@ -540,6 +571,8 @@ impl Listener {
         config: ListenConfig,
         advertising: Option<Advertising>,
     ) -> Self {
+        // Bridges park at the hand-off socket while the edge listens (C45).
+        engine.mesh_bridge().listen(&engine);
         let listening = Arc::new(std::sync::Mutex::new(Vec::new()));
         let shared = Arc::new(Accepting {
             engine,
@@ -1001,7 +1034,14 @@ async fn serve_tls<S>(
     // new mesh.
     let pre_handshake = engine.mesh_sessions().ticket("");
     // Read once and kept until the mesh state changes (review #3).
-    let Ok((identity, config, enrol)) = engine.mesh_edge_configs() else {
+    let Ok(crate::mesh::EdgeState {
+        identity,
+        server: config,
+        enrol,
+        device,
+        ..
+    }) = engine.mesh_edge_state()
+    else {
         return;
     };
     // The client's first message picks the configuration: `pu-enroll/1`
@@ -1065,6 +1105,19 @@ async fn serve_tls<S>(
         super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot), hint).await;
         return;
     }
+    // `pu-device/1` alone, with the bridge able to run here (ruling 26),
+    // takes the device configuration, whose verifier takes only a device
+    // certificate (ruling 21). Without the bridge the member configuration
+    // answers `no_application_protocol`, as for any ALPN it doesn't offer.
+    let config = {
+        let hello = start.client_hello();
+        let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
+        if offered == [super::ALPN_DEVICE] && engine.mesh_bridge().available().is_ok() {
+            device
+        } else {
+            config
+        }
+    };
     // Steps 2 and 3: the handshake, with the chain and binding checked by
     // the verifier, within the deadline.
     let tls = match tokio::time::timeout_at(deadline, start.into_stream(config)).await {
@@ -1109,8 +1162,22 @@ async fn serve_tls<S>(
             super::ingress::field(outcome)
         ));
     };
+    if tls.get_ref().1.alpn_protocol() == Some(super::ALPN_DEVICE) {
+        serve_device(
+            &shared,
+            tls,
+            cert,
+            address,
+            origin,
+            handshake,
+            pre_handshake,
+            audit,
+        )
+        .await;
+        return;
+    }
     // C21: nothing falls back to a default protocol, and `pu-peer/1` is
-    // between computers (a device waits for `pu-device/1`, MESH-PHONE).
+    // between computers (a device speaks `pu-device/1`, above).
     let link = tls.get_ref().1.alpn_protocol() == Some(super::ALPN_HUB);
     if !link && tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
         audit("-", "error:alpn");
@@ -1191,6 +1258,7 @@ async fn serve_tls<S>(
     let caps = super::sessions::Caps {
         global: Some(shared.limits.sessions),
         per_member: Some(shared.limits.member_sessions),
+        pool: super::sessions::Pool::Computers,
     };
     let registered = if shared.per_member.allow(&member) {
         engine.mesh_sessions().register(
@@ -1240,6 +1308,126 @@ async fn serve_tls<S>(
         Err(super::sessions::Full::Global { .. }) => audit("-", "error:PEER_BUSY:sessions"),
         Err(super::sessions::Full::Closed { code }) => audit("-", &format!("error:{code}")),
     }
+}
+
+/// C45 after the handshake: a device is admitted as a peer is (step 4),
+/// registered beside the computers with its own caps (step 5), then served
+/// by the bridge ([`super::device::serve`]).
+#[allow(clippy::too_many_arguments)]
+async fn serve_device<S>(
+    shared: &Accepting,
+    tls: S,
+    cert: pu_core::mesh::root::MemberCert,
+    address: SocketAddr,
+    origin: Origin,
+    handshake: tokio::sync::OwnedSemaphorePermit,
+    pre_handshake: super::sessions::Ticket,
+    audit: impl Fn(&str, &str) + Send + Sync,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    let engine = &shared.engine;
+    let member = cert.member_id.clone();
+    // The verifier took only a device certificate; this holds it anyway.
+    if cert.kind != pu_core::mesh::root::MemberKind::Device {
+        audit("-", "error:not_a_device");
+        return;
+    }
+    let mut tls = tls;
+    // B2's proof comes first: nothing is admitted, registered, audited
+    // open or handed off for a device that hasn't given it.
+    if let Err(why) = super::device::device_proof(&mut tls, &cert).await {
+        audit("-", &format!("error:proof:{why}"));
+        return;
+    }
+    let ticket = engine
+        .mesh_sessions()
+        .ticket(&member)
+        .with_all(pre_handshake);
+    if let Err(refusal) = engine.admit_peer(&cert) {
+        let code = match *refusal {
+            pu_core::protocol::Response::Error { code, .. } => code,
+            _ => "refused".into(),
+        };
+        audit("-", &format!("error:{code}"));
+        return;
+    }
+    // The device's place, checked and held at once (its own pool, C48).
+    let reservation = match engine.mesh_device_sessions().reserve(&member) {
+        Ok(reservation) => reservation,
+        Err(full) => {
+            drop(handshake);
+            audit("-", &format!("error:PEER_BUSY:{}", full.as_str()));
+            return;
+        }
+    };
+    let caps = super::sessions::Caps {
+        global: None,
+        per_member: None,
+        pool: super::sessions::Pool::Devices,
+    };
+    let registered = if shared.per_member.allow(&member) {
+        engine.mesh_sessions().register(
+            &member,
+            super::sessions::Direction::Inbound,
+            &address.to_string(),
+            super::unix_now(),
+            caps,
+            ticket,
+        )
+    } else {
+        Err(super::sessions::Full::Member {
+            limit: super::device::SESSIONS_PER_DEVICE,
+        })
+    };
+    drop(handshake);
+    let guard = match registered {
+        Ok(guard) => guard,
+        Err(super::sessions::Full::Closed { code }) => {
+            audit("-", &format!("error:{code}"));
+            return;
+        }
+        Err(_) => {
+            audit("-", "error:PEER_BUSY");
+            return;
+        }
+    };
+    let via_hub = match origin {
+        Origin::Hub { hub } => {
+            engine
+                .mesh_sessions()
+                .set_route(guard.id, super::sessions::RouteKind::Hub);
+            Some(hub)
+        }
+        Origin::Direct => None,
+    };
+    let session = guard.id.to_string();
+    audit(&session, "ok");
+    let via = via_hub
+        .as_deref()
+        .map(|hub| format!(" via_hub={}", super::ingress::field(hub)))
+        .unwrap_or_default();
+    let closed = |outcome: &str| {
+        engine.mesh_audit(format!(
+            "session={} event=close peer={} address={} alpn={} outcome={}{via}",
+            super::ingress::field(&session),
+            super::ingress::field(&member),
+            super::ingress::field(&address.to_string()),
+            super::ingress::field("pu-device/1"),
+            super::ingress::field(outcome)
+        ));
+    };
+    super::device::serve(
+        engine.clone(),
+        tls,
+        cert,
+        address,
+        via_hub.clone(),
+        guard,
+        reservation,
+        closed,
+    )
+    .await;
 }
 
 #[cfg(test)]

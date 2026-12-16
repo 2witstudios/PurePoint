@@ -30,7 +30,10 @@ pub struct Ingress {
 }
 
 impl Ingress {
-    pub fn new(engine: Arc<Engine>, principal: Principal, session: u64) -> Self {
+    pub fn new(engine: Arc<Engine>, mut principal: Principal, session: u64) -> Self {
+        if let Principal::Peer(peer) = &mut principal {
+            peer.session = session;
+        }
         Self {
             engine,
             principal,
@@ -104,6 +107,61 @@ impl Ingress {
             Principal::Peer(peer) => peer.member_id(),
             Principal::Local => "local",
         }
+    }
+}
+
+/// The audit line of one request `principal` made outside a peer channel:
+/// a device's on a bound connection (C45), or a frame refused inside an
+/// open stream (MESH-ISSUE.56). Nothing for a local principal.
+pub(crate) fn audit_request(
+    engine: &Engine,
+    principal: &Principal,
+    request: Option<&pu_core::protocol::Request>,
+    outcome: &str,
+    ms: u128,
+) {
+    let Principal::Peer(peer) = principal else {
+        return;
+    };
+    let op = request.map_or_else(|| "-".into(), operation_name);
+    let project = match &peer.project {
+        Some(crate::principal::ResolvedProject::Id(id)) => id.as_str(),
+        _ => "-",
+    };
+    let agent = request
+        .and_then(|request| serde_json::to_value(request).ok())
+        .and_then(|value| value["agent_id"].as_str().map(str::to_string));
+    let line = request_line(&RequestAudit {
+        peer: peer.member_id(),
+        session: peer.session,
+        op: &op,
+        project,
+        agent: agent
+            .as_deref()
+            .filter(|id| valid_agent_id(id))
+            .unwrap_or("-"),
+        policy: engine.mesh_policy_version(),
+        outcome,
+        ms,
+        roster: engine.roster_of(&peer.cert),
+        cwd: None,
+    });
+    engine.mesh_audit(line);
+}
+
+/// The audit outcome of a response: [`outcome`] for one already parsed.
+pub(crate) fn outcome_of(response: &pu_core::protocol::Response) -> String {
+    match response {
+        pu_core::protocol::Response::Error { code, .. } if code == NOT_GRANTED => {
+            NOT_GRANTED.into()
+        }
+        pu_core::protocol::Response::Error { code, .. }
+            if code == crate::engine_state::codes::REVOKED =>
+        {
+            code.clone()
+        }
+        pu_core::protocol::Response::Error { code, .. } => format!("error:{code}"),
+        _ => "ok".into(),
     }
 }
 
