@@ -884,8 +884,11 @@ fn given_the_shared_device_proof_vector_should_check_its_proofs_as_it_says() {
     assert_eq!(b2.se_spki.as_deref(), Some(se_spki.as_slice()));
     for row in fixture["refused"].as_array().unwrap() {
         if row.get("member_cert_der_b64").is_some() {
+            // Refused, or another member than this B2 device (outcome A).
             assert!(
-                verify(&bytes(row, "member_cert_der_b64")).is_err(),
+                verify(&bytes(row, "member_cert_der_b64"))
+                    .map_or(true, |member| member.se_spki.as_deref()
+                        != Some(se_spki.as_slice())),
                 "{}",
                 row["name"]
             );

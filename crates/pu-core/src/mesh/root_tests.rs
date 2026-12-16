@@ -371,10 +371,12 @@ fn given_the_shared_device_proof_vector_should_hold_and_refuse_as_it_says() {
             row["name"],
             row["why"]
         );
-        // A refused certificate fails verification itself, not only the
-        // vector's own checks.
+        // A refused certificate fails verification itself, or verifies as
+        // another member than the vector's B2 device (an outcome-A one, with
+        // no Secure Enclave key): not only the vector's own checks.
         if row.get("member_cert_der_b64").is_some() {
             let cert = fixture_bytes(row, "member_cert_der_b64");
+            let se_spki = fixture_bytes(&fixture, "se_spki_der_b64");
             assert!(
                 verify_member(
                     &root,
@@ -382,7 +384,8 @@ fn given_the_shared_device_proof_vector_should_hold_and_refuse_as_it_says() {
                     fixture["mesh_id"].as_str().unwrap(),
                     not_before(&cert)
                 )
-                .is_err(),
+                .map_or(true, |member| member.se_spki.as_deref()
+                    != Some(se_spki.as_slice())),
                 "{}",
                 row["name"]
             );
@@ -484,6 +487,7 @@ fn write_device_proof_fixture() {
         (pair, spki)
     };
     let root = MeshRoot::generate().unwrap();
+    let elsewhere = MeshRoot::generate().unwrap();
     let (tls, tls_spki) = key();
     let (se, se_spki) = key();
     let mut exporter = [0u8; 32];
@@ -528,6 +532,14 @@ fn write_device_proof_fixture() {
              "why": "only a device's certificate carries a Secure Enclave key"},
             {"name": "member ID from the TLS key", "member_cert_der_b64": device(&tls_spki, &se_spki),
              "why": "the extension is there but the member ID is the TLS key's"},
+            {"name": "certificate without the Secure Enclave extension",
+             "member_cert_der_b64": b64(&root.issue(MemberKind::Device, &tls_spki).unwrap()),
+             "why": "a sound outcome-A device certificate: it carries no Secure Enclave key, so it isn't this B2 device"},
+            {"name": "certificate from another mesh",
+             "member_cert_der_b64": b64(&elsewhere.issue_device(&tls_spki, &se_spki).unwrap()),
+             "why": "the same keys, issued by another mesh's root"},
+            {"name": "31-byte exporter", "exporter_b64": b64(&exporter[..31]),
+             "why": "an RFC 8446 exporter for pu-device/1 is 32 bytes"},
         ],
     });
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
