@@ -22,13 +22,16 @@ struct PointGuardPaneControls: View {
             .help(model.connectionStatus)
             .accessibilityLabel(model.busy ? "Point Guard is working" : model.connectionStatus)
             Menu {
-                // Pairing, computers and access live in Settings › Devices (LANP-12/13).
+                // Computers and access live in Settings › Devices.
                 Button("Devices…") { appState.openSettings(.devices) }
                 Button("Setup") { showSetup = true }
+                #if os(macOS)
+                // The iPad's session is its mesh's, opened and ended in Devices.
                 Divider()
                 Button(model.connected ? "Disconnect" : "Connect") {
                     if model.connected { model.disconnect() } else { model.connect() }
                 }
+                #endif
             } label: {
                 Image(systemName: "ellipsis").frame(width: 24, height: 22)
             }

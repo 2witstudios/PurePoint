@@ -224,6 +224,55 @@ final class MeshEnclaveCertificateTests: XCTestCase {
     }
 }
 
+/// Ruling 34's shared vector, made by pu-core (the mesh lane): a B2 certificate with the Secure
+/// Enclave extension, the exporter and the proof. The phone reads it as the daemon does.
+final class MeshDeviceProofFixtureTests: XCTestCase {
+    private static let fixtureURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("docs/reference/fixtures/mesh-device/device-proof.json")
+
+    private func data(_ object: [String: Any], _ key: String) throws -> Data {
+        try XCTUnwrap((object[key] as? String).flatMap { Data(base64Encoded: $0) }, key)
+    }
+
+    /// The proof holds when the certificate chains to the root, its extension is the Secure Enclave
+    /// key the member ID derives from, and the signature over the exporter is that key's.
+    private func holds(root: Data, cert: Data, meshID: String, memberID: String, enclave: Data, exporter: Data,
+                       sig: Data) -> Bool {
+        guard let at = X509(der: cert)?.notBefore,
+              case let .success(member) = MeshCertificates.verifySessionMember(root: root, member: cert, meshID: meshID, now: at),
+              member.kind == .device, member.memberID == memberID, member.enclaveSPKI == enclave,
+              exporter.count == MeshDeviceProof.exporterLength,
+              let key = try? P256.Signing.PublicKey(derRepresentation: enclave),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: sig)
+        else { return false }
+        return key.isValidSignature(signature, for: exporter)
+    }
+
+    func testGivenTheSharedVectorTheProofShouldHoldAndEachRefusalFail() throws {
+        // Read from the source tree, which a test run on a device cannot see.
+        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
+                          "the shared vector is only readable from the source tree")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
+        let root = try data(object, "root_cert_der_b64"), cert = try data(object, "member_cert_der_b64")
+        let meshID = try XCTUnwrap(object["mesh_id"] as? String), memberID = try XCTUnwrap(object["member_id"] as? String)
+        let enclave = try data(object, "se_spki_der_b64"), exporter = try data(object, "exporter_b64"), sig = try data(object, "sig_b64")
+        XCTAssertEqual(MeshMemberID.derive(.device, spki: enclave), memberID)
+        XCTAssertNotEqual(try XCTUnwrap(X509(der: cert)).spki, enclave, "B2: the TLS key is another key")
+        XCTAssertTrue(holds(root: root, cert: cert, meshID: meshID, memberID: memberID, enclave: enclave, exporter: exporter, sig: sig))
+        let refused = try XCTUnwrap(object["refused"] as? [[String: Any]])
+        XCTAssertFalse(refused.isEmpty)
+        for row in refused {
+            let name = row["name"] as? String ?? "?"
+            let rowCert = try (row["member_cert_der_b64"] as? String).map { _ in try data(row, "member_cert_der_b64") } ?? cert
+            let rowSig = try (row["sig_b64"] as? String).map { _ in try data(row, "sig_b64") } ?? sig
+            let rowExporter = try (row["exporter_b64"] as? String).map { _ in try data(row, "exporter_b64") } ?? exporter
+            XCTAssertFalse(holds(root: root, cert: rowCert, meshID: meshID, memberID: memberID, enclave: enclave,
+                                 exporter: rowExporter, sig: rowSig), name)
+        }
+    }
+}
+
 // MARK: - The upgrade
 
 final class MeshDeviceUpgradeTests: XCTestCase {

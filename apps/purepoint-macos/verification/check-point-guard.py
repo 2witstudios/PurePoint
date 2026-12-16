@@ -13,21 +13,13 @@ source = root / 'purepoint-macos'
 with tempfile.TemporaryDirectory(prefix='pointguard-checks-', dir='/tmp') as folder:
     temporary = Path(folder)
     combined = temporary / 'ModelChecks.swift'
-    combined.write_text((source / 'State/PiChatModel.swift').read_text() + '\n' + (mobile / 'PurePoint/ChatModel.swift').read_text() + '\n' + (root / 'verification/PiChatChecks.swift').read_text())
+    combined.write_text((source / 'State/PiChatModel.swift').read_text() + '\n' + (root / 'verification/PiChatChecks.swift').read_text())
     subprocess.run([
         'swiftc', '-parse-as-library', '-strict-concurrency=complete', '-warnings-as-errors',
         source / 'Models/PiChatDomain.swift',
         root.parent / 'shared/AgentControl/BridgeWire.swift',
         source / 'Services/PiPairingSecret.swift',
         combined,
-        mobile / 'PurePoint/ChatDomain.swift',
-        mobile / 'PurePoint/PairingSecret.swift',
-        root.parent / 'shared/AgentControl/AgentControlDomain.swift',
-        root.parent / 'shared/AgentControl/AgentControlModel.swift',
-        root.parent / 'shared/AgentControl/PhoneConversation.swift',
-        root.parent / 'shared/AgentChat/AgentConversationControls.swift',
-        root.parent / 'shared/AgentChat/AgentChatReviewModel.swift',
-        source / 'Models/Conversation.swift',
         '-o', temporary / 'checks',
     ], check=True)
     env = dict(os.environ, CFFIXED_USER_HOME=folder, POINTGUARD_FIXTURE_TOKEN=secrets.token_hex(32))

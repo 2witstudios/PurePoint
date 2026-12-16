@@ -439,26 +439,30 @@ final class MeshDeviceConnectionTests: XCTestCase {
     func testGivenAComputerItsSessionShouldOpenAndBeHandedOn() async throws {
         let connection = connection(model(), notice: .newer(ours: 7, theirs: 9))
         var opened: [String] = []
-        connection.onOpen = { _, host in opened.append(host) }
+        var served: Set<String> = []
+        connection.onOpen = { _, host, features in opened.append(host); served = features }
         connection.open(computer)
         XCTAssertEqual(connection.status, .connecting)
         try await waitUntil { connection.status == .connected }
         XCTAssertEqual(opened, ["mesh:\(F.meshId)/\(F.computer)"])
+        XCTAssertEqual(served, ["terminals"], "the hello's features are handed on with the session")
+        XCTAssertEqual(connection.features, ["terminals"])
         XCTAssertEqual(connection.route, Fixture.hub)
         XCTAssertEqual(connection.policyNotice, .newer(ours: 7, theirs: 9), "the deferred policy nit is surfaced")
         XCTAssertTrue(connection.isOpen)
     }
 
-    func testGivenNoTerminalsFeatureTheSessionShouldBeRefused() async throws {
-        let connection = connection(model(), features: [])
-        var opened = 0
-        connection.onOpen = { _, _ in opened += 1 }
+    /// A computer that serves no terminals still opens: the device uses only what the hello names (C47).
+    func testGivenNoTerminalsFeatureTheSessionShouldOpenWithoutThem() async throws {
+        let connection = connection(model(), features: ["point_guard"])
+        var served: Set<String>?
+        connection.onOpen = { _, _, features in served = features }
         connection.open(computer)
         try await waitUntil { connection.status != .connecting }
-        guard case let .failed(message) = connection.status else { return XCTFail("\(connection.status)") }
-        XCTAssertTrue(message.contains("doesn't serve terminals"))
-        XCTAssertEqual(opened, 0)
-        XCTAssertTrue(streams[0].cancelled)
+        XCTAssertEqual(connection.status, .connected)
+        XCTAssertEqual(served, ["point_guard"])
+        connection.close()
+        XCTAssertEqual(connection.features, [], "a closed session serves nothing")
     }
 
     func testGivenADialFailureItShouldSayWhy() async throws {
@@ -513,7 +517,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
             return MeshDeviceSession(bytes: stream, route: Fixture.hub, hello: MeshDeviceHello(features: ["terminals"], policyVersion: 7))
         }
         var opened = 0
-        connection.onOpen = { _, _ in opened += 1 }
+        connection.onOpen = { _, _, _ in opened += 1 }
         connection.open(computer)
         connection.close()
         gate.continuation.yield()

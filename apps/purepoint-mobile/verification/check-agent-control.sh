@@ -22,7 +22,7 @@ assert 'AgentControlView(model: model, screen: model.screenToken)' in agents
 assert 'if let mountedScreen { model.closeScreen(screen: mountedScreen) }' in agents
 assert '.onChange(of: model.selected) { _, selected in if selected == nil && visible { dismiss() } }' in agents
 assert 'control.open(machine: machine, agent: agent, context: control.contextToken)' in chat
-assert 'model.agentControl.cancelPendingAgentRestore()' in chat
-assert '.onReceive(model.agentControl.$selected)' in chat
+assert 'mesh.agentControl.cancelPendingAgentRestore()' in chat
+assert '.onReceive(mesh.agentControl.$selected)' in chat
 print('Agent navigation lifecycle wiring checks passed')
 PYCODE

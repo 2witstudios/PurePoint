@@ -1,8 +1,8 @@
 import XCTest
 @testable import PurePoint
 
-/// Devices' one scanner and paste field on the iPhone (MESH-PHONE wiring): a pairing code still
-/// pairs a computer's bridge, and a mesh invite (docs/reference/fixtures/mesh-invite) starts a join.
+/// Devices' one scanner and paste field on the iPhone (MESH-PHONE wiring, C47): a mesh invite
+/// (docs/reference/fixtures/mesh-invite) starts a join, and nothing else is read.
 final class PhoneScanTests: XCTestCase {
     private static let fixture = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -21,7 +21,7 @@ final class PhoneScanTests: XCTestCase {
         return try JSONDecoder().decode(Invites.self, from: Data(contentsOf: Self.fixture))
     }
 
-    private func message(_ result: Result<PhoneScan, PhoneScan.Failure>) -> String? {
+    private func message(_ result: Result<MeshInvite, PhoneScan.Failure>) -> String? {
         if case let .failure(failure) = result { return failure.message }
         return nil
     }
@@ -31,13 +31,9 @@ final class PhoneScanTests: XCTestCase {
         let now = Date(timeIntervalSince1970: TimeInterval(fixture.now))
         let payload = try XCTUnwrap(fixture.valid.first?.payload)
         for input in [payload, "\n " + payload + " \n"] {
-            for source in [PairingSource.scanned, .pasted] {
-                guard case let .meshInvite(invite) = try PhoneScan.read(input, from: source, now: now).get() else {
-                    return XCTFail("not an invite: \(source)")
-                }
-                XCTAssertEqual(invite.name, "studio")
-                XCTAssertEqual(invite.computer, "m-qrstuvwxyz234567")
-            }
+            let invite = try PhoneScan.read(input, now: now).get()
+            XCTAssertEqual(invite.name, "studio")
+            XCTAssertEqual(invite.computer, "m-qrstuvwxyz234567")
         }
     }
 
@@ -45,22 +41,16 @@ final class PhoneScanTests: XCTestCase {
         let fixture = try invites()
         let payload = try XCTUnwrap(fixture.valid.first?.payload)
         let later = Date(timeIntervalSince1970: TimeInterval(fixture.now + 3600))
-        XCTAssertEqual(message(PhoneScan.read(payload, from: .scanned, now: later)), MeshInvite.Refusal.expired.message)
+        XCTAssertEqual(message(PhoneScan.read(payload, now: later)), MeshInvite.Refusal.expired.message)
         let newer = payload.replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
-        XCTAssertEqual(message(PhoneScan.read(newer, from: .scanned, now: later)), MeshInvite.Refusal.version.message)
+        XCTAssertEqual(message(PhoneScan.read(newer, now: later)), MeshInvite.Refusal.version.message)
     }
 
-    func testGivenNeitherItShouldKeepThePairingCodesMessage() {
-        XCTAssertEqual(message(PhoneScan.read("hello", from: .pasted)), PairingInputFailure.missingPrefix.message)
-        XCTAssertEqual(message(PhoneScan.read("{}", from: .scanned)), PairingInputFailure.invalid.message)
-        XCTAssertEqual(message(PhoneScan.read(String(repeating: "x", count: 5000), from: .pasted)),
-                       PairingInputFailure.oversized.message)
-    }
-
-    func testGivenAPairingCodeItShouldStillPair() throws {
-        let code = "{\"type\":\"pi-mobile-pairing\",\"version\":1,\"endpoint\":\"wss://100.94.14.74:8787/v1\",\"hostId\":\"550e8400-e29b-41d4-a716-446655440000\",\"certificateSHA256\":\"" + String(repeating: "a", count: 64) + "\",\"enrollmentToken\":\"" + String(repeating: "b", count: 43) + "\",\"expiresAt\":" + String(Int64(Date().timeIntervalSince1970 * 1000) + 120_000) + "}"
-        guard case let .pairing(pairing) = try PhoneScan.read(code, from: .scanned).get() else { return XCTFail("not a pairing code") }
-        XCTAssertEqual(pairing.hostId, "550e8400-e29b-41d4-a716-446655440000")
-        guard case .pairing = try PhoneScan.read("purepoint-pair:" + code, from: .pasted).get() else { return XCTFail("not a pairing code") }
+    func testGivenAnythingElseItShouldSayItIsNoInvite() {
+        XCTAssertEqual(message(PhoneScan.read("hello")), MeshInvite.Refusal.malformed.message)
+        XCTAssertEqual(message(PhoneScan.read(String(repeating: "x", count: 9000))), MeshInvite.Refusal.malformed.message)
+        let pairingCode = #"{"type":"pi-mobile-pairing","version":1,"endpoint":"wss://100.94.14.74:8787/v1"}"#
+        XCTAssertEqual(message(PhoneScan.read(pairingCode)), MeshInvite.Refusal.type.message,
+                       "the deleted LAN pairing code is no longer read (C47)")
     }
 }

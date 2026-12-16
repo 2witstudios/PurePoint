@@ -7,16 +7,18 @@ import UniformTypeIdentifiers
 /// Screens pushed over the sidebar home.
 enum MobileRoute: Hashable { case pointGuard, history, agent, browser(PhoneBrowserRoute) }
 
-/// App root: the desktop sidebar is the home screen; Point Guard, history and agents push over it.
+/// App root: the open mesh computer's sidebar is the home screen; its Point Guard, history and agents
+/// push over it. Devices opens a computer (C47).
 struct ChatView: View {
     @StateObject private var model: ChatModel
     @StateObject private var actions = WorkspaceActions()
     @StateObject private var mesh = DeviceMesh()
     @MainActor init(model: ChatModel? = nil) { _model = StateObject(wrappedValue: model ?? ChatModel()) }
+    /// The computer last opened, reopened at launch.
+    @AppStorage("mesh.lastComputer") private var lastComputer = ""
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [MobileRoute] = []
     @State private var showConnection = false
-    @State private var devicesClosed = 0
     @State private var showPhotos = false
     @State private var showFiles = false
     @State private var dialogSelection = 0
@@ -25,21 +27,26 @@ struct ChatView: View {
     var body: some View {
         NavigationStack(path: $path) {
             HomeView(
-                model: model.agentControl, actions: actions,
+                model: mesh.agentControl, actions: actions,
                 pointGuardStatus: model.statusLabel, pointGuardTone: model.statusTone,
                 openPointGuard: {
-                    model.agentControl.cancelPendingAgentRestore()
+                    mesh.agentControl.cancelPendingAgentRestore()
                     path = [.pointGuard]
                 },
                 openAgent: openAgent,
                 openBrowser: { route in
-                    model.agentControl.cancelPendingAgentRestore()
+                    mesh.agentControl.cancelPendingAgentRestore()
                     path = [.browser(route)]
                 },
                 openConnections: {
-                    model.agentControl.cancelPendingAgentRestore()
+                    mesh.agentControl.cancelPendingAgentRestore()
                     showConnection = true
-                })
+                },
+                showsPointGuard: model.demo || model.served,
+                header: model.demo ? nil : AnyView(MeshSessionHeader(connection: mesh.connection, openDevices: {
+                    mesh.agentControl.cancelPendingAgentRestore()
+                    showConnection = true
+                })))
             .navigationDestination(for: MobileRoute.self) { route in
                 switch route {
                 case .pointGuard:
@@ -48,17 +55,16 @@ struct ChatView: View {
                 case .history:
                     ConversationView(model: model, selection: model.selectionToken, closeOverlay: { if path.last == .history { path.removeLast() } })
                 case .agent:
-                    AgentScreen(model: model.agentControl, actions: actions, open: openAgent)
+                    AgentScreen(model: mesh.agentControl, actions: actions, open: openAgent)
                 case .browser(let route):
-                    PhoneBrowserWorkspaceScreen(model: model.agentControl, route: route)
+                    PhoneBrowserWorkspaceScreen(model: mesh.agentControl, route: route)
                 }
             }
         }
         .tint(Theme.accentText)
-        .sheet(isPresented: $showConnection, onDismiss: { devicesClosed += 1; presentPendingDialog() }) { ConnectionView(model: model, mesh: mesh) }
-        .modifier(MeshComputerCover(mesh: mesh, devicesShown: showConnection, devicesClosed: devicesClosed))
+        .sheet(isPresented: $showConnection, onDismiss: presentPendingDialog) { ConnectionView(mesh: mesh) }
         .sheet(item: dialogBinding) { dialog in ExtensionDialogView(model: model, dialog: dialog, selection: dialogSelection) }
-        .sheet(item: $actions.review, onDismiss: presentPendingDialog) { launch in LaunchStatusSheet(model: model.agentControl, actions: actions, launch: launch) }
+        .sheet(item: $actions.review, onDismiss: presentPendingDialog) { launch in LaunchStatusSheet(model: mesh.agentControl, actions: actions, launch: launch) }
         .onChange(of: model.snapshot?.dialogs.first?.id) { _, _ in
             if model.snapshot?.dialogs.first != nil && (showPhotos || showFiles) {
                 showPhotos = false; showFiles = false
@@ -73,16 +79,16 @@ struct ChatView: View {
         .onChange(of: model.selectionToken) { _, _ in
             presentedDialog = nil; showPhotos = false; showFiles = false; path = []
         }
-        .onReceive(model.agentControl.$pushOpenRevision.dropFirst()) { _ in
+        .onReceive(mesh.agentControl.$pushOpenRevision.dropFirst()) { _ in
             showConnection = false
             if path.last != .agent { path = [.agent] }
         }
-        .onReceive(model.agentControl.$selected) { selected in
+        .onReceive(mesh.agentControl.$selected) { selected in
             if selected != nil && path.isEmpty && !showConnection { path = [.agent] }
         }
         .onChange(of: path) { previous, next in
-            if previous.last == .agent && next.last != .agent && model.agentControl.selected != nil {
-                model.agentControl.closeScreen()
+            if previous.last == .agent && next.last != .agent && mesh.agentControl.selected != nil {
+                mesh.agentControl.closeScreen()
             }
             updateInventoryVisibility()
         }
@@ -90,29 +96,41 @@ struct ChatView: View {
         .onChange(of: scenePhase) { _, phase in guard phase != .inactive else { return }; setForeground(phase == .active) }
         .task {
             while !Task.isCancelled {
-                model.agentControl.updateSignalBadge()
+                mesh.agentControl.updateSignalBadge()
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
+        .onReceive(mesh.connection.$status.combineLatest(mesh.connection.$computer)) { status, computer in
+            model.show(status, computer: computer)
+        }
+        // Closing a computer, or its leaving the mesh, forgets it; the background keeps it.
+        .onReceive(mesh.connection.$computer.dropFirst()) { computer in lastComputer = computer?.id ?? "" }
+        .onReceive(mesh.$session) { session in if !model.demo { PhonePush.shared.connected(session) } }
         .onAppear {
             LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility()
             if !model.demo {
+                mesh.client = model
                 mesh.membership.resumePendingJoin()
-                PhonePush.shared.model = model
-                model.onAgentsConnected = { computerID, request in PhonePush.shared.connected(computerID: computerID, request: request) }
+                PhonePush.shared.mesh = mesh
                 PhonePush.shared.start()
             }
         }
-        .task { guard !model.demo else { return }; if model.endpoint.isEmpty { showConnection = true } else { model.connect() } }
+        .task {
+            guard !model.demo, mesh.connection.computer == nil else { return }
+            // Reopen the computer last open; with none, Devices is where one is chosen or a mesh joined.
+            if let computer = mesh.membership.membership?.computers.first(where: { $0.id == lastComputer }) {
+                mesh.connection.open(computer)
+            } else { showConnection = true }
+        }
     }
 
     private func setForeground(_ active: Bool) {
-        model.setForeground(active); model.agentControl.setInventoryForeground(active); mesh.setForeground(active)
+        model.setForeground(active); mesh.setForeground(active)
     }
     // Inventory polls while the sidebar or an agent is on screen, not under Point Guard.
-    private func updateInventoryVisibility() { model.agentControl.setInventoryVisible(path.last == nil || path.last == .agent) }
+    private func updateInventoryVisibility() { mesh.agentControl.setInventoryVisible(path.last == nil || path.last == .agent) }
     private func openAgent(_ machine: AgentMachine, _ agent: ControlledAgent) {
-        let control = model.agentControl
+        let control = mesh.agentControl
         control.open(machine: machine, agent: agent, context: control.contextToken)
         guard control.selected?.machine == machine.id && control.selected?.agent == agent.id else { return }
         if path.last != .agent { path = [.agent] }
@@ -139,21 +157,24 @@ struct ChatView: View {
     }
 }
 
-/// One connection summary for the sidebar's Point Guard row and the Point Guard toolbar.
+/// One Point Guard summary for the sidebar's Point Guard row and the Point Guard toolbar.
 extension ChatModel {
     var statusTone: Color {
         if connected { return busy ? Color(hex: 0x0A84FF) : Theme.online }
-        return connectionStatus.hasPrefix("Connecting") ? Color(hex: 0xFF9F0A) : Color(uiColor: .tertiaryLabel)
+        switch session {
+        case .connecting: return Color(hex: 0xFF9F0A)
+        case .open: return served ? Color(hex: 0xFF9F0A) : Color(uiColor: .tertiaryLabel)
+        case .none, .failed: return Color(uiColor: .tertiaryLabel)
+        }
     }
     var statusLabel: String {
         if connected { return demo ? "Preview" : busy ? "Working" : "Connected" }
-        if connectionStatus.hasPrefix("Connecting") { return "Connecting" }
-        if connectionStatus.hasPrefix("Re-pair") { return "Re-pair" }
-        if connectionStatus.hasPrefix("Paused") { return "Paused" }
-        if connectionStatus.hasPrefix("Waiting") { return "No network" }
-        if connectionStatus.hasPrefix("Reconnect paused") { return "Retry paused" }
-        if connectionStatus.hasPrefix("Connection lost") { return "Offline" }
-        return "Not connected"
+        switch session {
+        case .connecting: return "Connecting"
+        case .open: return served ? "Connecting" : "Not on this computer"
+        case .failed: return "Offline"
+        case .none: return "Not connected"
+        }
     }
 }
 
@@ -212,7 +233,7 @@ struct PointGuardScreen: View {
                         Text("Point Guard").font(.headline).foregroundStyle(Theme.ink)
                         HStack(spacing: 4) {
                             StatusDot(color: model.statusTone, size: 6)
-                            if let machine = model.selectedMachine { Text(machine.name).lineLimit(1).truncationMode(.middle); Text("·") }
+                            if let name = model.computerName { Text(name).lineLimit(1).truncationMode(.middle); Text("·") }
                             Text(model.statusLabel).fixedSize(horizontal: true, vertical: false)
                         }.font(.caption2).foregroundStyle(Theme.muted)
                     }.frame(minHeight: 44)

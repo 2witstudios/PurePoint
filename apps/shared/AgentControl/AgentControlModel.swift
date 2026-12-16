@@ -23,6 +23,8 @@ import UserNotifications
     @Published private(set) var permission: AgentTerminalPermission = .off
     @Published private(set) var machines: [AgentMachine] = []
     @Published private(set) var connected = false
+    /// What the session's computer serves (`DeviceFeature`); each part is used only when named.
+    @Published private(set) var features: Set<String> = []
     @Published private(set) var loading = false
     @Published private(set) var selected: AgentScope?
     @Published private(set) var streamId: String?
@@ -193,7 +195,7 @@ import UserNotifications
             return "Saved prompt recovery is full. Copy or recover and dismiss a saved prompt before sending."
         }
         if !connected { return "Connect to your computer to control agents." }
-        if permission != .control { return "Terminal access is view only. Enable control on the computer you paired with." }
+        if permission != .control { return "Terminal access is view only. Change this device’s grants in Devices on a computer in your mesh." }
         if streamId == nil { return "Open the terminal before sending." }
         guard let agent else { return "Agent status is unavailable. Refresh before sending a prompt." }
         if let reason = agent.promptBlockReason { return reason }
@@ -232,7 +234,7 @@ import UserNotifications
         workspaceManagement = false; workspaceSupported = false
         applyPermission(.off)
     }
-    func transport(host: String, connected: Bool, request: Request? = nil) {
+    func transport(host: String, connected: Bool, features: Set<String> = DeviceFeature.all, request: Request? = nil) {
         visibleRefreshTask?.cancel(); visibleRefreshTask = nil
         generation += 1; inventoryInFlight = false; inputRefreshTask?.cancel(); inputRefreshTask = nil; refreshRevision += 1; refreshTask?.cancel(); refreshTask = nil
         // A pending send is uncertain after disconnect, never silently resent.
@@ -251,7 +253,7 @@ import UserNotifications
         closeCurrentScreen()
         let sameHost = self.host == host
         resumeScope = sameHost ? resume : nil
-        self.request = request; self.connected = connected
+        self.request = request; self.connected = connected; self.features = connected ? features : []
         self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; scopedWorkspaceInventorySupported = false; permissionRevision += 1; terminalPermissionRevision += 1
         workspaceLayoutSupported = false
         workspaceLayoutSelectionSupported = false
@@ -259,8 +261,14 @@ import UserNotifications
         let browsers = browserStreams.values.compactMap(\.stream)
         browserStreams = [:]
         for browser in browsers { browser.transportChanged() }
-        loading = false; error = nil; discovering = connected
-        guard connected else { return }
+        loading = false; error = nil
+        // Without terminals there is no agent list to discover on this computer.
+        guard connected, features.contains(DeviceFeature.terminals) else {
+            discovering = false
+            if connected { applyPermission(.off) }
+            return
+        }
+        discovering = true
         let token = generation
         refreshTask = Task { [weak self] in
             guard let self, let request else { return }
@@ -282,13 +290,13 @@ import UserNotifications
         if envelope.type == "permissions" {
             workspaceManagement = envelope.workspaceManagement ?? false
             applyHomeGrants(envelope.machineHomes ?? [:])
-            workspaceSupported = (try? envelope.workspace?["management"].decode(Bool.self)) ?? false
-            workspaceLayoutSupported = (try? envelope.workspace?["layout"].decode(Bool.self)) ?? false
-            workspaceLayoutSelectionSupported = (try? envelope.workspace?["layoutSelection"].decode(Bool.self)) ?? false
-            browserSupported = (try? envelope.workspace?["browser"].decode(Bool.self)) ?? false
-            projectOrderSupported = (try? envelope.workspace?["projectOrder"].decode(Bool.self)) ?? false
-            localWorktreeRemovalSupported = (try? envelope.workspace?["removeWorktreeLocal"].decode(Bool.self)) ?? false
-            scopedWorkspaceInventorySupported = (try? envelope.workspace?["scopedInventory"].decode(Bool.self)) ?? false
+            workspaceSupported = served(DeviceFeature.workspaces) && ((try? envelope.workspace?["management"].decode(Bool.self)) ?? false)
+            workspaceLayoutSupported = served(DeviceFeature.workspaces) && ((try? envelope.workspace?["layout"].decode(Bool.self)) ?? false)
+            workspaceLayoutSelectionSupported = served(DeviceFeature.workspaces) && ((try? envelope.workspace?["layoutSelection"].decode(Bool.self)) ?? false)
+            browserSupported = served(DeviceFeature.browser) && ((try? envelope.workspace?["browser"].decode(Bool.self)) ?? false)
+            projectOrderSupported = served(DeviceFeature.workspaces) && ((try? envelope.workspace?["projectOrder"].decode(Bool.self)) ?? false)
+            localWorktreeRemovalSupported = served(DeviceFeature.workspaces) && ((try? envelope.workspace?["removeWorktreeLocal"].decode(Bool.self)) ?? false)
+            scopedWorkspaceInventorySupported = served(DeviceFeature.workspaces) && ((try? envelope.workspace?["scopedInventory"].decode(Bool.self)) ?? false)
             applyPermission(AgentTerminalPermission(rawValue: envelope.terminals ?? "") ?? .off)
             return
         }
@@ -308,13 +316,13 @@ import UserNotifications
     private func applyWorkspacePermission(_ data: JSONValue) {
         workspaceManagement = (try? data["workspaceManagement"].decode(Bool.self)) ?? false
         applyHomeGrants((try? data["machineHomes"].decode([String: String].self)) ?? [:])
-        workspaceSupported = (try? data["workspace"]["management"].decode(Bool.self)) ?? false
-        workspaceLayoutSupported = (try? data["workspace"]["layout"].decode(Bool.self)) ?? false
-        workspaceLayoutSelectionSupported = (try? data["workspace"]["layoutSelection"].decode(Bool.self)) ?? false
-        browserSupported = (try? data["workspace"]["browser"].decode(Bool.self)) ?? false
-        projectOrderSupported = (try? data["workspace"]["projectOrder"].decode(Bool.self)) ?? false
-        localWorktreeRemovalSupported = (try? data["workspace"]["removeWorktreeLocal"].decode(Bool.self)) ?? false
-        scopedWorkspaceInventorySupported = (try? data["workspace"]["scopedInventory"].decode(Bool.self)) ?? false
+        workspaceSupported = served(DeviceFeature.workspaces) && ((try? data["workspace"]["management"].decode(Bool.self)) ?? false)
+        workspaceLayoutSupported = served(DeviceFeature.workspaces) && ((try? data["workspace"]["layout"].decode(Bool.self)) ?? false)
+        workspaceLayoutSelectionSupported = served(DeviceFeature.workspaces) && ((try? data["workspace"]["layoutSelection"].decode(Bool.self)) ?? false)
+        browserSupported = served(DeviceFeature.browser) && ((try? data["workspace"]["browser"].decode(Bool.self)) ?? false)
+        projectOrderSupported = served(DeviceFeature.workspaces) && ((try? data["workspace"]["projectOrder"].decode(Bool.self)) ?? false)
+        localWorktreeRemovalSupported = served(DeviceFeature.workspaces) && ((try? data["workspace"]["removeWorktreeLocal"].decode(Bool.self)) ?? false)
+        scopedWorkspaceInventorySupported = served(DeviceFeature.workspaces) && ((try? data["workspace"]["scopedInventory"].decode(Bool.self)) ?? false)
     }
     private func applyHomeGrants(_ grants: [String: String]) {
         guard grants != homeGrants else { return }
@@ -331,6 +339,9 @@ import UserNotifications
         return result
     }
 
+    func served(_ feature: String) -> Bool { features.contains(feature) }
+    /// Chat agents open as conversations only where the computer serves them.
+    var conversationsSupported: Bool { served(DeviceFeature.conversations) }
     var canManage: Bool { connected && permission == .control && workspaceManagement && workspaceSupported }
     var bridgeIdentity: String { host }
     func catalog(machine: String, project: String) async throws -> WorkspaceCatalog {
@@ -649,6 +660,10 @@ import UserNotifications
         }
         if agent.isChat {
             // Chat agents open as conversations over the bridge relay, under the same grant.
+            guard conversationsSupported else {
+                error = "This computer's PurePoint doesn't serve chat agents to devices yet. Update it."
+                return
+            }
             error = nil
             let conversation = PhoneConversation(
                 scope: scope, access: PhoneConversationAccess(permission), draft: drafts[scope.storageKey] ?? "",

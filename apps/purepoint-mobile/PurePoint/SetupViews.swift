@@ -42,164 +42,127 @@ enum AttachmentImport {
     }
 }
 
+/// Devices: this iPhone's mesh, its computers, and joining one from an invite (C47). The computer
+/// opened here is the one whose Point Guard and agents the app shows.
 struct ConnectionView: View {
-    @ObservedObject var model: ChatModel
     @ObservedObject var mesh: DeviceMesh
     @ObservedObject var membership: MeshMembershipModel
+    @ObservedObject var connection: MeshDeviceConnection
     @State private var joining: MeshJoinTarget?
     /// The join the scanner read; its sheet opens once the scanner's sheet has closed.
     @State private var afterScanner: MeshJoinTarget?
-    init(model: ChatModel, mesh: DeviceMesh) {
-        self.model = model; self.mesh = mesh; membership = mesh.membership
+    init(mesh: DeviceMesh) {
+        self.mesh = mesh; membership = mesh.membership; connection = mesh.connection
     }
     @Environment(\.dismiss) private var dismiss
-    @State private var enrollment = ""
+    @State private var invite = ""
     @State private var showScanner = false
     @State private var requestingCamera = false
-    @State private var renaming: SavedMachine?
-    @State private var machineName = ""
+    @State private var scanError: String?
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     VStack(spacing: 10) {
                         LogoRing(size: 64).padding(.top, 4)
-                        Text(model.selectedMachine?.name ?? "PurePoint").font(.title3.weight(.bold)).lineLimit(1)
+                        Text(connection.computer?.name ?? "PurePoint").font(.title3.weight(.bold)).lineLimit(1)
                         HStack(spacing: 6) {
-                            StatusDot(color: model.connected ? Theme.online : (model.connectionStatus.hasPrefix("Connecting") ? Color(hex: 0xFF9F0A) : Color(uiColor: .tertiaryLabel)))
-                            Text(model.connectionStatus).lineLimit(2).multilineTextAlignment(.center)
+                            StatusDot(color: MeshSessionCopy.tone(connection.status))
+                            Text(MeshSessionCopy.status(connection)).lineLimit(2).multilineTextAlignment(.center)
                         }.font(.footnote).foregroundStyle(Theme.muted)
-                        if !model.endpoint.isEmpty {
+                        if connection.computer != nil {
                             HStack(spacing: 8) {
-                                Button {
-                                    // connect() is a no-op while a socket exists; restart it explicitly.
-                                    if model.connected { model.disconnect(cancelPairing: false) }
-                                    model.connect()
-                                } label: { Label("Reconnect", systemImage: "arrow.clockwise").frame(maxWidth: .infinity, minHeight: 44) }
-                                    .foregroundStyle(Theme.ink).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                                if model.connected {
-                                    Button(role: .destructive) { model.disconnect() } label: { Label("Disconnect", systemImage: "bolt.horizontal.circle").frame(maxWidth: .infinity, minHeight: 44) }
-                                        .foregroundStyle(Theme.danger).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                                if case .failed = connection.status {
+                                    Button { connection.retry() } label: { Label("Try again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity, minHeight: 44) }
+                                        .foregroundStyle(Theme.ink).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                                 }
+                                Button(role: .destructive) { connection.close() } label: { Label("Close", systemImage: "bolt.horizontal.circle").frame(maxWidth: .infinity, minHeight: 44) }
+                                    .foregroundStyle(Theme.danger).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                             }.font(.subheadline.weight(.semibold)).buttonStyle(.plain).padding(.top, 4)
+                        }
+                        if let notice = connection.policyNotice {
+                            MeshPolicyNoticeView(notice: notice)
+                                .padding(10).background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
                         }
                     }.frame(maxWidth: .infinity).accessibilityElement(children: .contain)
                 }.listRowBackground(Color.clear)
-                if !model.machines.isEmpty {
-                    Section("Computers") {
-                        ForEach(model.machines) { machine in
-                            let selected = model.selectedMachine?.id == machine.id
-                            HStack(spacing: 12) {
-                                Button { model.selectMachine(machine.id) } label: {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: HostCopy.symbol(machine.host.kind)).font(.body).foregroundStyle(selected ? Theme.accentText : Theme.muted).frame(width: 28).accessibilityHidden(true)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(machine.name).foregroundStyle(Theme.ink).lineLimit(1)
-                                            Text(machine.endpoint).font(.system(.caption2, design: .monospaced)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
-                                        }
-                                        Spacer()
-                                        if selected { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Theme.accentText).accessibilityLabel("Selected computer") }
-                                    }.contentShape(Rectangle()).frame(minHeight: 44)
-                                }.buttonStyle(.plain)
-                                Button { machineName = machine.name; renaming = machine } label: { Image(systemName: "pencil").foregroundStyle(Theme.muted).frame(width: 32, height: 44) }
-                                    .buttonStyle(.borderless).accessibilityLabel("Rename " + machine.name)
-                            }
-                        }
-                    }.listRowBackground(Theme.surface)
-                    PhonePushSection()
-                }
                 PhoneMeshSections(mesh: mesh, showJoin: { joining = MeshJoinTarget(invite: nil) })
-                Section {
-                    Button { Task { await openScanner() } } label: { Label("Scan QR code", systemImage: "qrcode.viewfinder").font(.body.weight(.semibold)).foregroundStyle(Theme.accentText) }
-                        .disabled(requestingCamera || model.pairing).accessibilityIdentifier("devices-add-scan")
-                    Button { pasteFromClipboard() } label: { Label("Paste code", systemImage: "doc.on.clipboard").font(.body.weight(.medium)).foregroundStyle(Theme.ink) }
-                        .disabled(model.pairing).accessibilityIdentifier("devices-add-paste")
-                    DisclosureGroup("Enter code manually") {
-                        TextField("purepoint-pair:…", text: $enrollment, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityLabel("Pairing code").accessibilityIdentifier("devices-add-code")
-                        Button("Add computer") { pairPasted(enrollment) }.disabled(model.pairing).accessibilityIdentifier("devices-add-submit")
-                    }.tint(Theme.muted).accessibilityIdentifier("devices-add-manual")
-                    if model.pairing {
-                        ProgressView("Adding your computer…")
-                        Button("Cancel", role: .cancel) { model.cancelPairing() }
-                    }
-                    if let error = model.pairingError { Text(error).foregroundStyle(Theme.danger).textSelection(.enabled) }
-                } header: { Text(model.machines.isEmpty ? "Add computer" : "Add another computer") } footer: {
-                    Text("On a Mac, open Devices in PurePoint and choose Add device. On Linux, run pu phone pair, or pu phone pair --text for a code to paste. To join a mesh, scan the invite a mesh computer shows. Keep this iPhone on the same Wi-Fi or Tailscale network as the computer.")
-                }.listRowBackground(Theme.surface)
-                if let error = model.error { Section { Label { Text(error).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning) } }.listRowBackground(Theme.surface) }
+                if membership.membership != nil { PhonePushSection() }
+                if membership.membership == nil {
+                    Section {
+                        Button { Task { await openScanner() } } label: { Label("Scan invite", systemImage: "qrcode.viewfinder").font(.body.weight(.semibold)).foregroundStyle(Theme.accentText) }
+                            .disabled(requestingCamera).accessibilityIdentifier("devices-add-scan")
+                        Button { pasteFromClipboard() } label: { Label("Paste invite", systemImage: "doc.on.clipboard").font(.body.weight(.medium)).foregroundStyle(Theme.ink) }
+                            .accessibilityIdentifier("devices-add-paste")
+                        DisclosureGroup("Enter invite manually") {
+                            TextField("Invite", text: $invite, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityLabel("Mesh invite").accessibilityIdentifier("devices-add-code")
+                            Button("Join") { readPasted(invite) }.accessibilityIdentifier("devices-add-submit")
+                        }.tint(Theme.muted).accessibilityIdentifier("devices-add-manual")
+                        if let scanError { Text(scanError).foregroundStyle(Theme.danger).textSelection(.enabled) }
+                    } header: { Text("Join a mesh") } footer: {
+                        Text("On a computer in your mesh, open Devices in PurePoint and show an invite, or run pu mesh device invite. Scan it here, or copy it and tap Paste invite.")
+                    }.listRowBackground(Theme.surface)
+                }
             }
             .scrollContentBackground(.hidden).background(Theme.ground)
             .navigationTitle("Devices").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { model.cancelPairing(); dismiss() }.fontWeight(.semibold) } }
-            .onDisappear { model.cancelPairing() }
-            .alert("Computer name", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-                TextField("Name", text: $machineName)
-                Button("Cancel", role: .cancel) { renaming = nil }
-                Button("Save") { if let machine = renaming { model.renameMachine(machine.id, name: machineName) }; renaming = nil }
-                    .disabled(SavedMachine.normalizedName(machineName).isEmpty)
-            } message: {
-                Text("Choose a name to recognize this computer on your iPhone. Up to 60 characters.")
-            }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.fontWeight(.semibold) } }
             .sheet(isPresented: $showScanner, onDismiss: {
                 // One sheet can't present while another is dismissing; present the join after.
                 if let next = afterScanner { afterScanner = nil; joining = next }
             }) {
-                PairingScannerView { scan in
-                    showScanner = false; accept(scan, scanned: true)
+                InviteScannerView { invite in
+                    showScanner = false; accept(invite, scanned: true)
                 }
             }
             .sheet(item: $joining) { target in
                 NavigationStack { MeshJoinView(model: membership, invite: target.invite, done: { joining = nil }) }
             }
             .onAppear { membership.resumePendingJoin() }
-            .onReceive(mesh.connection.$computer.dropFirst()) { computer in if computer != nil { dismiss() } }
+            .onReceive(connection.$computer.dropFirst()) { computer in if computer != nil { dismiss() } }
         }
     }
     /// Paste and manual entry share the scanner's validation through `PhoneScan.read`.
-    @MainActor private func pairPasted(_ text: String) {
-        switch PhoneScan.read(text, from: .pasted) {
-        case .success(let scan): enrollment = ""; accept(scan)
-        case .failure(let failure): model.pairingError = failure.message
+    @MainActor private func readPasted(_ text: String) {
+        switch PhoneScan.read(text) {
+        case .success(let read): invite = ""; accept(read)
+        case .failure(let failure): scanError = failure.message
         }
     }
-    @MainActor private func accept(_ scan: PhoneScan, scanned: Bool = false) {
-        switch scan {
-        case .pairing(let code): model.pair(code)
-        case .meshInvite(let invite):
-            guard membership.membership == nil else {
-                model.pairingError = "This iPhone is already in a mesh. Leave it first to join another."
-                return
-            }
-            model.pairingError = nil
-            // A join already under way is shown, not replaced.
-            let target = MeshJoinTarget(invite: membership.isJoining ? nil : invite)
-            membership.acknowledge()
-            if scanned { afterScanner = target } else { joining = target }
+    @MainActor private func accept(_ read: MeshInvite, scanned: Bool = false) {
+        guard membership.membership == nil else {
+            scanError = "This iPhone is already in a mesh. Leave it first to join another."
+            return
         }
+        scanError = nil
+        // A join already under way is shown, not replaced.
+        let target = MeshJoinTarget(invite: membership.isJoining ? nil : read)
+        membership.acknowledge()
+        if scanned { afterScanner = target } else { joining = target }
     }
     @MainActor private func pasteFromClipboard() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else { model.pairingError = "The clipboard has no text. Copy the purepoint-pair: code, then tap Paste code."; return }
-        pairPasted(text)
+        guard let text = UIPasteboard.general.string, !text.isEmpty else { scanError = "The clipboard has no text. Copy the invite on the computer, then tap Paste invite."; return }
+        readPasted(text)
     }
     @MainActor private func openScanner() async {
         #if DEBUG
         // UI tests: the simulator has no camera scanner; `TestScan` stands in for it.
         if TestScan.payload != nil { showScanner = true; return }
         #endif
-        guard DataScannerViewController.isSupported else { model.pairingError = "QR scanning is unavailable on this device. Tap Paste code or enter the code manually (including in the simulator)."; return }
+        guard DataScannerViewController.isSupported else { scanError = "QR scanning is unavailable on this device. Tap Paste invite or enter it manually (including in the simulator)."; return }
         requestingCamera = true
         defer { requestingCamera = false }
         let allowed = await AVCaptureDevice.requestAccess(for: .video)
-        guard allowed else { model.pairingError = "Allow camera access for PurePoint in iPhone Settings to scan, or tap Paste code."; return }
-        guard DataScannerViewController.isAvailable else { model.pairingError = "The camera is unavailable. Try again or tap Paste code."; return }
+        guard allowed else { scanError = "Allow camera access for PurePoint in iPhone Settings to scan, or tap Paste invite."; return }
+        guard DataScannerViewController.isAvailable else { scanError = "The camera is unavailable. Try again or tap Paste invite."; return }
         showScanner = true
     }
 }
 
-private struct PairingScannerView: View {
+private struct InviteScannerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
-    let onScan: (PhoneScan) -> Void
+    let onScan: (MeshInvite) -> Void
     var body: some View {
         NavigationStack {
             scanner
@@ -209,7 +172,7 @@ private struct PairingScannerView: View {
                         Spacer()
                         Viewfinder().stroke(Theme.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round)).frame(width: 236, height: 236)
                         Spacer()
-                        Text("Point at the pairing or mesh invite QR on your computer").font(.subheadline).foregroundStyle(Theme.ink).padding(.bottom, 36)
+                        Text("Point at the mesh invite QR on your computer").font(.subheadline).foregroundStyle(Theme.ink).padding(.bottom, 36)
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
                 .safeAreaInset(edge: .bottom) {
@@ -222,13 +185,13 @@ private struct PairingScannerView: View {
     }
 }
 
-extension PairingScannerView {
+extension InviteScannerView {
     @ViewBuilder fileprivate var scanner: some View {
         #if DEBUG
         if let payload = TestScan.payload {
             Button("Scan the test code") {
-                switch PhoneScan.read(payload, from: .scanned) {
-                case .success(let scan): onScan(scan)
+                switch PhoneScan.read(payload) {
+                case .success(let invite): onScan(invite)
                 case .failure(let failure): error = failure.message
                 }
             }.accessibilityIdentifier("test-scan")
@@ -265,7 +228,7 @@ private struct Viewfinder: Shape {
 }
 
 private struct QRScanner: UIViewControllerRepresentable {
-    let onScan: (PhoneScan) -> Void
+    let onScan: (MeshInvite) -> Void
     let onError: (String) -> Void
     func makeUIViewController(context: Context) -> ScannerController {
         ScannerController(onScan: onScan, onError: onError)
@@ -275,11 +238,11 @@ private struct QRScanner: UIViewControllerRepresentable {
 
     final class ScannerController: UIViewController, DataScannerViewControllerDelegate {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .accurate, recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false, isPinchToZoomEnabled: true, isGuidanceEnabled: true, isHighlightingEnabled: true)
-        private let onScan: (PhoneScan) -> Void
+        private let onScan: (MeshInvite) -> Void
         private let onError: (String) -> Void
         private var finished = false
         private var lastPayload: String?
-        init(onScan: @escaping (PhoneScan) -> Void, onError: @escaping (String) -> Void) {
+        init(onScan: @escaping (MeshInvite) -> Void, onError: @escaping (String) -> Void) {
             self.onScan = onScan; self.onError = onError
             super.init(nibName: nil, bundle: nil)
         }
@@ -294,20 +257,20 @@ private struct QRScanner: UIViewControllerRepresentable {
         }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            do { try scanner.startScanning() } catch { onError("Could not start the camera. Close this screen and try again, or tap Paste code.") }
+            do { try scanner.startScanning() } catch { onError("Could not start the camera. Close this screen and try again, or tap Paste invite.") }
         }
         override func viewWillDisappear(_ animated: Bool) { scanner.stopScanning(); super.viewWillDisappear(animated) }
         func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) { read(addedItems) }
         func dataScanner(_ dataScanner: DataScannerViewController, didUpdate updatedItems: [RecognizedItem], allItems: [RecognizedItem]) { read(updatedItems) }
         func dataScanner(_ dataScanner: DataScannerViewController, didTapOn item: RecognizedItem) { read([item]) }
-        func dataScanner(_ dataScanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) { onError("The camera is unavailable. Close this screen and try again, or tap Paste code.") }
+        func dataScanner(_ dataScanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) { onError("The camera is unavailable. Close this screen and try again, or tap Paste invite.") }
         private func read(_ items: [RecognizedItem]) {
             guard !finished else { return }
             for item in items {
                 guard case .barcode(let barcode) = item, let payload = barcode.payloadStringValue, payload != lastPayload else { continue }
                 lastPayload = payload
-                let scan: PhoneScan
-                switch PhoneScan.read(payload, from: .scanned) {
+                let scan: MeshInvite
+                switch PhoneScan.read(payload) {
                 case .success(let read): scan = read
                 case .failure(let failure): onError(failure.message); continue
                 }

@@ -8,6 +8,8 @@ import SwiftUI
 struct AddDeviceSheet: View {
     enum Method: String, CaseIterable, Identifiable {
         case code, ssh
+        /// What the sidebar's Add device opens on.
+        static let primary = Method.code
         var id: String { rawValue }
         var title: String {
             switch self {

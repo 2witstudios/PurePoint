@@ -1,95 +1,5 @@
 import Foundation
 
-// Metadata contains no device principal, bearer credential or certificate pin.
-struct SavedMachine: Codable, Identifiable, Equatable, Sendable {
-    var id: String // verified hostId; legacy endpoint is provisional until verified
-    var endpoint: String
-    var name: String
-    let stateKey: String // retained through re-pair/address changes, including legacy drafts
-    // Display-only host description from the pinned `/pair/verify` response. Stored raw and
-    // re-validated on read, so an unknown kind from a newer app never invalidates the list.
-    var hostKind: String? = nil
-    var hostLabel: String? = nil
-    var host: HostIdentity { HostIdentity(kind: HostIdentity.kind(hostKind), label: HostIdentity.label(hostLabel)) }
-    static func normalizedName(_ name: String) -> String {
-        String(name.filter { !$0.isNewline && !$0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }
-            .trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
-    }
-}
-struct MachineRegistry: Codable, Sendable {
-    var version = 1
-    var machines: [SavedMachine] = []
-    var selectedId: String?
-    var valid: Bool {
-        version == 1 && Set(machines.map(\.id)).count == machines.count && Set(machines.map(\.stateKey)).count == machines.count &&
-        machines.allSatisfy { !$0.name.isEmpty && $0.name.count <= 60 && !$0.stateKey.isEmpty && ConnectionAddress.url($0.endpoint) != nil && (UUID(uuidString: $0.id) != nil || $0.id == "legacy:" + $0.endpoint) } &&
-        (selectedId == nil ? machines.isEmpty : machines.contains { $0.id == selectedId })
-    }
-    var selected: SavedMachine? { machines.first { $0.id == selectedId } }
-    static func migrate(endpoint: String) -> Self {
-        guard !endpoint.isEmpty else { return Self() }
-        let machine = SavedMachine(id: "legacy:" + endpoint, endpoint: endpoint, name: defaultName(endpoint), stateKey: endpoint)
-        return Self(machines: [machine], selectedId: machine.id)
-    }
-    static func defaultName(_ endpoint: String) -> String { String((URL(string: endpoint)?.host ?? "Computer").prefix(60)) }
-    mutating func remember(hostId: String, endpoint: String) -> SavedMachine {
-        // A verified identity supersedes a provisional legacy entry at this address.
-        let existing = machines.first { $0.id == hostId } ?? machines.first { $0.id == "legacy:" + endpoint }
-        var machine = SavedMachine(id: hostId, endpoint: endpoint, name: existing?.name ?? Self.defaultName(endpoint), stateKey: existing?.stateKey ?? hostId)
-        machine.hostKind = existing?.hostKind; machine.hostLabel = existing?.hostLabel
-        machines.removeAll { $0.id == hostId || $0.id == "legacy:" + endpoint }
-        machines.append(machine)
-        selectedId = machine.id
-        return machine
-    }
-    /// Records the verified host's display description, keyed only by hostId. Absent fields
-    /// (older bridges) change nothing. The label becomes the name until the user renames it.
-    mutating func describe(hostId: String, as identity: HostIdentity) -> Bool {
-        guard let index = machines.firstIndex(where: { $0.id == hostId }) else { return false }
-        var machine = machines[index]
-        if let kind = identity.kind { machine.hostKind = kind.rawValue }
-        if let label = identity.label {
-            if machine.name == Self.defaultName(machine.endpoint) || machine.name == machine.hostLabel { machine.name = String(label.prefix(60)) }
-            machine.hostLabel = label
-        }
-        guard machine != machines[index] else { return false }
-        machines[index] = machine
-        return true
-    }
-}
-
-/// What a computer says about itself after its pin and this phone's credential verify.
-/// Display only: identity is the hostId, pin and credential, never these fields.
-enum HostKind: String, Sendable { case mac, linux }
-struct HostIdentity: Equatable, Sendable {
-    var kind: HostKind? = nil
-    var label: String? = nil
-    static func kind(_ raw: String?) -> HostKind? { raw.flatMap { HostKind(rawValue: $0) } }
-    /// A short hostname: 1-63 ASCII letters, digits or hyphens.
-    static func label(_ raw: String?) -> String? {
-        guard let raw, (1...63).contains(raw.utf8.count),
-              raw.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 }) else { return nil }
-        return raw
-    }
-    /// Unknown kinds, invalid labels and non-string values are treated as absent.
-    static func fromVerify(_ data: Data) -> HostIdentity {
-        guard data.count <= 64 * 1024, let body = try? JSONDecoder().decode(JSONValue.self, from: data) else { return HostIdentity() }
-        return HostIdentity(kind: kind(body["hostKind"].text), label: label(body["hostLabel"].text))
-    }
-}
-enum HostCopy {
-    static func symbol(_ kind: HostKind?) -> String { kind == .linux ? "server.rack" : "desktopcomputer" }
-    /// How to create a new pairing code on this computer. Bridges without `hostKind` are Mac
-    /// bridges, but a first connection may fail before any description arrives, so stay neutral.
-    static func repairHint(kind: HostKind?, label: String?) -> String {
-        switch kind {
-        case .some(.linux): return "Run `pu phone pair` on \(label ?? "that computer"), then scan or paste the new code."
-        case .some(.mac): return "In PurePoint on your Mac, open Devices and choose Add device, then scan the new QR code."
-        case .none: return "Create a new pairing code on that computer (Devices › Add device on a Mac, or `pu phone pair` on Linux), then pair again."
-        }
-    }
-}
-
 struct DraftState: Equatable {
     var text: String = ""
     mutating func takeSubmission() -> String { let value = text; text = ""; return value }
@@ -292,70 +202,6 @@ nonisolated enum ConnectionAddress {
     }
 }
 // END shared address rule
-/// Where enrollment text came from. Both sources end in `PairingCode.parse`.
-enum PairingSource: Sendable { case scanned, pasted }
-enum PairingInputFailure: Error, Equatable, Sendable {
-    case oversized, missingPrefix, invalid
-    var message: String {
-        switch self {
-        case .oversized, .missingPrefix: return "Paste the whole code that starts with purepoint-pair:, as printed by `pu phone pair --text`."
-        case .invalid: return "This code is expired, already used or unsupported. Create a new pairing code and try again."
-        }
-    }
-}
-struct PairingCode: Decodable, Sendable {
-    static let pastePrefix = "purepoint-pair:"
-    static let maxPasteBytes = 4096
-    /// The single enrollment entry point. A paste is the QR JSON behind an exact prefix;
-    /// only surrounding whitespace is trimmed. Both then get the same pin, expiry and
-    /// endpoint address-rule checks.
-    static func read(_ input: String, from source: PairingSource, now: Date = Date()) -> Result<PairingCode, PairingInputFailure> {
-        let json: String
-        switch source {
-        case .scanned: json = input
-        case .pasted:
-            guard input.utf8.count <= maxPasteBytes else { return .failure(.oversized) }
-            let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.utf8.starts(with: pastePrefix.utf8) else { return .failure(.missingPrefix) }
-            json = String(decoding: trimmed.utf8.dropFirst(pastePrefix.utf8.count), as: UTF8.self)
-            guard json.utf8.first == UInt8(ascii: "{") else { return .failure(.invalid) }
-        }
-        guard let code = parse(json, now: now) else { return .failure(.invalid) }
-        return .success(code)
-    }
-    let type: String
-    let version: Int
-    let endpoint: String
-    let hostId: String
-    let certificateSHA256: String
-    let enrollmentToken: String
-    let expiresAt: Int64
-    /// Every address of this host, ordered `.local` name, LAN IPs, then tailnet (LANP-3). Older
-    /// codes carry only `endpoint`; `endpoint` is always one of these when both are present.
-    var endpoints: [String]? = nil
-    var allEndpoints: [String] { endpoints ?? [endpoint] }
-    static func parse(_ text: String, now: Date = Date()) -> PairingCode? {
-        let milliseconds = Int64(now.timeIntervalSince1970 * 1000)
-        guard text.utf8.count <= 8192,
-              let code = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)),
-              code.type == "pi-mobile-pairing", code.version == 1,
-              ConnectionAddress.url(code.endpoint)?.scheme == "wss", UUID(uuidString: code.hostId) != nil,
-              ConnectionAddress.validEndpoints(code.allEndpoints, including: code.endpoint),
-              code.expiresAt > milliseconds, code.expiresAt <= milliseconds + 300000,
-              code.certificateSHA256.count == 64, code.certificateSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              code.enrollmentToken.utf8.count == 43, code.enrollmentToken.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
-        return code
-    }
-}
-struct ReconnectBudget {
-    private(set) var attempts = 0
-    mutating func reset() { attempts = 0 }
-    mutating func nextDelay() -> UInt64? {
-        guard attempts < 5 else { return nil }
-        defer { attempts += 1 }
-        return UInt64(1 << attempts)
-    }
-}
 struct ChatMessage: Codable, Identifiable, Equatable, Sendable { let id: String; let role: String; let text: String; var activity: String?; var error: String? }
 struct ToolActivity: Codable, Identifiable, Equatable, Sendable { let id: String; let name: String; let state: String; let text: String }
 enum TranscriptRow: Identifiable, Equatable, Sendable {
@@ -414,17 +260,16 @@ struct Submission: Codable, Identifiable, Sendable {
 /// Control with Workspace management sends. The bridge enforces it; the app mirrors it.
 enum ChatGrant: String, Sendable {
     case off, read, send
-    /// A missing value means an older bridge that predates chat gating, which allowed full chat, so the
-    /// UI stays as it was. This only shapes the UI: the bridge enforces chat access on every request.
-    /// Unknown values fail closed.
-    static func from(_ raw: String?) -> ChatGrant { raw.map { ChatGrant(rawValue: $0) ?? .off } ?? .send }
+    /// This only shapes the UI: the bridge enforces chat access on every request. A missing or
+    /// unknown value fails closed.
+    static func from(_ raw: String?) -> ChatGrant { raw.flatMap(ChatGrant.init(rawValue:)) ?? .off }
     var canRead: Bool { self != .off }
     var canSend: Bool { self == .send }
     var explanation: String? {
         switch self {
         case .send: return nil
-        case .read: return "Point Guard chat is read-only on this phone. Sending needs Agents and terminals: Control and Workspace management. Change this on the computer you paired with."
-        case .off: return "Point Guard chat needs Agents and terminals: View or Control. Change this on the computer you paired with."
+        case .read: return "Point Guard chat is read-only on this phone. Sending needs Agents and terminals: Control and Workspace management. Change this device’s grants on a computer in your mesh."
+        case .off: return "Point Guard chat needs Agents and terminals: View or Control. Change this device’s grants on a computer in your mesh."
         }
     }
 }
@@ -466,6 +311,11 @@ final class CoalescedWriter: @unchecked Sendable {
             }
         }
     }
+}
+nonisolated struct MobileError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
 }
 enum IncomingRecord: Sendable {
     case snapshot(Snapshot, [TranscriptRow])

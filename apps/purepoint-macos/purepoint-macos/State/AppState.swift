@@ -131,8 +131,12 @@ final class AppState {
 
     @ObservationIgnored lazy var pointGuardChat = PiChatModel()
     #if os(iOS)
-    /// The iPad's mesh membership and its `pu-device/1` sessions (C45, C46).
-    @ObservationIgnored lazy var deviceMesh = DeviceMesh()
+    /// The iPad's mesh membership and its `pu-device/1` sessions (C45, C46); Point Guard chat rides them (C47).
+    @ObservationIgnored lazy var deviceMesh: DeviceMesh = {
+        let mesh = DeviceMesh()
+        mesh.client = pointGuardChat
+        return mesh
+    }()
     #endif
     /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
     @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
