@@ -32,11 +32,8 @@ const STOPPED: PointGuardSnapshot = {
   ready: false,
   running: false,
   instanceId: null,
-  remoteEndpoint: null,
   layout: null,
   restarts: 0,
-  allowsLan: true,
-  launchedAllowsLan: null,
 };
 
 const READY: PointGuardSnapshot = {
@@ -46,7 +43,6 @@ const READY: PointGuardSnapshot = {
   running: true,
   instanceId: 'run-1',
   layout: 'bundled',
-  launchedAllowsLan: true,
 };
 
 function fake() {
@@ -71,7 +67,6 @@ function fake() {
     },
     chatConnection: () => Promise.reject(new Error('unused')),
     validateFolder: (path) => Promise.resolve(path),
-    setAllowsLAN: () => Promise.resolve(),
     onState: () => Promise.resolve(() => undefined),
   };
   const service = new PointGuardServiceState({ backend, sleep: () => Promise.resolve() });
