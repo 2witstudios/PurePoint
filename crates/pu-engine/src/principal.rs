@@ -226,8 +226,14 @@ const GROUPED: &[&str] = &[
 /// Whether a grant naming `op` can allow anything: an operation's name, or
 /// one of C42's group names (a grant hint is offered only for these).
 pub fn is_grantable(op: &str) -> bool {
-    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_PROJECTS, OP_PUSH_REGISTER};
-    [OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER].contains(&op)
+    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_POINT_GUARD, OP_PROJECTS, OP_PUSH_REGISTER};
+    [
+        OP_PROJECTS,
+        OP_MACHINE_HOME,
+        OP_PUSH_REGISTER,
+        OP_POINT_GUARD,
+    ]
+    .contains(&op)
         || PEER_OPERATIONS
             .iter()
             .any(|name| !GROUPED.contains(name) && snake(name) == op)

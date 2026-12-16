@@ -6,20 +6,13 @@ import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
 import { connectDaemon, daemonRequest } from "./daemon.js";
-import {
-  DEVICE_OPS,
-  deviceGrants,
-  parseSessionLine,
-  serveDevice,
-} from "./device.js";
+import { EventEmitter } from "node:events";
+import { deviceGrants, parseSessionLine, serveDevice } from "./device.js";
 import { daemonEndpoint } from "./pipe-name.js";
-import { workspaceOperations } from "./workspace.js";
-import { browserOperations } from "./browsers.js";
-import { conversationOperations } from "./conversations.js";
-import { pushOperations } from "./push.js";
 
 const SESSION = "0123456789abcdef0123456789abcdef";
 const AGENT = "ag-one";
+const HOME = "/home/someone";
 const VIEW = ["attach", "health", "inventory"];
 const CONTROL = [...VIEW, "input", "resize", "claim_size"];
 const sessionLine = (overrides = {}) =>
@@ -119,6 +112,13 @@ async function fakeDaemon(dir, { grants = CONTROL, policy = true } = {}) {
             ],
           };
         else if (request.type === "attach") reply = { type: "attach_ready" };
+        else if (request.type === "open_machine_home")
+          reply = {
+            type: "machine_home",
+            scope: HOME,
+            cwd: HOME,
+            available: true,
+          };
         else reply = null;
         if (reply) conn.write(JSON.stringify(reply) + "\n");
       }
@@ -225,13 +225,14 @@ async function until(check) {
   assert.ok(check(), "in time");
 }
 
-async function bridge(dir, options = {}) {
+async function bridge(dir, { controller = null, ...options } = {}) {
   const daemon = await fakeDaemon(dir, options);
   const handoff = await fakeHandoff(dir);
   const served = await serveDevice({
     socketPath: handoff.socketPath,
     daemonSocket: daemon.socket,
     hostName: "host",
+    controller,
   });
   return {
     daemon,
@@ -290,7 +291,14 @@ test("a device gets device_hello first, and its requests reach the daemon bound 
     assert.deepEqual(await next(), {
       type: "device_hello",
       versions: [1],
-      features: ["terminals", "policy"],
+      features: [
+        "terminals",
+        "workspace",
+        "browsers",
+        "conversations",
+        "push",
+        "policy",
+      ],
       member_id: "d-phone",
       mesh_id: "x-mesh",
       policy_version: 7,
@@ -322,11 +330,7 @@ test("every operation a device may use reaches the daemon only bound to its sess
   try {
     const { ws, next, request } = await deviceSocket(b.handoff);
     await next();
-    const ops = new Set();
-    const send = async (op, fields = {}) => {
-      ops.add(op);
-      return request(op, fields);
-    };
+    const send = (op, fields = {}) => request(op, fields);
     assert.equal((await send("policy_get")).ok, true);
     assert.equal((await send("permissions")).ok, true);
     assert.equal((await send("agents")).ok, true);
@@ -356,7 +360,6 @@ test("every operation a device may use reaches the daemon only bound to its sess
       true,
     );
     assert.equal((await send("terminal.close", { streamId })).ok, true);
-    assert.deepEqual([...ops].sort(), [...DEVICE_OPS].sort(), "every op");
     const sent = b.daemon.connections.flat().map((l) => l.type);
     for (const type of [
       "mesh_policy_get",
@@ -372,24 +375,38 @@ test("every operation a device may use reaches the daemon only bound to its sess
         session: SESSION,
       });
 
-    const before = b.daemon.connections.length;
-    for (const op of [
-      "agent.prompt",
-      "agent.attach",
-      workspaceOperations[0],
-      ...browserOperations.slice(0, 1),
-      ...conversationOperations.slice(0, 1),
-      ...pushOperations,
-    ]) {
-      const refused = await request(op, { machine: "local", agentId: AGENT });
-      assert.equal(refused.ok, false, op);
-      assert.match(refused.error, /isn't available on a device session/, op);
-    }
-    assert.equal(
-      b.daemon.connections.length,
-      before,
-      "a refused op reaches no daemon",
+    // What the phone does beyond terminals reaches the daemon bound too,
+    // which refuses what the grants don't allow.
+    const read = await request("conversation_get", {
+      machine: "local",
+      agent_id: AGENT,
+    });
+    assert.equal(read.ok, false, JSON.stringify(read));
+    assert.equal(read.code, "not_granted", JSON.stringify(read));
+    assert.ok(
+      b.daemon.connections.some(
+        (lines) =>
+          lines[0].session === SESSION &&
+          lines.some((l) => l.type === "conversation_get"),
+      ),
+      "asked bound",
     );
+    const before = b.daemon.connections.length;
+    // An op nobody serves, and chat with no point_guard grant, reach no daemon
+    // beyond the grant check.
+    const unknown = await request("nope");
+    assert.equal(unknown.ok, false);
+    assert.match(unknown.error, /Unsupported bridge operation/);
+    const chat = await request("sync");
+    assert.equal(chat.ok, false);
+    assert.match(chat.error, /point_guard grant/);
+    const asked = b.daemon.connections
+      .slice(before)
+      .flat()
+      .map((l) => l.type)
+      .filter((t) => !["bind_device_session", "check_grant"].includes(t));
+    assert.deepEqual(asked, [], "a refused op reaches no daemon");
+
     ws.close();
   } finally {
     await b.close();
@@ -441,17 +458,17 @@ test("a device's grants are asked on a bound connection, for any project, and an
   try {
     assert.deepEqual(
       await deviceGrants({ path: daemon.socket, bind: SESSION }),
-      { permission: "control", management: false },
+      { permission: "control", management: false, chat: "off", homes: {} },
     );
     for (const lines of daemon.connections)
       assert.equal(lines[0].type, "bind_device_session");
     assert.deepEqual(
       await deviceGrants({ path: daemon.socket, bind: "f".repeat(32) }),
-      { permission: "off", management: false },
+      { permission: "off", management: false, chat: "off", homes: {} },
     );
     assert.deepEqual(
       await deviceGrants({ path: path.join(dir, "none.sock"), bind: SESSION }),
-      { permission: "off", management: false },
+      { permission: "off", management: false, chat: "off", homes: {} },
     );
   } finally {
     await daemon.close();
@@ -549,5 +566,103 @@ test("a device refreshes the signed policy over its session, whatever its grants
     ws.close();
   } finally {
     await refusing.close();
+  }
+});
+
+/** A stand-in Point Guard controller: answers chat ops and records them. */
+function fakeController() {
+  const controller = new EventEmitter();
+  controller.asked = [];
+  controller.request = async (r) => {
+    controller.asked.push(r.op);
+    return { op: r.op };
+  };
+  return controller;
+}
+
+test("a device reads Point Guard chat with point_guard and View, sends only with Control and management, and hears the controller's snapshots only while it may read", async () => {
+  const grants = [...VIEW, "point_guard"];
+  const controller = fakeController();
+  const b = await bridge(tempDir(), { grants, controller });
+  try {
+    const { ws, next, request } = await deviceSocket(b.handoff);
+    const hello = await next();
+    assert.ok(hello.features.includes("chat"), JSON.stringify(hello));
+    assert.equal((await request("permissions")).data.chat, "read");
+    const synced = await request("sync");
+    assert.equal(synced.ok, true, JSON.stringify(synced));
+    const refused = await request("send", { text: "hi" });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /read-only/);
+    assert.deepEqual(
+      controller.asked,
+      ["sync"],
+      "a refused send never reaches it",
+    );
+
+    controller.emit("snapshot", { type: "snapshot", n: 1 });
+    assert.deepEqual(await next((f) => f.type === "snapshot"), {
+      type: "snapshot",
+      n: 1,
+    });
+
+    grants.push("input", "create_worktree");
+    const sent = await request("send", { text: "hi" });
+    assert.equal(sent.ok, true, JSON.stringify(sent));
+    assert.deepEqual(controller.asked, ["sync", "send"]);
+
+    grants.length = 0;
+    grants.push(...VIEW);
+    assert.equal((await request("permissions")).data.chat, "off");
+    const heard = [];
+    ws.on("message", (bytes) => heard.push(JSON.parse(bytes.toString())));
+    controller.emit("snapshot", { type: "snapshot", n: 2 });
+    const later = await request("permissions");
+    assert.equal(later.ok, true);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(
+      !heard.some((f) => f.type === "snapshot" && f.n === 2),
+      "no read, no snapshot",
+    );
+    ws.close();
+  } finally {
+    await b.close();
+  }
+});
+
+test("a headless bridge (no Point Guard) says so to a device granted chat, and offers no chat feature", async () => {
+  const b = await bridge(tempDir(), { grants: [...VIEW, "point_guard"] });
+  try {
+    const { ws, next, request } = await deviceSocket(b.handoff);
+    assert.ok(!(await next()).features.includes("chat"));
+    const reply = await request("sync");
+    assert.equal(reply.ok, false);
+    assert.match(reply.error, /isn't running on this computer/);
+    ws.close();
+  } finally {
+    await b.close();
+  }
+});
+
+test("a device's machine_home grant opens this computer's Home at the scope the daemon reports", async () => {
+  const dir = tempDir();
+  const daemon = await fakeDaemon(dir, {
+    grants: [...VIEW, "machine_home", "open_machine_home"],
+  });
+  try {
+    const target = { path: daemon.socket, bind: SESSION };
+    assert.deepEqual((await deviceGrants(target)).homes, { local: HOME });
+    const without = await fakeDaemon(tempDir(), { grants: [...VIEW] });
+    try {
+      assert.deepEqual(
+        (await deviceGrants({ path: without.socket, bind: SESSION })).homes,
+        {},
+      );
+    } finally {
+      await without.close();
+    }
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

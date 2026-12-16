@@ -1729,21 +1729,41 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         a.audit()
     );
     assert_eq!(occurrences(&a, &agent, "c45-view").await, 0);
-    // A device op outside the terminals is refused by the bridge.
+    // A prompt needs Control: View's is refused by the bridge, never sent.
     ws.send(&request(
         "w1",
         "agent.prompt",
         json!({"machine": "local", "agentId": agent, "text": "c45-prompt"}),
     ))
     .await;
-    let unavailable = ws.receipt("w1").await;
-    assert_eq!(unavailable["ok"], false, "{unavailable}");
+    let prompt = ws.receipt("w1").await;
+    assert_eq!(prompt["ok"], false, "{prompt}");
     assert!(
-        unavailable["error"]
+        prompt["error"]
             .as_str()
             .unwrap_or_default()
-            .contains("isn't available"),
-        "{unavailable}"
+            .contains("permission"),
+        "{prompt}"
+    );
+    assert_eq!(occurrences(&a, &agent, "c45-prompt").await, 0);
+    // View reads Point Guard chat (`point_guard`), but the daemon's own
+    // headless bridge runs no Point Guard: it says so, and offers no `chat`.
+    assert!(
+        !hello["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("chat")),
+        "{hello}"
+    );
+    ws.send(&request("c1", "sync", json!({}))).await;
+    let chat = ws.receipt("c1").await;
+    assert_eq!(chat["ok"], false, "{chat}");
+    assert!(
+        chat["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("isn't running on this computer"),
+        "{chat}"
     );
 
     // Control: the same keys go through.

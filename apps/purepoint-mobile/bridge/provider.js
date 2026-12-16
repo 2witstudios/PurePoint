@@ -100,7 +100,12 @@ export class ProviderSetup {
         { getDeviceId: this.deviceId, agentName: "PurePoint Point Guard" },
       );
       if (!this.valid(a)) return;
-      if (credential?.type !== a.type || (a.type === "oauth" && (!Number.isFinite(credential.expires) || credential.expires <= this.now())))
+      if (
+        credential?.type !== a.type ||
+        (a.type === "oauth" &&
+          (!Number.isFinite(credential.expires) ||
+            credential.expires <= this.now()))
+      )
         throw new Error("Provider returned invalid or expired credentials.");
       await this.credentials.modify(
         a.provider,

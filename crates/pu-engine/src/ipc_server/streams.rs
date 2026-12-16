@@ -786,6 +786,12 @@ fn revoked_frame() -> Response {
 /// attached tab. Input, resize and frame acks are answered only on error;
 /// other ops run beside the stream, so a slow navigation never stalls frames.
 /// Any line that is not a `browser` request ends the stream.
+/// Whether a frame on a browser stream drives the tab: everything but an
+/// acknowledged frame (a resize too, as the bridge counts it).
+pub(super) fn drives_tab(op: &pu_core::protocol::BrowserOp) -> bool {
+    !matches!(op, pu_core::protocol::BrowserOp::FrameAck { .. })
+}
+
 pub(super) async fn handle_browser_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
@@ -808,6 +814,14 @@ pub(super) async fn handle_browser_stream(
     };
     tab.add_viewer(&cdp);
     tracing::debug!(project_root, tab_id, "browser stream started");
+    // Every frame that drives the tab is checked as its own `browser`
+    // operation, so `browser_attach` alone only watches (as `attach` without
+    // `input` does, MESH-ISSUE.56).
+    let opened = Request::BrowserAttach {
+        project_root: project_root.to_string(),
+        tab_id: Some(tab_id.to_string()),
+    };
+    let mut gate = FrameGate::new(engine, principal, &opened).await;
     let result = browser_stream_loop(
         reader,
         partial,
@@ -816,6 +830,7 @@ pub(super) async fn handle_browser_stream(
         &revoked,
         project_root,
         &tab,
+        &mut gate,
     )
     .await;
     tab.remove_viewer(&cdp);
@@ -831,6 +846,7 @@ async fn browser_stream_loop(
     revoked: &(dyn Fn() -> bool + Send + Sync),
     project_root: &str,
     tab: &crate::browser::tab::Tab,
+    gate: &mut FrameGate<'_>,
 ) -> bool {
     use crate::browser::Caller;
     use pu_core::protocol::BrowserOp;
@@ -979,6 +995,19 @@ async fn browser_stream_loop(
                     continue;
                 }
                 op.default_tab(&tab_id);
+                if drives_tab(&op)
+                    && !gate
+                        .allows(
+                            writer,
+                            &Request::Browser {
+                                project_root: project_root.to_string(),
+                                op: op.clone(),
+                            },
+                        )
+                        .await
+                {
+                    continue;
+                }
                 if let BrowserOp::FrameAck { seq, .. } = op {
                     while in_flight.front().is_some_and(|sent| *sent <= seq) {
                         in_flight.pop_front();

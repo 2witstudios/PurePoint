@@ -65,7 +65,9 @@ export function peerAllowed(mode, lan = true) {
     const address = raw.startsWith("::ffff:") ? raw.slice(7) : raw;
     if (mode === "serve") return address === "127.0.0.1" || address === "::1";
     const kind = hostClass(address);
-    return kind === "loopback" || kind === "tailnet" || (lan && kind === "private");
+    return (
+      kind === "loopback" || kind === "tailnet" || (lan && kind === "private")
+    );
   };
 }
 /** LAN addresses, or none when interfaces cannot be read (explicit hosts stay wanted). */
@@ -80,7 +82,10 @@ export function safeLanAddresses(read = lanAddresses) {
 export function explicitHosts(env, lan) {
   const hosts = [
     ...new Set(
-      [...String(env.PI_MOBILE_HOSTS ?? "").split(","), env.PI_MOBILE_HOST ?? ""]
+      [
+        ...String(env.PI_MOBILE_HOSTS ?? "").split(","),
+        env.PI_MOBILE_HOST ?? "",
+      ]
         .map((host) => host.trim())
         .filter(Boolean),
     ),
@@ -102,7 +107,10 @@ const NO_ROUTE = {
 const COLLISION = new Set(["EADDRINUSE", "EACCES"]);
 function collisionRecovery({ host, code }, listening) {
   const route = hostClass(host) === "tailnet" ? "Tailscale" : "network";
-  const cause = code === "EACCES" ? "permission to listen was refused" : "another program is using the phone port";
+  const cause =
+    code === "EACCES"
+      ? "permission to listen was refused"
+      : "another program is using the phone port";
   return {
     code: "remote_bind_failed",
     message: `Phones cannot reach this computer on its ${route} address ${host}: ${cause}.`,
@@ -130,7 +138,10 @@ export function combineRemote({ set, tailnet, lan }) {
     // port, or permission is refused) is a collision, not a missing network:
     // it is reported with recovery even while other routes listen.
     const collision = failed?.find(({ code }) => COLLISION.has(code));
-    const extras = { ...(failed ? { failed } : {}), ...(collision ? collisionRecovery(collision, list.length > 0) : {}) };
+    const extras = {
+      ...(failed ? { failed } : {}),
+      ...(collision ? collisionRecovery(collision, list.length > 0) : {}),
+    };
     if (list.length)
       return {
         state: "listening",
@@ -140,7 +151,8 @@ export function combineRemote({ set, tailnet, lan }) {
         ...(tail && tail.state !== "listening" ? { tailnet: tail } : {}),
         ...extras,
       };
-    if (tail && (!lan || tail.code === "serve_required")) return { ...tail, lan };
+    if (tail && (!lan || tail.code === "serve_required"))
+      return { ...tail, lan };
     const [message, recovery] = NO_ROUTE[lan ? "lan" : "tailnet"];
     return {
       state: "unavailable",
@@ -183,7 +195,10 @@ async function closeOwnedRpc(rpc) {
   });
 }
 /** App-lifetime managed service; never adopts or signals a process from a readiness file. */
-export async function runManaged(env = process.env, platform = platformDefaults({ env })) {
+export async function runManaged(
+  env = process.env,
+  platform = platformDefaults({ env }),
+) {
   const directory = env.POINT_GUARD_STATE_DIR ?? platform.stateDirectory;
   const copy = hostCopy(platform.hostKind);
   const hostInfo = {
@@ -193,7 +208,16 @@ export async function runManaged(env = process.env, platform = platformDefaults(
   const instanceId = env.POINT_GUARD_INSTANCE_ID ?? randomUUID();
   if (!uuid.test(instanceId))
     throw new Error("Invalid Point Guard launch identity.");
-  let state, rpc, controller, trust, provider, admin, local, remote, acp;
+  let state,
+    rpc,
+    controller,
+    trust,
+    provider,
+    admin,
+    local,
+    remote,
+    acp,
+    devices;
   let stage = "lock";
   let stopped = false;
   let shutdownPromise;
@@ -256,6 +280,7 @@ export async function runManaged(env = process.env, platform = platformDefaults(
       // work. Every accepted action settles before the last ownership FD closes.
       await Promise.all([
         local?.shutdown(),
+        devices?.shutdown(),
         remote?.shutdown(),
         admin?.shutdown(),
         acp?.close().catch(() => {}),
@@ -413,14 +438,18 @@ export async function runManaged(env = process.env, platform = platformDefaults(
     });
     checkCanceled();
     const socket = path.join(
-      env.POINT_GUARD_PU_HOME ?? path.join(os.homedir(), ".pu"), "daemon.sock",
+      env.POINT_GUARD_PU_HOME ?? path.join(os.homedir(), ".pu"),
+      "daemon.sock",
     );
     const authority = `${socket}.projects.point-guard.json`;
     acp = pointGuardAcp({
-      state, cwd, socket,
+      state,
+      cwd,
+      socket,
       publishAuthority: async (selection) => {
         state.assertHeld();
-        if (selection) await writePrivateJSON(authority, selection, state.assertHeld);
+        if (selection)
+          await writePrivateJSON(authority, selection, state.assertHeld);
         else await rm(authority, { force: true });
       },
     });
@@ -430,6 +459,16 @@ export async function runManaged(env = process.env, platform = platformDefaults(
       host: "127.0.0.1",
       port: 0,
       localAdmin: { token: chatToken, clientId: state.value.desktopClientId },
+      pointGuard: acp,
+    });
+    // Mesh device sessions (C45) from this same runtime, so a device gets
+    // Point Guard chat beside terminals (R21: one process serves both); the
+    // daemon starts a headless bridge only when none is parked here.
+    const { serveDevice } = await import("./device.js");
+    devices = await serveDevice({
+      socketPath: path.join(path.dirname(socket), "mesh", "device.sock"),
+      daemonSocket: socket,
+      controller,
       pointGuard: acp,
     });
     const nativeChatURL = endpoint("ws", "127.0.0.1", local);
@@ -453,7 +492,11 @@ export async function runManaged(env = process.env, platform = platformDefaults(
     const tailnet =
       !explicit.length && platform.discoverTailnet && phones
         ? // Headless hosts: discover, late-bind and rebind in the background.
-          await startRemote({ listen, port, peerAllowed: (mode) => peerAllowed(mode, lan) })
+          await startRemote({
+            listen,
+            port,
+            peerAllowed: (mode) => peerAllowed(mode, lan),
+          })
         : null;
     const set =
       explicit.length || (lan && phones)
@@ -461,11 +504,16 @@ export async function runManaged(env = process.env, platform = platformDefaults(
             listen,
             port,
             // A failed interface read drops only LAN addresses; explicit hosts stay bound.
-            addresses: () => [...explicit, ...(lan && phones ? safeLanAddresses() : [])],
+            addresses: () => [
+              ...explicit,
+              ...(lan && phones ? safeLanAddresses() : []),
+            ],
             allowPeer: peerAllowed("interface", lan),
             // The Mac passes its Bonjour name; other hosts advertise their host name,
             // which mDNS (Avahi, Windows) answers. An unresolvable name only loses the race.
-            name: lan ? localName(env.PI_MOBILE_LOCAL_NAME ?? os.hostname()) : null,
+            name: lan
+              ? localName(env.PI_MOBILE_LOCAL_NAME ?? os.hostname())
+              : null,
           })
         : null;
     if (set || tailnet) remote = combineRemote({ set, tailnet, lan });
@@ -474,7 +522,9 @@ export async function runManaged(env = process.env, platform = platformDefaults(
       const link = remote?.status();
       return {
         phase:
-          ownershipLost || controller.error || persistError ? "failed" : "ready",
+          ownershipLost || controller.error || persistError
+            ? "failed"
+            : "ready",
         instanceId,
         pid: process.pid,
         contractVersion: 1,
@@ -484,7 +534,13 @@ export async function runManaged(env = process.env, platform = platformDefaults(
         ...(link ? { remote: link } : {}),
         // Any remote status with recovery is actionable, listening or not.
         ...(link?.code && link.recovery
-          ? { remoteRecovery: { code: link.code, message: link.message, recovery: link.recovery } }
+          ? {
+              remoteRecovery: {
+                code: link.code,
+                message: link.message,
+                recovery: link.recovery,
+              },
+            }
           : {}),
         hostKind: hostInfo.hostKind,
         hostLabel: hostInfo.hostLabel,
@@ -633,9 +689,19 @@ export async function runManaged(env = process.env, platform = platformDefaults(
           case "devices.workspaceManagement":
             return await setDeviceWorkspaceManagement(trust, r);
           case "devices.machineHome": {
-            if (!uuid.test(r.deviceId) || typeof r.enabled !== "boolean" || typeof r.machineId !== "string")
-              throw new AdminError("invalid", "Exact device, machine and Home permission required");
-            const scope = r.enabled ? (await probeHome(await createDaemons().resolve(r.machineId))).scope : null;
+            if (
+              !uuid.test(r.deviceId) ||
+              typeof r.enabled !== "boolean" ||
+              typeof r.machineId !== "string"
+            )
+              throw new AdminError(
+                "invalid",
+                "Exact device, machine and Home permission required",
+              );
+            const scope = r.enabled
+              ? (await probeHome(await createDaemons().resolve(r.machineId)))
+                  .scope
+              : null;
             return await trust.setMachineHome(r.deviceId, r.machineId, scope);
           }
           case "devices.terminals":
@@ -662,7 +728,9 @@ export async function runManaged(env = process.env, platform = platformDefaults(
       {
         schemaVersion: 1,
         ...status(),
-        ...(admin.socket ? { adminSocket: admin.socket } : { adminURL: admin.url }),
+        ...(admin.socket
+          ? { adminSocket: admin.socket }
+          : { adminURL: admin.url }),
       },
       state.assertHeld,
     );

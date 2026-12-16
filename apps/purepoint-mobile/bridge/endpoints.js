@@ -17,13 +17,15 @@ privateNetwork.addSubnet("192.168.0.0", 16, "ipv4");
 privateNetwork.addSubnet("fc00::", 7, "ipv6");
 
 const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const strictIPv4 = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const strictIPv4 =
+  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
 /** "loopback" | "tailnet" | "private" | "local" | null (rejected). */
 export function hostClass(raw) {
   if (typeof raw !== "string") return null;
   const host = raw.toLowerCase();
-  if (host === "127.0.0.1" || host === "::1" || host === "localhost") return "loopback";
+  if (host === "127.0.0.1" || host === "::1" || host === "localhost")
+    return "loopback";
   const family = isIP(host);
   if (family === 4) {
     if (!strictIPv4.test(host)) return null;
@@ -56,7 +58,9 @@ export function pairingEndpoint(endpoint) {
   const url = new URL(endpoint);
   // The URL parser rewrites shorthand IPv4 (`10.0.1`) and IPv4-mapped IPv6 into forms
   // the rule accepts; the shared rule (and the apps) judge the host as written.
-  const written = /^[a-z][a-z0-9+.-]*:\/\/(?:\[([^\]]*)\]|([^/?#:]*))/i.exec(String(endpoint));
+  const written = /^[a-z][a-z0-9+.-]*:\/\/(?:\[([^\]]*)\]|([^/?#:]*))/i.exec(
+    String(endpoint),
+  );
   if (
     !written ||
     !allowedHost(written[1] ?? written[2]) ||
@@ -82,7 +86,11 @@ export const MAX_ENDPOINTS = 8;
  * of them.
  */
 export function pairingEndpoints(endpoints, endpoint) {
-  if (!Array.isArray(endpoints) || endpoints.length < 1 || endpoints.length > MAX_ENDPOINTS)
+  if (
+    !Array.isArray(endpoints) ||
+    endpoints.length < 1 ||
+    endpoints.length > MAX_ENDPOINTS
+  )
     throw new Error(`Enrollment carries 1–${MAX_ENDPOINTS} endpoints.`);
   const hrefs = endpoints.map((entry) => pairingEndpoint(entry).href);
   if (new Set(hrefs).size !== hrefs.length)
@@ -98,7 +106,11 @@ const hostOf = (url) => new URL(url).hostname.replace(/^\[|\]$/g, "");
 /** Local hostname first, then LAN addresses, then tailnet (plan §3). Stable within a class. */
 export function orderEndpoints(urls) {
   return [...new Set(urls)]
-    .map((url, index) => ({ url, index, rank: rank[hostClass(hostOf(url))] ?? 9 }))
+    .map((url, index) => ({
+      url,
+      index,
+      rank: rank[hostClass(hostOf(url))] ?? 9,
+    }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map((entry) => entry.url);
 }
@@ -125,7 +137,9 @@ export function capEndpoints(ordered, max = MAX_ENDPOINTS) {
   const first = ordered.slice(0, max);
   if (ordered.length <= max) return first;
   const keep = compatibilityEndpoint(ordered);
-  return keep && !first.includes(keep) ? [...first.slice(0, max - 1), keep] : first;
+  return keep && !first.includes(keep)
+    ? [...first.slice(0, max - 1), keep]
+    : first;
 }
 
 export function endpointURL(host, port) {

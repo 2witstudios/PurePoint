@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile, writeFile, stat, open, chmod, symlink } from "node:fs/promises";
+import {
+  mkdtemp,
+  rm,
+  readFile,
+  writeFile,
+  stat,
+  open,
+  chmod,
+  symlink,
+} from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { openTrustStore } from "./trust.js";
@@ -61,19 +70,40 @@ test("short-lived enrollment is single use under concurrent attempts; credential
   }));
 test("given every route, enrollment should carry the ordered endpoint list and keep the pin and one-time token", async () =>
   fixture(async (store) => {
-    const endpoints = ["wss://studio.local:8787/v1", "wss://192.168.1.20:8787/v1", endpoint];
-    const code = JSON.parse(store.createEnrollment({ endpoint, endpoints }).payload);
+    const endpoints = [
+      "wss://studio.local:8787/v1",
+      "wss://192.168.1.20:8787/v1",
+      endpoint,
+    ];
+    const code = JSON.parse(
+      store.createEnrollment({ endpoint, endpoints }).payload,
+    );
     assert.deepEqual(code.endpoints, endpoints);
     assert.equal(code.endpoint, endpoint);
     assert.equal(code.certificateSHA256, store.certificateSHA256);
     assert.equal(code.hostId, store.hostId);
     // Old callers that pass one endpoint get a one-entry list.
-    assert.deepEqual(JSON.parse(store.createEnrollment({ endpoint }).payload).endpoints, [endpoint]);
+    assert.deepEqual(
+      JSON.parse(store.createEnrollment({ endpoint }).payload).endpoints,
+      [endpoint],
+    );
     // A LAN-only host advertises its LAN address as the compatibility endpoint.
     const lan = "wss://192.168.1.20:8787/v1";
-    assert.equal(JSON.parse(store.createEnrollment({ endpoint: lan, endpoints: [lan] }).payload).endpoint, lan);
-    assert.throws(() => store.createEnrollment({ endpoint, endpoints: ["wss://203.0.113.9:8787/v1", endpoint] }));
-    assert.throws(() => store.createEnrollment({ endpoint: "wss://203.0.113.9:8787/v1" }));
+    assert.equal(
+      JSON.parse(
+        store.createEnrollment({ endpoint: lan, endpoints: [lan] }).payload,
+      ).endpoint,
+      lan,
+    );
+    assert.throws(() =>
+      store.createEnrollment({
+        endpoint,
+        endpoints: ["wss://203.0.113.9:8787/v1", endpoint],
+      }),
+    );
+    assert.throws(() =>
+      store.createEnrollment({ endpoint: "wss://203.0.113.9:8787/v1" }),
+    );
     assert.throws(() => store.createEnrollment({ endpoint, endpoints: [lan] }));
   }));
 test("expiry and explicit enrollment revocation reject without creating devices", async () =>
@@ -177,19 +207,23 @@ test("lost durable host ID never regenerates from surviving certificate files", 
       cert,
     );
   }));
-test("insecure existing files and public/legacy endpoints never downgrade trust", posixOnly, async () =>
-  fixture(async (store, directory) => {
-    assert.throws(() =>
-      store.createEnrollment({ endpoint: "wss://example.com/v1" }),
-    );
-    assert.throws(() =>
-      store.createEnrollment({ endpoint: "ws://100.100.1.2/v1" }),
-    );
-    await store.close();
-    const { chmod } = await import("node:fs/promises");
-    await chmod(path.join(directory, "trust.json"), 0o644);
-    await assert.rejects(openTrustStore({ directory }), /private|owner/i);
-  }));
+test(
+  "insecure existing files and public/legacy endpoints never downgrade trust",
+  posixOnly,
+  async () =>
+    fixture(async (store, directory) => {
+      assert.throws(() =>
+        store.createEnrollment({ endpoint: "wss://example.com/v1" }),
+      );
+      assert.throws(() =>
+        store.createEnrollment({ endpoint: "ws://100.100.1.2/v1" }),
+      );
+      await store.close();
+      const { chmod } = await import("node:fs/promises");
+      await chmod(path.join(directory, "trust.json"), 0o644);
+      await assert.rejects(openTrustStore({ directory }), /private|owner/i);
+    }),
+);
 
 test("helper crash fences trust while retained kernel ownership excludes writers until submitted IO drains", async (t) => {
   const directory = await privateTemp("pg-trust-holder-crash-");
@@ -207,31 +241,53 @@ test("helper crash fences trust while retained kernel ownership excludes writers
     store = await openTrustStore({ directory });
     assert.ok(heldChild?.pid, "fixture directly owns the spawned helper child");
     const holder = heldChild;
-    const phone = await store.enroll({ enrollmentToken: JSON.parse(store.createEnrollment({ endpoint }).payload).enrollmentToken, name: "Saved phone" });
+    const phone = await store.enroll({
+      enrollmentToken: JSON.parse(store.createEnrollment({ endpoint }).payload)
+        .enrollmentToken,
+      name: "Saved phone",
+    });
     const original = await readFile(path.join(directory, "trust.json"));
-    const certificate = await readFile(path.join(directory, "identity-cert.pem"));
+    const certificate = await readFile(
+      path.join(directory, "identity-cert.pem"),
+    );
     const inode = (await stat(path.join(directory, "writer.lock"))).ino;
     const probe = await open(path.join(directory, "probe"), "w", 0o600);
     const prototype = Object.getPrototypeOf(probe);
     await probe.close();
     const sync = prototype.sync;
     let entered;
-    const entering = new Promise(resolve => { entered = resolve; });
-    const gate = new Promise(resolve => { resume = resolve; });
+    const entering = new Promise((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise((resolve) => {
+      resume = resolve;
+    });
     let blocked = false;
     t.mock.method(prototype, "sync", async function (...args) {
-      if (!blocked) { blocked = true; entered(); await gate; }
+      if (!blocked) {
+        blocked = true;
+        entered();
+        await gate;
+      }
       return sync.apply(this, args);
     });
-    const outcome = store.revokeDevice(phone.deviceId).then(() => null, error => error);
+    const outcome = store.revokeDevice(phone.deviceId).then(
+      () => null,
+      (error) => error,
+    );
     await entering;
     const loss = once(store, "lockLost");
     holder.kill("SIGKILL"); // Only this fixture's directly-owned helper child.
     const [error] = await loss;
     assert.equal(error.code, "lock_lost");
     assert.equal(store.authorize(phone.credential), null);
-    assert.throws(() => store.createEnrollment({ endpoint }), { code: "lock_lost" });
-    const queued = store.revokeDevice(phone.deviceId).then(() => null, error => error);
+    assert.throws(() => store.createEnrollment({ endpoint }), {
+      code: "lock_lost",
+    });
+    const queued = store.revokeDevice(phone.deviceId).then(
+      () => null,
+      (error) => error,
+    );
     await assert.rejects(openTrustStore({ directory }), { code: "lock_busy" });
     const closing = store.close();
     await assert.rejects(openTrustStore({ directory }), { code: "lock_busy" });
@@ -241,11 +297,25 @@ test("helper crash fences trust while retained kernel ownership excludes writers
     await closing;
     const reopened = await openTrustStore({ directory });
     try {
-      assert.equal(reopened.authorize(phone.credential).deviceId, phone.deviceId);
-      assert.deepEqual(await readFile(path.join(directory, "trust.json")), original);
-      assert.deepEqual(await readFile(path.join(directory, "identity-cert.pem")), certificate);
-      assert.equal((await stat(path.join(directory, "writer.lock"))).ino, inode);
-    } finally { await reopened.close(); }
+      assert.equal(
+        reopened.authorize(phone.credential).deviceId,
+        phone.deviceId,
+      );
+      assert.deepEqual(
+        await readFile(path.join(directory, "trust.json")),
+        original,
+      );
+      assert.deepEqual(
+        await readFile(path.join(directory, "identity-cert.pem")),
+        certificate,
+      );
+      assert.equal(
+        (await stat(path.join(directory, "writer.lock"))).ino,
+        inode,
+      );
+    } finally {
+      await reopened.close();
+    }
   } finally {
     resume?.();
     t.mock.restoreAll();
@@ -262,12 +332,25 @@ test("isolated bridge crash releases inherited helper ownership and preserves sa
     const phone = await store.enroll({enrollmentToken:JSON.parse(store.createEnrollment({endpoint:${JSON.stringify(endpoint)}}).payload).enrollmentToken,name:"Phone"});
     process.send({phone,hostId:store.hostId,certificateSHA256:store.certificateSHA256});
     setInterval(()=>{},1000);`;
-  const child = childProcess.spawn(process.execPath, ["--input-type=module", "-e", source], {
-    env: { ...process.env, TRUST_FIXTURE_DIRECTORY: directory }, stdio: ["ignore", "pipe", "pipe", "ipc"],
-  });
+  const child = childProcess.spawn(
+    process.execPath,
+    ["--input-type=module", "-e", source],
+    {
+      env: { ...process.env, TRUST_FIXTURE_DIRECTORY: directory },
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    },
+  );
   let restarted;
   try {
-    const [ready] = await Promise.race([once(child, "message"), once(child, "exit").then(() => { throw new Error("fixture bridge exited before ready"); }), delay(10000, undefined, { ref: false }).then(() => { throw new Error("fixture bridge readiness timed out"); })]);
+    const [ready] = await Promise.race([
+      once(child, "message"),
+      once(child, "exit").then(() => {
+        throw new Error("fixture bridge exited before ready");
+      }),
+      delay(10000, undefined, { ref: false }).then(() => {
+        throw new Error("fixture bridge readiness timed out");
+      }),
+    ]);
     const before = await readFile(path.join(directory, "trust.json"));
     const cert = await readFile(path.join(directory, "identity-cert.pem"));
     const inode = (await stat(path.join(directory, "writer.lock"))).ino;
@@ -276,43 +359,75 @@ test("isolated bridge crash releases inherited helper ownership and preserves sa
     child.kill("SIGKILL"); // Only the fixture bridge spawned above; never production/session processes.
     await exited;
     for (let attempt = 0; attempt < 50; attempt++) {
-      try { restarted = await openTrustStore({ directory }); break; }
-      catch (error) { if (error.code !== "lock_busy" || attempt === 49) throw error; await delay(20); }
+      try {
+        restarted = await openTrustStore({ directory });
+        break;
+      } catch (error) {
+        if (error.code !== "lock_busy" || attempt === 49) throw error;
+        await delay(20);
+      }
     }
     assert.equal(restarted.hostId, ready.hostId);
     assert.equal(restarted.certificateSHA256, ready.certificateSHA256);
-    assert.equal(restarted.authorize(ready.phone.credential).deviceId, ready.phone.deviceId);
-    assert.deepEqual(await readFile(path.join(directory, "trust.json")), before);
-    assert.deepEqual(await readFile(path.join(directory, "identity-cert.pem")), cert);
+    assert.equal(
+      restarted.authorize(ready.phone.credential).deviceId,
+      ready.phone.deviceId,
+    );
+    assert.deepEqual(
+      await readFile(path.join(directory, "trust.json")),
+      before,
+    );
+    assert.deepEqual(
+      await readFile(path.join(directory, "identity-cert.pem")),
+      cert,
+    );
     assert.equal((await stat(path.join(directory, "writer.lock"))).ino, inode);
   } finally {
-    if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill("SIGKILL"); await exited; }
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
     await restarted?.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("permanent private old PID marker is inert; public or symlink lock refuses without repair", posixOnly, async () => {
-  const directory = await privateTemp("pg-trust-lock-migration-");
-  const file = path.join(directory, "writer.lock");
-  let store;
-  try {
-    await writeFile(file, "1", { mode: 0o600 });
-    const inode = (await stat(file)).ino;
-    store = await openTrustStore({ directory });
-    await store.close();
-    assert.equal(await readFile(file, "utf8"), "1");
-    assert.equal((await stat(file)).ino, inode);
-    await chmod(file, 0o644);
-    await assert.rejects(openTrustStore({ directory }), { code: "lock_private" });
-    assert.equal((await stat(file)).mode & 0o777, 0o644);
-    await rm(file); // Fixture-only replacement to construct a malicious symlink, never recovery.
-    await symlink(path.join(directory, "trust.json"), file);
-    const original = await readFile(path.join(directory, "trust.json"));
-    await assert.rejects(openTrustStore({ directory }), { code: "lock_private" });
-    assert.deepEqual(await readFile(path.join(directory, "trust.json")), original);
-  } finally { await store?.close(); await rm(directory, { recursive: true, force: true }); }
-});
+test(
+  "permanent private old PID marker is inert; public or symlink lock refuses without repair",
+  posixOnly,
+  async () => {
+    const directory = await privateTemp("pg-trust-lock-migration-");
+    const file = path.join(directory, "writer.lock");
+    let store;
+    try {
+      await writeFile(file, "1", { mode: 0o600 });
+      const inode = (await stat(file)).ino;
+      store = await openTrustStore({ directory });
+      await store.close();
+      assert.equal(await readFile(file, "utf8"), "1");
+      assert.equal((await stat(file)).ino, inode);
+      await chmod(file, 0o644);
+      await assert.rejects(openTrustStore({ directory }), {
+        code: "lock_private",
+      });
+      assert.equal((await stat(file)).mode & 0o777, 0o644);
+      await rm(file); // Fixture-only replacement to construct a malicious symlink, never recovery.
+      await symlink(path.join(directory, "trust.json"), file);
+      const original = await readFile(path.join(directory, "trust.json"));
+      await assert.rejects(openTrustStore({ directory }), {
+        code: "lock_private",
+      });
+      assert.deepEqual(
+        await readFile(path.join(directory, "trust.json")),
+        original,
+      );
+    } finally {
+      await store?.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test("terminal access defaults off for existing devices and explicit grants persist across restart", async () =>
   fixture(async (store, directory) => {
@@ -332,7 +447,9 @@ test("terminal access defaults off for existing devices and explicit grants pers
     try {
       assert.equal(existing.authorize(phone.credential).terminals, "off");
       assert.equal(existing.listDevices()[0].terminals, "off");
-    } finally { await existing.close(); }
+    } finally {
+      await existing.close();
+    }
     store = await openTrustStore({ directory });
     assert.equal(store.authorize(phone.credential).terminals, "off");
     assert.equal(store.listDevices()[0].terminals, "off");
@@ -460,8 +577,9 @@ test("revoked devices are forgotten, including legacy revokedAt entries", async 
   fixture(async (store, directory) => {
     const pair = async (name) =>
       store.enroll({
-        enrollmentToken: JSON.parse(store.createEnrollment({ endpoint }).payload)
-          .enrollmentToken,
+        enrollmentToken: JSON.parse(
+          store.createEnrollment({ endpoint }).payload,
+        ).enrollmentToken,
         name,
       });
     const phone = await pair("Phone");
@@ -492,20 +610,33 @@ test("revoked devices are forgotten, including legacy revokedAt entries", async 
 
 test("given paired devices, should persist independent Home grants and fence a revocation immediately", async () =>
   fixture(async (store) => {
-    const enroll = (name) => store.enroll({
-      enrollmentToken: JSON.parse(store.createEnrollment({ endpoint }).payload).enrollmentToken,
-      name,
-    });
+    const enroll = (name) =>
+      store.enroll({
+        enrollmentToken: JSON.parse(
+          store.createEnrollment({ endpoint }).payload,
+        ).enrollmentToken,
+        name,
+      });
     const phone = await enroll("Phone");
     const ipad = await enroll("iPad");
     assert.equal(store.authorize(phone.credential).machineHomes, undefined);
     await store.setMachineHome(phone.deviceId, "local", "/home-state/first");
-    await store.setMachineHome(phone.deviceId, "build-box", "/home-state/second");
+    await store.setMachineHome(
+      phone.deviceId,
+      "build-box",
+      "/home-state/second",
+    );
     assert.equal(store.authorize(ipad.credential).machineHomes, undefined);
     const revoke = store.setMachineHome(phone.deviceId, "local", null);
-    assert.deepEqual(store.authorize(phone.credential).machineHomes, { "build-box": "/home-state/second" });
-    await revoke;
-    assert.deepEqual(store.listDevices().find((device) => device.deviceId === phone.deviceId).machineHomes, {
+    assert.deepEqual(store.authorize(phone.credential).machineHomes, {
       "build-box": "/home-state/second",
     });
+    await revoke;
+    assert.deepEqual(
+      store.listDevices().find((device) => device.deviceId === phone.deviceId)
+        .machineHomes,
+      {
+        "build-box": "/home-state/second",
+      },
+    );
   }));

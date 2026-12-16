@@ -56,29 +56,41 @@ test("given a new pairing code, it should carry the ordered endpoint list with t
   // Old-format codes (no list) still encode unchanged.
   assert.equal(JSON.parse(pairingPayload(code())).endpoints, undefined);
   assert.throws(() => pairingPayload({ ...payload, endpoints: [] }));
-  assert.throws(() => pairingPayload({ ...payload, endpoints: endpoints.slice(0, 2) }));
   assert.throws(() =>
-    pairingPayload({ ...payload, endpoints: [...endpoints, "wss://8.8.8.8:8787/v1"] }),
+    pairingPayload({ ...payload, endpoints: endpoints.slice(0, 2) }),
   );
   assert.throws(() =>
-    pairingPayload({ ...payload, endpoints: [...endpoints, "wss://169.254.1.2:8787/v1"] }),
+    pairingPayload({
+      ...payload,
+      endpoints: [...endpoints, "wss://8.8.8.8:8787/v1"],
+    }),
+  );
+  assert.throws(() =>
+    pairingPayload({
+      ...payload,
+      endpoints: [...endpoints, "wss://169.254.1.2:8787/v1"],
+    }),
   );
 });
-test("pairing page is private and offline; enrollment token never appears as plaintext", unixOnly, async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "pi-pairing-"));
-  const file = path.join(dir, "pairing.html");
-  const payload = code();
-  try {
-    await writePairingPage(file, JSON.stringify(payload));
-    const html = await readFile(file, "utf8");
-    assert.match(html, /<svg/);
-    assert.ok(!html.includes(payload.enrollmentToken));
-    assert.ok(!html.includes("<script"));
-    assert.ok(!html.includes('src="http'));
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
-    await writePairingPage(file, payload);
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+test(
+  "pairing page is private and offline; enrollment token never appears as plaintext",
+  unixOnly,
+  async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "pi-pairing-"));
+    const file = path.join(dir, "pairing.html");
+    const payload = code();
+    try {
+      await writePairingPage(file, JSON.stringify(payload));
+      const html = await readFile(file, "utf8");
+      assert.match(html, /<svg/);
+      assert.ok(!html.includes(payload.enrollmentToken));
+      assert.ok(!html.includes("<script"));
+      assert.ok(!html.includes('src="http'));
+      assert.equal((await stat(file)).mode & 0o777, 0o600);
+      await writePairingPage(file, payload);
+      assert.equal((await stat(file)).mode & 0o777, 0o600);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);

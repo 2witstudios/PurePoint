@@ -13,9 +13,13 @@ import {
 } from "./endpoints.js";
 
 const vectors = JSON.parse(
-  readFileSync(new URL("../address-rule/vectors.json", import.meta.url), "utf8"),
+  readFileSync(
+    new URL("../address-rule/vectors.json", import.meta.url),
+    "utf8",
+  ),
 );
-const url = (host) => `wss://${host.includes(":") ? `[${host}]` : host}:8787/v1`;
+const url = (host) =>
+  `wss://${host.includes(":") ? `[${host}]` : host}:8787/v1`;
 
 test("given the shared address vectors, the bridge rule should accept and classify every accepted host", () => {
   for (const { host, class: kind } of vectors.accept) {
@@ -73,5 +77,11 @@ test("given an endpoint list, it should be bounded, unique and contain the compa
   assert.throws(() => pairingEndpoints([lan, lan], lan));
   assert.throws(() => pairingEndpoints([lan], tail));
   assert.throws(() => pairingEndpoints([lan, "wss://8.8.8.8:8787/v1"], lan));
-  assert.throws(() => pairingEndpoints(Array(9).fill(0).map((_, i) => `wss://10.0.0.${i + 1}:8787/v1`)));
+  assert.throws(() =>
+    pairingEndpoints(
+      Array(9)
+        .fill(0)
+        .map((_, i) => `wss://10.0.0.${i + 1}:8787/v1`),
+    ),
+  );
 });

@@ -15,7 +15,9 @@ export function pairingPayload(payload) {
   pairingEndpoint(code.endpoint);
   // Old-format codes carry only `endpoint`; new ones carry the ordered list too (LANP-3).
   const endpoints =
-    code.endpoints === undefined ? undefined : pairingEndpoints(code.endpoints, code.endpoint);
+    code.endpoints === undefined
+      ? undefined
+      : pairingEndpoints(code.endpoints, code.endpoint);
   if (
     code.type !== "pi-mobile-pairing" ||
     code.version !== 1 ||

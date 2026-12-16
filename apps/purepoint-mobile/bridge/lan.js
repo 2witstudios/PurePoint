@@ -4,7 +4,8 @@ import { hostClass, endpointURL, orderEndpoints } from "./endpoints.js";
 /** Virtual bridges for containers and VMs are not the network a phone is on. */
 // Container and VM bridges. `br-` is only Docker's `br-<12 hex>`: a router's `br-lan`
 // can be the host's one real network.
-const VIRTUAL = /^(?:docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vboxnet|cni|flannel|podman|vEthernet)/i;
+const VIRTUAL =
+  /^(?:docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vboxnet|cni|flannel|podman|vEthernet)/i;
 const RECHECK = 10000;
 
 /**
@@ -81,7 +82,10 @@ export async function startListenerSet({
         bound.set(host, await listen(host, allowPeer));
         failed.delete(host);
       } catch (error) {
-        failed.set(host, typeof error?.code === "string" ? error.code : "bind_failed");
+        failed.set(
+          host,
+          typeof error?.code === "string" ? error.code : "bind_failed",
+        );
       }
     }
   };
@@ -110,8 +114,17 @@ export async function startListenerSet({
 
   const endpoints = () => {
     // In the order `addresses()` gives them, not the order binds happened to succeed.
-    const urls = order.filter((host) => bound.has(host)).map((host) => endpointURL(host, port));
-    if (name && urls.some((url) => hostClass(new URL(url).hostname.replace(/^\[|\]$/g, "")) === "private"))
+    const urls = order
+      .filter((host) => bound.has(host))
+      .map((host) => endpointURL(host, port));
+    if (
+      name &&
+      urls.some(
+        (url) =>
+          hostClass(new URL(url).hostname.replace(/^\[|\]$/g, "")) ===
+          "private",
+      )
+    )
       urls.unshift(endpointURL(name, port));
     return orderEndpoints(urls);
   };

@@ -52,13 +52,20 @@ async function fixture(t) {
         if (r.type === "health")
           send({ type: "health_report", protocol_version: version });
         if (r.type === "open_machine_home")
-          send({ type: "machine_home", scope: homeScope, cwd: home, available: true });
+          send({
+            type: "machine_home",
+            scope: homeScope,
+            cwd: home,
+            available: true,
+          });
         if (r.type === "inventory" && r.project_root === homeScope) {
           send({
             type: "inventory",
             complete: true,
             project_root: homeScope,
-            agents: [{ id: homeAgentId, project_root: homeScope, mode: "terminal" }],
+            agents: [
+              { id: homeAgentId, project_root: homeScope, mode: "terminal" },
+            ],
           });
         } else if (r.type === "inventory")
           send({
@@ -120,7 +127,9 @@ async function fixture(t) {
     attached,
     inputs,
     requests,
-    signal(value) { signalSnapshot = value; },
+    signal(value) {
+      signalSnapshot = value;
+    },
     phase(value) {
       phase = value;
     },
@@ -227,10 +236,12 @@ test("Unix daemon inventory includes offline registered machines, actual idle va
 });
 
 test("revoking a paired Home grant closes its terminal and leaves project terminals attached", async (t) => {
-  const f = await fixture(t), c = client(f);
+  const f = await fixture(t),
+    c = client(f);
   t.after(c.connection.dispose);
   f.version(19);
-  const open = (agentId) => c.request({ op: "terminal.open", machine: "local", agentId });
+  const open = (agentId) =>
+    c.request({ op: "terminal.open", machine: "local", agentId });
   await assert.rejects(open(homeAgentId), /Home permission required/);
   assert.equal(f.attached.length, 0);
 
@@ -240,10 +251,19 @@ test("revoking a paired Home grant closes its terminal and leaves project termin
   await until(() => f.attached.length === 2);
   c.grantHome(null);
 
-  assert.ok(c.records.some((record) =>
-    record.type === "terminal.closed" && record.streamId === home.streamId));
-  assert.ok(!c.records.some((record) =>
-    record.type === "terminal.closed" && record.streamId === project.streamId));
+  assert.ok(
+    c.records.some(
+      (record) =>
+        record.type === "terminal.closed" && record.streamId === home.streamId,
+    ),
+  );
+  assert.ok(
+    !c.records.some(
+      (record) =>
+        record.type === "terminal.closed" &&
+        record.streamId === project.streamId,
+    ),
+  );
   await assert.rejects(open(homeAgentId), /Home permission required/);
 });
 
@@ -305,7 +325,8 @@ test("a prompt Enter submitted but the screen never echoed is sent, never failed
   f.fail({
     type: "error",
     code: "DELIVERY_FAILED",
-    message: "text was not delivered to ag-one: Enter did not submit the prompt",
+    message:
+      "text was not delivered to ag-one: Enter did not submit the prompt",
   });
   assert.equal((await prompt()).outcome, "failed");
 });
@@ -902,12 +923,24 @@ test("workspace-only grant events preserve held prompts and live attachments whi
 });
 
 test("additive authoritative signal forwards exact CORE inventory facts without affecting terminal readiness", async (t) => {
-  const producer = JSON.parse(await readFile(new URL("../../../crates/pu-core/tests/fixtures/signals-inventory-v1.json", import.meta.url), "utf8"));
-  const f = await fixture(t), c = client(f);
+  const producer = JSON.parse(
+    await readFile(
+      new URL(
+        "../../../crates/pu-core/tests/fixtures/signals-inventory-v1.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const f = await fixture(t),
+    c = client(f);
   t.after(c.connection.dispose);
   f.signal(producer.agents[0].signal);
   const inventory = await c.request({ op: "agents" });
-  assert.deepEqual(inventory.machines[0].agents[0].signal, producer.agents[0].signal);
+  assert.deepEqual(
+    inventory.machines[0].agents[0].signal,
+    producer.agents[0].signal,
+  );
   assert.equal(inventory.machines[0].agents[0].phase, "input_ready");
   f.signal(undefined);
   const legacy = await c.request({ op: "agents" });
@@ -927,11 +960,19 @@ test("attachments relay ordered chunks to the agent's daemon and return its path
     ...fields,
   });
   const first = await c.request(
-    chunk({ offset: 0, data: Buffer.from("abc").toString("base64"), done: false }),
+    chunk({
+      offset: 0,
+      data: Buffer.from("abc").toString("base64"),
+      done: false,
+    }),
   );
   assert.deepEqual(first, { received: 3, path: null });
   const last = await c.request(
-    chunk({ offset: 3, data: Buffer.from("def").toString("base64"), done: true }),
+    chunk({
+      offset: 3,
+      data: Buffer.from("def").toString("base64"),
+      done: true,
+    }),
   );
   assert.deepEqual(last, {
     received: 6,
@@ -969,8 +1010,14 @@ test("attachments require Control, a known agent and canonical bounded chunks", 
     done: true,
     ...fields,
   });
-  await assert.rejects(c.request(chunk({ agentId: "missing" })), /Agent not found/);
-  await assert.rejects(c.request(chunk({ uploadId: "../up" })), /Attachment requires/);
+  await assert.rejects(
+    c.request(chunk({ agentId: "missing" })),
+    /Agent not found/,
+  );
+  await assert.rejects(
+    c.request(chunk({ uploadId: "../up" })),
+    /Attachment requires/,
+  );
   await assert.rejects(c.request(chunk({ name: " " })), /Attachment requires/);
   await assert.rejects(c.request(chunk({ offset: -1 })), /Attachment requires/);
   await assert.rejects(c.request(chunk({ data: "eA" })), /canonical base64/);

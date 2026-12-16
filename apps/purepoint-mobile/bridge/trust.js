@@ -88,11 +88,21 @@ function validate(state, pin) {
     hashes.add(device.credentialHash);
   }
 }
-const homeMachine = (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
-const homeScope = (scope) => typeof scope === "string" && scope.length > 0 && scope.length <= 4096 && !scope.includes("\0");
-const validHomeGrants = (grants) => grants === undefined ||
-  (grants != null && typeof grants === "object" && !Array.isArray(grants) &&
-    Object.entries(grants).every(([machine, scope]) => homeMachine(machine) && homeScope(scope)));
+const homeMachine = (id) =>
+  typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+const homeScope = (scope) =>
+  typeof scope === "string" &&
+  scope.length > 0 &&
+  scope.length <= 4096 &&
+  !scope.includes("\0");
+const validHomeGrants = (grants) =>
+  grants === undefined ||
+  (grants != null &&
+    typeof grants === "object" &&
+    !Array.isArray(grants) &&
+    Object.entries(grants).every(
+      ([machine, scope]) => homeMachine(machine) && homeScope(scope),
+    ));
 
 /** One private durable writer. Unknown/legacy state never becomes remote authorization. */
 export async function openTrustStore({
@@ -159,7 +169,9 @@ export async function openTrustStore({
     const managementFences = new Map(
       state.devices.map((d) => [d.deviceId, d.workspaceManagement === true]),
     );
-    const homeFences = new Map(state.devices.map((d) => [d.deviceId, { ...d.machineHomes }]));
+    const homeFences = new Map(
+      state.devices.map((d) => [d.deviceId, { ...d.machineHomes }]),
+    );
     const homeVersions = new Map();
     const managementVersions = new Map();
     const revocations = new Set();
@@ -267,7 +279,8 @@ export async function openTrustStore({
               workspaceManagement:
                 managementFences.get(device.deviceId) === true,
               ...(Object.keys(homeFences.get(device.deviceId) ?? {}).length
-                ? { machineHomes: { ...homeFences.get(device.deviceId) } } : {}),
+                ? { machineHomes: { ...homeFences.get(device.deviceId) } }
+                : {}),
               terminals:
                 permissionFences.get(device.deviceId) ??
                 device.terminals ??
@@ -338,7 +351,8 @@ export async function openTrustStore({
           ...device,
           workspaceManagement: managementFences.get(device.deviceId) === true,
           ...(Object.keys(homeFences.get(device.deviceId) ?? {}).length
-                ? { machineHomes: { ...homeFences.get(device.deviceId) } } : {}),
+            ? { machineHomes: { ...homeFences.get(device.deviceId) } }
+            : {}),
           terminals:
             permissionFences.get(device.deviceId) ?? device.terminals ?? "off",
         }));
@@ -378,7 +392,11 @@ export async function openTrustStore({
         } catch (error) {
           return Promise.reject(error);
         }
-        if (!state.devices.some((d) => d.deviceId === deviceId && d.revokedAt == null))
+        if (
+          !state.devices.some(
+            (d) => d.deviceId === deviceId && d.revokedAt == null,
+          )
+        )
           return Promise.reject(new Error("Unknown paired device"));
         const key = JSON.stringify([deviceId, machineId]);
         const version = (homeVersions.get(key) ?? 0) + 1;
@@ -386,7 +404,11 @@ export async function openTrustStore({
         const updated = (previous) => {
           const grants = { ...previous };
           if (scope === null) delete grants[machineId];
-          else Object.defineProperty(grants, machineId, { value: scope, enumerable: true });
+          else
+            Object.defineProperty(grants, machineId, {
+              value: scope,
+              enumerable: true,
+            });
           return grants;
         };
         if (Object.hasOwn(homeFences.get(deviceId) ?? {}, machineId)) {
@@ -398,8 +420,11 @@ export async function openTrustStore({
         return serialized(async () => {
           const next = {
             ...state,
-            devices: state.devices.map((d) => d.deviceId === deviceId
-              ? { ...d, machineHomes: updated(d.machineHomes) } : d),
+            devices: state.devices.map((d) =>
+              d.deviceId === deviceId
+                ? { ...d, machineHomes: updated(d.machineHomes) }
+                : d,
+            ),
           };
           await publish(file, next, assertHeld);
           assertHeld();
