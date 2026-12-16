@@ -1638,7 +1638,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let audit = a.audit();
     assert!(
         audit.contains(&format!("event=open peer={member}"))
-            && audit.contains("alpn=pu-device/1 outcome=ok via_hub="),
+            && audit.contains(&format!("alpn=pu-device/1 outcome=ok via_hub={h_id}")),
         "{audit}"
     );
     let sessions = device_sessions(&mut watching).await;
@@ -1959,4 +1959,171 @@ async fn given_a_b2_device_should_prove_its_secure_enclave_key_through_the_hub()
     drop(ws);
     a.stop().await;
     h.stop().await;
+}
+
+/// A's local `status` round trips, sorted: `count` samples 5 ms apart.
+async fn status_samples(a: &Daemon, root: &str, count: usize) -> Vec<Duration> {
+    let mut samples = Vec::with_capacity(count);
+    for _ in 0..count {
+        let started = Instant::now();
+        let status = a
+            .send(json!({"type": "status", "project_root": root}))
+            .await;
+        samples.push(started.elapsed());
+        assert_eq!(status["type"], "status_report", "{status}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    samples.sort();
+    samples
+}
+
+fn p99(sorted: &[Duration]) -> Duration {
+    sorted[(sorted.len() * 99).div_ceil(100) - 1]
+}
+
+/// A device session on A that got its `device_hello`.
+async fn device_session(
+    me: &phone::Identity,
+    member: &str,
+    address: &str,
+    a_id: &str,
+) -> phone::Ws {
+    let tls = phone::dial(me, address, a_id, b"pu-device/1")
+        .await
+        .expect("TLS to A");
+    let (status, ws) = phone::upgrade(tls, member, "").await;
+    let mut ws = ws.unwrap_or_else(|| panic!("{member}: {status}"));
+    let hello = ws.next(Duration::from_secs(15)).await.unwrap();
+    assert_eq!(hello["type"], "device_hello", "{hello}");
+    ws
+}
+
+/// C49 step 7 (C48): A's device caps hold at their boundaries over real
+/// daemons and the real bridge: a device's 5th session and a 17th device
+/// are closed with nothing sent and audited `PEER_BUSY`, and with 16
+/// devices on A keeping 32 requests in flight between them A's local
+/// `status` p99 stays within C15 of its own before (the same process's
+/// baseline, MESH-ISSUE.43). The per-device in-flight cap (32) and the
+/// enrolment caps are held by the daemon's own tests (`mesh/device_tests.rs`,
+/// `ipc_server/device_tests.rs`, `mesh/enroll_tests.rs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_c48s_device_caps_should_hold_at_their_boundaries_and_keep_status_within_c15() {
+    use pu_core::mesh::root::MemberKind;
+    // Every test device dials from 127.0.0.1: C25's per-source rate (20 new
+    // sessions a minute) would refuse the 21st before any device cap.
+    let mut a = Daemon::start_env(
+        "alpha",
+        "meshPort: 0\nmeshLimits:\n  newSessionsPerMinute: 1000\n",
+        &bridge_env(),
+    )
+    .await;
+    let (a_id, _) = mesh(&a, &[]).await;
+    let address = a.listening().await;
+    let (_dir, root, _agent, _project) = project_with_agent(&a).await;
+    let baseline = status_samples(&a, &root, 200).await;
+    let mut devices = Vec::new();
+    for i in 0..17 {
+        let key = device::Device::new();
+        devices.push(signed(&a, &key, MemberKind::Device, &format!("phone{i}")).await);
+    }
+
+    // One device: 4 sessions, and its 5th is refused.
+    let (first, me) = &devices[0];
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        open.push(device_session(me, first, &address, &a_id).await);
+    }
+    assert_ne!(
+        phone::refusal(me, &address, &a_id, b"pu-device/1").await,
+        "data",
+        "closed with nothing sent"
+    );
+    until("A audits the 5th session's refusal", || {
+        a.audit()
+            .lines()
+            .any(|l| l.contains(&format!("peer={first}")) && l.contains("PEER_BUSY:sessions"))
+    })
+    .await;
+
+    // 16 devices, and the 17th is refused.
+    for (member, me) in &devices[1..16] {
+        open.push(device_session(me, member, &address, &a_id).await);
+    }
+    let (last, me) = &devices[16];
+    assert_ne!(
+        phone::refusal(me, &address, &a_id, b"pu-device/1").await,
+        "data",
+        "closed with nothing sent"
+    );
+    until("A audits the 17th device's refusal", || {
+        a.audit()
+            .lines()
+            .any(|l| l.contains(&format!("peer={last}")) && l.contains("PEER_BUSY:devices"))
+    })
+    .await;
+    let status = a.send(json!({"type": "mesh_status"})).await;
+    assert_eq!(status["devices"]["sessions"], 19, "{status}");
+
+    // Each device may see A's agents (View), so every request below does
+    // a daemon's work: health and inventory over its bound connections.
+    for (member, _) in &devices[..16] {
+        grant(&a, member, &a_id, &["--preset", "view"]).await;
+    }
+    // One session per device keeps 2 requests in flight: 32 in all.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut load = Vec::new();
+    // `open` holds device 0's 4 sessions, then one each of devices 1–15.
+    let idle: Vec<phone::Ws> = open.drain(..3).collect();
+    let members = devices[..16].iter().map(|(member, _)| member.clone());
+    for (ws, member) in open.drain(..).zip(members) {
+        let (stop, answered) = (stop.clone(), answered.clone());
+        load.push(tokio::spawn(async move {
+            let mut ws = ws;
+            let mut n = 0u64;
+            let request = |n: u64| {
+                json!({"version": 1, "clientId": member, "id": format!("a{n}"), "op": "agents"})
+            };
+            ws.send(&request(n)).await;
+            ws.send(&request(n + 1)).await;
+            // Two in flight: each receipt, whichever comes first, sends the next.
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let message = ws
+                    .next(Duration::from_secs(15))
+                    .await
+                    .expect("the session ended under load");
+                if message["type"] != "receipt" {
+                    continue;
+                }
+                assert_eq!(message["ok"], true, "{message}");
+                answered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                n += 1;
+                ws.send(&request(n + 1)).await;
+            }
+            ws
+        }));
+    }
+    assert_eq!(load.len(), 16, "one loaded session per device");
+    let loaded = status_samples(&a, &root, 200).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut kept = Vec::new();
+    for task in load {
+        kept.push(task.await.unwrap());
+    }
+    let answered = answered.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!(
+        "C49 step 7: status p99 {:?} with 16 devices and 32 requests in flight ({answered} answered) vs {:?} before",
+        p99(&loaded),
+        p99(&baseline)
+    );
+    assert!(answered > 32, "the requests went on: {answered}");
+    assert!(
+        p99(&loaded) <= p99(&baseline) + Duration::from_millis(50),
+        "A's status p99 {:?} under 16 devices, {:?} before",
+        p99(&loaded),
+        p99(&baseline)
+    );
+    drop(kept);
+    drop(idle);
+    a.stop().await;
 }

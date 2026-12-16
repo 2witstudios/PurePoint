@@ -826,7 +826,6 @@ pub(super) async fn handle_browser_stream(
         reader,
         partial,
         writer,
-        &browsers,
         &revoked,
         project_root,
         &tab,
@@ -842,12 +841,13 @@ async fn browser_stream_loop(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
-    browsers: &std::sync::Arc<crate::browser::BrowserManager>,
     revoked: &(dyn Fn() -> bool + Send + Sync),
     project_root: &str,
     tab: &crate::browser::tab::Tab,
     gate: &mut FrameGate<'_>,
 ) -> bool {
+    let browsers = gate.engine.browsers().clone();
+    let browsers = &browsers;
     use crate::browser::Caller;
     use pu_core::protocol::BrowserOp;
     use std::collections::VecDeque;
