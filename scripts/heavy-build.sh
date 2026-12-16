@@ -9,10 +9,11 @@
 # tests (`cargo test -p <crate> <filter>`) need no lock.
 # PU_HEAVY_BUILD_LOCK and PU_HEAVY_BUILD_MIN_FREE_GIB override the lock path and the floor.
 #
-# The lock is a kernel flock on an open file, inherited by the command: it is released only
-# when the wrapper and everything it started have exited, so a killed wrapper never leaves a
-# stale lock, and an orphaned build keeps holding it. Commands run under it see
-# PU_HEAVY_BUILD_HELD=<wrapper pid>, so nested calls pass through.
+# The lock is a kernel flock on an open file that only this wrapper's shell holds: the command
+# runs with that descriptor closed, so the lock is released when the wrapper exits, even if the
+# command left background processes behind (MESH-ISSUE.72: orphaned git-daemons from a
+# workspace suite held it for 30 minutes), and a killed wrapper never leaves a stale lock.
+# Commands run under it see PU_HEAVY_BUILD_HELD=<wrapper pid>, so nested calls pass through.
 set -uo pipefail
 
 if [ $# -eq 0 ]; then
@@ -85,7 +86,8 @@ if [ "$free_gib" -lt "$MIN_FREE_GIB" ]; then
 fi
 
 export PU_HEAVY_BUILD_HELD=$$
-"$@" &
+# fd 9 closed: nothing the command starts can keep the lock after the wrapper is gone.
+"$@" 9>&- &
 child=$!
 trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 143' TERM
 # A background child ignores SIGINT in a non-interactive shell, so it gets TERM.

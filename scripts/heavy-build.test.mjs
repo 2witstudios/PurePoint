@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,4 +136,30 @@ test("given less free disk than the floor, should trim idle worktree targets, sa
   assert.equal(existsSync(old), false);
   assert.equal(existsSync(fresh), true);
   assert.doesNotMatch(run.stdout ?? "", /should not run/);
+});
+
+test("given a command that leaves a background child, should release the lock when the command exits", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "heavy-build-"));
+  const pidFile = join(dir, "orphan.pid");
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+    } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  });
+  // Like a git-daemon a test suite leaves behind: it outlives the command (MESH-ISSUE.72).
+  const first = spawnSync(
+    "bash",
+    [script, "bash", "-c", `sleep 60 >/dev/null 2>&1 & echo $! > "${pidFile}"`],
+    { env: env(dir), encoding: "utf8", timeout: 20_000 },
+  );
+  assert.equal(first.status, 0, first.stderr);
+  const next = spawnSync("bash", [script, "echo", "next ran"], {
+    env: env(dir),
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  assert.equal(next.error, undefined, "the orphan kept the lock");
+  assert.doesNotMatch(next.stderr, /waiting for/);
+  assert.match(next.stdout, /next ran/);
 });
