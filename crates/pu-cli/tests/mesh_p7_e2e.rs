@@ -112,7 +112,13 @@ impl Daemon {
 
     /// `pu --socket <this daemon> <args>`, as a person on this computer.
     async fn pu(&self, args: &[&str]) -> Run {
+        self.pu_in(&std::env::current_dir().unwrap(), args).await
+    }
+
+    /// `pu --socket <this daemon> <args>`, run from the folder `cwd`.
+    async fn pu_in(&self, cwd: &Path, args: &[&str]) -> Run {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .current_dir(cwd)
             .arg("--socket")
             .arg(&self.socket)
             .args(args)
@@ -419,18 +425,60 @@ async fn given_two_computers_should_spawn_and_resume_at_an_exact_commit() {
     assert_eq!(first.json()["agent_id"], second.json()["agent_id"]);
     assert_eq!(a.agent_count().await, before + 1);
 
-    // A launch from a peer names a registered project, never a folder:
-    // even a grant over every project reaches no unregistered one.
-    grant_in(&w, &["spawn"], Value::Null).await;
-    let stray = b
+    // A repeat names the commit it started at (`--base <sha>`, as the CLI
+    // prints it), so a branch that moved since doesn't make it a conflict.
+    let started = git(Path::new(&w.b_root), &["rev-parse", "HEAD"]);
+    let mut moved = spawn("moved");
+    moved.extend(["--op-id".to_string(), "o-p7-moved".to_string()]);
+    let first = b.pu(&args(&moved)).await;
+    assert!(first.ok, "{first:?}");
+    git(
+        Path::new(&w.b_root),
+        &["commit", "-q", "--allow-empty", "-m", "moved on"],
+    );
+    moved.extend(["--base".to_string(), started.clone()]);
+    let again = b.pu(&args(&moved)).await;
+    assert!(again.ok, "{again:?}");
+    assert_eq!(first.json()["agent_id"], again.json()["agent_id"]);
+    assert_eq!(a.agent_count().await, before + 2);
+    git(Path::new(&w.b_root), &["reset", "-q", "--hard", &started]);
+
+    // A peer's new worktree starts at an exact commit: one without is
+    // refused, nothing created.
+    let unpinned = b
         .send(
             json!({"type": "mesh_peer_call", "member": w.a_id, "request": {
-                "type": "spawn", "project_root": "/tmp", "prompt": "", "agent": "terminal",
-                "root": true, "command": "sleep 1",
+                "type": "spawn", "project_root": w.a_root, "prompt": "", "agent": "terminal",
+                "command": "sleep 1", "name": "unpinned", "fetch_base": true,
             }}),
         )
         .await;
-    assert_eq!(stray["code"], "PROJECT_NOT_REGISTERED", "{stray}");
+    assert_eq!(unpinned["code"], "INVALID_ARGUMENT", "{unpinned}");
+    assert_eq!(a.agent_count().await, before + 2);
+
+    // From inside the checkout, `--at` needs no `--project`: the project is
+    // the one this folder is in, mapped to alpha's checkout of it.
+    let here = b
+        .pu_in(Path::new(&w.b_root), &args(&spawn("here")[2..]))
+        .await;
+    assert!(here.ok, "{here:?}");
+    assert_eq!(here.json()["machine"]["member_id"], w.a_id.as_str());
+    assert_eq!(a.agent_count().await, before + 3);
+
+    // A launch from a peer names a registered project, never a folder:
+    // even a grant over every project reaches no unregistered one.
+    // Nor does any other request that names a project, a swarm included.
+    grant_in(&w, &["spawn", "run_swarm"], Value::Null).await;
+    for request in [
+        json!({"type": "spawn", "project_root": "/tmp", "prompt": "", "agent": "terminal",
+               "root": true, "command": "sleep 1"}),
+        json!({"type": "run_swarm", "project_root": "/tmp", "swarm_name": "any"}),
+    ] {
+        let stray = b
+            .send(json!({"type": "mesh_peer_call", "member": w.a_id, "request": request}))
+            .await;
+        assert_eq!(stray["code"], "PROJECT_NOT_REGISTERED", "{stray}");
+    }
 
     // Resume by address: suspended on alpha, put back in play from bravo.
     let suspended = a
@@ -563,6 +611,40 @@ async fn given_a_remote_spawned_run_should_not_outlive_its_daemon() {
     let mut pids = wait_for_pids(&files).await;
     pids.push(status["pid"].as_u64().expect("the agent has a process") as u32);
     assert!(pids.iter().all(|p| alive(*p)), "the tree is up: {pids:?}");
+    // macOS: the run disclaimed responsibility only because a peer launched
+    // it (alpha keeps the default `remote`), so every process in it names
+    // the run's root responsible, however it detached; a run alpha starts
+    // for itself does not disclaim.
+    #[cfg(target_os = "macos")]
+    {
+        let root = *pids.last().unwrap();
+        for (pid, name) in pids.iter().zip(names.iter().chain(["agent"].iter())) {
+            assert_eq!(responsible_for(*pid), root, "{name} ({pid})");
+        }
+        let local =
+            w.a.pu(&[
+                "--project",
+                &w.a_root,
+                "spawn",
+                "--root",
+                "--agent",
+                "terminal",
+                "--command",
+                "sleep 120",
+                "--json",
+            ])
+            .await;
+        assert!(local.ok, "{local:?}");
+        let local = local.json()["agent_id"].as_str().unwrap().to_string();
+        let status =
+            w.a.send(json!({"type": "status", "project_root": w.a_root, "agent_id": local}))
+                .await;
+        let pid = status["pid"]
+            .as_u64()
+            .expect("the local agent has a process") as u32;
+        assert_ne!(responsible_for(pid), pid, "a local run does not disclaim");
+        pids.push(pid);
+    }
 
     // The guardian has scanned the run at least once.
     tokio::time::sleep(Duration::from_millis(600)).await;
@@ -587,6 +669,17 @@ async fn given_a_remote_spawned_run_should_not_outlive_its_daemon() {
         w.a.send(json!({"type": "status", "project_root": w.a_root, "agent_id": agent}))
             .await;
     assert_eq!(after["lifecycle"], "interrupted", "{after}");
+}
+
+/// The process macOS holds responsible for `pid` (0 when unknown).
+#[cfg(target_os = "macos")]
+fn responsible_for(pid: u32) -> u32 {
+    unsafe extern "C" {
+        fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+    }
+    // SAFETY: takes a pid; returns -1 or 0 when there is none.
+    let responsible = unsafe { responsibility_get_pid_responsible_for_pid(pid as libc::pid_t) };
+    responsible.max(0) as u32
 }
 
 fn args(v: &[String]) -> Vec<&str> {

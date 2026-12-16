@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use futures_util::future::join_all;
+use futures_util::StreamExt;
 use pu_core::mesh::root::MemberKind;
 use pu_core::protocol::{
     InventoryKind, LOCAL_LOCATION, LocationOption, ProjectLocationsReport, Request, Response,
@@ -19,6 +19,9 @@ use pu_core::protocol::{
 
 use super::Engine;
 use crate::engine_state::codes;
+
+/// How many computers are asked at once (C31 ruling 4).
+const MAX_PROBES: usize = 8;
 
 /// How long each computer gets to list its projects: the C31 default.
 const ASK_DEADLINE: Duration = Duration::from_secs(3);
@@ -56,6 +59,12 @@ impl Engine {
                 "this daemon keeps no state to remember a location in".into(),
             )));
         };
+        // One read-modify-write at a time, so two choices made at once
+        // both land.
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writing = WRITING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut all = self.read_default_locations();
         if key == LOCAL_LOCATION {
             all.remove(project_id);
@@ -63,15 +72,12 @@ impl Engine {
             all.insert(project_id.to_owned(), key.to_owned());
         }
         let bytes = serde_json::to_vec_pretty(&all).unwrap_or_default();
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|error| {
-                Box::new(Self::inventory_error(
-                    "STATE_ERROR",
-                    format!("could not save the location: {error}"),
-                ))
-            })
+        pu_core::private_fs::write_private_file(&path, &bytes).map_err(|error| {
+            Box::new(Self::inventory_error(
+                "STATE_ERROR",
+                format!("could not save the location: {error}"),
+            ))
+        })
     }
 
     /// `local`, or the member ID `location` names (an ID or roster name)
@@ -133,6 +139,7 @@ impl Engine {
             state: "self".into(),
             checkout: Some(project_root.to_owned()),
             can_spawn: true,
+            tcc_protected: pu_core::protocol::tcc_protected_here(project_root),
         }];
         if let Some(id) = project_id.as_deref() {
             locations.extend(self.mesh_locations(id).await);
@@ -165,46 +172,67 @@ impl Engine {
             .iter()
             .filter(|entry| entry.kind == MemberKind::Computer && entry.id != me)
             .filter(|entry| !policy.is_revoked(&entry.id, &entry.cert_serial))
+            .map(|entry| {
+                let can_spawn = self.may_spawn_at(&entry.id, project_id);
+                (entry.id.clone(), entry.name.clone(), can_spawn)
+            })
             .collect();
-        let asks = computers.iter().map(|entry| {
-            let engine = engine.clone();
-            async move {
-                let ask = Request::Inventory {
-                    project_root: None,
-                    kind: InventoryKind::Projects,
-                    state: None,
-                };
-                let answer = tokio::time::timeout(
-                    ASK_DEADLINE,
-                    crate::mesh::enroll::call(&engine, &entry.id, &ask),
-                )
-                .await;
-                let (state, checkout) = match answer {
-                    Err(_) => ("timeout", None),
-                    Ok(Err(error)) => (state_of(&error.code), None),
-                    Ok(Ok(Response::Inventory(report))) => (
-                        "ok",
-                        report
-                            .projects
-                            .into_iter()
-                            .find(|project| {
-                                project.identity.project_id.as_deref() == Some(project_id)
-                            })
-                            .map(|project| project.project_root),
-                    ),
-                    Ok(Ok(Response::Error { code, .. })) => (state_of(&code), None),
-                    Ok(Ok(_)) => ("error", None),
-                };
-                LocationOption {
-                    key: entry.id.clone(),
-                    name: entry.name.clone(),
-                    state: state.into(),
-                    checkout,
-                    can_spawn: self.may_spawn_at(&entry.id, project_id),
+        let project_id = project_id.to_owned();
+        let asks: Vec<_> = computers
+            .into_iter()
+            .enumerate()
+            .map(|(order, (id, name, can_spawn))| {
+                let engine = engine.clone();
+                let project_id = project_id.clone();
+                async move {
+                    let ask = Request::Inventory {
+                        project_root: None,
+                        kind: InventoryKind::Projects,
+                        state: None,
+                    };
+                    let answer = tokio::time::timeout(
+                        ASK_DEADLINE,
+                        crate::mesh::enroll::call(&engine, &id, &ask),
+                    )
+                    .await;
+                    let (state, checkout) = match answer {
+                        Err(_) => ("timeout", None),
+                        Ok(Err(error)) => (state_of(&error.code), None),
+                        Ok(Ok(Response::Inventory(report))) => (
+                            "ok",
+                            report
+                                .projects
+                                .into_iter()
+                                .find(|project| {
+                                    project.identity.project_id.as_deref()
+                                        == Some(project_id.as_str())
+                                })
+                                .map(|project| (project.project_root, project.tcc_protected)),
+                        ),
+                        Ok(Ok(Response::Error { code, .. })) => (state_of(&code), None),
+                        Ok(Ok(_)) => ("error", None),
+                    };
+                    let option = LocationOption {
+                        key: id,
+                        name,
+                        state: state.into(),
+                        // That computer knows its OS and home folder.
+                        tcc_protected: checkout.as_ref().is_some_and(|(_, tcc)| *tcc),
+                        checkout: checkout.map(|(root, _)| root),
+                        can_spawn,
+                    };
+                    (order, option)
                 }
-            }
-        });
-        join_all(asks).await
+            })
+            .collect();
+        // At most 8 computers asked at once (C31 ruling 4), each answer
+        // taken as it comes, then listed in roster order.
+        let mut answers: Vec<(usize, LocationOption)> = futures_util::stream::iter(asks)
+            .buffer_unordered(MAX_PROBES)
+            .collect()
+            .await;
+        answers.sort_by_key(|(order, _)| *order);
+        answers.into_iter().map(|(_, option)| option).collect()
     }
 
     /// Whether the signed policy grants this computer `spawn` on `member`

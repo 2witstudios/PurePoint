@@ -4869,12 +4869,22 @@ pub(crate) fn agent_command(
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"))?;
     // macOS: start through the daemon's trampoline, which becomes the program
     // in place, responsible for itself (C14 Rev 2.2.6).
+    // A launch that must disclaim fails rather than start attributed to
+    // the daemon, as the PTY path does.
     #[cfg(target_os = "macos")]
-    if disclaim && let Some(trampoline) = crate::guardian::responsibility::trampoline() {
+    if disclaim {
+        let trampoline = crate::guardian::responsibility::trampoline().ok_or_else(|| {
+            std::io::Error::other(
+                "this macOS refused a spawn that disclaims responsibility, so the run was not \
+                 started (set macosResponsibility: off to run it attributed to the daemon)",
+            )
+        })?;
         let mut cmd = Command::new(trampoline);
         cmd.args(["responsible-exec", "--"]).arg(program).args(args);
         return Ok(cmd);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = disclaim;
     let mut cmd = Command::new(program);
     cmd.args(args);
     Ok(cmd)
@@ -9222,6 +9232,7 @@ rl.on('line', (line) => {
             remote_control: None,
             allow_safety_checks: false,
             launch_notes: Vec::new(),
+            disclaim: false,
             workspace_context: None,
             idle_stop: None,
         };

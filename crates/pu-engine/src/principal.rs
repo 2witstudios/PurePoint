@@ -30,6 +30,16 @@ pub enum Principal {
 }
 
 impl Principal {
+    /// Who a launch made for this principal is for (MESH-BRIDGE).
+    pub fn launched_by(&self) -> pu_core::types::LaunchedBy {
+        match self {
+            Self::Local => pu_core::types::LaunchedBy::Local,
+            Self::Peer(peer) => pu_core::types::LaunchedBy::Peer {
+                member: peer.cert.member_id.clone(),
+            },
+        }
+    }
+
     /// Drop what a peer can only claim (P3 ruling 12.1): a submission's
     /// `sender_agent_id` (which this computer would resolve against its own
     /// agents) and `ui` (the person at this computer). The sender is the

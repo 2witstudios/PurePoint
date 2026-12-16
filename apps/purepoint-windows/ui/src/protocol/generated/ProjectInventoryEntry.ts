@@ -9,6 +9,11 @@ export type ProjectInventoryEntry = {
   error: string | null;
   counts: InventoryCounts;
   /**
+   * This computer is macOS and the checkout is in a folder its privacy
+   * settings (TCC) guard (MESH-PLACE): the computer holding it decides.
+   */
+  tcc_protected?: boolean;
+  /**
    * `p-` + base32(SHA-256(remote_key))[..16], or with no identifying
    * remote `l-` + the same over `"<daemon install id>\n<canonical root>"`.
    * Set by a protocol 23 daemon, except when the read timed out or

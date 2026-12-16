@@ -348,7 +348,9 @@ impl Engine {
         crate::signals::strip_inherited(&mut env);
         driver_env(kind, &mut env);
         Ok(Launch {
-            disclaim: crate::run_responsibility::local_runs_disclaim(),
+            // Whoever reopens it, a chat launched for another computer keeps
+            // disclaiming: its origin is on its entry.
+            disclaim: crate::run_responsibility::disclaims(&entry.launched_by),
             version: health.version.clone(),
             version_note: health.tested_version.as_ref().map(|tested| {
                 format!(
@@ -3123,6 +3125,7 @@ mod tests {
                 base: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
             })
             .await;
         let Response::CreateWorktreeResult { worktree_id } = worktree else {
@@ -6092,6 +6095,7 @@ sequence:
                 project_root: pr.clone(),
                 swarm_name: "chat-build".into(),
                 vars: Default::default(),
+                base_commit: None,
             })
             .await;
         let Response::RunSwarmResult { spawned_agents } = result else {

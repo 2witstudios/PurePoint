@@ -1,3 +1,4 @@
+use pu_core::types::LaunchedBy;
 use std::path::Path;
 use std::time::Duration;
 
@@ -76,7 +77,7 @@ pub(super) struct ChatSpawn {
     pub origin: Option<pu_core::conversation::SessionOrigin>,
     /// Launched for another computer in the mesh (MESH-BRIDGE): on macOS
     /// the host process disclaims responsibility.
-    pub remote: bool,
+    pub launched_by: LaunchedBy,
 }
 
 impl Engine {
@@ -103,7 +104,7 @@ impl Engine {
             bare_launch,
             placement,
             origin,
-            remote,
+            launched_by,
         } = spawn;
         // Reject missing working directories before recording the chat.
         if !Path::new(&cwd).is_dir() {
@@ -166,6 +167,7 @@ impl Engine {
             has_chat_launch_args: !extra_args.is_empty(),
             trigger_name,
             placement,
+            launched_by: launched_by.clone(),
         };
         if let Some(origin) = &origin
             && let Err(e) = Self::save_chat_origin(root_path, &agent_id, origin).await
@@ -194,10 +196,7 @@ impl Engine {
             )
             .await
         {
-            Ok(mut launch) => {
-                launch.disclaim = crate::run_responsibility::disclaims(remote);
-                launch
-            }
+            Ok(launch) => launch,
             Err(e) => {
                 forget_origin().await;
                 if created_worktree {
@@ -392,7 +391,7 @@ impl Engine {
         }
     }
 
-    pub(super) async fn handle_spawn_shell(&self, cwd: &str) -> Response {
+    pub(super) async fn handle_spawn_shell(&self, cwd: &str, launched_by: LaunchedBy) -> Response {
         let shell = crate::os::login_shell();
         let agent_id = pu_core::id::agent_id();
 
@@ -406,7 +405,7 @@ impl Engine {
             cols: 120,
             rows: 40,
             cgroup_procs: None,
-            disclaim: crate::run_responsibility::local_runs_disclaim(),
+            disclaim: crate::run_responsibility::disclaims(&launched_by),
         };
 
         let handle = match self.pty_host.spawn_terminal(spawn_config).await {
@@ -463,7 +462,7 @@ impl Engine {
             mode,
             fetch_base,
             base_commit,
-            remote,
+            launched_by,
         } = params;
         let _perf = crate::perf::span("spawn");
         // The project lock orders spawns against project removal. Removal
@@ -819,7 +818,10 @@ impl Engine {
                         .into(),
                 );
             }
-            if let Err(error) = self.obtain_commit(&project_root, commit).await {
+            if let Err(error) = self
+                .obtain_commit(&project_root, commit, &launched_by)
+                .await
+            {
                 return error;
             }
         }
@@ -990,7 +992,7 @@ impl Engine {
                     bare_launch: no_auto,
                     placement,
                     origin: None,
-                    remote,
+                    launched_by,
                 })
                 .await;
         }
@@ -1054,9 +1056,8 @@ impl Engine {
         let read_cwd = cwd.clone();
         let read_type = launch_type.to_owned();
         let mut spawn_config =
-            SpawnConfig::for_launch(launch_type, command, args, cwd.clone(), env);
+            SpawnConfig::for_launch(launch_type, command, args, cwd.clone(), env, &launched_by);
         spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
-        spawn_config.disclaim = crate::run_responsibility::disclaims(remote);
 
         // Track whether we created a new worktree (for rollback on failure)
         let created_worktree = !root && worktree.is_none() && worktree_id.is_some();
@@ -1251,6 +1252,7 @@ impl Engine {
             has_chat_launch_args: false,
             trigger_name: trigger_name.clone(),
             placement,
+            launched_by: launched_by.clone(),
         };
 
         #[cfg(test)]
@@ -1792,7 +1794,7 @@ mod chat_spawn_tests {
                 bare_launch: false,
                 placement: None,
                 origin: None,
-                remote: false,
+                launched_by: pu_core::types::LaunchedBy::Local,
             })
             .await;
 
@@ -1898,6 +1900,7 @@ mod project_lock_tests {
             base: None,
             fetch_base: false,
             allow_local_base: false,
+            base_commit: None,
         };
 
         // when

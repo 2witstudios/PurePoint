@@ -626,6 +626,7 @@ fn project_entry(
             ..Default::default()
         },
         identity,
+        tcc_protected: false,
     }
 }
 

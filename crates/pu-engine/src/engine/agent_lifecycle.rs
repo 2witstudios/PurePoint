@@ -1,3 +1,4 @@
+use pu_core::types::LaunchedBy;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -373,7 +374,7 @@ impl Engine {
         &self,
         project_root: &str,
         agent_id: &str,
-        remote: bool,
+        launched_by: LaunchedBy,
     ) -> Response {
         let _perf = crate::perf::span("resume");
         // One resume per agent at a time, and never for an agent this daemon is
@@ -451,6 +452,9 @@ impl Engine {
                     if let Some(agent) = m.find_agent_mut(&id) {
                         agent.suspended = false;
                         agent.suspended_at = None;
+                        // Resumed for another computer: its next start (the
+                        // message that reopens it) disclaims, as a spawn would.
+                        agent.launched_by = agent.launched_by.and(&launched_by);
                     }
                     m
                 })
@@ -634,9 +638,11 @@ impl Engine {
                 return error;
             }
         }
-        let mut spawn_config = SpawnConfig::for_launch(launch_type, command, args, cwd, env);
+        // Launched or resumed for another computer: it disclaims (C14).
+        let launched_by = agent_entry.launched_by.and(&launched_by);
+        let mut spawn_config =
+            SpawnConfig::for_launch(launch_type, command, args, cwd, env, &launched_by);
         spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
-        spawn_config.disclaim = crate::run_responsibility::disclaims(remote);
 
         let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,
@@ -703,6 +709,7 @@ impl Engine {
                 if let Some(agent) = m.find_agent_mut(&aid) {
                     agent.status = AgentStatus::Running;
                     agent.suspended = false;
+                    agent.launched_by = agent.launched_by.and(&launched_by);
                     agent.pid = Some(pid);
                     agent.completed_at = None;
                     agent.exit_code = None;

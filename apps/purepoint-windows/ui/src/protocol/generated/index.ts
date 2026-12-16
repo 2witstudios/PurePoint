@@ -77,6 +77,7 @@ export type * from './ItemStatus';
 export type * from './JoinBundle';
 export type * from './KillTarget';
 export type * from './LaunchArgs';
+export type * from './LaunchedBy';
 export type * from './LocationOption';
 export type * from './Manifest';
 export type * from './McpServer';

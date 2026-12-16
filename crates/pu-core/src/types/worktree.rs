@@ -92,6 +92,7 @@ mod tests {
                 bare_launch: false,
                 has_chat_launch_args: false,
                 placement: None,
+                launched_by: Default::default(),
             },
         );
         let entry = WorktreeEntry {

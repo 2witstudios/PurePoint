@@ -66,8 +66,15 @@ pub async fn run(
         && base.is_none()
         && !crate::machine_target::is_remote()
         && at_member.is_none();
+    let mesh = at_member.is_some();
     let (project_root, inferred_parent) = tokio::task::spawn_blocking(move || {
-        let root = commands::worktrees::project()?;
+        // At a mesh computer, `place()` maps this computer's checkout to
+        // that one's.
+        let root = if mesh {
+            commands::worktrees::local_project()?
+        } else {
+            commands::worktrees::project()?
+        };
         let parent = if infer_parent {
             commands::worktrees::current_worktree(&root)?
         } else {
@@ -188,7 +195,7 @@ pub async fn run(
         }
     };
     let sent = match &op_id {
-        Some(op_id) => send_once(socket, &request, op_id).await?,
+        Some(op_id) => send_once(socket, &request, &repeat_flags(op_id, &request)).await?,
         None => client::send_request(socket, &request).await?,
     };
     let resp = match sent {
@@ -264,12 +271,12 @@ async fn place(
         },
     )
     .await?;
-    let checkouts: Vec<String> = match output::check_response(there, false)? {
+    let found: Vec<(String, bool)> = match output::check_response(there, false)? {
         Response::Inventory(report) => report
             .projects
             .into_iter()
             .filter(|p| p.identity.project_id.as_deref() == Some(project_id.as_str()))
-            .map(|p| p.project_root)
+            .map(|p| (p.project_root, p.tcc_protected))
             .collect(),
         other => {
             return Err(CliError::Other(format!(
@@ -277,7 +284,8 @@ async fn place(
             )));
         }
     };
-    let Some(root) = checkouts.first().cloned() else {
+    let checkouts: Vec<String> = found.iter().map(|(root, _)| root.clone()).collect();
+    let Some((root, tcc_protected)) = found.first().cloned() else {
         let url = identity.remote_url.as_deref().unwrap_or("<remote>");
         return Err(CliError::Other(format!(
             "{name} has no checkout of this project ({project_id}): clone it there first \
@@ -290,16 +298,40 @@ async fn place(
             checkouts.join(", ")
         );
     }
-    if !new_worktree || fetch_base.fetch || fetch_base.allow_local_base {
+    // That computer says whether macOS guards the folder (it knows its OS).
+    if tcc_protected {
+        eprintln!(
+            "{name} keeps this project in {root}, a folder macOS guards: an agent started \
+             remotely there may be refused access until {name}'s daemon is allowed it \
+             (System Settings > Privacy & Security > Files and Folders, or Full Disk Access)"
+        );
+    }
+    if !new_worktree {
         return Ok(Placed {
             root,
             base,
             commit: None,
         });
     }
-    let base = base.or(identity.current_branch);
-    let rev = base.as_deref().unwrap_or("HEAD");
-    let commit = local_commit(local_root, rev).await?;
+    // R2: a worktree on another computer starts at an exact commit, never
+    // at a branch tip that computer fetches by name.
+    if fetch_base.fetch || fetch_base.allow_local_base {
+        return Err(CliError::Other(format!(
+            "a worktree at {name} starts at the exact commit named here: drop --fetch and \
+             --allow-local-base"
+        )));
+    }
+    // A full commit ID is the start itself (a repeat's `--base <sha>`);
+    // anything else names a branch here, pinned to its commit.
+    let (base, rev, commit) = match base {
+        Some(sha) if is_full_commit(&sha) => (None, sha.clone(), sha),
+        base => {
+            let base = base.or(identity.current_branch);
+            let rev = base.clone().unwrap_or_else(|| "HEAD".into());
+            let commit = local_commit(local_root, &rev).await?;
+            (base, rev, commit)
+        }
+    };
     eprintln!(
         "starting at {name} from {rev} at {} (this computer's commit; {name} fetches it if it lacks it)",
         &commit[..commit.len().min(12)]
@@ -309,6 +341,27 @@ async fn place(
         base,
         commit: Some(commit),
     })
+}
+
+/// The flags that repeat `request` exactly: its operation ID, and the
+/// commit it started at, which the branch here may since have left.
+fn repeat_flags(op_id: &str, request: &Request) -> String {
+    let spawn = match request {
+        Request::NestedWorktree { request, .. } => request.as_ref(),
+        other => other,
+    };
+    match spawn {
+        Request::Spawn {
+            base_commit: Some(commit),
+            ..
+        } => format!("`--op-id {op_id} --base {commit}`"),
+        _ => format!("`--op-id {op_id}`"),
+    }
+}
+
+/// A full commit ID (SHA-1 or SHA-256, lowercase hex).
+fn is_full_commit(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The full commit `rev` names in the repository at `root`.
@@ -329,30 +382,57 @@ async fn local_commit(root: &str, rev: &str) -> Result<String, CliError> {
 
 /// Codes after which a mesh call may or may not have reached its target.
 const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY"];
+/// How long a repeat waits for a launch the target is still carrying out.
+const SETTLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Send a launch that carries `op_id`; when the connection fails, ask once
-/// more with the same ID (the target answers a repeat from its receipt, so
-/// this never launches twice), then say how to ask again.
-async fn send_once(socket: &Path, request: &Request, op_id: &str) -> Result<Response, CliError> {
-    let in_doubt = |sent: &Result<Response, CliError>| match sent {
+/// Whether `sent` leaves it unknown if the launch started: the connection
+/// failed, timed out or closed before the answer.
+fn in_doubt(sent: &Result<Response, CliError>) -> bool {
+    match sent {
         Ok(Response::Error { code, .. }) => IN_DOUBT.contains(&code.as_str()),
         Ok(_) => false,
-        Err(CliError::Io(_)) => true,
+        Err(CliError::Io(_) | CliError::RequestTimeout(_) | CliError::Json(_)) => true,
         Err(_) => false,
-    };
-    let first = client::send_request(socket, request).await;
-    if !in_doubt(&first) {
-        return first;
     }
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let second = client::send_request(socket, request).await;
-    if in_doubt(&second) {
+}
+
+fn in_progress(sent: &Result<Response, CliError>) -> bool {
+    matches!(sent, Ok(Response::Error { code, .. }) if code == pu_core::protocol::OP_IN_PROGRESS)
+}
+
+/// Send a launch that carries an operation ID. When the connection fails,
+/// ask once more with the same ID; while the target is still carrying the
+/// launch out, ask again (backing off, up to [`SETTLE_WITHIN`]) until it
+/// answers. A repeat is answered from the target's receipt, so this never
+/// launches twice. When the answer is still unknown, `repeat` says how to
+/// ask for it later.
+async fn send_once(socket: &Path, request: &Request, repeat: &str) -> Result<Response, CliError> {
+    let started = std::time::Instant::now();
+    let mut answer = client::send_request(socket, request).await;
+    let (mut retried, mut wait) = (false, std::time::Duration::from_secs(1));
+    loop {
+        let again = if in_progress(&answer) && started.elapsed() < SETTLE_WITHIN {
+            true
+        } else if in_doubt(&answer) && !retried {
+            retried = true;
+            true
+        } else {
+            false
+        };
+        if !again {
+            break;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(std::time::Duration::from_secs(15));
+        answer = client::send_request(socket, request).await;
+    }
+    if in_doubt(&answer) || in_progress(&answer) {
         eprintln!(
-            "the spawn may have started (operation {op_id}); repeat this command with \
-             `--op-id {op_id}` to get its answer without launching again"
+            "the spawn may have started; to get its answer without launching again, \
+             repeat it with {repeat}"
         );
     }
-    second
+    answer
 }
 
 pub async fn machine_home_scope(socket: &Path) -> Result<String, CliError> {

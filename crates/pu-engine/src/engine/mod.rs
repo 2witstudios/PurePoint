@@ -47,6 +47,8 @@ mod worktree_ops;
 #[cfg(test)]
 use session_repair::repair_session_file;
 
+use pu_core::types::LaunchedBy;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Weak};
@@ -98,7 +100,7 @@ pub(super) struct SpawnParams {
     base_commit: Option<String>,
     /// Launched for another computer in the mesh: on macOS its run
     /// disclaims responsibility (C14 Rev 2.2.6).
-    remote: bool,
+    launched_by: LaunchedBy,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -801,7 +803,7 @@ impl Engine {
             return *refusal;
         }
         principal.strip_peer_claims(&mut request);
-        if let Some(refusal) = self.refuse_unregistered_launch(principal, &request) {
+        if let Some(refusal) = self.refuse_unregistered_root(principal, &request) {
             return refusal;
         }
         if let Some((kind, op_id)) = launch::take_op_id(&mut request) {
@@ -904,8 +906,13 @@ impl Engine {
                 request_id,
                 launch,
             } => {
-                self.handle_spawn_machine_home(&scope, &request_id, *launch, principal.is_peer())
-                    .await
+                self.handle_spawn_machine_home(
+                    &scope,
+                    &request_id,
+                    *launch,
+                    principal.launched_by(),
+                )
+                .await
             }
             Request::AddProject {
                 project_root,
@@ -1046,9 +1053,11 @@ impl Engine {
                 project_root,
                 agent_id,
             } => self.handle_status(&project_root, agent_id.as_deref()).await,
-            Request::SpawnShell { cwd } => self.handle_spawn_shell(&cwd).await,
+            Request::SpawnShell { cwd } => {
+                self.handle_spawn_shell(&cwd, principal.launched_by()).await
+            }
             request @ Request::Spawn { .. } => {
-                self.dispatch_spawn(request, parent_worktree_id, principal.is_peer())
+                self.dispatch_spawn(request, parent_worktree_id, principal.launched_by())
                     .await
             }
             Request::CreateWorktree {
@@ -1057,15 +1066,27 @@ impl Engine {
                 base,
                 fetch_base,
                 allow_local_base,
+                base_commit,
             } => {
+                if let Some(refusal) = Self::refuse_unpinned(
+                    &principal.launched_by(),
+                    parent_worktree_id.is_none(),
+                    base_commit.as_deref(),
+                ) {
+                    return refusal;
+                }
                 // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
                 let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
                 self.handle_create_worktree(
                     &project_root,
-                    name,
-                    base,
-                    parent_worktree_id,
-                    fetch_base,
+                    worktree_ops::NewWorktree {
+                        name,
+                        base,
+                        parent_worktree_id,
+                        fetch_base,
+                        base_commit,
+                    },
+                    &principal.launched_by(),
                 )
                 .await
             }
@@ -1084,7 +1105,7 @@ impl Engine {
                 agent_id,
                 op_id: _,
             } => {
-                self.handle_resume(&project_root, &agent_id, principal.is_peer())
+                self.handle_resume(&project_root, &agent_id, principal.launched_by())
                     .await
             }
             Request::ProjectLocations {
@@ -1260,7 +1281,8 @@ impl Engine {
                     .await
             }
             Request::ConversationAction { agent_id, action } => {
-                self.handle_conversation_action(&agent_id, action).await
+                self.handle_conversation_action(&agent_id, action, principal.launched_by())
+                    .await
             }
             Request::ConversationReviewSources { agent_id } => {
                 self.handle_conversation_review_sources(&agent_id).await
@@ -1501,9 +1523,16 @@ impl Engine {
                 project_root,
                 swarm_name,
                 vars,
+                base_commit,
             } => {
-                self.handle_run_swarm(&project_root, &swarm_name, vars, principal.is_peer())
-                    .await
+                self.handle_run_swarm(
+                    &project_root,
+                    &swarm_name,
+                    vars,
+                    base_commit,
+                    principal.launched_by(),
+                )
+                .await
             }
             // Schedule CRUD
             Request::ListSchedules { project_root } => {
@@ -1629,7 +1658,7 @@ impl Engine {
         &self,
         request: Request,
         parent_worktree_id: Option<String>,
-        remote: bool,
+        launched_by: LaunchedBy,
     ) -> Response {
         let Request::Spawn {
             project_root,
@@ -1656,6 +1685,12 @@ impl Engine {
         else {
             unreachable!("spawn variant checked by dispatcher");
         };
+        let new_top_level = !root && worktree.is_none() && parent_worktree_id.is_none();
+        if let Some(refusal) =
+            Self::refuse_unpinned(&launched_by, new_top_level, base_commit.as_deref())
+        {
+            return refusal;
+        }
         // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
         let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
         self.handle_spawn(SpawnParams {
@@ -1677,7 +1712,7 @@ impl Engine {
             mode,
             fetch_base,
             base_commit,
-            remote,
+            launched_by,
         })
         .await
     }
@@ -2637,6 +2672,7 @@ mod workspace_catalog_tests {
                 base: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
             })
             .await
         else {

@@ -899,6 +899,7 @@ async fn given_a_followed_chat_should_report_its_sidecar_in_agent_health() {
 fn sidecar(directory: &str, url: Option<&str>, last_error: Option<&str>) -> SidecarHealth {
     SidecarHealth {
         directory: directory.into(),
+        disclaim: false,
         users: 1,
         running: url.is_some(),
         pid: url.map(|_| 42),
@@ -914,6 +915,7 @@ fn given_sidecar_states_should_report_address_loopback_and_the_newest_error() {
     let followed = |error: Option<&str>| Followed {
         project_root: "/p".into(),
         directory: dir.to_string_lossy().into_owned(),
+        disclaim: false,
         last_refresh_ms: Some(5),
         last_error: error.map(str::to_owned),
     };

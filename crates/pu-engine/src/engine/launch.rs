@@ -13,6 +13,7 @@
 //! (R2 bridge contract 4): never an arbitrary folder.
 
 use pu_core::protocol::{OP_IN_PROGRESS, OP_UNKNOWN, PROJECT_NOT_REGISTERED, Request, Response};
+use pu_core::types::LaunchedBy;
 use sha2::{Digest as _, Sha256};
 
 use super::Engine;
@@ -34,8 +35,20 @@ pub(super) fn take_op_id(request: &mut Request) -> Option<(&'static str, String)
 }
 
 /// The digest a repeat must match: the whole request, its op ID left out.
+/// Pinned to an exact `base_commit`, a spawn's `base` only labels the
+/// worktree, so a repeat that names the commit (`--base <sha>`) is the same
+/// launch whatever branch it names.
 fn digest(request: &Request) -> String {
-    let bytes = serde_json::to_vec(request).unwrap_or_default();
+    let mut request = request.clone();
+    if let Request::Spawn {
+        base,
+        base_commit: Some(_),
+        ..
+    } = &mut request
+    {
+        *base = None;
+    }
+    let bytes = serde_json::to_vec(&request).unwrap_or_default();
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -106,8 +119,35 @@ impl Engine {
         response
     }
 
-    /// A launch for another computer names a project registered here.
-    pub(super) fn refuse_unregistered_launch(
+    /// R2 source preparation: a worktree created for another computer
+    /// starts at an exact commit it chose (`base_commit`), never at whatever
+    /// this computer's branch happens to hold, nor at a branch tip fetched
+    /// by name. A nested worktree is exempt: it starts at its parent's
+    /// commit, on this computer.
+    pub(super) fn refuse_unpinned(
+        launched_by: &LaunchedBy,
+        creates_worktree: bool,
+        base_commit: Option<&str>,
+    ) -> Option<Response> {
+        if launched_by.is_local() || !creates_worktree || base_commit.is_some() {
+            return None;
+        }
+        Some(op_error(
+            "INVALID_ARGUMENT",
+            "base_commit is missing: a worktree created for another computer starts at the exact \
+             commit it names (a full commit ID); fetch_base or this computer's branch can't stand \
+             in for it"
+                .into(),
+        ))
+    }
+
+    /// Another computer acts only in projects registered here (R2 bridge
+    /// contract 4): every peer request that names a project root must name
+    /// a registered one, whatever it is, so no launch path (spawn, resume,
+    /// swarm, worktrees) can be steered into a folder the owner never
+    /// registered. Registering a project is the exception: that is the
+    /// `projects` grant's job.
+    pub(super) fn refuse_unregistered_root(
         &self,
         principal: &Principal,
         request: &Request,
@@ -115,13 +155,13 @@ impl Engine {
         if !principal.is_peer() {
             return None;
         }
-        let root = match request {
-            Request::Spawn { project_root, .. }
-            | Request::CreateWorktree { project_root, .. }
-            | Request::NestedWorktree { project_root, .. }
-            | Request::Resume { project_root, .. } => project_root,
-            _ => return None,
-        };
+        if matches!(
+            request,
+            Request::Init { .. } | Request::AddProject { .. } | Request::ReopenProject { .. }
+        ) {
+            return None;
+        }
+        let root = request.project_root().filter(|root| !root.is_empty())?;
         // Home's launcher answers for itself (`machine_home` grant).
         if self.is_machine_home(root) {
             return None;

@@ -26,4 +26,13 @@ export type LocationOption = {
    * when the signed policy grants it `spawn` on that computer.
    */
   can_spawn: boolean;
+  /**
+   * Whether the checkout is in a macOS folder the privacy settings (TCC)
+   * protect, on a computer that is macOS (Desktop, Documents, Downloads,
+   * iCloud Drive, removable volumes; that computer decides): a run
+   * another computer starts there disclaims responsibility (C14 Rev
+   * 2.2.6), so it needs its own access and may be refused or prompt on
+   * a computer nobody watches. Clients warn before spawning there.
+   */
+  tcc_protected?: boolean;
 };

@@ -157,6 +157,7 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
                 base: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
             },
         )
         .await
@@ -379,6 +380,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
         base: None,
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
     };
     let Response::CreateWorktreeResult {
         worktree_id: parent_id,

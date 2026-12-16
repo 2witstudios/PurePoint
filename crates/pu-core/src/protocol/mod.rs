@@ -606,6 +606,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         allow_local_base: bool,
+        /// Start the new worktree at exactly this full commit ID, from the
+        /// receiver's sources (MESH-BRIDGE); a peer's must carry it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        base_commit: Option<String>,
     },
     /// Create a checkout under a managed worktree. Older daemons reject the
     /// operation instead of ignoring a parent field on a top-level request.
@@ -716,6 +721,11 @@ pub enum Request {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         vars: std::collections::HashMap<String, String>,
+        /// Start each worktree the swarm creates at exactly this full commit ID, from the
+        /// receiver's sources (MESH-BRIDGE); a peer's must carry it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        base_commit: Option<String>,
     },
     // Schedule CRUD
     ListSchedules {

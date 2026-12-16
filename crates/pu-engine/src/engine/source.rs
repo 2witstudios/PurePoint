@@ -12,6 +12,7 @@
 //! The sources today are the project's identifying remote (D-H17). The hub
 //! mirror (MESH-MIRROR) is one more [`Source`], tried after it.
 
+use pu_core::types::LaunchedBy;
 use std::path::Path;
 
 use pu_core::git_identity::redact_credentials;
@@ -19,6 +20,33 @@ use pu_core::protocol::{Response, SOURCE_UNAVAILABLE};
 
 use super::Engine;
 use crate::git::{local_git, remote_git_output};
+
+/// How soon one principal may have a project fetched in full again: a
+/// remote that refuses fetches by commit ID gets one full fetch per window
+/// for each caller, so a peer asking for bogus commits can't keep the
+/// receiver fetching everything.
+const FULL_FETCH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Who had which project fetched in full, and when.
+type FullFetches = std::collections::HashMap<(LaunchedBy, std::path::PathBuf), std::time::Instant>;
+
+static FULL_FETCHES: std::sync::LazyLock<std::sync::Mutex<FullFetches>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Whether `by` may have `root` fetched in full now, and if so, mark it.
+fn may_fetch_in_full(by: &LaunchedBy, root: &Path) -> bool {
+    let mut fetches = FULL_FETCHES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = std::time::Instant::now();
+    fetches.retain(|_, at| now.duration_since(*at) < FULL_FETCH_EVERY);
+    let key = (by.clone(), root.to_path_buf());
+    if fetches.contains_key(&key) {
+        return false;
+    }
+    fetches.insert(key, now);
+    true
+}
 
 /// Somewhere this computer can fetch a commit from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +93,7 @@ impl Engine {
         &self,
         project_root: &str,
         commit: &str,
+        by: &LaunchedBy,
     ) -> Result<(), Response> {
         if !is_full_commit(commit) {
             return Err(Self::inventory_error(
@@ -79,7 +108,7 @@ impl Engine {
         let sources = self.sources(project_root).await;
         let mut tried = Vec::new();
         for source in &sources {
-            match self.fetch_from(root, source, commit).await {
+            match self.fetch_from(root, source, commit, by).await {
                 Ok(()) if has_commit(root, commit).await => return Ok(()),
                 Ok(()) => tried.push(format!("{}: it does not have {commit}", source.label())),
                 Err(reason) => tried.push(format!("{}: {reason}", source.label())),
@@ -101,11 +130,21 @@ impl Engine {
 
     /// Fetch `commit` from `source`: by its ID (servers that allow it), else
     /// the source's branches, after which the caller checks again.
-    async fn fetch_from(&self, root: &Path, source: &Source, commit: &str) -> Result<(), String> {
+    async fn fetch_from(
+        &self,
+        root: &Path,
+        source: &Source,
+        commit: &str,
+        by: &LaunchedBy,
+    ) -> Result<(), String> {
         match source {
             Source::Remote(remote) => {
                 // Our own fetches of this repository take turns (C6).
                 let _fetching = self.lock_repository_fetch(root).await;
+                // A fetch that held the turn before us may have brought it.
+                if has_commit(root, commit).await {
+                    return Ok(());
+                }
                 let by_id = [
                     "fetch",
                     "--no-tags",
@@ -116,6 +155,13 @@ impl Engine {
                 ];
                 if matches!(remote_git_output(&by_id, root).await, Ok(o) if o.status.success()) {
                     return Ok(());
+                }
+                if !may_fetch_in_full(by, root) {
+                    return Err(format!(
+                        "{remote} gave no {commit} by ID, and was fetched in full for this \
+                         caller under {}s ago",
+                        FULL_FETCH_EVERY.as_secs()
+                    ));
                 }
                 let all = ["fetch", "--no-tags", "--", remote.as_str()];
                 match remote_git_output(&all, root).await {

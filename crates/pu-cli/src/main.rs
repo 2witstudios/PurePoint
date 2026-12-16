@@ -62,7 +62,8 @@ enum Commands {
         /// Worktree name
         #[arg(short, long)]
         name: Option<String>,
-        /// Base branch
+        /// Base branch; with `--at` a mesh computer, also a full commit ID to
+        /// start at exactly (how a repeat with `--op-id` names its start)
         #[arg(short, long, conflicts_with = "home")]
         base: Option<String>,
         /// Spawn in project root (no worktree)

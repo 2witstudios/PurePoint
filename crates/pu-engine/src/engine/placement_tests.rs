@@ -770,6 +770,7 @@ fn create(root: &str, name: &str, fetch_base: bool, allow_local_base: bool) -> R
         base: Some("main".into()),
         fetch_base,
         allow_local_base,
+        base_commit: None,
     }
 }
 
@@ -925,6 +926,7 @@ async fn given_a_nested_worktree_the_fetch_flags_are_ignored() {
                 base: None,
                 fetch_base: true,
                 allow_local_base: false,
+                base_commit: None,
             }),
         })
         .await;

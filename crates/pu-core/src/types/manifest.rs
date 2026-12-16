@@ -192,6 +192,7 @@ mod tests {
                 bare_launch: false,
                 has_chat_launch_args: false,
                 placement: None,
+                launched_by: Default::default(),
             },
         );
         assert!(matches!(m.find_agent("ag-1"), Some(AgentLocation::Root(_))));
@@ -232,6 +233,7 @@ mod tests {
                 bare_launch: false,
                 has_chat_launch_args: false,
                 placement: None,
+                launched_by: Default::default(),
             },
         );
         m.worktrees.insert(
@@ -288,6 +290,7 @@ mod tests {
             bare_launch: false,
             has_chat_launch_args: false,
             placement: None,
+            launched_by: Default::default(),
         };
         m.agents.insert("ag-root".into(), make_agent("ag-root"));
         let mut wt_agents = IndexMap::new();

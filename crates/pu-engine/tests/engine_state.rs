@@ -369,6 +369,7 @@ async fn given_daemon_killed_should_have_the_guardian_kill_its_opencode_sidecar(
         args: vec!["-c".into(), script, "opencode".into()],
         env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
         env_remove: Vec::new(),
+        disclaim: pu_engine::run_responsibility::local_runs_disclaim(),
     };
     let sidecar = sidecars.get(&worktree, &launch).await.unwrap();
     let sidecar_pid = sidecar.pid().unwrap();
@@ -441,6 +442,7 @@ async fn given_a_sidecar_shutting_down_should_keep_its_record_until_it_is_gone()
         ],
         env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
         env_remove: Vec::new(),
+        disclaim: pu_engine::run_responsibility::local_runs_disclaim(),
     };
     let sidecar = sidecars.get(&worktree, &launch).await.unwrap();
     let pid = sidecar.pid().unwrap();

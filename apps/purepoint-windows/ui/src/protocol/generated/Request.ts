@@ -358,6 +358,11 @@ export type Request =
        * `WorktreeFetchFailed`: branch from the local base without fetching.
        */
       allow_local_base?: boolean;
+      /**
+       * Start the new worktree at exactly this full commit ID, from the
+       * receiver's sources (MESH-BRIDGE); a peer's must carry it.
+       */
+      base_commit?: string | null;
     }
   | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
   | { type: 'delete_worktree'; project_root: string; worktree_id: string }
@@ -409,6 +414,11 @@ export type Request =
       project_root: string;
       swarm_name: string;
       vars?: { [key in string]: string };
+      /**
+       * Start each worktree the swarm creates at exactly this full commit ID, from the
+       * receiver's sources (MESH-BRIDGE); a peer's must carry it.
+       */
+      base_commit?: string | null;
     }
   | { type: 'list_schedules'; project_root: string }
   | { type: 'get_schedule'; project_root: string; name: string }

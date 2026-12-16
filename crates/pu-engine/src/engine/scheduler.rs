@@ -143,6 +143,7 @@ impl Engine {
                     project_root: schedule.project_root.clone(),
                     swarm_name: name.clone(),
                     vars: vars.clone(),
+                    base_commit: None,
                 })
                 .await
             }

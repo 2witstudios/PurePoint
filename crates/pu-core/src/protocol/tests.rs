@@ -88,6 +88,7 @@ fn inventory_entry() -> ProjectInventoryEntry {
             ..Default::default()
         },
         identity: identity(),
+        tcc_protected: false,
     }
 }
 
@@ -263,6 +264,7 @@ fn given_inventory_entries_should_carry_identity_and_read_old_entries() {
         error: None,
         counts: InventoryCounts::default(),
         identity: identity(),
+        tcc_protected: false,
     };
     let json = serde_json::to_value(&entry).unwrap();
     assert_eq!(json["project_id"], "p-abcdefghijklmnop");
@@ -1817,6 +1819,7 @@ fn given_run_swarm_request_should_round_trip() {
         project_root: "/test".into(),
         swarm_name: "full-stack".into(),
         vars,
+        base_commit: None,
     };
 
     // when
@@ -1829,6 +1832,7 @@ fn given_run_swarm_request_should_round_trip() {
             project_root,
             swarm_name,
             vars,
+            base_commit: _,
         } => {
             assert_eq!(project_root, "/test");
             assert_eq!(swarm_name, "full-stack");
@@ -2195,6 +2199,7 @@ fn given_create_worktree_request_should_round_trip() {
         base: Some("develop".into()),
         fetch_base: false,
         allow_local_base: false,
+        base_commit: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();

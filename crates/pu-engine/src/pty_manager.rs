@@ -369,13 +369,16 @@ pub(crate) const AGENT_STRIPPED_ENV: [&str; 2] = ["NO_COLOR", "CLAUDECODE"];
 impl SpawnConfig {
     /// A spawned session's PTY. The child forks from the daemon, so an
     /// agent's inherited markers must be unset, not just left out of `env`;
-    /// a user terminal only drops the nesting marker.
+    /// a user terminal only drops the nesting marker. Whether it disclaims
+    /// macOS responsibility follows who it is launched for, so no launch
+    /// path can leave it at this computer's own default.
     pub(crate) fn for_launch(
         launch_type: &str,
         command: String,
         args: Vec<String>,
         cwd: String,
         env: Vec<(String, String)>,
+        launched_by: &pu_core::types::LaunchedBy,
     ) -> Self {
         let env_remove = if launch_type == "terminal" {
             vec!["CLAUDECODE".into()]
@@ -391,7 +394,7 @@ impl SpawnConfig {
             cols: 120,
             rows: 40,
             cgroup_procs: None,
-            disclaim: crate::run_responsibility::local_runs_disclaim(),
+            disclaim: crate::run_responsibility::disclaims(launched_by),
         }
     }
 }
@@ -1001,8 +1004,15 @@ mod tests {
     fn given_an_agent_spawn_should_unset_the_markers_a_launching_claude_shell_leaks() {
         // given / when
         let spawn = |launch_type| {
-            SpawnConfig::for_launch(launch_type, "claude".into(), vec![], "/tmp".into(), vec![])
-                .env_remove
+            SpawnConfig::for_launch(
+                launch_type,
+                "claude".into(),
+                vec![],
+                "/tmp".into(),
+                vec![],
+                &Default::default(),
+            )
+            .env_remove
         };
 
         // then: agents lose both markers; a terminal keeps NO_COLOR

@@ -943,6 +943,7 @@ impl Engine {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned(),
+                tcc_protected: pu_core::protocol::tcc_protected_here(&root),
                 project_root: root.clone(),
                 available: result.is_ok(),
                 error: None,
@@ -1903,6 +1904,7 @@ mod tests {
             base: None,
             fetch_base: false,
             allow_local_base: false,
+            base_commit: None,
         };
         for refused in [spawn, worktree] {
             let response = engine.handle_request(refused).await;
@@ -1952,6 +1954,7 @@ mod tests {
                 base: None,
                 fetch_base: false,
                 allow_local_base: false,
+                base_commit: None,
             },
         ] {
             let allowed = allowed_on_too_broad_root(&refused);
@@ -2627,7 +2630,7 @@ mod tests {
         .unwrap();
         let remove = engine.handle_remove_project(&root, true);
         let launch = engine.handle_prepared_request(spawn);
-        let resume = engine.handle_resume(&root, &id, false);
+        let resume = engine.handle_resume(&root, &id, pu_core::types::LaunchedBy::Local);
         tokio::pin!(remove, launch, resume);
         // Queue removal before both launch requests, without depending on sleeps.
         let wait = std::future::poll_fn(|cx| {

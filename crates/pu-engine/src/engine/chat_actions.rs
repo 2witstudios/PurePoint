@@ -11,6 +11,7 @@
 //! agent ([`ActionReply::Spawn`]: fork, open) is carried out here: a chat agent
 //! of the same type in the same place, opened from that native session.
 
+use pu_core::types::LaunchedBy;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -216,6 +217,7 @@ impl Engine {
         &self,
         agent_id: &str,
         action: ConversationAction,
+        launched_by: LaunchedBy,
     ) -> Response {
         let within = match self.find_chat_entry(agent_id).await {
             Some((_, entry, _, _)) => self
@@ -224,7 +226,7 @@ impl Engine {
                 .unwrap_or(ACTION_TIMEOUT),
             None => ACTION_TIMEOUT,
         };
-        self.conversation_action_within(agent_id, action, within)
+        self.conversation_action_within(agent_id, action, within, launched_by)
             .await
     }
 
@@ -233,6 +235,7 @@ impl Engine {
         agent_id: &str,
         action: ConversationAction,
         within: Duration,
+        launched_by: LaunchedBy,
     ) -> Response {
         let session = match self.chat(agent_id).await {
             Ok(session) => session,
@@ -305,24 +308,28 @@ impl Engine {
                 agent_id: agent_id.to_owned(),
                 result,
             },
-            Ok(ActionReply::Spawn(origin)) => match self.spawn_sibling(agent_id, origin).await {
-                Ok(spawned) => Response::ConversationActionResult {
-                    agent_id: agent_id.to_owned(),
-                    result: ActionResult::Spawned { agent_id: spawned },
-                },
-                Err(error) => error,
-            },
+            Ok(ActionReply::Spawn(origin)) => {
+                match self.spawn_sibling(agent_id, origin, launched_by).await {
+                    Ok(spawned) => Response::ConversationActionResult {
+                        agent_id: agent_id.to_owned(),
+                        result: ActionResult::Spawned { agent_id: spawned },
+                    },
+                    Err(error) => error,
+                }
+            }
             Err(error) => chat_error(error),
         }
     }
 
     /// A new chat agent of `agent_id`'s type, in the same place, opened from
-    /// `origin`. Returns its ID.
+    /// `origin`. It is launched for another computer when the caller is one
+    /// (`remote`) or `agent_id` was. Returns its ID.
     #[allow(clippy::result_large_err)]
     pub(super) async fn spawn_sibling(
         &self,
         agent_id: &str,
         origin: SessionOrigin,
+        launched_by: LaunchedBy,
     ) -> Result<String, Response> {
         let Some((project_root, entry, cwd, worktree_id)) = self.find_chat_entry(agent_id).await
         else {
@@ -371,7 +378,7 @@ impl Engine {
                 bare_launch: entry.bare_launch,
                 placement: None,
                 origin: Some(origin),
-                remote: false,
+                launched_by: entry.launched_by.and(&launched_by),
             })
             .await;
         match response {
@@ -655,6 +662,7 @@ mod tests {
                 &agent_id,
                 ConversationAction::ListSessions,
                 Duration::from_millis(50),
+                pu_core::types::LaunchedBy::Local,
             )
             .await;
 
@@ -707,6 +715,7 @@ mod tests {
                 &agent_id,
                 ConversationAction::ListSessions,
                 Duration::from_millis(20),
+                pu_core::types::LaunchedBy::Local,
             )
             .await;
 
@@ -912,7 +921,7 @@ done
                 origin: Some(SessionOrigin::Open {
                     session_id: "ses_fake".into(),
                 }),
-                remote: false,
+                launched_by: pu_core::types::LaunchedBy::Local,
             })
             .await;
 

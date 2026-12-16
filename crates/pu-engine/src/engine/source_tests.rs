@@ -79,12 +79,26 @@ fn given_ids_should_take_only_full_lowercase_commit_ids() {
 async fn given_a_commit_only_on_the_remote_should_fetch_it_and_one_nowhere_should_refuse() {
     let r = repos().await;
     let here = git(Path::new(&r.root), &["rev-parse", "HEAD"]);
-    assert_eq!(code(r.engine.obtain_commit(&r.root, &here).await), "ok");
+    assert_eq!(
+        code(
+            r.engine
+                .obtain_commit(&r.root, &here, &LaunchedBy::Local)
+                .await
+        ),
+        "ok"
+    );
 
     git(&r.other, &["commit", "-q", "--allow-empty", "-m", "pushed"]);
     git(&r.other, &["push", "-q", "origin", "main"]);
     let pushed = git(&r.other, &["rev-parse", "HEAD"]);
-    assert_eq!(code(r.engine.obtain_commit(&r.root, &pushed).await), "ok");
+    assert_eq!(
+        code(
+            r.engine
+                .obtain_commit(&r.root, &pushed, &LaunchedBy::Local)
+                .await
+        ),
+        "ok"
+    );
     git(
         Path::new(&r.root),
         &["cat-file", "-e", &format!("{pushed}^{{commit}}")],
@@ -95,7 +109,11 @@ async fn given_a_commit_only_on_the_remote_should_fetch_it_and_one_nowhere_shoul
         &["commit", "-q", "--allow-empty", "-m", "never pushed"],
     );
     let unpushed = git(&r.other, &["rev-parse", "HEAD"]);
-    match r.engine.obtain_commit(&r.root, &unpushed).await {
+    match r
+        .engine
+        .obtain_commit(&r.root, &unpushed, &LaunchedBy::Local)
+        .await
+    {
         Err(Response::Error { code, message, .. }) => {
             assert_eq!(code, SOURCE_UNAVAILABLE);
             assert!(message.contains("remote origin"), "{message}");
@@ -103,7 +121,11 @@ async fn given_a_commit_only_on_the_remote_should_fetch_it_and_one_nowhere_shoul
         other => panic!("expected SOURCE_UNAVAILABLE, got {other:?}"),
     }
     assert_eq!(
-        code(r.engine.obtain_commit(&r.root, &here[..12]).await),
+        code(
+            r.engine
+                .obtain_commit(&r.root, &here[..12], &LaunchedBy::Local)
+                .await
+        ),
         "INVALID_ARGUMENT"
     );
 }
@@ -116,7 +138,7 @@ async fn given_a_base_commit_should_start_the_worktree_exactly_there() {
     let pushed = git(&r.other, &["rev-parse", "HEAD"]);
     let spawn: Request = serde_json::from_value(serde_json::json!({
         "type": "spawn", "project_root": r.root, "agent": "terminal", "prompt": "",
-        "command": "sleep 30", "name": "exact", "base": "main", "base_commit": pushed,
+        "command": waits(30), "name": "exact", "base": "main", "base_commit": pushed,
     }))
     .unwrap();
     let Response::SpawnResult {
@@ -135,7 +157,7 @@ async fn given_a_base_commit_should_start_the_worktree_exactly_there() {
     // An exact commit is for a new top-level worktree only.
     let root_spawn: Request = serde_json::from_value(serde_json::json!({
         "type": "spawn", "project_root": r.root, "agent": "terminal", "prompt": "",
-        "command": "sleep 30", "root": true, "base_commit": pushed,
+        "command": waits(30), "root": true, "base_commit": pushed,
     }))
     .unwrap();
     assert!(matches!(
@@ -145,4 +167,13 @@ async fn given_a_base_commit_should_start_the_worktree_exactly_there() {
     r.engine
         .kill_all_sessions(std::time::Duration::from_secs(1))
         .await;
+}
+
+/// A command that runs for `secs` seconds, on this platform.
+fn waits(secs: u32) -> String {
+    if cfg!(windows) {
+        format!("powershell.exe -NoProfile -NonInteractive -Command Start-Sleep {secs}")
+    } else {
+        format!("sleep {secs}")
+    }
 }

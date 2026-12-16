@@ -102,10 +102,10 @@ async fn given_a_grant_should_allow_the_operation_on_the_same_session_and_audit_
         "{}",
         lines[0]
     );
-    // Authorized: the request reached the operation (an uninitialized
-    // project here).
+    // Authorized: the request reached the engine, which refuses a peer's
+    // root this computer never registered (R2 bridge contract 4).
     assert!(
-        lines[1].contains(" outcome=error:NOT_INITIALIZED "),
+        lines[1].contains(" outcome=error:PROJECT_NOT_REGISTERED "),
         "{}",
         lines[1]
     );
