@@ -804,7 +804,9 @@ impl Engine {
         if !settled || !self.registered_projects().iter().any(|r| r == root) {
             return (before, identity);
         }
-        let watcher = arm_watch(self.watch_context(), root.to_owned(), watch).map(|a| a.watcher);
+        let watcher = arm_watch(self.watch_context(), root.to_owned(), watch)
+            .await
+            .map(|a| a.watcher);
         let (identity, replaced) = {
             let mut entries = self.git_identities.entries.lock().unwrap();
             // A watch read that started after this one and finished first is
@@ -827,18 +829,25 @@ impl Engine {
             (identity, replaced)
         };
         // The old watcher is dropped outside the lock.
-        drop(replaced);
+        drop_watchers(replaced);
         (before, identity)
     }
 
     /// Drops the cached identity, and with it the watch, of every root not
     /// in `registered`.
     pub(super) fn forget_unregistered_git_identities(&self, registered: &[String]) {
-        self.git_identities
-            .entries
-            .lock()
-            .unwrap()
-            .retain(|root, _| registered.contains(root));
+        let dropped: Vec<_> = {
+            let mut entries = self.git_identities.entries.lock().unwrap();
+            let gone: Vec<_> = entries
+                .keys()
+                .filter(|root| !registered.contains(root))
+                .cloned()
+                .collect();
+            gone.iter()
+                .filter_map(|root| entries.remove(root))
+                .collect()
+        };
+        drop_watchers(dropped);
         self.git_identities
             .reading
             .lock()
@@ -855,7 +864,7 @@ impl Engine {
                 .filter_map(|root| entries.remove(root))
                 .collect()
         };
-        drop(dropped);
+        drop_watchers(dropped);
         let mut reading = self.git_identities.reading.lock().unwrap();
         for root in roots {
             reading.remove(root);
@@ -900,7 +909,29 @@ impl WatchContext {
 /// `head` alone, pushes the project list. When the re-read finds new places
 /// to watch (`git init`, a first fetch creating `refs/remotes`), the watch is
 /// re-armed. `None` when nothing could be watched.
-fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Armed> {
+///
+/// Runs on the blocking pool: FSEvents starts each stream on a thread of its
+/// own and waits for it, which under load takes seconds to minutes. On a
+/// runtime thread that stalls every task scheduled there (MESH-ISSUE.73).
+async fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Armed> {
+    tokio::task::spawn_blocking(move || arm_watch_blocking(context, root, watch))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Drops `watchers` on the blocking pool: stopping an FSEvents watcher joins
+/// its thread, which blocks like starting one (see `arm_watch`).
+fn drop_watchers<T: Send + 'static>(watchers: T) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn_blocking(move || drop(watchers));
+        }
+        Err(_) => drop(watchers),
+    }
+}
+
+fn arm_watch_blocking(context: WatchContext, root: String, watch: WatchSet) -> Option<Armed> {
     use notify::Watcher;
     if watch.dirs.is_empty() {
         return None;
@@ -961,17 +992,19 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
             };
             // A failed re-arm keeps the working watch and tries again on the
             // next change.
-            let replacement = (next_watch != watch)
-                .then(|| arm_watch(context.clone(), root.clone(), next_watch))
-                .flatten()
-                .map(|armed| {
-                    // A change made while this read ran (queued on this
-                    // watch, now being replaced) is re-read on the new one.
-                    if rx.try_recv().is_ok() {
-                        let _ = armed.kick.try_send(());
-                    }
-                    armed.watcher
-                });
+            let replacement = if next_watch != watch {
+                arm_watch(context.clone(), root.clone(), next_watch).await
+            } else {
+                None
+            }
+            .map(|armed| {
+                // A change made while this read ran (queued on this
+                // watch, now being replaced) is re-read on the new one.
+                if rx.try_recv().is_ok() {
+                    let _ = armed.kick.try_send(());
+                }
+                armed.watcher
+            });
             let rearm = replacement.is_some();
             let (pushed, old_watcher) = {
                 let mut entries = identities.entries.lock().unwrap();
@@ -995,7 +1028,7 @@ fn arm_watch(context: WatchContext, root: String, watch: WatchSet) -> Option<Arm
             };
             // Dropped outside the lock; dropping this task's own watcher
             // ends this loop, and the new watch carries on.
-            drop(old_watcher);
+            drop_watchers(old_watcher);
             drop(identities);
             if pushed {
                 // Coalesced per daemon (MESH-ISSUE.25): at most one push a
