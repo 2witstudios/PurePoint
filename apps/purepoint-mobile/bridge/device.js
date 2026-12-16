@@ -42,8 +42,8 @@ export const DEVICE_VERSIONS = [1];
  */
 export const DEVICE_FEATURES = Object.freeze([
   "terminals",
-  "workspace",
-  "browsers",
+  "workspaces",
+  "browser",
   "conversations",
   "push",
   "policy",
@@ -91,7 +91,7 @@ export function deviceHello(session, { chat = false } = {}) {
   return {
     type: "device_hello",
     versions: DEVICE_VERSIONS,
-    features: chat ? [...DEVICE_FEATURES, "chat"] : [...DEVICE_FEATURES],
+    features: chat ? [...DEVICE_FEATURES, "point_guard"] : [...DEVICE_FEATURES],
     member_id: session.member_id,
     mesh_id: session.mesh_id,
     policy_version: session.policy_version,

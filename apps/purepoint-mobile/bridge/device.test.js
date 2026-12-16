@@ -67,8 +67,8 @@ test("a device gets device_hello first, and its requests reach the daemon bound 
       versions: [1],
       features: [
         "terminals",
-        "workspace",
-        "browsers",
+        "workspaces",
+        "browser",
         "conversations",
         "push",
         "policy",
@@ -384,7 +384,7 @@ test("a device reads Point Guard chat with point_guard and View, sends only with
   try {
     const { ws, next, request } = await deviceSocket(b.handoff);
     const hello = await next();
-    assert.ok(hello.features.includes("chat"), JSON.stringify(hello));
+    assert.ok(hello.features.includes("point_guard"), JSON.stringify(hello));
     assert.equal((await request("permissions")).data.chat, "read");
     const synced = await request("sync");
     assert.equal(synced.ok, true, JSON.stringify(synced));
@@ -431,7 +431,7 @@ test("a headless bridge (no Point Guard) says so to a device granted chat, and o
   const b = await bridge(tempDir(), { grants: [...VIEW, "point_guard"] });
   try {
     const { ws, next, request } = await deviceSocket(b.handoff);
-    assert.ok(!(await next()).features.includes("chat"));
+    assert.ok(!(await next()).features.includes("point_guard"));
     const reply = await request("sync");
     assert.equal(reply.ok, false);
     assert.match(reply.error, /isn't running on this computer/);

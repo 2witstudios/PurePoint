@@ -1773,12 +1773,13 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     );
     assert_eq!(occurrences(&a, &agent, "c45-prompt").await, 0);
     // View reads Point Guard chat (`point_guard`), but the daemon's own
-    // headless bridge runs no Point Guard: it says so, and offers no `chat`.
+    // headless bridge runs no Point Guard: it says so, and offers no
+    // `point_guard`.
     assert!(
         !hello["features"]
             .as_array()
             .unwrap()
-            .contains(&json!("chat")),
+            .contains(&json!("point_guard")),
         "{hello}"
     );
     ws.send(&request("c1", "sync", json!({}))).await;
