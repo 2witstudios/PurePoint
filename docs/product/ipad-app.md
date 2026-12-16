@@ -48,8 +48,7 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
 Mac-side facts this spec builds on:
 
 - Remote machines (APP-016, `machines.md`) already have full project parity through `DaemonProjectHost`, for files and git over daemon RPC (protocol ≥ 9).
-- The Point Guard bridge already authorizes remote devices with a pinned TLS certificate plus a per-device credential (PGSET-004). Each device has a terminals grant of `off`, `view` or `control` (`apps/purepoint-mobile/bridge/admin.js`).
-- Since C47 (2026-12-15) neither the iPhone nor the iPad uses that trust: both join a mesh and reach a computer over its `pu-device/1` session (`apps/shared/AgentControl/MeshAgentControl.swift`).
+- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach a computer's Point Guard over its `pu-device/1` session (`apps/shared/AgentControl/MeshAgentControl.swift`), under the device's mesh grants (PGSET-004, PGSET-012).
 
 Alternatives considered:
 
