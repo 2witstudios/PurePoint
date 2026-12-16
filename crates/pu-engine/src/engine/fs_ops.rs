@@ -137,25 +137,33 @@ fn is_trusted_worktree_path(project_root: &str, path: &Path) -> bool {
     let Ok(project) = root.canonical() else {
         return false;
     };
-    let homes = WorktreeLayout::for_project(root).canonical_homes();
+    let Some(worktrees) = worktree_home(root) else {
+        return false;
+    };
     let home = pu_core::paths::home_dir().ok();
-    trusted_worktree(path, &homes, &project, home.as_deref()).is_some()
+    trusted_worktree(path, &worktrees, &project, home.as_deref()).is_some()
+}
+
+/// The project's canonical worktree home, when it exists (see
+/// `WorktreeLayout`).
+fn worktree_home(project_root: &Path) -> Option<PathBuf> {
+    WorktreeLayout::for_project(project_root)
+        .ok()?
+        .canonical_home()
 }
 
 /// A manifest worktree path is trusted only where the daemon creates
-/// worktrees: strictly inside one of the project's managed worktree homes
-/// (canonicalized; see `WorktreeLayout`), and never `/` or an ancestor of
-/// the project root or `$HOME`.
+/// worktrees: strictly inside the project's worktree home (canonicalized;
+/// see `WorktreeLayout`), and never `/` or an ancestor of the project root
+/// or `$HOME`.
 fn trusted_worktree(
     worktree: &Path,
-    worktree_homes: &[PathBuf],
+    worktree_home: &Path,
     project: &Path,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
     let canonical = worktree.canonical().ok()?;
-    let inside = worktree_homes
-        .iter()
-        .any(|dir| canonical.starts_with(dir) && &canonical != dir);
+    let inside = canonical.starts_with(worktree_home) && canonical != worktree_home;
     let too_broad = canonical.parent().is_none()
         || project.starts_with(&canonical)
         || home.is_some_and(|home| home.starts_with(&canonical));
@@ -183,13 +191,10 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
         let Some(canonical) = project_fs_root(root, home) else {
             continue;
         };
-        let homes = WorktreeLayout::for_project(root).canonical_homes();
-        if let (false, Ok(m)) = (homes.is_empty(), manifest::read_manifest(root)) {
-            roots.extend(
-                m.worktrees.values().filter_map(|wt| {
-                    trusted_worktree(Path::new(&wt.path), &homes, &canonical, home)
-                }),
-            );
+        if let (Some(worktrees), Ok(m)) = (worktree_home(root), manifest::read_manifest(root)) {
+            roots.extend(m.worktrees.values().filter_map(|wt| {
+                trusted_worktree(Path::new(&wt.path), &worktrees, &canonical, home)
+            }));
         }
         roots.push(canonical);
     }
@@ -237,10 +242,9 @@ pub(crate) fn containing_project(
             let root = Path::new(project);
             let canonical = project_fs_root(root, home)?;
             let mut bases = vec![canonical.clone()];
-            let homes = WorktreeLayout::for_project(root).canonical_homes();
-            if let (false, Ok(m)) = (homes.is_empty(), manifest::read_manifest(root)) {
+            if let (Some(worktrees), Ok(m)) = (worktree_home(root), manifest::read_manifest(root)) {
                 bases.extend(m.worktrees.values().filter_map(|wt| {
-                    trusted_worktree(Path::new(&wt.path), &homes, &canonical, home)
+                    trusted_worktree(Path::new(&wt.path), &worktrees, &canonical, home)
                 }));
             }
             let depth = bases
@@ -1133,7 +1137,7 @@ fn fs_delete(path: &str, roots: &FsRoots) -> Response {
         return io_error(Path::new(path), &error);
     }
     // A root (project, worktree, transcript dir) or any ancestor of one, such
-    // as `<project>/.pu/worktrees`, is never deletable here.
+    // as a worktree home, is never deletable here.
     if roots.all.iter().any(|root| root.starts_with(&resolved))
         || is_git_metadata(&resolved)
         || is_executable_pu_config(&resolved)

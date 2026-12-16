@@ -444,7 +444,7 @@ describe('AppState routing and selection', () => {
         {
           id: 'wt-1',
           name: 'wt',
-          path: 'C:\\a\\.pu\\worktrees\\wt-1',
+          path: 'C:\\Users\\u\\.pu\\worktrees\\a-1a2b3c4d\\wt-1',
           branch: 'b',
           baseBranch: null,
           status: 'active',
@@ -470,7 +470,7 @@ describe('AppState routing and selection', () => {
       expect(app.projectStateForAgent('w')).toBe(project);
       expect(app.projectStateForWorktree('wt-1')).toBe(project);
       expect(app.agentIdForSession('sess-1')).toBe('w');
-      expect(app.worktreeIdForPath('c:/a/.pu/worktrees/wt-1/')).toBe('wt-1');
+      expect(app.worktreeIdForPath('c:/users/u/.pu/worktrees/a-1a2b3c4d/wt-1/')).toBe('wt-1');
       expect(app.client('w')).toBe(project.client);
       expect(app.projectSnapshots()[0]).toMatchObject({
         projectId: 'C:\\a',

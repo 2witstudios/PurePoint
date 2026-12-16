@@ -97,7 +97,13 @@ describe('pane controls above a Codex chat', () => {
     const worktree = /"worktree_id"\s*:\s*"([^"]+)"/.exec(peer.stdout)?.[1];
     if (!worktree) throw new Error('Expected the worktree of the separate fixture agent');
     worktreeId = worktree;
-    const fixtureDirectory = join(fixture().projectRoot, '.pu', 'worktrees', worktreeId, '.pu');
+    // The worktree is where the daemon put it, in its worktree home: read the manifest's path.
+    const manifest = JSON.parse(
+      await readFile(join(fixture().projectRoot, '.pu', 'manifest-v2.json'), 'utf8'),
+    ) as { worktreesById: Record<string, { path: string }> };
+    const worktreePath = manifest.worktreesById[worktreeId]?.path;
+    if (!worktreePath) throw new Error(`Expected ${worktreeId} in the manifest`);
+    const fixtureDirectory = join(worktreePath, '.pu');
     await mkdir(fixtureDirectory, { recursive: true });
     await copyFile(script, join(fixtureDirectory, 'codex-chat.mjs'));
     // The command parser accepts a quoted Windows executable and whitespace-delimited arguments.

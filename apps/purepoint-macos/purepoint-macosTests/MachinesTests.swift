@@ -1019,12 +1019,16 @@ struct RemoteEditorTests {
 
     @Test func givenDirtyRemoteEditorShouldBeReportedForItsProjectOnly() {
         let host = DaemonProjectHost(client: DaemonClient(), machineId: machine)
-        let dirty = editor(host: host, path: "/srv/app/.pu/worktrees/wt-1/main.rs", dirty: true)
+        // Its worktrees live outside it, in their worktree home.
+        let worktree = "/home/u/.pu/worktrees/app-1a2b3c4d/wt-1"
+        let dirty = editor(host: host, path: "\(worktree)/main.rs", dirty: true)
         let clean = editor(host: host, path: "/srv/app/lib.rs", dirty: false)
         let local = editor(host: LocalProjectHost.shared, path: "/srv/app/local.rs", dirty: true)
         let elsewhere = editor(host: host, path: "/srv/other/x.rs", dirty: true)
-        #expect(OpenEditors.unsavedFileNames(hostIdentity: host.identity, root: "/srv/app") == ["main.rs"])
-        withExtendedLifetime([dirty, clean, local, elsewhere]) {}
+        let sibling = editor(host: host, path: "/home/u/.pu/worktrees/app-1a2b3c4d/wt-10/y.rs", dirty: true)
+        #expect(
+            OpenEditors.unsavedFileNames(hostIdentity: host.identity, roots: ["/srv/app", worktree]) == ["main.rs"])
+        withExtendedLifetime([dirty, clean, local, elsewhere, sibling]) {}
     }
 
     @Test func givenLargeRemoteContentShouldOpenReadOnly() {

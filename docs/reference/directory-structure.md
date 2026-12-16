@@ -14,8 +14,6 @@ Created by `pu init` in your project root.
 │   ├── {agent-id}.md      # Workspace context note (path in PU_AGENT_CONTEXT)
 │   └── design.md          # Design skill for agents without Claude Code's /design
 ├── workspaces.json        # Workspaces, panes and tabs (with who opened each), saved by the app
-├── worktrees/             # Git worktree directories
-│   └── wt-{id}/          # Individual worktree checkout
 ├── prompts/               # Per-agent prompt files
 │   └── {agent-id}.md     # Prompt used for a specific agent
 ├── templates/             # Saved prompt templates (local scope)
@@ -59,6 +57,9 @@ Created automatically. Holds daemon runtime files and global-scope definitions.
 ├── daemon.sock.pid             # Daemon process ID
 ├── daemon.sock            # Unix domain socket for IPC
 ├── daemon.log             # Daemon stderr log
+├── worktrees/             # Worktree homes, one per project (see worktrees.dir)
+│   └── {name}-{hash8}/    # A project's home: .pu-project.json, .trash/
+│       └── wt-{id}/      # Individual worktree checkout
 ├── templates/             # Global prompt templates
 ├── agents/                # Global agent definitions
 ├── swarms/                # Global swarm definitions

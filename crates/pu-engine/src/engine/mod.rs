@@ -42,6 +42,7 @@ mod subscriptions;
 pub use subscriptions::WorkspaceRequest;
 mod trigger_executor;
 mod worktree_ops;
+mod worktree_relocation;
 
 #[cfg(test)]
 use session_repair::repair_session_file;
@@ -397,6 +398,9 @@ impl Engine {
     }
 
     pub fn new() -> Self {
+        // In-process tests keep their worktree homes out of the user's home.
+        #[cfg(test)]
+        crate::test_helpers::isolate_worktrees();
         let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
         Self {
             machine_identity: std::sync::OnceLock::new(),

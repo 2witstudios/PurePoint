@@ -2047,7 +2047,7 @@ mod tests {
             WorktreeEntry {
                 id: "wt-1".into(),
                 name: "feature".into(),
-                path: format!("{second}/.pu/worktrees/wt-1"),
+                path: format!("{second}-worktrees/wt-1"),
                 branch: "pu/feature".into(),
                 base_branch: None,
                 parent_worktree_id: None,

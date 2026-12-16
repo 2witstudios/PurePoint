@@ -10,7 +10,7 @@ use crate::pty_manager::AgentHandle;
 use super::Engine;
 
 /// Reported for a manifest worktree path the daemon would not have created.
-const UNTRUSTED_WORKTREE: &str = "worktree path is outside the project's .pu/worktrees; not diffed";
+const UNTRUSTED_WORKTREE: &str = "worktree path is outside the project's worktree home; not diffed";
 
 fn diff_base(worktree: &WorktreeEntry) -> Option<std::borrow::Cow<'_, str>> {
     let base = worktree.base_branch.as_deref()?;

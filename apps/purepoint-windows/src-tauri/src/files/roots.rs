@@ -11,8 +11,11 @@
 //! projects (the projects subscription, recorded before the front end hears of them), and the
 //! roots the front end starts subscriptions or watchers on. A folder that could hold every
 //! project (a drive or share root, the user profile or one of its ancestors) is never a root.
-//! A project's `.pu\workspaces.json` (the layout document) and its worktrees live under its
-//! root, so they are covered by it.
+//! A project's `.pu\workspaces.json` (the layout document) lives under its root, so it is
+//! covered by it. Its worktrees live in its worktree home (`~\.pu\worktrees\<key>`, or
+//! `worktrees.dir`), outside the root: a path in one of them is allowed when the home's
+//! marker names an allowed project that resolves its home to that folder, and the worktree
+//! folder is then the root for that path (so the home itself and its `.trash` never are).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -166,6 +169,27 @@ fn root_form(root: &Path) -> Option<PathBuf> {
     (!too_broad(&canonical)).then_some(canonical)
 }
 
+/// The worktree folder `path` is in, when it is a worktree of one of `roots`' projects: a
+/// direct child of that project's worktree home, not a hidden one such as `.trash`.
+fn worktree_of_allowed_project(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let project = pu_core::worktree_layout::project_for_worktree(path)?;
+    let project = pu_core::canon::canonicalize(&project).ok()?;
+    if !roots.iter().any(|root| same(root, &project)) {
+        return None;
+    }
+    let layout = pu_core::worktree_layout::WorktreeLayout::for_project(&project).ok()?;
+    let home = layout.canonical_home()?;
+    if !is_within(path, &home) {
+        return None;
+    }
+    let name = path.components().nth(home.components().count())?;
+    if name.as_os_str().to_string_lossy().starts_with('.') {
+        return None;
+    }
+    let worktree = home.join(name);
+    (!too_broad(&worktree)).then_some(worktree)
+}
+
 impl AllowedRoots {
     fn sets(&self) -> std::sync::MutexGuard<'_, Sets> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
@@ -217,13 +241,19 @@ impl AllowedRoots {
                 }
             }
         };
-        let roots = self.roots();
-        let Some(root) = roots
+        let mut roots = self.roots();
+        let root = match roots
             .iter()
             .filter(|root| is_within(&resolved, root))
             .max_by_key(|root| root.components().count())
-        else {
-            return Err(denied(path, "it is outside the open projects."));
+        {
+            Some(root) => root.clone(),
+            None => {
+                let worktree = worktree_of_allowed_project(&resolved, &roots)
+                    .ok_or_else(|| denied(path, "it is outside the open projects."))?;
+                roots.push(worktree.clone());
+                worktree
+            }
         };
         if access == Access::Read {
             return Ok(resolved);
@@ -297,6 +327,65 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    /// A worktree home for `f.root` at `<base>\trees` (`worktrees.dir`), holding `wt-1`.
+    fn worktree_home(f: &Fixture) -> PathBuf {
+        let home = f.root.parent().unwrap().join("trees");
+        std::fs::create_dir_all(f.root.join(".pu")).unwrap();
+        std::fs::write(
+            pu_core::paths::config_path(&f.root),
+            format!("worktrees:\n  dir: {:?}\n", home.to_string_lossy()),
+        )
+        .unwrap();
+        pu_core::worktree_layout::WorktreeLayout::for_project(&f.root)
+            .unwrap()
+            .ensure_home()
+            .unwrap();
+        std::fs::create_dir_all(home.join("wt-1").join("src")).unwrap();
+        std::fs::write(home.join("wt-1").join("src").join("b.txt"), "b").unwrap();
+        std::fs::create_dir_all(home.join(".trash").join("wt-0")).unwrap();
+        pu_core::canon::canonicalize(&home).unwrap()
+    }
+
+    #[test]
+    fn given_a_worktree_of_an_open_project_should_allow_it_as_its_own_root() {
+        let f = fixture();
+        let home = worktree_home(&f);
+        let wt = home.join("wt-1");
+        let file = wt.join("src").join("b.txt");
+        assert_eq!(f.roots.check(&file, Access::Read).unwrap(), file);
+        assert_eq!(f.roots.check(&file, Access::Write).unwrap(), file);
+        assert!(
+            f.roots
+                .check(&wt.join("src").join("new.txt"), Access::Create)
+                .is_ok()
+        );
+        assert!(f.roots.check(&wt, Access::Read).is_ok());
+        assert!(
+            f.roots.check(&wt, Access::Entry).is_err(),
+            "the worktree itself"
+        );
+        assert!(f.roots.check(&home, Access::Read).is_err(), "the home");
+        assert!(
+            f.roots
+                .check(&home.join(".trash").join("wt-0"), Access::Read)
+                .is_err(),
+            "the trash"
+        );
+    }
+
+    #[test]
+    fn given_a_worktree_of_a_project_that_is_not_open_should_refuse_it() {
+        let f = fixture();
+        let home = worktree_home(&f);
+        let others = AllowedRoots::default();
+        assert!(others.add(&f.outside));
+        assert!(
+            others
+                .check(&home.join("wt-1").join("src"), Access::Read)
+                .is_err()
+        );
     }
 
     #[test]

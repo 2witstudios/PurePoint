@@ -187,6 +187,24 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub chat_idle_stop_minutes: Option<u32>,
+    /// Where this project's worktrees live (`worktrees.dir`). Unset, they
+    /// live in `~/.pu/worktrees/<basename>-<hash8>` (see `worktree_layout`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub worktrees: Option<WorktreesConfig>,
+}
+
+/// The `worktrees` section of a project's `config.yaml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreesConfig {
+    /// The folder that holds this project's worktrees: absolute, `~/...`, or
+    /// relative to the project root. It must not be `/`, the home folder,
+    /// the project root or one of its ancestors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub dir: Option<String>,
 }
 
 impl Config {
@@ -289,6 +307,7 @@ impl Default for Config {
             agents: default_agents(),
             env_files: default_env_files(),
             chat_idle_stop_minutes: None,
+            worktrees: None,
         }
     }
 }
