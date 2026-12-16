@@ -941,3 +941,40 @@ async fn given_a_hinted_redial_should_get_an_alert_only_when_no_join_matches() {
         .unwrap_err();
     assert!(alerted(&error), "{error}");
 }
+
+/// C48 at its boundaries on a computer's own face: a source's fifth
+/// `pu-enroll/1` in a minute is admitted and its sixth refused while
+/// another source keeps its own count; the fourth session in flight is
+/// admitted and the fifth refused, and a session refused for want of a
+/// slot spends none of its source's rate.
+#[test]
+fn given_c48s_enrolment_caps_should_admit_up_to_each_and_refuse_the_next() {
+    let a = MeshComputer::create();
+    let enrolment = a.engine.mesh_enrolment();
+    // C48's numbers; a change is a C48 revision (R25).
+    assert_eq!((PER_SOURCE_PER_MINUTE, MAX_IN_FLIGHT), (5, 4));
+
+    for n in 1..=PER_SOURCE_PER_MINUTE {
+        assert!(
+            enrolment.admit("busy").is_some(),
+            "enrolment {n} from one source"
+        );
+    }
+    assert!(
+        enrolment.admit("busy").is_none(),
+        "the sixth from that source"
+    );
+    assert!(enrolment.admit("other").is_some(), "another source's first");
+
+    let held: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|n| enrolment.admit(&format!("held-{n}")).expect("a slot"))
+        .collect();
+    assert!(enrolment.admit("late").is_none(), "a fifth in flight");
+    drop(held);
+    for n in 1..=PER_SOURCE_PER_MINUTE {
+        assert!(
+            enrolment.admit("late").is_some(),
+            "the refused source's enrolment {n}: no rate spent while full"
+        );
+    }
+}
