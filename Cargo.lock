@@ -1475,7 +1475,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "which",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1510,7 +1510,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "x509-parser",
 ]
 
@@ -1554,7 +1554,7 @@ dependencies = [
  "tracing-subscriber",
  "vt100",
  "which",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "x25519-dalek",
  "x509-parser",
 ]
@@ -1569,7 +1569,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
