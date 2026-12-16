@@ -28,17 +28,10 @@ fn main() {
     daemon_main();
 }
 
-/// Each worker thread's stack. A request's future nests the dispatcher, a
-/// launch and what it awaits (placement, an exact commit fetched from the
-/// hub's mirror); unoptimized builds poll that with large frames, and
-/// tokio's 2 MiB default overflowed on Linux, aborting the daemon and every
-/// run it holds.
-const WORKER_STACK: usize = 8 * 1024 * 1024;
-
 fn daemon_main() {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_stack_size(WORKER_STACK)
+        .thread_stack_size(pu_engine::WORKER_STACK)
         .build()
         .expect("the daemon's runtime")
         .block_on(daemon_run());

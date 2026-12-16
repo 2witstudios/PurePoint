@@ -37,8 +37,35 @@ fn agent_of(response: &Response) -> String {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn given_one_op_id_twice_should_launch_once_and_answer_both_the_same() {
+/// Runs `body` as the daemon would: on a runtime whose threads have the
+/// daemon's worker stack ([`crate::WORKER_STACK`]), the main thread
+/// included. A launch with an operation ID passes through the dispatcher
+/// twice, deeper than a test thread's 2 MiB allows in an unoptimized build
+/// on Linux.
+fn on_daemon_stacks<F: std::future::Future<Output = ()> + Send + 'static>(
+    body: impl FnOnce() -> F + Send + 'static,
+) {
+    std::thread::Builder::new()
+        .stack_size(crate::WORKER_STACK)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(crate::WORKER_STACK)
+                .build()
+                .unwrap()
+                .block_on(body());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn given_one_op_id_twice_should_launch_once_and_answer_both_the_same() {
+    on_daemon_stacks(one_op_id_twice);
+}
+
+async fn one_op_id_twice() {
     let (engine, root, _tmp) = engine_with_project().await;
     let first = engine
         .handle_request(spawn(&root, "o-same", &waits(30)))
