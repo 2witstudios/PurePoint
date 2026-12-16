@@ -17,7 +17,7 @@ private nonisolated enum Fixture {
         var policy: [String: Any] = ["mesh_id": F.meshId, "version": 7, "members": members, "revoked": revoked,
                                      "hub_addresses": hubAddresses]
         if let name { policy["name"] = name }
-        return try! JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy, "sig": "x"])
+        return try! JSONSerialization.data(withJSONObject: ["format": 2, "alg": "ES256", "policy": policy, "sig": "x"])
     }
 
     static let roster: [[String: Any]] = [
@@ -38,7 +38,7 @@ private nonisolated enum Fixture {
         let envelope = policy ?? Self.policy(members: roster, revoked: [["id": "m-gone"], ["cert_serial": "0e"]])
         return MeshMembership(
             enrollment: MeshEnrollment(meshID: F.meshId, memberID: F.device, memberCertDER: cert, rootCertDER: F.root,
-                                       policyEnvelope: envelope, policyVersion: 7),
+                                       policyEnvelope: envelope, policy: MeshPolicyRank(adminEpoch: 1, version: 7)),
             invite: invite(hub: hub))
     }
 }
@@ -212,7 +212,7 @@ final class MeshMembershipTests: XCTestCase {
         let stored = try JSONDecoder().decode(MeshMembership.self, from: JSONEncoder().encode(membership))
         XCTAssertEqual(stored, membership)
         XCTAssertEqual(stored.routes(to: F.computer).preferred, Fixture.hub)
-        XCTAssertEqual(stored.enrollment.policyVersion, 7)
+        XCTAssertEqual(stored.enrollment.policy, MeshPolicyRank(adminEpoch: 1, version: 7))
         XCTAssertEqual(stored.trust.memberID, F.device)
     }
 
@@ -236,24 +236,30 @@ final class MeshMembershipTests: XCTestCase {
         XCTAssertEqual(Fixture.membership().fingerprint, String(F.device.prefix(8)))
     }
 
-    func testGivenPolicyVersionsTheNoticeShouldShowOnlyForANewerOne() {
-        XCTAssertNil(MeshPolicyNotice(ours: 7, theirs: 7))
-        XCTAssertNil(MeshPolicyNotice(ours: 7, theirs: 6))
-        let notice = MeshPolicyNotice(ours: 7, theirs: 9)
-        XCTAssertEqual(notice, .newer(ours: 7, theirs: 9))
+    func testGivenPolicyRanksTheNoticeShouldShowOnlyForANewerOne() {
+        func rank(_ epoch: Int64, _ version: Int64) -> MeshPolicyRank { MeshPolicyRank(adminEpoch: epoch, version: version) }
+        XCTAssertNil(MeshPolicyNotice(ours: rank(1, 7), theirs: rank(1, 7)))
+        XCTAssertNil(MeshPolicyNotice(ours: rank(1, 7), theirs: rank(1, 6)))
+        XCTAssertNil(MeshPolicyNotice(ours: rank(2, 1), theirs: rank(1, 900)), "a lower admin set is older whatever its version")
+        XCTAssertEqual(MeshPolicyNotice(ours: rank(1, 900), theirs: rank(2, 1)), .newer(ours: rank(1, 900), theirs: rank(2, 1)))
+        let notice = MeshPolicyNotice(ours: rank(1, 7), theirs: rank(1, 9))
+        XCTAssertEqual(notice, .newer(ours: rank(1, 7), theirs: rank(1, 9)))
         XCTAssertTrue(notice?.message.contains("v9") == true && notice?.message.contains("revoked") == true)
     }
 
-    /// A policy envelope the mesh root really signs, listing this device under its certificate's serial.
-    private func signed(version: Int64, revoked: [[String: Any]] = [], meshID: String = F.meshId) throws -> Data {
+    /// A format 2 policy envelope under admin set `epoch` (the invite's computer its admin), listing
+    /// this device under its certificate's serial.
+    private func signed(version: Int64, revoked: [[String: Any]] = [], meshID: String = F.meshId,
+                        epoch: Int64 = 1) throws -> Data {
         let serial = try XCTUnwrap(X509(der: F.deviceCert)).serialHex
-        let roster = Fixture.roster.filter { $0["id"] as? String != F.device }
-            + [["id": F.device, "kind": "device", "name": "phone", "cert_serial": serial]]
-        let policy: [String: Any] = ["mesh_id": meshID, "version": version, "members": roster, "revoked": revoked]
-        let key = try P256.Signing.PrivateKey(rawRepresentation: F.rootKey)
-        let sig = try key.signature(for: MeshJSON.canonical(policy)).derRepresentation
-        return try JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy,
-                                                           "sig": sig.base64EncodedString()], options: [.sortedKeys])
+        let roster = Fixture.roster.filter { $0["id"] as? String != F.device }.map { entry -> [String: Any] in
+            var entry = entry
+            if entry["id"] as? String == F.computer { entry["admin"] = true }
+            return entry
+        } + [["id": F.device, "kind": "device", "name": "phone", "cert_serial": serial]]
+        let policy: [String: Any] = ["mesh_id": meshID, "version": version, "admin_epoch": epoch, "members": roster,
+                                     "revoked": revoked]
+        return try F.envelope(policy: policy, epoch: epoch)
     }
 
     func testGivenANewerSignedPolicyTheDeviceShouldHoldItOnlyWhenC19Passes() throws {
@@ -262,7 +268,7 @@ final class MeshMembershipTests: XCTestCase {
         let held = Fixture.membership(policy: try signed(version: 7, revoked: revoked))
 
         let next = try held.adopting(policy: try signed(version: 8, revoked: revoked + [["id": "m-zeta"]]), now: now).get()
-        XCTAssertEqual(next.policyVersion, 8)
+        XCTAssertEqual(next.policy, MeshPolicyRank(adminEpoch: 1, version: 8))
         XCTAssertFalse(next.computers.contains { $0.id == "m-zeta" }, "the newer policy's revocation applies")
 
         func refusal(_ envelope: Data) -> MeshCertificateFailure? {
@@ -275,6 +281,41 @@ final class MeshMembershipTests: XCTestCase {
         var forged = try XCTUnwrap(JSONSerialization.jsonObject(with: try signed(version: 8, revoked: revoked)) as? [String: Any])
         forged["sig"] = (try signed(version: 9, revoked: revoked)).base64EncodedString()
         XCTAssertNotNil(refusal(try JSONSerialization.data(withJSONObject: forged)), "a signature over other bytes")
+        XCTAssertEqual(refusal(try signed(version: 7 + MeshPolicyRank.maxVersionStep + 1, revoked: revoked)),
+                       .policy("its version jumps too far"))
+    }
+
+    /// MESH-ISSUE.23 and delta review N1, as `pu_core` applies them: a newer admin set is held even
+    /// when it starts at version 1, below the held version, and lacks a revocation held here, which
+    /// stays in force; it starts at most at the step; a lower admin set is a rollback whatever its
+    /// version; and within the new set a signed revocation still can't be dropped.
+    func testGivenANewAdminSetTheDeviceShouldHoldItAndCarryTheRevocationsItLacks() throws {
+        let now = try XCTUnwrap(X509(der: F.deviceCert)).notBefore
+        let revoked: [[String: Any]] = [["id": "m-gone"], ["cert_serial": "0e"]]
+        let held = Fixture.membership(policy: try signed(version: 50, revoked: revoked))
+
+        let next = try held.adopting(policy: try signed(version: 1, revoked: [["id": "m-zeta"]], epoch: 2), now: now).get()
+        XCTAssertEqual(next.policy, MeshPolicyRank(adminEpoch: 2, version: 1))
+        XCTAssertEqual(next.carried.count, 2, "both revocations the new set lacks are carried")
+        let listed = Set(next.computers.map(\.id))
+        XCTAssertFalse(listed.contains("m-gone") || listed.contains("m-old") || listed.contains("m-zeta"))
+        XCTAssertTrue(next.trust.revokedMembers.contains("m-gone") && next.trust.revokedSerials.contains("0e"))
+
+        func refusal(_ from: MeshMembership, _ envelope: Data) -> MeshCertificateFailure? {
+            if case let .failure(failure) = from.adopting(policy: envelope, now: now) { return failure }
+            return nil
+        }
+        XCTAssertEqual(refusal(held, try signed(version: MeshPolicyRank.maxVersionStep + 1, epoch: 2)),
+                       .policy("a new admin set starts at version 1"))
+        XCTAssertEqual(refusal(next, try signed(version: 900, revoked: revoked)),
+                       .policy("it isn't newer than the policy this device holds"))
+        XCTAssertEqual(refusal(next, try signed(version: 2, epoch: 2)), .policy("it drops a revocation"))
+
+        // A policy of the new set that lists a carried revocation stops carrying it.
+        let listing = try next.adopting(policy: try signed(version: 2, revoked: [["id": "m-zeta"], ["id": "m-gone"]], epoch: 2),
+                                        now: now).get()
+        XCTAssertEqual(listing.carried.count, 1)
+        XCTAssertTrue(listing.trust.revokedSerials.contains("0e"))
     }
 
     @MainActor func testGivenPresenceTheDeviceShouldDialOnlyRuleCheckedReportedAddresses() {
@@ -478,7 +519,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
             let stream = ScriptedStream()
             streams.append(stream)
             return MeshDeviceSession(bytes: stream, route: Fixture.hub,
-                                     hello: MeshDeviceHello(features: features, policyVersion: 9), policyNotice: notice)
+                                     hello: MeshDeviceHello(features: features, policy: MeshPolicyRank(adminEpoch: 1, version: 9)), policyNotice: notice)
         }
         return connection
     }
@@ -563,7 +604,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
         let gate = AsyncStream<Void>.makeStream()
         connection.dial = { _ in
             for await _ in gate.stream { break }
-            return MeshDeviceSession(bytes: stream, route: Fixture.hub, hello: MeshDeviceHello(features: ["terminals"], policyVersion: 7))
+            return MeshDeviceSession(bytes: stream, route: Fixture.hub, hello: MeshDeviceHello(features: ["terminals"], policy: MeshPolicyRank(adminEpoch: 1, version: 7)))
         }
         var opened = 0
         connection.onOpen = { _, _, _ in opened += 1 }
@@ -821,7 +862,7 @@ final class DeviceMeshTests: XCTestCase {
             }
             dialed.append(stream)
             return MeshDeviceSession(bytes: stream, route: Fixture.hub,
-                                     hello: MeshDeviceHello(features: ["terminals"], policyVersion: 7))
+                                     hello: MeshDeviceHello(features: ["terminals"], policy: MeshPolicyRank(adminEpoch: 1, version: 7)))
         }
 
         // The first computer never answers `permissions`.

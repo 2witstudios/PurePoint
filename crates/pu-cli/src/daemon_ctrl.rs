@@ -420,6 +420,23 @@ pub async fn ensure_daemon(socket: &Path) -> Result<(), CliError> {
     // became healthy: the supervised daemon can exit before answering (e.g. a
     // directly started daemon still holds the single-instance lock), so fall
     // back to the direct spawn before giving up.
+    // The headless boot task (MESH-HEADLESS) starts the engine as its own
+    // user, de-elevated, and is the only way it starts: a direct spawn from
+    // here, typically the elevated prompt that registered the task, would
+    // be an administrator's daemon serving the mesh.
+    #[cfg(windows)]
+    if paths::daemon_socket_path().is_ok_and(|default| default == socket)
+        && crate::service::installed() == Some(crate::service::Manager::Task)
+    {
+        crate::service::start(crate::service::Manager::Task)?;
+        if wait_for_healthy_within(socket, TASK_START).await?.is_some() {
+            return Ok(());
+        }
+        return Err(CliError::Other(format!(
+            "the boot task started but the daemon didn't answer within {} s: check `pu daemon status`, or run `pu daemon start` from a terminal that isn't elevated",
+            TASK_START.as_secs()
+        )));
+    }
     let supervised = start_supervised(socket);
     if !supervised {
         spawn_detached_daemon(socket)?;
@@ -471,7 +488,19 @@ const STARTUP_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_mil
 /// HEALTH_PROBE_TIMEOUT against a daemon that never answers. Returns
 /// `Ok(Some(()))` once healthy, `Ok(None)` if the budget ran out, and
 /// propagates probe errors (incompatible protocol, BUSY) immediately.
+/// How long a cold start of the boot task (an S4U logon, then the engine)
+/// may take to answer.
+#[cfg(windows)]
+const TASK_START: std::time::Duration = std::time::Duration::from_secs(30);
+
 async fn wait_for_healthy(socket: &Path) -> Result<Option<()>, CliError> {
+    wait_for_healthy_within(socket, std::time::Duration::from_secs(3)).await
+}
+
+async fn wait_for_healthy_within(
+    socket: &Path,
+    within: std::time::Duration,
+) -> Result<Option<()>, CliError> {
     let poll = async {
         loop {
             tokio::time::sleep(STARTUP_POLL_INTERVAL).await;
@@ -480,7 +509,7 @@ async fn wait_for_healthy(socket: &Path) -> Result<Option<()>, CliError> {
             }
         }
     };
-    match tokio::time::timeout(std::time::Duration::from_secs(3), poll).await {
+    match tokio::time::timeout(within, poll).await {
         Ok(result) => result.map(Some),
         Err(_) => Ok(None),
     }

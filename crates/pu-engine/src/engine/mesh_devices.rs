@@ -412,7 +412,13 @@ impl Engine {
             self.invalidate_mesh_edge();
             let envelope = bundle.policy_envelope.clone();
             if !store
-                .pending_decide(member, PendingOutcome::Approved { bundle }, now)
+                .pending_decide(
+                    member,
+                    PendingOutcome::Approved {
+                        bundle: Box::new(bundle),
+                    },
+                    now,
+                )
                 .map_err(|e| Box::new(mesh_error(e)))?
             {
                 return Err(refusal(OP_CONFLICT, "the join was decided already"));
@@ -594,7 +600,9 @@ impl Engine {
             None => PendingOutcome::Refused,
             Some(bundle) => {
                 self.check_bundle(store, &entry, &bundle, now).await?;
-                PendingOutcome::Approved { bundle }
+                PendingOutcome::Approved {
+                    bundle: Box::new(bundle),
+                }
             }
         };
         if !store

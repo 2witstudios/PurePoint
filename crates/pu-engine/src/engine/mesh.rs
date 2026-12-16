@@ -16,7 +16,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use base64::Engine as _;
 use pu_core::mesh::policy::{Envelope, Policy, Revoked};
 use pu_core::mesh::root::{MemberCert, MeshError};
 use pu_core::mesh::store::MeshStore;
@@ -24,7 +23,6 @@ use pu_core::protocol::{ErrorDetail, Request, Response};
 
 use super::Engine;
 use crate::engine_state::codes::REVOKED;
-use crate::mesh::Roster;
 use crate::principal::{Grants, Principal, ResolvedProject, peer_key};
 
 /// A refusal: the error reply, boxed (a `Response` is large).
@@ -52,8 +50,12 @@ pub(super) fn mesh_error_box(error: MeshError) -> Refusal {
 }
 
 pub(super) fn mesh_error(error: MeshError) -> Response {
+    let code = match error {
+        MeshError::RecoveryKeyNeeded(_) => crate::engine_state::codes::RECOVERY_KEY_NEEDED,
+        _ => "MESH",
+    };
     Response::Error {
-        code: "MESH".into(),
+        code: code.into(),
         message: error.to_string(),
         detail: None,
     }
@@ -88,7 +90,12 @@ impl Engine {
     /// in force. Called once, at startup; [`Self::replay_mesh_revocations`]
     /// finishes their side effects once the engine state is open.
     pub fn init_mesh(&self, pu_dir: &Path) {
-        let store = MeshStore::new(pu_dir);
+        // The machine key signs this computer's policies when it is an
+        // admin (MESH-ISSUE.23).
+        let store = match self.machine_identity() {
+            Some(Ok(key)) => MeshStore::new(pu_dir).with_key(key.clone()),
+            _ => MeshStore::new(pu_dir),
+        };
         // Once per start, never per write (MESH-ISSUE.46).
         if let Err(error) = store.secure_dir() {
             tracing::warn!(%error, "the mesh directory cannot be made private");
@@ -98,6 +105,7 @@ impl Engine {
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "the mesh policy does not verify"),
         }
+        self.mesh_wake.open(pu_core::mesh::store::mesh_dir(pu_dir));
         let _ = self.mesh.set(store);
     }
 
@@ -209,11 +217,46 @@ impl Engine {
         let _ = tokio::task::spawn_blocking(move || written.recv_timeout(within)).await;
     }
 
-    /// The version of the policy in force, as the audit names it (`-` when
-    /// it cannot be read; the request itself was checked against the
-    /// verified policy).
+    /// The version of the policy in force (tests; the audit names its rank).
+    #[cfg(test)]
     pub(crate) fn mesh_policy_version(&self) -> Option<u64> {
         self.mesh_policy().map(|policy| policy.version)
+    }
+
+    /// Before a recovery-key change (a new admin epoch), hold the newest
+    /// policy the hub has: an epoch made from a stale copy would win over,
+    /// and drop, everything signed since (MESH-ISSUE.23). With a link up,
+    /// ask the hub and wait a few seconds; still behind, refuse. Without a
+    /// link (no hub, or it is down: the case recovery is for) go ahead.
+    async fn catch_up_with_hub(&self) -> Result<(), Box<Response>> {
+        let Some(hub) = self.mesh_link().hub_rank() else {
+            return Ok(());
+        };
+        if self.mesh_policy_rank() >= hub {
+            return Ok(());
+        }
+        let _ = self.mesh_link().send(crate::mesh::link::Control::PolicyGet);
+        let deadline = tokio::time::Instant::now() + CATCH_UP;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if self.mesh_policy_rank() >= hub {
+                return Ok(());
+            }
+        }
+        Err(Box::new(mesh_error(MeshError::Policy(format!(
+            "the hub holds a newer policy ({hub}) than this computer ({}): \
+             wait for it to arrive, then try again",
+            self.mesh_policy_rank()
+        )))))
+    }
+
+    /// Where the policy in force stands in the order policies supersede
+    /// each other (MESH-ISSUE.23): what every exchange of policies compares.
+    /// The zero rank when there is none.
+    pub(crate) fn mesh_policy_rank(&self) -> pu_core::mesh::policy::Rank {
+        self.mesh_policy()
+            .map(|policy| policy.rank())
+            .unwrap_or_default()
     }
 
     /// Start the mesh listener if this computer is in a mesh (daemon start;
@@ -637,11 +680,11 @@ impl Engine {
         self.mesh.get()
     }
 
-    /// This computer's member ID when it holds the mesh root key (an
-    /// admin), else `None`: only an admin's refusals carry a grant hint
-    /// (C43 ruling 7).
+    /// This computer's member ID when it is an admin (in the admin set),
+    /// else `None`: only an admin's refusals carry a grant hint (C43
+    /// ruling 7).
     pub(crate) fn mesh_admin_member_id(&self) -> Option<String> {
-        if !self.mesh.get()?.holds_root() {
+        if !self.mesh_is_admin() {
             return None;
         }
         self.mesh_identity()
@@ -1011,7 +1054,7 @@ impl Engine {
                     member_id: me.member_id,
                     key: self.member_key()?,
                 },
-                policy_version: policy.version,
+                policy: policy.rank(),
             },
             me.expires_at,
             Arc::new(policy),
@@ -1019,11 +1062,11 @@ impl Engine {
     }
 
     /// Whether a peer whose certificate verified may hold a session (C22
-    /// step 4): never a revoked member or certificate; a member the roster
-    /// lists with this certificate is [`Roster::Present`], any other
-    /// (a stale roster here) is admitted with default reads only and
-    /// marked [`Roster::Absent`] (A5). Unreadable mesh state refuses.
-    pub(crate) fn admit_peer(&self, cert: &MemberCert) -> Result<Roster, Refusal> {
+    /// step 4): only a member the roster in force lists with this
+    /// certificate, never a revoked member or certificate. A certificate
+    /// alone admits no one (MESH-ISSUE.23: a removed admin may still hold
+    /// the root key that issues them). Unreadable mesh state refuses.
+    pub(crate) fn admit_peer(&self, cert: &MemberCert) -> Result<(), Refusal> {
         let principal = Principal::Peer(crate::principal::PeerContext::new(cert.clone()));
         self.refuse_revoked(&principal)?;
         let policy = self
@@ -1055,20 +1098,14 @@ impl Engine {
                 detail: None,
             }));
         }
-        Ok(listed(&policy, cert))
-    }
-
-    /// Whether the policy in force lists `cert` (A5); absent when it
-    /// cannot be read.
-    pub(crate) fn roster_of(&self, cert: &MemberCert) -> Roster {
-        match self
-            .mesh_store()
-            .ok()
-            .and_then(|store| store.policy().ok().flatten())
-        {
-            Some(policy) => listed(&policy, cert),
-            None => Roster::Absent,
+        if !listed(&policy, cert) {
+            return Err(Box::new(Response::Error {
+                code: crate::engine_state::codes::PEER_IDENTITY.into(),
+                message: format!("{} is not in this computer's roster", cert.member_id),
+                detail: None,
+            }));
         }
+        Ok(())
     }
 
     /// The synchronous half of a revocation: refuse `member_id` from now
@@ -1474,7 +1511,6 @@ impl Engine {
                 | Request::MeshPresence
                 | Request::MeshPeers
                 | Request::MeshPolicyGet
-                | Request::MeshAdminExport
                 | Request::MeshJoin { bundle: None }
         );
         let response = match self.mesh_request(request).await {
@@ -1499,7 +1535,6 @@ impl Engine {
             | Request::MeshPresence
             | Request::MeshJoin { bundle: None }
             | Request::MeshPolicyGet
-            | Request::MeshAdminExport
             | Request::MeshPeers => None,
             _ => Some(self.mesh_edits.lock().await),
         };
@@ -1509,14 +1544,9 @@ impl Engine {
         };
         Ok(match request {
             Request::MeshCreate { name } => {
-                let key = self.member_key()?;
+                self.member_key()?;
                 let (mesh, recovery_key) = store
-                    .create(
-                        key.public_key_spki(),
-                        &computer_name(),
-                        name.as_deref(),
-                        now,
-                    )
+                    .create(&computer_name(), name.as_deref(), now)
                     .map_err(mesh_error)?;
                 self.refresh_mesh_edge();
                 Response::MeshResult {
@@ -1669,20 +1699,8 @@ impl Engine {
                 }
             }
             Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
-            Request::MeshGrant { grant, admin } => {
-                let mut envelope = None;
-                if let Some(grant) = grant {
-                    envelope = Some(store.grant(grant, now).map_err(mesh_error)?);
-                }
-                if let Some(member) = admin {
-                    envelope = Some(store.mark_admin(&member, now).map_err(mesh_error)?);
-                }
-                let envelope = envelope.ok_or_else(|| Response::Error {
-                    code: "INVALID_ARGUMENT".into(),
-                    message: "a grant or an admin is required".into(),
-                    detail: None,
-                })?;
-                policy_result(envelope, Vec::new())?
+            Request::MeshGrant { grant } => {
+                policy_result(store.grant(grant, now).map_err(mesh_error)?, Vec::new())?
             }
             Request::MeshUngrant {
                 from,
@@ -1722,9 +1740,21 @@ impl Engine {
                     .map_err(mesh_error)?;
                 policy_result(envelope, Vec::new())?
             }
-            Request::MeshRevoke { member, reason } => {
+            Request::MeshRevoke {
+                member,
+                reason,
+                recovery_key,
+            } => {
+                if recovery_key.is_some() {
+                    self.catch_up_with_hub().await?;
+                }
                 let (envelope, revoked) = store
-                    .revoke(&member, reason.as_deref().unwrap_or("revoked"), now)
+                    .revoke(
+                        &member,
+                        reason.as_deref().unwrap_or("revoked"),
+                        recovery_key.as_deref(),
+                        now,
+                    )
                     .map_err(mesh_error)?;
                 let ids: Vec<String> = revoked.id.iter().cloned().collect();
                 for id in &ids {
@@ -1732,32 +1762,10 @@ impl Engine {
                 }
                 policy_result(envelope, ids)?
             }
-            Request::MeshAdminImport { root_key_b64 } => {
-                let pkcs8 = base64::engine::general_purpose::STANDARD
-                    .decode(root_key_b64.trim())
-                    .map_err(|e| Response::Error {
-                        code: "INVALID_ARGUMENT".into(),
-                        message: format!("not base64: {e}"),
-                        detail: None,
-                    })?;
-                store.import_root(&pkcs8, now).map_err(mesh_error)?;
-                let key = self.member_key()?;
-                Response::MeshResult {
-                    mesh: summary(&store, key.as_ref())?,
-                    recovery_key: None,
-                    policy: store.policy().map_err(mesh_error)?,
-                    sessions: None,
-                    listening: None,
-                    hub: None,
-                    unbound_machine_sockets: None,
-                    devices: None,
-                }
-            }
             Request::MeshRecover { recovery_key } => {
+                self.catch_up_with_hub().await?;
                 let key = self.member_key()?;
-                store
-                    .recover(&recovery_key, key.public_key_spki(), now)
-                    .map_err(mesh_error)?;
+                store.recover(&recovery_key, now).map_err(mesh_error)?;
                 Response::MeshResult {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
@@ -1782,21 +1790,6 @@ impl Engine {
                     )))
                 })?;
                 policy_result(envelope, Vec::new())?
-            }
-            Request::MeshAdminExport => {
-                let root = {
-                    let _lock = store.lock().map_err(mesh_error)?;
-                    store.root().map_err(mesh_error)?
-                };
-                let root = root.ok_or_else(|| {
-                    Box::new(mesh_error(MeshError::Key(
-                        "this computer is not a mesh admin (no root key)".into(),
-                    )))
-                })?;
-                store.audit(now, "admin export");
-                Response::MeshRootKey {
-                    root_key_b64: base64::engine::general_purpose::STANDARD.encode(root.pkcs8()),
-                }
             }
             Request::MeshPeerAdd { member, address } => {
                 let member_id = self.resolve_member(&member)?;
@@ -2032,16 +2025,11 @@ fn addressed_path(request: &Request) -> Option<&str> {
 }
 
 /// Whether `policy`'s roster holds `cert` (its member ID with this serial).
-fn listed(policy: &Policy, cert: &MemberCert) -> Roster {
-    let listed = policy
+fn listed(policy: &Policy, cert: &MemberCert) -> bool {
+    policy
         .members
         .iter()
-        .any(|member| member.id == cert.member_id && member.cert_serial == cert.serial);
-    if listed {
-        Roster::Present
-    } else {
-        Roster::Absent
-    }
+        .any(|member| member.id == cert.member_id && member.cert_serial == cert.serial)
 }
 
 /// The hub addresses this computer's daemon config names (`hubAddresses`,
@@ -2105,6 +2093,9 @@ fn self_accepting(engine: &Arc<Engine>) -> Arc<crate::mesh::edge::Accepting> {
 }
 
 /// The version an envelope's policy carries (for messages).
+/// How long a recovery-key change waits for the hub's newer policy.
+const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn policy_version_of(envelope: &Envelope) -> u64 {
     envelope.policy["version"].as_u64().unwrap_or(0)
 }

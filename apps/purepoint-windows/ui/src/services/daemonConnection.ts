@@ -758,9 +758,9 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   // MESH-SSH: Enrol… in Devices.
   mesh_enrolled: passthrough(),
   mesh_policy_result: passthrough(),
-  mesh_root_key: passthrough(),
   mesh_peers_result: passthrough(),
   mesh_presence_result: passthrough(),
+  mesh_admin_result: passthrough(),
   mesh_effective_grants_result: passthrough(),
   mesh_device_invite_result: passthrough(),
   mesh_device_pending_result: passthrough(),

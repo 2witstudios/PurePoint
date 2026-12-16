@@ -117,7 +117,6 @@ describe('SidebarOutlineView Grant… on a refusal (ruling 17)', () => {
             projects: null,
             expires_at: null,
           },
-          admin: null,
         },
       ]);
     });

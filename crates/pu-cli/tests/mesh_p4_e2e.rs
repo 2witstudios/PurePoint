@@ -343,7 +343,11 @@ async fn given_a_hub_should_meet_c40() {
     let mut h = Daemon::start("hotel", &format!("meshPort: {port}\n"), &[]).await;
     let a = Daemon::start("alpha", "meshPort: 0\n", &[("PU_MESH_LISTEN", "off")]).await;
     let b = Daemon::start("bravo", "meshPort: 0\n", &[]).await;
-    h.send(json!({"type": "mesh_create", "name": "home"})).await;
+    let created = h.send(json!({"type": "mesh_create", "name": "home"})).await;
+    let paper = created["recovery_key"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{created}"))
+        .to_string();
     join(&h, &a).await;
     join(&h, &b).await;
     let hub_address = format!("127.0.0.1:{port}");
@@ -517,15 +521,11 @@ async fn given_a_hub_should_meet_c40() {
     // 5. B, an admin that isn't the hub, moves the hub to itself: A relinks
     // to B, and B reaches A through its own front door. Then H, an admin
     // that is no longer the hub, turns it off, and every link ends.
-    let exported = h.send(json!({"type": "mesh_admin_export"})).await;
-    let key = exported["root_key_b64"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{exported}"))
-        .to_string();
-    let imported = b
-        .send(json!({"type": "mesh_admin_import", "root_key_b64": key}))
+    // B becomes an admin with the paper key (MESH-ISSUE.23).
+    let recovered = b
+        .send(json!({"type": "mesh_recover", "recovery_key": paper}))
         .await;
-    assert_ne!(imported["type"], "error", "{imported}");
+    assert_ne!(recovered["type"], "error", "{recovered}");
     let b_address = b.status().await["listening"][0]
         .as_str()
         .unwrap()

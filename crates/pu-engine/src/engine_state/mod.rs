@@ -73,6 +73,18 @@ pub mod codes {
     /// A `MeshUngrant { exact }` whose grant is not in the policy (Rev
     /// 2.8.4 ruling 19): the client refreshes.
     pub const MESH_GRANT_NOT_FOUND: &str = "MESH_GRANT_NOT_FOUND";
+    /// A wake for a member that never published an interface (C51).
+    pub const NO_WAKE_ADDRESS: &str = "NO_WAKE_ADDRESS";
+    /// No online computer (or not the one named) is on the member's
+    /// network (C51).
+    pub const NOT_ON_LAN: &str = "NOT_ON_LAN";
+    /// A daemon that wasn't installed from a release (the macOS app's,
+    /// or a development build) can't update itself (C51).
+    pub const UPDATE_UNSUPPORTED: &str = "UPDATE_UNSUPPORTED";
+    /// Removing an admin takes the paper recovery key (MESH-ISSUE.23).
+    pub const RECOVERY_KEY_NEEDED: &str = "RECOVERY_KEY_NEEDED";
+    /// The wake packets could not be sent from this computer (C51).
+    pub const WAKE_FAILED: &str = "WAKE_FAILED";
 }
 
 /// Limits from C15 that the state layer enforces, read from daemon config

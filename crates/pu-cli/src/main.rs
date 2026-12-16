@@ -1311,6 +1311,7 @@ async fn async_main() {
         cli.command,
         Commands::Daemon {
             action: commands::daemon::DaemonAction::Proxy { .. }
+                | commands::daemon::DaemonAction::Supervise { .. }
         } | Commands::Mesh {
             action: commands::mesh::MeshAction::Relay
         }

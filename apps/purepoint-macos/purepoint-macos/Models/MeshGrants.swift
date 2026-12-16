@@ -17,6 +17,12 @@ nonisolated enum MeshGrants {
         var all: Bool
         var ops: [Op]
 
+        /// Whether `op` is granted on the whole computer (an admin holds every op): Restart Daemon…,
+        /// Update… and Wake need `daemon_restart`, `daemon_update` and `wake` by name (MESH-ADMIN).
+        func allowsOnComputer(_ op: String) -> Bool {
+            all || ops.contains { $0.op == op && $0.projects == nil }
+        }
+
         /// The reply line; nil for any other reply (an older daemon's PARSE_ERROR, an error).
         static func decode(_ line: Data) -> Effective? {
             struct Reply: Decodable {
@@ -115,7 +121,10 @@ nonisolated enum MeshGrants {
     }
 
     /// The operations that act on the whole computer: never limited to projects (ruling 11).
-    static let groupOps = ["projects", "machine_home", "push_register", "mesh_join", "point_guard"]
+    static let groupOps = [
+        "projects", "machine_home", "push_register", "mesh_join",
+        "daemon_restart", "daemon_update", "wake", "point_guard",
+    ]
 
     private static let view = [
         "status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health", "subscribe_projects",
@@ -273,6 +282,22 @@ nonisolated enum MeshGrants {
         static let removeMessage =
             "<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite."
         static let removeConfirm = "Remove"
+        static let recoveryTitle = "Enter the paper key to remove <name>"
+        static let recoveryMessage =
+            "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it."
+        static let recoveryField = "Paper key"
+        static let recoveryConfirm = "Remove"
+        static let restart = "Restart Daemon\u{2026}"
+        static let restartTitle = "Restart the daemon on <name>?"
+        static let restartMessage =
+            "Its agents stop, and can be resumed once the daemon is back in a few seconds."
+        static let restartConfirm = "Restart"
+        static let update = "Update\u{2026}"
+        static let updateTitle = "Update PurePoint on <name>?"
+        static let updateMessage =
+            "<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back."
+        static let updateConfirm = "Update"
+        static let wake = "Wake"
         static let notAdmin = "Only an admin can change grants or remove members. Ask an admin."
 
         static func named(_ text: String, _ name: String) -> String {

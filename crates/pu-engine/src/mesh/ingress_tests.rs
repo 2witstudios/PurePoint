@@ -257,7 +257,7 @@ async fn given_a_policy_narrowing_the_grant_to_another_project_should_refuse_on_
 
     let mut narrowed = a.store.policy().unwrap().unwrap().next(super::unix_now());
     narrowed.grants = vec![kill_grant(&b, &a, "p-two")];
-    let envelope = narrowed.sign(&a.store.root().unwrap().unwrap()).unwrap();
+    let envelope = a.store.sign(&narrowed).unwrap();
     a.engine.apply_mesh_policy(&envelope).await.unwrap();
     let refused = call(&session, &kill(&project)).await;
 
@@ -476,7 +476,7 @@ async fn given_a_handshake_burst_from_many_sources_should_bound_handshakes_and_k
 /// Credentials for a new member of `a`'s mesh of `kind`, issued by its root.
 fn member_of(a: &MeshComputer, kind: pu_core::mesh::root::MemberKind) -> super::edge::Credentials {
     use pu_core::identity::MachineIdentity as _;
-    let key = crate::test_helpers::TestKey::new();
+    let key = crate::test_helpers::TestKey::generate();
     let spki = key.public_key_spki().to_vec();
     let root = a.store.root().unwrap().unwrap();
     super::edge::Credentials {
@@ -751,10 +751,30 @@ async fn given_a_project_deny_should_hold_for_agent_and_path_requests() {
         .await;
 }
 
-/// Review #9: the audit's roster mark is the roster in force at each
-/// request, not at the session's admission.
+/// MESH-ISSUE.23: a certificate the roster in force doesn't list gets no
+/// session: C joined after B's policy, so B refuses it, and promptly.
 #[tokio::test]
-async fn given_a_policy_dropping_the_peer_from_the_roster_should_mark_its_next_request() {
+async fn given_a_peer_outside_the_roster_should_refuse_its_session() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    let (_listener, address) = listen(&b, Limits::default()).await;
+    let dialed = tokio::time::timeout(
+        Duration::from_secs(10),
+        dial(&c.engine, &b.member_id, &[address], DialLimits::default()),
+    )
+    .await
+    .expect("refused promptly");
+    assert!(dialed.is_err());
+    b.learn(&a).await;
+    let dialed = dial(&c.engine, &b.member_id, &[address], DialLimits::default()).await;
+    assert!(dialed.is_ok(), "listed once B has the newer policy");
+}
+
+/// MESH-ISSUE.23: a peer the roster in force no longer lists gets nothing,
+/// not even the default reads, on its open session's next request.
+#[tokio::test]
+async fn given_a_policy_dropping_the_peer_from_the_roster_should_refuse_its_next_request() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
     let (_listener, address) = listen(&a, Limits::default()).await;
@@ -762,18 +782,17 @@ async fn given_a_policy_dropping_the_peer_from_the_roster_should_mark_its_next_r
         .await
         .unwrap();
 
-    call(&session, &Request::Health).await;
+    let before = call(&session, &Request::Health).await;
+    assert!(
+        matches!(before, Response::HealthReport { .. }),
+        "{before:?}"
+    );
     let mut dropped = a.store.policy().unwrap().unwrap().next(super::unix_now());
     dropped.members.retain(|member| member.id != b.member_id);
-    let envelope = dropped.sign(&a.store.root().unwrap().unwrap()).unwrap();
+    let envelope = a.store.sign(&dropped).unwrap();
     a.engine.apply_mesh_policy(&envelope).await.unwrap();
-    call(&session, &Request::Health).await;
-
-    let log = audit_lines(&a, |text| text.matches(" op=health ").count() >= 2).await;
-    let lines: Vec<&str> = log.lines().filter(|l| l.contains(" op=health ")).collect();
-    assert_eq!(lines.len(), 2, "{log}");
-    assert!(!lines[0].contains("roster=absent"), "{}", lines[0]);
-    assert!(lines[1].ends_with(" roster=absent"), "{}", lines[1]);
+    let after = call(&session, &Request::Health).await;
+    assert_eq!(code(&after), Some(NOT_GRANTED), "{after:?}");
 }
 
 /// Code review #2: a grant scoped to project P covers a request that names

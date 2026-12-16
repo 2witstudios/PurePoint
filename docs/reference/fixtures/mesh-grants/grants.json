@@ -156,6 +156,9 @@
     "machine_home",
     "push_register",
     "mesh_join",
+    "daemon_restart",
+    "daemon_update",
+    "wake",
     "point_guard"
   ],
   "actions": [
@@ -2254,8 +2257,7 @@
             ],
             "projects": null,
             "expires_at": null
-          },
-          "admin": null
+          }
         }
       ]
     },
@@ -2299,8 +2301,7 @@
             ],
             "projects": null,
             "expires_at": null
-          },
-          "admin": null
+          }
         }
       ]
     },
@@ -2383,8 +2384,7 @@
             ],
             "projects": ["p-aaaaaaaaaaaaaaaa", "p-bbbbbbbbbbbbbbbb"],
             "expires_at": null
-          },
-          "admin": null
+          }
         },
         {
           "type": "mesh_grant",
@@ -2394,8 +2394,7 @@
             "ops": ["point_guard", "projects", "machine_home", "push_register"],
             "projects": null,
             "expires_at": null
-          },
-          "admin": null
+          }
         }
       ]
     },
@@ -2438,8 +2437,7 @@
             ],
             "projects": ["p-aaaaaaaaaaaaaaaa"],
             "expires_at": null
-          },
-          "admin": null
+          }
         },
         {
           "type": "mesh_grant",
@@ -2449,8 +2447,7 @@
             "ops": ["point_guard"],
             "projects": null,
             "expires_at": null
-          },
-          "admin": null
+          }
         }
       ]
     }
@@ -2733,8 +2730,7 @@
             "ops": ["input"],
             "projects": ["p-aaaaaaaaaaaaaaaa"],
             "expires_at": null
-          },
-          "admin": null
+          }
         }
       }
     },
@@ -2763,8 +2759,7 @@
             "ops": ["machine_home"],
             "projects": null,
             "expires_at": null
-          },
-          "admin": null
+          }
         }
       }
     },
@@ -2792,8 +2787,7 @@
             "ops": ["spawn"],
             "projects": null,
             "expires_at": null
-          },
-          "admin": null
+          }
         }
       }
     },
@@ -3196,6 +3190,19 @@
     "removeTitle": "Remove <name> from the mesh?",
     "removeMessage": "<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.",
     "removeConfirm": "Remove",
+    "recoveryTitle": "Enter the paper key to remove <name>",
+    "recoveryMessage": "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it.",
+    "recoveryField": "Paper key",
+    "recoveryConfirm": "Remove",
+    "restart": "Restart Daemon…",
+    "restartTitle": "Restart the daemon on <name>?",
+    "restartMessage": "Its agents stop, and can be resumed once the daemon is back in a few seconds.",
+    "restartConfirm": "Restart",
+    "update": "Update…",
+    "updateTitle": "Update PurePoint on <name>?",
+    "updateMessage": "<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back.",
+    "updateConfirm": "Update",
+    "wake": "Wake",
     "notAdmin": "Only an admin can change grants or remove members. Ask an admin."
   }
 }

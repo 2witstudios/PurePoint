@@ -189,7 +189,8 @@ nonisolated enum DaemonRequest: Encodable {
     /// On an admin: add a grant and re-sign the policy (C42).
     case meshGrant(MeshGrants.Grant)
     /// On an admin: revoke a member and re-sign the policy (C20).
-    case meshRevoke(member: String)
+    /// On an admin: revoke a member; an admin member takes the paper `recoveryKey` (MESH-ISSUE.23).
+    case meshRevoke(member: String, recoveryKey: String? = nil)
     /// On an admin: enrol the registered SSH machine `machine` into the mesh (MESH-SSH).
     case meshJoinSSH(machine: String)
     /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
@@ -200,6 +201,12 @@ nonisolated enum DaemonRequest: Encodable {
     case meshDeviceApprove(member: String, preset: MeshGrants.Preset, to: String)
     /// On an admin: refuse a pending device (C46).
     case meshDeviceRefuse(member: String)
+    /// On an admin: restart `member`'s daemon (C51).
+    case meshRestart(member: String)
+    /// On an admin: update `member` to the latest release, then restart its daemon (C51).
+    case meshUpdate(member: String)
+    /// On an admin: wake `member` with Wake-on-LAN from a computer on its network (C51).
+    case meshWake(member: String)
     /// A change to the hub-side project settings (MESH-PROJ.6).
     case projectSettingsUpdate(ProjectSettings.Change)
     case openMachineHome
@@ -411,10 +418,10 @@ nonisolated enum DaemonRequest: Encodable {
         case .meshGrant(let grant):
             try container.encode("mesh_grant", forKey: .key("type"))
             try container.encode(grant, forKey: .key("grant"))
-            try container.encodeNil(forKey: .key("admin"))
-        case .meshRevoke(let member):
+        case .meshRevoke(let member, let recoveryKey):
             try container.encode("mesh_revoke", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
+            try container.encodeIfPresent(recoveryKey, forKey: .key("recovery_key"))
         case .meshJoinSSH(let machine):
             try container.encode("mesh_join_ssh", forKey: .key("type"))
             try container.encode(machine, forKey: .key("machine"))
@@ -427,6 +434,15 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(to, forKey: .key("to"))
         case .meshDeviceRefuse(let member):
             try container.encode("mesh_device_refuse", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshRestart(let member):
+            try container.encode("mesh_restart", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshUpdate(let member):
+            try container.encode("mesh_update", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshWake(let member):
+            try container.encode("mesh_wake", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
         case .projectSettingsUpdate(let change):
             try container.encode("project_settings_update", forKey: .key("type"))

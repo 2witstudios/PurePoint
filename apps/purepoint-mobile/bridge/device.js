@@ -80,6 +80,8 @@ export function parseSessionLine(line) {
     !text(session.member_id) ||
     !text(session.mesh_id) ||
     !text(session.computer) ||
+    !Number.isSafeInteger(session.admin_epoch) ||
+    session.admin_epoch < 1 ||
     !Number.isSafeInteger(session.policy_version)
   )
     return null;
@@ -94,6 +96,9 @@ export function deviceHello(session, { chat = false } = {}) {
     features: chat ? [...DEVICE_FEATURES, "point_guard"] : [...DEVICE_FEATURES],
     member_id: session.member_id,
     mesh_id: session.mesh_id,
+    // The device compares (admin_epoch, policy_version) with its own, epoch
+    // first, to decide whether to fetch the policy (MESH-ISSUE.23).
+    admin_epoch: session.admin_epoch,
     policy_version: session.policy_version,
     computer: session.computer,
   };

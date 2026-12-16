@@ -42,7 +42,9 @@ import {
 } from '../../model/meshMachines.ts';
 import {
   MESH_ADMIN_TEXTS,
+  allowsOnComputer,
   MESH_GRANT_NOT_FOUND,
+  RECOVERY_KEY_NEEDED,
   type MeshMemberGrant,
   meshAdminText,
   meshGrantRequests,
@@ -50,7 +52,7 @@ import {
 } from '../../model/meshGrants.ts';
 import { type SidebarConfirmation, sidebarConfirmation } from '../../model/sidebarMenu.ts';
 import type { MeshAdminRequest } from '../../services/meshStream.ts';
-import { MeshGrantSheet, MeshMemberAdmin } from './MeshMemberAdmin.tsx';
+import { MeshGrantSheet, MeshMemberAdmin, MeshRecoveryKeyDialog } from './MeshMemberAdmin.tsx';
 import { MeshApproveSheet, MeshInviteSheet, MeshPendingJoins } from './MeshDeviceJoin.tsx';
 import {
   type DeviceSession,
@@ -98,6 +100,8 @@ export function SettingsDevicesView({
     name: string;
   } | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
+  // Remove from Mesh… on an admin member: the member waiting for the paper key (MESH-ISSUE.23).
+  const [recovering, setRecovering] = useState<{ id: string; name: string } | null>(null);
   // Device joins (C46): the invite sheet, and the join being approved or refused.
   const [inviting, setInviting] = useState(false);
   const [approving, setApproving] = useState<PendingRow | null>(null);
@@ -136,6 +140,16 @@ export function SettingsDevicesView({
     setAdminError(null);
     void mesh.adminRequests(requests).then((refusal: DaemonRefusal | null) => {
       if (refusal === null) return;
+      // Removing an admin takes the paper key: ask for it once, then send the removal with it.
+      const revoke = requests.length === 1 ? requests[0] : undefined;
+      if (
+        refusal.code === RECOVERY_KEY_NEEDED &&
+        revoke?.type === 'mesh_revoke' &&
+        revoke.recovery_key == null
+      ) {
+        setRecovering({ id: revoke.member, name });
+        return;
+      }
       // A row's grant had already changed (ruling 19): the roster was just read again; the
       // mesh-errors table's row says so (a Devices-only code, so the line isn't built for it).
       const changed =
@@ -148,16 +162,71 @@ export function SettingsDevicesView({
     });
   };
   // The admin actions under member `memberId`'s row; null when this computer may not, or it is this one.
-  const memberAdmin = (memberId: string | null, name: string) => {
-    if (!admin || roster === null || memberId === null) return null;
+  const memberAdmin = (memberId: string | null, name: string, offline?: boolean) => {
+    if (roster === null || memberId === null) return null;
     if (memberId.toLowerCase() === roster.thisMember.toLowerCase()) return null;
+    // Any computer whose grants on this one allow them restarts, updates or wakes it (MESH-ADMIN).
+    const effective = meshState.grants.get(memberId);
+    const allows = (op: string) => admin || allowsOnComputer(effective, op);
+    const offers =
+      offline === undefined
+        ? false
+        : offline
+          ? allows('wake')
+          : allows('daemon_restart') || allows('daemon_update');
+    if (!admin && !offers) return null;
+    const confirmed = (kind: 'restart' | 'update', request: MeshAdminRequest): (() => void) => {
+      const t = MESH_ADMIN_TEXTS;
+      const confirmation =
+        kind === 'restart'
+          ? {
+              title: meshAdminText(t.restartTitle, name),
+              message: meshAdminText(t.restartMessage, name),
+              confirmTitle: t.restartConfirm,
+            }
+          : {
+              title: meshAdminText(t.updateTitle, name),
+              message: meshAdminText(t.updateMessage, name),
+              confirmTitle: t.updateConfirm,
+            };
+      return () => {
+        setConfirming({
+          confirmation,
+          requests: [request],
+          name,
+        });
+      };
+    };
+    // A computer's own actions (C51); a phone's row has none.
+    const computer =
+      offline === undefined
+        ? undefined
+        : {
+            offline,
+            onRestart: allows('daemon_restart')
+              ? confirmed('restart', { type: 'mesh_restart', member: memberId })
+              : undefined,
+            onUpdate: allows('daemon_update')
+              ? confirmed('update', { type: 'mesh_update', member: memberId, version: null })
+              : undefined,
+            onWake: allows('wake')
+              ? () => {
+                  runAdmin([{ type: 'mesh_wake', member: memberId, via: null }], name);
+                }
+              : undefined,
+          };
     return (
       <MeshMemberAdmin
         name={name}
-        grants={meshMemberGrants(roster.grants, memberId, names)}
-        onGrant={() => {
-          setGranting({ id: memberId, name });
-        }}
+        computer={computer}
+        grants={admin ? meshMemberGrants(roster.grants, memberId, names) : []}
+        onGrant={
+          admin
+            ? () => {
+                setGranting({ id: memberId, name });
+              }
+            : undefined
+        }
         onRevoke={(grant: MeshMemberGrant) => {
           const fill = { grant: grant.label, target: grant.to };
           setConfirming({
@@ -170,17 +239,21 @@ export function SettingsDevicesView({
             name,
           });
         }}
-        onRemove={() => {
-          setConfirming({
-            confirmation: {
-              title: meshAdminText(MESH_ADMIN_TEXTS.removeTitle, name),
-              message: meshAdminText(MESH_ADMIN_TEXTS.removeMessage, name),
-              confirmTitle: MESH_ADMIN_TEXTS.removeConfirm,
-            },
-            requests: [{ type: 'mesh_revoke', member: memberId }],
-            name,
-          });
-        }}
+        onRemove={
+          admin
+            ? () => {
+                setConfirming({
+                  confirmation: {
+                    title: meshAdminText(MESH_ADMIN_TEXTS.removeTitle, name),
+                    message: meshAdminText(MESH_ADMIN_TEXTS.removeMessage, name),
+                    confirmTitle: MESH_ADMIN_TEXTS.removeConfirm,
+                  },
+                  requests: [{ type: 'mesh_revoke', member: memberId }],
+                  name,
+                });
+              }
+            : undefined
+        }
       />
     );
   };
@@ -291,7 +364,7 @@ export function SettingsDevicesView({
               merged={mergedSsh(row.memberId)}
               onRemove={setRemoving}
               app={app}
-              admin={memberAdmin(row.memberId, row.name)}
+              admin={memberAdmin(row.memberId, row.name, row.offline)}
             />
           ) : null,
         )}
@@ -454,6 +527,19 @@ export function SettingsDevicesView({
           }}
           onCancel={() => {
             setConfirming(null);
+          }}
+        />
+      )}
+      {recovering !== null && (
+        <MeshRecoveryKeyDialog
+          name={recovering.name}
+          onRemove={(recoveryKey) => {
+            const { id, name } = recovering;
+            setRecovering(null);
+            runAdmin([{ type: 'mesh_revoke', member: id, recovery_key: recoveryKey }], name);
+          }}
+          onCancel={() => {
+            setRecovering(null);
           }}
         />
       )}

@@ -29,6 +29,7 @@ mod session_tests;
 pub mod sessions;
 pub mod ssh_route;
 pub mod verify;
+pub mod wake;
 
 /// What this computer presents and trusts in a session, read from the
 /// mesh state when a session starts.
@@ -36,8 +37,9 @@ pub mod verify;
 pub struct Identity {
     pub trust: verify::Trust,
     pub me: edge::Credentials,
-    /// The policy version in force, for the hello (C22).
-    pub policy_version: u64,
+    /// Where the policy in force stands, for the hello (C22,
+    /// MESH-ISSUE.23).
+    pub policy: pu_core::mesh::policy::Rank,
 }
 
 /// What a session presents, cached by the engine: the identity, its TLS
@@ -55,15 +57,6 @@ pub(crate) struct EdgeState {
     /// the mesh state changes: the front door and the hub read it from
     /// here, never from disk (P4 gate, ruling d; P2 review #3).
     pub policy: std::sync::Arc<pu_core::mesh::policy::Policy>,
-}
-
-/// Whether the roster in force lists a peer with the certificate it
-/// presented (C22 step 4, A5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Roster {
-    Present,
-    /// Admitted with default reads only; the audit marks it.
-    Absent,
 }
 
 /// The ALPN value of the computer-to-computer protocol (C21).

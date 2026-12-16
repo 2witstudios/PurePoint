@@ -1,8 +1,15 @@
-//! The mesh root and member certificates (C17).
+//! The mesh root and member certificates (C17), and the recovery key
+//! (MESH-ISSUE.23).
 //!
-//! The root is a software P-256 key (copyable on purpose: a second admin and
-//! paper recovery need it) with a self-signed CA certificate, CA:TRUE with
-//! pathlen 0, valid 20 years. The mesh ID is `x-` + the first 16 lowercase
+//! The root is a software P-256 key (copyable on purpose: every admin
+//! computer issues member certificates with it, and paper recovery restores
+//! it) with a self-signed CA certificate, CA:TRUE with pathlen 0, valid 20
+//! years. It only issues certificates: a certificate opens no session unless
+//! the signed roster lists its member, and policies are signed by admin
+//! computers' own machine keys. The recovery key, a second P-256 key that
+//! exists only on paper, signs the admin set; the root certificate names its
+//! public key (`pu://<mesh>/recovery/<base64url SPKI>`), so it is fixed when
+//! the mesh is made. The mesh ID is `x-` + the first 16 lowercase
 //! base32 characters of SHA-256 over the root's SubjectPublicKeyInfo, the
 //! same scheme as machine IDs. A member certificate binds the member ID (its
 //! CN and `<id>.mesh.pu`), its kind and the mesh ID (`pu://<mesh>/<kind>/<id>`);
@@ -114,6 +121,9 @@ pub enum MeshError {
     Certificate(String),
     #[error("recovery key: {0}")]
     Recovery(String),
+    /// The change needs the paper recovery key, and none was given.
+    #[error("{0}")]
+    RecoveryKeyNeeded(String),
     #[error("join request: {0}")]
     Request(String),
     #[error("policy: {0}")]
@@ -181,6 +191,94 @@ pub struct MeshRoot {
     cert_der: Vec<u8>,
     spki: Vec<u8>,
     mesh_id: String,
+    /// Only on a root just made or rebuilt from paper: never stored.
+    recovery: Option<RecoveryKey>,
+}
+
+/// The paper-only key that signs the admin set (MESH-ISSUE.23).
+pub struct RecoveryKey {
+    pkcs8: Vec<u8>,
+    spki: Vec<u8>,
+}
+
+impl std::fmt::Debug for RecoveryKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryKey").finish_non_exhaustive()
+    }
+}
+
+impl RecoveryKey {
+    fn generate() -> Result<Self, MeshError> {
+        let pkcs8 =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
+                .map_err(|_| MeshError::Key("could not generate a P-256 key".into()))?;
+        Self::load(pkcs8.as_ref())
+    }
+
+    fn load(pkcs8: &[u8]) -> Result<Self, MeshError> {
+        let pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &SystemRandom::new())
+                .map_err(key_error)?;
+        use ring::signature::KeyPair as _;
+        let spki = p256_spki(pair.public_key().as_ref()).map_err(key_error)?;
+        Ok(Self {
+            pkcs8: pkcs8.to_vec(),
+            spki,
+        })
+    }
+
+    /// The recovery key's SubjectPublicKeyInfo, DER.
+    pub fn spki(&self) -> &[u8] {
+        &self.spki
+    }
+
+    /// Sign `message` (ECDSA P-256 SHA-256, ASN.1 DER).
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, MeshError> {
+        sign_pkcs8(&self.pkcs8, message)
+    }
+}
+
+fn sign_pkcs8(pkcs8: &[u8], message: &[u8]) -> Result<Vec<u8>, MeshError> {
+    let pair =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &SystemRandom::new())
+            .map_err(key_error)?;
+    pair.sign(&SystemRandom::new(), message)
+        .map(|signature| signature.as_ref().to_vec())
+        .map_err(|_| MeshError::Key("could not sign".into()))
+}
+
+/// The SAN URI by which a root certificate names its mesh's recovery key.
+fn recovery_uri(mesh_id: &str, spki: &[u8]) -> String {
+    use base64::Engine as _;
+    format!(
+        "pu://{mesh_id}/recovery/{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(spki)
+    )
+}
+
+/// The recovery key's SPKI that the root certificate `root_der` names.
+pub fn recovery_spki(root_der: &[u8]) -> Result<Vec<u8>, MeshError> {
+    use base64::Engine as _;
+    let (_, cert) = x509_parser::parse_x509_certificate(root_der).map_err(cert_error)?;
+    let prefix = format!(
+        "pu://{}/recovery/",
+        mesh_id_from_spki(cert.public_key().raw)
+    );
+    cert.subject_alternative_name()
+        .map_err(cert_error)?
+        .into_iter()
+        .flat_map(|san| san.value.general_names.iter())
+        .find_map(|name| match name {
+            x509_parser::extensions::GeneralName::URI(uri) => uri.strip_prefix(prefix.as_str()),
+            _ => None,
+        })
+        .and_then(|encoded| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .ok()
+        })
+        .filter(|spki| p256_point(spki).is_some())
+        .ok_or_else(|| MeshError::Certificate("the root names no recovery key".into()))
 }
 
 impl std::fmt::Debug for MeshRoot {
@@ -217,16 +315,24 @@ fn cert_error(error: impl std::fmt::Display) -> MeshError {
 }
 
 impl MeshRoot {
-    /// A new root key and its CA certificate.
+    /// A new root key, a new recovery key, and the root's CA certificate
+    /// naming the recovery key. The recovery key is kept only in memory, for
+    /// the paper key and the first admin set.
     pub fn generate() -> Result<Self, MeshError> {
         let pkcs8 =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
                 .map_err(|_| MeshError::Key("could not generate a P-256 key".into()))?;
+        let recovery = RecoveryKey::generate()?;
         let key = Self::key(pkcs8.as_ref())?;
         let spki = key.subject_public_key_info();
         let mesh_id = mesh_id_from_spki(&spki);
         let mut params = rcgen::CertificateParams::default();
         params.distinguished_name = dn(&mesh_id);
+        params.subject_alt_names = vec![rcgen::SanType::URI(
+            recovery_uri(&mesh_id, recovery.spki())
+                .try_into()
+                .map_err(cert_error)?,
+        )];
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
         params.key_usages = vec![
             rcgen::KeyUsagePurpose::KeyCertSign,
@@ -237,7 +343,9 @@ impl MeshRoot {
         params.not_before = now - BACKDATE;
         params.not_after = now + Duration::days(ROOT_VALIDITY_DAYS);
         let cert = params.self_signed(&key).map_err(cert_error)?;
-        Self::load(pkcs8.as_ref(), cert.der())
+        let mut root = Self::load(pkcs8.as_ref(), cert.der())?;
+        root.recovery = Some(recovery);
+        Ok(root)
     }
 
     /// The root from its PKCS#8 key and CA certificate, which must match.
@@ -256,6 +364,7 @@ impl MeshRoot {
             cert_der: cert_der.to_vec(),
             mesh_id: mesh_id_from_spki(&spki),
             spki,
+            recovery: None,
         })
     }
 
@@ -283,22 +392,19 @@ impl MeshRoot {
         &self.spki
     }
 
-    /// The private key, PKCS#8 DER: for `root.key` and a second admin only.
+    /// The private key, PKCS#8 DER: for `root.key` only.
     pub fn pkcs8(&self) -> &[u8] {
         &self.pkcs8
     }
 
     /// Sign `message` with the root (ECDSA P-256 SHA-256, ASN.1 DER).
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, MeshError> {
-        let pair = EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_ASN1_SIGNING,
-            &self.pkcs8,
-            &SystemRandom::new(),
-        )
-        .map_err(key_error)?;
-        pair.sign(&SystemRandom::new(), message)
-            .map(|signature| signature.as_ref().to_vec())
-            .map_err(|_| MeshError::Key("could not sign".into()))
+        sign_pkcs8(&self.pkcs8, message)
+    }
+
+    /// The recovery key, on a root just made or rebuilt from paper.
+    pub fn recovery(&self) -> Option<&RecoveryKey> {
+        self.recovery.as_ref()
     }
 
     /// A member certificate for `spki`, whose member ID it derives itself.
@@ -376,12 +482,19 @@ impl MeshRoot {
             .ok_or_else(|| MeshError::Certificate("could not write the Secure Enclave key".into()))
     }
 
-    /// The paper recovery key: the 32-byte root scalar and 4 bytes of its
-    /// SHA-256, base32 in groups of five. Shown once, at create.
-    pub fn recovery_key(&self) -> Result<String, MeshError> {
-        let scalar = scalar_of(&self.pkcs8)?;
-        let mut bytes = scalar.to_vec();
-        bytes.extend_from_slice(&Sha256::digest(scalar)[..4]);
+    /// The paper recovery key: the 32-byte root scalar, the 32-byte
+    /// recovery scalar and 4 bytes of their SHA-256, base32 in groups of
+    /// five. Shown once, at create; only a root that still has its recovery
+    /// key in memory has one.
+    pub fn paper_key(&self) -> Result<String, MeshError> {
+        let recovery = self
+            .recovery
+            .as_ref()
+            .ok_or_else(|| MeshError::Recovery("this root has no recovery key in memory".into()))?;
+        let mut bytes = scalar_of(&self.pkcs8)?.to_vec();
+        bytes.extend_from_slice(&scalar_of(&recovery.pkcs8)?);
+        let check = Sha256::digest(&bytes);
+        bytes.extend_from_slice(&check[..4]);
         let text = base32_lower(&bytes).to_uppercase();
         Ok(text
             .as_bytes()
@@ -391,27 +504,37 @@ impl MeshRoot {
             .join("-"))
     }
 
-    /// The root from a paper recovery key and the pinned root certificate:
-    /// the key must sign for the pinned root.
-    pub fn recover(recovery_key: &str, pinned_root_der: &[u8]) -> Result<Self, MeshError> {
-        let scalar = parse_recovery_key(recovery_key)?;
+    /// The root and the recovery key from a paper key and the pinned root
+    /// certificate: the root half must sign for the pinned root, and the
+    /// recovery half for the recovery key the root names.
+    pub fn recover(paper_key: &str, pinned_root_der: &[u8]) -> Result<Self, MeshError> {
+        let (root_scalar, recovery_scalar) = parse_paper_key(paper_key)?;
         let (_, cert) = x509_parser::parse_x509_certificate(pinned_root_der).map_err(cert_error)?;
         let pinned_spki = cert.public_key().raw.to_vec();
+        let not_ours = || MeshError::Recovery("this key is not the mesh's".into());
         let point = p256_point(&pinned_spki)
             .ok_or_else(|| MeshError::Recovery("the pinned root is not a P-256 key".into()))?;
-        let pkcs8 = pkcs8_from(&scalar, point)?;
-        let root = Self::load(&pkcs8, pinned_root_der)
-            .map_err(|_| MeshError::Recovery("this key is not the mesh's root".into()))?;
-        // Prove it: a fresh challenge signed by the key verifies under the
-        // pinned root's public key.
+        let mut root = Self::load(&pkcs8_from(&root_scalar, point)?, pinned_root_der)
+            .map_err(|_| not_ours())?;
+        let named = recovery_spki(pinned_root_der)?;
+        let recovery_point = p256_point(&named).ok_or_else(not_ours)?;
+        let recovery = RecoveryKey::load(&pkcs8_from(&recovery_scalar, recovery_point)?)
+            .map_err(|_| not_ours())?;
+        // Prove both: a fresh challenge each key signs verifies under the
+        // public key the pinned root certificate names.
         let mut challenge = [0u8; 32];
         SystemRandom::new()
             .fill(&mut challenge)
             .map_err(|_| MeshError::Key("no randomness".into()))?;
-        let signature = root.sign(&challenge)?;
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
-            .verify(&challenge, &signature)
-            .map_err(|_| MeshError::Recovery("this key is not the mesh's root".into()))?;
+        for (signature, point) in [
+            (root.sign(&challenge)?, point),
+            (recovery.sign(&challenge)?, recovery_point),
+        ] {
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+                .verify(&challenge, &signature)
+                .map_err(|_| not_ours())?;
+        }
+        root.recovery = Some(recovery);
         Ok(root)
     }
 }
@@ -620,22 +743,28 @@ fn pkcs8_from(scalar: &[u8; 32], point: &[u8]) -> Result<Vec<u8>, MeshError> {
     Ok(out)
 }
 
-fn parse_recovery_key(text: &str) -> Result<[u8; 32], MeshError> {
+type Scalar = [u8; 32];
+
+fn parse_paper_key(text: &str) -> Result<(Scalar, Scalar), MeshError> {
     let cleaned: String = text
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect();
     let bytes = base32_decode(&cleaned)
-        .filter(|bytes| bytes.len() == 36)
+        .filter(|bytes| bytes.len() == 68)
         .ok_or_else(|| MeshError::Recovery("not a recovery key".into()))?;
-    let (scalar, check) = bytes.split_at(32);
-    if Sha256::digest(scalar)[..4] != *check {
+    let (scalars, check) = bytes.split_at(64);
+    if Sha256::digest(scalars)[..4] != *check {
         return Err(MeshError::Recovery(
             "the checksum does not match: check for a typo".into(),
         ));
     }
-    Ok(scalar.try_into().expect("32 bytes"))
+    let (root, recovery) = scalars.split_at(32);
+    Ok((
+        root.try_into().expect("32 bytes"),
+        recovery.try_into().expect("32 bytes"),
+    ))
 }
 
 /// Lowercase RFC 4648 base32 without padding, the inverse of `base32_lower`.

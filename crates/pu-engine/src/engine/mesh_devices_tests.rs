@@ -67,21 +67,12 @@ fn outcome(holder: &MeshComputer, member: &str) -> Option<PendingOutcome> {
         .and_then(|entry| entry.outcome)
 }
 
-/// `c` is an admin too, in the policy `b` holds (as if it imported the
-/// root key).
+/// `c` is an admin too, from `a`'s paper key (a new admin epoch), in the
+/// policy `b` holds.
 async fn second_admin(a: &MeshComputer, b: &MeshComputer, c: &MeshComputer) {
-    let mut policy = a
-        .store
-        .policy()
-        .unwrap()
-        .unwrap()
-        .next(crate::mesh::unix_now());
-    for member in &mut policy.members {
-        if member.id == c.member_id {
-            member.admin = true;
-        }
-    }
-    let envelope = policy.sign(&a.store.root().unwrap().unwrap()).unwrap();
+    let paper = a.paper.as_deref().unwrap();
+    let envelope = c.store.recover(paper, crate::mesh::unix_now()).unwrap();
+    c.engine.invalidate_mesh_edge();
     b.engine.apply_mesh_policy(&envelope).await.unwrap();
 }
 
@@ -92,7 +83,7 @@ async fn given_a_claim_should_hand_over_the_request_and_keep_other_admins_out() 
     let c = MeshComputer::join(&a, "c");
     let d = MeshComputer::join(&a, "d");
     second_admin(&a, &b, &c).await;
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     let claim = || Request::MeshJoinClaim {
         member: member.clone(),
@@ -135,7 +126,7 @@ async fn given_a_claim_should_hand_over_the_request_and_keep_other_admins_out() 
 #[tokio::test]
 async fn given_a_device_should_neither_get_mesh_join_nor_announce() {
     let a = MeshComputer::create();
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     hold(&a, &request);
     let approved = a
@@ -185,7 +176,7 @@ async fn given_a_device_should_neither_get_mesh_join_nor_announce() {
 async fn given_a_delivered_approval_should_hold_only_for_the_pinned_root_and_this_request() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     hold(&b, &request);
     let refused = |response: &Response| {
@@ -201,7 +192,7 @@ async fn given_a_delivered_approval_should_hold_only_for_the_pinned_root_and_thi
 
     let (other, _) = a
         .store
-        .approve_device(&named(&TestKey::new(), "tablet"), Vec::new(), now())
+        .approve_device(&named(&TestKey::generate(), "tablet"), Vec::new(), now())
         .unwrap();
     refused(&ask(&b, &a, deliver(&member, Some(other))).await);
 
@@ -214,7 +205,9 @@ async fn given_a_delivered_approval_should_hold_only_for_the_pinned_root_and_thi
     ok(&ask(&b, &a, deliver(&member, Some(bundle.clone()))).await);
     assert_eq!(
         outcome(&b, &member),
-        Some(PendingOutcome::Approved { bundle })
+        Some(PendingOutcome::Approved {
+            bundle: Box::new(bundle)
+        })
     );
     assert!(
         b.engine.mesh_policy().unwrap().member(&member).is_some(),
@@ -320,11 +313,11 @@ async fn given_an_approval_carrying_a_revocation_should_act_on_it() {
         .mesh_sessions()
         .register_now(&c.member_id, Direction::Outbound, "x", 1, Caps::default())
         .unwrap();
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     hold(&b, &request);
     // B never hears of the revocation, only of the approval after it.
-    a.store.revoke(&c.member_id, "lost", now()).unwrap();
+    a.store.revoke(&c.member_id, "lost", None, now()).unwrap();
     let (bundle, _) = a.store.approve_device(&request, Vec::new(), now()).unwrap();
 
     ok(&ask(&b, &a, deliver(&member, Some(bundle))).await);
@@ -343,7 +336,7 @@ async fn given_an_approval_carrying_a_revocation_should_act_on_it() {
 async fn given_a_join_decided_elsewhere_should_leave_the_pending_list() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     assert!(
         a.engine
@@ -380,7 +373,7 @@ async fn given_a_join_decided_elsewhere_should_leave_the_pending_list() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_two_approvals_of_one_join_should_sign_it_once() {
     let a = MeshComputer::create();
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     hold(&a, &request);
     let before = a.store.policy().unwrap().unwrap().version;
@@ -406,4 +399,54 @@ async fn given_two_approvals_of_one_join_should_sign_it_once() {
         .count();
     assert_eq!(signed, 1, "{answers:?}");
     assert_eq!(a.store.policy().unwrap().unwrap().version, before + 1);
+}
+
+/// MESH-ISSUE.23: revoking an admin changes the admin set, which only the
+/// paper recovery key signs. Without it the daemon answers
+/// `RECOVERY_KEY_NEEDED`; with it the admin is out of the set and the roster.
+#[tokio::test]
+async fn given_an_admin_to_revoke_should_take_the_paper_key() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let c = MeshComputer::join(&a, "c");
+    second_admin(&a, &b, &c).await;
+    a.learn(&c).await;
+    let revoke = |recovery_key: Option<String>| Request::MeshRevoke {
+        member: c.member_id.clone(),
+        reason: Some("lost".into()),
+        recovery_key,
+    };
+    let refused = a.engine.handle_request(revoke(None)).await;
+    assert_eq!(
+        code(&refused),
+        crate::engine_state::codes::RECOVERY_KEY_NEEDED,
+        "{refused:?}"
+    );
+    let wrong = a
+        .engine
+        .handle_request(revoke(Some("AAAAA-AAAAA".into())))
+        .await;
+    assert_ne!(code(&wrong), "", "a wrong paper key revokes nothing");
+    let is_admin = |policy: &pu_core::mesh::policy::Policy| {
+        policy
+            .members
+            .iter()
+            .any(|m| m.id == c.member_id && m.admin)
+    };
+    assert!(is_admin(&a.store.policy().unwrap().unwrap()));
+
+    let revoked = a.engine.handle_request(revoke(a.paper.clone())).await;
+    assert!(
+        matches!(revoked, Response::MeshPolicyResult { .. }),
+        "{revoked:?}"
+    );
+    let policy = a.store.policy().unwrap().unwrap();
+    assert!(!is_admin(&policy));
+    assert_eq!(policy.admin_epoch, 3, "created at 1, recovered at 2");
+    assert!(
+        policy
+            .revoked
+            .iter()
+            .any(|r| r.id.as_deref() == Some(c.member_id.as_str()))
+    );
 }

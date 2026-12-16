@@ -93,6 +93,16 @@ async fn given_a_hub_in_the_policy_should_link_report_presence_and_hand_on_polic
         })
     })
     .await;
+    // Code review 5: the hub lists itself, online at its own addresses, so
+    // it counts as a wake relay like any member.
+    until("the hub in presence", || {
+        a.engine.mesh_link().presence().iter().any(|entry| {
+            entry.member_id == hub.member_id
+                && entry.online
+                && entry.addresses.contains(&hub_address.to_string())
+        })
+    })
+    .await;
     let presence = a.engine.handle_request(Request::MeshPresence).await;
     let Response::MeshPresenceResult {
         hub: named,
@@ -102,9 +112,9 @@ async fn given_a_hub_in_the_policy_should_link_report_presence_and_hand_on_polic
         panic!("{presence:?}")
     };
     assert_eq!(named, hub.member_id);
+    let mine = members.iter().find(|m| m.member_id == a.member_id).unwrap();
     assert!(
-        members[0]
-            .observed
+        mine.observed
             .as_deref()
             .is_some_and(|o| o.starts_with("127.0.0.1:"))
     );
@@ -113,14 +123,13 @@ async fn given_a_hub_in_the_policy_should_link_report_presence_and_hand_on_polic
     let granted = hub
         .engine
         .handle_request(Request::MeshGrant {
-            grant: Some(pu_core::mesh::policy::Grant {
+            grant: pu_core::mesh::policy::Grant {
                 from: a.member_id.clone(),
                 to: hub.member_id.clone(),
                 ops: vec!["kill".into()],
                 projects: None,
                 expires_at: None,
-            }),
-            admin: None,
+            },
         })
         .await;
     assert!(
@@ -146,14 +155,13 @@ async fn given_a_newer_policy_on_a_member_should_reach_the_hub() {
     let granted = admin
         .engine
         .handle_request(Request::MeshGrant {
-            grant: Some(pu_core::mesh::policy::Grant {
+            grant: pu_core::mesh::policy::Grant {
                 from: hub.member_id.clone(),
                 to: admin.member_id.clone(),
                 ops: vec!["kill".into()],
                 projects: None,
                 expires_at: None,
-            }),
-            admin: None,
+            },
         })
         .await;
     assert!(
@@ -165,8 +173,9 @@ async fn given_a_newer_policy_on_a_member_should_reach_the_hub() {
 
 /// Ruling 13, Q2 (and test 10: a refuser that exchanges nothing): B's
 /// policy doesn't name it the hub, and A, which joined after B's policy,
-/// is outside B's roster. B refuses A's link with no policy exchange, so
-/// it never learns A's newer policy; A keeps retrying and never links.
+/// is outside B's roster. B refuses A's certificate before any exchange
+/// (MESH-ISSUE.23: no session for a certificate outside the roster), so it
+/// never learns A's newer policy; A keeps retrying and never links.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_computer_that_is_not_the_hub_should_refuse_a_member_outside_its_roster() {
     let admin = MeshComputer::create();
@@ -195,7 +204,7 @@ async fn given_a_computer_that_is_not_the_hub_should_refuse_a_member_outside_its
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let refusals = text
             .lines()
-            .filter(|l| l.contains(&refused) && l.contains("outcome=error:NOT_THE_HUB;policy:none"))
+            .filter(|l| l.contains(&refused) && l.contains("outcome=error:PEER_IDENTITY"))
             .count();
         if refusals >= 2 || tokio::time::Instant::now() >= deadline {
             break text;
@@ -204,7 +213,7 @@ async fn given_a_computer_that_is_not_the_hub_should_refuse_a_member_outside_its
     };
     assert!(
         text.lines()
-            .filter(|l| l.contains(&refused) && l.contains("outcome=error:NOT_THE_HUB;policy:none"))
+            .filter(|l| l.contains(&refused) && l.contains("outcome=error:PEER_IDENTITY"))
             .count()
             >= 2,
         "refused with no exchange, and retried: {text}"
@@ -236,6 +245,7 @@ async fn given_a_revoked_member_should_close_its_link() {
         .handle_request(Request::MeshRevoke {
             member: a.member_id.clone(),
             reason: None,
+            recovery_key: None,
         })
         .await;
     assert!(
@@ -482,9 +492,12 @@ async fn hub_mesh() -> (
     set_hub(&hub, &hub, hub_address, &[&a, &b]).await;
     start_link(&a);
     start_link(&b);
+    // Both ends: the hub registers a link before the member marks it up.
     until("both link", || {
         hub.engine.mesh_hub_links().is_linked(&a.member_id)
             && hub.engine.mesh_hub_links().is_linked(&b.member_id)
+            && a.engine.mesh_link().linked().is_some()
+            && b.engine.mesh_link().linked().is_some()
     })
     .await;
     (hub, a, b, hub_address, a_address)
@@ -658,10 +671,12 @@ async fn admin_mesh() -> (
         start_link(member);
     }
     hub.engine.start_mesh_edge();
+    // Both ends: the hub registers a link before the member marks it up.
     until("all link", || {
-        [&x, &a, &b]
-            .iter()
-            .all(|m| hub.engine.mesh_hub_links().is_linked(&m.member_id))
+        [&x, &a, &b].iter().all(|m| {
+            hub.engine.mesh_hub_links().is_linked(&m.member_id)
+                && m.engine.mesh_link().linked().is_some()
+        })
     })
     .await;
     (x, hub, a, b, a_address)
@@ -902,6 +917,7 @@ async fn given_a_candidate_stalling_its_hello_should_lose_to_one_that_completes(
     let hub = MeshComputer::create();
     let a = MeshComputer::join(&hub, "alpha");
     let b = MeshComputer::join(&hub, "bravo");
+    a.learn(&hub).await;
     let a_address = listen(&a).await;
     // A's own credentials behind a server that finishes TLS and goes quiet.
     let identity = a.engine.mesh_identity().unwrap();
@@ -986,7 +1002,7 @@ async fn given_a_held_join_should_announce_it_only_after_the_link_has_stood() {
     let hub_address = listen(&hub).await;
     set_hub(&hub, &hub, hub_address, &[&b]).await;
     // B holds a device's join, as pu-enroll/1 would leave it.
-    let key = crate::test_helpers::TestKey::new();
+    let key = crate::test_helpers::TestKey::generate();
     let now = crate::mesh::unix_now();
     let request = pu_core::mesh::join::MeshJoinRequest::new(
         pu_core::mesh::root::MemberKind::Device,
@@ -1023,6 +1039,132 @@ async fn given_a_held_join_should_announce_it_only_after_the_link_has_stood() {
     // Then it does.
     until("the hub hears of the join", heard).await;
     assert!(linked.elapsed() >= super::ANNOUNCE_AFTER - Duration::from_millis(300));
+}
+
+/// C51: a member's wake targets reach the hub on its presence update; the
+/// hub keeps only valid private ones, records them, and hands them out in
+/// presence, so another computer can wake the member once it sleeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_wake_targets_on_a_presence_update_should_keep_only_valid_ones() {
+    use pu_core::mesh::wake::WakeTarget;
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let hub_address = listen(&hub).await;
+    set_hub(&hub, &hub, hub_address, &[&a]).await;
+    let identity = a.engine.mesh_identity().unwrap();
+    let mut opened = super::open(&a.engine, &identity, &hub.member_id, hub_address)
+        .await
+        .unwrap();
+    let target = |mac: &str, network: &str| WakeTarget {
+        mac: mac.into(),
+        network: network.into(),
+    };
+    let valid = target("AA:BB:CC:00:11:22", "192.168.1.20/24");
+    let update = super::Control::PresenceUpdate {
+        addresses: Vec::new(),
+        wake: vec![
+            valid.clone(),
+            target("aa:bb:cc:00:11:23", "8.8.8.8/24"),
+            target("ff:ff:ff:ff:ff:ff", "10.0.0.2/8"),
+            target("aa:bb:cc:00:11:24", "127.0.0.1/8"),
+        ],
+    };
+    crate::mesh::peer::write_json(&mut opened.write, &update)
+        .await
+        .unwrap();
+    until("the hub records A's wake target and hands it out", || {
+        hub.engine.mesh_wake().get(&a.member_id).is_some()
+            && hub
+                .engine
+                .mesh_hub_links()
+                .presence()
+                .iter()
+                .any(|entry| entry.member_id == a.member_id && !entry.wake.is_empty())
+    })
+    .await;
+    let kept = hub.engine.mesh_wake().get(&a.member_id).unwrap().targets;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].network, valid.network);
+    assert!(kept[0].mac.eq_ignore_ascii_case(&valid.mac));
+    let presence = hub.engine.mesh_hub_links().presence();
+    let entry = presence
+        .iter()
+        .find(|entry| entry.member_id == a.member_id)
+        .unwrap();
+    assert_eq!(entry.wake, kept);
+}
+
+/// MESH-ISSUE.23 review 2: a new admin epoch starts again at version 1,
+/// below the hub's version, and still spreads: every exchange ranks by
+/// (admin_epoch, version). A recovery-key change made while the hub says it
+/// holds something newer is refused until this computer has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_hub() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let hub_address = listen(&hub).await;
+    set_hub(&hub, &hub, hub_address, &[&a]).await;
+    start_link(&a);
+    until("a links", || a.engine.mesh_link().linked().is_some()).await;
+    for op in ["kill", "spawn", "input"] {
+        let granted = hub
+            .engine
+            .handle_request(Request::MeshGrant {
+                grant: pu_core::mesh::policy::Grant {
+                    from: a.member_id.clone(),
+                    to: hub.member_id.clone(),
+                    ops: vec![op.into()],
+                    projects: None,
+                    expires_at: None,
+                },
+            })
+            .await;
+        assert!(
+            matches!(granted, Response::MeshPolicyResult { .. }),
+            "{granted:?}"
+        );
+    }
+    until("a has the grants", || {
+        a.engine.mesh_policy_rank() == hub.engine.mesh_policy_rank()
+    })
+    .await;
+    assert!(version(&hub) > 1);
+
+    // A says the hub holds a newer epoch than it can get: refused.
+    a.engine.mesh_link().heard(pu_core::mesh::policy::Rank {
+        admin_epoch: 9,
+        version: 1,
+    });
+    let recover = || Request::MeshRecover {
+        recovery_key: hub.paper.clone().unwrap(),
+    };
+    let refused = a.engine.handle_request(recover()).await;
+    assert!(
+        matches!(&refused, Response::Error { message, .. } if message.contains("newer policy")),
+        "{refused:?}"
+    );
+
+    // Caught up (a fresh link), A becomes an admin in epoch 2 at version 1,
+    // and the hub, at a higher version of epoch 1, takes it.
+    a.engine.mesh_link().down();
+    a.engine.mesh_link().up(
+        &hub.member_id,
+        hub_address,
+        [0; 32],
+        tokio::sync::mpsc::channel(1).0,
+        a.engine.mesh_policy_rank(),
+    );
+    let recovered = a.engine.handle_request(recover()).await;
+    assert!(
+        matches!(recovered, Response::MeshResult { .. }),
+        "{recovered:?}"
+    );
+    let rank = a.engine.mesh_policy_rank();
+    assert_eq!((rank.admin_epoch, rank.version), (2, 1));
+    until("the hub has epoch 2", || {
+        hub.engine.mesh_policy_rank() == rank
+    })
+    .await;
 }
 
 /// MESH-PROJ.6: with no hub, a computer keeps its own project settings:
@@ -1190,18 +1332,10 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
     );
     assert_eq!(hub.engine.project_settings().version, 0);
     assert_eq!(a.engine.project_settings().version, 0);
-    let mut policy = hub
-        .store
-        .policy()
-        .unwrap()
-        .unwrap()
-        .next(crate::mesh::unix_now());
-    for member in &mut policy.members {
-        if member.id == a.member_id {
-            member.admin = true;
-        }
-    }
-    let envelope = policy.sign(&hub.store.root().unwrap().unwrap()).unwrap();
+    // A becomes an admin with the paper key (a new admin set, MESH-ISSUE.23).
+    let paper = hub.paper.as_deref().unwrap();
+    let envelope = a.store.recover(paper, crate::mesh::unix_now()).unwrap();
+    a.engine.invalidate_mesh_edge();
     // The hub decides, and hands the policy on to A and B itself.
     hub.engine.apply_mesh_policy(&envelope).await.unwrap();
 

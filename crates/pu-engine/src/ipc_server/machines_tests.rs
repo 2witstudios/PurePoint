@@ -202,7 +202,7 @@ async fn given_a_mesh_should_serve_each_other_computer_and_relay_requests_one_by
     let (code, detail) = refusal(&kill);
     assert_eq!(code, NOT_GRANTED);
     assert_eq!(detail.op.as_deref(), Some("kill"));
-    assert_eq!(detail.grant_hint, None, "B holds no root key");
+    assert_eq!(detail.grant_hint, None, "B is no admin");
     // And still the connection answers.
     assert!(matches!(
         client.send(&Request::Health).await,
@@ -250,7 +250,10 @@ async fn given_a_revoked_member_should_close_its_socket_with_revoked() {
     until_served("C's socket on B", &to_c, true).await;
     let mut open = Client::connect(&to_c).await;
 
-    let (envelope, _) = a.store.revoke(&c.member_id, "lost", unix_now()).unwrap();
+    let (envelope, _) = a
+        .store
+        .revoke(&c.member_id, "lost", None, unix_now())
+        .unwrap();
     b.engine.apply_mesh_policy(&envelope).await.unwrap();
 
     let last = open.line().await.expect("a closing line");

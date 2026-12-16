@@ -137,11 +137,6 @@ pub enum MeshAction {
         #[command(subcommand)]
         action: PolicyAction,
     },
-    /// Second admins
-    Admin {
-        #[command(subcommand)]
-        action: AdminAction,
-    },
     /// Phones and tablets: invites and an admin's approvals (C46)
     Device {
         #[command(subcommand)]
@@ -164,6 +159,34 @@ pub enum MeshAction {
         #[command(subcommand)]
         action: HubAction,
     },
+    /// Restart a member's daemon (its agents stop, resumable once it is back)
+    Restart {
+        /// A member ID or roster name
+        member: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update a member to a published release, then restart its daemon
+    Update {
+        /// A member ID or roster name
+        member: String,
+        /// The release to install (default: the latest)
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wake a sleeping member with Wake-on-LAN, from the hub or any online
+    /// computer on its network
+    Wake {
+        /// A member ID or roster name
+        member: String,
+        /// Send the packet from this member (default: the first that can)
+        #[arg(long)]
+        via: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Send one request (IPC JSON) to a member over the mesh and print each
     /// line it answers with, until it ends (plumbing)
     #[command(hide = true)]
@@ -183,6 +206,11 @@ pub enum HubAction {
         /// Where members reach this hub, host:port (repeatable)
         #[arg(long = "address", value_name = "HOST:PORT")]
         addresses: Vec<String>,
+        /// Run the daemon as a service that starts at boot with nobody
+        /// logged in and restarts after a crash (systemd with lingering, a
+        /// launchd agent, or a Windows boot task)
+        #[arg(long)]
+        headless: bool,
         #[arg(long)]
         json: bool,
     },
@@ -286,17 +314,36 @@ pub enum DeviceAction {
     },
 }
 
-#[derive(Subcommand)]
-pub enum AdminAction {
-    /// Make a member an admin: send it the root key over SSH
-    Add {
-        #[arg(long)]
-        ssh: String,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Take the root key (base64 PKCS#8) from stdin
-    Import,
+/// The daemon's code for a revoke that needs the paper recovery key.
+const RECOVERY_KEY_NEEDED: &str = "RECOVERY_KEY_NEEDED";
+
+/// A restart, update or wake: one answer, printed as a line.
+async fn admin_op(socket: &Path, request: Request, json: bool) -> Result<(), CliError> {
+    let reply = send(socket, request, json).await?;
+    if json {
+        return print_json(&reply);
+    }
+    match &reply {
+        Response::MeshAdminResult { op, member, via } => {
+            println!("{}", admin_line(op, member, via.as_deref()));
+            Ok(())
+        }
+        other => unexpected(other.clone()),
+    }
+}
+
+fn admin_line(op: &str, member: &str, via: Option<&str>) -> String {
+    use pu_core::mesh::policy::{OP_DAEMON_RESTART, OP_DAEMON_UPDATE, OP_WAKE};
+    let done = match op {
+        OP_DAEMON_RESTART => format!("{member} is restarting its daemon"),
+        OP_DAEMON_UPDATE => format!("{member} is updating, then restarting its daemon"),
+        OP_WAKE => format!("Sent a wake packet to {member}"),
+        other => format!("{other}: {member}"),
+    };
+    match via {
+        Some(via) => format!("{done} (via {via})"),
+        None => done,
+    }
 }
 
 pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
@@ -328,8 +375,14 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         }
         MeshAction::Status { json } => {
             let reply = send(socket, Request::MeshStatus, json).await?;
+            let service = service_report(socket);
             if json {
-                return print_json(&reply);
+                let mut value = serde_json::to_value(&reply)?;
+                if let (Some(object), Some(service)) = (value.as_object_mut(), &service) {
+                    object.insert("service".into(), serde_json::to_value(service)?);
+                }
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                return Ok(());
             }
             match &reply {
                 Response::MeshResult {
@@ -367,6 +420,9 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                             crate::commands::mesh::HUB_UNREACHABLE_NOTE.to_string()
                         };
                         println!("  hub               {}  {state}", hub.member_id);
+                    }
+                    if let Some(service) = &service {
+                        println!("  service           {}", service.line());
                     }
                     for session in sessions.as_deref().unwrap_or_default() {
                         println!(
@@ -501,17 +557,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
             let mut reply = None;
             for grant in grants {
-                reply = Some(
-                    send(
-                        socket,
-                        Request::MeshGrant {
-                            grant: Some(grant),
-                            admin: None,
-                        },
-                        json,
-                    )
-                    .await?,
-                );
+                reply = Some(send(socket, Request::MeshGrant { grant }, json).await?);
             }
             if !unscoped.is_empty() {
                 // stderr, so --json stays one document.
@@ -553,7 +599,22 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             push_ssh,
             json,
         } => {
-            let reply = send(socket, Request::MeshRevoke { member, reason }, json).await?;
+            let request = |recovery_key| Request::MeshRevoke {
+                member: member.clone(),
+                reason: reason.clone(),
+                recovery_key,
+            };
+            // Revoking an admin takes the paper key (MESH-ISSUE.23): asked
+            // for only when the daemon says so, and never echoed.
+            let reply = match client::send_request(socket, &request(None)).await? {
+                Response::Error { code, message, .. } if code == RECOVERY_KEY_NEEDED => {
+                    eprintln!("{message}");
+                    warn_without_hub(socket).await;
+                    let key = super::phone::read_secret("Enter the recovery key: ")?;
+                    send(socket, request(Some(key.trim().to_string())), json).await?
+                }
+                other => output::check_response(other, json)?,
+            };
             print_policy(&reply, json)?;
             if let Response::MeshPolicyResult { envelope, .. } = &reply {
                 push(envelope, &push_ssh, json).await?;
@@ -582,56 +643,6 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
         },
         MeshAction::Device { action } => device(socket, action).await,
-        MeshAction::Admin { action } => match action {
-            AdminAction::Add { ssh, json } => {
-                // The root key comes from the daemon, never from disk
-                // (MESH-ISSUE.24).
-                let key = match send(socket, Request::MeshAdminExport, json).await? {
-                    Response::MeshRootKey { root_key_b64 } => root_key_b64,
-                    other => return unexpected(other),
-                };
-                let reply =
-                    ssh_exchange(&ssh, &["mesh", "admin", "import"], key.as_bytes()).await?;
-                let member_id = String::from_utf8_lossy(&reply).trim().to_string();
-                let reply = send(
-                    socket,
-                    Request::MeshGrant {
-                        grant: None,
-                        admin: Some(member_id.clone()),
-                    },
-                    json,
-                )
-                .await?;
-                if json {
-                    print_json(&reply)?;
-                } else {
-                    println!("{member_id} is now a mesh admin");
-                }
-                if let Response::MeshPolicyResult { envelope, .. } = &reply {
-                    push(envelope, std::slice::from_ref(&ssh), json).await?;
-                }
-                Ok(())
-            }
-            AdminAction::Import => {
-                let key = read_stdin()?;
-                let reply = send(
-                    socket,
-                    Request::MeshAdminImport {
-                        root_key_b64: key.trim().to_string(),
-                    },
-                    false,
-                )
-                .await?;
-                // The admin reads this computer's member ID back.
-                if let Response::MeshResult {
-                    mesh: Some(mesh), ..
-                } = reply
-                {
-                    println!("{}", mesh.member_id);
-                }
-                Ok(())
-            }
-        },
         MeshAction::Peer { action } => {
             let (request, json) = match action {
                 PeerAction::Add {
@@ -658,7 +669,19 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         }
         MeshAction::Hub { action } => hub(socket, action).await,
         MeshAction::Call { member, request } => call(socket, member, &request).await,
+        MeshAction::Restart { member, json } => {
+            admin_op(socket, Request::MeshRestart { member }, json).await
+        }
+        MeshAction::Update {
+            member,
+            version,
+            json,
+        } => admin_op(socket, Request::MeshUpdate { member, version }, json).await,
+        MeshAction::Wake { member, via, json } => {
+            admin_op(socket, Request::MeshWake { member, via }, json).await
+        }
         MeshAction::Recover { json } => {
+            warn_without_hub(socket).await;
             // One line, not echoed on a terminal.
             let key = super::phone::read_secret("Enter the recovery key: ")?;
             let reply = send(
@@ -701,9 +724,87 @@ fn preset_split(
     })
 }
 
+/// How this computer's daemon is supervised (MESH-HEADLESS), for the
+/// default socket only: a custom socket is never a service.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ServiceReport {
+    /// `None` when no service is installed.
+    pub manager: Option<String>,
+    pub state: Option<String>,
+    /// Whether it starts at boot with nobody logged in.
+    pub headless: bool,
+}
+
+impl ServiceReport {
+    pub(crate) fn line(&self) -> String {
+        match (&self.manager, &self.state) {
+            (Some(manager), Some(state)) => format!(
+                "{manager}, {state}{}",
+                if self.headless {
+                    ", starts at boot"
+                } else {
+                    ", not at boot (`pu mesh hub on --headless`)"
+                }
+            ),
+            _ => "not supervised (`pu mesh hub on --headless` on a hub)".into(),
+        }
+    }
+}
+
+fn service_report(socket: &Path) -> Option<ServiceReport> {
+    let default = pu_core::paths::daemon_socket_path().ok()?;
+    if default != socket {
+        return None;
+    }
+    Some(match crate::service::installed() {
+        Some(manager) => ServiceReport {
+            manager: Some(manager.name().into()),
+            state: Some(crate::service::state(manager)),
+            headless: crate::service::headless_ready(manager),
+        },
+        None => ServiceReport {
+            manager: None,
+            state: None,
+            headless: false,
+        },
+    })
+}
+
+/// `pu mesh hub on --headless`: run the daemon under the headless
+/// supervisor (MESH-HEADLESS) before this computer is named the hub, so a
+/// hub that can't start at boot is never signed into the policy. Installing
+/// again is harmless; the running daemon is moved under the service (its
+/// agents are suspended and resume).
+async fn install_headless(socket: &Path) -> Result<(), CliError> {
+    let default = pu_core::paths::daemon_socket_path()?;
+    if default != socket {
+        return Err(CliError::Other(
+            "a headless hub runs on the default socket (~/.pu/daemon.sock); drop --socket".into(),
+        ));
+    }
+    crate::service::refuse_other_user()?;
+    let manager = crate::service::Manager::headless()
+        .ok_or_else(|| CliError::Other("no supported service manager on this platform".into()))?;
+    let engine = crate::commands::daemon::service_engine()?;
+    for note in crate::service::install_headless(manager, &engine, socket)? {
+        println!("{note}");
+    }
+    crate::commands::daemon::stop(socket, false).await?;
+    daemon_ctrl::ensure_daemon(socket).await?;
+    println!("the daemon runs under the {}", manager.name());
+    Ok(())
+}
+
 async fn hub(socket: &Path, action: HubAction) -> Result<(), CliError> {
     let (request, json) = match action {
-        HubAction::On { addresses, json } => {
+        HubAction::On {
+            addresses,
+            headless,
+            json,
+        } => {
+            if headless {
+                install_headless(socket).await?;
+            }
             let me = match send(socket, Request::MeshStatus, json).await? {
                 Response::MeshResult {
                     mesh: Some(mesh), ..
@@ -1081,9 +1182,89 @@ fn unexpected<T>(reply: Response) -> Result<T, CliError> {
     Err(CliError::Other(format!("unexpected reply: {reply:?}")))
 }
 
+/// Before a recovery-key change: say so when this computer can't catch up
+/// with the hub first (delta review, low): two changes made from the same
+/// older copy split the mesh until the next one.
+async fn warn_without_hub(socket: &Path) {
+    let hub = match client::send_request(socket, &Request::MeshStatus).await {
+        Ok(Response::MeshResult { hub, .. }) => hub,
+        _ => return,
+    };
+    if let Some(warning) = catch_up_warning(hub.as_ref()) {
+        eprintln!("{warning}");
+    }
+}
+
+fn catch_up_warning(hub: Option<&pu_core::protocol::MeshHubStatus>) -> Option<&'static str> {
+    match hub {
+        Some(hub) if hub.is_hub || hub.linked => None,
+        Some(_) => Some(
+            "Warning: this computer has no link to the hub, so it can't check that it holds the newest policy. \
+             A recovery-key change made from an older copy can't be replaced by others made in the same admin set \
+             until the next recovery-key change.",
+        ),
+        None => Some(
+            "Warning: the mesh has no hub, so this computer can't check that it holds the newest policy. \
+             Run this on the computer that applied the latest change if you can.",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::preset_split;
+    #[test]
+    fn given_no_hub_link_should_warn_before_a_recovery_key_change() {
+        use pu_core::protocol::MeshHubStatus;
+        let hub = |is_hub, linked| MeshHubStatus {
+            member_id: "m-hub".into(),
+            is_hub,
+            linked,
+            since: None,
+        };
+        assert!(super::catch_up_warning(Some(&hub(false, true))).is_none());
+        assert!(super::catch_up_warning(Some(&hub(true, false))).is_none());
+        assert!(
+            super::catch_up_warning(Some(&hub(false, false)))
+                .unwrap()
+                .contains("no link to the hub")
+        );
+        assert!(super::catch_up_warning(None).unwrap().contains("no hub"));
+    }
+
+    use super::{ServiceReport, admin_line, preset_split};
+
+    #[test]
+    fn given_an_admin_answer_should_say_what_the_member_is_doing() {
+        assert_eq!(
+            admin_line("daemon_restart", "d-a", None),
+            "d-a is restarting its daemon"
+        );
+        assert_eq!(
+            admin_line("wake", "d-a", Some("d-hub")),
+            "Sent a wake packet to d-a (via d-hub)"
+        );
+    }
+
+    #[test]
+    fn given_a_service_should_say_whether_it_starts_at_boot() {
+        let report = |manager: Option<&str>, headless| ServiceReport {
+            manager: manager.map(String::from),
+            state: manager.map(|_| "active".to_string()),
+            headless,
+        };
+        assert_eq!(
+            report(Some("systemd user unit"), true).line(),
+            "systemd user unit, active, starts at boot"
+        );
+        assert_eq!(
+            report(Some("launchd agent"), false).line(),
+            "launchd agent, active, not at boot (`pu mesh hub on --headless`)"
+        );
+        assert_eq!(
+            report(None, false).line(),
+            "not supervised (`pu mesh hub on --headless` on a hub)"
+        );
+    }
     use pu_core::mesh::policy::{GROUP_OPS, presets};
 
     /// Rev 2.8.6 ruling 28: the shared code, the name and when the invite

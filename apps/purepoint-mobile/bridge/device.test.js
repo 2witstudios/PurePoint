@@ -27,6 +27,10 @@ test("a device session line is checked before anything else is read", () => {
   assert.equal(parseSessionLine(sessionLine({ type: "other" })), null);
   assert.equal(parseSessionLine(sessionLine({ member_id: "" })), null);
   assert.equal(parseSessionLine(sessionLine({ policy_version: "7" })), null);
+  // The admin epoch ranks a policy before its version (MESH-ISSUE.23).
+  assert.equal(parseSessionLine(sessionLine({ admin_epoch: undefined })), null);
+  assert.equal(parseSessionLine(sessionLine({ admin_epoch: 0 })), null);
+  assert.equal(parseSessionLine(sessionLine({ admin_epoch: "2" })), null);
   assert.equal(parseSessionLine("not json"), null);
 });
 
@@ -79,6 +83,7 @@ test("a device gets device_hello first, and its requests reach the daemon bound 
       ],
       member_id: "d-phone",
       mesh_id: "x-mesh",
+      admin_epoch: 2,
       policy_version: 7,
       computer: "m-this",
     });

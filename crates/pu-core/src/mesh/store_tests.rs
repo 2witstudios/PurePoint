@@ -1,26 +1,20 @@
 use super::*;
-use crate::identity::p256_spki;
 use crate::mesh::join::MeshJoinRequest;
 use crate::mesh::policy::{Decision, authorize};
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
 
 struct Computer {
     _home: tempfile::TempDir,
     store: MeshStore,
-    key: EcdsaKeyPair,
+    key: std::sync::Arc<crate::identity::MemoryKey>,
     spki: Vec<u8>,
 }
 
 fn computer() -> Computer {
     let home = tempfile::TempDir::new().unwrap();
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let key =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
-    let spki = p256_spki(key.public_key().as_ref()).unwrap();
+    let key = crate::identity::MemoryKey::generate();
+    let spki = key.public_key_spki().to_vec();
     Computer {
-        store: MeshStore::new(home.path()),
+        store: MeshStore::new(home.path()).with_key(key.clone()),
         _home: home,
         key,
         spki,
@@ -35,12 +29,7 @@ impl Computer {
     fn request(&self, name: &str) -> SignedJoinRequest {
         MeshJoinRequest::new(MemberKind::Computer, name, &self.spki, now())
             .unwrap()
-            .sign(|bytes| {
-                self.key
-                    .sign(&SystemRandom::new(), bytes)
-                    .map(|s| s.as_ref().to_vec())
-                    .map_err(|_| "sign")
-            })
+            .sign(|bytes| self.key.sign(bytes).map_err(|_| "sign"))
             .unwrap()
     }
 }
@@ -48,10 +37,7 @@ impl Computer {
 /// An admin and a member joined offline (request, sign, bundle).
 fn mesh() -> (Computer, Computer, String) {
     let admin = computer();
-    let (summary, recovery) = admin
-        .store
-        .create(&admin.spki, "admin", Some("home"), now())
-        .unwrap();
+    let (summary, recovery) = admin.store.create("admin", Some("home"), now()).unwrap();
     assert!(summary.admin && summary.policy_version == 1);
     let member = computer();
     let (bundle, entry) = admin
@@ -84,10 +70,7 @@ fn given_create_and_an_offline_join_should_pin_the_root_and_share_the_policy() {
     );
     // A computer belongs to one mesh.
     let other = computer();
-    other
-        .store
-        .create(&other.spki, "other", None, now())
-        .unwrap();
+    other.store.create("other", None, now()).unwrap();
     let (bundle, _) = other
         .store
         .sign_join(&member.request("laptop"), now())
@@ -260,7 +243,10 @@ fn given_an_exact_ungrant_should_remove_one_equal_grant() {
 fn given_a_revocation_should_report_it_once_and_deny_the_member() {
     let (admin, member, _) = mesh();
     let me = member.store.own_member(now()).unwrap().unwrap();
-    let (envelope, revoked) = admin.store.revoke(&me.member_id, "lost", now()).unwrap();
+    let (envelope, revoked) = admin
+        .store
+        .revoke(&me.member_id, "lost", None, now())
+        .unwrap();
     let applied = member.store.apply(&envelope).unwrap();
     assert_eq!(applied.newly_revoked, vec![revoked]);
     let policy = admin.store.policy().unwrap().unwrap();
@@ -286,25 +272,29 @@ fn given_a_revocation_should_report_it_once_and_deny_the_member() {
     );
 }
 
+/// MESH-ISSUE.23: the paper key makes a member an admin in a new admin
+/// epoch, which every member applies; the recovery key is never stored.
 #[test]
-fn given_the_recovery_key_or_an_imported_root_should_make_a_member_an_admin() {
-    let (admin, member, recovery) = mesh();
+fn given_the_paper_key_should_make_a_member_an_admin_in_a_new_epoch() {
+    let (admin, member, paper) = mesh();
     assert!(member.store.root().unwrap().is_none());
-    let envelope = member
-        .store
-        .recover(&recovery, &member.spki, now())
-        .unwrap();
+    // A member that isn't an admin signs nothing.
+    let error = member.store.set_hub(None, Vec::new(), now()).unwrap_err();
+    assert!(error.to_string().contains("not a mesh admin"), "{error}");
+    let envelope = member.store.recover(&paper, now()).unwrap();
     assert!(member.store.root().unwrap().is_some());
     let me = member.store.own_member(now()).unwrap().unwrap().member_id;
     let policy = member.store.policy().unwrap().unwrap();
     assert!(policy.member(&me).unwrap().admin);
+    assert_eq!(policy.admin_epoch, 2);
     admin.store.apply(&envelope).unwrap();
-
-    // A key that is not the root is refused by import.
-    let other = crate::mesh::root::MeshRoot::generate().unwrap();
-    assert!(member.store.import_root(other.pkcs8(), now()).is_err());
-    let root = admin.store.root().unwrap().unwrap();
-    member.store.import_root(root.pkcs8(), now()).unwrap();
+    // Both admins sign now: the other's next policy is applied here.
+    let next = admin.store.set_hub(None, Vec::new(), now()).unwrap();
+    member.store.apply(&next).unwrap();
+    assert!(member.store.summary(&member.spki).unwrap().unwrap().admin);
+    // A paper key for another mesh is refused.
+    let (_, _, other) = mesh();
+    assert!(member.store.recover(&other, now()).is_err());
 }
 
 #[test]
@@ -348,7 +338,7 @@ fn given_a_concurrent_revoke_and_sign_should_keep_both() {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 barrier.wait();
-                admin.store.revoke(&me, "lost", now()).unwrap();
+                admin.store.revoke(&me, "lost", None, now()).unwrap();
             });
             scope.spawn(|| {
                 barrier.wait();
@@ -362,22 +352,97 @@ fn given_a_concurrent_revoke_and_sign_should_keep_both() {
     }
 }
 
+/// MESH-ISSUE.23: revoking an admin takes the paper key and a new admin
+/// epoch; the removed admin's root key then signs nothing anyone accepts,
+/// and the mesh always keeps an admin.
 #[test]
-fn given_an_admin_should_refuse_to_revoke_it() {
-    let (admin, member, recovery) = mesh();
+fn given_an_admin_should_revoke_it_only_with_the_paper_key() {
+    let (admin, member, paper) = mesh();
     let admin_id = admin.store.own_member(now()).unwrap().unwrap().member_id;
-    let error = admin.store.revoke(&admin_id, "lost", now()).unwrap_err();
-    assert!(
-        error.to_string().contains("rotate the mesh root"),
-        "{error}"
-    );
-    // A computer that recovered the root is an admin too.
-    member
+    member.store.recover(&paper, now()).unwrap();
+    admin
         .store
-        .recover(&recovery, &member.spki, now())
+        .apply(&member.store.envelope().unwrap().unwrap())
         .unwrap();
+    let error = member
+        .store
+        .revoke(&admin_id, "lost", None, now())
+        .unwrap_err();
+    assert!(matches!(error, MeshError::RecoveryKeyNeeded(_)), "{error}");
+    let (envelope, _) = member
+        .store
+        .revoke(&admin_id, "lost", Some(&paper), now())
+        .unwrap();
+    let policy = member.store.policy().unwrap().unwrap();
+    assert_eq!(policy.admin_epoch, 3);
+    assert!(policy.member(&admin_id).is_none());
+
+    // The removed admin still holds the root key, and its own policy at a
+    // far higher version under the old admin set is refused where the new
+    // set is in force.
+    let mut forged = admin.store.policy().unwrap().unwrap().next(now());
+    forged.version = 1_000;
+    let forged = forged
+        .sign(admin.key.as_ref(), &admin.store.admins().unwrap())
+        .unwrap();
+    let error = member.store.apply(&forged).unwrap_err();
+    assert!(error.to_string().contains("rollback"), "{error}");
+    // The old admin applies the new epoch over its higher version.
+    admin.store.apply(&envelope).unwrap();
+
+    // The last admin cannot be removed.
     let me = member.store.own_member(now()).unwrap().unwrap().member_id;
-    assert!(member.store.revoke(&me, "lost", now()).is_err());
+    let error = member
+        .store
+        .revoke(&me, "lost", Some(&paper), now())
+        .unwrap_err();
+    assert!(error.to_string().contains("only admin"), "{error}");
+}
+
+/// MESH-ISSUE.23 review 1: an admin that signs a policy at the largest
+/// version JCS allows can't outlive its revocation. Nowhere applies it over
+/// a lower version (the step cap), and even where it is held the paper-key
+/// revoke of its signer starts the new epoch at version 1, so it signs.
+#[test]
+fn given_a_policy_at_the_largest_version_should_still_let_the_paper_key_revoke_its_signer() {
+    let (admin, rogue, paper) = mesh();
+    rogue.store.recover(&paper, now()).unwrap();
+    admin
+        .store
+        .apply(&rogue.store.envelope().unwrap().unwrap())
+        .unwrap();
+    let rogue_id = rogue.store.own_member(now()).unwrap().unwrap().member_id;
+    let mut exhausted = rogue.store.policy().unwrap().unwrap().next(now());
+    exhausted.version = crate::mesh::jcs::MAX_SAFE_INTEGER;
+    let exhausted = rogue.store.sign(&exhausted).unwrap();
+    let error = admin.store.apply(&exhausted).unwrap_err();
+    assert!(error.to_string().contains("too far"), "{error}");
+
+    // Held anyway (a computer whose first policy it was).
+    admin.store.write_envelope(&exhausted).unwrap();
+    let (envelope, _) = admin
+        .store
+        .revoke(&rogue_id, "compromised", Some(&paper), now())
+        .unwrap();
+    let policy = envelope
+        .verify(
+            &admin.store.pinned_root().unwrap().unwrap(),
+            &policy_mesh(&envelope),
+        )
+        .unwrap();
+    assert_eq!(
+        policy.rank(),
+        crate::mesh::policy::Rank {
+            admin_epoch: 3,
+            version: 1
+        }
+    );
+    assert!(policy.member(&rogue_id).is_none());
+    rogue.store.apply(&envelope).unwrap();
+}
+
+fn policy_mesh(envelope: &crate::mesh::policy::Envelope) -> String {
+    envelope.policy["mesh_id"].as_str().unwrap().to_string()
 }
 
 #[test]
@@ -398,22 +463,21 @@ fn given_names_should_be_unique_and_refuse_an_ambiguous_revoke() {
 
     // A roster that already has two members with one name (signed before
     // names were unique) refuses a revoke by that name and lists the IDs.
-    let root = admin.store.root().unwrap().unwrap();
     let mut policy = admin.store.policy().unwrap().unwrap().next(now());
     let mut twin = policy.members[1].clone();
     twin.id = "c-twin".into();
     policy.members.push(twin);
-    admin
+    admin.store.publish(&policy).unwrap();
+    let error = admin
         .store
-        .write_envelope(&policy.sign(&root).unwrap())
-        .unwrap();
-    let error = admin.store.revoke("laptop", "lost", now()).unwrap_err();
+        .revoke("laptop", "lost", None, now())
+        .unwrap_err();
     let me = member.store.own_member(now()).unwrap().unwrap().member_id;
     assert!(
         error.to_string().contains(&me) && error.to_string().contains("c-twin"),
         "{error}"
     );
-    admin.store.revoke(&me, "lost", now()).unwrap();
+    admin.store.revoke(&me, "lost", None, now()).unwrap();
 }
 
 #[test]
@@ -426,19 +490,15 @@ fn given_a_create_or_join_that_stopped_part_way_should_run_again() {
     write_private_file(&staging.join("policy.json"), b"{}").unwrap();
     write_private_file(&admin.store.dir.join("root.key"), b"stale").unwrap();
     assert!(admin.store.pinned_root().unwrap().is_none());
-    let (summary, recovery) = admin
-        .store
-        .create(&admin.spki, "admin", None, now())
-        .unwrap();
+    let (summary, recovery) = admin.store.create("admin", None, now()).unwrap();
     assert_eq!(summary.name, "admin", "named after the computer");
     assert!(!staging.exists());
-    // Its reply lost: create again returns the same mesh and recovery key.
-    let (again, recovery_again) = admin
-        .store
-        .create(&admin.spki, "admin", None, now())
-        .unwrap();
-    assert_eq!(again.mesh_id, summary.mesh_id);
-    assert_eq!(recovery_again, recovery);
+    // Its reply lost: create again makes the untouched mesh again, with a
+    // new paper key (the recovery key was never stored).
+    let (again, recovery_again) = admin.store.create("admin", None, now()).unwrap();
+    assert_ne!(again.mesh_id, summary.mesh_id);
+    assert_ne!(recovery_again, recovery);
+    assert!(admin.store.recover(&recovery_again, now()).is_ok());
 
     // A join that stopped part-way left no marker, so it can run again.
     let member = computer();
@@ -452,12 +512,7 @@ fn given_a_create_or_join_that_stopped_part_way_should_run_again() {
     let joined = member.store.join(&bundle, &member.spki, now()).unwrap();
     assert!(!joined.admin, "a stray root key is removed");
     // Once the mesh changed, create refuses instead of resuming.
-    assert!(
-        admin
-            .store
-            .create(&admin.spki, "admin", None, now())
-            .is_err()
-    );
+    assert!(admin.store.create("admin", None, now()).is_err());
 }
 
 #[test]
@@ -554,7 +609,7 @@ fn given_an_address_outside_the_lanp_rule_should_refuse_it() {
 #[test]
 fn given_leave_should_forget_the_peer_addresses() {
     let me = computer();
-    me.store.create(&me.spki, "me", None, now()).unwrap();
+    me.store.create("me", None, now()).unwrap();
     me.store.add_peer("m-x", "10.0.0.2").unwrap();
 
     me.store.leave(true, now()).unwrap();
@@ -634,10 +689,7 @@ mod windows_dacl {
         assert_private(admin.store.dir(), "at start");
 
         loosen_for_test(admin.store.dir()).unwrap();
-        admin
-            .store
-            .create(&admin.spki, "admin", Some("home"), now())
-            .unwrap();
+        admin.store.create("admin", Some("home"), now()).unwrap();
         assert_private(admin.store.dir(), "after create");
 
         let (bundle, _) = admin
@@ -646,6 +698,48 @@ mod windows_dacl {
             .unwrap();
         member.store.join(&bundle, &member.spki, now()).unwrap();
         assert_private(member.store.dir(), "after join");
+    }
+
+    /// Code review 6: the root key is sealed machine-scoped (DPAPI blob
+    /// flag `CRYPTPROTECT_LOCAL_MACHINE`, which an S4U boot task can open)
+    /// in a file only the user and SYSTEM can open, and still issues.
+    #[test]
+    fn given_a_created_mesh_should_seal_the_root_key_machine_scoped_in_a_private_file() {
+        let admin = computer();
+        let member = computer();
+        admin.store.create("admin", Some("home"), now()).unwrap();
+        let key = admin.store.dir().join("root.key");
+        assert_private(&key, "root.key");
+        let sealed = std::fs::read(&key).unwrap();
+        // dwVersion, guidProvider, dwMasterKeyVersion, guidMasterKey, dwFlags.
+        let flags = u32::from_le_bytes(sealed[40..44].try_into().unwrap());
+        assert_ne!(flags & 0x4, 0, "not machine-scoped: flags {flags:#x}");
+        admin
+            .store
+            .sign_join(&member.request("member"), now())
+            .unwrap();
+    }
+
+    /// Delta review N2: a root key sealed for the user (before the machine
+    /// seal) is sealed for the machine the first time it opens.
+    #[test]
+    fn given_a_root_key_sealed_for_the_user_should_seal_it_for_the_machine_on_read() {
+        let admin = computer();
+        admin.store.create("admin", Some("home"), now()).unwrap();
+        let path = admin.store.dir().join("root.key");
+        let pkcs8 = crate::mesh::store::unseal(&std::fs::read(&path).unwrap()).unwrap();
+        let for_user = crate::mesh::store::dpapi::protect_for_user(&pkcs8).unwrap();
+        assert!(!crate::mesh::store::machine_sealed(&for_user));
+        std::fs::write(&path, &for_user).unwrap();
+
+        assert!(admin.store.root().unwrap().is_some());
+        let resealed = std::fs::read(&path).unwrap();
+        assert!(
+            crate::mesh::store::machine_sealed(&resealed),
+            "not sealed for the machine"
+        );
+        assert_eq!(crate::mesh::store::unseal(&resealed).unwrap(), pkcs8);
+        assert_private(&path, "root.key");
     }
 }
 
@@ -701,10 +795,7 @@ fn given_a_loose_mesh_directory_should_be_private_after_start_create_and_join() 
     assert_eq!(mode(admin.store.dir()), 0o700, "at start");
 
     loosen(admin.store.dir());
-    admin
-        .store
-        .create(&admin.spki, "admin", Some("home"), now())
-        .unwrap();
+    admin.store.create("admin", Some("home"), now()).unwrap();
     assert_eq!(mode(admin.store.dir()), 0o700, "after create");
 
     let (bundle, _) = admin
@@ -768,7 +859,7 @@ fn given_a_computer_named_local_should_refuse_to_create_a_mesh() {
     let admin = computer();
     let error = admin
         .store
-        .create(&admin.spki, "local", Some("home"), now())
+        .create("local", Some("home"), now())
         .unwrap_err();
     assert!(error.to_string().contains("reserved"), "{error}");
     assert!(
@@ -852,12 +943,7 @@ impl Computer {
     fn device_request(&self, name: &str) -> SignedJoinRequest {
         MeshJoinRequest::new(MemberKind::Device, name, &self.spki, now())
             .unwrap()
-            .sign(|bytes| {
-                self.key
-                    .sign(&SystemRandom::new(), bytes)
-                    .map(|s| s.as_ref().to_vec())
-                    .map_err(|_| "sign")
-            })
+            .sign(|bytes| self.key.sign(bytes).map_err(|_| "sign"))
             .unwrap()
     }
 }
@@ -1036,18 +1122,8 @@ fn given_a_b2_device_approval_should_carry_its_secure_enclave_key() {
         .unwrap()
         .with_secure_enclave(&se.spki)
         .sign_b2(
-            |bytes| {
-                tls.key
-                    .sign(&SystemRandom::new(), bytes)
-                    .map(|s| s.as_ref().to_vec())
-                    .map_err(|_| "sign")
-            },
-            |bytes| {
-                se.key
-                    .sign(&SystemRandom::new(), bytes)
-                    .map(|s| s.as_ref().to_vec())
-                    .map_err(|_| "sign")
-            },
+            |bytes| tls.key.sign(bytes).map_err(|_| "sign"),
+            |bytes| se.key.sign(bytes).map_err(|_| "sign"),
         )
         .unwrap();
 
@@ -1117,6 +1193,177 @@ fn given_an_undelivered_approval_should_withdraw_it() {
             .is_ok(),
         "it may be approved again"
     );
+}
+
+/// Code review 6: the root key's seal opens again in the same process
+/// with no user secret (on Windows, machine-scoped DPAPI, which an S4U
+/// boot task can open), and on Windows the sealed bytes aren't the key.
+#[test]
+fn given_a_sealed_root_key_should_unseal_to_the_same_bytes() {
+    let pkcs8 = b"not a real key, just bytes to seal".to_vec();
+    let sealed = super::seal(&pkcs8).unwrap();
+    if cfg!(windows) {
+        assert_ne!(sealed, pkcs8, "the root key is stored in the clear");
+    }
+    assert_eq!(super::unseal(&sealed).unwrap(), pkcs8);
+}
+
+/// A third computer joined through `admin`; every other computer given
+/// applies the policy that adds it.
+fn join_third(admin: &Computer, others: &[&Computer], name: &str) -> Computer {
+    let third = computer();
+    let (bundle, _) = admin.store.sign_join(&third.request(name), now()).unwrap();
+    third.store.join(&bundle, &third.spki, now()).unwrap();
+    let envelope = admin.store.envelope().unwrap().unwrap();
+    for other in others {
+        other.store.apply(&envelope).unwrap();
+    }
+    third
+}
+
+fn revoked_entry(serial: &str) -> Revoked {
+    Revoked {
+        id: None,
+        cert_serial: Some(serial.into()),
+        at: now(),
+        reason: "raced".into(),
+    }
+}
+
+/// Delta review N1: an admin being removed with the paper key races in a
+/// revocation under the old admin set after the owner caught up. The
+/// owner's new set still becomes the policy in force on the hub, which
+/// keeps the raced revocation in force, and the removed admin's later
+/// policies are refused there.
+#[test]
+fn given_a_revocation_raced_in_under_the_old_set_should_still_apply_the_new_set() {
+    let (rogue, owner, paper) = mesh();
+    let hub = join_third(&rogue, &[&owner], "hub");
+    owner.store.recover(&paper, now()).unwrap();
+    let recovered = owner.store.envelope().unwrap().unwrap();
+    rogue.store.apply(&recovered).unwrap();
+    hub.store.apply(&recovered).unwrap();
+    let rogue_id = rogue.store.own_member(now()).unwrap().unwrap().member_id;
+
+    // The owner has caught up and signs the removal; meanwhile the rogue
+    // signs a revocation under the old set, and the hub takes it first.
+    let (removal, _) = owner
+        .store
+        .revoke(&rogue_id, "lost", Some(&paper), now())
+        .unwrap();
+    let mut raced = rogue.store.policy().unwrap().unwrap().next(now());
+    raced.revoked.push(revoked_entry("x1"));
+    let raced = rogue.store.sign(&raced).unwrap();
+    hub.store.apply(&raced).unwrap();
+
+    let applied = hub.store.apply(&removal).unwrap();
+    assert!(!applied.newly_revoked.contains(&revoked_entry("x1")));
+    let policy = hub.store.policy().unwrap().unwrap();
+    assert_eq!(policy.rank(), owner.store.policy().unwrap().unwrap().rank());
+    assert!(policy.member(&rogue_id).is_none(), "the rogue is removed");
+    assert!(
+        policy.is_revoked("m-anyone", "x1"),
+        "the raced revocation stays"
+    );
+    // ... after a restart too: it is on disk beside the policy.
+    let reopened = MeshStore::new(hub._home.path());
+    assert!(
+        reopened
+            .policy()
+            .unwrap()
+            .unwrap()
+            .is_revoked("m-anyone", "x1")
+    );
+
+    // The rogue's next policy under the old set is a rollback now.
+    let mut again = rogue.store.policy().unwrap().unwrap().next(now());
+    again.revoked.push(revoked_entry("x2"));
+    let again = rogue.store.sign(&again).unwrap();
+    let error = hub.store.apply(&again).unwrap_err();
+    assert!(error.to_string().contains("rollback"), "{error}");
+}
+
+/// Delta review N1: `pu mesh recover` run offline, from a copy that missed
+/// a revocation, makes an admin set the rest of the mesh still applies;
+/// the missed revocation stays in force where it was, and the next policy
+/// signed there lists it.
+#[test]
+fn given_an_offline_recover_from_a_stale_copy_should_apply_and_keep_the_revocation() {
+    let (admin, offline, paper) = mesh();
+    let lost = join_third(&admin, &[], "lost");
+    let lost_member = lost.store.own_member(now()).unwrap().unwrap();
+    let (revocation, _) = admin
+        .store
+        .revoke(&lost_member.member_id, "lost", None, now())
+        .unwrap();
+    // `offline` never sees the join or the revocation.
+    offline.store.recover(&paper, now()).unwrap();
+    let recovered = offline.store.envelope().unwrap().unwrap();
+    let offline_policy = offline.store.policy().unwrap().unwrap();
+    assert!(!offline_policy.is_revoked(&lost_member.member_id, &lost_member.serial));
+
+    admin.store.apply(&recovered).unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert_eq!(policy.rank(), offline_policy.rank());
+    assert!(policy.is_revoked(&lost_member.member_id, &lost_member.serial));
+    assert_eq!(
+        authorize(
+            &policy,
+            &LocalRestrictions::default(),
+            &lost_member,
+            &offline.store.own_member(now()).unwrap().unwrap().member_id,
+            "status",
+            crate::mesh::policy::ProjectScope::None,
+            now()
+        ),
+        Decision::Revoked
+    );
+    let _ = revocation;
+
+    // The offline computer, the only admin now, signs the next policy
+    // from its own copy; where the revocation is carried it stays in
+    // force, and a policy signed from the carrying copy lists it.
+    let grant = offline
+        .store
+        .grant(
+            Grant {
+                from: "*computers".into(),
+                to: "*computers".into(),
+                ops: vec!["status".into()],
+                projects: None,
+                expires_at: None,
+            },
+            now(),
+        )
+        .unwrap();
+    admin.store.apply(&grant).unwrap();
+    assert!(
+        admin
+            .store
+            .policy()
+            .unwrap()
+            .unwrap()
+            .is_revoked(&lost_member.member_id, &lost_member.serial)
+    );
+}
+
+/// Delta review N1: a carried revocation never removes a member of the new
+/// admin set, which the recovery key outranks.
+#[test]
+fn given_a_carried_revocation_of_a_new_admin_should_drop_it() {
+    let (admin, member, paper) = mesh();
+    let me = member.store.own_member(now()).unwrap().unwrap();
+    let (revocation, _) = admin
+        .store
+        .revoke(&me.member_id, "lost", None, now())
+        .unwrap();
+    let _ = revocation;
+    // The member, revoked where it was offline, recovers the mesh.
+    member.store.recover(&paper, now()).unwrap();
+    let recovered = member.store.envelope().unwrap().unwrap();
+    admin.store.apply(&recovered).unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert!(!policy.is_revoked(&me.member_id, &me.serial));
 }
 
 /// #585 review: the same request again with a new invite's token keeps the

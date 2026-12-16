@@ -97,6 +97,9 @@ export const MESH_GROUP_OPS: readonly string[] = [
   'machine_home',
   'push_register',
   'mesh_join',
+  'daemon_restart',
+  'daemon_update',
+  'wake',
   'point_guard',
 ];
 
@@ -155,6 +158,18 @@ const ACTION_BY_ID = new Map(MESH_ACTIONS.map((action) => [action.id, action]));
 export interface MeshEffectiveGrants {
   readonly all: boolean;
   readonly ops: readonly { readonly op: string; readonly projects?: readonly string[] | null }[];
+}
+
+/**
+ * Whether `op` is granted on the whole computer (an admin holds every op): Restart Daemon…,
+ * Update… and Wake need `daemon_restart`, `daemon_update` and `wake` by name (MESH-ADMIN).
+ */
+export function allowsOnComputer(
+  grants: MeshEffectiveGrants | null | undefined,
+  op: string,
+): boolean {
+  if (grants == null) return false;
+  return grants.all || grants.ops.some((entry) => entry.op === op && entry.projects == null);
 }
 
 /** The grants in a `mesh_effective_grants_result`; null for any other reply (nothing greyed). */
@@ -235,7 +250,7 @@ export function meshGrantRequests(
   if (groups.length > 0) {
     grants.push({ from, to, ops: groups, projects: null, expires_at: null });
   }
-  return grants.map((grant) => ({ type: 'mesh_grant', grant, admin: null }));
+  return grants.map((grant) => ({ type: 'mesh_grant', grant }));
 }
 
 // MARK: - A member's grants
@@ -261,6 +276,8 @@ export type MeshUngrantRequest = Extract<Request, { type: 'mesh_ungrant' }>;
 
 /** The code a row's Revoke… gets when its grant had already changed (ruling 19). */
 export const MESH_GRANT_NOT_FOUND = 'MESH_GRANT_NOT_FOUND';
+/** Revoking an admin without the paper key (MESH-ISSUE.23): Devices asks for it. */
+export const RECOVERY_KEY_NEEDED = 'RECOVERY_KEY_NEEDED';
 
 /** A policy grant as `mesh_status` sends it (`expires_at` may be left out). */
 export interface MeshPolicyGrant {
@@ -348,7 +365,7 @@ export function meshGrantDraft(
   const project = fields['project_id'];
   const projects = typeof project === 'string' && !MESH_GROUP_OPS.includes(op) ? [project] : null;
   const grant: Grant = { from: thisMember, to: member, ops: [op], projects, expires_at: null };
-  return { grant, request: { type: 'mesh_grant', grant, admin: null } };
+  return { grant, request: { type: 'mesh_grant', grant } };
 }
 
 /** The confirmation's words for a draft: `<op>`, `<name>` and `<projects>` filled in. */
@@ -398,6 +415,21 @@ export const MESH_ADMIN_TEXTS = {
   removeMessage:
     '<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.',
   removeConfirm: 'Remove',
+  recoveryTitle: 'Enter the paper key to remove <name>',
+  recoveryMessage:
+    "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it.",
+  recoveryField: 'Paper key',
+  recoveryConfirm: 'Remove',
+  restart: 'Restart Daemon…',
+  restartTitle: 'Restart the daemon on <name>?',
+  restartMessage: 'Its agents stop, and can be resumed once the daemon is back in a few seconds.',
+  restartConfirm: 'Restart',
+  update: 'Update…',
+  updateTitle: 'Update PurePoint on <name>?',
+  updateMessage:
+    '<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back.',
+  updateConfirm: 'Update',
+  wake: 'Wake',
   notAdmin: 'Only an admin can change grants or remove members. Ask an admin.',
 } as const;
 

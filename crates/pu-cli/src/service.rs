@@ -5,6 +5,11 @@
 //! that starts the daemon at logon (WINAPP-011): no restart on failure, and
 //! no elevation needed.
 //!
+//! A headless hub (`pu mesh hub on --headless`, MESH-HEADLESS) needs more:
+//! on Linux lingering is turned on, not just suggested; on Windows a
+//! scheduled task starts `pu daemon supervise` at boot as the user (S4U,
+//! needs an elevated prompt once), which restarts the engine after a crash.
+//!
 //! Only the default socket is supervised; custom sockets always use a bare
 //! detached spawn.
 
@@ -14,6 +19,9 @@ use crate::error::CliError;
 
 pub const SYSTEMD_UNIT: &str = "pu-engine.service";
 pub const LAUNCHD_LABEL: &str = "dev.purepoint.engine";
+/// The scheduled task a headless Windows hub runs at boot.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const TASK_NAME: &str = "PurePoint Engine";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Manager {
@@ -21,6 +29,10 @@ pub enum Manager {
     Launchd,
     #[cfg(windows)]
     RunKey,
+    /// A boot-time scheduled task running `pu daemon supervise` as the user
+    /// (MESH-HEADLESS).
+    #[cfg(windows)]
+    Task,
 }
 
 impl Manager {
@@ -44,19 +56,45 @@ impl Manager {
         None
     }
 
+    /// The supervisor a headless computer runs its daemon under: one that
+    /// starts it at boot with nobody logged in and restarts it after a crash.
+    pub fn headless() -> Option<Self> {
+        if cfg!(target_os = "linux") {
+            Some(Self::Systemd)
+        } else if cfg!(target_os = "macos") {
+            Some(Self::Launchd)
+        } else {
+            Self::headless_other()
+        }
+    }
+
+    #[cfg(windows)]
+    fn headless_other() -> Option<Self> {
+        Some(Self::Task)
+    }
+
+    #[cfg(not(windows))]
+    fn headless_other() -> Option<Self> {
+        None
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Systemd => "systemd user unit",
             Self::Launchd => "launchd agent",
             #[cfg(windows)]
             Self::RunKey => "logon Run entry",
+            #[cfg(windows)]
+            Self::Task => "boot scheduled task",
         }
     }
 
     pub fn file_path(self) -> Result<PathBuf, CliError> {
         #[cfg(windows)]
-        if self == Self::RunKey {
-            return Ok(PathBuf::from(run_key::DISPLAY));
+        match self {
+            Self::RunKey => return Ok(PathBuf::from(run_key::DISPLAY)),
+            Self::Task => return Ok(PathBuf::from(format!(r"Task Scheduler\{TASK_NAME}"))),
+            _ => {}
         }
         let home = home()?;
         Ok(match self {
@@ -70,7 +108,7 @@ impl Manager {
                 .join("Library/LaunchAgents")
                 .join(format!("{LAUNCHD_LABEL}.plist")),
             #[cfg(windows)]
-            Self::RunKey => unreachable!("returned above"),
+            Self::RunKey | Self::Task => unreachable!("returned above"),
         })
     }
 }
@@ -84,6 +122,9 @@ pub fn installed() -> Option<Manager> {
     let manager = Manager::current()?;
     #[cfg(windows)]
     if manager == Manager::RunKey {
+        if task::exists() {
+            return Some(Manager::Task);
+        }
         return run_key::read().ok().flatten().map(|_| manager);
     }
     manager.file_path().ok()?.exists().then_some(manager)
@@ -272,6 +313,8 @@ pub fn start(manager: Manager) -> Result<(), CliError> {
         Manager::RunKey => {
             crate::daemon_ctrl::spawn_detached_daemon(&pu_core::paths::daemon_socket_path()?)
         }
+        #[cfg(windows)]
+        Manager::Task => run("schtasks", &["/Run", "/TN", TASK_NAME]),
     }
 }
 
@@ -285,6 +328,9 @@ pub fn stop(manager: Manager) -> Result<bool, CliError> {
         // Nothing supervises the daemon after logon; Shutdown stops it.
         #[cfg(windows)]
         Manager::RunKey => Ok(false),
+        // `pu daemon supervise` leaves a clean exit stopped, like launchd.
+        #[cfg(windows)]
+        Manager::Task => Ok(false),
     }
 }
 
@@ -295,6 +341,10 @@ pub fn install(
     socket: &Path,
     now: bool,
 ) -> Result<Vec<String>, CliError> {
+    #[cfg(windows)]
+    if manager == Manager::Task {
+        return task::install(engine, socket, now);
+    }
     // The Run value always serves the default socket (`socket` is it).
     #[cfg(windows)]
     if manager == Manager::RunKey {
@@ -320,7 +370,7 @@ pub fn install(
             launchd_plist(engine, socket, &path_env, &log)
         }
         #[cfg(windows)]
-        Manager::RunKey => unreachable!("installed above"),
+        Manager::RunKey | Manager::Task => unreachable!("installed above"),
     };
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
@@ -346,7 +396,7 @@ pub fn install(
             }
         }
         #[cfg(windows)]
-        Manager::RunKey => unreachable!("installed above"),
+        Manager::RunKey | Manager::Task => unreachable!("installed above"),
         Manager::Launchd => {
             let file_str = file.to_string_lossy().into_owned();
             let mut loaded = Err(CliError::Other("launchctl bootstrap failed".into()));
@@ -372,6 +422,10 @@ pub fn install(
 
 pub fn uninstall(manager: Manager) -> Result<Option<PathBuf>, CliError> {
     #[cfg(windows)]
+    if manager == Manager::Task {
+        return Ok(task::delete()?.then(|| PathBuf::from(format!(r"Task Scheduler\{TASK_NAME}"))));
+    }
+    #[cfg(windows)]
     if manager == Manager::RunKey {
         return Ok(run_key::delete()?.then(|| PathBuf::from(run_key::DISPLAY)));
     }
@@ -395,7 +449,7 @@ pub fn uninstall(manager: Manager) -> Result<Option<PathBuf>, CliError> {
             pu_core::fs_retry::remove_file(&file)?;
         }
         #[cfg(windows)]
-        Manager::RunKey => unreachable!("removed above"),
+        Manager::RunKey | Manager::Task => unreachable!("removed above"),
     }
     Ok(Some(file))
 }
@@ -430,6 +484,8 @@ pub fn state(manager: Manager) -> String {
                 Ok(Some(_)) => "registered (starts at logon)".into(),
             };
         }
+        #[cfg(windows)]
+        Manager::Task => return task::state(),
     };
     match output {
         Ok(out) => {
@@ -441,6 +497,98 @@ pub fn state(manager: Manager) -> String {
             }
         }
         Err(_) => "unknown (systemctl unavailable)".into(),
+    }
+}
+
+/// Refuse a headless install run as anyone but the user the hub runs as
+/// (review of MESH-HEADLESS): root or `sudo` would write root-owned files
+/// into the user's home and could start a root daemon over its `~/.pu`; on
+/// Windows, an elevated prompt for another account (over-the-shoulder UAC)
+/// would register the task as that account.
+pub fn refuse_other_user() -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if let Some(why) = unix_refusal(euid, std::env::var_os("SUDO_USER").is_some()) {
+            return Err(CliError::Other(why.into()));
+        }
+    }
+    #[cfg(windows)]
+    task::refuse_other_user()?;
+    Ok(())
+}
+
+/// Why a headless install as `euid`, under `sudo` or not, is refused.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn unix_refusal(euid: u32, sudo: bool) -> Option<&'static str> {
+    if euid == 0 {
+        Some("run this as the user the hub runs as, not as root")
+    } else if sudo {
+        Some("run this as the user the hub runs as, not through sudo")
+    } else {
+        None
+    }
+}
+
+/// Install `manager` for a headless computer (MESH-HEADLESS): the daemon
+/// must start at boot with nobody logged in and restart after a crash.
+/// Linux turns lingering on (refusing when it can't: the unit would stop at
+/// logout and never start at boot); Windows registers the boot task and
+/// drops the logon Run value it replaces. Returns notes to print.
+pub fn install_headless(
+    manager: Manager,
+    engine: &Path,
+    socket: &Path,
+) -> Result<Vec<String>, CliError> {
+    let mut notes = install(manager, engine, socket, false)?;
+    match manager {
+        Manager::Systemd => {
+            notes.retain(|note| !note.starts_with("lingering is off"));
+            if !linger_enabled() {
+                // logind lets a user turn on its own lingering on most
+                // distributions; elsewhere it needs root.
+                let _ = run("loginctl", &["enable-linger", &user_name()]);
+            }
+            if !linger_enabled() {
+                return Err(CliError::Other(format!(
+                    "the service is installed, but lingering is off, so it would stop at logout and never start at boot. Run `sudo loginctl enable-linger {}`, then this again",
+                    user_name()
+                )));
+            }
+            notes.push("lingering is on: the daemon starts at boot".into());
+        }
+        Manager::Launchd => {
+            notes.retain(|note| !note.starts_with("the PurePoint app"));
+            notes.push(
+                "a launchd agent starts when this user's session starts: turn on automatic login for this user so it starts after a reboot".into(),
+            );
+        }
+        #[cfg(windows)]
+        Manager::Task => {
+            if run_key::delete()? {
+                notes.push(format!(
+                    "removed {} (the boot task replaces it)",
+                    run_key::DISPLAY
+                ));
+            }
+        }
+        #[cfg(windows)]
+        Manager::RunKey => {}
+    }
+    Ok(notes)
+}
+
+/// Whether the installed supervisor starts the daemon with nobody logged in
+/// (`pu mesh status`): lingering on Linux, the boot task on Windows.
+pub fn headless_ready(manager: Manager) -> bool {
+    match manager {
+        Manager::Systemd => linger_enabled(),
+        Manager::Launchd => false,
+        #[cfg(windows)]
+        Manager::Task => true,
+        #[cfg(windows)]
+        Manager::RunKey => false,
     }
 }
 
@@ -462,6 +610,238 @@ fn user_name() -> String {
         .ok()
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| "$USER".into())
+}
+
+/// The scheduled task XML for a headless Windows computer: at boot, as
+/// `user` without a password (S4U), `pu daemon supervise` runs the engine
+/// and restarts it after a crash. No time limit, one instance, on battery
+/// too.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn task_xml(pu: &Path, engine: &Path, socket: &Path, user: &str) -> String {
+    let arguments = format!(
+        "daemon supervise --engine \"{}\" --socket \"{}\"",
+        engine.to_string_lossy(),
+        socket.to_string_lossy()
+    );
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>PurePoint daemon (pu-engine), started at boot for the mesh hub</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <BootTrigger>
+      <Enabled>true</Enabled>
+    </BootTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>S4U</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{command}</Command>
+      <Arguments>{arguments}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        user = xml_escape(user),
+        command = xml_escape(&pu.to_string_lossy()),
+        arguments = xml_escape(&arguments),
+    )
+}
+
+/// The boot task (MESH-HEADLESS): registered with `schtasks /Create /XML`,
+/// which needs an elevated prompt once.
+#[cfg(windows)]
+pub(crate) mod task {
+    use std::path::{Path, PathBuf};
+
+    use super::{TASK_NAME, run};
+    use crate::error::CliError;
+
+    fn query() -> Option<std::process::Output> {
+        pu_core::process::command("schtasks")
+            .args(["/Query", "/TN", TASK_NAME, "/FO", "LIST"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()
+    }
+
+    pub(crate) fn exists() -> bool {
+        query().is_some_and(|out| out.status.success())
+    }
+
+    pub(crate) fn state() -> String {
+        let Some(out) = query().filter(|out| out.status.success()) else {
+            return "not registered".into();
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Status:").map(str::trim))
+            .map(|status| format!("registered, {}", status.to_lowercase()))
+            .unwrap_or_else(|| "registered".into())
+    }
+
+    /// The domain and name of the user logged on to this window station's
+    /// session: the task runs as them.
+    fn session_user() -> Result<(String, String), CliError> {
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_INFO_CLASS, WTSDomainName,
+            WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
+        };
+        fn query(class: WTS_INFO_CLASS) -> Option<String> {
+            let mut buffer: *mut u16 = std::ptr::null_mut();
+            let mut bytes = 0u32;
+            // SAFETY: the out pointers are valid; the buffer is freed below.
+            let ok = unsafe {
+                WTSQuerySessionInformationW(
+                    WTS_CURRENT_SERVER_HANDLE,
+                    WTS_CURRENT_SESSION,
+                    class,
+                    &mut buffer,
+                    &mut bytes,
+                )
+            };
+            if ok == 0 || buffer.is_null() {
+                return None;
+            }
+            let len = (bytes as usize / 2).saturating_sub(1);
+            // SAFETY: the API returned `bytes` bytes of UTF-16, NUL included.
+            let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(buffer, len) });
+            // SAFETY: allocated by WTSQuerySessionInformationW.
+            unsafe { WTSFreeMemory(buffer.cast()) };
+            Some(text.trim_end_matches('\0').to_string())
+        }
+        match (query(WTSDomainName), query(WTSUserName)) {
+            (Some(domain), Some(name)) if !name.is_empty() => Ok((domain, name)),
+            _ => Err(CliError::Other(
+                "can't tell who is logged on to this session: run this from the hub user's own desktop session".into(),
+            )),
+        }
+    }
+
+    /// The account this process runs as, from its token (not the
+    /// environment, which an elevated prompt for another account changes).
+    fn token_user() -> Result<(String, String), CliError> {
+        use windows_sys::Win32::Security::{LookupAccountSidW, SID_NAME_USE};
+        let sid = pu_core::win_security::current_user_sid()
+            .map_err(|e| CliError::Other(format!("can't read this process's user: {e}")))?;
+        let mut name = vec![0u16; 256];
+        let mut domain = vec![0u16; 256];
+        let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+        let mut kind: SID_NAME_USE = 0;
+        // SAFETY: the buffers hold the lengths passed; the SID outlives the call.
+        let ok = unsafe {
+            LookupAccountSidW(
+                std::ptr::null(),
+                sid.as_psid(),
+                name.as_mut_ptr(),
+                &mut name_len,
+                domain.as_mut_ptr(),
+                &mut domain_len,
+                &mut kind,
+            )
+        };
+        if ok == 0 {
+            return Err(CliError::Other(format!(
+                "can't name this process's user: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok((
+            String::from_utf16_lossy(&domain[..domain_len as usize]),
+            String::from_utf16_lossy(&name[..name_len as usize]),
+        ))
+    }
+
+    /// Refuse when this (elevated) process runs as another account than
+    /// the session's user: the task would run as the wrong account.
+    pub(crate) fn refuse_other_user() -> Result<(), CliError> {
+        let (session_domain, session_name) = session_user()?;
+        let (token_domain, token_name) = token_user()?;
+        if !session_name.eq_ignore_ascii_case(&token_name)
+            || !session_domain.eq_ignore_ascii_case(&token_domain)
+        {
+            return Err(CliError::Other(format!(
+                "this prompt runs as {token_domain}\\{token_name}, but {session_domain}\\{session_name} is logged on: run it elevated as {session_name} itself (an administrator account), so the hub runs as that user"
+            )));
+        }
+        Ok(())
+    }
+
+    fn user() -> Result<String, CliError> {
+        let (domain, name) = session_user()?;
+        Ok(if domain.is_empty() {
+            name
+        } else {
+            format!("{domain}\\{name}")
+        })
+    }
+
+    pub(crate) fn install(
+        engine: &Path,
+        socket: &Path,
+        now: bool,
+    ) -> Result<Vec<String>, CliError> {
+        let pu = std::env::current_exe()
+            .and_then(|exe| pu_core::canon::canonicalize(&exe))
+            .map_err(|e| CliError::Other(format!("can't find pu itself: {e}")))?;
+        let xml = super::task_xml(&strip(&pu), &strip(engine), &strip(socket), &user()?);
+        let file = std::env::temp_dir().join(format!("pu-engine-task-{}.xml", std::process::id()));
+        // schtasks reads the XML as UTF-16 with a byte-order mark.
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&file, bytes)?;
+        let path = file.to_string_lossy().into_owned();
+        let created = run(
+            "schtasks",
+            &["/Create", "/TN", TASK_NAME, "/XML", &path, "/F"],
+        );
+        let _ = std::fs::remove_file(&file);
+        created.map_err(|e| {
+            CliError::Other(format!(
+                "{e}\nregistering a task that starts at boot needs an elevated prompt once: run this again from a terminal opened with Run as administrator"
+            ))
+        })?;
+        if now {
+            run("schtasks", &["/Run", "/TN", TASK_NAME])?;
+        }
+        Ok(vec![format!("registered the scheduled task {TASK_NAME:?}")])
+    }
+
+    pub(crate) fn delete() -> Result<bool, CliError> {
+        if !exists() {
+            return Ok(false);
+        }
+        let _ = run("schtasks", &["/End", "/TN", TASK_NAME]);
+        run("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"])?;
+        Ok(true)
+    }
+
+    /// Without the `\\?\` prefix `canonicalize` adds.
+    fn strip(path: &Path) -> PathBuf {
+        let text = path.to_string_lossy();
+        match text.strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+            _ => path.to_path_buf(),
+        }
+    }
 }
 
 /// The `HKCU\...\CurrentVersion\Run` value that starts the daemon at logon.
@@ -680,6 +1060,16 @@ pub(crate) mod run_key {
 mod tests {
     use super::*;
 
+    /// Review of MESH-HEADLESS: a headless install as root or through sudo
+    /// is refused; as the user itself it goes ahead.
+    #[test]
+    fn given_root_or_sudo_should_refuse_a_headless_install() {
+        assert!(unix_refusal(0, false).is_some_and(|why| why.contains("root")));
+        assert!(unix_refusal(0, true).is_some_and(|why| why.contains("root")));
+        assert!(unix_refusal(501, true).is_some_and(|why| why.contains("sudo")));
+        assert_eq!(unix_refusal(501, false), None);
+    }
+
     #[test]
     fn given_paths_with_specials_should_quote_systemd_unit() {
         let unit = systemd_unit(
@@ -700,6 +1090,25 @@ mod tests {
         assert!(unit.contains("Restart=on-failure\n"));
         assert!(unit.contains("KillMode=mixed\n"));
         assert!(unit.contains("WantedBy=default.target\n"));
+    }
+
+    #[test]
+    fn given_paths_should_render_a_boot_task_that_supervises_the_engine_as_the_user() {
+        let xml = task_xml(
+            Path::new(r"C:\Users\a&b\.pu\bin\pu.exe"),
+            Path::new(r"C:\Users\a&b\.pu\bin\pu-engine.exe"),
+            Path::new(r"C:\Users\a&b\.pu\daemon.sock"),
+            r"HOST\a&b",
+        );
+        assert!(xml.contains("<BootTrigger>"), "{xml}");
+        assert!(xml.contains("<LogonType>S4U</LogonType>"));
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(xml.contains("<UserId>HOST\\a&amp;b</UserId>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains(r"<Command>C:\Users\a&amp;b\.pu\bin\pu.exe</Command>"));
+        assert!(xml.contains(
+            r#"<Arguments>daemon supervise --engine &quot;C:\Users\a&amp;b\.pu\bin\pu-engine.exe&quot; --socket &quot;C:\Users\a&amp;b\.pu\daemon.sock&quot;</Arguments>"#
+        ));
     }
 
     #[test]
