@@ -65,6 +65,7 @@ relaunch. If recovery already ran, you're done.
 - iPhones and iPads reach computers only as mesh devices, over their own encrypted device session, directly or through the hub, with no Tailscale and no pairing code. Point Guard chat, push, workspaces, conversations, the browser, agents and terminals all go over that session, and the iPad drives agents and terminals the same way as the iPhone. Each computer serves at most 16 devices at once, 4 sessions per device and 32 requests in flight per device, and limits how fast new devices can ask to join.
 - Only a **trusted** SSH machine gets its daemon forwarded as is: trust one with `pu machine trust <name>`, or the **Trusted SSH** switch in Settings › Devices. Any other SSH machine is reached only once it is in your mesh, and is refused with `NOT_ENROLLED` until then.
 - On Windows, the mesh's root key is sealed for this computer (machine-scoped DPAPI) in a file only you and the system can read, so a hub started at boot with nobody signed in can still approve joins. A root key sealed by an earlier version is resealed the first time it is opened.
+- The daemon protocol stays at version 24, but mesh policies and the mesh status stream changed: update the app, CLI and daemon together on every computer in your mesh.
 
 ### Removed
 
