@@ -41,11 +41,14 @@ test("the bridge parks connections at the daemon's hand-off socket, replaces one
   });
   let handoff;
   try {
-    // Nothing listens yet: the bridge keeps trying.
+    // Nothing listens yet: the bridge keeps trying, and a connection still
+    // trying isn't parked (its first tries are in flight now).
+    assert.equal(served.parked(), 0);
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(served.parked(), 0);
     handoff = await fakeHandoff(dir);
     await until(() => handoff.parked.length === 2);
+    await until(() => served.parked() === 2);
     const { ws, next } = await deviceSocket(handoff);
     assert.equal((await next()).type, "device_hello");
     await until(() => handoff.parked.length === 2);
