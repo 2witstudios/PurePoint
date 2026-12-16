@@ -764,6 +764,39 @@ fn given_a_redial_should_reach_only_the_join_its_hint_names() {
     assert!(!a.engine.mesh_enrolment().offered(now(), Some(&other)));
 }
 
+/// #585 review: the same request enrolled again with a new invite is
+/// redialled by that invite's hint, in the store and as the edge offers it
+/// (it kept the first one's, so the device could not redial for a day).
+#[test]
+fn given_a_reenrolment_with_a_new_invite_should_be_redialled_by_its_hint() {
+    let a = MeshComputer::create();
+    let request = device(&TestKey::new());
+    let first = pu_core::mesh::invite::new_token();
+    invited(&a, &first);
+    assert_eq!(reason(&a, Some(&first), &request), None);
+    let second = pu_core::mesh::invite::new_token();
+    let hint = pu_core::mesh::invite::redial_hint(&second).unwrap();
+    invited(&a, &second);
+    assert_eq!(reason(&a, Some(&second), &request), None);
+
+    let held = a
+        .store
+        .pending_get(&request.request.member_id, now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some(hint.as_str()));
+    let redial = |hint: Option<&str>| {
+        admit(&a.engine, None, hint, &json(&request))
+            .err()
+            .map(|(_, reason)| reason)
+    };
+    assert_eq!(redial(Some(&hint)), None);
+    // After a daemon start too (the store's hint).
+    a.engine.mesh_enrolment().set_held([]);
+    sweep(&a.engine);
+    assert!(a.engine.mesh_enrolment().offered(now(), Some(&hint)));
+}
+
 /// #578 code review 2: one decision of a join at a time on an admin.
 #[test]
 fn given_a_join_being_decided_should_refuse_a_second_decision() {

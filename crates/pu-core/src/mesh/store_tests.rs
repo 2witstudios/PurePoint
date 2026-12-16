@@ -876,10 +876,10 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
     let t = now();
     let phone = computer().device_request("phone");
     let entry = pending_for(&phone, "m-holder", t);
-    assert_eq!(store.pending_add(&entry, t).unwrap(), Ok(()));
+    assert_eq!(store.pending_add(&entry, t).unwrap(), Ok(entry.clone()));
     assert_eq!(
         store.pending_add(&entry, t).unwrap(),
-        Ok(()),
+        Ok(entry.clone()),
         "the same again"
     );
     let mut other = entry.clone();
@@ -893,7 +893,8 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
         assert_eq!(
             store
                 .pending_add(&pending_for(&device, "m-holder", t), t)
-                .unwrap(),
+                .unwrap()
+                .map(|_| ()),
             Ok(())
         );
     }
@@ -926,7 +927,8 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
     assert_eq!(
         store
             .pending_add(&pending_for(&extra, "m-holder", t), t)
-            .unwrap(),
+            .unwrap()
+            .map(|_| ()),
         Ok(())
     );
 
@@ -1115,4 +1117,35 @@ fn given_an_undelivered_approval_should_withdraw_it() {
             .is_ok(),
         "it may be approved again"
     );
+}
+
+/// #585 review: the same request again with a new invite's token keeps the
+/// join as held (its expiry) and takes that invite's redial hint; again with
+/// no token (a redial) keeps the hint it has.
+#[test]
+fn given_the_same_request_with_a_new_token_should_take_its_redial_hint() {
+    let (_admin, member, _) = mesh();
+    let store = &member.store;
+    let t = now();
+    let phone = computer().device_request("phone");
+    let mut first = pending_for(&phone, "m-holder", t);
+    first.redial_hint = Some("first".into());
+    store.pending_add(&first, t).unwrap().unwrap();
+
+    let mut again = pending_for(&phone, "m-holder", t + 60);
+    again.redial_hint = Some("second".into());
+    let held = store.pending_add(&again, t + 60).unwrap().unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some("second"));
+    assert_eq!(held.expires_at, first.expires_at, "held as it was");
+    let stored = store
+        .pending_get(&first.member_id, t + 60)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.redial_hint.as_deref(), Some("second"));
+
+    let mut redial = pending_for(&phone, "m-holder", t + 120);
+    redial.redial_hint = None;
+    let held = store.pending_add(&redial, t + 120).unwrap().unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some("second"));
+    assert_eq!(held.expires_at, first.expires_at);
 }

@@ -688,16 +688,17 @@ fn admit(
     // What its redial will name it by (ruling 32).
     entry.redial_hint = token.and_then(pu_core::mesh::invite::redial_hint);
     match store.pending_add(&entry, now) {
-        Ok(Ok(())) => {
-            // Offered for its redial from now on (ruling 22).
+        Ok(Ok(held)) => {
+            // Offered for its redial from now on (ruling 22), as the store
+            // holds it: a re-enrolment's new hint, a redial's kept one.
             engine.mesh_enrolment().hold(
-                &entry.member_id,
-                entry.expires_at,
-                entry.redial_hint.as_deref(),
+                &held.member_id,
+                held.expires_at,
+                held.redial_hint.as_deref(),
             );
             // A new join for `SubscribeMesh` (ruling 31).
             engine.mesh_pending_changed();
-            Ok(entry)
+            Ok(held)
         }
         Ok(Err(PendingRefusal::Full)) => refused(&member, Reason::Full),
         Ok(Err(PendingRefusal::Different)) => refused(&member, Reason::Member),

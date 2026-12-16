@@ -562,10 +562,14 @@ impl Engine {
 
     /// Whether the edge offers `pu-device/1`, and why not (ruling 26).
     pub(crate) fn mesh_device_access(&self) -> pu_core::protocol::MeshDeviceAccess {
-        let available = self.mesh_bridge.available();
+        let offered = self.mesh_bridge.serves_devices();
         pu_core::protocol::MeshDeviceAccess {
-            offered: available.is_ok(),
-            reason: available.err(),
+            offered,
+            reason: if offered {
+                None
+            } else {
+                self.mesh_bridge.available().err()
+            },
             sessions: u32::try_from(self.mesh_device_sessions.count()).unwrap_or(u32::MAX),
         }
     }

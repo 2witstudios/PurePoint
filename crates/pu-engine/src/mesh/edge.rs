@@ -1105,14 +1105,15 @@ async fn serve_tls<S>(
         super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot), hint).await;
         return;
     }
-    // `pu-device/1` alone, with the bridge able to run here (ruling 26),
+    // `pu-device/1` alone, with a bridge to serve it (ruling 26: one parked
+    // at `device.sock`, such as the app's, or one this daemon can run),
     // takes the device configuration, whose verifier takes only a device
-    // certificate (ruling 21). Without the bridge the member configuration
+    // certificate (ruling 21). With neither, the member configuration
     // answers `no_application_protocol`, as for any ALPN it doesn't offer.
     let config = {
         let hello = start.client_hello();
         let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
-        if offered == [super::ALPN_DEVICE] && engine.mesh_bridge().available().is_ok() {
+        if offered == [super::ALPN_DEVICE] && engine.mesh_bridge().serves_devices() {
             device
         } else {
             config

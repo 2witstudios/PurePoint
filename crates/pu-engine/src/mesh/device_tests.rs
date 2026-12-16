@@ -268,6 +268,41 @@ async fn given_no_bridge_should_refuse_pu_device_with_no_application_protocol() 
     assert_eq!(access.reason.as_deref(), Some("no bridge runtime here"));
 }
 
+/// #585 review: a daemon that can't run a bridge itself (one `pu` started
+/// from `~/.pu/bin`) still serves devices while another bridge (the app's)
+/// waits parked at its hand-off socket: the device's session goes to it.
+#[tokio::test]
+async fn given_another_bridge_parked_should_offer_pu_device_without_one_of_its_own() {
+    let a = MeshComputer::create();
+    a.engine
+        .mesh_bridge()
+        .set_for_test(Err("no bridge runtime here".into()));
+    let (_listener, address) = listen(&a).await;
+    let mut lines = stub_bridge(&a);
+    for _ in 0..500 {
+        if a.engine.mesh_bridge().parked() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(a.engine.mesh_device_access().offered);
+    let device = device_of(&a, "phone");
+
+    let mut tls = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    tls.write_all(b"get /v1").await.unwrap();
+    let mut echoed = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut echoed))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(&echoed, b"GET /V1");
+    let line = lines.recv().await.unwrap();
+    assert_eq!(line["member_id"], device.member_id.as_str());
+}
+
 /// C45: an admitted device's stream goes to the bridge after the daemon's
 /// `device_session` line, both ways, and the session is open for binding
 /// while it lasts.

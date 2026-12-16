@@ -359,10 +359,16 @@ impl Bridge {
         }
     }
 
-    /// Connections parked now (tests).
-    #[cfg(test)]
+    /// Connections parked now: a bridge (this daemon's, the app's or `pu
+    /// phone`'s) is waiting for device sessions.
     pub fn parked(&self) -> usize {
         self.parked.lock().len()
+    }
+
+    /// Whether a device session can be served here: a bridge parked now,
+    /// or one this daemon can run (ruling 26).
+    pub fn serves_devices(&self) -> bool {
+        self.parked() > 0 || self.available().is_ok()
     }
 
     /// A device session found no bridge connection parked: start this
