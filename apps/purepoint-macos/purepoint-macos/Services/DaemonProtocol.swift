@@ -186,6 +186,8 @@ nonisolated enum DaemonRequest: Encodable {
     case subscribeMesh
     /// What this computer may call on `member` by the signed policy (C43): a hint for greying.
     case meshEffectiveGrants(member: String)
+    /// Where the project at `projectRoot` (a local checkout) can have worktrees (MESH-PLACE).
+    case projectLocations(projectRoot: String)
     /// On an admin: add a grant and re-sign the policy (C42).
     case meshGrant(MeshGrants.Grant)
     /// On an admin: revoke a member and re-sign the policy (C20).
@@ -404,6 +406,9 @@ nonisolated enum DaemonRequest: Encodable {
         case .meshEffectiveGrants(let member):
             try container.encode("mesh_effective_grants", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
+        case .projectLocations(let projectRoot):
+            try container.encode("project_locations", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
         case .meshGrant(let grant):
             try container.encode("mesh_grant", forKey: .key("type"))
             try container.encode(grant, forKey: .key("grant"))
@@ -905,6 +910,8 @@ nonisolated enum DaemonResponse: Decodable {
     /// A `fetchBase` worktree whose base could not be fetched (C6): nothing was created.
     /// `localTip` is the local base's commit, offered as the explicit "Use local <base>" choice.
     case worktreeFetchFailed(WorktreeFetchFailure)
+    /// Where a project's worktrees can go (MESH-PLACE).
+    case projectLocations(ProjectLocationsReport)
     case deleteWorktreeResult(worktreeId: String, killedAgents: [String], error: String?)
     case templateList(templates: [TemplateInfo])
     case templateDetail(
@@ -1048,6 +1055,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .createWorktreeResult(worktreeId: p.worktreeId)
         case "worktree_fetch_failed":
             self = .worktreeFetchFailed(try WorktreeFetchFailure(from: decoder))
+        case "project_locations":
+            self = .projectLocations(try ProjectLocationsReport(from: decoder))
         case "delete_worktree_result":
             let p = try DeleteWorktreeResultPayload(from: decoder)
             self = .deleteWorktreeResult(worktreeId: p.worktreeId, killedAgents: p.killedAgents, error: p.error)

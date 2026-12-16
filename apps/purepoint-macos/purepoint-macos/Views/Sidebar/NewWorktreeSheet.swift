@@ -26,6 +26,13 @@ struct NewWorktreeSheet: View {
                 .disabled(model.isCreating)
             }
 
+            if let warning = model.selected?.warning {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("newWorktreeLocationWarning")
+            }
+
             if let error = model.errorMessage {
                 Text(error).font(.system(size: 11)).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)

@@ -47,10 +47,10 @@ private func checkout(_ root: String, machine: UUID? = nil, identity: ProjectIde
 @MainActor
 private func machine(
     _ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState],
-    protocol version: Int? = DaemonProtocol.projectPlacementProtocol
+    protocol version: Int? = DaemonProtocol.projectPlacementProtocol, meshMemberId: String? = nil
 ) -> MachineState {
     let machine = MachineState(
-        machine: Machine(name: name, sshHost: name), appState: nil, registry: nil,
+        machine: Machine(name: name, sshHost: name, meshMemberId: meshMemberId), appState: nil, registry: nil,
         snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)
@@ -94,6 +94,8 @@ struct LocationPickerTests {
         app.projects = projects
         app.machines = machines
         app.noteLocalDaemonProtocol(localProtocol)
+        // Never the real local daemon; a test that wants a report sets its own.
+        app.projectLocationsForTesting = { _ in nil }
         return app
     }
 
@@ -389,5 +391,69 @@ struct LocationPickerTests {
             fetches.append(fetch)
         }
         #expect(fetches.first?.fetchBase == false)
+    }
+
+    // MARK: - ProjectLocations (MESH-PLACE)
+
+    private static let locationsFixture = """
+        {"type":"project_locations","project_root":"/Users/me/notes","project_id":"p-abcdefghijklmnop",\
+        "default_location":"local","locations":[\
+        {"key":"local","name":"local","state":"self","checkout":"/Users/me/notes","can_spawn":true,"tcc_protected":false},\
+        {"key":"m-attic","name":"attic","state":"unreachable","can_spawn":true,"tcc_protected":false},\
+        {"key":"m-lab","name":"lab","state":"ok","checkout":"/srv/notes","can_spawn":false,"tcc_protected":false},\
+        {"key":"m-mac","name":"mac","state":"ok","checkout":"/Users/me/Desktop/notes","can_spawn":true,"tcc_protected":true}]}
+        """
+
+    private func locationsReport() throws -> ProjectLocationsReport {
+        guard case .projectLocations(let report) = try decode(Self.locationsFixture) else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        return report
+    }
+
+    @Test func givenProjectLocationsShouldEncodeTheRequestAndDecodeTheReport() throws {
+        #expect(
+            try json(DaemonRequest.projectLocations(projectRoot: "/Users/me/notes"))
+                == json(#"{"type":"project_locations","project_root":"/Users/me/notes"}"#))
+        let report = try locationsReport()
+        #expect(report.locations.map(\.key) == ["local", "m-attic", "m-lab", "m-mac"])
+        #expect(report.locations.map(\.canSpawn) == [true, true, false, true])
+        #expect(report.locations.map(\.tccProtected) == [false, false, false, true])
+    }
+
+    @Test func givenAReportShouldDisableByStateAndSpawnGrantAndWarnOnAProtectedFolder() throws {
+        let report = try locationsReport()
+        let options = ["local", "attic", "lab", "mac", "studio"].map { name in
+            WorktreeLocationOption(locationId: name, name: name, checkoutId: name, unavailableReason: nil)
+        }
+        let key: (String) -> String? = { $0 == "local" ? "local" : $0 == "studio" ? nil : "m-\($0)" }
+        let worktree = WorktreeLocationPicker.applying(report, to: options, forSpawn: false, reportKey: key)
+        #expect(worktree.map(\.unavailableReason) == [nil, "Can't reach attic", nil, nil, nil])
+        let agent = WorktreeLocationPicker.applying(report, to: options, forSpawn: true, reportKey: key)
+        #expect(agent[2].unavailableReason == "This computer isn't allowed to start agents on lab")
+        #expect(agent[3].isEnabled)
+        #expect(agent[3].warning?.contains("a folder macOS protects") == true)
+        #expect(agent.filter { $0.warning != nil }.map(\.name) == ["mac"])
+        #expect(agent[4] == options[4])
+    }
+
+    @Test func givenTheSheetOpenShouldLayTheLocalDaemonsReportOverItsOptions() async throws {
+        let local = checkout("/Users/me/notes", identity: notes)
+        let attic = machine(
+            "attic", projects: [checkout("/home/me/notes", machine: UUID(), identity: notes)], meshMemberId: "m-attic")
+        let app = app([local], machines: [attic])
+        var asked: [String] = []
+        let report = try locationsReport()
+        app.projectLocationsForTesting = { root in
+            asked.append(root)
+            return report
+        }
+        #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
+        let model = try #require(app.newWorktree)
+        let selected = model.selectedId
+        for _ in 0..<50 where model.options.allSatisfy(\.isEnabled) { await Task.yield() }
+        #expect(asked == ["/Users/me/notes"])
+        #expect(model.options.map(\.unavailableReason) == [nil, "Can't reach attic"])
+        #expect(model.selectedId == selected)
     }
 }

@@ -103,6 +103,8 @@ final class AppState {
     /// daemon. Tests set it to see what an admin action sends, and count the roster re-reads. It
     /// answers the reply line, nil when the daemon didn't answer.
     @ObservationIgnored var meshAdminSendForTesting: (@MainActor (DaemonRequest) async -> Data?)?
+    /// Answers `ProjectLocations` in place of the local daemon, in tests.
+    @ObservationIgnored var projectLocationsForTesting: (@MainActor (String) async -> ProjectLocationsReport?)?
     @ObservationIgnored var meshAdminRefreshesForTesting = 0
     var showSettings = false
     /// The section Settings shows next; set by `openSettings(_:)`, cleared once shown.
@@ -989,10 +991,40 @@ final class AppState {
         let options = WorktreeLocationPicker.options(for: group, speaksProjectPlacement: speaksProjectPlacement)
         let choice = WorktreeLocationPicker.defaultOption(
             options, stored: lastLocations.location(projectId: group.id), pinnedCheckout: checkout.projectId)
-        newWorktree = NewWorktreeModel(
+        let model = NewWorktreeModel(
             projectId: group.id, projectName: group.name, kind: kind, options: options, showsPicker: true,
             selectedId: choice?.id)
+        newWorktree = model
+        if let local = group.checkouts.first(where: { $0.location.isLocal }) {
+            let root = local.project.projectRoot
+            Task { [weak self, weak model] in
+                guard let self, let report = await self.projectLocations(projectRoot: root), let model else { return }
+                model.update(WorktreeLocationPicker.applying(
+                    report, to: model.options, forSpawn: model.forSpawn, reportKey: self.locationReportKey))
+            }
+        }
         return true
+    }
+
+    /// This computer's daemon's `ProjectLocations` for a local checkout (MESH-PLACE); nil when it
+    /// can't say (the iPad has no local daemon).
+    private func projectLocations(projectRoot: String) async -> ProjectLocationsReport? {
+        if let answer = projectLocationsForTesting { return await answer(projectRoot) }
+        #if os(macOS)
+        guard let line = try? await DaemonEndpoint.local.makeClient().sendRaw(.projectLocations(projectRoot: projectRoot)),
+            case .projectLocations(let report) = DaemonClient.parse(line)
+        else { return nil }
+        return report
+        #else
+        return nil
+        #endif
+    }
+
+    /// A picker location's key in `ProjectLocations`: `local`, or the mesh computer's member ID
+    /// (nil for an SSH computer, which the report doesn't name).
+    func locationReportKey(_ locationId: String) -> String? {
+        if locationId == LastLocationStore.localValue { return locationId }
+        return machines.first { $0.machine.id.uuidString == locationId }?.machine.meshMemberId
     }
 
     /// A worktree created with no picker whose base could not be fetched: the sheet opens on
