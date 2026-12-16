@@ -1076,7 +1076,7 @@ final class AppState {
     /// A picker location's key in `ProjectLocations`: `local`, or the mesh computer's member ID
     /// (nil for an SSH computer, which the report doesn't name).
     func locationReportKey(_ locationId: String) -> String? {
-        if locationId == LastLocationStore.localValue { return locationId }
+        if locationId == ProjectSettings.localValue { return locationId }
         return machines.first { $0.machine.id.uuidString == locationId }?.machine.meshMemberId
     }
 
