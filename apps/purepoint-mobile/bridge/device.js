@@ -23,7 +23,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import { WebSocketServer, WebSocket } from "ws";
-import { daemonRequest, deviceDaemons } from "./daemon.js";
+import { daemonRequest, daemonRequests, deviceDaemons } from "./daemon.js";
 import { chatAllowed, chatLevel, clientRequests } from "./client.js";
 import { probeHome } from "./machine-home.js";
 import { terminalConnection } from "./terminals.js";
@@ -45,10 +45,18 @@ export const DEVICE_FEATURES = Object.freeze([
   "conversations",
   "push",
   "policy",
+  "presence",
 ]);
 const SESSION_LINE_LIMIT = 4096;
 /** Connections this bridge keeps parked at the daemon for sessions. */
 const PARKED = 2;
+/** The daemon's answers to a grant check that mean "not granted". */
+const REFUSED = new Set([
+  "not_granted",
+  "REVOKED",
+  "CERT_EXPIRED",
+  "NOT_IN_MESH",
+]);
 /** This computer's machine ID on a device session (`deviceDaemons`). */
 const LOCAL = "local";
 
@@ -126,28 +134,39 @@ function readSessionLine(socket, onSession) {
  * `point_guard` at the level its terminals and management give (reading
  * with View, sending with Control and management); and this computer's
  * Home by `machine_home`, fenced to the Home's scope as the daemon reports
- * it. A refusal or an unreachable daemon is no grant.
+ * it. A refusal is no grant; a daemon that can't answer (busy, gone, timed
+ * out) fails the request instead, so a passing hiccup never reads as a
+ * grant taken away (and never as one given).
  */
 export async function deviceGrants(target) {
-  const granted = async (op) => {
-    try {
-      const reply = await daemonRequest(target, {
-        type: "check_grant",
-        op,
-        any_project: true,
+  const ops = [
+    "input",
+    "attach",
+    "create_worktree",
+    "point_guard",
+    "machine_home",
+  ];
+  let frames;
+  try {
+    frames = await daemonRequests(
+      target,
+      ops.map((op) => ({ type: "check_grant", op, any_project: true })),
+    );
+  } catch (error) {
+    // The session ended (its bind refused): nothing is granted.
+    if (REFUSED.has(error?.daemonCode)) frames = ops.map(() => ({}));
+    else throw error;
+  }
+  const [input, attach, manage, pointGuard, home] = frames.map((frame) => {
+    if (frame.type === "ok") return true;
+    if (frame.type === "error" && !REFUSED.has(frame.code))
+      // Busy or failing, not refused: this request fails, and the grants
+      // the device holds stay as they were.
+      throw Object.assign(new Error(frame.message ?? "Daemon error"), {
+        daemonCode: frame.code,
       });
-      return reply.type === "ok";
-    } catch {
-      return false;
-    }
-  };
-  const [input, attach, manage, pointGuard, home] = await Promise.all([
-    granted("input"),
-    granted("attach"),
-    granted("create_worktree"),
-    granted("point_guard"),
-    granted("machine_home"),
-  ]);
+    return false;
+  });
   const permission = attach ? (input ? "control" : "view") : "off";
   let homes = {};
   if (home)
@@ -177,6 +196,19 @@ export async function devicePolicy(target) {
   if (reply.type !== "mesh_policy_result" || !reply.envelope)
     throw new Error("Invalid daemon reply");
   return { envelope: reply.envelope, version: reply.version };
+}
+
+/**
+ * Who the hub reports online and where (C36), asked of the daemon on a
+ * connection bound to the device's session: the device's direct candidates
+ * for every computer (C47), filtered on the device by the LANP rule. Any
+ * grant may ask; with no hub link the daemon's `HUB_UNREACHABLE` comes back.
+ */
+export async function devicePresence(target) {
+  const reply = await daemonRequest(target, { type: "mesh_presence" });
+  if (reply.type !== "mesh_presence_result" || !Array.isArray(reply.members))
+    throw new Error("Invalid daemon reply");
+  return { hub: reply.hub, members: reply.members };
 }
 
 function reject(socket, code) {
@@ -314,6 +346,7 @@ export async function serveDevice({
           throw new Error("Request version and ID required");
         let data;
         if (r.op === "policy_get") data = await devicePolicy(bound);
+        else if (r.op === "mesh.presence") data = await devicePresence(bound);
         else {
           await refresh();
           data = await handle(r, id);

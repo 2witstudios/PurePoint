@@ -52,7 +52,10 @@ const ENVELOPE = Object.freeze({
  * `mesh_policy_get` whatever the grants (an error when `policy` is false).
  * Records every connection's lines.
  */
-async function fakeDaemon(dir, { grants = CONTROL, policy = true } = {}) {
+async function fakeDaemon(
+  dir,
+  { grants = CONTROL, policy = true, busy = { value: false } } = {},
+) {
   const socket = path.join(dir, "daemon.sock");
   const connections = [];
   const server = net.createServer((conn) => {
@@ -83,6 +86,12 @@ async function fakeDaemon(dir, { grants = CONTROL, policy = true } = {}) {
                 message: "this device session is not open",
               };
         } else if (!bound) reply = refused;
+        else if (request.type === "mesh_presence")
+          reply = {
+            type: "mesh_presence_result",
+            hub: "m-hub",
+            members: [{ member_id: "m-this", addresses: ["10.0.0.5:47950"] }],
+          };
         else if (request.type === "mesh_policy_get")
           reply = policy
             ? {
@@ -96,6 +105,8 @@ async function fakeDaemon(dir, { grants = CONTROL, policy = true } = {}) {
                 code: "MESH",
                 message: "this computer has no mesh policy",
               };
+        else if (request.type === "check_grant" && busy.value)
+          reply = { type: "error", code: "PEER_BUSY", message: "busy" };
         else if (request.type === "check_grant")
           reply =
             request.any_project === true && grants.includes(request.op)
@@ -298,6 +309,7 @@ test("a device gets device_hello first, and its requests reach the daemon bound 
         "conversations",
         "push",
         "policy",
+        "presence",
       ],
       member_id: "d-phone",
       mesh_id: "x-mesh",
@@ -452,7 +464,7 @@ test("what a device may do comes from its grants: View watches but never claims 
   }
 });
 
-test("a device's grants are asked on a bound connection, for any project, and an unreachable daemon grants nothing", async () => {
+test("a device's grants are asked on one bound connection, for any project; an ended session grants nothing and an unreachable daemon fails the ask", async () => {
   const dir = tempDir();
   const daemon = await fakeDaemon(dir, { grants: CONTROL });
   try {
@@ -460,15 +472,20 @@ test("a device's grants are asked on a bound connection, for any project, and an
       await deviceGrants({ path: daemon.socket, bind: SESSION }),
       { permission: "control", management: false, chat: "off", homes: {} },
     );
-    for (const lines of daemon.connections)
-      assert.equal(lines[0].type, "bind_device_session");
+    assert.equal(daemon.connections.length, 1, "one connection for them all");
+    assert.equal(daemon.connections[0][0].type, "bind_device_session");
+    assert.deepEqual(
+      daemon.connections[0].slice(1).map((l) => [l.type, l.op, l.any_project]),
+      ["input", "attach", "create_worktree", "point_guard", "machine_home"].map(
+        (op) => ["check_grant", op, true],
+      ),
+    );
     assert.deepEqual(
       await deviceGrants({ path: daemon.socket, bind: "f".repeat(32) }),
       { permission: "off", management: false, chat: "off", homes: {} },
     );
-    assert.deepEqual(
-      await deviceGrants({ path: path.join(dir, "none.sock"), bind: SESSION }),
-      { permission: "off", management: false, chat: "off", homes: {} },
+    await assert.rejects(
+      deviceGrants({ path: path.join(dir, "none.sock"), bind: SESSION }),
     );
   } finally {
     await daemon.close();
@@ -664,5 +681,54 @@ test("a device's machine_home grant opens this computer's Home at the scope the 
   } finally {
     await daemon.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a device reads the hub's presence over its session, whatever its grants, for its routes to every computer", async () => {
+  const b = await bridge(tempDir(), { grants: [] });
+  try {
+    const { ws, next, request } = await deviceSocket(b.handoff);
+    await next();
+    const reply = await request("mesh.presence");
+    assert.deepEqual(reply.data, {
+      hub: "m-hub",
+      members: [{ member_id: "m-this", addresses: ["10.0.0.5:47950"] }],
+    });
+    assert.ok(
+      b.daemon.connections.some(
+        (lines) =>
+          lines[0].session === SESSION &&
+          lines.some((l) => l.type === "mesh_presence"),
+      ),
+      "asked bound",
+    );
+    ws.close();
+  } finally {
+    await b.close();
+  }
+});
+
+test("a busy daemon fails that request with its code and leaves the device's grants as they were", async () => {
+  const busy = { value: false };
+  const b = await bridge(tempDir(), { busy });
+  try {
+    const { ws, next, request } = await deviceSocket(b.handoff);
+    await next();
+    assert.equal((await request("permissions")).data.terminals, "control");
+    busy.value = true;
+    const failed = await request("permissions");
+    assert.equal(failed.ok, false);
+    assert.equal(failed.code, "PEER_BUSY");
+    const heard = [];
+    ws.on("message", (bytes) => heard.push(JSON.parse(bytes.toString())));
+    busy.value = false;
+    assert.equal((await request("permissions")).data.terminals, "control");
+    assert.ok(
+      !heard.some((f) => f.type === "permissions"),
+      "no permission change was announced",
+    );
+    ws.close();
+  } finally {
+    await b.close();
   }
 });

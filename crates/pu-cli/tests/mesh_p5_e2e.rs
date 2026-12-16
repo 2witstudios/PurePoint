@@ -1689,6 +1689,26 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         "{refreshed}"
     );
     assert_eq!(refreshed["data"]["version"], hello["policy_version"]);
+    // C47: the device's routes come from the hub's presence, read here.
+    assert!(
+        hello["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("presence")),
+        "{hello}"
+    );
+    ws.send(&request("m1", "mesh.presence", json!({}))).await;
+    let presence = ws.receipt("m1").await;
+    assert_eq!(presence["ok"], true, "{presence}");
+    assert_eq!(presence["data"]["hub"], h_id.as_str(), "{presence}");
+    assert!(
+        presence["data"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["member_id"] == a_id.as_str()),
+        "{presence}"
+    );
     ws.send(&request(
         "o1",
         "terminal.open",

@@ -116,8 +116,11 @@ pub(super) async fn serve(
                 project_id.as_deref(),
                 *any_project,
             )),
-            Some(Request::MeshPolicyGet) => {
-                Some(engine.handle_request(Request::MeshPolicyGet).await)
+            // The mesh's reads a device needs after joining: the signed
+            // policy, and who the hub reports online and where (its routes,
+            // C47). Neither changes anything.
+            Some(read @ (Request::MeshPolicyGet | Request::MeshPresence)) => {
+                Some(engine.handle_request(read.clone()).await)
             }
             _ => None,
         };

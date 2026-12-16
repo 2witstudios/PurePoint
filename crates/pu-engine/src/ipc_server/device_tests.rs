@@ -452,6 +452,19 @@ async fn given_a_bound_connection_should_answer_the_signed_policy() {
 
     let from_device = client.call(&Request::MeshPolicyGet).await;
     let from_local = engine.handle_request(Request::MeshPolicyGet).await;
+    // Presence (C47's routes) answers as it does locally: here there is no
+    // hub, so the same HUB_UNREACHABLE, not not_granted.
+    let presence = client.call(&Request::MeshPresence).await;
+    let local_presence = engine.handle_request(Request::MeshPresence).await;
+    assert_eq!(
+        serde_json::to_value(&presence).unwrap(),
+        serde_json::to_value(&local_presence).unwrap()
+    );
+    assert_eq!(
+        code(&presence),
+        Some(crate::engine_state::codes::HUB_UNREACHABLE),
+        "{presence:?}"
+    );
     let (_, from_peer, _) = super::principal_tests::dispatch_on(
         engine.clone(),
         mesh.peer("b", &["health"]),
