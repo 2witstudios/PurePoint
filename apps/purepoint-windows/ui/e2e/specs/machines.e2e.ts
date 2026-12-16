@@ -52,7 +52,7 @@ describe('Machines', () => {
     });
   });
 
-  it('given Add Machine, should save it in the shared registry and show it healthy', async () => {
+  it('given Add Machine, should save it untrusted, then show it healthy once trusted SSH is on', async () => {
     // The footer's Add computer opens the SSH form (LANP pairing is gone, C47).
     await $('button[aria-label="Add computer"]').click();
     const sheet = $('[data-testid="add-machine-sheet"]');
@@ -65,13 +65,37 @@ describe('Machines', () => {
     // The shared registry `pu machine` reads (pu-core's schema).
     const registry = JSON.parse(readFileSync(join(local.home, '.pu', 'machines.json'), 'utf8')) as {
       version: number;
-      machines: { id: string; name: string; ssh_host: string }[];
+      machines: { id: string; name: string; ssh_host: string; trusted?: boolean }[];
     };
     expect(registry.version).toBe(1);
-    expect(registry.machines.map((m) => [m.name, m.ssh_host])).toEqual([['local', 'fakehost']]);
+    expect(registry.machines.map((m) => [m.name, m.ssh_host, m.trusted ?? false])).toEqual([
+      ['local', 'fakehost', false],
+    ]);
+    const id = registry.machines[0]?.id ?? '';
 
+    // A new SSH machine is neither trusted nor a mesh computer, so the app doesn't relay to it.
     const row = machineRow('local');
     await expect(row).toBeDisplayed({ wait: 30_000 });
+    await expect(row).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('local (fakehost): Not in the mesh — '),
+      {
+        wait: 30_000,
+      },
+    );
+
+    // Settings › Devices › Trusted SSH (MESH-SSH, D-H5): the app relays to it over SSH.
+    await browser.keys(['Control', ',']);
+    const settings = $('[data-testid="settings-view"]');
+    await expect(settings).toBeDisplayed();
+    await $('[data-testid="settings-section-devices"]').click();
+    const trusted = $(`[data-testid="devices-trusted-${id}"] input[role="switch"]`);
+    await expect(trusted).toBeDisplayed({ wait: 15_000 });
+    await trusted.click();
+    await expect(trusted).toBeSelected({ wait: 15_000 });
+    await browser.keys('Escape');
+    await settings.waitForExist({ reverse: true });
+
     // Healthy: the relayed `health` answered with this app's protocol.
     await expect(row).toHaveAttribute('aria-label', 'local (fakehost): Connected', {
       wait: 60_000,

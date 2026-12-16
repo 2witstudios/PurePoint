@@ -266,10 +266,10 @@ struct ProjectGroupTests {
             ProjectCheckout(project: checkout("/b", identity: ProjectIdentity(projectId: "p-b")), location: .local(name: "Mac")),
             ProjectCheckout(project: checkout("/c", identity: ProjectIdentity(projectId: "p-c")), location: .local(name: "Mac")),
         ], order: ["p-a", "p-offline", "p-b", "p-c"])
-        #expect(ProjectGroupOrderStore.merged(["p-c", "p-a", "p-b"], into: ["p-a", "p-offline", "p-b", "p-c"], groups: groups)
+        #expect(ProjectGroupOrder.merged(["p-c", "p-a", "p-b"], into: ["p-a", "p-offline", "p-b", "p-c"], groups: groups)
             == ["p-c", "p-offline", "p-a", "p-b"])
         // A project saved under a legacy key takes that slot; one never saved goes last.
-        #expect(ProjectGroupOrderStore.merged(["p-b", "p-a", "p-new"], into: ["/a", "p-offline", "p-b"], groups: groups)
+        #expect(ProjectGroupOrder.merged(["p-b", "p-a", "p-new"], into: ["/a", "p-offline", "p-b"], groups: groups)
             == ["p-b", "p-offline", "p-a", "p-new"])
     }
 
@@ -617,24 +617,19 @@ struct ProjectGroupTests {
         #expect(ProjectGrouping.groups(checkouts, order: ["p-b"]).map(\.id) == ["p-b", "p-a", "/src/c"])
     }
 
-    @Test func givenAMoveShouldSaveTheOrderByProjectIDAndKeepHiddenProjectsInPlace() throws {
-        let suite = "pp-project-order-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(["p-hidden", "/src/a"], forKey: ProjectGroupOrderStore.storageKey)
-        let store = ProjectGroupOrderStore(defaults: defaults)
+    @Test func givenAMoveShouldWriteTheOrderByProjectIDAndKeepHiddenProjectsInPlace() {
+        // The saved order (the hub's project settings, MESH-PROJ.6) holds a hidden project and a's legacy key.
+        let saved = ["p-hidden", "/src/a"]
         let a = checkout("/src/a", identity: ProjectIdentity(projectId: "p-a", remoteKey: "h/a"))
         let b = checkout("/src/b", identity: ProjectIdentity(projectId: "p-b", remoteKey: "h/b"))
         let local = CheckoutLocation.local(name: "Mac")
-        let groups = ProjectGrouping.groups(
-            [a, b].map { ProjectCheckout(project: $0, location: local) }, order: store.order)
+        let groups = ProjectGrouping.groups([a, b].map { ProjectCheckout(project: $0, location: local) }, order: saved)
 
-        #expect(store.move("p-b", to: 0, in: groups))
         // The hidden project keeps its saved slot; the shown ones fill theirs in the new order.
-        #expect(store.order == ["p-hidden", "p-b", "p-a"])
-        #expect(ProjectGroupOrderStore(defaults: defaults).order == ["p-hidden", "p-b", "p-a"])
-        #expect(!store.move("p-b", to: 0, in: ProjectGrouping.groups(
-            [a, b].map { ProjectCheckout(project: $0, location: local) }, order: store.order)))
+        let moved = ProjectGroupOrder.moving("p-b", to: 0, in: groups, saved: saved)
+        #expect(moved == ["p-hidden", "p-b", "p-a"])
+        let after = ProjectGrouping.groups([a, b].map { ProjectCheckout(project: $0, location: local) }, order: moved ?? [])
+        #expect(ProjectGroupOrder.moving("p-b", to: 0, in: after, saved: moved ?? []) == nil)
     }
 
     // MARK: - Same branch twice (D-H19)
