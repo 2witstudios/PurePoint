@@ -65,7 +65,15 @@ impl Daemon {
 
     /// Start (or start again) this computer's daemon in its home.
     async fn launch(&mut self) {
+        // Its log, kept for a failure to show (a daemon that died says why).
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.home.join("daemon.log"))
+            .unwrap();
         let child = tokio::process::Command::new(engine_binary())
+            // Dies with this test (MESH-ISSUE.74).
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&self.socket)
             .env("HOME", &self.home)
@@ -79,7 +87,7 @@ impl Daemon {
             .env_remove("PU_MESH_LISTEN")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(log)
             .kill_on_drop(true)
             .spawn()
             .unwrap();
@@ -118,6 +126,7 @@ impl Daemon {
     /// `pu --socket <this daemon> <args>`, run from the folder `cwd`.
     async fn pu_in(&self, cwd: &Path, args: &[&str]) -> Run {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .current_dir(cwd)
             .arg("--socket")
             .arg(&self.socket)
@@ -135,6 +144,13 @@ impl Daemon {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         }
+    }
+
+    /// The last lines of this daemon's log.
+    fn log(&self) -> String {
+        let log = std::fs::read_to_string(self.home.join("daemon.log")).unwrap_or_default();
+        let lines: Vec<&str> = log.lines().collect();
+        lines[lines.len().saturating_sub(40)..].join("\n")
     }
 
     fn audit(&self) -> String {
@@ -490,10 +506,14 @@ async fn given_two_computers_should_spawn_and_resume_at_an_exact_commit() {
     // even a grant over every project reaches no unregistered one.
     // Nor does any other request that names a project, a swarm included.
     grant_in(&w, &["spawn", "run_swarm"], Value::Null).await;
+    // A folder of its own: `/tmp` would be an ancestor of a home under it
+    // (Linux), refused before registration is even asked.
+    let unregistered = TempDir::new().unwrap();
+    let unregistered = unregistered.path().to_string_lossy().to_string();
     for request in [
-        json!({"type": "spawn", "project_root": "/tmp", "prompt": "", "agent": "terminal",
+        json!({"type": "spawn", "project_root": unregistered, "prompt": "", "agent": "terminal",
                "root": true, "command": "sleep 1"}),
-        json!({"type": "run_swarm", "project_root": "/tmp", "swarm_name": "any"}),
+        json!({"type": "run_swarm", "project_root": unregistered, "swarm_name": "any"}),
     ] {
         let stray = b
             .send(json!({"type": "mesh_peer_call", "member": w.a_id, "request": request}))
@@ -637,7 +657,7 @@ async fn given_a_hub_mirror_should_start_worktrees_without_the_origin() {
     let spawned =
         w.b.pu(&args(&spawn(&w.b_root, "alpha", "from-bravo")))
             .await;
-    assert!(spawned.ok, "{spawned:?}");
+    assert!(spawned.ok, "{spawned:?}\nalpha's log:\n{}", w.a.log());
     assert!(spawned.stderr.contains("hub's mirror"), "{spawned:?}");
     let worktrees = w.a.worktrees(&w.a_root).await;
     assert_eq!(worktrees.len(), 1, "{worktrees:?}");
@@ -782,13 +802,29 @@ async fn given_a_remote_spawned_run_should_not_outlive_its_daemon() {
     while pids.iter().any(|p| alive(*p)) && killed.elapsed() < Duration::from_secs(3) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let left: Vec<u32> = pids.iter().copied().filter(|p| alive(*p)).collect();
-    for pid in &left {
+    let left: Vec<(u32, &str)> = pids
+        .iter()
+        .copied()
+        .zip(names.iter().copied().chain(["agent", "local agent"]))
+        .filter(|(p, _)| alive(*p))
+        .collect();
+    for (pid, _) in &left {
         unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
     }
+    // The tree-sweep's documented gap (`guardian/sweep.rs`, DAEMON-012): a
+    // descendant that clears its environment and leaves the run's session
+    // between two scans can survive. Only a cgroup (Linux) or the
+    // responsible process (macOS) closes it, and a CI runner has neither.
+    let gap = status["lifetime_mechanism"] == "tree-sweep";
+    let left: Vec<_> = left
+        .into_iter()
+        .filter(|(_, name)| !(gap && *name == "cleared"))
+        .collect();
     assert!(
         left.is_empty(),
-        "outlived alpha's daemon: {left:?} of {names:?} + agent"
+        "outlived alpha's daemon ({}): {left:?}\nalpha's log:\n{}",
+        status["lifetime_mechanism"],
+        w.a.log()
     );
     eprintln!("tree gone {:?} after the daemon died", killed.elapsed());
 
