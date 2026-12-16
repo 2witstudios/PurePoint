@@ -504,6 +504,8 @@ export type Request =
   | { type: 'mesh_join_claim'; member: string }
   | { type: 'mesh_join_deliver'; member: string; bundle?: JoinBundle | null }
   | { type: 'mesh_effective_grants'; member: string }
+  | { type: 'bind_device_session'; session: string }
+  | { type: 'check_grant'; op: string; project_id?: string | null; any_project?: boolean }
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }

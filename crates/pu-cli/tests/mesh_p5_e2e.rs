@@ -46,6 +46,11 @@ impl Daemon {
 
     /// A daemon with its own `agent-settings.yaml`.
     async fn start_with(name: &str, settings: &str) -> Self {
+        Self::start_env(name, settings, &[]).await
+    }
+
+    /// A daemon with its own settings and extra environment.
+    async fn start_env(name: &str, settings: &str, env: &[(&str, PathBuf)]) -> Self {
         let dir = TempDir::new_in("/tmp").unwrap();
         let home = dir.path().to_path_buf();
         std::fs::create_dir_all(home.join(".pu")).unwrap();
@@ -62,6 +67,9 @@ impl Daemon {
             .env_remove("PU_MESH_PEER_VERSIONS")
             .env_remove("PU_MESH_LISTEN")
             .env_remove("PU_MESH_HUB_ADDRESSES")
+            .env_remove("PU_DEVICE_BRIDGE")
+            .env_remove("PU_DEVICE_BRIDGE_NODE")
+            .envs(env.iter().map(|(key, value)| (*key, value.as_os_str())))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -702,6 +710,8 @@ mod device {
     pub struct Device {
         pub key: EcdsaKeyPair,
         pub spki: Vec<u8>,
+        /// The key, for TLS client authentication (`pu-device/1`).
+        pub pkcs8: Vec<u8>,
     }
 
     impl Device {
@@ -713,14 +723,22 @@ mod device {
                 EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
                     .unwrap();
             let spki = pu_core::identity::p256_spki(key.public_key().as_ref()).unwrap();
-            Self { key, spki }
+            Self {
+                key,
+                spki,
+                pkcs8: pkcs8.as_ref().to_vec(),
+            }
         }
 
         /// Its join request, named `name` (unchecked: the computer checks).
         pub fn request(&self, name: &str) -> SignedJoinRequest {
+            self.request_as(MemberKind::Device, name)
+        }
+
+        /// A join request of `kind` for this key.
+        pub fn request_as(&self, kind: MemberKind, name: &str) -> SignedJoinRequest {
             let mut request =
-                MeshJoinRequest::new(MemberKind::Device, "phone", &self.spki, super::now())
-                    .unwrap();
+                MeshJoinRequest::new(kind, "phone", &self.spki, super::now()).unwrap();
             request.name = name.into();
             request
                 .sign(|bytes| {
@@ -1210,5 +1228,523 @@ async fn given_bad_enrolments_should_each_be_refused() {
         "name"
     );
     b.stop().await;
+    h.stop().await;
+}
+
+/// C49 steps 4–5's test device on `pu-device/1`: mutual TLS with its own
+/// member certificate, then the bridge's v1 WebSocket wire, written out by
+/// hand (masked client frames, text only).
+mod phone {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{
+        CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
+    };
+    use serde_json::Value;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    pub type Tls = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+
+    /// The computer `computer` of the mesh whose root is `root` (DER).
+    #[derive(Debug)]
+    struct Known {
+        root: Vec<u8>,
+        mesh_id: String,
+        computer: String,
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    }
+
+    impl ServerCertVerifier for Known {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            let member = pu_core::mesh::root::verify_member(
+                &self.root,
+                end_entity,
+                &self.mesh_id,
+                super::now(),
+            )
+            .map_err(|e| rustls::Error::General(e.to_string()))?;
+            if member.member_id != self.computer {
+                return Err(rustls::Error::General("another computer".into()));
+            }
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("TLS 1.3 only".into()))
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.provider
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    /// What the device holds after enrolment.
+    pub struct Identity {
+        pub cert: Vec<u8>,
+        pub pkcs8: Vec<u8>,
+        pub root: Vec<u8>,
+        pub mesh_id: String,
+    }
+
+    /// Dial `address` (a computer, or the hub that splices by SNI) for
+    /// `computer`, offering `alpn`, as `me`; the handshake's error, or the
+    /// first read's (TLS 1.3 sends the server's verdict on the client
+    /// certificate after the client's handshake ends).
+    #[allow(deprecated)] // ring has no post-quantum hybrid; the mesh uses ring
+    pub async fn dial(
+        me: &Identity,
+        address: &str,
+        computer: &str,
+        alpn: &[u8],
+    ) -> Result<Tls, String> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Known {
+                root: me.root.clone(),
+                mesh_id: me.mesh_id.clone(),
+                computer: computer.to_string(),
+                provider,
+            }))
+            .with_client_auth_cert(
+                vec![CertificateDer::from(me.cert.clone())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(me.pkcs8.clone())),
+            )
+            .unwrap();
+        config.alpn_protocols = vec![alpn.to_vec()];
+        let name = ServerName::try_from(format!("{computer}.mesh.pu")).unwrap();
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(name, tcp)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Why a dial ends: the handshake's error, or what the first read gets.
+    pub async fn refusal(me: &Identity, address: &str, computer: &str, alpn: &[u8]) -> String {
+        let mut tls = match dial(me, address, computer, alpn).await {
+            Ok(tls) => tls,
+            Err(error) => return error,
+        };
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(Duration::from_secs(10), tls.read(&mut byte))
+            .await
+            .expect("the computer ended the connection")
+        {
+            Ok(0) => "eof".into(),
+            Ok(_) => "data".into(),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    /// The upgrade to `/v1`: the status line, and the stream when it is 101.
+    pub async fn upgrade(mut tls: Tls, client_id: &str, extra: &str) -> (String, Option<Ws>) {
+        let request = format!(
+            "GET /v1 HTTP/1.1\r\nHost: device\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+             X-PointGuard-Client-ID: {client_id}\r\n{extra}\r\n"
+        );
+        tls.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            let read = tokio::time::timeout(Duration::from_secs(15), tls.read(&mut byte))
+                .await
+                .expect("an answer to the upgrade");
+            match read {
+                Ok(1) => head.push(byte[0]),
+                _ => break,
+            }
+        }
+        let head = String::from_utf8_lossy(&head).into_owned();
+        let status = head.lines().next().unwrap_or_default().to_string();
+        let open = status.starts_with("HTTP/1.1 101");
+        (status, open.then_some(Ws { tls }))
+    }
+
+    /// The device's WebSocket.
+    pub struct Ws {
+        tls: Tls,
+    }
+
+    impl Ws {
+        pub async fn send(&mut self, value: &Value) {
+            let payload = value.to_string().into_bytes();
+            let mask = [0x5a, 0x17, 0xc3, 0x8e];
+            let mut frame = vec![0x81];
+            match payload.len() {
+                n if n < 126 => frame.push(0x80 | n as u8),
+                n if n < 65536 => {
+                    frame.push(0x80 | 126);
+                    frame.extend_from_slice(&(n as u16).to_be_bytes());
+                }
+                n => {
+                    frame.push(0x80 | 127);
+                    frame.extend_from_slice(&(n as u64).to_be_bytes());
+                }
+            }
+            frame.extend_from_slice(&mask);
+            frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+            self.tls.write_all(&frame).await.unwrap();
+        }
+
+        /// The next text message, or `None` once the stream ends.
+        pub async fn next(&mut self, within: Duration) -> Option<Value> {
+            tokio::time::timeout(within, self.read())
+                .await
+                .expect("a message in time")
+        }
+
+        async fn read(&mut self) -> Option<Value> {
+            loop {
+                let mut head = [0u8; 2];
+                self.tls.read_exact(&mut head).await.ok()?;
+                let mut len = u64::from(head[1] & 0x7f);
+                if len == 126 {
+                    let mut ext = [0u8; 2];
+                    self.tls.read_exact(&mut ext).await.ok()?;
+                    len = u64::from(u16::from_be_bytes(ext));
+                } else if len == 127 {
+                    let mut ext = [0u8; 8];
+                    self.tls.read_exact(&mut ext).await.ok()?;
+                    len = u64::from_be_bytes(ext);
+                }
+                let mut payload = vec![0u8; usize::try_from(len).unwrap()];
+                self.tls.read_exact(&mut payload).await.ok()?;
+                match head[0] & 0x0f {
+                    0x1 => return serde_json::from_slice(&payload).ok(),
+                    0x8 => return None,
+                    // A ping: answer it (masked, as a client must).
+                    0x9 => {
+                        let mut pong = vec![0x8a, 0x80 | payload.len() as u8, 0, 0, 0, 0];
+                        pong.extend_from_slice(&payload);
+                        self.tls.write_all(&pong).await.ok()?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        /// The receipt for request `id`, skipping other messages.
+        pub async fn receipt(&mut self, id: &str) -> Value {
+            loop {
+                let message = self
+                    .next(Duration::from_secs(15))
+                    .await
+                    .expect("the session ended before the receipt");
+                if message["type"] == "receipt" && message["id"] == id {
+                    return message;
+                }
+            }
+        }
+    }
+}
+
+/// The repository's bridge and the Node on `PATH`, for a daemon's devices.
+fn bridge_env() -> Vec<(&'static str, PathBuf)> {
+    let mobile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/purepoint-mobile");
+    assert!(
+        mobile.join("node_modules/ws").exists(),
+        "the device bridge needs its dependencies: run `npm ci --ignore-scripts` in apps/purepoint-mobile"
+    );
+    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("node"))
+        .find(|path| path.is_file())
+        .expect("the device bridge needs Node on PATH");
+    vec![
+        ("PU_DEVICE_BRIDGE", mobile.join("bridge/main.js")),
+        ("PU_DEVICE_BRIDGE_NODE", node),
+    ]
+}
+
+/// Sign `phone`'s join of `kind` on the admin `h`: what it holds then.
+async fn signed(
+    h: &Daemon,
+    phone: &device::Device,
+    kind: pu_core::mesh::root::MemberKind,
+    name: &str,
+) -> (String, phone::Identity) {
+    let signed = h
+        .send(json!({"type": "mesh_sign", "request": phone.request_as(kind, name)}))
+        .await;
+    let bundle = &signed["bundle"];
+    let pem = |key: &str| {
+        pu_core::mesh::root::from_pem("CERTIFICATE", bundle[key].as_str().unwrap()).unwrap()
+    };
+    let root = pem("root_cert_pem");
+    (
+        signed["member_id"].as_str().unwrap().to_string(),
+        phone::Identity {
+            cert: pem("member_cert_pem"),
+            pkcs8: phone.pkcs8.clone(),
+            mesh_id: pu_core::mesh::root::mesh_id_of_root(&root).unwrap(),
+            root,
+        },
+    )
+}
+
+/// H's policy in force, on `on` too (applied, unless the hub link brought
+/// it first).
+async fn sync_policy(h: &Daemon, on: &Daemon) {
+    let policy = h.send(json!({"type": "mesh_policy_get"})).await;
+    let version = &policy["envelope"]["policy"]["version"];
+    let applied = on
+        .send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
+        .await;
+    let held = on.send(json!({"type": "mesh_policy_get"})).await;
+    assert_eq!(&held["envelope"]["policy"]["version"], version, "{applied}");
+}
+
+/// C49 steps 4–5 (C45): an enrolled device reaches A through the hub on
+/// `pu-device/1` and gets `device_hello` from the bridge A runs. View
+/// opens A's terminal but can't type into it; Control can; A's audit names
+/// the device. A bridge token, either kind's certificate on the other's
+/// protocol, and a revocation (closed within a second) are each refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
+    use pu_core::mesh::root::MemberKind;
+    let port = free_port();
+    let hub_address = format!("127.0.0.1:{port}");
+    let mut h = Daemon::start_with("hotel", &format!("meshPort: {port}\n")).await;
+    let mut a = Daemon::start_env("alpha", SETTINGS, &bridge_env()).await;
+    let (_, ids) = mesh(&h, &[&a]).await;
+    let a_id = ids[0].clone();
+    let on = h
+        .pu(&["mesh", "hub", "on", "--address", &hub_address])
+        .await;
+    assert!(on.status.success(), "{on:?}");
+    let phone_key = device::Device::new();
+    let (member, me) = signed(&h, &phone_key, MemberKind::Device, "phone").await;
+    assert!(member.starts_with("d-"), "{member}");
+    grant(&h, &member, &a_id, &["--preset", "view"]).await;
+    sync_policy(&h, &a).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while a.send(json!({"type": "mesh_status"})).await["hub"]["linked"] != true {
+        assert!(Instant::now() < deadline, "A never linked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = a.send(json!({"type": "mesh_status"})).await;
+    assert_eq!(status["devices"]["offered"], true, "{status}");
+    let (_dir, _root, agent, _project) = project_with_agent(&a).await;
+
+    // Through the hub: device_hello from A's bridge.
+    let tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
+        .await
+        .expect("TLS through the hub");
+    let (status, ws) = phone::upgrade(tls, &member, "").await;
+    let mut ws = ws.unwrap_or_else(|| panic!("{status}\n{}", a.audit()));
+    let hello = ws.next(Duration::from_secs(15)).await.unwrap();
+    assert_eq!(hello["type"], "device_hello", "{hello}");
+    assert_eq!(hello["member_id"], member.as_str());
+    assert_eq!(hello["computer"], a_id.as_str());
+    assert_eq!(hello["mesh_id"], me.mesh_id.as_str());
+    assert_eq!(hello["versions"], json!([1]));
+    let audit = a.audit();
+    assert!(
+        audit.contains(&format!("event=open peer={member}"))
+            && audit.contains("alpn=pu-device/1 outcome=ok via_hub="),
+        "{audit}"
+    );
+
+    // View: the bridge shows what A's grants allow (it asks A), so the
+    // terminal opens but a key is refused before it reaches A.
+    let request = |id: &str, op: &str, extra: Value| {
+        let mut value = json!({"version": 1, "clientId": member, "id": id, "op": op});
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        value
+    };
+    ws.send(&request("p1", "permissions", json!({}))).await;
+    let permissions = ws.receipt("p1").await;
+    assert_eq!(permissions["data"]["terminals"], "view", "{permissions}");
+    assert_eq!(
+        permissions["data"]["workspaceManagement"], false,
+        "{permissions}"
+    );
+    ws.send(&request(
+        "o1",
+        "terminal.open",
+        json!({"machine": "local", "agentId": agent}),
+    ))
+    .await;
+    let opened = ws.receipt("o1").await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let stream = opened["data"]["streamId"].as_str().unwrap().to_string();
+    ws.send(&request(
+        "k1",
+        "terminal.keys",
+        json!({"streamId": stream, "key": "Enter"}),
+    ))
+    .await;
+    let refused = ws.receipt("k1").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("permission"),
+        "{refused}"
+    );
+    until("A answers the bridge's grant checks", || {
+        a.audit().lines().any(|line| {
+            line.contains(&format!("peer={member}"))
+                && line.contains("op=check_grant")
+                && line.contains("outcome=not_granted")
+        })
+    })
+    .await;
+    assert!(
+        !a.audit()
+            .lines()
+            .any(|line| line.contains(&format!("peer={member}")) && line.contains("op=input")),
+        "View's key never reached A: {}",
+        a.audit()
+    );
+    assert_eq!(occurrences(&a, &agent, "c45-view").await, 0);
+    // A device op outside the terminals is refused by the bridge.
+    ws.send(&request(
+        "w1",
+        "agent.prompt",
+        json!({"machine": "local", "agentId": agent, "text": "c45-prompt"}),
+    ))
+    .await;
+    let unavailable = ws.receipt("w1").await;
+    assert_eq!(unavailable["ok"], false, "{unavailable}");
+    assert!(
+        unavailable["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("isn't available"),
+        "{unavailable}"
+    );
+
+    // Control: the same keys go through.
+    grant(&h, &member, &a_id, &["--preset", "control"]).await;
+    sync_policy(&h, &a).await;
+    ws.send(&request("p2", "permissions", json!({}))).await;
+    let permissions = ws.receipt("p2").await;
+    assert_eq!(permissions["data"]["terminals"], "control", "{permissions}");
+    ws.send(&request(
+        "o2",
+        "terminal.open",
+        json!({"machine": "local", "agentId": agent}),
+    ))
+    .await;
+    let opened = ws.receipt("o2").await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let stream = opened["data"]["streamId"].as_str().unwrap().to_string();
+    ws.send(&request(
+        "k2",
+        "terminal.keys",
+        json!({"streamId": stream, "key": "Enter"}),
+    ))
+    .await;
+    assert_eq!(ws.receipt("k2").await["ok"], true);
+    ws.send(&request(
+        "r2",
+        "terminal.raw",
+        json!({"streamId": stream, "data": "c45-control\r"}),
+    ))
+    .await;
+    assert_eq!(ws.receipt("r2").await["ok"], true);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while occurrences(&a, &agent, "c45-control").await == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the keys never reached the agent"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let refusals = a
+        .audit()
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("peer={member}"))
+                && line.contains("outcome=not_granted")
+                && !line.contains("op=check_grant")
+        })
+        .count();
+    assert_eq!(
+        refusals,
+        0,
+        "the bridge sends A only what the grants allow: {}",
+        a.audit()
+    );
+
+    // A bridge token: refused, the certificate is the device.
+    let tls = phone::dial(&me, &hub_address, &a_id, b"pu-device/1")
+        .await
+        .unwrap();
+    let (status, _) = phone::upgrade(tls, &member, "Authorization: Bearer x\r\n").await;
+    assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+
+    // The wrong kind for the protocol, either way (ruling 21).
+    let rogue = device::Device::new();
+    let (_, computer) = signed(&h, &rogue, MemberKind::Computer, "rogue").await;
+    let refused = phone::refusal(&computer, &hub_address, &a_id, b"pu-device/1").await;
+    assert!(refused.contains("BadCertificate"), "{refused}");
+    let refused = phone::refusal(&me, &hub_address, &a_id, b"pu-peer/1").await;
+    assert!(refused.contains("BadCertificate"), "{refused}");
+
+    // Revoked: the open session ends within a second of A learning it.
+    let revoked = h.pu(&["mesh", "revoke", &member]).await;
+    assert!(revoked.status.success(), "{revoked:?}");
+    let learned = Instant::now();
+    sync_policy(&h, &a).await;
+    let ended = loop {
+        match tokio::time::timeout(Duration::from_secs(2), ws.next(Duration::from_secs(2))).await {
+            Ok(None) | Err(_) => break learned.elapsed(),
+            Ok(Some(_)) => {}
+        }
+    };
+    assert!(ended < Duration::from_secs(1), "closed after {ended:?}");
+    let refused = phone::refusal(&me, &hub_address, &a_id, b"pu-device/1").await;
+    assert_ne!(refused, "data", "no session for a revoked device");
+    until(
+        "A audits the revoked session's end and the refused redial",
+        || {
+            let audit = a.audit();
+            audit.contains(&format!("event=close peer={member}"))
+                && audit.contains("outcome=closed:REVOKED")
+                && audit.contains(&format!("peer={member} address="))
+                && audit.contains("outcome=error:REVOKED")
+        },
+    )
+    .await;
+
+    a.stop().await;
     h.stop().await;
 }

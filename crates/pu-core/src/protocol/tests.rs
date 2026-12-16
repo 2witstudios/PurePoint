@@ -3451,3 +3451,31 @@ fn given_agent_resolved_should_carry_mode_and_read_its_absence_as_none() {
     .unwrap();
     assert!(matches!(old, Response::AgentResolved { mode: None, .. }));
 }
+
+/// C45 (ruling 3): `check_grant` asks for any project with `any_project`,
+/// which an older client leaves out (false) and a false one doesn't send.
+#[test]
+fn given_check_grant_should_carry_any_project_only_when_asked() {
+    let any: Request =
+        serde_json::from_str(r#"{"type":"check_grant","op":"attach","any_project":true}"#).unwrap();
+    assert!(matches!(
+        &any,
+        Request::CheckGrant { op, project_id: None, any_project: true } if op == "attach"
+    ));
+    let older: Request = serde_json::from_str(r#"{"type":"check_grant","op":"attach"}"#).unwrap();
+    assert!(matches!(
+        older,
+        Request::CheckGrant {
+            any_project: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        serde_json::to_string(&older).unwrap(),
+        r#"{"type":"check_grant","op":"attach","project_id":null}"#
+    );
+    assert_eq!(
+        serde_json::to_value(&any).unwrap()["any_project"],
+        serde_json::json!(true)
+    );
+}

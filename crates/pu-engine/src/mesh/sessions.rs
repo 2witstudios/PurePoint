@@ -94,10 +94,23 @@ impl Ticket {
 pub struct Caps {
     pub global: Option<usize>,
     pub per_member: Option<usize>,
+    pub pool: Pool,
+}
+
+/// Whose inbound places a session takes. The global cap and
+/// [`Sessions::inbound`] count the computers' only: devices have their own
+/// (C45, C48; `mesh::device::DeviceSessions`), so they can't fill the
+/// computers' places.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pool {
+    #[default]
+    Computers,
+    Devices,
 }
 
 struct Entry {
     info: SessionInfo,
+    pool: Pool,
     close: watch::Sender<Option<String>>,
 }
 
@@ -208,7 +221,7 @@ impl Sessions {
                     .filter(|entry| entry.info.direction == Direction::Inbound)
             };
             if let Some(limit) = caps.global
-                && inbound().count() >= limit
+                && inbound().filter(|entry| entry.pool == caps.pool).count() >= limit
             {
                 return Err(Full::Global { limit });
             }
@@ -234,6 +247,7 @@ impl Sessions {
                     opened_at,
                     route: RouteKind::Direct,
                 },
+                pool: caps.pool,
                 close,
             },
         );
@@ -249,15 +263,17 @@ impl Sessions {
         })
     }
 
-    /// How many inbound sessions are open: the global cap's count, read
-    /// before a handshake is spent on a connection (C22 step 1).
+    /// How many computers' inbound sessions are open: the global cap's
+    /// count, read before a handshake is spent on a connection (C22 step 1).
     pub fn inbound(&self) -> usize {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entries
             .values()
-            .filter(|entry| entry.info.direction == Direction::Inbound)
+            .filter(|entry| {
+                entry.info.direction == Direction::Inbound && entry.pool == Pool::Computers
+            })
             .count()
     }
 
@@ -414,6 +430,7 @@ mod tests {
     const CAPS: Caps = Caps {
         global: Some(3),
         per_member: Some(2),
+        pool: Pool::Computers,
     };
 
     #[test]

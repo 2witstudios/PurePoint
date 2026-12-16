@@ -228,6 +228,13 @@ impl<'a> FrameGate<'a> {
         };
         if !self.answered {
             self.answered = true;
+            crate::mesh::ingress::audit_request(
+                self.engine,
+                &self.principal,
+                Some(request),
+                &crate::mesh::ingress::outcome_of(&refusal),
+                0,
+            );
             let _ = write_response(writer, &refusal).await;
         }
         false
