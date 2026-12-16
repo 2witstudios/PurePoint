@@ -1,11 +1,13 @@
 #![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
 #![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 
-/// Each daemon worker thread's stack. A request's future nests the
-/// dispatcher, a launch (twice with an operation ID) and what it awaits
-/// (placement, an exact commit fetched from the hub's mirror); unoptimized
-/// builds poll that with large frames, and tokio's 2 MiB default overflowed
-/// on Linux, aborting the daemon and every run it holds.
+/// Each daemon worker thread's stack: a guard. A request's future nests the
+/// dispatcher, a launch and what it awaits (placement, an exact commit
+/// fetched from the hub's mirror), polled with large frames in unoptimized
+/// builds. Tokio's 2 MiB default overflowed on Linux while a launch with an
+/// operation ID entered the dispatcher twice (fixed by MESH-ISSUE.76; a
+/// launch now fits 2 MiB); an overflow aborts the daemon and every run it
+/// holds, so the margin stays.
 pub const WORKER_STACK: usize = 8 * 1024 * 1024;
 
 pub mod agent_monitor;

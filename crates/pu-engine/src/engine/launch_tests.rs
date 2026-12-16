@@ -37,35 +37,8 @@ fn agent_of(response: &Response) -> String {
     }
 }
 
-/// Runs `body` as the daemon would: on a runtime whose threads have the
-/// daemon's worker stack ([`crate::WORKER_STACK`]), the main thread
-/// included. A launch with an operation ID passes through the dispatcher
-/// twice, deeper than a test thread's 2 MiB allows in an unoptimized build
-/// on Linux.
-fn on_daemon_stacks<F: std::future::Future<Output = ()> + Send + 'static>(
-    body: impl FnOnce() -> F + Send + 'static,
-) {
-    std::thread::Builder::new()
-        .stack_size(crate::WORKER_STACK)
-        .spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_stack_size(crate::WORKER_STACK)
-                .build()
-                .unwrap()
-                .block_on(body());
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-#[test]
-fn given_one_op_id_twice_should_launch_once_and_answer_both_the_same() {
-    on_daemon_stacks(one_op_id_twice);
-}
-
-async fn one_op_id_twice() {
+#[tokio::test(flavor = "multi_thread")]
+async fn given_one_op_id_twice_should_launch_once_and_answer_both_the_same() {
     let (engine, root, _tmp) = engine_with_project().await;
     let first = engine
         .handle_request(spawn(&root, "o-same", &waits(30)))
@@ -99,6 +72,49 @@ async fn one_op_id_twice() {
     engine
         .kill_all_sessions(std::time::Duration::from_secs(1))
         .await;
+}
+
+/// MESH-ISSUE.76: every request enters the dispatcher once, a launch with
+/// an operation ID included (it used to enter twice, `launch_once` calling
+/// back into it, doubling the stack a launch needs), and a repeat answered
+/// from its receipt. Runs on a test thread's default stack.
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_launch_should_pass_through_dispatch_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (engine, root, _tmp) = engine_with_project().await;
+    let before = engine.dispatches.load(SeqCst);
+    let first = engine
+        .handle_request(spawn(&root, "o-once", &waits(30)))
+        .await;
+    assert!(!matches!(first, Response::Error { .. }), "{first:?}");
+    assert_eq!(
+        engine.dispatches.load(SeqCst) - before,
+        1,
+        "an op-ID launch"
+    );
+
+    let again = engine
+        .handle_request(spawn(&root, "o-once", &waits(30)))
+        .await;
+    assert_eq!(agent_of(&first), agent_of(&again));
+    assert_eq!(
+        engine.dispatches.load(SeqCst) - before,
+        2,
+        "a repeat, answered from its receipt"
+    );
+
+    let plain: Request = serde_json::from_value(serde_json::json!({
+        "type": "spawn", "project_root": root, "agent": "terminal", "prompt": "",
+        "root": true, "command": waits(30),
+    }))
+    .unwrap();
+    let plain = engine.handle_request(plain).await;
+    assert!(!matches!(plain, Response::Error { .. }), "{plain:?}");
+    assert_eq!(
+        engine.dispatches.load(SeqCst) - before,
+        3,
+        "a launch without one"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

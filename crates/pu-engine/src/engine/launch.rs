@@ -65,7 +65,11 @@ fn op_error(code: &str, message: String) -> Response {
 
 impl Engine {
     /// Run `request` once for `principal`'s `op_id`, or answer a repeat from
-    /// its receipt. Without durable state (tests), it just runs.
+    /// its receipt. Without durable state (tests), it just runs. Called by
+    /// [`Engine::handle_prepared_request_as`] after its checks
+    /// (authorization, peer claims, a registered project), so it hands the
+    /// request straight to [`Engine::dispatch`] rather than through them
+    /// again (MESH-ISSUE.76).
     pub(super) async fn launch_once(
         &self,
         principal: &Principal,
@@ -74,7 +78,7 @@ impl Engine {
         request: Request,
     ) -> Response {
         let Some(state) = self.engine_state() else {
-            return self.handle_prepared_request_as(principal, request).await;
+            return self.dispatch(principal, request).await;
         };
         let key = principal.key();
         match state
@@ -106,7 +110,7 @@ impl Engine {
                 return op_error(error.code().unwrap_or("STATE_ERROR"), error.to_string());
             }
         }
-        let response = self.handle_prepared_request_as(principal, request).await;
+        let response = self.dispatch(principal, request).await;
         let settled = if matches!(response, Response::Error { .. }) {
             OpState::Failed
         } else {

@@ -308,6 +308,11 @@ pub struct Engine {
     browsers: Arc<crate::browser::BrowserManager>,
     /// Held while deleting trashed worktrees, so one deletion runs at a time.
     trash_lock: Arc<std::sync::Mutex<()>>,
+    /// How many times a request entered the dispatcher
+    /// ([`Engine::handle_prepared_request_as`]); tests prove a launch enters
+    /// it once (MESH-ISSUE.76).
+    #[cfg(test)]
+    dispatches: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Engine {
@@ -512,6 +517,8 @@ impl Engine {
             action_routes: Arc::default(),
             browsers: Arc::default(),
             trash_lock: Arc::default(),
+            #[cfg(test)]
+            dispatches: Default::default(),
         }
     }
 
@@ -819,6 +826,9 @@ impl Engine {
         principal: &Principal,
         mut request: Request,
     ) -> Response {
+        #[cfg(test)]
+        self.dispatches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // Checked again here: preparation may rewrite a request, and this is the
         // one entry every dispatch path shares.
         if let Err(refusal) = self.authorize_request(principal, &request).await {
@@ -831,6 +841,16 @@ impl Engine {
         if let Some((kind, op_id)) = launch::take_op_id(&mut request) {
             return Box::pin(self.launch_once(principal, kind, op_id, request)).await;
         }
+        self.dispatch(principal, request).await
+    }
+
+    /// Runs a request that [`Self::handle_prepared_request_as`] has checked
+    /// (authorized, peer claims stripped, its project registered) and, for a
+    /// launch with an operation ID, begun a receipt for. Every request passes
+    /// through here once: [`Self::launch_once`] calls it directly rather than
+    /// the checks again (MESH-ISSUE.76), so a launch is no deeper than any
+    /// other request.
+    pub(super) async fn dispatch(&self, principal: &Principal, request: Request) -> Response {
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
                 project_root,
