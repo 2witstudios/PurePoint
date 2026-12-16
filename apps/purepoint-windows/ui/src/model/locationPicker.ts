@@ -149,6 +149,11 @@ export function fetchFirstFlags(
   return allowLocalBase ? { allow_local_base: true } : { fetch_base: true };
 }
 
+/** A full commit ID (SHA-1 or SHA-256, lowercase hex), the only form `base_commit` takes. */
+export function isFullCommit(text: string): boolean {
+  return (text.length === 40 || text.length === 64) && /^[0-9a-f]+$/.test(text);
+}
+
 /**
  * The flags for a new top-level worktree in a checkout on a mesh computer (MESH-BRIDGE R2): its
  * daemon takes the app's connection as a peer, which must name the exact commit the worktree

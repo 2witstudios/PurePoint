@@ -249,7 +249,7 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
   });
 
   it("should pin a mesh computer's new worktree to this computer's HEAD, with no C6 flags (MESH-BRIDGE R2)", async () => {
-    const { project, dialogs, remote, app } = setup({
+    const { project, dialogs, remote, app, local } = setup({
       studioAnswers: [CREATED, { type: 'spawn_result', agent_id: 'ag-1', worktree_id: 'wt-2' }],
       studioKind: 'mesh',
     });
@@ -267,9 +267,40 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
       name: 'feature',
       base_commit: LOCAL_HEAD,
     });
+    // With no upstream known to hold it, the commit went to the hub's mirror first, through this
+    // computer's own daemon (MESH-MIRROR).
+    expect(local.sent.filter((request) => request.type === 'mirror_publish')).toEqual([
+      { type: 'mirror_publish', project_root: ROOT, commit: LOCAL_HEAD },
+    ]);
     // This computer's checkout is never pinned.
     expect(app.pinnedBaseCommit(ROOT)).toBeNull();
     expect(app.pinnedBaseCommit(remote.project.projectId)).toBe(LOCAL_HEAD);
+  });
+
+  it('should not publish a pinned commit whose branch is on its upstream', async () => {
+    const { project, dialogs, local, app } = setup({
+      studioAnswers: [CREATED],
+      studioKind: 'mesh',
+    });
+    app.handleProjectsChanged({
+      projects: [ROOT],
+      identities: [
+        {
+          project_root: ROOT,
+          project_id: PROJECT_ID,
+          remote_key: 'github.com/me/notes',
+          current_branch: 'main',
+          head: LOCAL_HEAD,
+          upstream: { upstream_ref: 'origin/main', ahead: 0, behind: 0 },
+        },
+      ],
+    });
+    project.handlePaletteResult(NEW_WORKTREE, null);
+    const target = lastDialog(dialogs);
+    const studioOption = target.options.find((option) => option.label === 'studio');
+    if (studioOption === undefined) throw new Error('no studio option');
+    await target.submit(studioOption, false);
+    expect(local.sent.filter((request) => request.type === 'mirror_publish')).toEqual([]);
   });
 
   it('should create from the local base, with no C6 flags, on a daemon below protocol 24, and label it', async () => {

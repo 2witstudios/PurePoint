@@ -471,7 +471,7 @@ struct LocationPickerTests {
 
     // MARK: - Pinned base (MESH-BRIDGE R2)
 
-    @Test func givenAMeshComputerShouldPinItsNewWorktreeToThisComputersHeadWithNoC6Flags() throws {
+    @Test func givenAMeshComputerShouldPinItsNewWorktreeToThisComputersHeadWithNoC6Flags() async throws {
         let localHead = "1111111111111111111111111111111111111111"
         let local = checkout(
             "/Users/me/notes",
@@ -492,6 +492,19 @@ struct LocationPickerTests {
         var fetches: [WorktreeFetch] = []
         app.confirmNewWorktree(model) { _, _, fetch in fetches.append(fetch) }
         #expect(fetches.first?.baseCommit == localHead)
+        // The local checkout has no upstream known to hold it: it goes to the hub's mirror first.
+        var published: [NSDictionary] = []
+        app.mirrorPublishForTesting = { request in published.append((try? json(request)) ?? [:]) }
+        await app.publishPinnedBase(at: studioCheckout)
+        #expect(published == [(try json(#"{"type":"mirror_publish","project_root":"/Users/me/notes","commit":"1111111111111111111111111111111111111111"}"#))])
+        local.applyIdentity(ProjectIdentity(
+            projectId: "p-abcdefghijklmnop", remoteKey: "github.com/me/notes",
+            remoteURL: "git@github.com:me/notes.git", defaultBranch: "main", currentBranch: "main",
+            head: localHead, upstream: UpstreamStatus(upstreamRef: "origin/main", ahead: 0, behind: 0)))
+        await app.publishPinnedBase(at: studioCheckout)
+        #expect(published.count == 1)
+        #expect(!WorktreeLocationPicker.isFullCommit("abc123"))
+        #expect(!WorktreeLocationPicker.isFullCommit(String(repeating: "A", count: 40)))
         #expect(fetches.first?.fetchBase == false)
         #expect(fetches.first?.allowLocalBase == false)
 

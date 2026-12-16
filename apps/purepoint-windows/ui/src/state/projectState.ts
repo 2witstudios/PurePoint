@@ -155,6 +155,11 @@ export interface ProjectStateOwner {
    */
   pinnedBaseCommit?(projectId: string): string | null;
   /**
+   * Before a launch pinned to this computer's commit: puts the commit in the hub's mirror when no
+   * remote branch is known to hold it (MESH-MIRROR, as `pu spawn --at` does). Best effort.
+   */
+  publishPinnedBase?(projectId: string): Promise<void>;
+  /**
    * A spawn into a new worktree whose base could not be fetched (C6): nothing was created, and
    * `retry` sends it again, with the local tip when `allowLocalBase`.
    */
@@ -822,6 +827,7 @@ export class ProjectState {
     const flagged = withFetchFirstFlags(request, this.fetchFlags(allowLocalBase));
     let response: Response;
     try {
+      if (flagged.base_commit != null) await this.owner?.publishPinnedBase?.(this.projectId);
       response = await this.send(flagged);
     } catch (error) {
       // A cancelled request (the project closed) says nothing.
@@ -1004,6 +1010,7 @@ export class ProjectState {
     );
     let response: Response;
     try {
+      if (request.base_commit != null) await this.owner?.publishPinnedBase?.(this.projectId);
       response = await this.send(request);
     } catch (error) {
       // A cancelled request (the project closed) says nothing.
@@ -1039,16 +1046,24 @@ export class ProjectState {
       name,
       ...(pinned === null ? {} : { base_commit: pinned }),
     } as const;
-    this.sendDaemonRequest(this.withWorktreeParent(request, parentWorktreeId), (response) => {
-      if (response.type !== 'create_worktree_result') return;
-      if (this.owner?.projectState(this.projectId) != null) {
-        this.owner.setActiveProjectRoot(this.projectId);
-      }
-      this.owner?.setPendingWorktreeDestination({
-        projectId: this.projectId,
-        worktreeId: response.worktree_id,
+    void this.publishedFirst(pinned).then(() => {
+      this.sendDaemonRequest(this.withWorktreeParent(request, parentWorktreeId), (response) => {
+        if (response.type !== 'create_worktree_result') return;
+        if (this.owner?.projectState(this.projectId) != null) {
+          this.owner.setActiveProjectRoot(this.projectId);
+        }
+        this.owner?.setPendingWorktreeDestination({
+          projectId: this.projectId,
+          worktreeId: response.worktree_id,
+        });
       });
     });
+  }
+
+  /** Resolves once a pinned commit is published (nothing to do when `pinned` is null). */
+  private publishedFirst(pinned: string | null): Promise<void> {
+    if (pinned === null) return Promise.resolve();
+    return this.owner?.publishPinnedBase?.(this.projectId) ?? Promise.resolve();
   }
 
   /**
@@ -1083,12 +1098,15 @@ export class ProjectState {
       case 'runSwarm':
         if (this.isRemote || runLocalSwarm === undefined) {
           // The swarm runs on this project's machine, resolved by its daemon.
-          this.sendDaemonCommand({
+          const swarm = {
             type: 'run_swarm',
             project_root: this.projectRoot,
             swarm_name: result.def.name,
             vars: {},
             ...this.pinnedSwarmBase(),
+          } as const;
+          void this.publishedFirst(swarm.base_commit ?? null).then(() => {
+            this.sendDaemonCommand(swarm);
           });
         } else {
           void runLocalSwarm(this.projectRoot, result.def.name);

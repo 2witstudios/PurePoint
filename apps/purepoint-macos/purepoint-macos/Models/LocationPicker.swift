@@ -226,6 +226,11 @@ enum WorktreeLocationPicker {
         }
     }
 
+    /// A full commit ID (SHA-1 or SHA-256, lowercase hex), the only form `base_commit` takes.
+    static func isFullCommit(_ text: String) -> Bool {
+        (text.count == 40 || text.count == 64) && text.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
     /// What a refused launch at `computer` says (MESH-BRIDGE codes): readable text for the codes a
     /// new worktree can meet, else the daemon's own message.
     static func launchErrorMessage(code: String, message: String, computer: String) -> String {

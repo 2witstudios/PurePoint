@@ -137,6 +137,7 @@ import {
   type LocationOption,
   type NewWorktreeOutcome,
   defaultLocation,
+  isFullCommit,
   launchErrorMessage,
   locationKey,
   locationOptions,
@@ -1344,6 +1345,26 @@ export class AppState implements ProjectStateOwner {
    * checkout's own HEAD. Null on this computer or an SSH one, or with no HEAD to name.
    */
   pinnedBaseCommit(projectId: string): string | null {
+    return this.pinSource(projectId)?.commit ?? null;
+  }
+
+  /**
+   * Before a launch pinned to this computer's commit, puts it in the hub's mirror (MESH-MIRROR),
+   * as `pu spawn --at` does, unless the checkout's branch is known to be on its upstream (nothing
+   * ahead). Best effort: without a hub (`MIRROR_UNAVAILABLE`) or on any error the launch goes on,
+   * and a target that can't get the commit says `SOURCE_UNAVAILABLE`.
+   */
+  async publishPinnedBase(projectId: string): Promise<void> {
+    const source = this.pinSource(projectId);
+    if (source?.publishFrom == null) return;
+    await this.daemon
+      .send({ type: 'mirror_publish', project_root: source.publishFrom, commit: source.commit })
+      .catch(() => null);
+  }
+
+  private pinSource(
+    projectId: string,
+  ): { readonly commit: string; readonly publishFrom: string | null } | null {
     const project = this.projectState(projectId);
     if (project?.machineId == null) return null;
     const machine = this.machines.find((candidate) => candidate.machine.id === project.machineId);
@@ -1352,7 +1373,14 @@ export class AppState implements ProjectStateOwner {
       isLocalLocation(checkout.location),
     );
     const local = here === undefined ? null : this.projectState(here.project.projectId);
-    return local?.identity?.head ?? project.identity?.head ?? null;
+    const localHead = local?.identity?.head ?? null;
+    if (local !== null && localHead !== null && isFullCommit(localHead)) {
+      const upstream = local.identity?.upstream;
+      const pushed = upstream !== undefined && upstream.ahead === 0 && !upstream.gone;
+      return { commit: localHead, publishFrom: pushed ? null : local.projectRoot };
+    }
+    const own = project.identity?.head ?? null;
+    return own !== null && isFullCommit(own) ? { commit: own, publishFrom: null } : null;
   }
 
   /** Whether the daemon at `machineId` (null: this computer) speaks protocol 24 (C7). */

@@ -188,6 +188,8 @@ nonisolated enum DaemonRequest: Encodable {
     case meshEffectiveGrants(member: String)
     /// Where the project at `projectRoot` (a local checkout) can have worktrees (MESH-PLACE).
     case projectLocations(projectRoot: String)
+    /// Put `commit` from the local checkout at `projectRoot` in the hub's mirror (MESH-MIRROR).
+    case mirrorPublish(projectRoot: String, commit: String)
     /// On an admin: add a grant and re-sign the policy (C42).
     case meshGrant(MeshGrants.Grant)
     /// On an admin: revoke a member and re-sign the policy (C20).
@@ -411,6 +413,10 @@ nonisolated enum DaemonRequest: Encodable {
         case .projectLocations(let projectRoot):
             try container.encode("project_locations", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
+        case .mirrorPublish(let projectRoot, let commit):
+            try container.encode("mirror_publish", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(commit, forKey: .key("commit"))
         case .meshGrant(let grant):
             try container.encode("mesh_grant", forKey: .key("type"))
             try container.encode(grant, forKey: .key("grant"))

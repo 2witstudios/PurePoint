@@ -670,7 +670,20 @@ final class ProjectState: Identifiable {
             fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
             baseCommit: fetch?.baseCommit)
         let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
-        sendReservedSpawn(request, placement: placement, fetch: fetch)
+        afterPublishing(fetch?.baseCommit) { self.sendReservedSpawn(request, placement: placement, fetch: fetch) }
+    }
+
+    /// Runs `send` once a pinned commit is in the hub's mirror (MESH-MIRROR); at once when nothing
+    /// is pinned.
+    private func afterPublishing(_ pinned: String?, _ send: @escaping () -> Void) {
+        guard pinned != nil, let appState else {
+            send()
+            return
+        }
+        Task {
+            await appState.publishPinnedBase(at: self)
+            send()
+        }
     }
 
     /// A spawn with no placeholder, for a project whose layout could not be loaded: the agent
@@ -684,20 +697,20 @@ final class ProjectState: Identifiable {
             command: command, mode: AgentChatPreference.spawnMode(),
             fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
             baseCommit: fetch?.baseCommit)
-        sendDaemonRequest(
-            isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId),
-            onFailure: { fetch?.onResult(.failed) }
-        ) { response in
-            if case .worktreeFetchFailed(let failure) = response {
-                fetch?.onResult(.fetchFailed(failure))
-                return
-            }
-            fetch?.onResult(.created)
-            if case .spawnResult(_, let agentId, _) = response {
-                if self.appState?.projectState(forId: self.projectId) != nil {
-                    self.appState?.activeProjectRoot = self.projectId
+        let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
+        afterPublishing(fetch?.baseCommit) {
+            self.sendDaemonRequest(request, onFailure: { fetch?.onResult(.failed) }) { response in
+                if case .worktreeFetchFailed(let failure) = response {
+                    fetch?.onResult(.fetchFailed(failure))
+                    return
                 }
-                self.appState?.pendingSelectAgentId = agentId
+                fetch?.onResult(.created)
+                if case .spawnResult(_, let agentId, _) = response {
+                    if self.appState?.projectState(forId: self.projectId) != nil {
+                        self.appState?.activeProjectRoot = self.projectId
+                    }
+                    self.appState?.pendingSelectAgentId = agentId
+                }
             }
         }
     }
@@ -911,20 +924,20 @@ final class ProjectState: Identifiable {
         let create = DaemonRequest.createWorktree(
             projectRoot: projectRoot, name: name, fetchBase: fetch?.fetchBase ?? false,
             allowLocalBase: fetch?.allowLocalBase ?? false, baseCommit: fetch?.baseCommit)
-        sendDaemonRequest(
-            worktreeCreationRequest(create, under: parentWorktreeId),
-            onFailure: { fetch?.onResult(.failed) }
-        ) { response in
-            if case .worktreeFetchFailed(let failure) = response {
-                fetch?.onResult(.fetchFailed(failure))
-                return
-            }
-            fetch?.onResult(.created)
-            if case .createWorktreeResult(let worktreeId) = response {
-                if self.appState?.projectState(forId: self.projectId) != nil {
-                    self.appState?.activeProjectRoot = self.projectId
+        let request = worktreeCreationRequest(create, under: parentWorktreeId)
+        afterPublishing(fetch?.baseCommit) {
+            self.sendDaemonRequest(request, onFailure: { fetch?.onResult(.failed) }) { response in
+                if case .worktreeFetchFailed(let failure) = response {
+                    fetch?.onResult(.fetchFailed(failure))
+                    return
                 }
-                self.appState?.pendingSelectWorktree = .worktree(worktreeId, projectId: self.projectId)
+                fetch?.onResult(.created)
+                if case .createWorktreeResult(let worktreeId) = response {
+                    if self.appState?.projectState(forId: self.projectId) != nil {
+                        self.appState?.activeProjectRoot = self.projectId
+                    }
+                    self.appState?.pendingSelectWorktree = .worktree(worktreeId, projectId: self.projectId)
+                }
             }
         }
     }
@@ -981,9 +994,10 @@ final class ProjectState: Identifiable {
             let root = projectRoot
             if isRemote {
                 // The swarm runs on this project's machine, resolved by its daemon.
-                sendDaemonCommand(.runSwarm(
-                    projectRoot: root, swarmName: def.name, vars: [:],
-                    baseCommit: appState?.pinnedBaseCommit(at: self)))
+                let pinned = appState?.pinnedBaseCommit(at: self)
+                afterPublishing(pinned) {
+                    self.sendDaemonCommand(.runSwarm(projectRoot: root, swarmName: def.name, vars: [:], baseCommit: pinned))
+                }
             } else {
                 Task { await hub.runSwarm(projectRoot: root, name: def.name) }
             }

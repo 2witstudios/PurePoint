@@ -104,6 +104,8 @@ final class AppState {
     /// answers the reply line, nil when the daemon didn't answer.
     @ObservationIgnored var meshAdminSendForTesting: (@MainActor (DaemonRequest) async -> Data?)?
     /// Answers `ProjectLocations` in place of the local daemon, in tests.
+    /// Receives `MirrorPublish` in place of the local daemon, in tests.
+    @ObservationIgnored var mirrorPublishForTesting: (@MainActor (DaemonRequest) async -> Void)?
     @ObservationIgnored var projectLocationsForTesting: (@MainActor (String) async -> ProjectLocationsReport?)?
     @ObservationIgnored var meshAdminRefreshesForTesting = 0
     var showSettings = false
@@ -825,13 +827,39 @@ final class AppState {
     /// `pu spawn --at` does, it is this computer's checkout's HEAD, else (no checkout here) that
     /// checkout's own HEAD. Nil on this computer or an SSH one, or with no HEAD to name.
     func pinnedBaseCommit(at checkout: ProjectState) -> String? {
+        pinSource(at: checkout)?.commit
+    }
+
+    /// Before a launch pinned to this computer's commit, puts it in the hub's mirror (MESH-MIRROR),
+    /// as `pu spawn --at` does, unless the checkout's branch is known to be on its upstream (nothing
+    /// ahead). Best effort: without a hub (`MIRROR_UNAVAILABLE`) or on any error the launch goes
+    /// on, and a target that can't get the commit says `SOURCE_UNAVAILABLE`.
+    func publishPinnedBase(at checkout: ProjectState) async {
+        guard let source = pinSource(at: checkout), let root = source.publishFrom else { return }
+        let request = DaemonRequest.mirrorPublish(projectRoot: root, commit: source.commit)
+        if let send = mirrorPublishForTesting {
+            await send(request)
+            return
+        }
+        #if os(macOS)
+        _ = try? await DaemonEndpoint.local.makeClient().sendRaw(request)
+        #endif
+    }
+
+    private func pinSource(at checkout: ProjectState) -> (commit: String, publishFrom: String?)? {
         let group = projectGroup(containing: checkout)
         let location = group?.checkouts.first { $0.project === checkout }?.location
         guard let machineId = location.map(\.machineId) ?? checkout.endpoint.machineId,
             machines.first(where: { $0.machine.id == machineId })?.machine.isMesh == true
         else { return nil }
-        let here = group?.checkouts.first { $0.location.isLocal }?.project
-        return here?.identity?.head ?? checkout.identity?.head
+        if let here = group?.checkouts.first(where: { $0.location.isLocal })?.project,
+            let head = here.identity?.head, WorktreeLocationPicker.isFullCommit(head)
+        {
+            let pushed = (here.identity?.upstream).map { $0.ahead == 0 && !$0.gone } ?? false
+            return (head, pushed ? nil : here.projectRoot)
+        }
+        guard let own = checkout.identity?.head, WorktreeLocationPicker.isFullCommit(own) else { return nil }
+        return (own, nil)
     }
 
     /// Whether a new worktree at `checkout` fetches its base first: it has a remote and its own
