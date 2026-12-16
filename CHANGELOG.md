@@ -38,6 +38,12 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.16.1] — 2026-12-16
+
+### Fixed
+
+- In the macOS and iPad apps, the chat's mode, model, effort and Options buttons under the message box sit in one row again. In v0.16.0 they were stacked in a column.
+
 ## [0.16.0] — 2026-12-16
 
 ### Added
