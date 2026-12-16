@@ -22,14 +22,28 @@ struct ProjectSettingsTests {
     @Test func givenTheSnapshotAndAFrameShouldReplaceTheWholeDocument() throws {
         let snapshot = try frame(
             #"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":\#(Self.document)}"#)
-        let settings = ProjectSettings.after(snapshot, current: ProjectSettings())
+        let settings = ProjectSettings.carried(by: snapshot)
         #expect(settings == ProjectSettings(version: 3, order: ["p-b", "p-a"], lastLocations: ["p-a": "m-desk"]))
 
         let next = try frame(#"{"type":"project_settings","settings":{"version":4,"order":[],"projects":{}}}"#)
-        #expect(ProjectSettings.after(next, current: settings) == ProjectSettings(version: 4))
-        // Any other frame keeps it.
+        #expect(ProjectSettings.carried(by: next) == ProjectSettings(version: 4))
+        // Any other frame carries none.
         let pending = try frame(#"{"type":"pending","pending":[]}"#)
-        #expect(ProjectSettings.after(pending, current: settings) == settings)
+        #expect(ProjectSettings.carried(by: pending) == nil)
+    }
+
+    @Test func givenAnUnrelatedFrameShouldKeepAChangeWaitingForTheDaemon() throws {
+        let app = AppState(service: DaemonWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        app.applyMeshFrame(try frame(
+            #"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":\#(Self.document)}"#))
+        app.meshAdminSendForTesting = { _ in try? await Task.sleep(for: .seconds(60)); return nil }
+        app.updateProjectSettings(.order(["p-a"]))
+        for unrelated in [#"{"type":"pending","pending":[]}"#, #"{"type":"device_sessions","sessions":[]}"#] {
+            app.applyMeshFrame(try frame(unrelated))
+            #expect(app.projectSettings.order == ["p-a"])
+        }
+        app.applyMeshFrame(try frame(#"{"type":"project_settings","settings":{"version":4,"order":["p-c"],"projects":{}}}"#))
+        #expect(app.projectSettings.order == ["p-c"])
     }
 
     @Test func givenASnapshotWithoutTheSettingsShouldRefuseIt() throws {
@@ -111,6 +125,19 @@ struct ProjectSettingsTests {
         #expect(app.projectSettings.order == ["p-a"])
         try await until { app.projectSettings.order == ["p-b", "p-a"] }
         #expect(app.toast != nil)
+    }
+
+    @Test func givenComputersTheIPadShouldSendAndFollowThroughTheFirstRunningMeshMember() {
+        let ssh = UUID()
+        let stopped = UUID()
+        let desk = UUID()
+        let laptop = UUID()
+        // An SSH computer that is no mesh member does not reach the hub; a stopped daemon answers nothing.
+        let machines: [(id: UUID, running: Bool, memberId: String?)] = [
+            (ssh, true, nil), (stopped, false, "m-stopped"), (desk, true, "m-desk"), (laptop, true, "m-laptop"),
+        ]
+        #expect(AppState.meshDaemonMachine(machines) == desk)
+        #expect(AppState.meshDaemonMachine([(ssh, true, nil), (stopped, false, "m-stopped")]) == nil)
     }
 
     private func until(_ done: () -> Bool) async throws {

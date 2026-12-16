@@ -180,6 +180,10 @@ final class AppState {
     /// probe at once (MACH-016).
     @ObservationIgnored private var machineNetworkWatcher: MachineNetworkWatcher?
     @ObservationIgnored var meshSubscription: MeshSubscription?
+    #if os(iOS)
+    /// The computer the iPad's SubscribeMesh goes through (`followMeshDaemon`).
+    @ObservationIgnored var meshSubscriptionMachine: UUID?
+    #endif
     #if os(macOS)
     /// Follows the local daemon's registered projects, which decide this Mac's sidebar.
     @ObservationIgnored private var localProjectsSubscription: DaemonProjectsSubscription?

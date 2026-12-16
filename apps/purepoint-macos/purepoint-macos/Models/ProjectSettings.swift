@@ -32,13 +32,13 @@ nonisolated struct ProjectSettings: Decodable, Equatable, Sendable {
         lastLocations = projects.compactMapValues(\.lastLocation)
     }
 
-    /// The document after one SubscribeMesh frame (the stream is its only source): a snapshot or
-    /// a project-settings frame replaces it; any other frame keeps it.
-    static func after(_ frame: MeshDeviceCatalog.StreamMessage, current: ProjectSettings) -> ProjectSettings {
+    /// The document one SubscribeMesh frame carries (the stream is its only source): a snapshot
+    /// or a project-settings frame replaces it; nil for any other frame, which changes nothing.
+    static func carried(by frame: MeshDeviceCatalog.StreamMessage) -> ProjectSettings? {
         switch frame {
         case .snapshot(_, _, _, let settings): settings
         case .projectSettings(let settings): settings
-        case .event, .pending, .deviceSessions: current
+        case .event, .pending, .deviceSessions: nil
         }
     }
 

@@ -446,6 +446,9 @@ final class MachineState: Identifiable {
         if isUserDisconnecting, newState != .disconnected { return }
         let wasRunning = state.isDaemonRunning
         setState(newState)
+        #if os(iOS)
+        if newState.isDaemonRunning != wasRunning { appState?.followMeshDaemon() }
+        #endif
         if newState.isDaemonRunning {
             if !wasRunning {
                 startRefreshing()

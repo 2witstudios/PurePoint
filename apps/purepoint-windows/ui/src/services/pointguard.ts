@@ -1,6 +1,6 @@
 // Front end of the app-managed Point Guard runtime (WIN-9.3): `src-tauri/src/pointguard/`,
-// ported from State/PointGuardServiceModel.swift (process side), Services/BundleSeal.swift,
-// Services/PointGuardTailnet.swift and Services/PointGuardApplicationDelegate.swift.
+// ported from State/PointGuardServiceModel.swift (process side), Services/BundleSeal.swift
+// and Services/PointGuardApplicationDelegate.swift.
 //
 // The backend owns the bridge process (start, readiness, stop, crash restart, the Quit
 // wait) and relays owner admin requests over the bridge's owner pipe; it reports its state
@@ -21,15 +21,9 @@ export interface PointGuardSnapshot {
   /** An owned child exists (starting, ready or stopping). */
   running: boolean;
   instanceId: string | null;
-  /** The phone endpoint (`chatURL`), when the bridge listens on the tailnet. */
-  remoteEndpoint: string | null;
   layout: PointGuardLayout | null;
   /** Automatic restarts since the last stable run. */
   restarts: number;
-  /** "Allow phones on this network" as saved (LANP-7); each launch reads it. */
-  allowsLan: boolean;
-  /** The value the owned child was launched with; null while there is none. */
-  launchedAllowsLan: boolean | null;
 }
 
 /**
@@ -54,8 +48,6 @@ export interface PointGuardBackend {
   request(operation: string, fields?: JsonObject): Promise<JsonValue>;
   chatConnection(): Promise<PointGuardChatConnection>;
   validateFolder(path: string): Promise<string>;
-  /** Saves "Allow phones on this network"; the next launch passes it to the bridge. */
-  setAllowsLAN(allowed: boolean): Promise<void>;
   onState(handler: (snapshot: PointGuardSnapshot) => void): Promise<UnlistenFn>;
 }
 
@@ -74,9 +66,6 @@ export const pointGuardBackend: PointGuardBackend = {
     invoke<JsonValue>('pointguard_request', { operation, fields }),
   chatConnection: () => invoke<PointGuardChatConnection>('pointguard_chat_connection'),
   validateFolder: (path) => invoke<string>('pointguard_validate_folder', { path }),
-  setAllowsLAN: async (allowed) => {
-    await invoke('pointguard_set_allows_lan', { allowed });
-  },
   onState: (handler) =>
     listen<PointGuardSnapshot>(POINTGUARD_STATE_EVENT, (event) => {
       handler(event.payload);

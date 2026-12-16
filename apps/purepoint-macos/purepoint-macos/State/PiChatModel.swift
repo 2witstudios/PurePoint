@@ -271,21 +271,22 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         return true
     }
 
-    // The Mac's local bridge pairs by shared secret; the iPad reaches Point Guard over its mesh session.
+    // The Mac's own bridge serves its chat on loopback with the local-admin token (C47 keeps it);
+    // the iPad reaches Point Guard over its mesh session.
     #if os(macOS)
     func bindManagedConnection(endpoint: String, secret: String, clientId: String) {
         guard UUID(uuidString: clientId) != nil else { error = "Invalid managed desktop identity."; return }
         disconnect()
         self.clientId = clientId
         defaults.value.set(clientId, forKey: "pointguard.clientId")
-        pair(endpoint: endpoint, secret: secret)
+        bindLoopback(endpoint: endpoint, secret: secret)
     }
-    func pair(endpoint: String, secret: String) {
-        guard let url = PiConnectionAddress.url(endpoint) else {
-            error = "Enter a private-network or Tailscale address ending in /v1, such as ws://192.168.1.20:8787/v1."; return
+    private func bindLoopback(endpoint: String, secret: String) {
+        guard let url = PointGuardLoopback.url(endpoint, scheme: "ws", path: "/v1") else {
+            error = "Point Guard's chat endpoint is not this Mac's loopback. Restart Point Guard."; return
         }
         guard secret.count >= 32, secret.utf8.count <= 1024, !secret.contains("\n"), !secret.contains("\r") else {
-            error = "Enter the pairing secret from your Mac (at least 32 characters)."; return
+            error = "Point Guard's local chat credential is invalid. Restart Point Guard."; return
         }
         do { try PiPairingSecret.save(secret, endpoint: url.absoluteString) } catch {
             self.error = error.localizedDescription; return
@@ -300,13 +301,8 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         // The iPad's mesh opens and ends its sessions.
         #if os(macOS)
         guard !demo, foreground, socket == nil else { return }
-        guard let url = PiConnectionAddress.url(endpoint) else {
-            if !endpoint.isEmpty {
-                error =
-                    "Enter the bridge address ending in /v1, or scan its pairing QR."
-            }
-            return
-        }
+        // Only the managed loopback endpoint (an older remote pairing's stored address never connects).
+        guard let url = PointGuardLoopback.url(endpoint, scheme: "ws", path: "/v1") else { return }
         guard connectionTask == nil else { return }
         wantsConnection = true
         let address = endpoint
@@ -323,7 +319,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     }
     #if os(macOS)
     private func startConnection(url: URL, secret: String) {
-        guard !secret.isEmpty else { error = "Add the pairing secret in Connection settings."; return }
+        guard !secret.isEmpty else { error = "Point Guard's local chat credential is missing. Restart Point Guard."; return }
         wantsConnection = true; retryTask?.cancel(); generation += 1; let current = generation
         cursor.reset(); connectionStatus = "Connecting to Point Guard…"; error = nil
         var request = URLRequest(url: url); request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")

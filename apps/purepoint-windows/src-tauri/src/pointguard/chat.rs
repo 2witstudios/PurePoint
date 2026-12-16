@@ -77,7 +77,7 @@ pub fn validate(endpoint: &str, secret: &str, client_id: &str) -> Result<(), Str
         || secret.len() > 1024
         || !secret.bytes().all(|b| (0x20..0x7f).contains(&b))
     {
-        return Err("Enter the pairing secret from Point Guard (at least 32 characters).".into());
+        return Err("Point Guard's local chat credential is invalid. Restart Point Guard.".into());
     }
     if client_id.is_empty()
         || client_id.len() > 100
@@ -93,7 +93,8 @@ pub fn validate(endpoint: &str, secret: &str, client_id: &str) -> Result<(), Str
 /// The bridge's upgrade refusals (`network.js`), as the user should read them.
 fn refusal(status: u16) -> String {
     match status {
-        401 => "Point Guard rejected the pairing secret. Restart Point Guard to refresh it.".into(),
+        401 => "Point Guard rejected its local chat credential. Restart Point Guard to refresh it."
+            .into(),
         403 => "Point Guard refused this client identity. Restart Point Guard.".into(),
         503 => "Point Guard has too many chat connections. Close another window and retry.".into(),
         other => format!("Point Guard refused the chat connection ({other})."),
@@ -144,7 +145,7 @@ impl ChatSocket {
         headers.insert(
             "Authorization",
             HeaderValue::from_str(&format!("Bearer {secret}"))
-                .map_err(|_| "Invalid pairing secret.".to_string())?,
+                .map_err(|_| "Invalid chat credential.".to_string())?,
         );
         headers.insert(
             "X-PointGuard-Client-ID",
@@ -315,18 +316,18 @@ impl ChatSockets {
 
 /// Connect to the local bridge with the desktop chat credentials and stream its records to
 /// `on_event`. Returns the socket id. The secret is read from Credential Manager by endpoint
-/// (`secrets::pairing`), never passed in by the page.
+/// (`secrets::chat`), never passed in by the page.
 #[tauri::command]
 pub async fn pointguard_chat_open(
     sockets: State<'_, ChatSockets>,
-    secrets: State<'_, crate::secrets::pairing::PairingSecrets>,
+    secrets: State<'_, crate::secrets::chat::ChatSecrets>,
     endpoint: String,
     client_id: String,
     on_event: Channel<ChatSocketEvent>,
 ) -> Result<u32, String> {
     let store = secrets.0.clone();
     let (endpoint, secret) = tauri::async_runtime::spawn_blocking(move || {
-        crate::secrets::pairing::chat_secret(store.as_ref(), &endpoint)
+        crate::secrets::chat::chat_secret(store.as_ref(), &endpoint)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -550,7 +551,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(error.contains("rejected the pairing secret"), "{error}");
+        assert!(
+            error.contains("rejected its local chat credential"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

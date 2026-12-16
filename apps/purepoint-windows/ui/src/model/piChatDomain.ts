@@ -7,8 +7,8 @@
 //   a composer attachment round-trips through the recovery files unchanged.
 // - `PiLocalRecoveryStore` and `PiCoalescedWriter` are services here
 //   (`services/pointGuardChat.ts`); the rendered Markdown blocks are WIN-9.6's ChatMarkdown.
-// - `PiConnectionAddress`/`PiPairingCode` keep the Mac's rules; the Windows backend itself
-//   only opens the local bridge (`src-tauri/src/pointguard/chat.rs`).
+// - `PiConnectionAddress` keeps the Mac's shared address rule; the chat itself only opens the
+//   local bridge (`loopbackEndpoint` in `state/piChat.ts`, `src-tauri/src/pointguard/chat.rs`).
 
 // MARK: - Draft
 
@@ -254,45 +254,6 @@ export function piConnectionURL(input: string): URL | null {
 export function piEndpoint(input: string): string | null {
   const url = piConnectionURL(input);
   return url === null ? null : `${url.protocol}//${url.host}${url.pathname}`;
-}
-
-/** A pairing secret the bridge can take as a bearer header. */
-export function validPairingSecret(secret: string): boolean {
-  return (
-    characters(secret).length >= 32 &&
-    utf8Bytes(secret) <= 1024 &&
-    !secret.includes('\n') &&
-    !secret.includes('\r')
-  );
-}
-
-export interface PiPairingCode {
-  type: 'pi-mobile-pairing';
-  version: 1;
-  endpoint: string;
-  secret: string;
-}
-
-export function parsePairingCode(text: string): PiPairingCode | null {
-  if (utf8Bytes(text) > 8192) return null;
-  let code: unknown;
-  try {
-    code = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (typeof code !== 'object' || code === null) return null;
-  const c = code as Record<string, unknown>;
-  if (
-    c.type !== 'pi-mobile-pairing' ||
-    c.version !== 1 ||
-    typeof c.endpoint !== 'string' ||
-    typeof c.secret !== 'string' ||
-    piConnectionURL(c.endpoint) === null ||
-    !validPairingSecret(c.secret)
-  )
-    return null;
-  return { type: 'pi-mobile-pairing', version: 1, endpoint: c.endpoint, secret: c.secret };
 }
 
 // MARK: - Wire records

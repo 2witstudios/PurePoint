@@ -221,12 +221,7 @@ pub struct Descriptor {
     pub admin_socket: Option<String>,
     #[serde(rename = "nativeChatURL")]
     pub native_chat_url: String,
-    #[serde(rename = "chatURL")]
-    pub chat_url: Option<String>,
     pub desktop_client_id: String,
-    pub host_id: Option<String>,
-    #[serde(rename = "certificateSHA256")]
-    pub certificate_sha256: Option<String>,
 }
 
 impl Descriptor {
@@ -350,10 +345,7 @@ mod tests {
             instance_id: "i".into(),
             admin_socket: Some(pipe.into()),
             native_chat_url: "ws://127.0.0.1:5000/v1".into(),
-            chat_url: None,
             desktop_client_id: "6f1c7a52-6f5a-4f0e-9a43-3a0d5f7e9b10".into(),
-            host_id: None,
-            certificate_sha256: None,
         }
     }
 

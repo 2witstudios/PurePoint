@@ -8,7 +8,6 @@ import {
   decodeSnapshot,
   makeComposerPayload,
   makeTranscriptRows,
-  parsePairingCode,
   piEndpoint,
   PiDraftState,
   PiSnapshotCursor,
@@ -102,19 +101,6 @@ describe('addresses and pairing', () => {
       'ws://user:pw@127.0.0.1:1/v1',
     ])
       expect(piEndpoint(bad), bad).toBeNull();
-  });
-
-  it('given a pairing QR should parse only the v1 shape', () => {
-    const code = {
-      type: 'pi-mobile-pairing',
-      version: 1,
-      endpoint: 'ws://127.0.0.1:1/v1',
-      secret: 'k'.repeat(32),
-    };
-    expect(parsePairingCode(JSON.stringify(code))).toEqual(code);
-    expect(parsePairingCode(JSON.stringify({ ...code, version: 2 }))).toBeNull();
-    expect(parsePairingCode(JSON.stringify({ ...code, secret: 'short' }))).toBeNull();
-    expect(parsePairingCode('nope')).toBeNull();
   });
 
   it('given a long text should cut it by characters, not code units', () => {
