@@ -36,7 +36,7 @@ nonisolated struct ProjectSettings: Decodable, Equatable, Sendable {
     /// a project-settings frame replaces it; any other frame keeps it.
     static func after(_ frame: MeshDeviceCatalog.StreamMessage, current: ProjectSettings) -> ProjectSettings {
         switch frame {
-        case .snapshot(_, _, _, let settings): settings ?? current
+        case .snapshot(_, _, _, let settings): settings
         case .projectSettings(let settings): settings
         case .event, .pending, .deviceSessions: current
         }

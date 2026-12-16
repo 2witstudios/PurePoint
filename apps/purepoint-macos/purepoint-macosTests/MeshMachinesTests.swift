@@ -155,9 +155,10 @@ struct MeshMachinesTests {
         let b = MeshDeviceCatalog.Entry(memberId: "m-b", state: "ok", since: 1)
         // The daemon's fresh snapshot after m-b left the roster (or after this computer left the
         // mesh: an empty one).
-        let left = MeshDeviceCatalog.StreamMessage.snapshot([a])
+        let left = MeshDeviceCatalog.StreamMessage.snapshot([a], pending: [], sessions: [], projectSettings: ProjectSettings())
         #expect(MeshDeviceCatalog.apply(left, to: ["m-a": a, "m-b": b]).keys.sorted() == ["m-a"])
-        #expect(MeshDeviceCatalog.apply(.snapshot([]), to: ["m-a": a]).isEmpty)
+        let none = MeshDeviceCatalog.StreamMessage.snapshot([], pending: [], sessions: [], projectSettings: ProjectSettings())
+        #expect(MeshDeviceCatalog.apply(none, to: ["m-a": a]).isEmpty)
         #expect(MeshMachines.rosterMayHaveChanged(left, listed: ["m-a", "m-b"]))
         // The roster read that follows no longer lists it, so it is no machine.
         let roster = MeshRoster(
@@ -283,7 +284,7 @@ struct MeshMachinesTests {
 
     @Test func givenASkipReasonANewerDaemonAddsShouldKeepTheRouteAndSayItGenerically() throws {
         // #564 adds `version`, `unreachable` and `route`; a reason after those must decode too.
-        let frame = #"{"type":"snapshot","members":[{"member_id":"m-b","state":"unreachable","since":1,"tried":[{"candidate":"10.0.0.2:7443","skipped":"version","route":"direct"},{"candidate":"203.0.113.5:7743","skipped":"unreachable","route":"hub"},{"candidate":"10.0.0.3:7443","skipped":"sideways","route":"relay"}]}]}"#
+        let frame = #"{"type":"snapshot","members":[{"member_id":"m-b","state":"unreachable","since":1,"tried":[{"candidate":"10.0.0.2:7443","skipped":"version","route":"direct"},{"candidate":"203.0.113.5:7743","skipped":"unreachable","route":"hub"},{"candidate":"10.0.0.3:7443","skipped":"sideways","route":"relay"}]}],"pending":[],"device_sessions":[],"project_settings":{"version":0}}"#
         let message = try JSONDecoder().decode(MeshDeviceCatalog.StreamMessage.self, from: line(frame))
         let entries = MeshDeviceCatalog.apply(message, to: [:])
         let catalog = MeshDeviceCatalog.build(

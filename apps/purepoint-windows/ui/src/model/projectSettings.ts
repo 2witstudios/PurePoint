@@ -33,8 +33,8 @@ function settingsFrom(value: unknown): ProjectSettings | undefined {
 
 /**
  * The document a `SubscribeMesh` frame carries (the stream is its only source): a snapshot's
- * `project_settings` or a `project_settings` frame's; undefined for any other frame, or a snapshot
- * without one, which keeps the document shown.
+ * `project_settings`, which it always carries, or a `project_settings` frame's; undefined for any
+ * other frame, which keeps the document shown.
  */
 export function projectSettingsFromFrame(frame: unknown): ProjectSettings | undefined {
   if (typeof frame !== 'object' || frame === null) return undefined;

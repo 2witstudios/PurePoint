@@ -18,8 +18,7 @@ struct SettingsDevicesView: View {
             // shows there, on its mesh row.
             sshComputers: sshMachines.map {
                 DeviceCatalog.SSHComputer(id: $0.id.uuidString.lowercased(), name: $0.machine.name, sshHost: $0.machine.sshHost)
-            },
-            controllers: [])
+            })
     }
 
     private var sshMachines: [MachineState] { appState.sidebarMachines.filter { !$0.machine.isMesh } }

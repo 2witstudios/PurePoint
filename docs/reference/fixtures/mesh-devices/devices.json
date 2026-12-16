@@ -292,6 +292,9 @@
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-studio",
@@ -532,6 +535,9 @@
         },
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-studio",
@@ -931,6 +937,9 @@
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-this",
@@ -1127,6 +1136,9 @@
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-expired",
@@ -1497,6 +1509,9 @@
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-studio",
@@ -1647,6 +1662,9 @@
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-busy",
@@ -1869,6 +1887,9 @@
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-studio",

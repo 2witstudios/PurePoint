@@ -3,6 +3,7 @@
 // location is stored so every client of the mesh reads it the same way. The same cases run on
 // macOS (`ProjectSettingsTests.swift`).
 import { describe, expect, it, vi } from 'vitest';
+import { meshSnapshot } from '../test/meshSnapshot.ts';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: () => Promise.resolve(true) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => undefined) }));
@@ -43,11 +44,12 @@ function follower(answer: Response = { type: 'ok' }) {
 
 describe('the hub-side project settings (MESH-PROJ.6)', () => {
   it('should take the whole document from the snapshot and from each frame', () => {
-    const settings = projectSettingsFromFrame({
-      type: 'snapshot',
-      members: [],
-      project_settings: DOCUMENT,
-    });
+    const settings = projectSettingsFromFrame(
+      meshSnapshot({
+        members: [],
+        project_settings: DOCUMENT,
+      }),
+    );
     expect(settings).toEqual({
       version: 3,
       order: ['p-b', 'p-a'],
@@ -61,8 +63,8 @@ describe('the hub-side project settings (MESH-PROJ.6)', () => {
         settings: { version: 4, order: [], projects: {} },
       }),
     ).toEqual({ version: 4, order: [], projects: {} });
-    // Any other frame, or a snapshot without them, keeps the document shown.
-    expect(projectSettingsFromFrame({ type: 'snapshot', members: [] })).toBeUndefined();
+    // A snapshot always carries the document; any other frame keeps the one shown.
+    expect(projectSettingsFromFrame(meshSnapshot())).toEqual(EMPTY_PROJECT_SETTINGS);
     expect(projectSettingsFromFrame({ type: 'pending', pending: [] })).toBeUndefined();
   });
 
@@ -95,7 +97,7 @@ describe('the hub-side project settings (MESH-PROJ.6)', () => {
 
   it('should show a change at once and send it to the local daemon', async () => {
     const { mesh, sent } = follower();
-    mesh.handle({ type: 'snapshot', members: [], project_settings: DOCUMENT });
+    mesh.handle(meshSnapshot({ members: [], project_settings: DOCUMENT }));
     const done = mesh.updateProjectSettings({ kind: 'order', order: ['p-a', 'p-b'] });
     expect(mesh.store.getState().projectSettings.order).toEqual(['p-a', 'p-b']);
     expect(await done).toBeNull();
@@ -110,7 +112,7 @@ describe('the hub-side project settings (MESH-PROJ.6)', () => {
       code: 'INVALID_ARGUMENT',
       message: 'an order lists at most 4096 projects',
     });
-    mesh.handle({ type: 'snapshot', members: [], project_settings: DOCUMENT });
+    mesh.handle(meshSnapshot({ members: [], project_settings: DOCUMENT }));
     const refusal = await mesh.updateProjectSettings({ kind: 'order', order: ['p-a'] });
     expect(refusal?.code).toBe('INVALID_ARGUMENT');
     expect(mesh.store.getState().projectSettings.order).toEqual(['p-b', 'p-a']);
@@ -118,7 +120,7 @@ describe('the hub-side project settings (MESH-PROJ.6)', () => {
 
   it('should keep the document while the stream is down', () => {
     const { mesh } = follower();
-    mesh.handle({ type: 'snapshot', members: [], project_settings: DOCUMENT });
+    mesh.handle(meshSnapshot({ members: [], project_settings: DOCUMENT }));
     mesh.handleStreamState('daemon_lost');
     expect(mesh.store.getState().projectSettings.version).toBe(3);
   });

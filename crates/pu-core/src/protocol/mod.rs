@@ -1237,9 +1237,7 @@ pub struct MeshHubStatus {
 pub enum MeshFrame {
     Snapshot {
         members: Vec<MeshMemberState>,
-        #[serde(default)]
         pending: Vec<PendingDevice>,
-        #[serde(default)]
         device_sessions: Vec<MeshDeviceSession>,
         /// The hub-side project settings this computer serves (MESH-PROJ.6).
         project_settings: ProjectSettings,

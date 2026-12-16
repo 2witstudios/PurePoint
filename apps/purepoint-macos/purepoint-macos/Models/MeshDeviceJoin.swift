@@ -46,11 +46,10 @@ nonisolated enum MeshDeviceJoin {
     }
 
     /// The pending joins after one SubscribeMesh frame (ruling 31: the stream is their only
-    /// source). A snapshot carrying them or a pending frame replaces the list; a snapshot without
-    /// them, and an event, keep it.
+    /// source). A snapshot or a pending frame replaces the list; any other frame keeps it.
     static func pending(after frame: MeshDeviceCatalog.StreamMessage, current: [Pending]) -> [Pending] {
         switch frame {
-        case .snapshot(_, let pending, _, _): pending ?? current
+        case .snapshot(_, let pending, _, _): pending
         case .pending(let pending): pending
         case .event, .deviceSessions, .projectSettings: current
         }
@@ -62,7 +61,7 @@ nonisolated enum MeshDeviceJoin {
         let memberId: String
         /// When it opened, Unix seconds.
         let since: Int64
-        /// The address it came from (the hub's, through the hub).
+        /// The device's own `address:port`, also through the hub.
         let address: String
         let viaHub: Bool
 
@@ -87,18 +86,18 @@ nonisolated enum MeshDeviceJoin {
             session = try c.decode(String.self, forKey: .session)
             memberId = try c.decode(String.self, forKey: .memberId)
             since = try c.decode(Int64.self, forKey: .since)
-            address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
+            address = try c.decode(String.self, forKey: .address)
             // Through the hub when true (ruling 33 addendum: always a bool).
             viaHub = try c.decode(Bool.self, forKey: .viaHub)
         }
     }
 
     /// This computer's device sessions after one SubscribeMesh frame (ruling 33: the stream is
-    /// their only source). A snapshot carrying them or a device-sessions frame replaces the list;
-    /// a snapshot without them, and any other frame, keep it.
+    /// their only source). A snapshot or a device-sessions frame replaces the list; any other
+    /// frame keeps it.
     static func sessions(after frame: MeshDeviceCatalog.StreamMessage, current: [Session]) -> [Session] {
         switch frame {
-        case .snapshot(_, _, let sessions, _): sessions ?? current
+        case .snapshot(_, _, let sessions, _): sessions
         case .deviceSessions(let sessions): sessions
         case .event, .pending, .projectSettings: current
         }

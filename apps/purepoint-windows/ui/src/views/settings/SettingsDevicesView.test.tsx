@@ -24,6 +24,7 @@ import { MESH_PRESETS, meshGrantRequests } from '../../model/meshGrants.ts';
 import type { Response } from '../../protocol';
 import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
 import type { SubscriptionStateEvent } from '../../services/subscriptions.ts';
+import { meshSnapshot } from '../../test/meshSnapshot.ts';
 
 const STOPPED: PointGuardSnapshot = {
   phase: 'Stopped',
@@ -223,28 +224,29 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     expect(attic).toHaveTextContent('Checking…');
     expect(attic).toHaveTextContent('attic:m-attic');
 
-    mesh.send({
-      type: 'snapshot',
-      members: [
-        {
-          member_id: 'm-studio',
-          state: 'ok',
-          route: 'direct',
-          address: '10.0.0.5:7443',
-          rtt_ms: 12,
-          since: 1,
-          daemon_version: '0.9.1',
-          policy_version: 4,
-        },
-        {
-          member_id: 'm-attic',
-          state: 'revoked',
-          since: 1,
-          error: { code: 'REVOKED', message: 'revoked' },
-          last_seen: 700,
-        },
-      ],
-    });
+    mesh.send(
+      meshSnapshot({
+        members: [
+          {
+            member_id: 'm-studio',
+            state: 'ok',
+            route: 'direct',
+            address: '10.0.0.5:7443',
+            rtt_ms: 12,
+            since: 1,
+            daemon_version: '0.9.1',
+            policy_version: 4,
+          },
+          {
+            member_id: 'm-attic',
+            state: 'revoked',
+            since: 1,
+            error: { code: 'REVOKED', message: 'revoked' },
+            last_seen: 700,
+          },
+        ],
+      }),
+    );
     const studio = screen.getByTestId('devices-mesh-computer-m-studio');
     expect(studio).toHaveTextContent('Connected');
     expect(studio).toHaveTextContent('Direct · 10.0.0.5:7443 · 12 ms · PurePoint 0.9.1 · Policy 4');
@@ -268,7 +270,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
           })
         : Promise.resolve({ type: 'ok' } as Response),
     );
-    const { app } = await renderDevices(READY, [], {
+    const { app } = await renderDevices(READY, {
       mesh: mesh.follower,
       machines: [meshMachine('ssh-other', 'other-box', null)],
     });
@@ -304,7 +306,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
           : { type: 'ok' }) as Response,
       ),
     );
-    await renderDevices(READY, [], {
+    await renderDevices(READY, {
       mesh: mesh.follower,
       machines: [meshMachine('ssh-other', 'other-box', null)],
     });
@@ -324,7 +326,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
       mesh: { ...(ROSTER as { mesh: object }).mesh, member_id: 'm-studio', admin: false },
     } as Response;
     const mesh = meshFollower(notAdmin);
-    await renderDevices(READY, [], {
+    await renderDevices(READY, {
       mesh: mesh.follower,
       machines: [meshMachine('ssh-other', 'other-box', null)],
     });
@@ -335,7 +337,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
 
   it('given Trusted SSH is switched, should save it for that machine, here and on its mesh computer (D-H5)', async () => {
     const mesh = meshFollower(ROSTER);
-    const { app } = await renderDevices(READY, [], {
+    const { app } = await renderDevices(READY, {
       mesh: mesh.follower,
       machines: [
         meshMachine('ssh-other', 'other-box', null),
@@ -364,10 +366,11 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
       expect(screen.getByTestId('devices-mesh-computer-m-studio')).toBeVisible();
     });
     mesh.streamState('subscribed');
-    mesh.send({
-      type: 'snapshot',
-      members: [{ member_id: 'm-studio', state: 'ok', route: 'direct', since: 1 }],
-    });
+    mesh.send(
+      meshSnapshot({
+        members: [{ member_id: 'm-studio', state: 'ok', route: 'direct', since: 1 }],
+      }),
+    );
     expect(screen.getByTestId('devices-mesh-computer-m-studio')).toHaveTextContent('Connected');
     expect(screen.queryByTestId('devices-mesh-waiting')).toBeNull();
     mesh.streamState('retrying');
@@ -419,33 +422,34 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     await renderDevices(READY, { mesh: mesh.follower, machines: [] });
     const phone = await screen.findByTestId('devices-mesh-device-d-phone');
     act(() => {
-      mesh.send({
-        type: 'snapshot',
-        members: [],
-        device_sessions: [
-          {
-            session: 's-1',
-            member_id: 'd-phone',
-            since: 1_900_000_000,
-            address: '192.168.1.20:5',
-            via_hub: false,
-          },
-          {
-            session: 's-2',
-            member_id: 'd-phone',
-            since: 1_900_000_600,
-            address: 'h',
-            via_hub: true,
-          },
-          {
-            session: 's-9',
-            member_id: 'd-other',
-            since: 1_900_000_000,
-            address: 'x',
-            via_hub: false,
-          },
-        ],
-      } as unknown as MeshStreamMessage);
+      mesh.send(
+        meshSnapshot({
+          members: [],
+          device_sessions: [
+            {
+              session: 's-1',
+              member_id: 'd-phone',
+              since: 1_900_000_000,
+              address: '192.168.1.20:5',
+              via_hub: false,
+            },
+            {
+              session: 's-2',
+              member_id: 'd-phone',
+              since: 1_900_000_600,
+              address: 'h',
+              via_hub: true,
+            },
+            {
+              session: 's-9',
+              member_id: 'd-other',
+              since: 1_900_000_000,
+              address: 'x',
+              via_hub: false,
+            },
+          ],
+        }),
+      );
     });
     expect(within(phone).getByTestId('devices-mesh-session-s-1')).toHaveTextContent(
       `Connected here since ${localTime(1_900_000_000)} from 192.168.1.20:5`,
@@ -709,10 +713,10 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       at: USED,
       expires_at: USED + 86_400,
       via,
+      fingerprint: member.slice(0, 8),
     });
     // The joins come only from the stream (ruling 31): a snapshot's `pending`.
-    const snapshotWith = (...pending: ReturnType<typeof join>[]) =>
-      ({ type: 'snapshot', members: [], pending }) as unknown as MeshStreamMessage;
+    const snapshotWith = (...pending: ReturnType<typeof join>[]) => meshSnapshot({ pending });
     const PHONE = join('d-abcdefgh23456712', "Jo's iPhone", 'm-this');
     const TABLET = join('d-q7k2m4p9zzzzzzzz', 'iPad', 'm-studio');
 

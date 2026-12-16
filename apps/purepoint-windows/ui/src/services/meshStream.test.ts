@@ -3,6 +3,7 @@ import type { Response } from '../protocol';
 import type { MeshStreamMessage } from '../model/meshDeviceCatalog';
 import { type MeshAdminRequest, type MeshBackend, MeshFollower } from './meshStream';
 import type { SubscriptionStateEvent } from './subscriptions';
+import { meshSnapshot } from '../test/meshSnapshot.ts';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
@@ -128,7 +129,7 @@ describe('MeshFollower (C41, C44)', () => {
     f.subject.start();
     await settle();
     expect(f.start).toHaveBeenCalled();
-    f.send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] });
+    f.send(meshSnapshot({ members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] }));
     await settle();
     // Same computers: nobody is told.
     expect(f.changes).toHaveBeenCalledTimes(1);
@@ -155,16 +156,17 @@ describe('MeshFollower (C41, C44)', () => {
     ]);
     f.subject.start();
     await settle();
-    f.send({
-      type: 'snapshot',
-      members: [
-        { member_id: 'm-studio', state: 'ok', since: 1 },
-        { member_id: 'm-gone', state: 'ok', since: 1 },
-      ],
-    });
+    f.send(
+      meshSnapshot({
+        members: [
+          { member_id: 'm-studio', state: 'ok', since: 1 },
+          { member_id: 'm-gone', state: 'ok', since: 1 },
+        ],
+      }),
+    );
     await settle();
     // The daemon's fresh snapshot once m-gone left the roster.
-    f.send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 2 }] });
+    f.send(meshSnapshot({ members: [{ member_id: 'm-studio', state: 'ok', since: 2 }] }));
     await settle();
     expect([...f.subject.store.getState().entries.keys()]).toEqual(['m-studio']);
     expect((await f.subject.machines()).map((machine) => machine.id)).toEqual(['m-studio']);
@@ -178,7 +180,7 @@ describe('MeshFollower (C41, C44)', () => {
       f.subject.start();
       await settle();
       f.streamState('subscribed');
-      f.send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] });
+      f.send(meshSnapshot({ members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] }));
       f.send({
         type: 'pending',
         pending: [{ member_id: 'd-abcdefgh', name: 'iPad', at: 1, expires_at: 2, via: 'm-studio' }],
@@ -208,10 +210,10 @@ describe('MeshFollower (C41, C44)', () => {
     f.subject.start();
     await settle();
     expect(policy).not.toHaveBeenCalled();
-    f.send({ type: 'snapshot', members: [] });
+    f.send(meshSnapshot({ members: [] }));
     await settle();
     expect(policy).not.toHaveBeenCalled();
-    f.send({ type: 'snapshot', members: [] });
+    f.send(meshSnapshot({ members: [] }));
     await settle();
     expect(policy).toHaveBeenCalledTimes(1);
     f.subject.stop();
@@ -370,12 +372,14 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     at: 1900000000,
     expires_at: 1900086400,
     via: 'm-studio',
+    fingerprint: member.slice(0, 8),
   });
-  // Until #578's generated MeshFrame carries them: a snapshot's `pending`, and a `pending` frame.
-  const snapshotWith = (...members: string[]) =>
-    ({ type: 'snapshot', members: [], pending: members.map(held) }) as unknown as MeshStreamMessage;
-  const pendingFrame = (...members: string[]) =>
-    ({ type: 'pending', pending: members.map(held) }) as unknown as MeshStreamMessage;
+  // A snapshot's `pending`, and a `pending` frame.
+  const snapshotWith = (...members: string[]) => meshSnapshot({ pending: members.map(held) });
+  const pendingFrame = (...members: string[]): MeshStreamMessage => ({
+    type: 'pending',
+    pending: members.map(held),
+  });
 
   function withJoins(
     request: (sent: MeshAdminRequest) => Promise<Response> = () =>
@@ -425,14 +429,16 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     subject.stop();
   });
 
-  it('given a snapshot without pending, or an event, should keep the list', async () => {
+  it('given an event, should keep the list, and a snapshot should replace it', async () => {
     const { subject, send } = withJoins();
     subject.start();
     send(snapshotWith('d-aaaaaaaa'));
-    send({ type: 'snapshot', members: [] });
     send({ type: 'event', member_id: 'm-studio', state: 'ok', since: 2 });
     await settle();
     expect(ids(subject)).toEqual(['d-aaaaaaaa']);
+    // A snapshot always carries the joins: an empty list is none.
+    send(meshSnapshot());
+    expect(ids(subject)).toEqual([]);
     subject.stop();
   });
 
@@ -440,10 +446,11 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     const { subject, send, status } = withJoins();
     subject.start();
     await settle();
-    send({
-      type: 'snapshot',
-      members: [{ member_id: 'm-studio', state: 'ok', since: 1 }],
-    });
+    send(
+      meshSnapshot({
+        members: [{ member_id: 'm-studio', state: 'ok', since: 1 }],
+      }),
+    );
     await settle();
     const reads = status.mock.calls.length;
     send(pendingFrame('d-aaaaaaaa'));
@@ -467,28 +474,32 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     });
     const sessions = () => subject.store.getState().sessions?.map((one) => one.session);
     expect(subject.store.getState().sessions).toBeNull();
-    send({
-      type: 'snapshot',
-      members: [{ member_id: 'm-studio', state: 'ok', since: 1 }],
-      device_sessions: [open('s-1')],
-    } as unknown as MeshStreamMessage);
+    send(
+      meshSnapshot({
+        members: [{ member_id: 'm-studio', state: 'ok', since: 1 }],
+        device_sessions: [open('s-1')],
+      }),
+    );
     expect(sessions()).toEqual(['s-1']);
     await settle();
     const reads = status.mock.calls.length;
-    send({
-      type: 'device_sessions',
-      sessions: [open('s-1'), open('s-2')],
-    } as unknown as MeshStreamMessage);
+    send({ type: 'device_sessions', sessions: [open('s-1'), open('s-2')] });
     expect(sessions()).toEqual(['s-1', 's-2']);
     // A revoke's close arrives as the next full list.
-    send({ type: 'device_sessions', sessions: [] } as unknown as MeshStreamMessage);
+    send({ type: 'device_sessions', sessions: [] });
     expect(sessions()).toEqual([]);
-    send({ type: 'device_sessions', sessions: [open('s-3')] } as unknown as MeshStreamMessage);
-    // A snapshot without them, an event or a pending frame keeps them.
-    send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 2 }] });
+    send({ type: 'device_sessions', sessions: [open('s-3')] });
+    // An event or a pending frame keeps them; a snapshot, which always carries them, replaces them.
     send({ type: 'event', member_id: 'm-studio', state: 'ok', since: 3 });
     send(pendingFrame());
     expect(sessions()).toEqual(['s-3']);
+    send(
+      meshSnapshot({
+        members: [{ member_id: 'm-studio', state: 'ok', since: 2 }],
+        device_sessions: [open('s-4')],
+      }),
+    );
+    expect(sessions()).toEqual(['s-4']);
     await settle();
     // A device-sessions frame leaves the entries and the roster alone.
     expect([...subject.store.getState().entries.keys()]).toEqual(['m-studio']);
@@ -503,7 +514,7 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     const { subject, send, status } = withJoins();
     subject.start();
     await settle();
-    send({ type: 'snapshot', members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] });
+    send(meshSnapshot({ members: [{ member_id: 'm-studio', state: 'ok', since: 1 }] }));
     await settle();
     const reads = status.mock.calls.length;
     const before = subject.store.getState().entries;

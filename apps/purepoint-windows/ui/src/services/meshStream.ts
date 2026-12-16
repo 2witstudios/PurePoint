@@ -444,7 +444,8 @@ export class MeshFollower {
 
   /** One stream frame (exposed for tests). */
   handle(message: MeshStreamMessage): void {
-    // A frame is a stream that is up. Its joins, if it carries them, replace the list (ruling 31).
+    // A frame is a stream that is up. Its joins, if it carries them, replace the list (ruling 31);
+    // a snapshot always does.
     const pending = pendingFromFrame(message);
     if (pending !== undefined) this.store.setState({ pending });
     // So do this computer's device sessions (ruling 33).
@@ -458,8 +459,7 @@ export class MeshFollower {
     }
     // Only a snapshot or an event names computers: any other frame (pending joins, device
     // sessions, project settings, or a type this client doesn't know) changes no entry or roster.
-    const type: unknown = (message as { type?: unknown }).type;
-    if (type !== 'snapshot' && type !== 'event') {
+    if (message.type !== 'snapshot' && message.type !== 'event') {
       this.store.setState({ live: true });
       return;
     }

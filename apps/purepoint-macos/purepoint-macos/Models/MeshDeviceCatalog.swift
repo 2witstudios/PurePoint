@@ -82,15 +82,12 @@ nonisolated enum MeshDeviceCatalog {
     }
 
     enum StreamMessage: Decodable, Equatable, Sendable {
-        /// `pending` is the joins waiting for an admin (C46, ruling 31); nil when the daemon
-        /// didn't send them, which keeps the list shown.
-        /// `sessions` is this computer's open device sessions (C45, ruling 33); nil when the daemon
-        /// didn't send them, which keeps the list shown.
-        /// `projectSettings` is the hub-side project settings (MESH-PROJ.6); nil when the daemon
-        /// didn't send them, which keeps the settings shown.
+        /// Every other roster computer, with the joins waiting for an admin (C46, ruling 31), this
+        /// computer's open device sessions (C45, ruling 33) and the hub-side project settings
+        /// (MESH-PROJ.6): a snapshot always carries all four.
         case snapshot(
-            [Entry], pending: [MeshDeviceJoin.Pending]? = nil, sessions: [MeshDeviceJoin.Session]? = nil,
-            projectSettings: ProjectSettings? = nil)
+            [Entry], pending: [MeshDeviceJoin.Pending], sessions: [MeshDeviceJoin.Session],
+            projectSettings: ProjectSettings)
         case event(Entry)
         /// Every change to the pending joins sends the whole list (C46, ruling 31).
         case pending([MeshDeviceJoin.Pending])
@@ -111,9 +108,9 @@ nonisolated enum MeshDeviceCatalog {
             case "snapshot":
                 self = .snapshot(
                     try c.decode([Entry].self, forKey: .members),
-                    pending: try c.decodeIfPresent([MeshDeviceJoin.Pending].self, forKey: .pending),
-                    sessions: try c.decodeIfPresent([MeshDeviceJoin.Session].self, forKey: .deviceSessions),
-                    projectSettings: try c.decodeIfPresent(ProjectSettings.self, forKey: .projectSettings))
+                    pending: try c.decode([MeshDeviceJoin.Pending].self, forKey: .pending),
+                    sessions: try c.decode([MeshDeviceJoin.Session].self, forKey: .deviceSessions),
+                    projectSettings: try c.decode(ProjectSettings.self, forKey: .projectSettings))
             case "event": self = .event(try Entry(from: decoder))
             case "pending": self = .pending(try c.decode([MeshDeviceJoin.Pending].self, forKey: .pending))
             case "device_sessions":

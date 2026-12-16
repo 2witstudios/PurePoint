@@ -15,6 +15,7 @@ import {
   rosterName,
   sshMachinesMergedIntoMesh,
 } from './meshMachines.ts';
+import { meshSnapshot } from '../test/meshSnapshot.ts';
 
 function meshResult(): Response {
   return {
@@ -124,7 +125,7 @@ describe('one computer, two ways in (R14)', () => {
 describe('the mesh stream and the roster', () => {
   it('given a snapshot or an event for an unlisted member, should read the roster again', () => {
     const listed = new Set(['m-studio']);
-    expect(meshStreamChangesRoster({ type: 'snapshot', members: [] }, listed)).toBe(true);
+    expect(meshStreamChangesRoster(meshSnapshot({ members: [] }), listed)).toBe(true);
     expect(
       meshStreamChangesRoster({ type: 'event', member_id: 'm-new', state: 'ok', since: 1 }, listed),
     ).toBe(true);

@@ -65,7 +65,7 @@ import {
 import { presentMeshError } from '../../model/meshErrors.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { DeviceRowLabel, machineDeviceStatus } from './DeviceRows.tsx';
-import { SettingsCaption, SettingsGroup } from './SettingsGroup.tsx';
+import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
 import { Icon } from '../../theme/Icon.tsx';
 import '../chat/pointGuard.css';
 import './settings.css';

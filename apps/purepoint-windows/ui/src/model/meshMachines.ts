@@ -153,7 +153,7 @@ export function meshStreamChangesRoster(
 ): boolean {
   // Only a snapshot or an event names computers; any other frame, known or not, changes none.
   if (message.type === 'snapshot') return true;
-  if (message.type !== 'event' || typeof message.member_id !== 'string') return false;
+  if (message.type !== 'event') return false;
   return !listed.has(message.member_id);
 }
 

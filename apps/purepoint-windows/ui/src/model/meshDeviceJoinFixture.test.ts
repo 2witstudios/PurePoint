@@ -22,6 +22,7 @@ import {
   pendingRows,
   refuseRequest,
 } from './meshDeviceJoin.ts';
+import { meshSnapshot } from '../test/meshSnapshot.ts';
 
 const fixture = JSON.parse(fixtureText) as {
   fingerprintCases: { memberId: string; expect: string }[];
@@ -104,13 +105,12 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
         sessionsFromFrame({ type: 'device_sessions', sessions: test.sessions }) ?? [];
       expect(sessionLines(sessions, test.member), test.name).toEqual(test.expect);
     }
-    // Only a snapshot's `device_sessions` or a `device_sessions` frame carries them; absent keeps.
-    expect(sessionsFromFrame({ type: 'snapshot', members: [] })).toBeUndefined();
+    // Only a snapshot's `device_sessions`, always sent, or a `device_sessions` frame carries them.
+    expect(sessionsFromFrame(meshSnapshot())).toEqual([]);
     expect(sessionsFromFrame({ type: 'pending', pending: [] })).toBeUndefined();
     expect(
       sessionsFromFrame({
-        type: 'snapshot',
-        members: [],
+        ...meshSnapshot(),
         device_sessions: [
           { session: 's', member_id: 'd', since: 1, via_hub: true },
           // Ruling 33 addendum: `via_hub` is a bool, always sent; anything else is not read.
@@ -143,10 +143,10 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
     const pending: PendingDevice[] = [
       { member_id: 'd-a', fingerprint: 'd-a', name: 'A', at: 1, expires_at: 2, via: 'm-x' },
     ];
-    expect(pendingFromFrame({ type: 'snapshot', members: [], pending })).toEqual(pending);
+    expect(pendingFromFrame(meshSnapshot({ members: [], pending }))).toEqual(pending);
     expect(pendingFromFrame({ type: 'pending', pending: [] })).toEqual([]);
-    // Absent: unknown, so the list stays as it was.
-    expect(pendingFromFrame({ type: 'snapshot', members: [] })).toBeUndefined();
+    // A snapshot always carries them: an empty list is no joins.
+    expect(pendingFromFrame(meshSnapshot())).toEqual([]);
     expect(pendingFromFrame({ type: 'event', member_id: 'm-a', pending })).toBeUndefined();
     expect(pendingFromFrame(null)).toBeUndefined();
     // A malformed entry is skipped, not the list.
@@ -161,7 +161,7 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
       })?.map((device) => device.fingerprint),
     ).toEqual(['d-kzvwo7']);
     expect(isPendingFrame({ type: 'pending', pending })).toBe(true);
-    expect(isPendingFrame({ type: 'snapshot', members: [], pending })).toBe(false);
+    expect(isPendingFrame(meshSnapshot({ members: [], pending }))).toBe(false);
   });
 
   it('given Unix seconds, should say the local time as HH:MM', () => {

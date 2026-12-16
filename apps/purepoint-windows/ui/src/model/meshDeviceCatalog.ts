@@ -3,6 +3,8 @@
 // SubscribeMesh stream, SSH machines and legacy LANP phones. Pure: no daemon yet. Shared fixture:
 // docs/reference/fixtures/mesh-devices/devices.json.
 
+import type { MeshFrame, MeshMemberState } from '../protocol';
+
 /**
  * C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
  * other refusal, with its code alongside (`pu_core::mesh::reach`).
@@ -66,43 +68,15 @@ export interface MeshRosterMember {
   readonly cert_not_after?: number | null;
 }
 
-/** One SubscribeMesh entry (C44, ruling 8). */
-export interface MeshMemberEntry {
-  readonly member_id: string;
-  readonly state: string;
-  readonly route?: string | null;
-  /** The direct route's `ip:port`. */
-  readonly address?: string | null;
-  readonly rtt_ms?: number | null;
-  readonly since: number;
-  readonly last_seen?: number | null;
-  readonly daemon_version?: string | null;
-  readonly policy_version?: number | null;
-  readonly tried?:
-    | readonly {
-        readonly candidate: string;
-        readonly skipped: string;
-        readonly route?: string | null;
-      }[]
-    | null;
-  readonly error?: { readonly code: string; readonly message: string } | null;
-}
+/** One SubscribeMesh entry (C44, ruling 8): `state` is null until its first probe ("Checking…"). */
+export type MeshMemberEntry = MeshMemberState;
 
-export type MeshStreamMessage =
-  | {
-      readonly type: 'snapshot';
-      readonly members: readonly MeshMemberEntry[];
-      /** The pending device joins (Rev 2.8.6 ruling 31); absent from an older daemon. */
-      readonly pending?: readonly unknown[];
-      /** This computer's device sessions (C45, ruling 33); absent from an older daemon. */
-      readonly device_sessions?: readonly unknown[];
-      /** The hub-side project settings (MESH-PROJ.6). */
-      readonly project_settings?: unknown;
-    }
-  | ({ readonly type: 'event' } & MeshMemberEntry)
-  | { readonly type: 'pending'; readonly pending: readonly unknown[] }
-  | { readonly type: 'device_sessions'; readonly sessions: readonly unknown[] }
-  | { readonly type: 'project_settings'; readonly settings: unknown };
+/**
+ * One `SubscribeMesh` frame, as the backend re-emits it: it reads each line into pu-core's
+ * `MeshFrame` (`src-tauri/src/subscriptions/mesh.rs`), so a frame that doesn't fit, a snapshot
+ * without `pending`, `device_sessions` or `project_settings` included, never reaches the UI.
+ */
+export type MeshStreamMessage = MeshFrame;
 
 export interface MeshSshMachine {
   readonly id: string;
@@ -180,17 +154,14 @@ export function applyMeshStream(
   entries: ReadonlyMap<string, MeshMemberEntry>,
   message: MeshStreamMessage,
 ): ReadonlyMap<string, MeshMemberEntry> {
-  const type: unknown = (message as { type?: unknown }).type;
-  if (type === 'snapshot' && message.type === 'snapshot') {
+  if (message.type === 'snapshot') {
     return new Map(message.members.map((entry) => [entry.member_id, entry]));
   }
-  if (type !== 'event' || message.type !== 'event' || typeof message.member_id !== 'string') {
-    return entries;
-  }
-  const entry: Record<string, unknown> = { ...message };
+  if (message.type !== 'event') return entries;
+  const entry: MeshMemberEntry & { type?: 'event' } = { ...message };
   delete entry.type;
   const next = new Map(entries);
-  next.set(message.member_id, entry as unknown as MeshMemberEntry);
+  next.set(entry.member_id, entry);
   return next;
 }
 
@@ -241,7 +212,7 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
   for (const member of others) {
     const entry = entries.get(member.id);
     const state =
-      entry !== undefined && STATES.has(entry.state) ? (entry.state as MeshComputerState) : null;
+      entry?.state != null && STATES.has(entry.state) ? (entry.state as MeshComputerState) : null;
     const known = state === null ? undefined : entry;
     const route = known?.route === 'direct' || known?.route === 'hub' ? known.route : null;
     const machine = ssh.find(

@@ -20,7 +20,8 @@ struct ProjectSettingsTests {
     }
 
     @Test func givenTheSnapshotAndAFrameShouldReplaceTheWholeDocument() throws {
-        let snapshot = try frame(#"{"type":"snapshot","members":[],"project_settings":\#(Self.document)}"#)
+        let snapshot = try frame(
+            #"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":\#(Self.document)}"#)
         let settings = ProjectSettings.after(snapshot, current: ProjectSettings())
         #expect(settings == ProjectSettings(version: 3, order: ["p-b", "p-a"], lastLocations: ["p-a": "m-desk"]))
 
@@ -31,10 +32,10 @@ struct ProjectSettingsTests {
         #expect(ProjectSettings.after(pending, current: settings) == settings)
     }
 
-    @Test func givenASnapshotWithoutTheSettingsShouldKeepThem() throws {
-        let settings = ProjectSettings(version: 2, order: ["p-a"])
-        let without = try frame(#"{"type":"snapshot","members":[]}"#)
-        #expect(ProjectSettings.after(without, current: settings) == settings)
+    @Test func givenASnapshotWithoutTheSettingsShouldRefuseIt() throws {
+        #expect(throws: DecodingError.self) {
+            try frame(#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[]}"#)
+        }
     }
 
     @Test func givenAChangeShouldEncodeTheRequest() throws {
@@ -101,7 +102,8 @@ struct ProjectSettingsTests {
 
     @Test func givenARefusedChangeShouldPutBackTheDaemonsDocumentAndSayWhy() async throws {
         let app = AppState(service: DaemonWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
-        app.applyMeshFrame(try frame(#"{"type":"snapshot","members":[],"project_settings":\#(Self.document)}"#))
+        app.applyMeshFrame(try frame(
+            #"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":\#(Self.document)}"#))
         app.meshAdminSendForTesting = { _ in
             Data(#"{"type":"error","code":"INVALID_ARGUMENT","message":"an order lists at most 4096 projects"}"#.utf8)
         }
