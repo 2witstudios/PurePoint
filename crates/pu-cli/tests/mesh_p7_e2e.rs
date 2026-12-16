@@ -353,11 +353,7 @@ async fn grant_in(w: &World, ops: &[&str], projects: Value) {
         }}))
         .await;
     assert_ne!(granted["type"], "error", "{granted}");
-    let policy = w.a.send(json!({"type": "mesh_policy_get"})).await;
-    let applied =
-        w.b.send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
-            .await;
-    assert_ne!(applied["type"], "error", "{applied}");
+    hand_on_policy(w).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
