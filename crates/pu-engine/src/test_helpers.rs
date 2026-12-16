@@ -1,31 +1,9 @@
-use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{Request, Response};
 use tempfile::TempDir;
 
 use crate::engine::Engine;
 
-/// Puts this test process's worktree homes in [`worktrees_root`], out of the
-/// user's `~/.pu/worktrees`. `Engine::new` calls it; a test that works out a
-/// worktree path without an engine calls it first.
-pub(crate) fn isolate_worktrees() {
-    pu_core::worktree_layout::use_worktrees_root_for_tests(worktrees_root());
-}
-
-/// Where in-process tests put every project's worktree home, instead of
-/// `~/.pu/worktrees`: one folder per test process in the system temp dir.
-pub(crate) fn worktrees_root() -> std::path::PathBuf {
-    static ROOT: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
-    ROOT.get_or_init(|| {
-        tempfile::Builder::new()
-            .prefix("pu-test-worktrees-")
-            .tempdir()
-            .unwrap()
-    })
-    .path()
-    .to_path_buf()
-    .canonical()
-    .unwrap()
-}
+pub(crate) use crate::test_isolation::isolate_worktrees;
 
 /// Shared test helper: initialise a project and spawn a root agent.
 /// Returns (engine, agent_id, _tmp).

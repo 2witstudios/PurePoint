@@ -398,9 +398,10 @@ impl Engine {
     }
 
     pub fn new() -> Self {
-        // In-process tests keep their worktree homes out of the user's home.
-        #[cfg(test)]
-        crate::test_helpers::isolate_worktrees();
+        // In-process tests (this crate's, and pu-cli's integration tests through
+        // the `test-support` feature) keep their worktree homes out of the user's home.
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_isolation::isolate_worktrees();
         let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
         Self {
             machine_identity: std::sync::OnceLock::new(),
