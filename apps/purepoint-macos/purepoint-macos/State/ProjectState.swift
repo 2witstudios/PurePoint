@@ -1154,7 +1154,9 @@ final class ProjectState: Identifiable {
                     } else if code == "PARSE_ERROR", case .nestedWorktree = request {
                         self.appState?.showError("Update the daemon to create nested worktrees.")
                     } else {
-                        self.appState?.showError(message)
+                        self.appState?.showError(
+                            WorktreeLocationPicker.launchErrorMessage(
+                                code: code, message: message, computer: self.locationName))
                     }
                     onFailure?()
                 } else {
@@ -1179,6 +1181,12 @@ final class ProjectState: Identifiable {
                 onFailure?()
             }
         }
+    }
+
+    /// The name of the computer this checkout is on, as the location picker shows it.
+    var locationName: String {
+        appState?.projectGroup(containing: self)?.checkouts.first { $0.project === self }?.location.name
+            ?? appState?.localMachineName ?? "This computer"
     }
 
     /// How long `sendDaemonRequest` waits before its one retry; tests set it to zero.

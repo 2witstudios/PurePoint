@@ -456,4 +456,16 @@ struct LocationPickerTests {
         #expect(model.options.map(\.unavailableReason) == [nil, "Can't reach attic"])
         #expect(model.selectedId == selected)
     }
+
+    @Test func givenARefusedLaunchShouldSayEachCodeReadablyAndKeepAnyOtherMessage() {
+        let say = { (code: String) in
+            WorktreeLocationPicker.launchErrorMessage(code: code, message: "raw", computer: "studio")
+        }
+        #expect(say("SOURCE_UNAVAILABLE").hasPrefix("studio couldn't get the starting commit"))
+        #expect(say("PROJECT_NOT_REGISTERED").hasPrefix("studio doesn't have this project open"))
+        #expect(say("OP_IN_PROGRESS").contains("still working"))
+        #expect(say("OP_UNKNOWN").contains("may or may not"))
+        #expect(say("OP_CONFLICT").contains("different request"))
+        #expect(say("INTERNAL") == "raw")
+    }
 }

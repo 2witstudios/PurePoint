@@ -217,6 +217,26 @@ enum WorktreeLocationPicker {
         }
     }
 
+    /// What a refused launch at `computer` says (MESH-BRIDGE codes): readable text for the codes a
+    /// new worktree can meet, else the daemon's own message.
+    static func launchErrorMessage(code: String, message: String, computer: String) -> String {
+        switch code {
+        case "SOURCE_UNAVAILABLE":
+            "\(computer) couldn't get the starting commit from the project's remote, so nothing was created. "
+                + "Push the branch, or choose another location."
+        case "PROJECT_NOT_REGISTERED":
+            "\(computer) doesn't have this project open. Open it there, then try again."
+        case "OP_IN_PROGRESS":
+            "\(computer) is still working on this request. Wait a moment, then check the sidebar."
+        case "OP_UNKNOWN":
+            "\(computer) restarted while starting this, so it may or may not have started. "
+                + "Check the sidebar before trying again."
+        case "OP_CONFLICT":
+            "\(computer) already used this request's ID for a different request. Try again."
+        default: message
+        }
+    }
+
     /// Fetch the base first only for a project with an identifying remote (C6), on a daemon that
     /// speaks protocol 24 (C7): an older one ignores `fetch_base` and creates from its local base,
     /// so nothing is sent and the picker says the base is local. Otherwise the worktree is created
