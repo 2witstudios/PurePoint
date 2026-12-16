@@ -1140,3 +1140,16 @@ fn given_an_undelivered_approval_should_withdraw_it() {
         "it may be approved again"
     );
 }
+
+/// Code review 6: the root key's seal opens again in the same process
+/// with no user secret (on Windows, machine-scoped DPAPI, which an S4U
+/// boot task can open), and on Windows the sealed bytes aren't the key.
+#[test]
+fn given_a_sealed_root_key_should_unseal_to_the_same_bytes() {
+    let pkcs8 = b"not a real key, just bytes to seal".to_vec();
+    let sealed = super::seal(&pkcs8).unwrap();
+    if cfg!(windows) {
+        assert_ne!(sealed, pkcs8, "the root key is stored in the clear");
+    }
+    assert_eq!(super::unseal(&sealed).unwrap(), pkcs8);
+}
