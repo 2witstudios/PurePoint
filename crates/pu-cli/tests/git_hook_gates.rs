@@ -65,6 +65,8 @@ impl Fixture {
             ])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // Reaches the hook's `pu`: a daemon it auto-starts dies with this test.
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .kill_on_drop(true);
         command
     }
@@ -327,6 +329,7 @@ async fn given_manual_gate_should_preserve_phase_and_exit_status_without_hook_co
     let run = |phase: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pu"));
         command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&fixture.socket)
             .args(["gate", phase, "--project-root"])

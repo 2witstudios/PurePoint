@@ -106,6 +106,7 @@ impl Daemon {
         let socket = home.join(".pu").join("daemon.sock");
         let mut command = tokio::process::Command::new(engine_binary());
         command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&socket)
             .env("HOME", &home)
@@ -154,6 +155,7 @@ impl Daemon {
     /// `--machine` can be given).
     async fn pu(&self, args: &[&str]) -> Run {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .args(args)
             .env("HOME", &self.home)
             .envs(self.env.iter().map(|(k, v)| (*k, v)))

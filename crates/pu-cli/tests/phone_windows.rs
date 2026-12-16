@@ -5,6 +5,7 @@
 
 fn pu(home: &std::path::Path, args: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .args(args)
         .env("HOME", home)
         .env("USERPROFILE", home)

@@ -30,6 +30,7 @@ async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
     let output = tokio::time::timeout(
         Duration::from_secs(15),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(socket)
             .arg("--project")

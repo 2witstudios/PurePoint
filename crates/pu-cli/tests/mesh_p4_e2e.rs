@@ -65,6 +65,7 @@ impl Daemon {
     async fn run(&mut self) {
         let mut command = tokio::process::Command::new(engine_binary());
         command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&self.socket)
             .env("HOME", &self.home)
@@ -111,6 +112,7 @@ impl Daemon {
     async fn pu(&self, args: &[&str]) -> Run {
         let started = Instant::now();
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&self.socket)
             .args(args)

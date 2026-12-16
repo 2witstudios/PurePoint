@@ -45,6 +45,7 @@ impl Env {
     fn proxy(&self, args: &[&str]) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
         command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .args(args)
             .args(["daemon", "proxy"])
             .current_dir(&self.root)

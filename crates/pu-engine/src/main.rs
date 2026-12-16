@@ -52,13 +52,26 @@ async fn daemon_main() {
         .windows(2)
         .find(|w| w[0] == "--socket")
         .map(|w| PathBuf::from(&w[1]));
-    // Exit when this process ends (the app passes its own pid).
-    let parent_pid = args.windows(2).find(|w| w[0] == "--parent-pid").map(|w| {
-        w[1].parse::<u32>().unwrap_or_else(|_| {
-            eprintln!("invalid --parent-pid {}", w[1]);
-            std::process::exit(1);
+    // Exit when this process ends. The app passes its own pid. A test sets
+    // PU_DAEMON_PARENT_PID to its own, which reaches a daemon it starts
+    // however indirectly (git, a hook, `pu` auto-starting one under setsid),
+    // so a test that is killed or times out leaves no daemon behind
+    // (MESH-ISSUE.74).
+    let parent_pid = args
+        .windows(2)
+        .find(|w| w[0] == "--parent-pid")
+        .map(|w| ("--parent-pid", w[1].clone()))
+        .or_else(|| {
+            std::env::var("PU_DAEMON_PARENT_PID")
+                .ok()
+                .map(|pid| ("PU_DAEMON_PARENT_PID", pid))
         })
-    });
+        .map(|(source, pid)| {
+            pid.parse::<u32>().unwrap_or_else(|_| {
+                eprintln!("invalid {source} {pid}");
+                std::process::exit(1);
+            })
+        });
 
     let socket = socket_path.unwrap_or_else(|| {
         paths::daemon_socket_path().unwrap_or_else(|e| {
