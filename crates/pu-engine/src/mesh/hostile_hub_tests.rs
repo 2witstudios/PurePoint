@@ -673,11 +673,13 @@ async fn given_a_repeated_splice_should_serve_it_once() {
 /// fewer than a hundred the "p99" is the slowest call, and one scheduler
 /// stall on a shared CI runner fails it.
 const STATUS_SAMPLES: usize = 200;
+/// Samples per half-round of the flood test.
+const ROUND: usize = 25;
 
-/// `STATUS_SAMPLES` local `status` calls on `computer`, 5 ms apart, sorted.
-async fn status_samples(computer: &MeshComputer, root: &str) -> Vec<Duration> {
+/// `count` local `status` calls on `computer`, 5 ms apart, sorted.
+async fn status_samples(computer: &MeshComputer, root: &str, count: usize) -> Vec<Duration> {
     let mut samples = Vec::new();
-    for _ in 0..STATUS_SAMPLES {
+    for _ in 0..count {
         let started = tokio::time::Instant::now();
         let response = computer
             .engine
@@ -745,9 +747,6 @@ async fn given_floods_at_the_front_door_should_stay_bounded() {
         })
         .await;
     assert!(matches!(set, Response::MeshPolicyResult { .. }), "{set:?}");
-    // The same process's status before the flood: the machine's own load,
-    // so it isn't counted as the flood's (MESH-ISSUE.43).
-    let baseline = status_samples(&hub, &root).await;
     // Half the slots on unfinished preambles, half on unfinished hellos.
     let mut held = Vec::new();
     for i in 0..slots {
@@ -769,30 +768,42 @@ async fn given_floods_at_the_front_door_should_stay_bounded() {
             .unwrap_or(0);
         assert_eq!(n, 0);
     }
-    // Measured while the flood goes on: every slot still held, and new
-    // connections arriving all along, each refused at the front door. A
-    // head-of-line stall in the accept loop, a permit or blocking work on a
-    // worker would show here against the baseline.
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flood = {
-        let stop = stop.clone();
-        tokio::spawn(async move {
-            let mut refused = 0usize;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                if let Ok(mut extra) = TcpStream::connect(address).await {
-                    let _ = extra.write_all(b"P").await;
-                    refused += 1;
+    // Measured in rounds, a quiet half then a flooded half, so the machine's
+    // own load (other tests, MESH-ISSUE.43) falls on both alike: every slot
+    // still held, and new connections arriving all along the flooded halves,
+    // each refused at the front door. A head-of-line stall in the accept
+    // loop, a permit or blocking work on a worker would show here against
+    // the quiet halves. The flood runs on until it has made 100 attempts.
+    let mut baseline = Vec::new();
+    let mut flooded = Vec::new();
+    let mut refused = 0usize;
+    while flooded.len() < STATUS_SAMPLES || refused <= 100 {
+        baseline.extend(status_samples(&hub, &root, ROUND).await);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flood = {
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                let mut refused = 0usize;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(mut extra) = TcpStream::connect(address).await {
+                        let _ = extra.write_all(b"P").await;
+                        refused += 1;
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-            refused
-        })
-    };
-    let flooded = status_samples(&hub, &root).await;
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let refused = flood.await.unwrap();
+                refused
+            })
+        };
+        // Let the flood start before measuring under it.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        flooded.extend(status_samples(&hub, &root, ROUND).await);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        refused += flood.await.unwrap();
+    }
+    baseline.sort();
+    flooded.sort();
     eprintln!(
-        "front-door flood: status p99 {:?} (slowest {:?}) vs {:?} before (slowest {:?}); {refused} refused",
+        "front-door flood: status p99 {:?} (slowest {:?}) vs {:?} quiet (slowest {:?}); {refused} refused",
         p99(&flooded),
         slowest(&flooded),
         p99(&baseline),
