@@ -291,7 +291,7 @@ struct MeshMachinesTests {
             thisMember: "m-a", thisName: "desk",
             roster: [.init(id: "m-a", kind: "computer", name: "desk", admin: false),
                      .init(id: "m-b", kind: "computer", name: "studio", admin: false)],
-            ssh: [], lanpPhones: [], entries: entries)
+            ssh: [], entries: entries)
         let studio = try #require(catalog.computers.first { $0.id == "m-b" })
         #expect(studio.tried == [
             .init(candidate: "10.0.0.2:7443", skipped: "version", route: .direct),

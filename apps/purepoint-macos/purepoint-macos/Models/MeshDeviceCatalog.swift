@@ -131,11 +131,6 @@ nonisolated enum MeshDeviceCatalog {
         let machineId: String?
     }
 
-    struct LanpPhone: Equatable, Sendable {
-        let id: String
-        let name: String
-    }
-
     struct ComputerRow: Equatable, Sendable {
         /// `this`, `mesh` or `ssh`.
         enum Source: String, Sendable { case this, mesh, ssh }
@@ -166,16 +161,13 @@ nonisolated enum MeshDeviceCatalog {
         let sshHost: String?
     }
 
+    /// A roster device (phones and tablets are mesh devices only, C47).
     struct DeviceRow: Equatable, Sendable {
-        enum Source: String, Sendable { case mesh, lanp }
-
         let id: String
         let memberId: String?
         let name: String
-        let source: Source
         let admin: Bool
         let certNotAfter: Int64?
-        let note: String?
     }
 
     struct Catalog: Equatable, Sendable {
@@ -207,7 +199,7 @@ nonisolated enum MeshDeviceCatalog {
     /// this computer when the roster doesn't hold it.
     static func build(
         thisMember: String?, thisName: String, roster: [RosterMember], ssh: [SSHMachine],
-        lanpPhones: [LanpPhone], entries: [String: Entry]
+        entries: [String: Entry]
     ) -> Catalog {
         let me = thisMember.flatMap { id in roster.first { $0.id == id } }
         let name = me?.name ?? thisName
@@ -240,11 +232,7 @@ nonisolated enum MeshDeviceCatalog {
                 state: nil, sshHost: machine.host))
         }
         catalog.devices = roster.filter { $0.kind == "device" }.sorted(by: byName).map {
-            DeviceRow(id: $0.id, memberId: $0.id, name: $0.name, source: .mesh, admin: $0.admin,
-                      certNotAfter: $0.certNotAfter, note: nil)
-        } + lanpPhones.map {
-            DeviceRow(id: $0.id, memberId: nil, name: $0.name, source: .lanp, admin: false, certNotAfter: nil,
-                      note: "Paired to \(name) only")
+            DeviceRow(id: $0.id, memberId: $0.id, name: $0.name, admin: $0.admin, certNotAfter: $0.certNotAfter)
         }
         return catalog
     }

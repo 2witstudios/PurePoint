@@ -42,18 +42,14 @@ final class DevicesTests: XCTestCase {
         XCTAssertNil(DeviceRoute.summary(for: []))
     }
 
-    func testGivenMacDevicesShouldGroupComputersAndPhonesAndTablets() {
+    func testGivenMacDevicesShouldListThisComputerThenSSHComputers() {
         let catalog = DeviceCatalog.build(
             thisComputer: (name: "Studio", endpoints: ["wss://studio.local:8787/v1"]),
-            sshComputers: [.init(id: "ssh-1", name: "linux-box", sshHost: "jono@box")],
-            controllers: [.init(id: "p1", name: "Jono's iPhone"), .init(id: "t1", name: "Jono's iPad Pro")])
+            sshComputers: [.init(id: "ssh-1", name: "linux-box", sshHost: "jono@box")])
         XCTAssertEqual(catalog.computers.map(\.kind), [.thisComputer, .sshComputer])
         XCTAssertEqual(catalog.computers[0].routes, [.wifi])
         XCTAssertEqual(catalog.computers[1].routes, [.ssh])
         XCTAssertEqual(catalog.computers[1].detail, "jono@box")
-        XCTAssertEqual(catalog.phonesAndTablets.map(\.kind), [.phone, .tablet])
-        XCTAssertTrue(catalog.computers.allSatisfy(\.kind.isComputer))
-        XCTAssertFalse(catalog.phonesAndTablets.contains { $0.kind.isComputer })
     }
 
     func testGivenIPadDevicesShouldListSSHComputersOnly() {
@@ -61,14 +57,6 @@ final class DevicesTests: XCTestCase {
             thisComputer: nil,
             sshComputers: [.init(id: "ssh-1", name: "linux-box", sshHost: "box")])
         XCTAssertEqual(catalog.computers.map(\.kind), [.sshComputer])
-        XCTAssertTrue(catalog.phonesAndTablets.isEmpty)
-    }
-
-    func testGivenPairingPayloadShouldRoundTripItsPasteForm() {
-        let json = #"{"type":"pi-mobile-pairing"}"#
-        XCTAssertEqual(DevicePairingText.text(payload: json), "purepoint-pair:" + json)
-        XCTAssertEqual(DevicePairingText.json(from: "  purepoint-pair:" + json + "\n"), json)
-        XCTAssertEqual(DevicePairingText.json(from: json), json, "A bare QR payload is accepted as is")
     }
 
     @MainActor func testDevicesIsASettingsSection() {

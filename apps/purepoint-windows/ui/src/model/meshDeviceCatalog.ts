@@ -86,11 +86,6 @@ export interface MeshSshMachine {
   readonly machineId: string | null;
 }
 
-export interface MeshLanpPhone {
-  readonly id: string;
-  readonly name: string;
-}
-
 export interface MeshDeviceInputs {
   /** This computer's member ID; null outside a mesh. */
   readonly thisMember: string | null;
@@ -98,7 +93,6 @@ export interface MeshDeviceInputs {
   readonly thisName: string;
   readonly roster: readonly MeshRosterMember[];
   readonly ssh: readonly MeshSshMachine[];
-  readonly lanpPhones: readonly MeshLanpPhone[];
   /** Entries by member ID, from `applyMeshStream`. */
   readonly entries: ReadonlyMap<string, MeshMemberEntry>;
 }
@@ -134,10 +128,8 @@ export interface MeshDeviceRow {
   readonly id: string;
   readonly memberId: string | null;
   readonly name: string;
-  readonly source: 'mesh' | 'lanp';
   readonly admin: boolean;
   readonly certNotAfter: number | null;
-  readonly note: string | null;
 }
 
 export interface MeshDeviceCatalog {
@@ -261,28 +253,16 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       sshHost: machine.host,
     });
   }
-  const devices: MeshDeviceRow[] = [
-    ...roster
-      .filter((member) => member.kind === 'device')
-      .sort(byName)
-      .map((member) => ({
-        id: member.id,
-        memberId: member.id,
-        name: member.name,
-        source: 'mesh' as const,
-        admin: member.admin,
-        certNotAfter: member.cert_not_after ?? null,
-        note: null,
-      })),
-    ...inputs.lanpPhones.map((phone) => ({
-      id: phone.id,
-      memberId: null,
-      name: phone.name,
-      source: 'lanp' as const,
-      admin: false,
-      certNotAfter: null,
-      note: `Paired to ${thisName} only`,
-    })),
-  ];
+  // Phones and tablets are roster devices only (C47: no LANP phones).
+  const devices: MeshDeviceRow[] = roster
+    .filter((member) => member.kind === 'device')
+    .sort(byName)
+    .map((member) => ({
+      id: member.id,
+      memberId: member.id,
+      name: member.name,
+      admin: member.admin,
+      certNotAfter: member.cert_not_after ?? null,
+    }));
   return { computers, devices };
 }

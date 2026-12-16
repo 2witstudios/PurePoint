@@ -169,9 +169,9 @@ private struct MeshDevicesGroup: View {
                     if index > 0 { Divider() }
                     computerRow(row)
                 }
-                if !catalog.devices.filter({ $0.source == .mesh }).isEmpty {
+                if !catalog.devices.isEmpty {
                     Divider()
-                    ForEach(catalog.devices.filter { $0.source == .mesh }, id: \.id) { row in
+                    ForEach(catalog.devices, id: \.id) { row in
                         deviceRow(row)
                     }
                 }

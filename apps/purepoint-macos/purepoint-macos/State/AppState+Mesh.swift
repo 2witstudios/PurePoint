@@ -357,6 +357,6 @@ extension AppState {
         }
         return MeshDeviceCatalog.build(
             thisMember: meshRoster.thisMember, thisName: localMachineName, roster: meshRoster.members, ssh: ssh,
-            lanpPhones: [], entries: meshEntries)
+            entries: meshEntries)
     }
 }

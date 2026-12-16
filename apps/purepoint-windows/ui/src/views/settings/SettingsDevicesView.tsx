@@ -198,7 +198,6 @@ export function SettingsDevicesView({
             machineId: machine.machine.memberId ?? null,
           })),
           // LANP phones are gone (C47); the shared catalog's input stays empty.
-          lanpPhones: [],
           entries: meshState.entries,
         });
   const nowSeconds = now();
@@ -596,7 +595,6 @@ function MeshDeviceRowView({
               <p className="devices-detail">{meshLabel(row.name, row.memberId)}</p>
             )}
             {membership !== null && <p className="devices-detail">{membership}</p>}
-            {row.note !== null && <p className="devices-detail">{row.note}</p>}
             {/* Its sessions on this computer (C45, ruling 33); a revoke ends them within 1 s. */}
             {row.memberId !== null &&
               sessionLines(sessions, row.memberId).map((line) => (
