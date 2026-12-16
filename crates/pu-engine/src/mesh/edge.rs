@@ -1410,6 +1410,12 @@ async fn serve_device<S>(
                 .set_route(guard.id, super::sessions::RouteKind::Hub);
             Some(hub)
         }
+        Origin::Ssh => {
+            engine
+                .mesh_sessions()
+                .set_route(guard.id, super::sessions::RouteKind::Ssh);
+            None
+        }
         Origin::Direct => None,
     };
     let session = guard.id.to_string();

@@ -484,9 +484,17 @@ test("a phone whose grants drop to Off stops hearing chat snapshots before it as
     p = await server.connect();
     desktop = await server.connect("desktop");
     await p.call("sync");
+    // The daemon applies it: the bridge re-asks without a request and tells
+    // the phone its permissions are now Off.
+    const off = new Promise((resolve) =>
+      p.ws.on("message", (bytes) => {
+        const frame = JSON.parse(bytes.toString());
+        if (frame.type === "permissions" && frame.terminals === "off")
+          resolve(frame);
+      }),
+    );
     server.apply(["point_guard"]);
-    // The daemon applied it: the bridge re-asks without a request.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await off;
     const seen = p.snapshot?.revision;
     const latest = await desktop.call("sync");
     await desktop.call("send", {
