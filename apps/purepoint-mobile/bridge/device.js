@@ -441,7 +441,11 @@ export async function serveDevice({
     });
   });
   let stopped = false;
+  // Every connection not yet taken by a session (closed at shutdown), and
+  // of them those connected: parked at the daemon. One still connecting
+  // to a daemon that isn't there isn't parked.
   const waiting = new Set();
+  const connected = new Set();
   const park = (delay = retry) => {
     if (stopped) return;
     // Unix: the socket itself. Windows: the daemon's pipe named from it.
@@ -449,8 +453,12 @@ export async function serveDevice({
     waiting.add(socket);
     let taken = false;
     socket.on("error", () => {});
+    socket.once("connect", () => {
+      if (waiting.has(socket)) connected.add(socket);
+    });
     socket.once("close", () => {
       waiting.delete(socket);
+      connected.delete(socket);
       if (taken || stopped) return;
       // The daemon isn't there (yet): try again, more slowly each time.
       setTimeout(() => park(Math.min(delay * 2, 5000)), delay).unref();
@@ -459,6 +467,7 @@ export async function serveDevice({
     readSessionLine(socket, (session) => {
       taken = true;
       waiting.delete(socket);
+      connected.delete(socket);
       park();
       sessions.set(socket, session);
       server.emit("connection", socket);
@@ -468,7 +477,7 @@ export async function serveDevice({
   for (let i = 0; i < parked; i++) park();
   return {
     /** Connections parked at the daemon now (tests). */
-    parked: () => waiting.size,
+    parked: () => connected.size,
     shutdown: async () => {
       stopped = true;
       watcher?.close();
