@@ -69,9 +69,9 @@ jobs:
           persist-credentials: false
 
       # The release notes are the tagged changelog's section for this version,
-      # followed by the notice for upgrades that skip releases. Every feed and
-      # the GitHub release use them. A tag without its own changelog section
-      # fails here, before anything is built.
+      # followed by every "Upgrading from" notice, for upgrades that skip
+      # releases. Every feed and the GitHub release use them. A tag without
+      # its own changelog section fails here, before anything is built.
       - name: Read release notes
         if: github.event_name == 'push'
         id: notes
@@ -88,8 +88,8 @@ jobs:
             exit 1
           fi
           NOTICE="$(awk '
-            /^## Upgrading from before v0\.14\.0$/ { in_notice = 1; print; next }
-            in_notice && /^## / { exit }
+            /^## Upgrading from / { in_notice = 1; print; next }
+            /^## / { in_notice = 0 }
             in_notice { print }
           ' CHANGELOG.md)"
           if [[ "$NOTICE" != *'pu migrate-worktrees --all --apply'* ]]; then

@@ -293,8 +293,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def upgrade_notice(self):
         changelog = (ROOT / "CHANGELOG.md").read_text()
-        start = changelog.index("## Upgrading from before v0.14.0")
-        return changelog[start:changelog.index("\n## ", start + 1) + 1]
+        start = changelog.index("## Upgrading from ")
+        return changelog[start:changelog.index("\n## [", start) + 1]
 
     def test_release_notes_come_from_the_tagged_changelog(self):
         version = self.jobs["version"]
@@ -322,6 +322,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("Shipped earlier", notes_text)
         self.assertNotIn("## [", notes_text)
         self.assertIn("## Upgrading from before v0.14.0", notes_text)
+        self.assertIn("## Upgrading from v0.15", notes_text)
+        self.assertIn("pu mesh leave --forget-root", notes_text)
         self.assertIn("`pu migrate-worktrees --all --apply`", notes_text)
         self.assertIn("once after the entire", notes_text)
         self.assertIn("any pending recovery from the earlier conversion", notes_text)
