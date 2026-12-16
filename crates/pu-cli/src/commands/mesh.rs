@@ -1123,13 +1123,16 @@ mod tests {
         // preset).
         assert_eq!(
             groups,
+            ["point_guard", "projects", "machine_home", "push_register"]
+        );
+        assert!(groups.iter().all(|op| GROUP_OPS.contains(&op.as_str())));
+        assert_eq!(
+            groups.len(),
             GROUP_OPS
                 .iter()
                 .filter(|op| manage.iter().any(|m| m == *op))
-                .map(|op| op.to_string())
-                .collect::<Vec<_>>()
+                .count()
         );
-        assert_eq!(groups, ["projects", "machine_home", "push_register"]);
         assert!(rest.iter().all(|op| !GROUP_OPS.contains(&op.as_str())));
         assert_eq!(groups.len() + rest.len(), manage.len());
 
@@ -1141,9 +1144,10 @@ mod tests {
         let (groups, _) = preset_split(&manage, &named, true);
         assert!(!groups.contains(&"projects".to_string()));
 
+        // View's one group op, Point Guard chat, goes unscoped too.
         for preset in ["view", "control"] {
             let (groups, _) = preset_split(&presets::ops(preset).unwrap(), &[], true);
-            assert!(groups.is_empty(), "{preset}");
+            assert_eq!(groups, ["point_guard"], "{preset}");
         }
     }
 }

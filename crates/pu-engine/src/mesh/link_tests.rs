@@ -1103,7 +1103,38 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
     }
     let mut b_subscription = b.engine.subscribe_mesh();
 
+    // Only an admin changes the mesh's document (P5b review #3): A, not
+    // one yet, is refused by the hub and keeps nothing.
     let order = vec!["p2".to_string(), "p1".to_string()];
+    let refused = a
+        .engine
+        .handle_request(Request::ProjectSettingsUpdate {
+            change: ProjectSettingsChange::Order {
+                order: order.clone(),
+            },
+        })
+        .await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED),
+        "{refused:?}"
+    );
+    assert_eq!(hub.engine.project_settings().version, 0);
+    assert_eq!(a.engine.project_settings().version, 0);
+    let mut policy = hub
+        .store
+        .policy()
+        .unwrap()
+        .unwrap()
+        .next(crate::mesh::unix_now());
+    for member in &mut policy.members {
+        if member.id == a.member_id {
+            member.admin = true;
+        }
+    }
+    let envelope = policy.sign(&hub.store.root().unwrap().unwrap()).unwrap();
+    // The hub decides, and hands the policy on to A and B itself.
+    hub.engine.apply_mesh_policy(&envelope).await.unwrap();
+
     let answer = a
         .engine
         .handle_request(Request::ProjectSettingsUpdate {

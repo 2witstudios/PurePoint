@@ -130,49 +130,72 @@ function readSessionLine(socket, onSession) {
 
 /**
  * What the device's grants allow here, asked of the daemon on a connection
- * bound to its session (`check_grant`, any project): Control when it may
- * type (`input`) and watch (`attach`), View when it may only watch, Off
- * otherwise; management when it may create worktrees; Point Guard chat by
- * `point_guard` at the level its terminals and management give (reading
- * with View, sending with Control and management); and this computer's
- * Home by `machine_home`, fenced to the Home's scope as the daemon reports
- * it. A refusal is no grant; a daemon that can't answer (busy, gone, timed
- * out) fails the request instead, so a passing hiccup never reads as a
- * grant taken away (and never as one given).
+ * bound to its session (`check_grant`): Control when it may type (`input`)
+ * and watch (`attach`) in some project, View when it may only watch, Off
+ * otherwise; management when it may create worktrees in some project; and
+ * this computer's Home by `machine_home`, fenced to the Home's scope as the
+ * daemon reports it. Point Guard chat is asked on no project, never for any
+ * project: Point Guard acts as this computer's owner across every project,
+ * so `point_guard` with `attach` reads it and with `input` and
+ * `create_worktree` too sends, each granted for the whole computer; a grant
+ * limited to projects never opens it. A refusal is no grant; a daemon that
+ * can't answer (busy, gone, timed out) fails the request instead, so a
+ * passing hiccup never reads as a grant taken away (and never as one given).
  */
 export async function deviceGrants(target) {
-  const ops = [
-    "input",
-    "attach",
-    "create_worktree",
-    "point_guard",
-    "machine_home",
-    "push_register",
+  // [op, any project]
+  const checks = [
+    ["input", true],
+    ["attach", true],
+    ["create_worktree", true],
+    ["machine_home", false],
+    ["push_register", false],
+    ["point_guard", false],
+    ["input", false],
+    ["attach", false],
+    ["create_worktree", false],
   ];
   let frames;
   try {
     frames = await daemonRequests(
       target,
-      ops.map((op) => ({ type: "check_grant", op, any_project: true })),
+      checks.map(([op, any]) => ({
+        type: "check_grant",
+        op,
+        ...(any ? { any_project: true } : {}),
+      })),
     );
   } catch (error) {
     // The session ended (its bind refused): nothing is granted.
-    if (REFUSED.has(error?.daemonCode)) frames = ops.map(() => ({}));
+    if (REFUSED.has(error?.daemonCode)) frames = checks.map(() => ({}));
     else throw error;
   }
-  const [input, attach, manage, pointGuard, home, push] = frames.map(
-    (frame) => {
-      if (frame.type === "ok") return true;
-      if (frame.type === "error" && !REFUSED.has(frame.code))
-        // Busy or failing, not refused: this request fails, and the grants
-        // the device holds stay as they were.
-        throw Object.assign(new Error(frame.message ?? "Daemon error"), {
-          daemonCode: frame.code,
-        });
-      return false;
-    },
-  );
+  const [
+    input,
+    attach,
+    manage,
+    home,
+    push,
+    pointGuard,
+    computerInput,
+    computerAttach,
+    computerManage,
+  ] = frames.map((frame) => {
+    if (frame.type === "ok") return true;
+    if (frame.type === "error" && !REFUSED.has(frame.code))
+      // Busy or failing, not refused: this request fails, and the grants
+      // the device holds stay as they were.
+      throw Object.assign(new Error(frame.message ?? "Daemon error"), {
+        daemonCode: frame.code,
+      });
+    return false;
+  });
   const permission = attach ? (input ? "control" : "view") : "off";
+  const computer = computerAttach
+    ? computerInput
+      ? "control"
+      : "view"
+    : "off";
   let homes = {};
   if (home)
     try {
@@ -184,7 +207,7 @@ export async function deviceGrants(target) {
     permission,
     management: manage,
     chat: pointGuard
-      ? chatLevel({ terminals: permission, workspaceManagement: manage })
+      ? chatLevel({ terminals: computer, workspaceManagement: computerManage })
       : "off",
     homes,
     push,
