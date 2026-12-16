@@ -1,4 +1,6 @@
-//! The Point Guard pairing secret (WIN-9.7): the Swift `PiPairingSecret`.
+//! Point Guard's local chat credential (WIN-9.7): the Swift `PiPairingSecret`. The app's own
+//! chat opens the bridge on this PC's loopback with it (C47 keeps it); phones reach Point Guard
+//! only through their mesh device session, so nothing here pairs a phone.
 //!
 //! The secret lives in the Windows Credential Manager through the `keyring` crate, as a
 //! generic credential with service [`SERVICE`] and the endpoint as account, the names the
@@ -8,17 +10,13 @@
 //! The secret never goes back to the page: the chat socket's command
 //! (`pointguard_chat_open`) and the managed connection (`pointguard_chat_connection`) read
 //! and save it here themselves, keyed by endpoint. A page script can only ask whether one is
-//! saved, or hand one in.
+//! saved.
 //!
-//! Tauri surface (front end: `ui/src/services/pairingSecret.ts`): `pointguard_pairing_has`
-//! (whether a secret is saved for an endpoint), `pointguard_pairing_save` (a secret typed into
-//! the chat) and `pointguard_pairing_import` (Settings: a pairing code, or an address and
-//! secret typed in), which validates, saves and returns the endpoint.
+//! Tauri surface (front end: `ui/src/services/chatSecret.ts`): `pointguard_chat_secret_has`
+//! (whether a secret is saved for an endpoint).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-
-use serde::Deserialize;
 
 /// The Keychain service name, kept on Windows.
 pub const SERVICE: &str = "PurePoint.PointGuard.Pairing";
@@ -85,13 +83,13 @@ impl SecretStore for MemoryStore {
     }
 }
 
-/// A Point Guard chat address in canonical form (the Swift `PiConnectionAddress` and
-/// `url.absoluteString`): ws or wss, path `/v1`, no credentials, query or fragment, and a
-/// loopback, Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48) or `*.ts.net` host.
+/// The bridge's desktop chat endpoint in canonical form (the Swift `PointGuardLoopback`):
+/// `ws://127.0.0.1:<port>/v1`, with no credentials, query or fragment.
 pub fn endpoint(input: &str) -> Option<String> {
     let input = input.trim();
     let url = url::Url::parse(input).ok()?;
-    if !matches!(url.scheme(), "ws" | "wss")
+    if url.scheme() != "ws"
+        || url.port().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -101,15 +99,8 @@ pub fn endpoint(input: &str) -> Option<String> {
     {
         return None;
     }
-    let allowed = match url.host()? {
-        url::Host::Ipv4(ip) => {
-            let [a, b, ..] = ip.octets();
-            ip.octets() == [127, 0, 0, 1] || (a == 100 && (64..=127).contains(&b))
-        }
-        url::Host::Ipv6(ip) => ip.is_loopback() || ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-        url::Host::Domain(name) => name == "localhost" || name.ends_with(".ts.net"),
-    };
-    allowed.then(|| url.as_str().to_owned())
+    let loopback = matches!(url.host()?, url::Host::Ipv4(ip) if ip.octets() == [127, 0, 0, 1]);
+    loopback.then(|| url.as_str().to_owned())
 }
 
 /// A secret the bridge can take as a bearer header: 32 characters to 1 KiB, one line.
@@ -150,35 +141,15 @@ pub fn save_checked(
 
 /// Save (or replace) the secret for `endpoint` (`PiPairingSecret.save`).
 pub fn save(store: &dyn SecretStore, secret: &str, endpoint: &str) -> Result<(), String> {
-    store
-        .set(SERVICE, endpoint, secret)
-        .map_err(|e| format!("Could not save the pairing secret in Credential Manager ({e})."))
-}
-
-/// What Settings imports: a pairing code (the `pi-mobile-pairing` v1 JSON), or an address
-/// and secret typed in.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PairingImport {
-    pub code: Option<String>,
-    pub endpoint: Option<String>,
-    pub secret: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct PairingCode {
-    #[serde(rename = "type")]
-    kind: String,
-    version: u32,
-    endpoint: String,
-    secret: String,
+    store.set(SERVICE, endpoint, secret).map_err(|e| {
+        format!("Could not save Point Guard's chat credential in Credential Manager ({e}).")
+    })
 }
 
 pub const BAD_ADDRESS: &str =
-    "Enter a Tailscale address ending in /v1, such as ws://100.100.1.2:8787/v1.";
-pub const BAD_SECRET: &str = "Enter the pairing secret from Point Guard (at least 32 characters).";
-pub const BAD_CODE: &str = "This is not a Point Guard pairing code.";
-pub const NO_SECRET: &str = "Add the pairing secret in Connection settings.";
+    "Point Guard's chat endpoint is not this PC's loopback. Restart Point Guard.";
+pub const BAD_SECRET: &str = "Point Guard's local chat credential is invalid. Restart Point Guard.";
+pub const NO_SECRET: &str = "Point Guard's local chat credential is missing. Restart Point Guard.";
 
 fn checked(address: &str, secret: &str) -> Result<String, String> {
     let address = endpoint(address).ok_or(BAD_ADDRESS)?;
@@ -188,32 +159,11 @@ fn checked(address: &str, secret: &str) -> Result<String, String> {
     Ok(address)
 }
 
-/// Validate an import and save its secret; returns the canonical endpoint.
-pub fn import(store: &dyn SecretStore, request: &PairingImport) -> Result<String, String> {
-    let (address, secret) = match &request.code {
-        Some(text) => {
-            let code = (text.len() <= 8192)
-                .then(|| serde_json::from_str::<PairingCode>(text).ok())
-                .flatten()
-                .filter(|c| c.kind == "pi-mobile-pairing" && c.version == 1)
-                .ok_or(BAD_CODE)?;
-            (code.endpoint, code.secret)
-        }
-        None => (
-            request.endpoint.clone().unwrap_or_default(),
-            request.secret.clone().unwrap_or_default(),
-        ),
-    };
-    let address = checked(&address, &secret)?;
-    save(store, &secret, &address)?;
-    Ok(address)
-}
-
 /// Tauri state: the store the commands use.
 #[derive(Clone)]
-pub struct PairingSecrets(pub Arc<dyn SecretStore>);
+pub struct ChatSecrets(pub Arc<dyn SecretStore>);
 
-impl Default for PairingSecrets {
+impl Default for ChatSecrets {
     fn default() -> Self {
         Self(Arc::new(CredentialManager))
     }
@@ -230,33 +180,12 @@ async fn blocking<T: Send + 'static>(
 /// Whether a usable secret is saved for `endpoint`. The secret itself never leaves the
 /// backend.
 #[tauri::command]
-pub async fn pointguard_pairing_has(
-    secrets: tauri::State<'_, PairingSecrets>,
+pub async fn pointguard_chat_secret_has(
+    secrets: tauri::State<'_, ChatSecrets>,
     endpoint: String,
 ) -> Result<bool, String> {
     let store = secrets.0.clone();
     blocking(move || Ok(chat_secret(store.as_ref(), &endpoint).is_ok())).await
-}
-
-/// Save the secret for `endpoint`.
-#[tauri::command]
-pub async fn pointguard_pairing_save(
-    secrets: tauri::State<'_, PairingSecrets>,
-    endpoint: String,
-    secret: String,
-) -> Result<(), String> {
-    let store = secrets.0.clone();
-    blocking(move || save_checked(store.as_ref(), &endpoint, &secret).map(|_| ())).await
-}
-
-/// Settings' import: a pairing code or an address and secret. Returns the endpoint saved.
-#[tauri::command]
-pub async fn pointguard_pairing_import(
-    secrets: tauri::State<'_, PairingSecrets>,
-    request: PairingImport,
-) -> Result<String, String> {
-    let store = secrets.0.clone();
-    blocking(move || import(store.as_ref(), &request)).await
 }
 
 #[cfg(test)]
@@ -266,23 +195,23 @@ mod tests {
     const SECRET: &str = "0123456789abcdef0123456789abcdef";
 
     #[test]
-    fn given_addresses_should_accept_loopback_and_the_tailnet_in_canonical_form() {
+    fn given_addresses_should_accept_only_this_pcs_loopback_in_canonical_form() {
         let ok = |input: &str| endpoint(input);
         assert_eq!(
             ok(" ws://127.0.0.1:8787/v1 ").as_deref(),
             Some("ws://127.0.0.1:8787/v1")
         );
         assert_eq!(
-            ok("WSS://100.100.1.2:8787/v1").as_deref(),
-            Some("wss://100.100.1.2:8787/v1")
+            ok("WS://127.0.0.1:9/v1").as_deref(),
+            Some("ws://127.0.0.1:9/v1")
         );
-        assert_eq!(
-            ok("wss://Mac.tail1.ts.net/v1").as_deref(),
-            Some("wss://mac.tail1.ts.net/v1")
-        );
-        assert_eq!(ok("ws://[::1]:9/v1").as_deref(), Some("ws://[::1]:9/v1"));
-        assert!(ok("wss://[fd7a:115c:a1e0::1]:9/v1").is_some());
         for bad in [
+            "wss://127.0.0.1:1/v1",
+            "ws://127.0.0.1/v1",
+            "ws://100.100.1.2:8787/v1",
+            "wss://mac.tail1.ts.net/v1",
+            "ws://[::1]:9/v1",
+            "ws://localhost:9/v1",
             "http://127.0.0.1:1/v1",
             "ws://8.8.8.8:1/v1",
             "ws://100.128.0.1:1/v1",
@@ -333,54 +262,6 @@ mod tests {
             store.get(SERVICE, "ws://127.0.0.1:1/v1").unwrap(),
             Some(SECRET.repeat(2))
         );
-    }
-
-    #[test]
-    fn given_a_settings_import_should_validate_and_save() {
-        let store = MemoryStore::default();
-        let typed = PairingImport {
-            code: None,
-            endpoint: Some("ws://100.100.1.2:8787/v1".into()),
-            secret: Some(SECRET.into()),
-        };
-        assert_eq!(import(&store, &typed).unwrap(), "ws://100.100.1.2:8787/v1");
-        assert_eq!(read(&store, "ws://100.100.1.2:8787/v1"), SECRET);
-
-        let code = serde_json::json!({
-            "type": "pi-mobile-pairing", "version": 1,
-            "endpoint": "wss://pc.tail1.ts.net/v1", "secret": SECRET,
-        })
-        .to_string();
-        let scanned = PairingImport {
-            code: Some(code.clone()),
-            ..PairingImport::default()
-        };
-        assert_eq!(
-            import(&store, &scanned).unwrap(),
-            "wss://pc.tail1.ts.net/v1"
-        );
-
-        let short = PairingImport {
-            secret: Some("short".into()),
-            ..typed.clone()
-        };
-        assert_eq!(import(&store, &short).unwrap_err(), BAD_SECRET);
-        let two_lines = PairingImport {
-            secret: Some(format!("{SECRET}\nx")),
-            ..typed.clone()
-        };
-        assert_eq!(import(&store, &two_lines).unwrap_err(), BAD_SECRET);
-        let public = PairingImport {
-            endpoint: Some("ws://8.8.8.8:1/v1".into()),
-            ..typed
-        };
-        assert_eq!(import(&store, &public).unwrap_err(), BAD_ADDRESS);
-        let v2 = PairingImport {
-            code: Some(code.replace("\"version\":1", "\"version\":2")),
-            ..PairingImport::default()
-        };
-        assert_eq!(import(&store, &v2).unwrap_err(), BAD_CODE);
-        assert_eq!(read(&store, "ws://8.8.8.8:1/v1"), "");
     }
 
     /// One live round trip through the real Credential Manager, under a unique test-only

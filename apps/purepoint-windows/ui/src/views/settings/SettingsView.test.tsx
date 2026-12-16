@@ -229,7 +229,7 @@ describe('Point Guard', () => {
     expect(skipsPermissions('a --dangerously-skip-permissions')).toBe(true);
   });
 
-  test('given the pane, should show status, import a pairing and toggle skip permissions', async () => {
+  test('given the pane, should show status, no pairing import, and toggle skip permissions', async () => {
     const { config } = fakeDaemon();
     const service = new PointGuardServiceState({
       backend: {
@@ -243,11 +243,7 @@ describe('Point Guard', () => {
         onState: () => Promise.resolve(() => undefined),
       },
     });
-    const onImport = vi
-      .fn()
-      .mockResolvedValueOnce('ws://100.100.1.2:8787/v1')
-      .mockRejectedValueOnce(new Error('This is not a Point Guard pairing code.'));
-    render(<SettingsPointGuardView config={config} service={service} onImport={onImport} />);
+    render(<SettingsPointGuardView config={config} service={service} />);
     expect(screen.getByTestId('point-guard-status')).toHaveTextContent('Not running');
     act(() => {
       service.apply({
@@ -262,24 +258,9 @@ describe('Point Guard', () => {
     });
     expect(screen.getByTestId('point-guard-status')).toHaveTextContent('Connected');
 
-    fireEvent.click(screen.getByRole('radio', { name: 'Address and secret' }));
-    fireEvent.change(screen.getByLabelText('Point Guard address'), {
-      target: { value: 'ws://100.100.1.2:8787/v1' },
-    });
-    fireEvent.change(screen.getByLabelText('Pairing secret'), {
-      target: { value: 'x'.repeat(32) },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Import' }));
-    expect(await screen.findByText('Saved pairing for ws://100.100.1.2:8787/v1.')).toBeVisible();
-    expect(onImport).toHaveBeenCalledWith({
-      endpoint: 'ws://100.100.1.2:8787/v1',
-      secret: 'x'.repeat(32),
-    });
-
-    fireEvent.click(screen.getByRole('radio', { name: 'Pairing code' }));
-    fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: 'nope' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Import' }));
-    expect(await screen.findByText('This is not a Point Guard pairing code.')).toBeVisible();
+    // LANP pairing is gone (C47): phones join the mesh from Settings › Devices.
+    expect(screen.queryByLabelText('Pairing secret')).toBeNull();
+    expect(screen.queryByText('Pairing')).toBeNull();
 
     const toggle = screen.getByRole('switch', { name: 'Skip permission prompts' });
     await waitFor(() => {

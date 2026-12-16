@@ -199,11 +199,11 @@ pub struct ManagedChat {
 
 /// Saves the connection's secret by endpoint and returns what the page may see.
 pub fn bind_managed_chat(
-    store: &dyn crate::secrets::pairing::SecretStore,
+    store: &dyn crate::secrets::chat::SecretStore,
     connection: ChatConnection,
 ) -> Result<ManagedChat, String> {
     let endpoint =
-        crate::secrets::pairing::save_checked(store, &connection.endpoint, &connection.secret)?;
+        crate::secrets::chat::save_checked(store, &connection.endpoint, &connection.secret)?;
     Ok(ManagedChat {
         endpoint,
         client_id: connection.client_id,
@@ -214,7 +214,7 @@ pub fn bind_managed_chat(
 #[tauri::command]
 pub async fn pointguard_chat_connection(
     state: State<'_, PointGuardState>,
-    secrets: State<'_, crate::secrets::pairing::PairingSecrets>,
+    secrets: State<'_, crate::secrets::chat::ChatSecrets>,
 ) -> Result<ManagedChat, String> {
     let connection = state.service.chat_connection()?;
     let store = secrets.0.clone();
@@ -243,7 +243,7 @@ pub fn pointguard_validate_folder(path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::pairing::{MemoryStore, chat_secret};
+    use crate::secrets::chat::{MemoryStore, chat_secret};
 
     #[test]
     fn given_the_managed_chat_should_keep_its_secret_in_the_store_not_the_reply() {

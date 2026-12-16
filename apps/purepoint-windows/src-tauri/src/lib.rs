@@ -111,7 +111,7 @@ pub fn run() {
         // Each machine's daemon client over the ssh relay (WIN-8.14).
         .manage(daemon::machine::MachineClients::default())
         .manage(pointguard::chat::ChatSockets::default())
-        .manage(secrets::pairing::PairingSecrets::default())
+        .manage(secrets::chat::ChatSecrets::default())
         .invoke_handler(tauri::generate_handler![
             files::index::file_index,
             files::open::open_in_default_app,
@@ -200,9 +200,7 @@ pub fn run() {
             pointguard::chat::pointguard_chat_close,
             pointguard::recovery::pointguard_recovery_load,
             pointguard::recovery::pointguard_recovery_save,
-            secrets::pairing::pointguard_pairing_has,
-            secrets::pairing::pointguard_pairing_save,
-            secrets::pairing::pointguard_pairing_import,
+            secrets::chat::pointguard_chat_secret_has,
         ])
         .on_window_event(|window, event| {
             if window.label() == MAIN_WINDOW
