@@ -9,8 +9,9 @@
 //! starts from a branch tip instead. Credentials stay where they are
 //! configured: a fetch uses this computer's own git setup.
 //!
-//! The sources today are the project's identifying remote (D-H17). The hub
-//! mirror (MESH-MIRROR) is one more [`Source`], tried after it.
+//! The sources are the project's identifying remote (D-H17), then the
+//! hub's mirror of the project (MESH-MIRROR), which an offline mesh still
+//! reaches.
 
 use pu_core::types::LaunchedBy;
 use std::path::Path;
@@ -53,12 +54,21 @@ fn may_fetch_in_full(by: &LaunchedBy, root: &Path) -> bool {
 pub(super) enum Source {
     /// A git remote configured in the repository, by name.
     Remote(String),
+    /// The hub's mirror of the project (MESH-MIRROR).
+    Mirror {
+        hub: String,
+        project_id: String,
+        /// The project's origin, without credentials, for a hub that has
+        /// no checkout of it.
+        remote_url: Option<String>,
+    },
 }
 
 impl Source {
     fn label(&self) -> String {
         match self {
             Self::Remote(name) => format!("remote {name}"),
+            Self::Mirror { .. } => "the hub's mirror".to_owned(),
         }
     }
 }
@@ -70,7 +80,7 @@ pub(super) fn is_full_commit(text: &str) -> bool {
 }
 
 /// Whether the repository at `root` holds `commit` as a commit object.
-async fn has_commit(root: &Path, commit: &str) -> bool {
+pub(super) async fn has_commit(root: &Path, commit: &str) -> bool {
     local_git(&["cat-file", "-e", &format!("{commit}^{{commit}}")], root)
         .await
         .is_ok()
@@ -79,11 +89,24 @@ async fn has_commit(root: &Path, commit: &str) -> bool {
 impl Engine {
     /// The sources this project's commits can be fetched from, in order.
     async fn sources(&self, project_root: &str) -> Vec<Source> {
-        self.identifying_remote_name(project_root)
+        let mut sources: Vec<Source> = self
+            .identifying_remote_name(project_root)
             .await
             .map(Source::Remote)
             .into_iter()
-            .collect()
+            .collect();
+        let hub = self.mesh_policy().and_then(|policy| policy.hub.clone());
+        if let Some(hub) = hub {
+            let identity = self.git_identity(project_root).await;
+            if let Some(project_id) = identity.project_id {
+                sources.push(Source::Mirror {
+                    hub,
+                    project_id,
+                    remote_url: identity.remote_url,
+                });
+            }
+        }
+        sources
     }
 
     /// Make sure `project_root`'s repository holds `commit`: present
@@ -172,6 +195,14 @@ impl Engine {
                     )),
                     Err(error) => Err(error.to_string()),
                 }
+            }
+            Source::Mirror {
+                hub,
+                project_id,
+                remote_url,
+            } => {
+                self.fetch_from_mirror(root, hub, project_id, remote_url.as_deref(), commit)
+                    .await
             }
         }
     }

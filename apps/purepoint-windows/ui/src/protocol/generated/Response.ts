@@ -445,6 +445,9 @@ export type Response =
       ops: Array<EffectiveOp>;
     }
   | ({ type: 'project_locations' } & ProjectLocationsReport)
+  | { type: 'mirror_push_ready'; has: boolean; tips: Array<string> }
+  | { type: 'mirror_chunk'; data: string }
+  | { type: 'mirror_done'; bytes: number; sha256: string }
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }

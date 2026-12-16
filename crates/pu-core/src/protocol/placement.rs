@@ -51,6 +51,8 @@ pub const OP_UNKNOWN: &str = "OP_UNKNOWN";
 /// A launch from another computer names a folder that is not a project
 /// registered on this one (R2 bridge contract 4).
 pub const PROJECT_NOT_REGISTERED: &str = "PROJECT_NOT_REGISTERED";
+/// The mesh has no hub, or the hub keeps no project mirrors (MESH-MIRROR).
+pub const MIRROR_UNAVAILABLE: &str = "MIRROR_UNAVAILABLE";
 
 /// The location key of this computer in `ProjectLocations`.
 pub const LOCAL_LOCATION: &str = "local";

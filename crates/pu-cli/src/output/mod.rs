@@ -363,6 +363,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         }
         // `pu mesh` prints its own replies; anything else gets the JSON.
         Response::MeshResult { .. }
+        | Response::MirrorPushReady { .. }
+        | Response::MirrorChunk { .. }
+        | Response::MirrorDone { .. }
         | Response::MeshPresenceResult { .. }
         | Response::MeshEffectiveGrantsResult { .. }
         | Response::MeshJoinRequestResult { .. }

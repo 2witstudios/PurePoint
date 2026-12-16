@@ -250,7 +250,7 @@ struct World {
     a_root: String,
     b_root: String,
     project_id: String,
-    _origin: GitDaemon,
+    origin: Option<GitDaemon>,
     _repos: TempDir,
 }
 
@@ -309,7 +309,7 @@ async fn world() -> World {
         a_root,
         b_root,
         project_id,
-        _origin: origin,
+        origin: Some(origin),
         _repos: repos,
     }
 }
@@ -318,6 +318,31 @@ async fn world() -> World {
 /// policy (so its location hints see the grant).
 async fn grant(w: &World, ops: &[&str]) {
     grant_in(w, ops, json!([w.project_id])).await;
+}
+
+/// alpha (the admin) grants `from` `ops` on `to` over the project, and
+/// bravo gets the new policy.
+async fn grant_on(w: &World, from: &str, to: &str, ops: &[&str]) {
+    let granted =
+        w.a.send(json!({"type": "mesh_grant", "grant": {
+            "from": from, "to": to, "ops": ops, "projects": [w.project_id],
+        }}))
+        .await;
+    assert_ne!(granted["type"], "error", "{granted}");
+    hand_on_policy(w).await;
+}
+
+/// bravo gets alpha's newest policy (as `pu mesh policy push` would).
+async fn hand_on_policy(w: &World) {
+    let policy = w.a.send(json!({"type": "mesh_policy_get"})).await;
+    let applied =
+        w.b.send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
+            .await;
+    // Once alpha is the hub, its link may have handed it on already.
+    let already = applied["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("is not newer than"));
+    assert!(applied["type"] != "error" || already, "{applied}");
 }
 
 /// Grants `ops` over `projects` (`null`: every project).
@@ -562,6 +587,95 @@ const SETSID: &str = r#"perl -MPOSIX -e "POSIX::setsid(); exec @ARGV""#;
 /// descendants in sessions of their own (one with its environment cleared)
 /// all die within 3 s of alpha's daemon being killed, and the next daemon
 /// settles the run `interrupted`.
+/// MESH-MIRROR: with the origin gone (an offline mesh), worktrees still
+/// start at exact unpushed commits at any location, through the hub's
+/// mirror: pushed into it over the mesh and kept on the hub, and fetched
+/// out of it over the mesh by another computer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_mirror_should_start_worktrees_without_the_origin() {
+    let mut w = world().await;
+    // alpha is the hub; each computer can reach the other.
+    let a_address = w.a.listening().await;
+    let hub =
+        w.a.send(json!({"type": "mesh_hub_set", "member": w.a_id, "addresses": [a_address]}))
+            .await;
+    assert_ne!(hub["type"], "error", "{hub}");
+    let b_address = w.b.listening().await;
+    w.a.send(json!({"type": "mesh_peer_add", "member": w.b_id, "address": b_address}))
+        .await;
+    grant_on(
+        &w,
+        &w.b_id,
+        &w.a_id,
+        &["spawn", "mirror_push", "mirror_fetch"],
+    )
+    .await;
+    grant_on(&w, &w.a_id, &w.b_id, &["spawn"]).await;
+    // No internet: the origin is gone.
+    drop(w.origin.take());
+    let spawn = |root: &str, at: &str, name: &str| {
+        vec![
+            "--project".to_string(),
+            root.to_owned(),
+            "spawn".into(),
+            "--at".into(),
+            at.into(),
+            "--agent".into(),
+            "terminal".into(),
+            "--command".into(),
+            "sleep 300".into(),
+            "--name".into(),
+            name.into(),
+            "--json".into(),
+        ]
+    };
+
+    // bravo's unpushed commit: bravo puts it in the hub's mirror over the
+    // mesh, and alpha (the hub) starts from its own mirror.
+    let b_root = Path::new(&w.b_root);
+    git(
+        b_root,
+        &["commit", "-q", "--allow-empty", "-m", "bravo offline"],
+    );
+    let commit = git(b_root, &["rev-parse", "HEAD"]);
+    let spawned =
+        w.b.pu(&args(&spawn(&w.b_root, "alpha", "from-bravo")))
+            .await;
+    assert!(spawned.ok, "{spawned:?}");
+    assert!(spawned.stderr.contains("hub's mirror"), "{spawned:?}");
+    let worktrees = w.a.worktrees(&w.a_root).await;
+    assert_eq!(worktrees.len(), 1, "{worktrees:?}");
+    let path = worktrees[0]["path"].as_str().unwrap();
+    assert_eq!(git(Path::new(path), &["rev-parse", "HEAD"]), commit);
+
+    // alpha's unpushed commit: kept in its own mirror, and bravo fetches
+    // it from the hub over the mesh.
+    let a_root = Path::new(&w.a_root);
+    git(
+        a_root,
+        &["commit", "-q", "--allow-empty", "-m", "alpha offline"],
+    );
+    let commit = git(a_root, &["rev-parse", "HEAD"]);
+    let spawned =
+        w.a.pu(&args(&spawn(&w.a_root, "bravo", "from-alpha")))
+            .await;
+    assert!(spawned.ok, "{spawned:?}");
+    let worktrees = w.b.worktrees(&w.b_root).await;
+    assert_eq!(worktrees.len(), 1, "{worktrees:?}");
+    let path = worktrees[0]["path"].as_str().unwrap();
+    assert_eq!(git(Path::new(path), &["rev-parse", "HEAD"]), commit);
+    // Both went through the hub's mirror, each under its own grant.
+    let audit = w.a.audit();
+    for op in ["mirror_push", "mirror_fetch"] {
+        assert!(
+            audit
+                .lines()
+                .any(|l| l.contains(&format!(" op={op} ")) && l.contains("outcome=ok")),
+            "{op}: {audit}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_remote_spawned_run_should_not_outlive_its_daemon() {
     let mut w = world().await;

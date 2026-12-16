@@ -136,6 +136,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "check_grant", "op": "point_guard"}),
         json!({"type": "mesh_effective_grants", "member": "m-x"}),
         json!({"type": "project_locations", "project_root": "/p"}),
+        json!({"type": "mirror_publish", "project_root": "/p", "commit": "c"}),
         json!({"type": "subscribe_mesh"}),
         json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
     ]
@@ -215,6 +216,7 @@ fn explicit_grant_samples() -> Vec<Request> {
         json!({"type": "publish_project", "project_root": "/p", "remote_url": "u"}),
         json!({"type": "clone_project", "request_id": "c1", "remote_url": "u", "dest_dir": "/d/r"}),
         json!({"type": "cancel_clone", "request_id": "c1"}),
+        json!({"type": "mirror_push", "project_id": "p-aaaaaaaaaaaaaaaa", "commit": "c"}),
     ]
     .into_iter()
     .chain(grouped_samples().into_iter().map(|(sample, _)| sample))

@@ -1022,6 +1022,42 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional))]
         set_default: Option<String>,
     },
+    /// From a location, to the hub (MESH-MIRROR): the hub's mirror of
+    /// `project_id` sends a git bundle holding `commit` and whatever it
+    /// needs that `have` (commits the caller holds) does not reach, as
+    /// `MirrorChunk` lines ending in `MirrorDone`. The hub fetches from
+    /// the project's origin first if its mirror lacks the commit;
+    /// `remote_url` (no credentials) names that origin when the hub has no
+    /// checkout of the project. `SOURCE_UNAVAILABLE` when no copy has it.
+    MirrorFetch {
+        project_id: String,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        have: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        remote_url: Option<String>,
+    },
+    /// To the hub (MESH-MIRROR): keep `commit` in the mirror of
+    /// `project_id`. Answered `MirrorPushReady`; unless the hub `has` it,
+    /// the caller then sends a bundle of it, without what `tips` reach, as
+    /// `MirrorChunk` lines ending in `MirrorDone`, answered `Ok`.
+    MirrorPush {
+        project_id: String,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        remote_url: Option<String>,
+    },
+    /// Put `commit` (in `project_root`'s repository) into the hub's mirror
+    /// of the project (MESH-MIRROR), so every location can start from it
+    /// without the project's origin. Answered `Ok`; `MIRROR_UNAVAILABLE`
+    /// when the mesh has no hub or the hub keeps no mirror. Local only.
+    MirrorPublish {
+        project_root: String,
+        commit: String,
+    },
     /// From the bridge, the first request on a connection: act for the
     /// device session `session` (the ID its `device_session` line named;
     /// C45, R20). Answered by `Ok`, then every later request on the
@@ -1862,6 +1898,24 @@ pub enum Response {
         ops: Vec<crate::mesh::policy::EffectiveOp>,
     },
     ProjectLocations(ProjectLocationsReport),
+    /// `MirrorPush`'s first answer: whether the hub's mirror already `has`
+    /// the commit, and the commits its refs point at (at most 256), which
+    /// the bundle need not carry.
+    MirrorPushReady {
+        has: bool,
+        #[serde(default)]
+        tips: Vec<String>,
+    },
+    /// Part of a git bundle (MESH-MIRROR), base64: in a `MirrorFetch`
+    /// answer, and from the caller after `MirrorPushReady`.
+    MirrorChunk {
+        data: String,
+    },
+    /// The end of a bundle: its length and lowercase-hex SHA-256.
+    MirrorDone {
+        bytes: u64,
+        sha256: String,
+    },
     /// Who the hub reports online (C36).
     MeshPresenceResult {
         hub: String,
@@ -2012,6 +2066,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::Init {
+                project_root: $root,
+                ..
+            }
+            | Self::MirrorPublish {
                 project_root: $root,
                 ..
             }

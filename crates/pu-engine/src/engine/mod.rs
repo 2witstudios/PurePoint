@@ -32,6 +32,7 @@ pub(crate) use launch_runs::RunLauncher;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
 mod launch;
 mod locations;
+mod mirror;
 mod read;
 mod scheduler;
 mod session_repair;
@@ -1034,6 +1035,15 @@ impl Engine {
                 "INVALID_ARGUMENT",
                 "BindDeviceSession is the first request on a daemon connection",
             ),
+            // Streams the connection that sent them serves (ipc_server).
+            Request::MirrorFetch { .. } | Request::MirrorPush { .. } => Response::error(
+                "INVALID_ARGUMENT",
+                "the mirror is served over a daemon connection",
+            ),
+            Request::MirrorPublish {
+                project_root,
+                commit,
+            } => self.handle_mirror_publish(&project_root, &commit).await,
             // A stream the connection that sent it serves (ipc_server).
             Request::SubscribeMesh => Response::error(
                 "INVALID_ARGUMENT",

@@ -938,6 +938,7 @@ impl Engine {
         }
         tokio::spawn(crate::mesh::link::run(Arc::downgrade(self)));
         tokio::spawn(crate::mesh::enroll::upkeep(Arc::downgrade(self)));
+        tokio::spawn(super::mirror::upkeep(Arc::downgrade(self)));
         // A hub that stops being the hub hands its links the new policy,
         // then closes them (ruling 11).
         let engine = Arc::downgrade(self);
@@ -1333,6 +1334,16 @@ impl Engine {
         #[cfg(test)]
         self.project_resolutions
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // The hub's mirror is named by project ID: there is no root to
+        // resolve, and the mirror holds that project and no other.
+        if let Request::MirrorFetch { project_id, .. } | Request::MirrorPush { project_id, .. } =
+            request
+        {
+            return match pu_core::git_identity::is_project_id(project_id) {
+                true => ResolvedProject::Id(project_id.clone()),
+                false => ResolvedProject::Unknown,
+            };
+        }
         let non_empty_root = request.project_root().filter(|root| !root.is_empty());
         if let Some(agent) = addressed_agent(request) {
             let owned_root = if let Some(chat) = self.live_chat(agent) {

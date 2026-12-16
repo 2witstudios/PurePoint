@@ -43,6 +43,11 @@ pub struct GlobalAgentSettings {
     /// The hub's limits (C37 Rev 2.7), read when the daemon starts.
     #[serde(default, skip_serializing_if = "MeshHubLimits::is_unset")]
     pub mesh_hub_limits: MeshHubLimits,
+    /// Whether the hub keeps a bare mirror of each project a location asks
+    /// it for (MESH-MIRROR), so worktrees start at exact commits without
+    /// the project's origin. Unset is on; `false` turns it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_mirror: Option<bool>,
 }
 
 /// The hub's limits (C37 Rev 2.7, starting values). An unset or zero value
@@ -175,6 +180,7 @@ impl Default for GlobalAgentSettings {
             mesh_limits: MeshLimits::default(),
             hub_addresses: Vec::new(),
             mesh_hub_limits: MeshHubLimits::default(),
+            hub_mirror: None,
         }
     }
 }

@@ -762,6 +762,10 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   mesh_effective_grants_result: passthrough(),
   // Hub mesh P7 (MESH-PLACE): the location picker's data.
   project_locations: passthrough(),
+  // Hub mesh P7 (MESH-MIRROR): bundle lines between daemons; no app reads them.
+  mirror_push_ready: passthrough(),
+  mirror_chunk: passthrough(),
+  mirror_done: passthrough(),
   mesh_device_invite_result: passthrough(),
   mesh_device_pending_result: passthrough(),
   mesh_join_claim_result: passthrough(),

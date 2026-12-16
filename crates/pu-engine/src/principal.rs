@@ -300,6 +300,9 @@ request_classes! {
         // Where a project's worktrees can go (MESH-PLACE): this computer's
         // view of the mesh, and its own default location.
         ProjectLocations,
+        // Putting a commit into the hub's mirror (MESH-MIRROR): this
+        // computer's own repository, sent on by its own daemon.
+        MirrorPublish,
         // Device sign-in (C46): invites and an admin's decisions.
         MeshDeviceInvite,
         MeshDevicePending,
@@ -426,6 +429,9 @@ request_classes! {
         // A device join a roster computer holds, told to an admin (C46,
         // Rev 2.8.5 ruling 23): a baseline op between roster computers.
         MeshJoinAnnounce,
+        // The hub's project mirror (MESH-MIRROR): a location fetching an
+        // exact commit. Granted per project, like `fs_read`.
+        MirrorFetch,
     ],
     // Operations that change disk or the registry on the target: a peer needs
     // a grant naming each one (C8).
@@ -457,6 +463,8 @@ request_classes! {
         // join another computer holds. Admins hold every grant.
         MeshJoinClaim,
         MeshJoinDeliver,
+        // Storing a commit in the hub's project mirror (MESH-MIRROR).
+        MirrorPush,
     ],
 }
 

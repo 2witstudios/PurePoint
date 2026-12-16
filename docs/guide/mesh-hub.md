@@ -38,3 +38,15 @@ If the hub goes away, every computer keeps running its agents and keeps any dire
 ## Limits
 
 The hub bounds what it passes, so a busy or hostile client can't starve the others. The defaults can be changed in the hub's daemon config under `meshHubLimits`: `splices` (64 sessions in all), `memberSplices` (8 to one computer), `sourceSplices` (8 from one address), `pending` (32 waiting for their computer), `spliceMibPerSecond` (16) and `memberMibPerSecond` (32).
+
+## Project mirror
+
+The hub keeps a copy of each project a computer asks it for, so worktrees can start at exact commits without the project's origin. That includes commits nobody has pushed yet, and a mesh with no internet at all. When you run `pu spawn --at <computer>` on a commit that no remote branch here contains, `pu` first puts that commit into the hub's mirror. The target computer then fetches it from the project's remote, or from the hub when the remote doesn't have it or can't be reached.
+
+The hub keeps its copy up to date from the project's origin with its own git credentials, every 15 minutes and whenever it is asked for a commit it lacks. It never pushes anything to the origin. Computers need grants on the hub for the projects involved:
+
+```sh
+pu mesh grant --from '*computers' --to <hub> --ops mirror_fetch,mirror_push --projects <project ID>
+```
+
+`mirror_fetch` lets a computer fetch commits from the mirror; `mirror_push` lets it put commits there. To turn the mirror off, set `hubMirror: false` in the hub's daemon config.

@@ -336,6 +336,11 @@ async fn place(
         "starting at {name} from {rev} at {} (this computer's commit; {name} fetches it if it lacks it)",
         &commit[..commit.len().min(12)]
     );
+    // A commit this computer doesn't have (a `--base <sha>` from
+    // elsewhere) is not this computer's to publish.
+    if on_a_remote_branch(local_root, &commit).await == Some(false) {
+        publish_to_mirror(socket, local_root, &commit).await;
+    }
     Ok(Placed {
         root,
         base,
@@ -362,6 +367,47 @@ fn repeat_flags(op_id: &str, request: &Request) -> String {
 /// A full commit ID (SHA-1 or SHA-256, lowercase hex).
 fn is_full_commit(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether a remote-tracking branch here contains `commit` (so the
+/// project's origin likely has it); `None` when this checkout lacks it.
+async fn on_a_remote_branch(root: &str, commit: &str) -> Option<bool> {
+    let output = tokio::process::Command::from(pu_core::git_env::git())
+        .arg("-C")
+        .arg(root)
+        .args([
+            "branch",
+            "--remotes",
+            "--format=%(refname)",
+            "--contains",
+            commit,
+        ])
+        .output()
+        .await;
+    match output {
+        Ok(o) if o.status.success() => Some(!o.stdout.trim_ascii().is_empty()),
+        _ => None,
+    }
+}
+
+/// A commit no remote branch here holds: put it in the hub's mirror
+/// (MESH-MIRROR), so the target can start from it without the origin.
+/// Without a hub the target says what it lacks.
+async fn publish_to_mirror(socket: &Path, root: &str, commit: &str) {
+    let short = &commit[..commit.len().min(12)];
+    let request = Request::MirrorPublish {
+        project_root: root.to_owned(),
+        commit: commit.to_owned(),
+    };
+    match client::send_local_request(socket, &request).await {
+        Ok(Response::Ok) => eprintln!("{short} is on no remote branch: put it in the hub's mirror"),
+        Ok(Response::Error { code, .. }) if code == pu_core::protocol::MIRROR_UNAVAILABLE => {}
+        Ok(Response::Error { message, .. }) => {
+            eprintln!("{short} is on no remote branch and the hub's mirror refused it: {message}")
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("{short} could not be put in the hub's mirror: {error}"),
+    }
 }
 
 /// The full commit `rev` names in the repository at `root`.
