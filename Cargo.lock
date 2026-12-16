@@ -1535,6 +1535,7 @@ dependencies = [
  "notify",
  "proptest",
  "pu-core",
+ "pu-engine",
  "pu-transport",
  "rand",
  "rcgen",
