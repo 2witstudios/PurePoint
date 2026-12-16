@@ -1103,8 +1103,11 @@ impl Engine {
             Request::SpawnShell { cwd } => {
                 self.handle_spawn_shell(&cwd, principal.launched_by()).await
             }
+            // Boxed, like the other launches: a spawn's future (placement,
+            // fetching an exact commit) is the largest of the dispatcher's
+            // and would otherwise sit inline in every request's future.
             request @ Request::Spawn { .. } => {
-                self.dispatch_spawn(request, parent_worktree_id, principal.launched_by())
+                Box::pin(self.dispatch_spawn(request, parent_worktree_id, principal.launched_by()))
                     .await
             }
             Request::CreateWorktree {
@@ -1124,7 +1127,7 @@ impl Engine {
                 }
                 // C6 Rev 2.1: the local base overrides fetching; nested never fetches.
                 let fetch_base = fetch_base && !allow_local_base && parent_worktree_id.is_none();
-                self.handle_create_worktree(
+                Box::pin(self.handle_create_worktree(
                     &project_root,
                     worktree_ops::NewWorktree {
                         name,
@@ -1134,7 +1137,7 @@ impl Engine {
                         base_commit,
                     },
                     &principal.launched_by(),
-                )
+                ))
                 .await
             }
             Request::NestedWorktree { .. } => unreachable!("validated above"),
