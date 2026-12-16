@@ -60,6 +60,7 @@ fn peer(id: &str, kind: MemberKind, serial: &str) -> MemberCert {
         mesh_id: "x-test".into(),
         serial: serial.into(),
         spki: Vec::new(),
+        se_spki: None,
         expires_at: i64::MAX,
     }
 }
@@ -559,25 +560,31 @@ fn given_mesh_join_for_a_device_should_refuse_the_grant() {
 /// nothing for it.
 #[test]
 fn given_a_signed_group_operation_limited_to_projects_should_allow_nothing() {
-    let mut policy = policy();
-    policy.grants.push(Grant {
-        from: "m-two".into(),
-        to: "m-admin".into(),
-        ops: vec![OP_MACHINE_HOME.into(), "spawn".into()],
-        projects: Some(vec!["p-one".into()]),
-        expires_at: None,
-    });
-    let two = peer("m-two", MemberKind::Computer, "02");
-    let local = LocalRestrictions::default();
-    for scope in [ProjectScope::None, ProjectScope::Id("p-one")] {
-        assert_eq!(
-            authorize(&policy, &local, &two, "m-admin", OP_MACHINE_HOME, scope, 0),
-            Decision::NotGranted
-        );
+    // `point_guard` among them (P5b review #1): a grant limited to projects
+    // never opens this computer's Point Guard chat.
+    assert!(GROUP_OPS.contains(&OP_POINT_GUARD));
+    for group in GROUP_OPS {
+        let mut policy = policy();
+        policy.grants.push(Grant {
+            from: "m-two".into(),
+            to: "m-admin".into(),
+            ops: vec![group.to_string(), "spawn".into()],
+            projects: Some(vec!["p-one".into()]),
+            expires_at: None,
+        });
+        let two = peer("m-two", MemberKind::Computer, "02");
+        let local = LocalRestrictions::default();
+        for scope in [ProjectScope::None, ProjectScope::Id("p-one")] {
+            assert_eq!(
+                authorize(&policy, &local, &two, "m-admin", group, scope, 0),
+                Decision::NotGranted,
+                "{group}"
+            );
+        }
+        let shown = effective_grants(&policy, &two, "m-admin", 0).unwrap();
+        assert!(!shown.iter().any(|g| g.op == *group), "{shown:?}");
+        assert!(shown.iter().any(|g| g.op == "spawn"), "{shown:?}");
     }
-    let shown = effective_grants(&policy, &two, "m-admin", 0).unwrap();
-    assert!(!shown.iter().any(|g| g.op == OP_MACHINE_HOME), "{shown:?}");
-    assert!(shown.iter().any(|g| g.op == "spawn"), "{shown:?}");
 }
 
 /// Review #3 on #545: what `effective_grants` shows a member is exactly
@@ -908,12 +915,9 @@ fn given_a_new_admin_epoch_should_supersede_the_old_one() {
     let admins = set.sign(mesh.root.recovery().unwrap()).unwrap();
     let mut next = mesh.policy();
     next.set_admins(&set);
-    let stale = next.sign(mesh.key.as_ref(), &admins).unwrap();
-    let error = stale
-        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&old))
-        .unwrap_err();
-    assert!(error.to_string().contains("drops a revocation"), "{error}");
-    next.revoked = old.revoked.clone();
+    // A new set is the recovery key's: it is applied even without a
+    // revocation the cached policy has (the store carries that one; delta
+    // review N1).
     let envelope = next.sign(mesh.key.as_ref(), &admins).unwrap();
     assert_eq!(
         envelope
@@ -922,6 +926,15 @@ fn given_a_new_admin_epoch_should_supersede_the_old_one() {
             .admin_epoch,
         2
     );
+    // Within an epoch a policy still keeps every revocation.
+    let mut dropping = old.next(10);
+    dropping.revoked.clear();
+    let error = mesh
+        .envelope(&dropping)
+        .unwrap()
+        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&old))
+        .unwrap_err();
+    assert!(error.to_string().contains("drops a revocation"), "{error}");
     let stale = mesh.envelope(&old.next(10)).unwrap();
     let error = stale
         .verify_newer(mesh.der(), mesh.mesh_id(), Some(&next))

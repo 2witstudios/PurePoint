@@ -32,6 +32,10 @@ const VIEW: readonly string[] = [
   'fs_stat',
   'fs_read',
   'channel_read',
+  // Watch a browser tab; driving it is `browser` (Control).
+  'browser_attach',
+  // Read this computer's Point Guard chat (a device, through its bridge).
+  'point_guard',
 ];
 const CONTROL: readonly string[] = [
   'input',
@@ -61,6 +65,7 @@ const CONTROL: readonly string[] = [
   'channel_send',
   'channel_edit',
   'channel_react',
+  'browser',
 ];
 const MANAGE: readonly string[] = [
   'projects',
@@ -95,6 +100,7 @@ export const MESH_GROUP_OPS: readonly string[] = [
   'daemon_restart',
   'daemon_update',
   'wake',
+  'point_guard',
 ];
 
 const PRESET_TITLES: Readonly<Record<MeshPreset, string>> = {

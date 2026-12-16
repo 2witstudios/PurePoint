@@ -8,8 +8,7 @@
 // - Test Connection runs the relay's `uname -s` probe (there is no remote home to resolve without
 //   a forward); it reports whether the machine runs a Unix shell or Windows.
 // - Results are announced through a live region (VoiceOver's announcement on the Mac).
-// - `AddMachineForm` is the sheet's content, which Add device (Settings › Devices and the sidebar
-//   footer, LANP-12) shows as its Computer over SSH choice.
+// - `AddMachineForm` is the sheet's content.
 
 import { useEffect, useId, useState } from 'react';
 import {

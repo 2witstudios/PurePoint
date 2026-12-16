@@ -60,6 +60,21 @@ describe('TauriMachineDirectory with a mesh', () => {
     expect(invoke).toHaveBeenCalledWith('machines_remove', { id: SSH.id });
   });
 
+  it('given trusted SSH set, should write it to machines.json and keep the member it names (MESH-SSH)', async () => {
+    invoke.mockClear();
+    invoke.mockImplementationOnce((() =>
+      Promise.resolve({
+        id: SSH.id,
+        name: 'box',
+        ssh_host: 'b',
+        member_id: 'M-STUDIO',
+        trusted: true,
+      })) as unknown as () => Promise<boolean>);
+    const machine = await directory().subject.setTrusted(SSH.id, true);
+    expect(invoke).toHaveBeenCalledWith('machines_set_trusted', { id: SSH.id, trusted: true });
+    expect(machine).toMatchObject({ id: SSH.id, memberId: 'm-studio', trusted: true });
+  });
+
   it('given no roster read yet, should keep every mesh computer snapshot, and prune once it is', () => {
     const snapshots = MachineCheckoutSnapshotStore.inMemory();
     const gone = '7f1c2b3a-1111-4222-8333-944455556666';

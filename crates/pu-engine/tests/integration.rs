@@ -152,6 +152,18 @@ enum TestServer {
     Child(Box<tokio::process::Child>),
 }
 
+/// Keeps `project`'s worktrees in `dir` (`worktrees.dir`), out of the
+/// user's `~/.pu/worktrees`.
+fn keep_worktrees_in(project: &std::path::Path, dir: &std::path::Path) {
+    let config = pu_core::paths::config_path(project);
+    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+    text.push_str(&format!(
+        "\nworktrees:\n  dir: {:?}\n",
+        dir.to_string_lossy()
+    ));
+    std::fs::write(config, text).unwrap();
+}
+
 /// Test harness that handles server setup, project init, and shutdown.
 struct TestHarness {
     _tmp: TempDir,
@@ -178,6 +190,7 @@ impl TestHarness {
             },
         )
         .await;
+        keep_worktrees_in(&project, &tmp.path().join("worktrees"));
 
         Self {
             _tmp: tmp,
@@ -240,6 +253,7 @@ impl TestHarness {
             .await,
             Response::InitResult { created: true }
         ));
+        keep_worktrees_in(&h.project, &h._tmp.path().join("worktrees"));
         h
     }
 
@@ -597,7 +611,7 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
             panic!("expected worktree");
         };
         let branch_ref = format!("refs/heads/pu/{name}");
-        let path = pu_core::worktree_layout::new_worktree_path(&root, &worktree_id);
+        let path = pu_core::worktree_layout::new_worktree_path(&root, &worktree_id).unwrap();
         fixture_git(&root, &["push", "origin", &branch_ref]);
         let published = fixture_git(remote.path(), &["show-ref", "--verify", &branch_ref]);
         std::fs::write(path.join("unsaved.txt"), b"local work").unwrap();
@@ -671,7 +685,7 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         other => panic!("expected CreateWorktreeResult, got {other:?}"),
     };
 
-    let wt_path = pu_core::worktree_layout::new_worktree_path(&project_path, &wt_id);
+    let wt_path = pu_core::worktree_layout::new_worktree_path(&project_path, &wt_id).unwrap();
     assert!(wt_path.exists());
 
     let remote = bare_fixture_remote(&project_path);

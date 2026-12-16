@@ -30,6 +30,7 @@ import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
+import type { ProjectSettings } from './ProjectSettings';
 import type { PushDeviceSummary } from './PushDeviceSummary';
 import type { ReadReport } from './ReadReport';
 import type { RecoveredRun } from './RecoveredRun';
@@ -436,6 +437,7 @@ export type Response =
     }
   | { type: 'mesh_device_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_device_pending_result'; pending: Array<PendingDevice> }
+  | { type: 'project_settings_result'; settings: ProjectSettings }
   | { type: 'mesh_join_claim_result'; request: SignedJoinRequest }
   | {
       type: 'mesh_effective_grants_result';
@@ -447,6 +449,7 @@ export type Response =
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
+  | { type: 'mesh_enrolled'; machine: string; member_id: string; name: string }
   | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }
   | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }

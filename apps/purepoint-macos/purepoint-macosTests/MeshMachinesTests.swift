@@ -155,9 +155,10 @@ struct MeshMachinesTests {
         let b = MeshDeviceCatalog.Entry(memberId: "m-b", state: "ok", since: 1)
         // The daemon's fresh snapshot after m-b left the roster (or after this computer left the
         // mesh: an empty one).
-        let left = MeshDeviceCatalog.StreamMessage.snapshot([a])
+        let left = MeshDeviceCatalog.StreamMessage.snapshot([a], pending: [], sessions: [], projectSettings: ProjectSettings())
         #expect(MeshDeviceCatalog.apply(left, to: ["m-a": a, "m-b": b]).keys.sorted() == ["m-a"])
-        #expect(MeshDeviceCatalog.apply(.snapshot([]), to: ["m-a": a]).isEmpty)
+        let none = MeshDeviceCatalog.StreamMessage.snapshot([], pending: [], sessions: [], projectSettings: ProjectSettings())
+        #expect(MeshDeviceCatalog.apply(none, to: ["m-a": a]).isEmpty)
         #expect(MeshMachines.rosterMayHaveChanged(left, listed: ["m-a", "m-b"]))
         // The roster read that follows no longer lists it, so it is no machine.
         let roster = MeshRoster(
@@ -182,12 +183,13 @@ struct MeshMachinesTests {
     }
 
     @Test func givenARosterReadShouldKnowAPolicyApplyAndTheUnboundSockets() throws {
-        let json = #"{"type":"mesh_result","mesh":{"member_id":"m-me","policy_version":7},"policy":{"members":[{"id":"m-a","kind":"computer","name":"studio"}]},"unbound_machine_sockets":[{"member_id":"m-a","error":"path too long"},{"member_id":"m-z","error":"busy"}]}"#
+        let json = #"{"type":"mesh_result","mesh":{"member_id":"m-me","policy_version":7},"policy":{"members":[{"id":"m-a","kind":"computer","name":"studio"}]},"unbound_machine_sockets":[{"member_id":"m-a","error":"path too long"},{"member_id":"m-z","error":"busy"}],"devices":{"offered":false,"reason":"no bridge","sessions":0}}"#
         let roster = try #require(MeshRoster.decode(line(json)))
         #expect(roster.policyVersion == 7)
         #expect(roster.unboundSocketWarnings == [
             "Can't open the mesh endpoint for studio: path too long",
             "Can't open the mesh endpoint for m-z: busy",
+            "Phones and tablets can't connect to this computer: no bridge",
         ])
         var applied = roster
         applied.policyVersion = 8
@@ -282,14 +284,14 @@ struct MeshMachinesTests {
 
     @Test func givenASkipReasonANewerDaemonAddsShouldKeepTheRouteAndSayItGenerically() throws {
         // #564 adds `version`, `unreachable` and `route`; a reason after those must decode too.
-        let frame = #"{"type":"snapshot","members":[{"member_id":"m-b","state":"unreachable","since":1,"tried":[{"candidate":"10.0.0.2:7443","skipped":"version","route":"direct"},{"candidate":"203.0.113.5:7743","skipped":"unreachable","route":"hub"},{"candidate":"10.0.0.3:7443","skipped":"sideways","route":"relay"}]}]}"#
+        let frame = #"{"type":"snapshot","members":[{"member_id":"m-b","state":"unreachable","since":1,"tried":[{"candidate":"10.0.0.2:7443","skipped":"version","route":"direct"},{"candidate":"203.0.113.5:7743","skipped":"unreachable","route":"hub"},{"candidate":"10.0.0.3:7443","skipped":"sideways","route":"relay"}]}],"pending":[],"device_sessions":[],"project_settings":{"version":0}}"#
         let message = try JSONDecoder().decode(MeshDeviceCatalog.StreamMessage.self, from: line(frame))
         let entries = MeshDeviceCatalog.apply(message, to: [:])
         let catalog = MeshDeviceCatalog.build(
             thisMember: "m-a", thisName: "desk",
             roster: [.init(id: "m-a", kind: "computer", name: "desk", admin: false),
                      .init(id: "m-b", kind: "computer", name: "studio", admin: false)],
-            ssh: [], lanpPhones: [], entries: entries)
+            ssh: [], entries: entries)
         let studio = try #require(catalog.computers.first { $0.id == "m-b" })
         #expect(studio.tried == [
             .init(candidate: "10.0.0.2:7443", skipped: "version", route: .direct),

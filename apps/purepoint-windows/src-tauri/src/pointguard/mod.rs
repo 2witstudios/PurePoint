@@ -5,16 +5,13 @@
 //! - `service`: the owned child process: start, readiness, stop, restart with backoff
 //!   (`PointGuardServiceModel.swift`, process side).
 //! - `admin`: owner admin requests over the bridge's owner pipe.
-//! - `tailnet`: this PC's tailnet address for `PI_MOBILE_HOSTS` (`PointGuardTailnet.swift`).
-//! - `phone_network`: "Allow phones on this network" and this PC's host name for the bridge's
-//!   `.local` name (`PointGuardPhoneNetwork.swift`, LANP-7).
 //! - `lifecycle`: Quit waits for Point Guard (`PointGuardApplicationDelegate.swift`).
 //! - `chat`: the chat WebSocket to the local bridge, relayed over a Tauri `Channel` (WIN-9.4).
 //! - `recovery`: the chat's private draft and submission recovery files (WIN-9.4).
 //!
 //! Tauri surface (front end: `ui/src/services/pointguard.ts`): commands `pointguard_status`,
 //! `pointguard_start`, `pointguard_stop`, `pointguard_restart`, `pointguard_request`,
-//! `pointguard_chat_connection`, `pointguard_validate_folder` and `pointguard_set_allows_lan`, and the `pointguard-state`
+//! `pointguard_chat_connection` and `pointguard_validate_folder`, and the `pointguard-state`
 //! event carrying a [`service::Snapshot`] on every change. The chat (front end
 //! `ui/src/services/pointGuardChat.ts`) adds `pointguard_chat_open`, `pointguard_chat_send`,
 //! `pointguard_chat_close`, `pointguard_recovery_load` and `pointguard_recovery_save`.
@@ -26,12 +23,10 @@
 pub mod admin;
 pub mod chat;
 pub mod lifecycle;
-pub mod phone_network;
 pub mod recovery;
 pub mod runtime;
 pub mod seal;
 pub mod service;
-pub mod tailnet;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,18 +68,8 @@ impl PointGuardState {
         let mut pu_dirs: Vec<PathBuf> = exe_dir.into_iter().chain(resource_dir.clone()).collect();
         pu_dirs.dedup();
         let state_dir = service::default_state_dir(&home);
-        let phone_network = app
-            .path()
-            .app_data_dir()
-            .ok()
-            .map(|dir| phone_network::path_in(&dir));
-        let service = PointGuardService::new(service::app_config(
-            resource_dir,
-            pu_dirs,
-            home,
-            state_dir,
-            phone_network,
-        ));
+        let service =
+            PointGuardService::new(service::app_config(resource_dir, pu_dirs, home, state_dir));
         let emitter = app.clone();
         service.on_change(move |snapshot| {
             let _ = emitter.emit(POINTGUARD_STATE_EVENT, snapshot);
@@ -189,16 +174,6 @@ pub async fn pointguard_restart(
     state.service.restart(cwd).await
 }
 
-/// Save "Allow phones on this network" (LANP-7); the next launch uses it. The page restarts a
-/// running bridge when the launched value differs (the Swift `setAllowsLAN`).
-#[tauri::command]
-pub fn pointguard_set_allows_lan(
-    state: State<'_, PointGuardState>,
-    allowed: bool,
-) -> Result<(), String> {
-    state.service.set_allows_lan(allowed)
-}
-
 /// One owner admin operation (`status`, `providers`, `auth.start`, `pairing.create`, ...).
 #[tauri::command]
 pub async fn pointguard_request(
@@ -224,11 +199,11 @@ pub struct ManagedChat {
 
 /// Saves the connection's secret by endpoint and returns what the page may see.
 pub fn bind_managed_chat(
-    store: &dyn crate::secrets::pairing::SecretStore,
+    store: &dyn crate::secrets::chat::SecretStore,
     connection: ChatConnection,
 ) -> Result<ManagedChat, String> {
     let endpoint =
-        crate::secrets::pairing::save_checked(store, &connection.endpoint, &connection.secret)?;
+        crate::secrets::chat::save_checked(store, &connection.endpoint, &connection.secret)?;
     Ok(ManagedChat {
         endpoint,
         client_id: connection.client_id,
@@ -239,7 +214,7 @@ pub fn bind_managed_chat(
 #[tauri::command]
 pub async fn pointguard_chat_connection(
     state: State<'_, PointGuardState>,
-    secrets: State<'_, crate::secrets::pairing::PairingSecrets>,
+    secrets: State<'_, crate::secrets::chat::ChatSecrets>,
 ) -> Result<ManagedChat, String> {
     let connection = state.service.chat_connection()?;
     let store = secrets.0.clone();
@@ -268,7 +243,7 @@ pub fn pointguard_validate_folder(path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::pairing::{MemoryStore, chat_secret};
+    use crate::secrets::chat::{MemoryStore, chat_secret};
 
     #[test]
     fn given_the_managed_chat_should_keep_its_secret_in_the_store_not_the_reply() {

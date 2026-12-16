@@ -840,6 +840,47 @@ pub(crate) enum Origin {
     /// Spliced by the hub `hub` for a client at `source` (C34). C25 counts
     /// it by `source`, never the hub's address (ruling 7).
     Hub { hub: String },
+    /// Carried by `pu mesh relay` under this computer's SSH login (the SSH
+    /// route, MESH-SSH). C25 counts every relay under one source.
+    Ssh,
+}
+
+/// The address an SSH-relayed session is audited and rate-limited under.
+pub(crate) const SSH_RELAY_ADDRESS: SocketAddr =
+    SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
+
+/// Bytes a relayed edge connection buffers each way.
+const RELAY_BUFFER: usize = 64 * 1024;
+
+/// The far end of the SSH route (MESH-SSH): a connection that carries this
+/// computer's edge for `pu mesh relay`. Admitted under the same C25 caps as
+/// an accepted TCP connection; the returned stream is the dialler's side,
+/// which the caller copies to and from the relay.
+pub(crate) fn serve_relayed(
+    engine: Arc<crate::engine::Engine>,
+) -> Result<tokio::io::DuplexStream, &'static str> {
+    let shared = engine.mesh_accepting();
+    if engine.mesh_sessions().inbound() >= shared.limits.sessions {
+        shared.refused_before_tls(SSH_RELAY_ADDRESS, "error:PEER_BUSY:sessions:ssh");
+        return Err("sessions");
+    }
+    if !shared.per_ip.allow("ssh") {
+        shared.refused_before_tls(SSH_RELAY_ADDRESS, "error:PEER_BUSY:rate:ssh");
+        return Err("rate");
+    }
+    let Ok(handshake) = shared.handshakes.clone().try_acquire_owned() else {
+        shared.refused_before_tls(SSH_RELAY_ADDRESS, "error:PEER_BUSY:handshakes:ssh");
+        return Err("handshakes");
+    };
+    let (near, far) = tokio::io::duplex(RELAY_BUFFER);
+    tokio::spawn(serve_tls(
+        far,
+        SSH_RELAY_ADDRESS,
+        Origin::Ssh,
+        shared,
+        handshake,
+    ));
+    Ok(near)
 }
 
 /// How long the front door waits for a connection's first message (C34).
@@ -1059,19 +1100,20 @@ async fn serve_tls<S>(
         drop(handshake);
         let via_hub = match origin {
             Origin::Hub { hub } => Some(hub),
-            Origin::Direct => None,
+            Origin::Direct | Origin::Ssh => None,
         };
         super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot), hint).await;
         return;
     }
-    // `pu-device/1` alone, with the bridge able to run here (ruling 26),
+    // `pu-device/1` alone, with a bridge to serve it (ruling 26: one parked
+    // at `device.sock`, such as the app's, or one this daemon can run),
     // takes the device configuration, whose verifier takes only a device
-    // certificate (ruling 21). Without the bridge the member configuration
+    // certificate (ruling 21). With neither, the member configuration
     // answers `no_application_protocol`, as for any ALPN it doesn't offer.
     let config = {
         let hello = start.client_hello();
         let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
-        if offered == [super::ALPN_DEVICE] && engine.mesh_bridge().available().is_ok() {
+        if offered == [super::ALPN_DEVICE] && engine.mesh_bridge().serves_devices() {
             device
         } else {
             config
@@ -1109,6 +1151,7 @@ async fn serve_tls<S>(
     let via = match &origin {
         Origin::Direct => String::new(),
         Origin::Hub { hub } => format!(" via_hub={}", super::ingress::field(hub)),
+        Origin::Ssh => " via=ssh".to_string(),
     };
     let audit = |session: &str, outcome: &str| {
         engine.mesh_audit(format!(
@@ -1121,9 +1164,19 @@ async fn serve_tls<S>(
         ));
     };
     if tls.get_ref().1.alpn_protocol() == Some(super::ALPN_DEVICE) {
+        // Ruling 34: what a B2 device's proof signs, this session's alone.
+        let Ok(exporter) = tls.get_ref().1.export_keying_material(
+            [0u8; 32],
+            super::device::PROOF_LABEL,
+            Some(&[]),
+        ) else {
+            audit("-", "error:exporter");
+            return;
+        };
         serve_device(
             &shared,
             tls,
+            exporter,
             cert,
             address,
             origin,
@@ -1233,10 +1286,14 @@ async fn serve_tls<S>(
     match registered {
         Ok(guard) => {
             audit(&guard.id.to_string(), "ok");
-            if matches!(origin, Origin::Hub { .. }) {
-                engine
+            match origin {
+                Origin::Hub { .. } => engine
                     .mesh_sessions()
-                    .set_route(guard.id, super::sessions::RouteKind::Hub);
+                    .set_route(guard.id, super::sessions::RouteKind::Hub),
+                Origin::Ssh => engine
+                    .mesh_sessions()
+                    .set_route(guard.id, super::sessions::RouteKind::Ssh),
+                Origin::Direct => {}
             }
             // Step 6, the hello, runs inside the session.
             super::peer::serve_inbound(engine.clone(), tls, peer, ours, Some(guard), inbound, None)
@@ -1266,7 +1323,8 @@ async fn serve_tls<S>(
 #[allow(clippy::too_many_arguments)]
 async fn serve_device<S>(
     shared: &Accepting,
-    tls: S,
+    mut tls: S,
+    exporter: [u8; 32],
     cert: pu_core::mesh::root::MemberCert,
     address: SocketAddr,
     origin: Origin,
@@ -1283,10 +1341,10 @@ async fn serve_device<S>(
         audit("-", "error:not_a_device");
         return;
     }
-    let mut tls = tls;
-    // B2's proof comes first: nothing is admitted, registered, audited
-    // open or handed off for a device that hasn't given it.
-    if let Err(why) = super::device::device_proof(&mut tls, &cert).await {
+    // Ruling 34: a B2 device proves its Secure Enclave key before anything
+    // else, holding its handshake slot meanwhile; a bad or late proof
+    // closes with nothing sent.
+    if let Err(why) = super::device::device_proof(&mut tls, &cert, &exporter).await {
         audit("-", &format!("error:proof:{why}"));
         return;
     }
@@ -1348,6 +1406,12 @@ async fn serve_device<S>(
                 .mesh_sessions()
                 .set_route(guard.id, super::sessions::RouteKind::Hub);
             Some(hub)
+        }
+        Origin::Ssh => {
+            engine
+                .mesh_sessions()
+                .set_route(guard.id, super::sessions::RouteKind::Ssh);
+            None
         }
         Origin::Direct => None,
     };

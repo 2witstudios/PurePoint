@@ -9,36 +9,38 @@ import Foundation
 // MARK: - Trust: the pinned root and the cached policy
 
 /// What the device trusts after enrolment: its mesh, the root it pinned, and the revocations in the
-/// signed policy it holds (C19). A session's computer is checked against these alone, never the
-/// system roots.
+/// signed policy it holds (C19), with those it carries over from an earlier admin set. A session's
+/// computer is checked against these alone, never the system roots.
 nonisolated struct MeshDeviceTrust: Equatable, Sendable {
     let meshID: String
     let memberID: String
     let rootCertDER: Data
     let revokedMembers: Set<String>
     let revokedSerials: Set<String>
-    let policyVersion: Int64
+    let policy: MeshPolicyRank
 
     init(meshID: String, memberID: String, rootCertDER: Data, revokedMembers: Set<String> = [],
-         revokedSerials: Set<String> = [], policyVersion: Int64) {
+         revokedSerials: Set<String> = [], policy: MeshPolicyRank) {
         self.meshID = meshID
         self.memberID = memberID
         self.rootCertDER = rootCertDER
         self.revokedMembers = revokedMembers
         self.revokedSerials = revokedSerials
-        self.policyVersion = policyVersion
+        self.policy = policy
     }
 
     /// The trust an approval gives: its policy envelope was verified against the pinned root when it
-    /// was stored (`MeshCertificates.verifyBundle`), so only its revocations are read here.
-    init(enrollment: MeshEnrollment) {
+    /// was stored (`MeshCertificates.verifyBundle`), so only its revocations are read here, with the
+    /// `carried` ones (each a revocation's canonical JSON) still in force from an earlier admin set.
+    init(enrollment: MeshEnrollment, carried: [Data]) {
         let policy = ((try? JSONSerialization.jsonObject(with: enrollment.policyEnvelope)) as? [String: Any])?["policy"]
             as? [String: Any]
-        let revoked = policy?["revoked"] as? [[String: Any]] ?? []
+        let revoked = (policy?["revoked"] as? [[String: Any]] ?? [])
+            + carried.compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         self.init(meshID: enrollment.meshID, memberID: enrollment.memberID, rootCertDER: enrollment.rootCertDER,
                   revokedMembers: Set(revoked.compactMap { $0["id"] as? String }),
                   revokedSerials: Set(revoked.compactMap { $0["cert_serial"] as? String }),
-                  policyVersion: enrollment.policyVersion)
+                  policy: enrollment.policy)
     }
 
     /// The computer's TLS chain on `pu-device/1` (C45): its leaf chains to the pinned root, carries
@@ -245,7 +247,8 @@ nonisolated struct MeshWebSocketReader: Sendable {
 /// The bridge's first event on a device session (C45).
 nonisolated struct MeshDeviceHello: Equatable, Sendable {
     let features: [String]
-    let policyVersion: Int64
+    /// The computer's policy, by rank (`admin_epoch`, `policy_version`; MESH-ISSUE.23).
+    let policy: MeshPolicyRank
 
     enum Failure: Error, Equatable { case notHello, unsupportedVersion, wrong(String) }
 
@@ -261,8 +264,9 @@ nonisolated struct MeshDeviceHello: Equatable, Sendable {
         guard object["member_id"] as? String == trust.memberID else { throw Failure.wrong("member_id") }
         guard object["mesh_id"] as? String == trust.meshID else { throw Failure.wrong("mesh_id") }
         guard object["computer"] as? String == computer else { throw Failure.wrong("computer") }
+        guard let epoch = MeshJSON.integer(object["admin_epoch"]), epoch >= 1 else { throw Failure.wrong("admin_epoch") }
         guard let version = MeshJSON.integer(object["policy_version"]) else { throw Failure.wrong("policy_version") }
         return MeshDeviceHello(features: (object["features"] as? [Any] ?? []).compactMap { $0 as? String },
-                               policyVersion: version)
+                               policy: MeshPolicyRank(adminEpoch: epoch, version: version))
     }
 }

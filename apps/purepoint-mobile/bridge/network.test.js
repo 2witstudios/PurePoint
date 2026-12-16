@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
-import { serve, allowedHost, chatLevel } from "./network.js";
+import { serve, chatLevel } from "./network.js";
 const token = "test-only-token-not-a-real-credential-0000";
 function connect(url, auth = token, clientId = "desktop") {
   return new Promise((resolve, reject) => {
@@ -19,12 +19,22 @@ function connect(url, auth = token, clientId = "desktop") {
     ws.once("error", reject);
   });
 }
-test("bind policy rejects wildcard and public hosts", () => {
-  assert.equal(allowedHost("0.0.0.0"), false);
-  assert.equal(allowedHost("8.8.8.8"), false);
-  assert.equal(allowedHost("192.168.1.2"), true);
-  assert.equal(allowedHost("100.100.1.1"), true);
-  assert.equal(allowedHost("127.0.0.1"), true);
+test("the desktop listener binds loopback only, for this computer's own local admin", async () => {
+  const c = new EventEmitter();
+  for (const host of ["0.0.0.0", "192.168.1.2", "100.100.1.1", "8.8.8.8"])
+    await assert.rejects(
+      serve(c, { host, port: 0, localAdmin: { token, clientId: "desktop" } }),
+      /loopback/,
+    );
+  await assert.rejects(serve(c, { host: "127.0.0.1", port: 0 }), /loopback/);
+  await assert.rejects(
+    serve(c, {
+      host: "127.0.0.1",
+      port: 0,
+      localAdmin: { token: "short", clientId: "desktop" },
+    }),
+    /loopback/,
+  );
 });
 test("authenticated concurrent clients share broadcasts and disconnect independently", async () => {
   const c = new EventEmitter();

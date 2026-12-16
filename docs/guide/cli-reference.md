@@ -265,7 +265,7 @@ A mesh is your computers and devices, admitted by one root key. `pu mesh create`
 ```sh
 pu mesh create [--name <mesh name>] [--json]
 pu mesh status [--json]
-pu mesh join --ssh <admin-host>          # runs `pu mesh sign --stdio` on the admin
+pu mesh join --ssh <machine> [--json]    # on an admin: enrol a registered SSH machine (`pu machine add`)
 pu mesh join --request > req.json        # offline: on the admin, `pu mesh sign req.json > bundle.json`
 pu mesh join --bundle bundle.json
 pu mesh leave [--forget-root]
@@ -278,6 +278,8 @@ pu mesh restart <member> [--json]        # restart its daemon (an admin)
 pu mesh update <member> [--version <v>] [--json]
 pu mesh wake <member> [--via <member>] [--json]
 ```
+
+`pu mesh join --ssh <machine>` runs on an admin. Your SSH login to the machine is the proof that you control it, so there is no prompt: the machine sends a join request signed by its own key, the admin signs it (the audit log records it), and the machine joins. The machine then records the member ID it joined as, and `--machine <name>` reaches it through mesh sessions, with SSH as one of their routes: when no direct or hub route answers, the session runs over `ssh <host> pu mesh relay`, still end-to-end TLS with that computer, under the mesh policy. `pu status --mesh` shows a session's route as `direct`, `hub` or `ssh`.
 
 Computers may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every computer that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin also takes it out of the admins, which needs the paper recovery key: `pu mesh revoke` asks for it. The last admin can't be revoked. To add an admin, run `pu mesh recover` on that computer. A computer refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the computer that created it unless `--name` is given. With `--json`, the per-member push lines go to stderr.
 
@@ -534,9 +536,15 @@ pu machine add <name> <ssh_host> [--json]   # ssh_host: ~/.ssh/config alias or u
 pu machine remove <name> [--json]           # the machine's daemon and agents keep running
 pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable; a running daemon's machine_id
 pu machine start <name>                     # runs `pu health` on the machine over ssh
+pu machine trust <name> [--off] [--json]    # trusted SSH: a raw forward of its daemon socket, full authority
 ```
 
-Run any daemon command on a machine with the global `--machine <name>` flag (not combinable with `--socket`):
+Run any daemon command on a machine with the global `--machine <name>` flag (not combinable with `--socket`). `--machine` takes the same names as a `<machine>:<id>` address: `local`, a computer in your mesh, or a registered SSH machine. An SSH machine is reached one of two ways:
+
+- **Enrolled into the mesh** (`pu mesh join --ssh <name>`): it is that mesh computer, and its requests run under the mesh policy, with SSH as one route.
+- **Trusted SSH** (`pu machine trust <name>`): the CLI forwards the machine's own daemon socket over SSH, so every request runs with full authority, as if typed on that machine.
+
+A machine that is neither is refused with `NOT_ENROLLED`, naming both commands. The name `local` always means this computer and cannot name a machine.
 
 ```sh
 pu --machine studio agents list --global --json
@@ -544,7 +552,7 @@ pu --machine studio --project /Users/me/code/app spawn "fix the build" --name fi
 pu --machine studio attach ag-xxx
 ```
 
-- The CLI uses the app's SSH forward if it is live, otherwise opens its own for the command and closes it afterwards.
+- For a trusted machine, the CLI uses the app's SSH forward if it is live, otherwise opens its own for the command and closes it afterwards.
 - It never starts a daemon automatically, on the machine or locally. If the machine's daemon is stopped, run `pu machine start <name>`.
 - Project commands need `--project` with the project's path on that machine; your current directory is not used. Agent commands find the agent by id on that machine.
 - `init`, `channel` and `gate` work on local files and cannot be used with `--machine`.
@@ -574,7 +582,7 @@ pu doctor [--json]
 It then looks for a JS lockfile (`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`, `bun.lockb`) in every folder above the project and above each of its worktrees, up to and including your home folder. Next.js takes the highest folder holding one as its root and Turbopack watches that whole tree, so a stray `~/pnpm-lock.yaml` can make a dev server index your entire home folder. A lockfile inside the checkout is fine.
 
 - A lockfile above the project is a `warn` naming the folder and file, reported once. Fix: remove it, or pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in `next.config`.
-- Worktrees live at `<project>/.pu/worktrees/<id>`, so the main checkout's own lockfile is above every worktree. That is reported once as a `note`: pin `turbopack.root` in each Next.js app you run from a worktree.
+- Worktrees live outside the project (`~/.pu/worktrees/<project>-<hash>/<id>`), so no lockfile of the main checkout is above them. When `worktrees.dir` puts them inside the checkout, the main checkout's lockfile is above every worktree; that is reported once as a `note`: set `worktrees.dir` to a folder outside the checkout, or pin `turbopack.root` in each Next.js app you run from a worktree.
 - `--json` adds `lockfiles: [{ check, status, detail, fix? }]` with `status` one of `ok`, `warn`, `note`. It does not run with `--machine`, since it reads this computer's folders.
 
 With `--machine`, check a registered machine for settings that make connections drop, and print the exact fix for each. It changes nothing on either machine.

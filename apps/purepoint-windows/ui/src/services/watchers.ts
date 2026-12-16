@@ -133,38 +133,25 @@ async function withWatchersReleased(
  */
 export type WorktreePaths = ReadonlyMap<string, string>;
 
-/** `pu_core::worktree_layout::legacy_home`: `<projectRoot>\.pu\worktrees`. */
-export function legacyWorktreeHome(projectRoot: string): string {
-  return joinPath(projectRoot, '.pu', 'worktrees');
-}
-
-/** A worktree's reported path, else where the legacy layout put it. */
-export function worktreePath(
-  projectRoot: string,
-  worktreeId: string,
-  known: WorktreePaths = new Map(),
-): string {
-  return known.get(worktreeId) ?? joinPath(legacyWorktreeHome(projectRoot), worktreeId);
+/** A worktree's reported path; none when the daemon has not reported the worktree. */
+export function worktreePath(worktreeId: string, known: WorktreePaths = new Map()): string[] {
+  const path = known.get(worktreeId);
+  return path === undefined ? [] : [path];
 }
 
 /**
  * The directories whose watchers must be released before sending `request`: none if it removes
- * no worktree. `kill` of all worktrees releases the legacy home and every reported worktree
- * outside it.
+ * no worktree. `kill` of all worktrees releases every reported worktree.
  */
 export function releasePathsFor(request: Request, known: WorktreePaths = new Map()): string[] {
   if (request.type === 'delete_worktree' || request.type === 'delete_worktree_local') {
-    return [worktreePath(request.project_root, request.worktree_id, known)];
+    return worktreePath(request.worktree_id, known);
   }
   if (request.type === 'kill') {
     const { target } = request;
-    if (target === 'all_worktrees') {
-      const home = legacyWorktreeHome(request.project_root);
-      const outside = [...known.values()].filter((path) => !isInside(path, home));
-      return [home, ...outside];
-    }
+    if (target === 'all_worktrees') return [...known.values()];
     if (typeof target === 'object' && 'worktree' in target) {
-      return [worktreePath(request.project_root, target.worktree, known)];
+      return worktreePath(target.worktree, known);
     }
   }
   return [];
@@ -178,15 +165,4 @@ export function sendReleasingWatchers(
 ): Promise<Response> {
   const paths = releasePathsFor(request, known);
   return paths.length === 0 ? send(request) : withWatchersReleased(paths, () => send(request));
-}
-
-function isInside(path: string, dir: string): boolean {
-  const fold = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  return fold(path).startsWith(`${fold(dir)}/`);
-}
-
-function joinPath(root: string, ...parts: string[]): string {
-  const separator = root.includes('/') && !root.includes('\\') ? '/' : '\\';
-  const trimmed = root.replace(/[\\/]+$/, '');
-  return [trimmed, ...parts].join(separator);
 }

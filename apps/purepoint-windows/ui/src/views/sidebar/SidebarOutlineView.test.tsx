@@ -1,5 +1,6 @@
 // SidebarOutlineView's mesh wiring: Grant… on a machine's `not_granted` refusal (Rev 2.8.4 ruling
 // 17), offered on an admin, confirmed, then sent through this computer's daemon.
+import { EMPTY_PROJECT_SETTINGS } from '../../model/projectSettings.ts';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
@@ -28,6 +29,7 @@ function roster(admin: boolean): MeshRoster {
     revoked: new Set(),
     policyVersion: 1,
     unboundSockets: [],
+    devices: null,
     grants: [],
   };
 }
@@ -36,7 +38,6 @@ function studio(): MachineState {
   const machine = {
     machine: { id: 'm-studio', name: 'Studio', sshHost: '', kind: 'mesh' },
     projects: [],
-    daemonMachineId: null,
     actionError: 'Not allowed on Studio. inventory needs a grant from an admin.',
     actionRefusal: REFUSAL,
     snapshot: () => ({
@@ -71,6 +72,8 @@ function renderView(admin: boolean) {
       live: true,
       grants: new Map(),
       pending: null,
+      sessions: null,
+      projectSettings: EMPTY_PROJECT_SETTINGS,
     })),
     adminRequests,
   } as unknown as Pick<MeshFollower, 'store' | 'adminRequests'>;

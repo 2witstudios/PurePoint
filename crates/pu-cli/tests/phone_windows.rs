@@ -17,12 +17,9 @@ fn pu(home: &std::path::Path, args: &[&str]) -> std::process::Output {
 fn given_no_running_bridge_should_say_so_for_admin_subcommands() {
     let tmp = tempfile::TempDir::new().unwrap();
     for args in [
-        &["phone", "devices", "--json"][..],
-        &["phone", "pair", "--text"],
-        &["phone", "revoke", "iPhone"],
-        &["phone", "model"],
+        &["phone", "model"][..],
         &["phone", "login"],
-        &["phone", "grant", "iPhone", "--terminals", "view"],
+        &["phone", "cwd", r"C:\"],
     ] {
         let output = pu(tmp.path(), args);
         assert!(!output.status.success(), "{args:?} succeeded");

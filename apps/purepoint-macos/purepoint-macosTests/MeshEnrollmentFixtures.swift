@@ -323,14 +323,14 @@ nonisolated enum MeshEnrollmentFixtures {
     /// The mesh's recovery key, which signs the admin set.
     static let recoveryKey = Data(base64Encoded: "poosW0v4eoAzROLRkg8Mkafwe04b60XUgOWZDYLzn1w=")!
 
-    /// A format 2 policy envelope (MESH-ISSUE.23): `policy` under admin epoch 1, signed by `signerKey`
-    /// as `signer`, with the admin set naming the computer signed by `setKey`.
+    /// A format 2 policy envelope (MESH-ISSUE.23): `policy` under admin epoch `epoch`, signed by
+    /// `signerKey` as `signer`, with the admin set naming the computer signed by `setKey`.
     static func envelope(policy: [String: Any], signerKey: Data = computerKey, signer: String = computer,
-                         setKey: Data = recoveryKey) throws -> Data {
+                         setKey: Data = recoveryKey, epoch: Int64 = 1) throws -> Data {
         var policy = policy
-        if policy["admin_epoch"] == nil { policy["admin_epoch"] = 1 }
+        if policy["admin_epoch"] == nil { policy["admin_epoch"] = epoch }
         let admin = try P256.Signing.PrivateKey(rawRepresentation: computerKey).publicKey.derRepresentation
-        let set: [String: Any] = ["mesh_id": policy["mesh_id"] ?? meshId, "epoch": 1,
+        let set: [String: Any] = ["mesh_id": policy["mesh_id"] ?? meshId, "epoch": epoch,
                                   "admins": [["id": computer, "spki": admin.base64EncodedString()]]]
         func sign(_ object: [String: Any], _ key: Data) throws -> String {
             try P256.Signing.PrivateKey(rawRepresentation: key).signature(for: try MeshJSON.canonical(object))

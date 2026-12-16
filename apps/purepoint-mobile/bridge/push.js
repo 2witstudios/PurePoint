@@ -8,7 +8,10 @@
  */
 import { daemonRequest } from "./daemon.js";
 
-export const pushOperations = Object.freeze(["push.register", "push.unregister"]);
+export const pushOperations = Object.freeze([
+  "push.register",
+  "push.unregister",
+]);
 export const pushOperation = (op) => pushOperations.includes(op);
 export const pushProtocolVersion = 22;
 /** As the daemon's own limits (crates/pu-engine/src/push/registry.rs). */
@@ -33,13 +36,23 @@ export function pushRegistration(device) {
   if (!device || typeof device !== "object" || Array.isArray(device))
     throw new Error("Invalid push registration");
   const { label, relay, ticket, preview_key, kinds, previews } = device;
-  if (typeof label !== "string" || typeof relay !== "string" || typeof ticket !== "string" ||
-      typeof preview_key !== "string" || typeof previews !== "boolean" ||
-      !kinds || typeof kinds !== "object" ||
-      !kindNames.every((name) => typeof kinds[name] === "boolean"))
+  if (
+    typeof label !== "string" ||
+    typeof relay !== "string" ||
+    typeof ticket !== "string" ||
+    typeof preview_key !== "string" ||
+    typeof previews !== "boolean" ||
+    !kinds ||
+    typeof kinds !== "object" ||
+    !kindNames.every((name) => typeof kinds[name] === "boolean")
+  )
     throw new Error("Invalid push registration");
   const registration = {
-    label, relay, ticket, preview_key, previews,
+    label,
+    relay,
+    ticket,
+    preview_key,
+    previews,
     kinds: Object.fromEntries(kindNames.map((name) => [name, kinds[name]])),
   };
   if (Buffer.byteLength(JSON.stringify(registration)) > registrationBytes)
@@ -55,25 +68,51 @@ export function pushRegistration(device) {
  * Send one request to every machine that takes push, four at a time. A machine
  * that is offline, older than protocol 22 or refuses is reported, not thrown.
  */
-async function eachMachine(daemons, frameFor, { signal, check = () => {}, request = daemonRequest } = {}) {
+async function eachMachine(
+  daemons,
+  frameFor,
+  { signal, check = () => {}, request = daemonRequest } = {},
+) {
   const machines = await daemons.machines();
-  if (machines.length > machineLimit) throw new Error(`Fleet exceeds ${machineLimit}-machine query limit`);
+  if (machines.length > machineLimit)
+    throw new Error(`Fleet exceeds ${machineLimit}-machine query limit`);
   check();
   const results = [];
   for (let offset = 0; offset < machines.length; offset += 4) {
-    results.push(...(await Promise.all(machines.slice(offset, offset + 4).map(async (machine) => {
-      try {
-        const health = await request(machine.socket, { type: "health" }, { signal, timeout: 5000 });
-        if (health.type !== "health_report" || !(health.protocol_version >= pushProtocolVersion))
-          return { machine: machine.id, result: "unsupported" };
-        check();
-        const reply = await request(machine.socket, frameFor(machine), { signal, timeout: 10000 });
-        return { machine: machine.id, result: reply.type === "push_devices" ? "ok" : "failed" };
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        return { machine: machine.id, result: "failed", reason: String(error?.message ?? error).slice(0, 200) };
-      }
-    }))));
+    results.push(
+      ...(await Promise.all(
+        machines.slice(offset, offset + 4).map(async (machine) => {
+          try {
+            const health = await request(
+              machine.socket,
+              { type: "health" },
+              { signal, timeout: 5000 },
+            );
+            if (
+              health.type !== "health_report" ||
+              !(health.protocol_version >= pushProtocolVersion)
+            )
+              return { machine: machine.id, result: "unsupported" };
+            check();
+            const reply = await request(machine.socket, frameFor(machine), {
+              signal,
+              timeout: 10000,
+            });
+            return {
+              machine: machine.id,
+              result: reply.type === "push_devices" ? "ok" : "failed",
+            };
+          } catch (error) {
+            if (signal?.aborted) throw error;
+            return {
+              machine: machine.id,
+              result: "failed",
+              reason: String(error?.message ?? error).slice(0, 200),
+            };
+          }
+        }),
+      )),
+    );
     check();
   }
   return results;
@@ -84,18 +123,29 @@ async function eachMachine(daemons, frameFor, { signal, check = () => {}, reques
  * @param {any} r
  * @param {PushOptions & { deviceId: any, daemons: any }} options
  */
-export async function registerPush(r, { deviceId, daemons, signal, check, request }) {
+export async function registerPush(
+  r,
+  { deviceId, daemons, signal, check, request },
+) {
   const device_id = pushDeviceId(deviceId);
   const registration = pushRegistration(r.device);
-  // The phone's own id for this computer, so a tap finds it among several paired ones.
+  // This computer's mesh member ID (`m-…`), so a tap finds it among the
+  // phone's computers. One path segment: it prefixes each machine's tag.
   const prefix = r.host_prefix;
-  if (prefix !== undefined && (typeof prefix !== "string" || !/^[0-9A-Fa-f-]{36}$/.test(prefix)))
+  if (
+    prefix !== undefined &&
+    (typeof prefix !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(prefix))
+  )
     throw new Error("Invalid push registration");
   const machines = await eachMachine(
     daemons,
     (machine) => ({
       type: "push_register",
-      device: { ...registration, device_id, host_tag: prefix ? `${prefix}/${machine.id}` : machine.id },
+      device: {
+        ...registration,
+        device_id,
+        host_tag: prefix ? `${prefix}/${machine.id}` : machine.id,
+      },
     }),
     { signal, check, request },
   );
@@ -107,8 +157,15 @@ export async function registerPush(r, { deviceId, daemons, signal, check, reques
  * @param {any} deviceId
  * @param {PushOptions & { daemons: any }} options
  */
-export async function unregisterPush(deviceId, { daemons, signal, check, request }) {
+export async function unregisterPush(
+  deviceId,
+  { daemons, signal, check, request },
+) {
   const device_id = pushDeviceId(deviceId);
-  const machines = await eachMachine(daemons, () => ({ type: "push_unregister", device_id }), { signal, check, request });
+  const machines = await eachMachine(
+    daemons,
+    () => ({ type: "push_unregister", device_id }),
+    { signal, check, request },
+  );
   return { device_id, machines };
 }

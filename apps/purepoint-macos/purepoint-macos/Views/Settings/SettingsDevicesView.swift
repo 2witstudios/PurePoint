@@ -1,34 +1,23 @@
 #if os(macOS)
 import SwiftUI
 
-/// Settings › Devices on the Mac (LANP-12): the one place that lists, adds and gives access
-/// to devices. Computers (this Mac, SSH-added computers) run agents; phones and tablets
-/// control this Mac with the access set here. Routes show how each is reached.
+/// Settings › Devices on the Mac: the computers that run agents (this Mac, SSH-added computers)
+/// and the mesh's members. Phones and tablets join only through the mesh (pu-device/1, C46):
+/// they are listed, invited and given access in the Mesh group (C47: no LANP pairing).
 struct SettingsDevicesView: View {
     @Environment(AppState.self) private var appState
-
-    var body: some View {
-        DevicesList(service: appState.pointGuardService, chat: appState.pointGuardChat)
-    }
-}
-
-private struct DevicesList: View {
-    @Environment(AppState.self) private var appState
-    @ObservedObject var service: PointGuardServiceModel
-    @ObservedObject var chat: PiChatModel
-    @State private var showAdd = false
     @State private var removing: MachineState?
+    /// The SSH machine being enrolled, and the last enrolment or trust failure, by machine.
+    @State private var enrolling: UUID?
+    @State private var sshFailure: (machine: UUID, message: String)?
 
     private var catalog: DeviceCatalog {
         DeviceCatalog.build(
-            thisComputer: (name: appState.localMachineName, endpoints: service.endpoints),
+            thisComputer: (name: appState.localMachineName, endpoints: []),
             // Mesh computers have their own group below; an SSH machine that is one of them (R14)
             // shows there, on its mesh row.
             sshComputers: sshMachines.map {
                 DeviceCatalog.SSHComputer(id: $0.id.uuidString.lowercased(), name: $0.machine.name, sshHost: $0.machine.sshHost)
-            },
-            controllers: service.devices.compactMap { device in
-                device["deviceId"].text.map { DeviceCatalog.Controller(id: $0, name: device["name"].text ?? "Phone") }
             })
     }
 
@@ -37,18 +26,9 @@ private struct DevicesList: View {
     var body: some View {
         let catalog = catalog
         VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                Text("Devices").font(.system(size: 18, weight: .semibold))
-                Spacer()
-                Button("Add device…") { showAdd = true }
-                    .accessibilityIdentifier("devices-add")
-            }
-            Text("Computers run agents. Phones and tablets control them with the access you choose.")
+            Text("Devices").font(.system(size: 18, weight: .semibold))
+            Text("Computers run agents. Phones and tablets join your mesh and control them with the access you choose.")
                 .font(.callout).foregroundStyle(.secondary)
-            if let error = service.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            if service.hasPendingEnrollmentCleanup {
-                Button("Retry pending pairing revocations") { Task { await service.retryEnrollmentCleanup() } }
-            }
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
@@ -69,40 +49,7 @@ private struct DevicesList: View {
                     mergedSSH: appState.mergedSSHMachinesByMember, removing: $removing,
                     admin: MeshAdminActions(roster: appState.meshRoster))
             }
-
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    if let routes = DeviceRoute.summary(for: service.endpoints) {
-                        Text("Phones and tablets reach this Mac over \(routes).")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if catalog.phonesAndTablets.isEmpty {
-                        Text(service.ready
-                             ? "No phones or tablets yet. Choose Add device to pair one on the same Wi-Fi or Tailscale network."
-                             : "Start Point Guard to see and add phones and tablets.")
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    ForEach(catalog.phonesAndTablets) { entry in
-                        if let device = service.devices.first(where: { $0["deviceId"].text == entry.id }) {
-                            Divider()
-                            controllerRow(entry, device)
-                        }
-                    }
-                }
-            } label: {
-                Label("Phones & tablets", systemImage: "iphone")
-            }
-            .groupBoxStyle(SettingsGroupBoxStyle())
         }
-        // The bridge rechecks network interfaces every 10 s; follow its routes while visible.
-        .task {
-            service.start(chat: chat)
-            while !Task.isCancelled {
-                if service.ready { await service.refresh() }
-                try? await Task.sleep(for: .seconds(10))
-            }
-        }
-        .sheet(isPresented: $showAdd) { AddDeviceSheet() }
         .confirmationDialog(
             removing.map { SidebarConfirmation.removeMachine($0).title } ?? "",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -121,65 +68,53 @@ private struct DevicesList: View {
     @ViewBuilder private func computerRow(_ entry: DeviceEntry) -> some View {
         switch entry.kind {
         case .thisComputer:
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .top) {
-                    DeviceRowLabel(entry: entry, caption: "This Mac · runs Point Guard", highlighted: true)
-                    Spacer()
-                    if !service.ready { Text(service.phase).font(.caption).foregroundStyle(.secondary) }
-                }
-                if let message = service.reachabilityMessage {
-                    Text(message).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
-            }
+            DeviceRowLabel(entry: entry, caption: "This Mac · runs Point Guard", highlighted: true)
         default:
             if let machine = appState.machines.first(where: { $0.id.uuidString.lowercased() == entry.id }) {
-                HStack(alignment: .top) {
-                    DeviceRowLabel(entry: entry, caption: machine.deviceStatus)
-                    Spacer()
-                    Button("Remove…", role: .destructive) { removing = machine }
-                }
+                sshRow(entry, machine)
             }
         }
     }
 
-    private func controllerRow(_ entry: DeviceEntry, _ device: PiJSONValue) -> some View {
-        let id = entry.id
-        let busy = service.deviceUpdates.contains(id)
-        let manages: Bool = { if case .bool(let allowed) = device["workspaceManagement"] { return allowed }; return false }()
-        let level = PointGuardPhoneAccess.Level(terminals: device["terminals"].text ?? "off", workspaceManagement: manages)
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 12) {
-                DeviceRowLabel(entry: entry)
+    /// An SSH computer (MESH-SSH): Enrol puts it in the mesh, where it is reached under the mesh
+    /// policy with SSH as one route; Trusted SSH forwards its daemon socket with full authority.
+    private func sshRow(_ entry: DeviceEntry, _ machine: MachineState) -> some View {
+        let id = machine.machine.id
+        let busy = enrolling == id
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top) {
+                DeviceRowLabel(entry: entry, caption: machine.deviceStatus)
                 Spacer()
-                Picker("Access", selection: Binding(
-                    get: { level },
-                    set: { next in Task { await service.setAccess(id, to: next) } }
-                )) {
-                    ForEach(PointGuardPhoneAccess.Level.allCases) { Text($0.title).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.menu).fixedSize()
-                .disabled(busy)
-                Button("Revoke", role: .destructive) { Task { await service.revokeDevice(id) } }
+                if machine.machine.enrolledMemberId == nil && appState.meshRoster.isAdmin {
+                    Button(busy ? "Enrolling…" : "Enrol in mesh") {
+                        enrolling = id
+                        sshFailure = nil
+                        Task {
+                            if let failure = await appState.meshEnrolMachine(machine) {
+                                sshFailure = (id, failure)
+                            }
+                            enrolling = nil
+                        }
+                    }
                     .disabled(busy)
+                    .accessibilityIdentifier("devices-enrol-\(machine.machine.name)")
+                }
+                Button("Remove…", role: .destructive) { removing = machine }
             }
-            Text(PointGuardPhoneAccess.summary(terminals: level.terminals, workspaceManagement: level.workspaceManagement))
+            Toggle("Trusted SSH", isOn: Binding(
+                get: { machine.machine.trusted },
+                set: { on in
+                    if let failure = appState.setTrustedSSH(machine, on) { sshFailure = (id, failure) }
+                }
+            ))
+            .disabled(busy)
+            Text("Forwards this computer's PurePoint daemon over SSH with full authority, as if you were at it. "
+                 + "Without it, the computer is reached only through the mesh, under the mesh's access rules.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            homeToggle(device, id: id, machineId: "local", name: "this Mac", busy: busy)
-            // Point Guard keys homes by SSH machine, merged ones included so a grant can be turned
-            // off; a mesh computer's home is C42's `machine_home`.
-            ForEach(MeshMachines.homeGrantMachines(appState.machines.map(\.machine)), id: \.id) { machine in
-                homeToggle(device, id: id, machineId: machine.id.uuidString.lowercased(), name: machine.name, busy: busy)
+            if let failure = sshFailure, failure.machine == id {
+                Text(failure.message).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
         }
-    }
-
-    private func homeToggle(_ device: PiJSONValue, id: String, machineId: String, name: String, busy: Bool) -> some View {
-        Toggle("Home on \(name)", isOn: Binding(
-            get: { device["machineHomes"][machineId].text != nil },
-            set: { enabled in Task { await service.setHomeAccess(id, machineId: machineId, enabled: enabled) } }
-        ))
-        .disabled(busy)
     }
 }
 
@@ -239,9 +174,9 @@ private struct MeshDevicesGroup: View {
                     if index > 0 { Divider() }
                     computerRow(row)
                 }
-                if !catalog.devices.filter({ $0.source == .mesh }).isEmpty {
+                if !catalog.devices.isEmpty {
                     Divider()
-                    ForEach(catalog.devices.filter { $0.source == .mesh }, id: \.id) { row in
+                    ForEach(catalog.devices, id: \.id) { row in
                         deviceRow(row)
                     }
                 }
@@ -511,6 +446,12 @@ private struct MeshDevicesGroup: View {
                     Text(MeshDeviceText.label(name: row.name, memberId: member))
                         .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    // Its sessions on this computer (C45, ruling 33); a revoke ends them within 1 s.
+                    ForEach(MeshDeviceJoin.sessionLines(appState.meshDeviceSessions, member: member)) { line in
+                        Text(MeshDeviceJoin.Text.fill(line.text, time: MeshDeviceJoin.time(line.since)))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("devices-mesh-session-\(line.session)")
+                    }
                 }
                 adminControls(memberId: row.memberId)
             }

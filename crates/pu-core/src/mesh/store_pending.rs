@@ -184,21 +184,27 @@ impl MeshStore {
         self.pending_sweep_locked(now)
     }
 
-    /// Hold `entry`. The same request again is no change; another request
-    /// for a member already pending, or a 17th open join, is refused.
+    /// Hold `entry`, answering the join as held. The same request again
+    /// keeps the join held (its expiry, any outcome), taking only a new
+    /// redial hint: a re-enrolment with a new invite is redialled by that
+    /// invite's (#585 review). Another request for a member already
+    /// pending, or a 17th open join, is refused.
     pub fn pending_add(
         &self,
         entry: &PendingJoin,
         now: i64,
-    ) -> Result<Result<(), PendingRefusal>, MeshError> {
+    ) -> Result<Result<PendingJoin, PendingRefusal>, MeshError> {
         let _lock = self.lock()?;
         self.pending_sweep_locked(now)?;
-        if let Some(held) = self.pending_read(&entry.member_id)? {
-            return Ok(if held.request_json == entry.request_json {
-                Ok(())
-            } else {
-                Err(PendingRefusal::Different)
-            });
+        if let Some(mut held) = self.pending_read(&entry.member_id)? {
+            if held.request_json != entry.request_json {
+                return Ok(Err(PendingRefusal::Different));
+            }
+            if entry.redial_hint.is_some() && entry.redial_hint != held.redial_hint {
+                held.redial_hint = entry.redial_hint.clone();
+                self.pending_write(&held)?;
+            }
+            return Ok(Ok(held));
         }
         let open = self
             .pending_entries()?
@@ -216,7 +222,7 @@ impl MeshStore {
                 entry.member_id, entry.name
             ),
         );
-        Ok(Ok(()))
+        Ok(Ok(entry.clone()))
     }
 
     /// `member_id`'s entry, unless it expired.

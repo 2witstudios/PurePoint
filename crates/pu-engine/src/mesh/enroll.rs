@@ -663,10 +663,10 @@ fn admit(
         tracing::debug!(%error, member, "an enrolment request was refused");
         return refused(&member, reason);
     }
-    // Not a device, or a B2 device (its Secure Enclave key beside the TLS
-    // key), which can't be approved before C45: told now, not held for a
-    // day (#578 review 8).
-    if signed.request.kind != MemberKind::Device || signed.se_sig.is_some() {
+    // Not a device: told now, not held for a day (#578 review 8). A B2
+    // device (its Secure Enclave key beside the TLS key) is held like any
+    // other since C45 (ruling 34).
+    if signed.request.kind != MemberKind::Device {
         return refused(&member, Reason::Kind);
     }
     if let Some(policy) = engine.mesh_policy() {
@@ -688,16 +688,17 @@ fn admit(
     // What its redial will name it by (ruling 32).
     entry.redial_hint = token.and_then(pu_core::mesh::invite::redial_hint);
     match store.pending_add(&entry, now) {
-        Ok(Ok(())) => {
-            // Offered for its redial from now on (ruling 22).
+        Ok(Ok(held)) => {
+            // Offered for its redial from now on (ruling 22), as the store
+            // holds it: a re-enrolment's new hint, a redial's kept one.
             engine.mesh_enrolment().hold(
-                &entry.member_id,
-                entry.expires_at,
-                entry.redial_hint.as_deref(),
+                &held.member_id,
+                held.expires_at,
+                held.redial_hint.as_deref(),
             );
             // A new join for `SubscribeMesh` (ruling 31).
             engine.mesh_pending_changed();
-            Ok(entry)
+            Ok(held)
         }
         Ok(Err(PendingRefusal::Full)) => refused(&member, Reason::Full),
         Ok(Err(PendingRefusal::Different)) => refused(&member, Reason::Member),
@@ -858,6 +859,9 @@ pub(crate) async fn upkeep(engine: std::sync::Weak<Engine>) {
         sweep(&engine);
         engine.mesh_pending_changed();
         engine.announce_held_joins();
+        // The hub's project settings, for a computer that was away when it
+        // pushed them (MESH-PROJ.6).
+        engine.project_settings_sync().await;
     }
 }
 

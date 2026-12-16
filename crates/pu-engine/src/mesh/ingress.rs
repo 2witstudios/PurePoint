@@ -82,7 +82,7 @@ impl Ingress {
                 .as_deref()
                 .filter(|id| valid_agent_id(id))
                 .unwrap_or("-"),
-            policy: self.engine.mesh_policy_version(),
+            policy: self.engine.mesh_policy().map(|policy| policy.rank()),
             outcome: &outcome(exchange.response.as_deref()),
             ms,
             // A shell outside any project names where it starts (Rev 2.8
@@ -133,7 +133,7 @@ pub(crate) fn audit_request(
             .as_deref()
             .filter(|id| valid_agent_id(id))
             .unwrap_or("-"),
-        policy: engine.mesh_policy_version(),
+        policy: engine.mesh_policy().map(|policy| policy.rank()),
         outcome,
         ms,
         cwd: None,
@@ -164,7 +164,9 @@ pub(crate) struct RequestAudit<'a> {
     pub op: &'a str,
     pub project: &'a str,
     pub agent: &'a str,
-    pub policy: Option<u64>,
+    /// The policy in force, by rank (delta review, low: a version alone
+    /// repeats across admin sets).
+    pub policy: Option<pu_core::mesh::policy::Rank>,
     pub outcome: &'a str,
     pub ms: u128,
     /// A `SpawnShell`'s working directory.
@@ -172,7 +174,7 @@ pub(crate) struct RequestAudit<'a> {
 }
 
 /// `peer=<member> session=<id> op=<op> project=<p-…|-> agent=<ag-…|->
-/// policy=<version|-> outcome=<…> ms=<n>`. The log adds the time.
+/// policy=<e{admin_epoch}v{version}|-> outcome=<…> ms=<n>`. The log adds the time.
 /// Every field is escaped ([`field`]), so nothing a peer sends can end a
 /// line or forge another field.
 pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {

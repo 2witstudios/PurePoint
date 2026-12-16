@@ -1,8 +1,8 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Chat/PointGuardPaneControls.swift (WIN-8.13):
 // the connection controls that live in a Point Guard tab's strip — a status dot (typing dots
 // while Point Guard works) and an options menu with Devices…, Setup and Connect/Disconnect.
-// Pairing, computers and access live in Settings › Devices (LANP-12/13, LANP-15). History
-// controls stay in the conversation rail.
+// Computers, phones and tablets and their access live in Settings › Devices (mesh only, C47).
+// History controls stay in the conversation rail.
 import { useState } from 'react';
 import { useStore } from 'zustand';
 import { Icon } from '../../theme/Icon.tsx';

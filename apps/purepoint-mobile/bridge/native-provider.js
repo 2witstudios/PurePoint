@@ -22,9 +22,12 @@ async function nativeDirectory(dir) {
     )
       throw new Error("Unsafe native directory.");
   } catch {
-    throw Object.assign(new Error("Point Guard agent directory is not safe to use."), {
-      code: "native_directory_unsafe",
-    });
+    throw Object.assign(
+      new Error("Point Guard agent directory is not safe to use."),
+      {
+        code: "native_directory_unsafe",
+      },
+    );
   }
 }
 /** Preserve canonical native Pi credentials, rejecting insecure/corrupt existing files. */

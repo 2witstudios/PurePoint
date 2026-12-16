@@ -249,7 +249,25 @@ nonisolated struct MeshEnrollment: Equatable, Sendable {
     let rootCertDER: Data
     /// The verified policy envelope, as received.
     let policyEnvelope: Data
-    let policyVersion: Int64
+    let policy: MeshPolicyRank
+}
+
+/// Where a signed policy stands in the order policies supersede each other
+/// (`pu_core::mesh::policy::Rank`, MESH-ISSUE.23): its admin set's epoch first, then its version.
+/// A lower epoch is a rollback whatever its version.
+nonisolated struct MeshPolicyRank: Codable, Comparable, Hashable, Sendable, CustomStringConvertible {
+    let adminEpoch: Int64
+    let version: Int64
+
+    /// How far one policy may move the version (`pu_core::mesh::policy::MAX_VERSION_STEP`): a new
+    /// admin set starts at most here, and within a set each policy rises by at most this.
+    static let maxVersionStep: Int64 = 1 << 20
+
+    static func < (lhs: MeshPolicyRank, rhs: MeshPolicyRank) -> Bool {
+        (lhs.adminEpoch, lhs.version) < (rhs.adminEpoch, rhs.version)
+    }
+
+    var description: String { "v\(version) (admin set \(adminEpoch))" }
 }
 
 // MARK: - Certificates
@@ -330,9 +348,9 @@ nonisolated enum MeshCertificates {
         guard member.kind == .device, member.memberID == request.memberID, member.spki == request.certificateSPKI,
               member.enclaveSPKI == enclave
         else { return .failure(.wrongDevice) }
-        return verifyPolicy(bundle.policyEnvelope, rootDER: rootDER, meshID: invite.meshID, member: member).map { version in
+        return verifyPolicy(bundle.policyEnvelope, rootDER: rootDER, meshID: invite.meshID, member: member).map { rank in
             MeshEnrollment(meshID: invite.meshID, memberID: member.memberID, memberCertDER: memberDER, rootCertDER: rootDER,
-                           policyEnvelope: bundle.policyEnvelope, policyVersion: version)
+                           policyEnvelope: bundle.policyEnvelope, policy: rank)
         }
     }
 
@@ -373,13 +391,13 @@ nonisolated enum MeshCertificates {
                                               enclaveSPKI: enclave))
     }
 
-    /// The policy version, when the envelope is `pu_core::mesh::policy::Envelope::verify`'s: format 2
+    /// The policy's rank (its admin set's epoch and its version), when the envelope is `pu_core::mesh::policy::Envelope::verify`'s: format 2
     /// and ES256; its admin set signed by the recovery key the root names (MESH-ISSUE.23) and for
     /// this mesh; its signer in that set and its signature over the policy's JCS bytes (C19); the
     /// policy for this mesh under the set's epoch, with the set's admins as the roster's; and the
     /// roster listing `member` with its certificate and not revoking it.
     static func verifyPolicy(_ envelope: Data, rootDER: Data, meshID: String,
-                             member: MeshMemberCertificate) -> Result<Int64, MeshCertificateFailure> {
+                             member: MeshMemberCertificate) -> Result<MeshPolicyRank, MeshCertificateFailure> {
         guard let object = (try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any],
               MeshJSON.integer(object["format"]) == 2,
               object["alg"] as? String == "ES256", let policy = object["policy"] as? [String: Any],
@@ -426,7 +444,7 @@ nonisolated enum MeshCertificates {
         let revoked = policy["revoked"] as? [[String: Any]] ?? []
         guard !revoked.contains(where: { $0["id"] as? String == member.memberID || $0["cert_serial"] as? String == member.serial })
         else { return .failure(.policy("this device is revoked")) }
-        return .success(version)
+        return .success(MeshPolicyRank(adminEpoch: epoch, version: version))
     }
 
     /// The recovery key's SPKI that the root names in its `pu://<mesh>/recovery/<base64url SPKI>` URI

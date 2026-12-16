@@ -210,6 +210,50 @@ struct DaemonTransportTests {
         #expect(registry.workspaces(forProject: root.path).map(\.id) == [id])
     }
 
+    /// A tab in the project root's workspace (Point Guard's included) spawns a root agent: the
+    /// request names the project, sets `root`, carries no worktree, and passes a custom command.
+    @MainActor @Test(.timeLimit(.minutes(1)))
+    func spawningFromARootTabSendsARootAgentWithItsCommand() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-root-\(UUID())")
+        let registry = WorkspaceRegistry()
+        defer {
+            registry.forgetProject(root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let terminal = AgentModel(
+            id: "ag-terminal", name: "Terminal", agentType: "terminal", status: .running, prompt: "", startedAt: "")
+        registry.reconcile(projectRoot: root.path, rootAgents: [terminal], worktrees: [])
+        let id = try #require(registry.workspaceId(forAgent: terminal.id))
+        registry.split(workspaceId: id, leafId: 0, axis: .vertical)
+        let split = try #require(registry.workspace(id: id))
+        let transport = InMemoryTransport { server in
+            let line = try await DaemonLineReader(stream: server).readLine()
+            let request = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+            #expect(request["type"] as? String == "spawn")
+            #expect(request["project_root"] as? String == root.path)
+            #expect(request["root"] as? Bool == true)
+            #expect(request["worktree"] == nil)
+            #expect(request["agent"] as? String == "terminal")
+            #expect(request["name"] as? String == "Fix Auth")
+            #expect(request["command"] as? String == "my-custom-agent")
+            let reply = #"{"type":"spawn_result","agent_id":"ag-custom","status":"running"}"#
+            try await server.send(Data(reply.utf8) + [0x0A])
+        }
+        let project = DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
+            ProjectState(
+                projectRoot: root.path, service: DaemonWorkspaceService(), registry: registry,
+                endpoint: .local, host: LocalProjectHost.shared)
+        }
+        let surfaceId = try #require(registry.newTab(workspaceId: id, leafId: split.focusedLeafId))
+        project.spawnAgentForSurface(
+            agent: "terminal", prompt: "hello", workspaceId: id, surfaceId: surfaceId, name: "Fix Auth",
+            command: "my-custom-agent")
+
+        let placements = Observations { registry.workspaceId(forAgent: "ag-custom") }
+        let placedWorkspace = await placements.compactMap { $0 }.first { _ in true }
+        #expect(placedWorkspace == id)
+    }
+
     @MainActor @Test(.timeLimit(.minutes(1)))
     func newAgentFromSelectedWorktreeWorkspaceKeepsItsOriginalTabs() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("separate-launch-\(UUID())")

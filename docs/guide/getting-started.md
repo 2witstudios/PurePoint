@@ -44,7 +44,7 @@ pu spawn "fix the typo in README" --name fix-typo
 ```
 
 This:
-1. Creates a git worktree at `.pu/worktrees/wt-{id}` on branch `pu/fix-typo`
+1. Creates a git worktree at `~/.pu/worktrees/<project>-<hash>/wt-{id}`, outside your project folder, on branch `pu/fix-typo`
 2. Spawns a Claude agent in that worktree
 3. Sends the prompt to the agent
 

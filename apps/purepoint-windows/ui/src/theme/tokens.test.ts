@@ -9,6 +9,7 @@ import terminalThemeSwift from '../../../../purepoint-macos/purepoint-macos/Them
 import themeSwift from '../../../../purepoint-macos/purepoint-macos/Theme/Theme.swift?raw';
 import agentChatThemeSwift from '../../../../shared/AgentChat/AgentChatTheme.swift?raw';
 import phoneAgentsSwift from '../../../../purepoint-mobile/PurePoint/AgentsView.swift?raw';
+import agentControlViewSwift from '../../../../shared/AgentControl/AgentControlView+iOS.swift?raw';
 import tokensCss from './tokens.css?raw';
 import {
   EXCLUDED_SWIFT_TOKENS,
@@ -178,7 +179,7 @@ describe('tokens.css', () => {
       ),
     );
     const accent =
-      /static let accent = Color\(hex: 0x([0-9A-F]{6})\)/.exec(phoneAgentsSwift)?.[1] ?? '';
+      /static let accent = Color\(hex: 0x([0-9A-F]{6})\)/.exec(agentControlViewSwift)?.[1] ?? '';
     const opacity =
       /static let selection = Theme\.accent\.opacity\(([\d.]+)\)/.exec(palette)?.[1] ?? '';
     expect(`#${accent.toLowerCase()}`).toBe(dark.get('--pp-point-guard-accent'));

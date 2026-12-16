@@ -189,7 +189,9 @@ struct ChatChromeFixture {
             }
         }
         let worktreeID = "wt-fixture"
-        let worktreePath = root.appendingPathComponent(".pu/worktrees/wt-fixture")
+        // Outside the project, as the daemon places worktrees.
+        let worktreePath = root.deletingLastPathComponent()
+            .appendingPathComponent("\(root.lastPathComponent)-worktrees/wt-fixture")
         try? FileManager.default.createDirectory(at: worktreePath, withIntermediateDirectories: true)
         var companion = AgentModel(
             id: "ag-ui-companion", name: "Companion Codex", agentType: "codex",

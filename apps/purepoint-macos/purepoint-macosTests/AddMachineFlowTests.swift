@@ -235,11 +235,11 @@ struct AddMachineFlowTests {
         for value in [",", " , ", ",lab", " "] {
             let defaults = try #require(UserDefaults(suiteName: "pu-debug-args-\(UUID().uuidString)"))
             defaults.set(value, forKey: "PUDebugAddMachine")
-            #expect(DebugLaunchArguments(defaults: defaults, arguments: []).addMachine == nil)
+            #expect(DebugLaunchArguments(defaults: defaults).addMachine == nil)
         }
         let defaults = try #require(UserDefaults(suiteName: "pu-debug-args-\(UUID().uuidString)"))
         defaults.set("me@host,", forKey: "PUDebugAddMachine")
-        let arguments = DebugLaunchArguments(defaults: defaults, arguments: [])
+        let arguments = DebugLaunchArguments(defaults: defaults)
         #expect(arguments.addMachine?.sshHost == "me@host")
         #expect(arguments.addMachine?.name == nil)
     }

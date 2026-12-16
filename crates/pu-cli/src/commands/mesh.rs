@@ -1,7 +1,12 @@
 //! `pu mesh`: the mesh root, joining, grants and revocation (MESH-ROOT,
 //! C17–C20). Every command talks to this computer's daemon on its admin
-//! surface; joins and policy pushes reach an admin or a member over SSH,
-//! where `pu mesh sign --stdio` and `pu mesh policy apply --stdin` answer.
+//! surface; enrolments and policy pushes reach a member over SSH, where
+//! `pu mesh join --stdio` and `pu mesh policy apply --stdin` answer.
+//!
+//! MESH-SSH: `pu mesh join --ssh <machine>` runs on an admin and enrols a
+//! registered SSH machine, the SSH login standing as proof of control; the
+//! machine then records its member ID (R14). `pu mesh relay` is the far end
+//! of the mesh's SSH route.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -33,29 +38,37 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
-    /// On an admin: sign a join request (a file, or stdin with --stdio)
+    /// On an admin: sign a join request file (`pu mesh join --request`)
     Sign {
         /// The request file from `pu mesh join --request`
-        request: Option<PathBuf>,
-        /// Read the request from stdin and write the bundle to stdout (SSH)
-        #[arg(long)]
-        stdio: bool,
+        request: PathBuf,
     },
-    /// Join a mesh: over SSH to an admin, or offline with a request and a
-    /// bundle
+    /// Join a mesh. On an admin, `--ssh <machine>` enrols a registered SSH
+    /// machine (`ssh <host> pu mesh join --stdio`); offline, a computer
+    /// prints a request (`--request`) and joins with the bundle an admin
+    /// signed (`--bundle`)
     Join {
-        /// An admin reachable over SSH (`ssh <host> pu mesh sign --stdio`)
-        #[arg(long, conflicts_with_all = ["request", "bundle"])]
+        /// On an admin: enrol this registered SSH machine (`pu machine add`)
+        #[arg(long, conflicts_with_all = ["request", "bundle", "stdio"])]
         ssh: Option<String>,
         /// Print this computer's signed join request
-        #[arg(long, conflicts_with = "bundle")]
+        #[arg(long, conflicts_with_all = ["bundle", "stdio"])]
         request: bool,
         /// Join with the bundle an admin signed
-        #[arg(long)]
+        #[arg(long, conflicts_with = "stdio")]
         bundle: Option<PathBuf>,
+        /// The far end of `--ssh`: print the request, read the bundle from
+        /// stdin, join
+        #[arg(long, hide = true)]
+        stdio: bool,
         #[arg(long)]
         json: bool,
     },
+    /// The far end of the mesh's SSH route: carry this computer's mesh edge
+    /// on stdin and stdout (`ssh <host> pu mesh relay`). Never starts a
+    /// daemon
+    #[command(hide = true)]
+    Relay,
     /// Leave the mesh (keeps the machine key)
     Leave {
         /// This computer holds the mesh root: forget it too
@@ -334,8 +347,12 @@ fn admin_line(op: &str, member: &str, via: Option<&str>) -> String {
 }
 
 pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
+    if let MeshAction::Relay = action {
+        return relay(socket).await;
+    }
     daemon_ctrl::ensure_daemon(socket).await?;
     match action {
+        MeshAction::Relay => unreachable!("served above, with no daemon started"),
         MeshAction::Create { name, json } => {
             let reply = send(socket, Request::MeshCreate { name }, json).await?;
             if json {
@@ -424,15 +441,9 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
             Ok(())
         }
-        MeshAction::Sign { request, stdio } => {
-            let text = match (request, stdio) {
-                (Some(path), false) => std::fs::read_to_string(&path)?,
-                (None, true) => read_stdin()?,
-                _ => {
-                    return Err(CliError::Other("give a request file or --stdio".into()));
-                }
-            };
-            let request: SignedJoinRequest = serde_json::from_str(&text)?;
+        MeshAction::Sign { request } => {
+            let request: SignedJoinRequest =
+                serde_json::from_str(&std::fs::read_to_string(&request)?)?;
             match send(socket, Request::MeshSign { request }, false).await? {
                 Response::MeshSigned {
                     bundle,
@@ -450,6 +461,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             ssh,
             request,
             bundle,
+            stdio,
             json,
         } => {
             if request {
@@ -457,23 +469,24 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 println!("{}", serde_json::to_string_pretty(&request)?);
                 return Ok(());
             }
-            let bundle: JoinBundle = match (ssh, bundle) {
-                (Some(host), None) => {
+            if let Some(machine) = ssh {
+                return enrol_over_ssh(socket, &machine, json).await;
+            }
+            let bundle: JoinBundle = match (bundle, stdio) {
+                (Some(path), false) => serde_json::from_str(&std::fs::read_to_string(path)?)?,
+                (None, true) => {
+                    // One line each way: the request out, the bundle in.
                     let request = join_request(socket).await?;
-                    let reply = ssh_exchange(
-                        &host,
-                        &["mesh", "sign", "--stdio"],
-                        &serde_json::to_vec(&request)?,
-                    )
-                    .await?;
-                    serde_json::from_slice(&reply).map_err(|e| {
+                    println!("{}", serde_json::to_string(&request)?);
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    serde_json::from_str(line.trim()).map_err(|e| {
                         CliError::Other(format!("the admin's reply is not a join bundle: {e}"))
                     })?
                 }
-                (None, Some(path)) => serde_json::from_str(&std::fs::read_to_string(path)?)?,
                 _ => {
                     return Err(CliError::Other(
-                        "give --ssh <admin>, --request or --bundle <file>".into(),
+                        "give --ssh <machine>, --request or --bundle <file>".into(),
                     ));
                 }
             };
@@ -596,6 +609,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             let reply = match client::send_request(socket, &request(None)).await? {
                 Response::Error { code, message, .. } if code == RECOVERY_KEY_NEEDED => {
                     eprintln!("{message}");
+                    warn_without_hub(socket).await;
                     let key = super::phone::read_secret("Enter the recovery key: ")?;
                     send(socket, request(Some(key.trim().to_string())), json).await?
                 }
@@ -667,6 +681,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             admin_op(socket, Request::MeshWake { member, via }, json).await
         }
         MeshAction::Recover { json } => {
+            warn_without_hub(socket).await;
             // One line, not echoed on a terminal.
             let key = super::phone::read_secret("Enter the recovery key: ")?;
             let reply = send(
@@ -935,6 +950,86 @@ async fn push(envelope: &Envelope, hosts: &[String], json: bool) -> Result<(), C
     Ok(())
 }
 
+/// `pu mesh join --ssh <machine>` (MESH-SSH): on an admin, enrol a
+/// registered SSH machine. The daemon does it (`MeshJoinSsh`), as it does
+/// for the apps' Enrol.
+async fn enrol_over_ssh(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
+    let reply = send(
+        socket,
+        Request::MeshJoinSsh {
+            machine: name.to_string(),
+        },
+        json,
+    )
+    .await?;
+    if json {
+        return print_json(&reply);
+    }
+    match reply {
+        Response::MeshEnrolled {
+            machine,
+            member_id,
+            name,
+        } => {
+            println!(
+                "Enrolled {machine} as {member_id} ({name}): --machine {machine} now uses mesh sessions, with SSH as one route"
+            );
+            Ok(())
+        }
+        other => unexpected(other),
+    }
+}
+
+/// `pu mesh relay`: hand this connection to the daemon's mesh edge and
+/// copy stdin and stdout to and from it. Stdout carries only edge bytes;
+/// a refusal goes to stderr, with exit 69 when no daemon answers.
+async fn relay(socket: &Path) -> Result<(), CliError> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    let stream = match crate::client::connect(socket).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            eprintln!("error: no daemon at {} ({e})", socket.display());
+            std::process::exit(super::daemon_proxy::EXIT_NO_DAEMON);
+        }
+    };
+    let (read, mut write) = stream.into_split();
+    let mut line = serde_json::to_vec(&Request::MeshRelay)?;
+    line.push(b'\n');
+    write.write_all(&line).await?;
+    let mut read = tokio::io::BufReader::new(read);
+    let mut reply = String::new();
+    read.read_line(&mut reply).await?;
+    match serde_json::from_str::<Response>(reply.trim()) {
+        Ok(Response::Ok) => {}
+        Ok(Response::Error { code, message, .. }) => {
+            return Err(CliError::DaemonError {
+                code,
+                message,
+                detail: None,
+            });
+        }
+        _ => {
+            return Err(CliError::Other(format!(
+                "unexpected reply: {}",
+                reply.trim()
+            )));
+        }
+    }
+    let mut stdout = tokio::io::stdout();
+    if !read.buffer().is_empty() {
+        stdout.write_all(read.buffer()).await?;
+    }
+    let mut read = read.into_inner();
+    let upload = tokio::spawn(async move {
+        tokio::io::copy(&mut tokio::io::stdin(), &mut write).await?;
+        write.shutdown().await
+    });
+    tokio::io::copy(&mut read, &mut stdout).await?;
+    stdout.flush().await?;
+    upload.abort();
+    Ok(())
+}
+
 /// Run `pu <args>` on `host` over SSH with `input` on its stdin; its stdout.
 async fn ssh_exchange(host: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CliError> {
     use tokio::io::AsyncWriteExt as _;
@@ -1087,8 +1182,55 @@ fn unexpected<T>(reply: Response) -> Result<T, CliError> {
     Err(CliError::Other(format!("unexpected reply: {reply:?}")))
 }
 
+/// Before a recovery-key change: say so when this computer can't catch up
+/// with the hub first (delta review, low): two changes made from the same
+/// older copy split the mesh until the next one.
+async fn warn_without_hub(socket: &Path) {
+    let hub = match client::send_request(socket, &Request::MeshStatus).await {
+        Ok(Response::MeshResult { hub, .. }) => hub,
+        _ => return,
+    };
+    if let Some(warning) = catch_up_warning(hub.as_ref()) {
+        eprintln!("{warning}");
+    }
+}
+
+fn catch_up_warning(hub: Option<&pu_core::protocol::MeshHubStatus>) -> Option<&'static str> {
+    match hub {
+        Some(hub) if hub.is_hub || hub.linked => None,
+        Some(_) => Some(
+            "Warning: this computer has no link to the hub, so it can't check that it holds the newest policy. \
+             A recovery-key change made from an older copy can't be replaced by others made in the same admin set \
+             until the next recovery-key change.",
+        ),
+        None => Some(
+            "Warning: the mesh has no hub, so this computer can't check that it holds the newest policy. \
+             Run this on the computer that applied the latest change if you can.",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn given_no_hub_link_should_warn_before_a_recovery_key_change() {
+        use pu_core::protocol::MeshHubStatus;
+        let hub = |is_hub, linked| MeshHubStatus {
+            member_id: "m-hub".into(),
+            is_hub,
+            linked,
+            since: None,
+        };
+        assert!(super::catch_up_warning(Some(&hub(false, true))).is_none());
+        assert!(super::catch_up_warning(Some(&hub(true, false))).is_none());
+        assert!(
+            super::catch_up_warning(Some(&hub(false, false)))
+                .unwrap()
+                .contains("no link to the hub")
+        );
+        assert!(super::catch_up_warning(None).unwrap().contains("no hub"));
+    }
+
     use super::{ServiceReport, admin_line, preset_split};
 
     #[test]
@@ -1162,13 +1304,16 @@ mod tests {
         // preset).
         assert_eq!(
             groups,
+            ["point_guard", "projects", "machine_home", "push_register"]
+        );
+        assert!(groups.iter().all(|op| GROUP_OPS.contains(&op.as_str())));
+        assert_eq!(
+            groups.len(),
             GROUP_OPS
                 .iter()
                 .filter(|op| manage.iter().any(|m| m == *op))
-                .map(|op| op.to_string())
-                .collect::<Vec<_>>()
+                .count()
         );
-        assert_eq!(groups, ["projects", "machine_home", "push_register"]);
         assert!(rest.iter().all(|op| !GROUP_OPS.contains(&op.as_str())));
         assert_eq!(groups.len() + rest.len(), manage.len());
 
@@ -1180,9 +1325,10 @@ mod tests {
         let (groups, _) = preset_split(&manage, &named, true);
         assert!(!groups.contains(&"projects".to_string()));
 
+        // View's one group op, Point Guard chat, goes unscoped too.
         for preset in ["view", "control"] {
             let (groups, _) = preset_split(&presets::ops(preset).unwrap(), &[], true);
-            assert!(groups.is_empty(), "{preset}");
+            assert_eq!(groups, ["point_guard"], "{preset}");
         }
     }
 }

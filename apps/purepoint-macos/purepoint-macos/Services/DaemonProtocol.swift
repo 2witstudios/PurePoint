@@ -191,6 +191,8 @@ nonisolated enum DaemonRequest: Encodable {
     /// On an admin: revoke a member and re-sign the policy (C20).
     /// On an admin: revoke a member; an admin member takes the paper `recoveryKey` (MESH-ISSUE.23).
     case meshRevoke(member: String, recoveryKey: String? = nil)
+    /// On an admin: enrol the registered SSH machine `machine` into the mesh (MESH-SSH).
+    case meshJoinSSH(machine: String)
     /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
     case meshUngrant(MeshGrants.Ungrant)
     /// Show a phone or tablet invite (C46): a new single-use token for 5 minutes.
@@ -205,6 +207,8 @@ nonisolated enum DaemonRequest: Encodable {
     case meshUpdate(member: String)
     /// On an admin: wake `member` with Wake-on-LAN from a computer on its network (C51).
     case meshWake(member: String)
+    /// A change to the hub-side project settings (MESH-PROJ.6).
+    case projectSettingsUpdate(ProjectSettings.Change)
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
     case addGitProject(projectRoot: String, scope: String)
@@ -418,6 +422,9 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("mesh_revoke", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
             try container.encodeIfPresent(recoveryKey, forKey: .key("recovery_key"))
+        case .meshJoinSSH(let machine):
+            try container.encode("mesh_join_ssh", forKey: .key("type"))
+            try container.encode(machine, forKey: .key("machine"))
         case .meshDeviceInvite:
             try container.encode("mesh_device_invite", forKey: .key("type"))
         case .meshDeviceApprove(let member, let preset, let to):
@@ -437,6 +444,9 @@ nonisolated enum DaemonRequest: Encodable {
         case .meshWake(let member):
             try container.encode("mesh_wake", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
+        case .projectSettingsUpdate(let change):
+            try container.encode("project_settings_update", forKey: .key("type"))
+            try container.encode(change, forKey: .key("change"))
         case .meshUngrant(let ungrant):
             try container.encode("mesh_ungrant", forKey: .key("type"))
             try container.encode(ungrant.from, forKey: .key("from"))
@@ -1263,54 +1273,6 @@ nonisolated struct ConversationSentPayload: Decodable {
     }
 }
 
-nonisolated struct AgentStatusReport: Decodable {
-    let id: String
-    let name: String
-    let agentType: String
-    let status: String
-    let pid: Int?
-    let exitCode: Int?
-    let idleSeconds: Int?
-    let worktreeId: String?
-    let startedAt: String?
-    let sessionId: String?
-    let prompt: String?
-    let suspended: Bool
-    let signal: AgentSignalSnapshot?
-    let placement: SpawnPlacement?
-    /// `chat` when the daemon drives the agent; absent for terminal agents.
-    let mode: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case id, name, status, pid, prompt, suspended, signal, placement, mode
-        case agentType = "agent_type"
-        case exitCode = "exit_code"
-        case idleSeconds = "idle_seconds"
-        case worktreeId = "worktree_id"
-        case startedAt = "started_at"
-        case sessionId = "session_id"
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        name = try container.decode(String.self, forKey: .name)
-        agentType = try container.decodeIfPresent(String.self, forKey: .agentType) ?? "unknown"
-        status = try container.decode(String.self, forKey: .status)
-        pid = try container.decodeIfPresent(Int.self, forKey: .pid)
-        exitCode = try container.decodeIfPresent(Int.self, forKey: .exitCode)
-        idleSeconds = try container.decodeIfPresent(Int.self, forKey: .idleSeconds)
-        worktreeId = try container.decodeIfPresent(String.self, forKey: .worktreeId)
-        startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt)
-        sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
-        prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
-        signal = try? container.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
-        suspended = try container.decodeIfPresent(Bool.self, forKey: .suspended) ?? false
-        placement = try? container.decodeIfPresent(SpawnPlacement.self, forKey: .placement)
-        mode = try? container.decodeIfPresent(String.self, forKey: .mode)
-    }
-}
-
 nonisolated struct TemplateInfo: Decodable {
     let name: String
     let description: String
@@ -1555,11 +1517,6 @@ private nonisolated struct HealthReportPayload: Decodable {
         case protocolVersion = "protocol_version"
         case agentCount = "agent_count"
     }
-}
-
-private nonisolated struct StatusReportPayload: Decodable {
-    let worktrees: [WorktreeEntry]
-    let agents: [AgentStatusReport]
 }
 
 private nonisolated struct AttachReadyPayload: Decodable {

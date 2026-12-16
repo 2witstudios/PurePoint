@@ -106,6 +106,51 @@ struct MachineRegistryTests {
         #expect(try MachineRegistryStore.decode(data) == [machine])
     }
 
+    /// MESH-SSH: the CLI's `member_id` and `trusted` survive the app's rewrite, written as the
+    /// CLI writes them (absent until set).
+    @Test func givenAnEnrolledTrustedMachineShouldKeepItsMemberAndTrustThroughARewrite() throws {
+        let text = #"{"version":1,"machines":[{"id":"7f1c2a3b-0000-4000-8000-000000000001","name":"box","ssh_host":"me@box","member_id":"m-box","trusted":true},{"id":"7f1c2a3b-0000-4000-8000-000000000002","name":"spare","ssh_host":"me@spare"}]}"#
+        let machines = try MachineRegistryStore.decode(Data(text.utf8))
+        #expect(machines[0].enrolledMemberId == "m-box")
+        #expect(machines[0].trusted)
+        #expect(machines[1].enrolledMemberId == nil)
+        #expect(!machines[1].trusted)
+        let written = String(decoding: try MachineRegistryStore.encode(machines), as: UTF8.self)
+        #expect(written.contains(#""member_id" : "m-box""#))
+        #expect(written.contains(#""trusted" : true"#))
+        #expect(!written.contains("false"))
+        #expect(try MachineRegistryStore.decode(Data(written.utf8)) == machines)
+    }
+
+    /// One computer is one machine (R14): enrolling a member under another machine moves it.
+    @Test func givenAMemberRecordedOnAnotherMachineShouldMoveIt() {
+        var machines = [
+            Machine(name: "a", sshHost: "ha", enrolledMemberId: "m-1"),
+            Machine(name: "b", sshHost: "hb"),
+        ]
+        MachineRegistryStore.setEnrolledMember("m-1", for: machines[1].id, in: &machines)
+        #expect(machines.map(\.enrolledMemberId) == [nil, "m-1"])
+    }
+
+    /// D-H5: on a Mac only a trusted SSH machine has its own connection; the iPad's relay is
+    /// every machine's (MACH-009).
+    @Test func givenTrustShouldDecideWhetherTheMachineHasItsOwnConnection() {
+        #if os(macOS)
+        #expect(!Machine(name: "box", sshHost: "me@box").usesSSHConnection)
+        #expect(Machine(name: "box", sshHost: "me@box", trusted: true).usesSSHConnection)
+        #else
+        #expect(Machine(name: "box", sshHost: "me@box").usesSSHConnection)
+        #endif
+        #expect(!Machine(name: "m", sshHost: "", meshMemberId: "m-1", trusted: true).usesSSHConnection)
+    }
+
+    @Test func givenTheNameLocalShouldRefuseIt() {
+        var machines: [Machine] = []
+        #expect(throws: MachineRegistryError.reservedName("local")) {
+            try MachineRegistryStore.add(name: "local", sshHost: "me@box", to: &machines)
+        }
+    }
+
     @Test func givenUnknownVersionShouldRefuseToLoad() {
         let text = #"{ "version": 2, "machines": [] }"#
         #expect(throws: MachineRegistryError.unsupportedVersion(2)) {
@@ -974,12 +1019,16 @@ struct RemoteEditorTests {
 
     @Test func givenDirtyRemoteEditorShouldBeReportedForItsProjectOnly() {
         let host = DaemonProjectHost(client: DaemonClient(), machineId: machine)
-        let dirty = editor(host: host, path: "/srv/app/.pu/worktrees/wt-1/main.rs", dirty: true)
+        // Its worktrees live outside it, in their worktree home.
+        let worktree = "/home/u/.pu/worktrees/app-1a2b3c4d/wt-1"
+        let dirty = editor(host: host, path: "\(worktree)/main.rs", dirty: true)
         let clean = editor(host: host, path: "/srv/app/lib.rs", dirty: false)
         let local = editor(host: LocalProjectHost.shared, path: "/srv/app/local.rs", dirty: true)
         let elsewhere = editor(host: host, path: "/srv/other/x.rs", dirty: true)
-        #expect(OpenEditors.unsavedFileNames(hostIdentity: host.identity, root: "/srv/app") == ["main.rs"])
-        withExtendedLifetime([dirty, clean, local, elsewhere]) {}
+        let sibling = editor(host: host, path: "/home/u/.pu/worktrees/app-1a2b3c4d/wt-10/y.rs", dirty: true)
+        #expect(
+            OpenEditors.unsavedFileNames(hostIdentity: host.identity, roots: ["/srv/app", worktree]) == ["main.rs"])
+        withExtendedLifetime([dirty, clean, local, elsewhere, sibling]) {}
     }
 
     @Test func givenLargeRemoteContentShouldOpenReadOnly() {

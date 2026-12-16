@@ -3,6 +3,7 @@ mod encoding;
 mod inventory;
 mod payloads;
 mod placement;
+mod project_settings;
 mod push;
 mod targets;
 mod workspace;
@@ -15,6 +16,7 @@ pub use browser::*;
 pub use inventory::*;
 pub use payloads::*;
 pub use placement::*;
+pub use project_settings::*;
 pub use push::*;
 pub use targets::*;
 pub use workspace::*;
@@ -1012,6 +1014,30 @@ pub enum Request {
         #[serde(default)]
         bundle: Option<crate::mesh::join::JoinBundle>,
     },
+    /// From a client: change one hub-side project setting (MESH-PROJ.6).
+    /// The hub keeps them when the mesh has one elsewhere, and this
+    /// computer forwards the change to it; otherwise this computer keeps
+    /// them. Answered by `ProjectSettingsResult` with the document after
+    /// it; every `SubscribeMesh` subscriber hears it as `project_settings`.
+    ProjectSettingsUpdate {
+        change: ProjectSettingsChange,
+    },
+    /// From a roster computer to the hub: its project settings document
+    /// (MESH-PROJ.6; a default operation between roster computers).
+    /// Answered by `ProjectSettingsResult`.
+    MeshProjectSettingsGet,
+    /// From a roster computer to the hub: a client's change, forwarded
+    /// (MESH-PROJ.6; a default operation between roster computers).
+    /// Answered by `ProjectSettingsResult`.
+    MeshProjectSettingsUpdate {
+        change: ProjectSettingsChange,
+    },
+    /// From the hub to each roster computer: the document after a change,
+    /// for its cache (MESH-PROJ.6; taken from the hub only). Answered by
+    /// `Ok`.
+    MeshProjectSettingsPush {
+        settings: ProjectSettings,
+    },
     /// What this computer may call on `member` (an ID or roster name) by the
     /// signed policy in force (C43): a hint for greying out actions, never
     /// a decision. Answered by `MeshEffectiveGrantsResult`.
@@ -1057,6 +1083,21 @@ pub enum Request {
         member: String,
         request: Box<Request>,
     },
+    /// On an admin: enrol the registered SSH machine `machine` into the
+    /// mesh (MESH-SSH). The daemon runs `ssh <host> pu mesh join --stdio`:
+    /// the machine sends a join request signed by its own key, this admin
+    /// signs it (the SSH login is the proof of control), the machine joins,
+    /// and the registry records the member ID it joined as. Answered by
+    /// `MeshEnrolled`.
+    MeshJoinSsh {
+        machine: String,
+    },
+    /// The mesh's SSH route (MESH-SSH, §3.4): after an `Ok`, this
+    /// connection carries this computer's mesh edge, byte for byte, as an
+    /// accepted TCP connection would (`ssh <host> pu mesh relay`). The
+    /// session still runs end-to-end TLS with the dialler, which must hold
+    /// a member certificate. `NOT_IN_MESH` outside a mesh.
+    MeshRelay,
     Diff {
         project_root: String,
         #[serde(default)]
@@ -1221,20 +1262,53 @@ pub struct MeshHubStatus {
 /// snapshot of every roster computer but this one; each event replaces
 /// its member's whole entry (no partial merges). The snapshot also carries
 /// the device joins `MeshDevicePending` would list, and `pending` replaces
-/// that whole list on every change to it (Rev 2.8.6 ruling 31).
+/// that whole list on every change to it (Rev 2.8.6 ruling 31). It also
+/// carries the device sessions open on this computer, and
+/// `device_sessions` replaces that whole list on every open or close
+/// (C45, ruling 33). It carries the hub-side project settings too, and
+/// `project_settings` replaces the whole document on every change
+/// (MESH-PROJ.6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MeshFrame {
     Snapshot {
         members: Vec<MeshMemberState>,
-        #[serde(default)]
         pending: Vec<PendingDevice>,
+        device_sessions: Vec<MeshDeviceSession>,
+        /// The hub-side project settings this computer serves (MESH-PROJ.6).
+        project_settings: ProjectSettings,
     },
     Event(Box<MeshMemberState>),
     Pending {
         pending: Vec<PendingDevice>,
     },
+    /// The whole project settings document, on every change (MESH-PROJ.6).
+    ProjectSettings {
+        settings: ProjectSettings,
+    },
+    DeviceSessions {
+        sessions: Vec<MeshDeviceSession>,
+    },
+}
+
+/// A phone or tablet's `pu-device/1` session open on this computer (C45,
+/// ruling 33). Only this computer's: sessions never travel in peer state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshDeviceSession {
+    /// The session's ID (128 random bits, lowercase hex), as the bridge's
+    /// `device_session` line names it.
+    pub session: String,
+    /// The device, `d-…`.
+    pub member_id: String,
+    /// Unix seconds it opened.
+    pub since: i64,
+    /// The device's `ip:port` as this computer saw it (the hub's, through
+    /// the hub).
+    pub address: String,
+    /// Whether it came through the hub (ruling 33's addendum: a bool).
+    pub via_hub: bool,
 }
 
 /// One computer as this daemon last found it (C44). Every field but
@@ -1850,6 +1924,10 @@ pub enum Response {
     MeshDevicePendingResult {
         pending: Vec<PendingDevice>,
     },
+    /// The hub-side project settings (MESH-PROJ.6).
+    ProjectSettingsResult {
+        settings: ProjectSettings,
+    },
     /// A held device join, for the admin who claimed it (C46).
     MeshJoinClaimResult {
         request: crate::mesh::join::SignedJoinRequest,
@@ -1885,6 +1963,13 @@ pub enum Response {
     /// This computer's join request, signed by its machine key.
     MeshJoinRequestResult {
         request: crate::mesh::join::SignedJoinRequest,
+    },
+    /// A registered SSH machine joined the mesh as `member_id`, named
+    /// `name` in the roster (`MeshJoinSsh`).
+    MeshEnrolled {
+        machine: String,
+        member_id: String,
+        name: String,
     },
     /// What an admin signed for a joiner.
     MeshSigned {

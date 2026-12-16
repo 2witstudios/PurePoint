@@ -25,6 +25,9 @@ import Foundation
     /// The roster name of the computer the current join is with.
     @Published private(set) var joiningComputer: String?
     @Published private(set) var error: String?
+    /// Each computer's direct addresses as the hub last reported them (`mesh.presence`), checked
+    /// against the address rule. Asked again each session, so kept for this run only.
+    @Published private(set) var presence: [String: [String]] = [:]
 
     var isJoining: Bool { joinTask != nil }
 
@@ -126,19 +129,48 @@ import Foundation
     func leave() {
         do { try store.clear() } catch { self.error = "Couldn't remove the membership: \(error)"; return }
         membership = nil
+        presence = [:]
         cancelJoin()
     }
 
     /// Opens a session to `computer` over the first route to answer.
     func open(_ computer: MeshComputer) async throws -> MeshDeviceSession {
         guard let membership else { throw MeshDeviceRequestError(message: "This device isn't in a mesh.", code: nil) }
-        let routes = membership.routes(to: computer.id)
+        let routes = membership.routes(to: computer.id, learned: presence[computer.id] ?? [])
         let credentials = try keychain.credentials(certificateDER: membership.memberCertDER)
         let session = try await dialer.open(computer: computer.id, direct: routes.direct, hub: routes.hub,
                                             preferredRoute: routes.preferred, trust: membership.trust,
                                             credentials: credentials, now: Int64(Date().timeIntervalSince1970))
         remember(route: session.route, for: computer.id)
         return session
+    }
+
+    /// Holds `envelope` as the mesh's policy when it passes C19 for this device, and saves it; the
+    /// failure otherwise, leaving the held policy in place.
+    func adoptPolicy(_ envelope: Data, now: Int64 = Int64(Date().timeIntervalSince1970)) -> MeshCertificateFailure? {
+        guard let current = membership else { return .notAMember }
+        switch current.adopting(policy: envelope, now: now) {
+        case let .success(next):
+            do { try store.save(next) } catch { return .policy("this device couldn't save it") }
+            membership = next
+            return nil
+        case let .failure(failure):
+            return failure
+        }
+    }
+
+    /// Learns where the hub hears each member (`mesh.presence`'s `members`): every `addresses`
+    /// entry the address rule allows, never `observed`, which is only where the hub saw the link from.
+    func learnPresence(_ members: [[String: Any]]) {
+        var next: [String: [String]] = [:]
+        for member in members {
+            guard let id = member["member_id"] as? String else { continue }
+            let addresses = (member["addresses"] as? [String] ?? []).filter {
+                MeshInvite.host(of: $0).map { MeshAddressRule.hostClass($0.host) != nil } ?? false
+            }
+            if !addresses.isEmpty { next[id] = addresses }
+        }
+        presence = next
     }
 
     private func remember(route: String, for computer: String) {

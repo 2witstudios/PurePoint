@@ -30,12 +30,6 @@ final class MachineState: Identifiable {
     /// The protocol its running daemon reported (`health`), read each time the daemon comes up;
     /// nil while it is not running or has not answered. Gates project placement (C5, C7).
     private(set) var daemonProtocol: Int?
-    /// The `Health.machine_id` its running daemon reported: for an SSH machine, the mesh member
-    /// it is when it is one (R14 merges the two); nil until it answers or from an older daemon.
-    /// Kept across launches, so the merge holds before the machine reconnects.
-    private(set) var reportedMachineId: String? {
-        didSet { UserDefaults.standard.set(reportedMachineId, forKey: Self.reportedIdKey(machineId)) }
-    }
     /// What this computer may call on the mesh computer by the signed policy (C43), for greying
     /// actions; nil while unknown (an SSH machine, not read yet, an older daemon).
     private(set) var meshGrants: MeshGrants.Effective?
@@ -90,7 +84,6 @@ final class MachineState: Identifiable {
         self.registry = registry
         self.snapshots = snapshots
         hiddenRoots = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey(machine.id)) ?? [])
-        reportedMachineId = UserDefaults.standard.string(forKey: Self.reportedIdKey(machine.id))
         connection = Self.makeConnection(for: self, generation: connectionGeneration)
         seedFromSnapshot()
     }
@@ -126,11 +119,19 @@ final class MachineState: Identifiable {
     func update(from machine: Machine) {
         guard machine.id == self.machine.id else { return }
         let hostChanged = machine.sshHost != self.machine.sshHost
+        let routeChanged = machine.usesSSHConnection != self.machine.usesSSHConnection
         self.machine = machine
+        if routeChanged && !hostChanged {
+            // Trusted SSH turned on or off: open the forward, or close it (D-H5).
+            if machine.usesSSHConnection {
+                if !Self.isUserDisconnected(machine.id) { connect() }
+            } else {
+                disconnect(keepUnsaved: true)
+                showNotTrusted()
+            }
+            return
+        }
         guard hostChanged else { return }
-        // Another host may be another computer: it isn't merged into a mesh one (R14) until its
-        // own daemon says which it is.
-        reportedMachineId = nil
         let wasActive = state != .disconnected
         // Preserve unsaved projects across the host change — the user didn't initiate this.
         disconnect(keepUnsaved: true)
@@ -193,6 +194,9 @@ final class MachineState: Identifiable {
     // MARK: - Connection
 
     func connect() {
+        // An SSH machine neither trusted nor enrolled has no connection of its own (D-H5); an
+        // enrolled one is its mesh computer's row (R14).
+        guard machine.isMesh || machine.usesSSHConnection else { return showNotTrusted() }
         Self.setUserDisconnected(machine.id, false)
         isUserDisconnecting = false
         let connection = self.connection!
@@ -201,6 +205,14 @@ final class MachineState: Identifiable {
             await pending?.value
             await connection.connect()
         }
+    }
+
+    /// Why an SSH machine without trusted SSH is not connected: the row says it in place of
+    /// "Offline", and Settings › Devices offers Enrol and Trusted SSH.
+    private func showNotTrusted() {
+        setState(.offline(
+            "Enrol it in the mesh in Settings › Devices, or turn on Trusted SSH there.",
+            cause: .other, title: "Not in the mesh"))
     }
 
     /// Close the SSH forward. The remote daemon and its agents keep running (MACH-004).
@@ -221,7 +233,6 @@ final class MachineState: Identifiable {
             savers = removeAllProjects(keepingUnsaved: keepUnsaved)
             snapshots.remove(machineId)
             showsSnapshot = false
-            reportedMachineId = nil
         } else {
             savers = retainAllProjects()
         }
@@ -262,7 +273,8 @@ final class MachineState: Identifiable {
 
     func unsavedFileNames(in project: ProjectState) -> [String] {
         let tabs = registry?.unsavedFileNames(inProject: project.projectId) ?? []
-        let editors = OpenEditors.unsavedFileNames(hostIdentity: project.host.identity, root: project.projectRoot)
+        let roots = [project.projectRoot] + project.worktrees.map(\.path)
+        let editors = OpenEditors.unsavedFileNames(hostIdentity: project.host.identity, roots: roots)
         return tabs + editors.filter { !tabs.contains($0) }
     }
 
@@ -435,6 +447,9 @@ final class MachineState: Identifiable {
         if isUserDisconnecting, newState != .disconnected { return }
         let wasRunning = state.isDaemonRunning
         setState(newState)
+        #if os(iOS)
+        if newState.isDaemonRunning != wasRunning { appState?.followMeshDaemon() }
+        #endif
         if newState.isDaemonRunning {
             if !wasRunning {
                 startRefreshing()
@@ -531,10 +546,22 @@ final class MachineState: Identifiable {
         guard state.isDaemonRunning, revision == daemonRunRevision else { return }
         if let line, case .health(let version, let machineId) = MeshReply.decode(line) {
             daemonProtocol = version
-            if reportedMachineId != machineId { reportedMachineId = machineId }
+            recordMember(machineId)
         } else {
             daemonProtocol = nil
         }
+    }
+
+    /// A trusted machine's daemon says which mesh member it is: the registry records it, the one
+    /// place R14 merges by, as an enrolment does. The watcher then reloads the machines.
+    private func recordMember(_ memberID: String?) {
+        #if os(macOS)
+        guard let memberID, !machine.isMesh, machine.enrolledMemberId != memberID else { return }
+        let id = machine.id
+        try? MachineRegistryStore.update { machines in
+            MachineRegistryStore.setEnrolledMember(memberID, for: id, in: &machines)
+        }
+        #endif
     }
 
     /// Discover the daemon's registered projects (`inventory`, kind projects, all roots).
@@ -759,10 +786,6 @@ final class MachineState: Identifiable {
 
     private static func hiddenKey(_ id: UUID) -> String {
         "PurePointHiddenRemoteProjects." + id.uuidString.lowercased()
-    }
-
-    private static func reportedIdKey(_ id: UUID) -> String {
-        "PurePointMachineReportedId." + id.uuidString.lowercased()
     }
 
     private static let userDisconnectedKey = "PurePointDisconnectedMachines"

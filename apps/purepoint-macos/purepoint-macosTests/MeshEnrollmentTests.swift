@@ -532,7 +532,7 @@ final class MeshEnrollCertificateTests: XCTestCase {
         let enrollment = try MeshCertificates.verifyBundle(bundle, invite: invite(), request: request, now: fixtureNow).get()
         XCTAssertEqual(enrollment.memberID, F.device)
         XCTAssertEqual(enrollment.meshID, F.meshId)
-        XCTAssertEqual(enrollment.policyVersion, 7)
+        XCTAssertEqual(enrollment.policy, MeshPolicyRank(adminEpoch: 1, version: 7))
         XCTAssertEqual(enrollment.memberCertDER, F.deviceCert)
         XCTAssertEqual(enrollment.rootCertDER, F.root)
         XCTAssertEqual(MeshCertificates.recoverySPKI(rootDER: F.root, meshID: F.meshId),

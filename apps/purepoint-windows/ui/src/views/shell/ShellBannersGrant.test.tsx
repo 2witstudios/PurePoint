@@ -1,6 +1,7 @@
 // A refusal toast's Grant… (Rev 2.8.4 ruling 17): on an admin, the toast showing a not_granted
 // refusal offers the grant that allows it, confirmed before it is signed. macOS:
 // MeshGrantsMenuTests.givenARefusalOnAnAdminShouldOfferItsGrantOnTheToastAndConfirmFirst.
+import { EMPTY_PROJECT_SETTINGS } from '../../model/projectSettings.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
@@ -29,6 +30,7 @@ function roster(admin: boolean): MeshRoster {
     revoked: new Set(),
     policyVersion: 1,
     unboundSockets: [],
+    devices: null,
     grants: [],
   };
 }
@@ -44,6 +46,8 @@ function renderBanners(admin: boolean, refused: { code: string; message: string 
       live: true,
       grants: new Map(),
       pending: null,
+      sessions: null,
+      projectSettings: EMPTY_PROJECT_SETTINGS,
     })),
     adminRequests,
   } as unknown as Pick<MeshFollower, 'store' | 'adminRequests'>;

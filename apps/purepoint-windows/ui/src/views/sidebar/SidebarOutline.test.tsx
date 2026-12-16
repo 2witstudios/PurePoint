@@ -1082,15 +1082,9 @@ describe('Sidebar location filter', () => {
 
   it('given an SSH machine merged into a mesh computer, should list the computer once (R14)', () => {
     const app = makeTestApp();
-    const fakeMachine = (
-      id: string,
-      name: string,
-      kind: 'ssh' | 'mesh',
-      daemonMachineId: string | null,
-    ) =>
+    const fakeMachine = (id: string, name: string, kind: 'ssh' | 'mesh', memberId: string | null) =>
       ({
-        machine: { id, name, sshHost: kind === 'mesh' ? '' : name, kind },
-        daemonMachineId,
+        machine: { id, name, sshHost: kind === 'mesh' ? '' : name, kind, memberId },
         projects: [],
         snapshot: () => ({
           id,
@@ -1216,15 +1210,14 @@ describe('SidebarView', () => {
     expect(app.store.getState().showSettings).toBe(true);
   });
 
-  it('opens Add device on pairing a phone or tablet from the footer (LANP-12)', () => {
+  it('opens Add Machine from the footer, with no LANP pairing (C47)', () => {
     renderShell();
-    fireEvent.click(screen.getByRole('button', { name: 'Add device' }));
-    const sheet = screen.getByTestId('add-device-sheet');
-    expect(within(sheet).getByRole('radio', { name: 'Phone or tablet' })).toBeChecked();
-    fireEvent.click(within(sheet).getByRole('radio', { name: 'Computer over SSH' }));
-    expect(within(sheet).getByTestId('add-machine-sheet')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Add computer' }));
+    const sheet = screen.getByTestId('add-machine-sheet');
+    expect(sheet).toBeVisible();
+    expect(screen.queryByRole('radio', { name: 'Phone or tablet' })).toBeNull();
     fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByTestId('add-device-sheet')).toBeNull();
+    expect(screen.queryByTestId('add-machine-sheet')).toBeNull();
   });
 
   it('opens the command palette for the selected project from the footer', () => {

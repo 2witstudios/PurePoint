@@ -190,7 +190,9 @@ pub struct MachineTarget {
     pub ssh_host: String,
 }
 
-/// Resolves a machine (by id or name) to its SSH destination from `machines.json`.
+/// Resolves a machine (by id or name) to its SSH destination from `machines.json`. Only a machine
+/// with trusted SSH on has one (MESH-SSH, D-H5): the relay runs every request with the remote
+/// daemon's full authority. Any other machine is reached as its mesh computer, or not at all.
 pub fn machine_target(machine: &str) -> Result<MachineTarget, DaemonError> {
     let path = pu_core::paths::machines_registry_path()
         .map_err(|e| DaemonError::NotRunning(format!("No machine registry: {e}")))?;
@@ -200,11 +202,19 @@ pub fn machine_target(machine: &str) -> Result<MachineTarget, DaemonError> {
         .machines
         .iter()
         .find(|m| m.id.eq_ignore_ascii_case(machine) || m.name.eq_ignore_ascii_case(machine))
-        .map(|m| MachineTarget {
-            name: m.name.clone(),
-            ssh_host: m.ssh_host.clone(),
-        })
         .ok_or_else(|| DaemonError::NotRunning(format!("Unknown machine {machine}")))
+        .and_then(|m| {
+            if !m.trusted {
+                return Err(DaemonError::NotRunning(format!(
+                    "{} is not trusted for SSH: enrol it into the mesh, or turn on trusted SSH",
+                    m.name
+                )));
+            }
+            Ok(MachineTarget {
+                name: m.name.clone(),
+                ssh_host: m.ssh_host.clone(),
+            })
+        })
 }
 
 /// The last non-empty line ssh wrote to stderr: its reason for failing.

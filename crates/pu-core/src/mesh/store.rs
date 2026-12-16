@@ -153,9 +153,13 @@ pub struct MeshStore {
     reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
+/// What the policy in force is read from: the pin, the signed policy and
+/// the revocations carried over from earlier admin sets.
+type PolicyStamps = (Stamp, Stamp, Option<Stamp>);
+
 #[derive(Debug, Default)]
 struct Verified {
-    policy: Option<([Stamp; 2], Policy)>,
+    policy: Option<(PolicyStamps, Policy)>,
     member: Option<([Stamp; 2], MemberCert)>,
     local: Option<(Option<Stamp>, LocalRestrictions)>,
 }
@@ -193,7 +197,12 @@ fn io_error(error: io::Error) -> MeshError {
 }
 
 /// The membership files; `root.pem`, the marker, is moved into place last.
-const MEMBERSHIP: [&str; 4] = ["root.key", "member.pem", "policy.json", "root.pem"];
+const MEMBERSHIP: [&str; 5] = ["root.key", "member.pem", "policy.json", CARRIED, "root.pem"];
+
+/// Revocations this computer had in force that a newer admin set's policy
+/// doesn't list (delta review N1): kept beside the signed policy and in
+/// force with it, until a signed policy lists them.
+const CARRIED: &str = "revoked.json";
 
 /// The mesh state lock, held until dropped.
 #[derive(Debug)]
@@ -393,8 +402,11 @@ impl MeshStore {
             .transpose()
     }
 
-    /// The applied policy, verified against the pin (again only when the
-    /// pin or the policy file changed).
+    /// The policy in force: the applied policy, verified against the pin,
+    /// with the revocations carried over from earlier admin sets (delta
+    /// review N1) added to its `revoked`, so enforcement sees them and this
+    /// computer's next signed policy lists them. Verified again only when
+    /// one of the files changed.
     pub fn policy(&self) -> Result<Option<Policy>, MeshError> {
         // Stamped before reading: a change after this is seen next time.
         let (Some(root_stamp), Some(policy_stamp)) =
@@ -402,21 +414,54 @@ impl MeshStore {
         else {
             return Ok(None);
         };
-        let key = [root_stamp, policy_stamp];
+        let key = (root_stamp, policy_stamp, self.stamp(CARRIED)?);
         if let Some((cached, policy)) = &self.cache().policy
             && *cached == key
         {
             return Ok(Some(policy.clone()));
         }
+        let Some(mut policy) = self.signed_policy()? else {
+            return Ok(None);
+        };
+        for entry in self.carried()? {
+            if !policy.revoked.contains(&entry) {
+                policy.revoked.push(entry);
+            }
+        }
+        self.cache().policy = Some((key, policy.clone()));
+        Ok(Some(policy))
+    }
+
+    /// The applied policy as signed, verified against the pin.
+    fn signed_policy(&self) -> Result<Option<Policy>, MeshError> {
         let (Some(root), Some(bytes)) = (self.pinned_root()?, self.read("policy.json")?) else {
             return Ok(None);
         };
         let envelope: Envelope =
             serde_json::from_slice(&bytes).map_err(|e| MeshError::Policy(e.to_string()))?;
         let mesh_id = mesh_id_of_root(&root)?;
-        let policy = envelope.verify(&root, &mesh_id)?;
-        self.cache().policy = Some((key, policy.clone()));
-        Ok(Some(policy))
+        envelope.verify(&root, &mesh_id).map(Some)
+    }
+
+    /// The revocations carried over from earlier admin sets.
+    fn carried(&self) -> Result<Vec<Revoked>, MeshError> {
+        self.read(CARRIED)?
+            .map(|bytes| {
+                serde_json::from_slice(&bytes)
+                    .map_err(|e| MeshError::Policy(format!("{CARRIED}: {e}")))
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    fn write_carried(&self, carried: &[Revoked]) -> Result<(), MeshError> {
+        if carried.is_empty() {
+            self.forget();
+            return self.remove(CARRIED);
+        }
+        let bytes = serde_json::to_vec_pretty(carried)
+            .map_err(|e| MeshError::Policy(format!("{CARRIED}: {e}")))?;
+        self.write(CARRIED, &bytes)
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Verified> {
@@ -474,7 +519,18 @@ impl MeshStore {
         let Some(sealed) = self.read("root.key")? else {
             return Ok(None);
         };
-        MeshRoot::load(&unseal(&sealed)?, &cert).map(Some)
+        let pkcs8 = unseal(&sealed)?;
+        let root = MeshRoot::load(&pkcs8, &cert)?;
+        if !machine_sealed(&sealed) {
+            // Delta review N2: a key sealed for the user before the machine
+            // seal is sealed again the first time it opens, so a headless
+            // hub's S4U task can open it after the next reboot. A failure
+            // leaves it as it was, to try again next time.
+            if let Err(error) = seal(&pkcs8).and_then(|sealed| self.write("root.key", &sealed)) {
+                tracing::warn!(%error, "couldn't seal the mesh root for the machine");
+            }
+        }
+        Ok(Some(root))
     }
 
     fn require_root(&self) -> Result<MeshRoot, MeshError> {
@@ -633,13 +689,6 @@ impl MeshStore {
         if request.request.kind != MemberKind::Device {
             return Err(MeshError::Request("only a device is approved here".into()));
         }
-        // B2's certificate carries the Secure Enclave key beside the TLS
-        // key, which the C45 edge checks (ruling 20): not issued before it.
-        if request.request.se_spki_der_b64.is_some() {
-            return Err(MeshError::Request(
-                "a device with a separate Secure Enclave key needs a newer PurePoint (C45)".into(),
-            ));
-        }
         for grant in &grants {
             if grant.from != request.request.member_id {
                 return Err(MeshError::Request(
@@ -685,8 +734,18 @@ impl MeshStore {
                 request.member_id
             )));
         }
-        let cert = root.issue(request.kind, &spki)?;
+        // B2 (ruling 34): the Secure Enclave key rides in the certificate,
+        // and the member ID is its.
+        let cert = match request.se_spki()? {
+            Some(se_spki) => root.issue_device(&spki, &se_spki)?,
+            None => root.issue(request.kind, &spki)?,
+        };
         let member = verify_member(root.cert_der(), &cert, root.mesh_id(), now)?;
+        if member.member_id != request.member_id {
+            return Err(MeshError::Request(
+                "the member ID is not derived from its key".into(),
+            ));
+        }
         let admin = policy
             .member(&member.member_id)
             .is_some_and(|entry| entry.admin);
@@ -801,6 +860,7 @@ impl MeshStore {
             "root.key",
             "member.pem",
             "policy.json",
+            CARRIED,
             "local.json",
             "peers.json",
             "root.pem",
@@ -812,19 +872,43 @@ impl MeshStore {
         Ok(())
     }
 
-    /// Apply a policy from an admin: verified against the pin, newer than
-    /// the cached one (a rollback is refused) and keeping every revocation
-    /// it had.
+    /// Apply a policy from an admin: verified against the pin and newer
+    /// than the applied one (a rollback is refused). Within an admin set it
+    /// keeps every signed revocation. A newer admin set, which the recovery
+    /// key signed, is applied even when it misses some of the revocations
+    /// in force here (delta review N1: refusing it let an admin being
+    /// removed keep its removal out by racing in revocations, and left an
+    /// offline recover's epoch accepted nowhere). Those are carried in
+    /// `revoked.json` and stay in force, except one naming a member of the
+    /// new admin set, which the recovery key outranks.
     pub fn apply(&self, envelope: &Envelope) -> Result<Applied, MeshError> {
         let _lock = self.lock()?;
         let root = self
             .pinned_root()?
             .ok_or_else(|| MeshError::Policy("this computer is not in a mesh".into()))?;
         let mesh_id = mesh_id_of_root(&root)?;
-        let cached = self.policy()?;
-        let policy = envelope.verify_newer(&root, &mesh_id, cached.as_ref())?;
+        let signed = self.signed_policy()?;
+        let before = self.policy()?.map(|p| p.revoked).unwrap_or_default();
+        let policy = envelope.verify_newer(&root, &mesh_id, signed.as_ref())?;
+        let new_set = signed
+            .as_ref()
+            .is_some_and(|signed| policy.admin_epoch > signed.admin_epoch);
+        let carried: Vec<Revoked> = if new_set {
+            before
+                .iter()
+                .filter(|entry| !policy.revoked.contains(entry) && !names_an_admin(&policy, entry))
+                .cloned()
+                .collect()
+        } else {
+            self.carried()?
+                .into_iter()
+                .filter(|entry| !policy.revoked.contains(entry))
+                .collect()
+        };
+        // Carried first: a stop between the two leaves the old policy with
+        // revocations that were in force with it anyway.
+        self.write_carried(&carried)?;
         self.write_envelope(envelope)?;
-        let before = cached.map(|p| p.revoked).unwrap_or_default();
         Ok(Applied {
             version: policy.version,
             newly_revoked: policy
@@ -1210,6 +1294,26 @@ fn unseal(sealed: &[u8]) -> Result<Vec<u8>, MeshError> {
     Ok(sealed.to_vec())
 }
 
+#[cfg(not(windows))]
+fn machine_sealed(_sealed: &[u8]) -> bool {
+    true
+}
+
+/// Whether a DPAPI blob is machine-scoped: its `dwFlags` (after
+/// `dwVersion`, `guidProvider`, `dwMasterKeyVersion` and `guidMasterKey`)
+/// carry `CRYPTPROTECT_LOCAL_MACHINE`.
+#[cfg(windows)]
+fn machine_sealed(sealed: &[u8]) -> bool {
+    sealed
+        .get(40..44)
+        .and_then(|flags| flags.try_into().ok())
+        .is_some_and(|flags: [u8; 4]| {
+            u32::from_le_bytes(flags)
+                & windows_sys::Win32::Security::Cryptography::CRYPTPROTECT_LOCAL_MACHINE
+                != 0
+        })
+}
+
 #[cfg(windows)]
 fn seal(pkcs8: &[u8]) -> Result<Vec<u8>, MeshError> {
     dpapi::protect(pkcs8).map_err(|e| MeshError::Key(format!("DPAPI: {e}")))
@@ -1251,6 +1355,16 @@ mod dpapi {
     }
 
     pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
+        protect_with(data, CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN)
+    }
+
+    /// A seal for the current user only, as before the machine seal (tests).
+    #[cfg(test)]
+    pub fn protect_for_user(data: &[u8]) -> io::Result<Vec<u8>> {
+        protect_with(data, CRYPTPROTECT_UI_FORBIDDEN)
+    }
+
+    fn protect_with(data: &[u8], flags: u32) -> io::Result<Vec<u8>> {
         run(data, |input, output| unsafe {
             CryptProtectData(
                 input,
@@ -1258,7 +1372,7 @@ mod dpapi {
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
-                CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN,
+                flags,
                 output,
             )
         })
@@ -1277,6 +1391,14 @@ mod dpapi {
             )
         })
     }
+}
+
+/// Whether `entry` revokes a member of `policy`'s admin set.
+fn names_an_admin(policy: &Policy, entry: &Revoked) -> bool {
+    policy.members.iter().filter(|m| m.admin).any(|admin| {
+        entry.id.as_deref() == Some(admin.id.as_str())
+            || entry.cert_serial.as_deref() == Some(admin.cert_serial.as_str())
+    })
 }
 
 #[cfg(test)]

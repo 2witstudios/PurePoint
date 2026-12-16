@@ -702,13 +702,18 @@ async fn given_an_ungrant_should_answer_the_policy_without_the_ops() {
 #[tokio::test]
 async fn given_overlapping_view_and_control_an_exact_ungrant_should_leave_view_whole() {
     use crate::test_helpers::MeshComputer;
-    use pu_core::mesh::policy::{Grant, presets};
+    use pu_core::mesh::policy::{GROUP_OPS, Grant, presets};
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
+    // Limited to a project, without its group ops (as the CLI splits them).
     let preset = |name: &str| Grant {
         from: b.member_id.clone(),
         to: a.member_id.clone(),
-        ops: presets::ops(name).unwrap(),
+        ops: presets::ops(name)
+            .unwrap()
+            .into_iter()
+            .filter(|op| !GROUP_OPS.contains(&op.as_str()))
+            .collect(),
         projects: Some(vec!["p-1".into()]),
         expires_at: Some(4_102_444_800),
     };

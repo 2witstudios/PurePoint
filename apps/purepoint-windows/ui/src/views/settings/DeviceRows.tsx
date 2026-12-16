@@ -1,5 +1,5 @@
-// Port of apps/purepoint-macos/purepoint-macos/Views/Settings/DeviceRows.swift (LANP-12/13,
-// LANP-15): the parts every Settings › Devices row shares.
+// Port of apps/purepoint-macos/purepoint-macos/Views/Settings/DeviceRows.swift: the parts every
+// Settings › Devices computer row shares.
 import type { MachineConnectionState } from '../../model/sidebarItem.ts';
 import {
   ROUTE_SYMBOLS,
@@ -67,6 +67,8 @@ export function machineDeviceStatus(state: MachineConnectionState): string {
     case 'connecting':
       return 'Connecting…';
     case 'offline':
+      // An untrusted SSH machine outside the mesh says so ("Not in the mesh"), as the sidebar does.
+      if (state.label !== undefined) return state.label;
       return state.waitingForNetwork === true ? 'Waiting for a network' : 'Offline';
     case 'disconnected':
       return 'Not connected';

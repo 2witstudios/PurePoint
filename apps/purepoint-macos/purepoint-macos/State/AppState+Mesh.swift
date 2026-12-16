@@ -16,28 +16,29 @@ extension AppState {
         #endif
     }
 
-    /// The sidebar's machines: an SSH machine whose daemon reported a listed mesh member's ID is
-    /// that computer, reached through the mesh instead (R14), so it is left out.
+    /// The sidebar's machines: an SSH machine enrolled as a listed mesh member is that computer,
+    /// reached through the mesh instead (R14), so it is left out.
     var sidebarMachines: [MachineState] {
         let members = Set(machines.compactMap(\.machine.meshMemberId))
         guard !members.isEmpty else { return machines }
-        var reported: [UUID: String] = [:]
-        for state in machines where !state.machine.isMesh {
-            if let id = state.reportedMachineId { reported[state.machine.id] = id }
-        }
-        let merged = MeshMachines.mergedSSHMachines(sshMachineIds: reported, meshMemberIds: members)
+        let merged = MeshMachines.mergedSSHMachines(sshMachineIds: enrolledMembers, meshMemberIds: members)
         return merged.isEmpty ? machines : machines.filter { !merged.contains($0.machine.id) }
     }
 
     /// The SSH machine merged into each mesh computer, by member ID (R14).
     var mergedSSHMachinesByMember: [String: MachineState] {
         let members = Set(machines.compactMap(\.machine.meshMemberId))
-        var reported: [UUID: String] = [:]
-        for state in machines where !state.machine.isMesh {
-            if let id = state.reportedMachineId { reported[state.machine.id] = id }
-        }
-        let ids = MeshMachines.mergedSSHMachinesByMember(sshMachineIds: reported, meshMemberIds: members)
+        let ids = MeshMachines.mergedSSHMachinesByMember(sshMachineIds: enrolledMembers, meshMemberIds: members)
         return ids.compactMapValues { id in machines.first { $0.machine.id == id } }
+    }
+
+    /// Each SSH machine's enrolled member ID (`machines.json` `member_id`).
+    private var enrolledMembers: [UUID: String] {
+        var enrolled: [UUID: String] = [:]
+        for state in machines where !state.machine.isMesh {
+            if let id = state.machine.enrolledMemberId { enrolled[state.machine.id] = id }
+        }
+        return enrolled
     }
 
     /// Read the roster and follow SubscribeMesh for as long as the app runs (C44, R18: one daemon
@@ -56,6 +57,36 @@ extension AppState {
         }
         #endif
     }
+
+    #if os(iOS)
+    /// The iPad follows SubscribeMesh through its mesh daemon's computer (MESH-PROJ.6): the
+    /// hub-side project settings arrive there. Called whenever a computer's daemon comes up or
+    /// goes away; moves the stream to another computer when that one stops answering.
+    func followMeshDaemon() {
+        guard followsLocalDaemon else { return }
+        let running = machines.map {
+            (id: $0.id, running: $0.state.isDaemonRunning, memberId: $0.machine.enrolledMemberId)
+        }
+        let machine = Self.meshDaemonMachine(running)
+        guard machine != meshSubscriptionMachine else { return }
+        if let old = meshSubscription { Task { await old.stop() } }
+        meshSubscription = nil
+        meshSubscriptionMachine = machine
+        guard let machine else {
+            applyMeshFrame(nil)
+            return
+        }
+        let subscription = MeshSubscription(client: DaemonEndpoint.machine(machine).makeClient())
+        meshSubscription = subscription
+        Task { [weak self] in
+            await subscription.start { frame in
+                // A frame from a stream already replaced is not this computer's.
+                guard self?.meshSubscription === subscription else { return }
+                self?.applyMeshFrame(frame)
+            }
+        }
+    }
+    #endif
 
     /// Ask the local daemon for the roster. No answer keeps the last one (a daemon restarting
     /// must not drop every mesh computer); an answer outside a mesh clears it (`NOT_IN_MESH`:
@@ -174,6 +205,35 @@ extension AppState {
         return nil
     }
 
+    /// On an admin: enrol the SSH machine into the mesh (MESH-SSH). The daemon logs in over SSH,
+    /// signs the machine's own join request and records its member ID in `machines.json`, which
+    /// the watcher reloads: the machine then shows as its mesh computer (R14). Nil on success,
+    /// else why not.
+    func meshEnrolMachine(_ machine: MachineState) async -> String? {
+        #if os(macOS)
+        if let failure = await meshAdminRequest(.meshJoinSSH(machine: machine.machine.name)) { return failure }
+        await meshAdminDone()
+        reloadMachines()
+        #endif
+        return nil
+    }
+
+    /// Turn Trusted SSH on or off for an SSH machine (D-H5): on, the app forwards its daemon's
+    /// owner socket, with full authority; off, it is reached only through the mesh. Nil on
+    /// success, else why not.
+    func setTrustedSSH(_ machine: MachineState, _ trusted: Bool) -> String? {
+        let id = machine.machine.id
+        do {
+            try MachineRegistryStore.update { machines in
+                if let index = machines.firstIndex(where: { $0.id == id }) { machines[index].trusted = trusted }
+            }
+        } catch {
+            return error.localizedDescription
+        }
+        reloadMachines()
+        return nil
+    }
+
     #if os(macOS)
     /// After an admin change: read the roster again (with the test seam, count it instead).
     private func meshAdminDone() async {
@@ -184,15 +244,38 @@ extension AppState {
         await refreshMeshRoster()
     }
 
-    /// The local daemon's reply line to `request`; nil when it didn't answer.
+    #endif
+
+    /// The daemon this app's mesh requests and SubscribeMesh go to: this Mac's own; on the iPad,
+    /// the first running mesh-enrolled computer's (MESH-PROJ.6), nil while none answers.
+    var meshDaemonClient: DaemonClient? {
+        #if os(macOS)
+        return DaemonEndpoint.local.makeClient()
+        #else
+        let running = machines.map {
+            (id: $0.id, running: $0.state.isDaemonRunning, memberId: $0.machine.enrolledMemberId)
+        }
+        guard let id = Self.meshDaemonMachine(running) else { return nil }
+        return DaemonEndpoint.machine(id).makeClient()
+        #endif
+    }
+
+    /// The iPad's mesh daemon: the first computer whose daemon is running and that is a mesh
+    /// member, since only a member's daemon reaches the hub.
+    nonisolated static func meshDaemonMachine(_ machines: [(id: UUID, running: Bool, memberId: String?)]) -> UUID? {
+        machines.first { $0.running && $0.memberId != nil }?.id
+    }
+
+    /// The mesh daemon's reply line to `request`; nil when it didn't answer.
     private func meshAdminLine(_ request: DaemonRequest) async -> Data? {
         if let send = meshAdminSendForTesting { return await send(request) }
-        return try? await DaemonEndpoint.local.makeClient().sendRaw(request)
+        return try? await meshDaemonClient?.sendRaw(request)
     }
 
     private func meshAdminReply(_ request: DaemonRequest) async -> DaemonResponse {
         guard let line = await meshAdminLine(request) else {
-            return .error(code: "", message: Self.meshDaemonSilent)
+            let silent = meshAdminSendForTesting == nil && meshDaemonClient == nil
+            return .error(code: "", message: silent ? Self.meshNoComputer : Self.meshDaemonSilent)
         }
         return DaemonClient.parse(line)
     }
@@ -200,9 +283,9 @@ extension AppState {
     private func meshAdminRequest(_ request: DaemonRequest) async -> String? {
         Self.meshAdminFailure(await meshAdminReply(request))
     }
-    #endif
 
     nonisolated static let meshDaemonSilent = "This computer's PurePoint daemon didn't answer."
+    nonisolated static let meshNoComputer = "No computer in your mesh is connected."
 
     // MARK: - Phones and tablets (C46)
 
@@ -274,6 +357,39 @@ extension AppState {
         return message
     }
 
+    // MARK: - Hub-side project settings (MESH-PROJ.6)
+
+    /// Ask the local daemon for `change` (it forwards it to the hub), showing it at once. A refusal
+    /// puts back the document the daemon last sent and says why.
+    func updateProjectSettings(_ change: ProjectSettings.Change) {
+        projectSettings = change.applied(to: projectSettings)
+        // An app not following a daemon (a test) sends only where it was told to.
+        guard followsLocalDaemon || meshAdminSendForTesting != nil else { return }
+        Task {
+            guard let failure = await meshAdminRequest(.projectSettingsUpdate(change)) else { return }
+            projectSettings = daemonProjectSettings
+            showError(failure)
+        }
+    }
+
+    /// The value the picker's `option` is stored as in the hub-side settings, which every client
+    /// of the mesh reads (`ProjectSettings.storedLocation`).
+    func storedLocation(of option: WorktreeLocationOption) -> String {
+        let machine = machines.first { $0.id.uuidString == option.locationId }
+        let location = machine.map { CheckoutLocation.machine($0) } ?? .local(name: localMachineName)
+        return ProjectSettings.storedLocation(location, thisMember: meshRoster.thisMember) { id in
+            machines.first { $0.id == id }?.machine.meshMemberId
+        }
+    }
+
+    /// The picker's location for a stored last location, or nil when this client knows no such
+    /// location.
+    func pickerLocation(stored: String?) -> String? {
+        ProjectSettings.pickerLocation(
+            stored, thisMember: meshRoster.thisMember,
+            machines: machines.map { (id: $0.id, memberId: $0.machine.meshMemberId) })
+    }
+
     // MARK: - Settings › Devices (C44)
 
     /// One SubscribeMesh frame; nil when the stream ended, which clears what it showed.
@@ -282,12 +398,23 @@ extension AppState {
             meshStreamLive = false
             meshEntries = [:]
             meshPendingDevices = []
+            meshDeviceSessions = []
             return
         }
         meshStreamLive = true
         meshEntries = MeshDeviceCatalog.apply(frame, to: meshEntries)
         let pending = MeshDeviceJoin.pending(after: frame, current: meshPendingDevices)
         if pending != meshPendingDevices { meshPendingDevices = pending }
+        let sessions = MeshDeviceJoin.sessions(after: frame, current: meshDeviceSessions)
+        if sessions != meshDeviceSessions { meshDeviceSessions = sessions }
+        // Only the frames that carry the document replace it: an unrelated frame must not undo
+        // an optimistic change still waiting for the daemon.
+        if let settings = ProjectSettings.carried(by: frame),
+            settings != daemonProjectSettings || settings != projectSettings
+        {
+            daemonProjectSettings = settings
+            projectSettings = settings
+        }
         if MeshMachines.rosterMayHaveChanged(
             frame, listed: Set(meshRoster.members.map(\.id)), policyVersion: meshRoster.policyVersion)
         {
@@ -296,15 +423,15 @@ extension AppState {
     }
 
     /// Settings › Devices' mesh rows: the roster, the stream's entries, and the SSH machines
-    /// merged by the machine ID their daemons reported.
+    /// merged by the member ID they were enrolled as (R14).
     var meshCatalog: MeshDeviceCatalog.Catalog {
         let ssh = machines.filter { !$0.machine.isMesh }.map {
             MeshDeviceCatalog.SSHMachine(
                 id: $0.id.uuidString.lowercased(), name: $0.machine.name, host: $0.machine.sshHost,
-                machineId: $0.reportedMachineId)
+                machineId: $0.machine.enrolledMemberId)
         }
         return MeshDeviceCatalog.build(
             thisMember: meshRoster.thisMember, thisName: localMachineName, roster: meshRoster.members, ssh: ssh,
-            lanpPhones: [], entries: meshEntries)
+            entries: meshEntries)
     }
 }

@@ -140,6 +140,7 @@ def lane_steps(lane):
             step(mac, "macos", "Check managed Point Guard service model"),
             step(mac, "macos", "Check pane-local Point Guard conversation sidebar"),
             step(mac, "macos", "Check app bundle seal before bridge launch"),
+            step(mac, "macos", "Check native agent signal policy, wire and routing"),
         ]
     if lane == "mobile_swift":
         job = "mobile-swift"
@@ -223,6 +224,11 @@ def run(item, env, log):
     return code, time.monotonic() - started
 
 
+def uncommitted() -> list[str]:
+    """`git status --porcelain` lines: tracked changes and untracked, unignored files."""
+    return [line for line in git("status", "--porcelain").splitlines() if line.strip()]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("base", help="the ref a pull request would merge into, e.g. origin/main")
@@ -240,8 +246,15 @@ def main():
             raise SystemExit(f"local-gate: unknown lane {lane!r}")
 
     head = git("rev-parse", "--short", "HEAD")
-    dirty = " + uncommitted changes" if git("status", "--porcelain") else ""
-    print(f"local-gate: {head}{dirty} against {args.base} ({len(paths)} changed paths)")
+    unclean = uncommitted()
+    if unclean and not args.dry_run:
+        # A PASS names a commit, so it must be that commit's tree: an uncommitted Cargo.lock
+        # once let `cargo --locked` pass here while CI refused the commit (16a25775).
+        raise SystemExit(
+            f"local-gate: refusing, the tree is not {head}; commit or remove these first:\n  "
+            + "\n  ".join(unclean)
+        )
+    print(f"local-gate: {head} against {args.base} ({len(paths)} changed paths)")
     print("routed: " + ", ".join(f"{lane}={'yes' if routed[lane] else 'no'}" for lane in LANES))
 
     plan = [(lane, item) for lane in chosen for item in lane_steps(lane)]
@@ -270,7 +283,7 @@ def main():
     blocked = [r for r in results if r[2] == HEAVY_REFUSED]
     verdict = "FAIL" if failed else "BLOCKED" if blocked else "PASS"
     print()
-    print(f"LOCAL GATE {verdict}: {head}{dirty} against {args.base}")
+    print(f"LOCAL GATE {verdict}: {head} against {args.base}")
     if not chosen:
         print("  no macOS-runner, Windows or Rust lane is routed for these paths")
     for lane, label, code, seconds, log in results:

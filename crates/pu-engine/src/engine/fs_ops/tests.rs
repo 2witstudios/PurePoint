@@ -209,39 +209,33 @@ async fn given_manifest_worktree_outside_worktrees_dir_should_refuse_it() {
 }
 
 #[test]
-fn given_worktree_candidates_should_trust_only_children_of_worktrees_dir() {
+fn given_worktree_candidates_should_trust_only_children_of_the_worktree_home() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path().canonical().unwrap();
     let project = base.join("project");
-    let worktrees = project.join(".pu/worktrees");
-    let wt = worktrees.join("wt-a");
     let home = base.join("home");
-    for dir in [&wt, &home] {
+    let worktrees = home.join(".pu/worktrees/project-12345678");
+    let wt = worktrees.join("wt-a");
+    let legacy = project.join(".pu/worktrees/wt-old");
+    let other_project = home.join(".pu/worktrees/other-87654321/wt-b");
+    for dir in [&wt, &legacy, &other_project] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let homes = [worktrees.clone()];
-    let trust = |path: &Path| trusted_worktree(path, &homes, &project, Some(&home));
+    let trust = |path: &Path| trusted_worktree(path, &worktrees, &project, Some(&home));
     assert_eq!(trust(&wt), Some(wt.clone()));
     assert_eq!(trust(&worktrees), None);
     assert_eq!(trust(&project), None);
     assert_eq!(trust(&home), None);
     assert_eq!(trust(Path::new("/")), None);
     assert_eq!(trust(&base), None);
+    // Nowhere else, not the old in-project folder nor another project's home.
+    assert_eq!(trust(&legacy), None);
+    assert_eq!(trust(&other_project), None);
     // `..` inside the recorded path resolves before the check.
     assert_eq!(trust(&wt.join("../../..")), None);
-    // With two homes, a child of either is trusted and neither home is.
-    let second = base.join("second-home");
-    let other = second.join("wt-b");
-    std::fs::create_dir_all(&other).unwrap();
-    let both = [worktrees.clone(), second.clone()];
-    let trust_both = |path: &Path| trusted_worktree(path, &both, &project, Some(&home));
-    assert_eq!(trust_both(&wt), Some(wt.clone()));
-    assert_eq!(trust_both(&other), Some(other.clone()));
-    assert_eq!(trust_both(&second), None);
-    assert_eq!(trust(&other), None);
-    // A worktrees dir that is itself `/` (symlinked) cannot vouch for ancestors.
+    // A home that is itself `/` (symlinked) cannot vouch for ancestors.
     assert_eq!(
-        trusted_worktree(&base, &[PathBuf::from("/")], &project, Some(&home)),
+        trusted_worktree(&base, Path::new("/"), &project, Some(&home)),
         None
     );
 }
@@ -249,7 +243,7 @@ fn given_worktree_candidates_should_trust_only_children_of_worktrees_dir() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_worktree_inside_worktrees_dir_should_allow_it() {
     let (engine, _tmp, root, _outside) = setup().await;
-    let wt_dir = pu_core::worktree_layout::new_worktree_path(&root, "wt-y");
+    let wt_dir = pu_core::worktree_layout::new_worktree_path(&root, "wt-y").unwrap();
     std::fs::create_dir_all(&wt_dir).unwrap();
     std::fs::write(wt_dir.join("a.txt"), "wt").unwrap();
     register_worktree(&root, "wt-y", &wt_dir);
@@ -753,20 +747,18 @@ fn given_empty_layout_lock_directory_should_refuse_delete_before_first_write() {
 #[test]
 fn given_ancestor_of_a_root_should_refuse_delete() {
     let tmp = TempDir::new().unwrap();
-    let project = tmp.path().canonical().unwrap().join("p");
-    let worktree = project.join(".pu/worktrees/wt-1");
+    let base = tmp.path().canonical().unwrap();
+    let project = base.join("p");
+    let worktree = base.join("trees/wt-1");
     std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(pu_core::paths::pu_dir(&project)).unwrap();
     let manifest = pu_core::paths::manifest_path(&project);
     std::fs::write(&manifest, "{}").unwrap();
     let roots = FsRoots {
         writable: vec![worktree.clone(), project.clone()],
         all: vec![worktree.clone(), project.clone()],
     };
-    for path in [
-        project.join(".pu/worktrees"),
-        project.join(".pu"),
-        worktree.clone(),
-    ] {
+    for path in [base.join("trees"), project.join(".pu"), worktree.clone()] {
         assert_error(fs_delete(&p(&path), &roots), "path_not_allowed");
     }
     assert!(worktree.exists());
@@ -2057,7 +2049,7 @@ async fn given_operand_symlink_pointing_outside_should_diff_the_link_itself() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_forged_manifest_worktree_diff_and_pulse_should_not_run_git_there() {
     let (engine, _tmp, root, outside) = setup().await;
-    // A client rewrote the manifest so a worktree points outside .pu/worktrees.
+    // A client rewrote the manifest so a worktree points outside its home.
     register_worktree(&root, "wt-forged", &outside);
     let resp = engine
         .handle_request(Request::Diff {
@@ -2075,7 +2067,7 @@ async fn given_forged_manifest_worktree_diff_and_pulse_should_not_run_git_there(
         diffs[0]
             .error
             .as_deref()
-            .is_some_and(|e| e.contains(".pu/worktrees")),
+            .is_some_and(|e| e.contains("worktree home")),
         "{:?}",
         diffs[0].error
     );
@@ -2096,7 +2088,7 @@ async fn given_forged_manifest_worktree_diff_and_pulse_should_not_run_git_there(
         forged
             .diff_error
             .as_deref()
-            .is_some_and(|e| e.contains(".pu/worktrees"))
+            .is_some_and(|e| e.contains("worktree home"))
     );
 }
 

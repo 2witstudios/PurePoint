@@ -719,6 +719,28 @@ mod windows_dacl {
             .sign_join(&member.request("member"), now())
             .unwrap();
     }
+
+    /// Delta review N2: a root key sealed for the user (before the machine
+    /// seal) is sealed for the machine the first time it opens.
+    #[test]
+    fn given_a_root_key_sealed_for_the_user_should_seal_it_for_the_machine_on_read() {
+        let admin = computer();
+        admin.store.create("admin", Some("home"), now()).unwrap();
+        let path = admin.store.dir().join("root.key");
+        let pkcs8 = crate::mesh::store::unseal(&std::fs::read(&path).unwrap()).unwrap();
+        let for_user = crate::mesh::store::dpapi::protect_for_user(&pkcs8).unwrap();
+        assert!(!crate::mesh::store::machine_sealed(&for_user));
+        std::fs::write(&path, &for_user).unwrap();
+
+        assert!(admin.store.root().unwrap().is_some());
+        let resealed = std::fs::read(&path).unwrap();
+        assert!(
+            crate::mesh::store::machine_sealed(&resealed),
+            "not sealed for the machine"
+        );
+        assert_eq!(crate::mesh::store::unseal(&resealed).unwrap(), pkcs8);
+        assert_private(&path, "root.key");
+    }
 }
 
 /// MESH-ISSUE.46: every peer request writes an audit line, so a line never
@@ -940,10 +962,10 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
     let t = now();
     let phone = computer().device_request("phone");
     let entry = pending_for(&phone, "m-holder", t);
-    assert_eq!(store.pending_add(&entry, t).unwrap(), Ok(()));
+    assert_eq!(store.pending_add(&entry, t).unwrap(), Ok(entry.clone()));
     assert_eq!(
         store.pending_add(&entry, t).unwrap(),
-        Ok(()),
+        Ok(entry.clone()),
         "the same again"
     );
     let mut other = entry.clone();
@@ -957,7 +979,8 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
         assert_eq!(
             store
                 .pending_add(&pending_for(&device, "m-holder", t), t)
-                .unwrap(),
+                .unwrap()
+                .map(|_| ()),
             Ok(())
         );
     }
@@ -990,7 +1013,8 @@ fn given_pending_joins_should_hold_sixteen_for_a_day_and_take_the_first_decision
     assert_eq!(
         store
             .pending_add(&pending_for(&extra, "m-holder", t), t)
-            .unwrap(),
+            .unwrap()
+            .map(|_| ()),
         Ok(())
     );
 
@@ -1031,7 +1055,7 @@ fn given_a_pending_join_should_be_private_and_go_with_leave() {
 }
 
 /// C46: an approval signs the device's certificate and its preset's grants
-/// in one version; only a device, only grants from it, and not B2 yet.
+/// in one version; only a device, and only grants from it.
 #[test]
 fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
     let (admin, member, _) = mesh();
@@ -1084,6 +1108,36 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
             .approve_device(&computer().device_request("pad"), vec![], now())
             .is_err()
     );
+}
+
+/// Ruling 34 (outcome B2): approving a device with a Secure Enclave key
+/// beside its TLS key signs a certificate for the TLS key that carries the
+/// Secure Enclave key, and the roster names it by the Secure Enclave key.
+#[test]
+fn given_a_b2_device_approval_should_carry_its_secure_enclave_key() {
+    let (admin, _, _) = mesh();
+    let tls = computer();
+    let se = computer();
+    let request = MeshJoinRequest::new(MemberKind::Device, "phone", &tls.spki, now())
+        .unwrap()
+        .with_secure_enclave(&se.spki)
+        .sign_b2(
+            |bytes| tls.key.sign(bytes).map_err(|_| "sign"),
+            |bytes| se.key.sign(bytes).map_err(|_| "sign"),
+        )
+        .unwrap();
+
+    let (bundle, entry) = admin.store.approve_device(&request, vec![], now()).unwrap();
+
+    let se_id = crate::mesh::root::member_id_from_spki(MemberKind::Device, &se.spki);
+    assert_eq!(entry.id, se_id);
+    let root = crate::mesh::root::from_pem("CERTIFICATE", &bundle.root_cert_pem).unwrap();
+    let cert = crate::mesh::root::from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
+    let mesh_id = crate::mesh::root::mesh_id_of_root(&root).unwrap();
+    let member = crate::mesh::root::verify_member(&root, &cert, &mesh_id, now()).unwrap();
+    assert_eq!(member.member_id, se_id);
+    assert_eq!(member.spki, tls.spki);
+    assert_eq!(member.se_spki.as_deref(), Some(se.spki.as_slice()));
 }
 
 /// #578 code review 3: an approval that never reached its holder is taken
@@ -1152,4 +1206,193 @@ fn given_a_sealed_root_key_should_unseal_to_the_same_bytes() {
         assert_ne!(sealed, pkcs8, "the root key is stored in the clear");
     }
     assert_eq!(super::unseal(&sealed).unwrap(), pkcs8);
+}
+
+/// A third computer joined through `admin`; every other computer given
+/// applies the policy that adds it.
+fn join_third(admin: &Computer, others: &[&Computer], name: &str) -> Computer {
+    let third = computer();
+    let (bundle, _) = admin.store.sign_join(&third.request(name), now()).unwrap();
+    third.store.join(&bundle, &third.spki, now()).unwrap();
+    let envelope = admin.store.envelope().unwrap().unwrap();
+    for other in others {
+        other.store.apply(&envelope).unwrap();
+    }
+    third
+}
+
+fn revoked_entry(serial: &str) -> Revoked {
+    Revoked {
+        id: None,
+        cert_serial: Some(serial.into()),
+        at: now(),
+        reason: "raced".into(),
+    }
+}
+
+/// Delta review N1: an admin being removed with the paper key races in a
+/// revocation under the old admin set after the owner caught up. The
+/// owner's new set still becomes the policy in force on the hub, which
+/// keeps the raced revocation in force, and the removed admin's later
+/// policies are refused there.
+#[test]
+fn given_a_revocation_raced_in_under_the_old_set_should_still_apply_the_new_set() {
+    let (rogue, owner, paper) = mesh();
+    let hub = join_third(&rogue, &[&owner], "hub");
+    owner.store.recover(&paper, now()).unwrap();
+    let recovered = owner.store.envelope().unwrap().unwrap();
+    rogue.store.apply(&recovered).unwrap();
+    hub.store.apply(&recovered).unwrap();
+    let rogue_id = rogue.store.own_member(now()).unwrap().unwrap().member_id;
+
+    // The owner has caught up and signs the removal; meanwhile the rogue
+    // signs a revocation under the old set, and the hub takes it first.
+    let (removal, _) = owner
+        .store
+        .revoke(&rogue_id, "lost", Some(&paper), now())
+        .unwrap();
+    let mut raced = rogue.store.policy().unwrap().unwrap().next(now());
+    raced.revoked.push(revoked_entry("x1"));
+    let raced = rogue.store.sign(&raced).unwrap();
+    hub.store.apply(&raced).unwrap();
+
+    let applied = hub.store.apply(&removal).unwrap();
+    assert!(!applied.newly_revoked.contains(&revoked_entry("x1")));
+    let policy = hub.store.policy().unwrap().unwrap();
+    assert_eq!(policy.rank(), owner.store.policy().unwrap().unwrap().rank());
+    assert!(policy.member(&rogue_id).is_none(), "the rogue is removed");
+    assert!(
+        policy.is_revoked("m-anyone", "x1"),
+        "the raced revocation stays"
+    );
+    // ... after a restart too: it is on disk beside the policy.
+    let reopened = MeshStore::new(hub._home.path());
+    assert!(
+        reopened
+            .policy()
+            .unwrap()
+            .unwrap()
+            .is_revoked("m-anyone", "x1")
+    );
+
+    // The rogue's next policy under the old set is a rollback now.
+    let mut again = rogue.store.policy().unwrap().unwrap().next(now());
+    again.revoked.push(revoked_entry("x2"));
+    let again = rogue.store.sign(&again).unwrap();
+    let error = hub.store.apply(&again).unwrap_err();
+    assert!(error.to_string().contains("rollback"), "{error}");
+}
+
+/// Delta review N1: `pu mesh recover` run offline, from a copy that missed
+/// a revocation, makes an admin set the rest of the mesh still applies;
+/// the missed revocation stays in force where it was, and the next policy
+/// signed there lists it.
+#[test]
+fn given_an_offline_recover_from_a_stale_copy_should_apply_and_keep_the_revocation() {
+    let (admin, offline, paper) = mesh();
+    let lost = join_third(&admin, &[], "lost");
+    let lost_member = lost.store.own_member(now()).unwrap().unwrap();
+    let (revocation, _) = admin
+        .store
+        .revoke(&lost_member.member_id, "lost", None, now())
+        .unwrap();
+    // `offline` never sees the join or the revocation.
+    offline.store.recover(&paper, now()).unwrap();
+    let recovered = offline.store.envelope().unwrap().unwrap();
+    let offline_policy = offline.store.policy().unwrap().unwrap();
+    assert!(!offline_policy.is_revoked(&lost_member.member_id, &lost_member.serial));
+
+    admin.store.apply(&recovered).unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert_eq!(policy.rank(), offline_policy.rank());
+    assert!(policy.is_revoked(&lost_member.member_id, &lost_member.serial));
+    assert_eq!(
+        authorize(
+            &policy,
+            &LocalRestrictions::default(),
+            &lost_member,
+            &offline.store.own_member(now()).unwrap().unwrap().member_id,
+            "status",
+            crate::mesh::policy::ProjectScope::None,
+            now()
+        ),
+        Decision::Revoked
+    );
+    let _ = revocation;
+
+    // The offline computer, the only admin now, signs the next policy
+    // from its own copy; where the revocation is carried it stays in
+    // force, and a policy signed from the carrying copy lists it.
+    let grant = offline
+        .store
+        .grant(
+            Grant {
+                from: "*computers".into(),
+                to: "*computers".into(),
+                ops: vec!["status".into()],
+                projects: None,
+                expires_at: None,
+            },
+            now(),
+        )
+        .unwrap();
+    admin.store.apply(&grant).unwrap();
+    assert!(
+        admin
+            .store
+            .policy()
+            .unwrap()
+            .unwrap()
+            .is_revoked(&lost_member.member_id, &lost_member.serial)
+    );
+}
+
+/// Delta review N1: a carried revocation never removes a member of the new
+/// admin set, which the recovery key outranks.
+#[test]
+fn given_a_carried_revocation_of_a_new_admin_should_drop_it() {
+    let (admin, member, paper) = mesh();
+    let me = member.store.own_member(now()).unwrap().unwrap();
+    let (revocation, _) = admin
+        .store
+        .revoke(&me.member_id, "lost", None, now())
+        .unwrap();
+    let _ = revocation;
+    // The member, revoked where it was offline, recovers the mesh.
+    member.store.recover(&paper, now()).unwrap();
+    let recovered = member.store.envelope().unwrap().unwrap();
+    admin.store.apply(&recovered).unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert!(!policy.is_revoked(&me.member_id, &me.serial));
+}
+
+/// #585 review: the same request again with a new invite's token keeps the
+/// join as held (its expiry) and takes that invite's redial hint; again with
+/// no token (a redial) keeps the hint it has.
+#[test]
+fn given_the_same_request_with_a_new_token_should_take_its_redial_hint() {
+    let (_admin, member, _) = mesh();
+    let store = &member.store;
+    let t = now();
+    let phone = computer().device_request("phone");
+    let mut first = pending_for(&phone, "m-holder", t);
+    first.redial_hint = Some("first".into());
+    store.pending_add(&first, t).unwrap().unwrap();
+
+    let mut again = pending_for(&phone, "m-holder", t + 60);
+    again.redial_hint = Some("second".into());
+    let held = store.pending_add(&again, t + 60).unwrap().unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some("second"));
+    assert_eq!(held.expires_at, first.expires_at, "held as it was");
+    let stored = store
+        .pending_get(&first.member_id, t + 60)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.redial_hint.as_deref(), Some("second"));
+
+    let mut redial = pending_for(&phone, "m-holder", t + 120);
+    redial.redial_hint = None;
+    let held = store.pending_add(&redial, t + 120).unwrap().unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some("second"));
+    assert_eq!(held.expires_at, first.expires_at);
 }

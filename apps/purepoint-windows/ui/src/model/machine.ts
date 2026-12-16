@@ -35,7 +35,30 @@ export interface Machine {
   readonly sshHost: string;
   /** How the app reaches it: over SSH (the default), or through this computer's daemon (C41). */
   readonly kind?: 'ssh' | 'mesh';
+  /**
+   * An SSH machine's mesh member ID once it is enrolled (`machines.json` `member_id`): the mesh
+   * computer it is (decision R14), which the app reaches instead (MESH-SSH).
+   */
+  readonly memberId?: string | null;
+  /**
+   * Trusted SSH (`machines.json` `trusted`, D-H5): the app relays the machine's daemon socket
+   * itself, with full authority. Without it an SSH machine is never connected over SSH.
+   */
+  readonly trusted?: boolean;
 }
+
+/** An SSH machine the app may relay to: trusted SSH is on (MESH-SSH, D-H5). */
+export function relaysOverSsh(machine: Machine): boolean {
+  return (machine.kind ?? 'ssh') === 'ssh' && machine.trusted === true;
+}
+
+/** What an SSH machine neither trusted nor reached as its mesh computer shows (MESH-SSH). */
+export const NOT_IN_MESH_STATE: MachineConnectionState = {
+  kind: 'offline',
+  label: 'Not in the mesh',
+  reason:
+    'Enrol it into the mesh in Settings › Devices, or turn on trusted SSH there to reach it over SSH.',
+};
 
 /** How error messages name the registry (Swift `MachineRegistryStore.displayPath`). */
 export const MACHINE_REGISTRY_DISPLAY_PATH = '%USERPROFILE%\\.pu\\machines.json';

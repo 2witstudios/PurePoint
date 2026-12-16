@@ -71,3 +71,5 @@ There is no remote reboot.
 ## Limits
 
 The hub bounds what it passes, so a busy or hostile client can't starve the others. The defaults can be changed in the hub's daemon config under `meshHubLimits`: `splices` (64 sessions in all), `memberSplices` (8 to one computer), `sourceSplices` (8 from one address), `pending` (32 waiting for their computer), `spliceMibPerSecond` (16) and `memberMibPerSecond` (32).
+
+**Windows root key = machine DPAPI + DACL.** On Windows the mesh root (`root.key`) is sealed for the computer, so the boot task can open it. The file's permissions are then what keeps it from other accounts: only you and SYSTEM can open it, and administrators can read it, as they could anyway. That is the same protection as the owner-only file on macOS and Linux. Anyone holding a copy of the disk, or of a backup of `~/.pu`, can recover the key without your password unless the disk is encrypted (BitLocker), which a seal for your account alone would have needed. A root key sealed for your account by an older version is sealed for the computer the first time it is used. (Not yet checked on Windows hardware.)

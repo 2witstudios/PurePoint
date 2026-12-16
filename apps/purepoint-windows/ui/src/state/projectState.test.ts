@@ -51,7 +51,7 @@ function worktreeEntry(id: string, agentIds: string[]): WorktreeEntry {
   return {
     id,
     name: id,
-    path: `${root}\\.pu\\worktrees\\${id}`,
+    path: `C:\\Users\\u\\.pu\\worktrees\\p-1a2b3c4d\\${id}`,
     branch: `pu/${id}`,
     baseBranch: null,
     status: 'active',

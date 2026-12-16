@@ -65,16 +65,16 @@ If a machine goes offline more often than your network does, run `pu doctor --ma
 
 Choose **Browser** beside **Files** in the create dialog or **Open Browser** in an empty pane for any project. You can also run `pu browser show localhost:3000` from the project. The browser runs on the project's own machine, so `localhost` opens that machine's dev server. A local Windows project can use the Microsoft Edge that ships with Windows 11, or an installed Chrome, Chromium or Brave. Set `PU_BROWSER` for the daemon to choose a specific executable. Each project's browser profile and logins stay under `%USERPROFILE%\.pu\browser\profiles` on Windows.
 
-## Phone pairing
+## Point Guard chat for phones and iPads
 
-With [Tailscale](https://tailscale.com) installed and connected:
+Phones and iPads reach this PC through your mesh as devices (`pu mesh device invite`). To give them Point Guard chat here without the app running:
 
 ```powershell
 pu phone install --now
-pu phone pair          # shows a one-time QR code
+pu phone login
 ```
 
-Point Guard listens only on your tailnet address. The commands are the same as in [the Linux server guide](linux-server.md#5-pair-a-phone-or-ipad-optional).
+The commands are the same as in [the Linux server guide](linux-server.md#5-point-guard-chat-for-phones-and-ipads-optional).
 
 ## Where things live
 

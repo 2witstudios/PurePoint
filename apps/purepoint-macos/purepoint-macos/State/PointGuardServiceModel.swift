@@ -14,38 +14,17 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     @Published private(set) var phase = "Stopped"
     @Published var error: String?
     @Published private(set) var ready = false
-    @Published private(set) var providers: [PiJSONValue] = []
-    @Published private(set) var auth: PiJSONValue = .null
-    @Published private(set) var enrollment: PiJSONValue = .null
-    @Published private(set) var devices: [PiJSONValue] = []
-    /// Devices with an access change or revoke in flight; their row stays disabled until it lands.
-    @Published private(set) var deviceUpdates: Set<String> = []
-    /// Apply and restart is needed: for new credentials or folder, or a LAN setting the running
-    /// service has not picked up. Derived from the two reasons so reverting the LAN setting
-    /// clears only its own reason.
+    @Published private(set) var providers: [JSONValue] = []
+    @Published private(set) var auth: JSONValue = .null
+    /// Apply and restart is needed: for new credentials or folder the running service has not
+    /// picked up.
     @Published private(set) var restartRequired = false
-    private var settingsRestartRequired = false { didSet { restartRequired = settingsRestartRequired || lanRestartPending } }
-    /// A saved "Allow phones on this network" the running bridge has not picked up yet.
-    @Published private(set) var lanRestartPending = false { didSet { restartRequired = settingsRestartRequired || lanRestartPending } }
     @Published private(set) var hasPendingAuthCleanup = false
-    @Published private(set) var hasPendingEnrollmentCleanup = false
     @Published private(set) var cwd = ""
     /// The owned Pi process's folder; a saved configuration change applies only after restart.
     @Published private(set) var activeCwd = ""
     @Published private(set) var selectedProvider = ""
     @Published private(set) var selectedModel = ""
-    @Published private(set) var enrollmentStatus = ""
-    @Published private(set) var remoteRecovery: String?
-    /// The bridge's compatibility endpoint (first tailnet, else first LAN), for installed apps.
-    @Published private(set) var remoteEndpoint: String?
-    /// Every route phones and tablets can reach this Mac on, as the bridge reports them
-    /// (`.local` name, LAN addresses, then tailnet). Empty when nothing listens.
-    @Published private(set) var endpoints: [String] = []
-    /// "Allow phones on this network" (LANP-7). Read at each launch of the bridge.
-    @Published private(set) var allowsLAN: Bool
-    /// The value the current launch passed to the bridge; nil until a launch reads it.
-    private var launchedAllowsLAN: Bool?
-    private let defaults: UserDefaults
     private var process: Process?
     private var ownerLifetime: FileHandle?
     private var descriptor: PointGuardDescriptor?
@@ -56,11 +35,9 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     private var pollTask: Task<Void, Never>?
     private var runtimeGeneration = 0
     private var authGeneration = 0
-    private var enrollmentGeneration = 0
     private var activeAttemptId: String?
     private var pendingAuthCleanup = Set<String>()
-    private var pendingEnrollmentCleanup = Set<String>()
-    private let requestOverride: (@MainActor (String, [String: PiJSONValue]) async throws -> PiJSONValue)?
+    private let requestOverride: (@MainActor (String, [String: JSONValue]) async throws -> JSONValue)?
     private var startTask: Task<Void, Never>?
     private var launchCwd: URL?
     private var expectedStop = false
@@ -75,13 +52,8 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     private static let launchRestoreWait: Duration = .seconds(5)
 
     init(stateDirectory: URL? = nil,
-         requestOverride: (@MainActor (String, [String: PiJSONValue]) async throws -> PiJSONValue)? = nil,
-         remoteEndpoint: String? = nil,
-         defaults: UserDefaults = .standard) {
+         requestOverride: (@MainActor (String, [String: JSONValue]) async throws -> JSONValue)? = nil) {
         self.requestOverride = requestOverride
-        self.remoteEndpoint = remoteEndpoint
-        self.defaults = defaults
-        self.allowsLAN = PointGuardPhoneNetwork.allowsLAN(defaults)
         self.stateDirectory = stateDirectory ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/PurePoint/PointGuard", isDirectory: true)
     }
@@ -91,13 +63,10 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         // Only the launch's own start measures `launch.pointGuard`; a restart is not launch time.
         if hasStarted { AppPerf.abandonLaunchMilestones([.launchPointGuard]) }
         hasStarted = true
-        error = nil; phase = "Starting Point Guard…"; expectedStop = false; launchedAllowsLAN = nil
+        error = nil; phase = "Starting Point Guard…"; expectedStop = false
         startTask = Task { [weak self] in
             guard let self else { return }
             defer { self.startTask = nil }
-            // The tailnet lookup (up to 3s) runs alongside the rest of startup, not after it.
-            let tailnet = Task.detached(priority: .utility) { PointGuardTailnet.address() }
-            defer { tailnet.cancel() }
             do {
                 guard let resources = Bundle.main.resourceURL else { throw PiChatError("PurePoint bundle resources are unavailable.") }
                 let manifestURL = resources.appendingPathComponent("PointGuard/runtime-manifest.json")
@@ -135,15 +104,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 environment["POINT_GUARD_APP_LIFETIME"] = "stdin"
                 if let launchCwd = self.launchCwd { environment["PI_MOBILE_CWD"] = launchCwd.path }
                 environment["PATH"] = runtime.pu.deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin"
-                // The app discovers the explicit tailnet IP without requiring an external CLI;
-                // with phones on this network allowed, the bridge finds LAN addresses itself.
-                let tailnetAddress = await tailnet.value
-                guard !Task.isCancelled else { return }
-                let allowsLAN = self.allowsLAN
-                self.launchedAllowsLAN = allowsLAN
-                child.environment = PointGuardPhoneNetwork.environment(
-                    environment, tailnet: tailnetAddress, allowsLAN: allowsLAN,
-                    localName: allowsLAN ? PointGuardPhoneNetwork.localHostName() : nil)
+                child.environment = environment
                 child.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
                 // EOF also covers crashes and updater exits that skip the Quit delegate.
                 let lifetime = Pipe()
@@ -167,8 +128,6 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                 self.descriptor = descriptor
                 self.adminToken = try PointGuardPrivateFile.token(self.stateDirectory.appendingPathComponent("admin-token"))
                 let chatToken = try PointGuardPrivateFile.token(self.stateDirectory.appendingPathComponent("desktop-chat-token"))
-                self.remoteEndpoint = descriptor.chatURL
-                self.endpoints = descriptor.endpoints ?? descriptor.chatURL.map { [$0] } ?? []
                 chat.bindManagedConnection(endpoint: descriptor.nativeChatURL, secret: chatToken, clientId: descriptor.desktopClientId)
                 self.ready = true; self.phase = "Point Guard ready"; self.launchCwd = nil
                 AppPerf.reachLaunchMilestone(.launchPointGuard)
@@ -214,21 +173,21 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         }
         throw PiChatError("Point Guard did not become ready in 30 seconds. Retry after checking its private state and ports.")
     }
-    func request(_ operation: String, fields: [String: PiJSONValue] = [:]) async throws -> PiJSONValue {
+    func request(_ operation: String, fields: [String: JSONValue] = [:]) async throws -> JSONValue {
         if let requestOverride { return try await requestOverride(operation, fields) }
         guard ready, let descriptor, let child = process, child.isRunning,
             descriptor.belongs(to: child.processIdentifier, instanceId: instanceId),
-            let url = PointGuardDescriptor.localURL(descriptor.adminURL, scheme: "http", path: "/admin/v1") else { throw PiChatError("Start Point Guard before changing setup.") }
+            let url = PointGuardLoopback.url(descriptor.adminURL, scheme: "http", path: "/admin/v1") else { throw PiChatError("Start Point Guard before changing setup.") }
         let launchId = instanceId
         var body = fields; body["operation"] = .string(operation)
         var request = URLRequest(url: url); request.httpMethod = "POST"; request.timeoutInterval = 15
         request.setValue("Bearer " + adminToken, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(PiJSONValue.object(body))
+        request.httpBody = try JSONEncoder().encode(JSONValue.object(body))
         let (data, response) = try await session.data(for: request)
         guard launchId == instanceId, data.count <= 1024 * 1024,
             let http = response as? HTTPURLResponse, (200...499).contains(http.statusCode) else { throw PiChatError("Point Guard setup request failed. Retry after checking the service.") }
-        let result = try JSONDecoder().decode(PiJSONValue.self, from: data)
+        let result = try JSONDecoder().decode(JSONValue.self, from: data)
         guard case .bool(true) = result["ok"] else { throw PiChatError(result["error"]["message"].text ?? "Point Guard rejected this setup request.") }
         return result["result"]
     }
@@ -239,15 +198,8 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
             guard generation == runtimeGeneration else { return }
             activeCwd = status["cwd"].text ?? ""
             cwd = activeCwd
-            let recovery = status["remoteRecovery"]
-            remoteRecovery = [recovery["message"].text, recovery["recovery"].text].compactMap { $0 }.joined(separator: " ")
-            if remoteRecovery?.isEmpty == true { remoteRecovery = nil }
-            // Routes change while running (the bridge rebinds when addresses change).
-            endpoints = status["endpoints"].strings
-            remoteEndpoint = status["chatURL"].text
             selectedProvider = status["provider"].text ?? ""; selectedModel = status["model"].text ?? ""
             providers = (try await request("providers"))["providers"].values
-            devices = (try await request("devices.list"))["devices"].values
         } catch { self.error = error.localizedDescription }
     }
     var authMessage: String? {
@@ -271,7 +223,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
             guard await retryAuthCleanup(), generation == authGeneration else { return }
             activeAttemptId = nil
             let name = providers.first { $0["id"].text == provider }?["name"].text ?? provider
-            let identity: [String: PiJSONValue] = ["provider": .string(provider), "providerName": .string(name), "type": .string(type)]
+            let identity: [String: JSONValue] = ["provider": .string(provider), "providerName": .string(name), "type": .string(type)]
             auth = .object(identity.merging(["status": .string("pending")]) { _, new in new })
             let result = try await request("auth.start", fields: ["provider": .string(provider), "type": .string(type)])
             guard lifetime == runtimeGeneration else { return }
@@ -296,7 +248,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
                         self.auth = .object(display)
                         if status["status"].text != "pending" {
                             self.activeAttemptId = nil
-                            if status["status"].text == "complete" { self.settingsRestartRequired = true; await self.refresh() }
+                            if status["status"].text == "complete" { self.restartRequired = true; await self.refresh() }
                             return
                         }
                         try await Task.sleep(for: .milliseconds(500))
@@ -350,7 +302,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
             let folder = try PointGuardWorkingFolder.validated(cwd)
             if ready {
                 _ = try await request("runtime.configure", fields: ["cwd": .string(folder.path)])
-                launchCwd = nil; settingsRestartRequired = true
+                launchCwd = nil; restartRequired = true
             } else {
                 // Explicit recovery override is passed to the next owned launch;
                 // the runtime still validates schema/lock/private state before saving.
@@ -360,122 +312,9 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         }
         catch { self.error = error.localizedDescription }
     }
-    /// Why phones and tablets cannot reach this Mac now, for Devices; nil when they can.
-    var reachabilityMessage: String? {
-        PointGuardPhoneNetwork.reachabilityMessage(ready: ready, endpoints: endpoints, recovery: remoteRecovery, allowsLAN: allowsLAN)
-    }
-    /// Saves "Allow phones on this network" and applies it: a running, idle service restarts
-    /// now; a busy or starting one asks for Apply and restart; a stopped one uses it next start.
-    func setAllowsLAN(_ allowed: Bool, chat: PiChatModel) async {
-        guard allowed != allowsLAN else { return }
-        allowsLAN = allowed
-        defaults.set(allowed, forKey: PointGuardPhoneNetwork.allowsLANKey)
-        guard process != nil || startTask != nil else { lanRestartPending = false; return }
-        // A launch that has not read the setting yet will use the new value.
-        guard PointGuardPhoneNetwork.needsRestart(launched: launchedAllowsLAN, allowed: allowed) else {
-            lanRestartPending = false; return
-        }
-        // Pending until a restart succeeds (`restart` clears it), so a failed automatic
-        // restart still offers Apply and restart.
-        lanRestartPending = true
-        guard ready, !chat.busy else { return }
-        await restart(chat: chat)
-    }
-    /// Creates a one-time pairing code for a phone or tablet (Devices › Add device). The
-    /// bridge puts every listening route in it; with none it answers with recovery copy that
-    /// mentions Tailscale only when this Mac is tailnet-only.
-    func createPairingCode() async {
-        enrollmentGeneration += 1; let generation = enrollmentGeneration
-        let lifetime = runtimeGeneration
-        let oldId = enrollment["enrollmentId"].text
-        enrollment = .null; enrollmentStatus = ""
-        if let oldId { pendingEnrollmentCleanup.insert(oldId) }
-        guard await retryEnrollmentCleanup(), generation == enrollmentGeneration else { return }
-        do {
-            let result = try await request("pairing.create")
-            guard lifetime == runtimeGeneration else { return }
-            guard generation == enrollmentGeneration else {
-                if let id = result["enrollmentId"].text { pendingEnrollmentCleanup.insert(id) }
-                _ = await retryEnrollmentCleanup()
-                return
-            }
-            enrollment = result; enrollmentStatus = "pending"
-        } catch { if generation == enrollmentGeneration { self.error = error.localizedDescription } }
-    }
-    func refreshEnrollment() async {
-        guard let id = enrollment["enrollmentId"].text else { return }
-        do {
-            let status = try await request("pairing.status", fields: ["enrollmentId": .string(id)])
-            guard enrollment["enrollmentId"].text == id else { return }
-            enrollmentStatus = status["status"].text ?? "unknown"
-            if enrollmentStatus == "consumed" { await refresh() }
-        } catch { self.error = error.localizedDescription }
-    }
-    @discardableResult func retryEnrollmentCleanup() async -> Bool {
-        let lifetime = runtimeGeneration
-        for id in pendingEnrollmentCleanup.sorted() {
-            do {
-                _ = try await request("pairing.revoke", fields: ["enrollmentId": .string(id)])
-                guard lifetime == runtimeGeneration else { return false }
-                pendingEnrollmentCleanup.remove(id)
-            } catch {
-                guard lifetime == runtimeGeneration else { return false }
-                hasPendingEnrollmentCleanup = true
-                self.error = "Pairing-code revocation could not be confirmed. The code may remain valid until expiry. Retry pending revocations when Point Guard is reachable."
-                return false
-            }
-        }
-        hasPendingEnrollmentCleanup = !pendingEnrollmentCleanup.isEmpty
-        return !hasPendingEnrollmentCleanup
-    }
-    func closeEnrollment() async {
-        enrollmentGeneration += 1
-        if let id = enrollment["enrollmentId"].text { pendingEnrollmentCleanup.insert(id) }
-        enrollment = .null; enrollmentStatus = ""
-        _ = await retryEnrollmentCleanup()
-    }
-    /// Moves a device to `level` from its stored grants. One change per device at a time.
-    func setAccess(_ id: String, to level: PointGuardPhoneAccess.Level) async {
-        guard !deviceUpdates.contains(id),
-              let device = devices.first(where: { $0["deviceId"].text == id }) else { return }
-        deviceUpdates.insert(id)
-        defer { deviceUpdates.remove(id) }
-        let stored: Bool = { if case .bool(let allowed) = device["workspaceManagement"] { return allowed }; return false }()
-        do {
-            for step in PointGuardPhoneAccess.steps(terminals: device["terminals"].text ?? "off", workspaceManagement: stored, to: level) {
-                switch step {
-                case .workspaceManagement(let allowed):
-                    _ = try await request("devices.workspaceManagement", fields: ["deviceId": .string(id), "workspaceManagement": .bool(allowed)])
-                case .terminals(let terminals):
-                    _ = try await request("devices.terminals", fields: ["deviceId": .string(id), "terminals": .string(terminals)])
-                }
-            }
-        } catch { self.error = error.localizedDescription }
-        await refresh()
-    }
-
-    func setHomeAccess(_ id: String, machineId: String, enabled: Bool) async {
-        guard !deviceUpdates.contains(id) else { return }
-        deviceUpdates.insert(id)
-        defer { deviceUpdates.remove(id) }
-        do {
-            _ = try await request("devices.machineHome", fields: [
-                "deviceId": .string(id), "machineId": .string(machineId), "enabled": .bool(enabled)
-            ])
-        } catch { self.error = error.localizedDescription }
-        await refresh()
-    }
-
-    func revokeDevice(_ id: String) async {
-        guard !deviceUpdates.contains(id) else { return }
-        deviceUpdates.insert(id)
-        defer { deviceUpdates.remove(id) }
-        do { _ = try await request("devices.revoke", fields: ["deviceId": .string(id)]); await refresh() }
-        catch { self.error = error.localizedDescription }
-    }
     func restart(chat: PiChatModel) async {
         guard !chat.busy else { error = "Wait for Point Guard to finish or Stop this run before restarting."; return }
-        do { try await stop(); settingsRestartRequired = false; lanRestartPending = false; start(chat: chat) }
+        do { try await stop(); restartRequired = false; start(chat: chat) }
         catch { self.error = error.localizedDescription }
     }
     func stop() async throws {
@@ -494,7 +333,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
             child.terminate() // Failed startup: still only this exact owned Process.
         }
         pollTask?.cancel(); pollTask = nil
-        authGeneration += 1; enrollmentGeneration += 1
+        authGeneration += 1
         ready = false; phase = "Stopping Point Guard…"; chat?.disconnect()
         for _ in 0..<100 {
             if !child.isRunning {
@@ -523,7 +362,7 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         }
         throw PiChatError("The owned Point Guard runtime has not exited. Quit and updates remain paused. Wait for it to stop, then retry Quit.")
     }
-    /// Only the exact owned child exit invalidates its ephemeral provider/enrollment IDs.
+    /// Only the exact owned child exit invalidates its ephemeral provider IDs.
     func handleOwnedTermination(_ child: Process, launchId: String, status: Int32) {
         guard process === child, instanceId == launchId else { return }
         ownedRuntimeExited(instanceId: launchId)
@@ -539,13 +378,12 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
     func ownedRuntimeExited(instanceId launchId: String) {
         guard instanceId == launchId else { return }
         try? ownerLifetime?.close(); ownerLifetime = nil
-        runtimeGeneration += 1; authGeneration += 1; enrollmentGeneration += 1
+        runtimeGeneration += 1; authGeneration += 1
         pollTask?.cancel(); pollTask = nil
-        ready = false; activeCwd = ""; descriptor = nil; adminToken = ""; process = nil; remoteRecovery = nil
-        endpoints = []; launchedAllowsLAN = nil
-        activeAttemptId = nil; auth = .null; enrollment = .null; enrollmentStatus = ""
-        pendingAuthCleanup.removeAll(); pendingEnrollmentCleanup.removeAll()
-        hasPendingAuthCleanup = false; hasPendingEnrollmentCleanup = false
+        ready = false; activeCwd = ""; descriptor = nil; adminToken = ""; process = nil
+        activeAttemptId = nil; auth = .null
+        pendingAuthCleanup.removeAll()
+        hasPendingAuthCleanup = false
     }
     /// App termination cannot await main-actor tasks; bound the owned child wait.
     func stopForTermination() {
@@ -556,65 +394,8 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         while child.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
     }
 }
-private extension PiJSONValue {
-    var values: [PiJSONValue] { if case .array(let values) = self { return values }; return [] }
+private extension JSONValue {
+    var values: [JSONValue] { if case .array(let values) = self { return values }; return [] }
 }
 
-/// What a paired device's grants allow, including Point Guard chat, which follows them:
-/// Point Guard has a shell and the `pu` CLI, so sending to it is full control.
-enum PointGuardPhoneAccess {
-    /// The device grants as one choice. New devices pair with full access.
-    enum Level: String, CaseIterable, Identifiable {
-        case full, terminals, view, off
-        var id: String { rawValue }
-        init(terminals: String, workspaceManagement: Bool) {
-            switch terminals {
-            case "control": self = workspaceManagement ? .full : .terminals
-            case "view": self = .view
-            default: self = .off
-            }
-        }
-        var terminals: String {
-            switch self {
-            case .full, .terminals: return "control"
-            case .view: return "view"
-            case .off: return "off"
-            }
-        }
-        var workspaceManagement: Bool { self == .full }
-        var title: String {
-            switch self {
-            case .full: return "Full access"
-            case .terminals: return "Terminals only"
-            case .view: return "View only"
-            case .off: return "No access"
-            }
-        }
-    }
-    enum Step: Equatable { case workspaceManagement(Bool), terminals(String) }
-
-    /// The grant writes that move a device's stored grants to `level`. Works from the raw stored
-    /// values, so a legacy management grant hidden under View or Off is still cleared. Workspace
-    /// management requires Control, so it is dropped before terminals change and added after.
-    static func steps(terminals: String, workspaceManagement: Bool, to level: Level) -> [Step] {
-        var steps: [Step] = []
-        if workspaceManagement && !level.workspaceManagement { steps.append(.workspaceManagement(false)) }
-        if terminals != level.terminals { steps.append(.terminals(level.terminals)) }
-        if !workspaceManagement && level.workspaceManagement { steps.append(.workspaceManagement(true)) }
-        return steps
-    }
-
-    static func summary(terminals: String, workspaceManagement: Bool) -> String {
-        switch terminals {
-        case "control" where workspaceManagement:
-            return "Full control: agents, terminals, workspaces and chatting with Point Guard, which can run commands and manage agents on this Mac."
-        case "control":
-            return "Controls agent terminals and reads Point Guard chat. Sending to Point Guard also needs Workspace management."
-        case "view":
-            return "Views agents and terminals and reads Point Guard chat. Cannot type, manage workspaces or send to Point Guard."
-        default:
-            return "No access to agents, terminals or Point Guard chat."
-        }
-    }
-}
 #endif

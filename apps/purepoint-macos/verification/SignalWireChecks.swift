@@ -78,8 +78,9 @@ import Foundation
         precondition(suspendedAgent.signalPresentation(now: now).label == "Suspended")
         precondition(suspendedAgent.signalPresentation(available: false, now: now) == .unknown)
         #else
-        let response = try JSONDecoder().decode(DaemonResponse.self, from: fixture)
-        guard case .statusReport(let worktrees, let agents) = response else { fatalError("Wrong status response") }
+        // The status report's own shapes (ManifestModel.swift), as DaemonResponse decodes them.
+        let response = try JSONDecoder().decode(StatusReportPayload.self, from: fixture)
+        let (worktrees, agents) = (response.worktrees, response.agents)
         precondition(agents[0].signal == current)
         let suspendedAgent = AgentModel(id: "suspended", name: "Suspended", agentType: "codex", status: .running,
             prompt: "", startedAt: "", suspended: true)
@@ -93,11 +94,10 @@ import Foundation
         precondition(worktrees[0].agents["ag-worker"]?.signal?.presentation(agentID: "ag-worker", now: now).label == "Finished")
         var legacy = json
         var roots = [rootAgent]; roots[0].removeValue(forKey: "signal"); legacy["agents"] = roots
-        let old = try JSONDecoder().decode(DaemonResponse.self, from: JSONSerialization.data(withJSONObject: legacy))
-        guard case .statusReport(_, let oldAgents) = old else { fatalError("Wrong legacy response") }
+        let oldAgents = try JSONDecoder().decode(StatusReportPayload.self, from: JSONSerialization.data(withJSONObject: legacy)).agents
         precondition(oldAgents[0].signal == nil)
         roots[0]["signal"] = ["schema_version": "future malformed"]; legacy["agents"] = roots
-        _ = try JSONDecoder().decode(DaemonResponse.self, from: JSONSerialization.data(withJSONObject: legacy))
+        _ = try JSONDecoder().decode(StatusReportPayload.self, from: JSONSerialization.data(withJSONObject: legacy))
         #endif
         print("Pinned CORE wire checks passed: root/worktree, old daemon, malformed additive field, freshness, identity, authority and outcomes")
     }

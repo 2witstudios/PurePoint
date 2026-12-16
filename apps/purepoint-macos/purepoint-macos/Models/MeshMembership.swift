@@ -11,9 +11,12 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
     let memberID: String
     let memberCertDER: Data
     let rootCertDER: Data
-    /// The verified policy envelope, as received with the approval.
-    let policyEnvelope: Data
-    let policyVersion: Int64
+    /// The verified policy envelope: the approval's, or a newer one a computer served (`policy_get`).
+    private(set) var policyEnvelope: Data
+    private(set) var policy: MeshPolicyRank
+    /// Revocations (each its canonical JSON) a newer admin set's policy didn't list, still in force
+    /// here with it (delta review N1, as `pu_core`'s `revoked.json`).
+    private(set) var carried: [Data] = []
     /// The computer that showed the invite, its roster name, and the invite's routes to it: the
     /// only direct addresses the device knows (the signed policy names no computer's addresses).
     let invitingComputer: String
@@ -29,7 +32,7 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
         memberCertDER = enrollment.memberCertDER
         rootCertDER = enrollment.rootCertDER
         policyEnvelope = enrollment.policyEnvelope
-        policyVersion = enrollment.policyVersion
+        policy = enrollment.policy
         invitingComputer = invite.computer
         invitingName = invite.name
         inviteEndpoints = invite.endpoints
@@ -38,10 +41,10 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
 
     var enrollment: MeshEnrollment {
         MeshEnrollment(meshID: meshID, memberID: memberID, memberCertDER: memberCertDER, rootCertDER: rootCertDER,
-                       policyEnvelope: policyEnvelope, policyVersion: policyVersion)
+                       policyEnvelope: policyEnvelope, policy: policy)
     }
 
-    var trust: MeshDeviceTrust { MeshDeviceTrust(enrollment: enrollment) }
+    var trust: MeshDeviceTrust { MeshDeviceTrust(enrollment: enrollment, carried: carried) }
 
     /// Which key holds this device's identity, read from the certificate it was issued (ruling 34),
     /// never from the setting: the setting only chose it at enrolment.
@@ -50,17 +53,19 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
     /// What ruling 28 has the person compare: the member ID's first 8 characters.
     var fingerprint: String { String(memberID.prefix(8)) }
 
-    private var policy: [String: Any] {
+    private var signedPolicy: [String: Any] {
         ((try? JSONSerialization.jsonObject(with: policyEnvelope)) as? [String: Any])?["policy"] as? [String: Any] ?? [:]
     }
 
     /// The mesh's name in the signed policy, when it has one.
-    var meshName: String? { (policy["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+    var meshName: String? { (signedPolicy["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
 
-    /// The computers the signed policy lists and doesn't revoke, inviting computer first, then by name.
+    /// The computers the signed policy lists and doesn't revoke (nor a carried revocation), inviting
+    /// computer first, then by name.
     var computers: [MeshComputer] {
-        let policy = policy
-        let revoked = policy["revoked"] as? [[String: Any]] ?? []
+        let policy = signedPolicy
+        let revoked = (policy["revoked"] as? [[String: Any]] ?? [])
+            + carried.compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         let revokedIDs = Set(revoked.compactMap { $0["id"] as? String })
         let revokedSerials = Set(revoked.compactMap { $0["cert_serial"] as? String })
         let roster = (policy["members"] as? [[String: Any]] ?? []).compactMap { entry -> MeshComputer? in
@@ -79,14 +84,78 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
     /// The hub addresses the signed policy names (C33), then the invite's, without repeats.
     var hubAddresses: [String] {
         var seen = Set<String>()
-        return ((policy["hub_addresses"] as? [String] ?? []) + inviteHub).filter { seen.insert($0).inserted }
+        return ((signedPolicy["hub_addresses"] as? [String] ?? []) + inviteHub).filter { seen.insert($0).inserted }
     }
 
     /// How to reach `computer` (C47): the invite's direct addresses for the computer that showed
-    /// it, the hub for every computer, and the route that last worked first.
-    func routes(to computer: String) -> MeshComputerRoutes {
-        MeshComputerRoutes(direct: computer == invitingComputer ? inviteEndpoints : [], hub: hubAddresses,
-                           preferred: lastRoutes[computer])
+    /// it, then the addresses the hub last reported for it (`learned`), the hub for every computer,
+    /// and the route that last worked first.
+    func routes(to computer: String, learned: [String] = []) -> MeshComputerRoutes {
+        var seen = Set<String>()
+        let direct = ((computer == invitingComputer ? inviteEndpoints : []) + learned).filter { seen.insert($0).inserted }
+        return MeshComputerRoutes(direct: direct, hub: hubAddresses, preferred: lastRoutes[computer])
+    }
+
+    /// This membership holding `envelope` instead, when it passes C19 for this device: signed under
+    /// the mesh's admin set for this mesh, listing this device unrevoked, and newer than the policy
+    /// held by rank (C46 "After joining"; MESH-ISSUE.23), as `pu_core`'s `verify_newer` and store
+    /// apply it. Within an admin set the version rises by at most `maxVersionStep` and every signed
+    /// revocation stays. A newer admin set, which the recovery key signed, starts at most at that
+    /// step and is held even when it lacks revocations held here: those are carried and stay in
+    /// force, except one naming a member of the new set's admins (delta review N1).
+    func adopting(policy envelope: Data, now: Int64) -> Result<MeshMembership, MeshCertificateFailure> {
+        if case let .failure(failure) = MeshCertificates.verifyRoot(rootCertDER, meshID: meshID) { return .failure(failure) }
+        let member: MeshMemberCertificate
+        switch MeshCertificates.verifySessionMember(root: rootCertDER, member: memberCertDER, meshID: meshID, now: now) {
+        case let .success(checked): member = checked
+        case let .failure(failure): return .failure(failure)
+        }
+        let rank: MeshPolicyRank
+        switch MeshCertificates.verifyPolicy(envelope, rootDER: rootCertDER, meshID: meshID, member: member) {
+        case let .success(checked): rank = checked
+        case let .failure(failure): return .failure(failure)
+        }
+        guard rank > policy else { return .failure(.policy("it isn't newer than the policy this device holds")) }
+        let kept = Self.revocations(in: envelope)
+        let carrying: Set<Data>
+        if rank.adminEpoch > policy.adminEpoch {
+            guard rank.version <= MeshPolicyRank.maxVersionStep else {
+                return .failure(.policy("a new admin set starts at version 1"))
+            }
+            let admins = Self.admins(in: envelope)
+            carrying = Self.revocations(in: policyEnvelope).union(carried).subtracting(kept).filter { entry in
+                guard let object = (try? JSONSerialization.jsonObject(with: entry)) as? [String: Any] else { return false }
+                return !admins.contains { admin in
+                    object["id"] as? String == admin.id || object["cert_serial"] as? String == admin.serial
+                }
+            }
+        } else {
+            guard rank.version - policy.version <= MeshPolicyRank.maxVersionStep else {
+                return .failure(.policy("its version jumps too far"))
+            }
+            guard Self.revocations(in: policyEnvelope).isSubset(of: kept) else { return .failure(.policy("it drops a revocation")) }
+            carrying = Set(carried).subtracting(kept)
+        }
+        var next = self
+        next.policyEnvelope = envelope
+        next.policy = rank
+        next.carried = carrying.sorted { $0.lexicographicallyPrecedes($1) }
+        return .success(next)
+    }
+
+    /// The admins `envelope`'s roster names, with their certificate serials.
+    private static func admins(in envelope: Data) -> [(id: String, serial: String)] {
+        let policy = ((try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any])?["policy"] as? [String: Any]
+        return (policy?["members"] as? [[String: Any]] ?? []).compactMap { entry in
+            guard entry["admin"] as? Bool == true, let id = entry["id"] as? String else { return nil }
+            return (id, entry["cert_serial"] as? String ?? "")
+        }
+    }
+
+    /// Each revocation in `envelope`'s policy, canonical so the same entry compares equal.
+    private static func revocations(in envelope: Data) -> Set<Data> {
+        let policy = ((try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any])?["policy"] as? [String: Any]
+        return Set((policy?["revoked"] as? [[String: Any]] ?? []).compactMap { try? MeshJSON.canonical($0) })
     }
 }
 
@@ -152,13 +221,16 @@ nonisolated enum MeshKeyMode: Equatable, Sendable {
     }
 }
 
-/// What a session's hello says about the device's copy of the signed policy (C46 "After joining").
+/// What a session's hello says about the device's copy of the signed policy (C46 "After joining"),
+/// ranking the two by (admin epoch, version) (MESH-ISSUE.23).
 nonisolated enum MeshPolicyNotice: Equatable, Sendable {
-    /// The computer holds version `theirs`, newer than this device's `ours`. Revocations since
-    /// `ours` aren't applied here: a computer revoked since then still passes this device's check.
-    case newer(ours: Int64, theirs: Int64)
+    /// The computer holds `theirs`, newer than this device's `ours`. Revocations since `ours` aren't
+    /// applied here: a computer revoked since then still passes this device's check.
+    case newer(ours: MeshPolicyRank, theirs: MeshPolicyRank)
+    /// The computer served its newer policy and it failed this device's C19 check.
+    case refused(ours: MeshPolicyRank, theirs: MeshPolicyRank, reason: String)
 
-    init?(ours: Int64, theirs: Int64) {
+    init?(ours: MeshPolicyRank, theirs: MeshPolicyRank) {
         guard theirs > ours else { return nil }
         self = .newer(ours: ours, theirs: theirs)
     }
@@ -166,8 +238,11 @@ nonisolated enum MeshPolicyNotice: Equatable, Sendable {
     var message: String {
         switch self {
         case let .newer(ours, theirs):
-            "This computer has mesh policy v\(theirs); this device holds v\(ours). Computers revoked since v\(ours) "
-                + "still pass this device's check until it gets the newer policy, which device sessions can't fetch yet."
+            "This computer has mesh policy \(theirs); this device holds \(ours). Computers revoked since then "
+                + "still pass this device's check until it gets the newer policy."
+        case let .refused(ours, theirs, reason):
+            "This computer's mesh policy \(theirs) failed this device's check (\(reason)), so it keeps \(ours). "
+                + "Computers revoked since then still pass this device's check."
         }
     }
 }

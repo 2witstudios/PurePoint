@@ -76,6 +76,11 @@ export const requestInputs: Request[] = [
   { type: 'diff', project_root: '/test' },
   { type: 'reorder_projects', project_roots: ['/b', '/a'] },
   {
+    type: 'project_settings_update',
+    change: { kind: 'last_location', project_id: 'p-a', location: 'm-desk' },
+  },
+  { type: 'project_settings_update', change: { kind: 'order', order: ['p-b', 'p-a'] } },
+  {
     type: 'push_register',
     device: {
       device_id: 'device-0001',
@@ -388,6 +393,11 @@ export const requestOutputs: Request[] = [
   { type: 'logs', agent_id: 'ag-abc', tail: 500 },
   { type: 'diff', project_root: '/test', worktree_id: null, stat: false },
   { type: 'reorder_projects', project_roots: ['/b', '/a'] },
+  {
+    type: 'project_settings_update',
+    change: { kind: 'last_location', project_id: 'p-a', location: 'm-desk' },
+  },
+  { type: 'project_settings_update', change: { kind: 'order', order: ['p-b', 'p-a'] } },
   {
     type: 'push_register',
     device: {

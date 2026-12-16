@@ -6,6 +6,7 @@
 import type { Response } from '../protocol';
 import type { Machine } from './machine.ts';
 import type { MeshRosterMember, MeshStreamMessage } from './meshDeviceCatalog.ts';
+import { type MeshDeviceAccessState, deviceAccessFrom } from './meshDeviceJoin.ts';
 import { type MeshErrorDetail, meshErrorLine } from './meshErrors.ts';
 import { recordMeshRefusal } from './meshRefusals.ts';
 import type { MeshPolicyGrant } from './meshGrants.ts';
@@ -32,6 +33,8 @@ export interface MeshRoster {
   readonly unboundSockets: readonly { readonly memberId: string; readonly error: string }[];
   /** The policy's grants, in policy order (Devices lists each member's, C42). */
   readonly grants: readonly MeshPolicyGrant[];
+  /** Whether phones and tablets can connect here (C45, ruling 26); null from an older daemon. */
+  readonly devices: MeshDeviceAccessState | null;
 }
 
 /**
@@ -44,6 +47,8 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
   return {
     thisMember: response.mesh.member_id,
     policyVersion: policy?.version ?? response.mesh.policy_version,
+    // Read from the raw reply: an older daemon (and the protocol before C45) has no `devices`.
+    devices: deviceAccessFrom('devices' in response ? response.devices : undefined),
     unboundSockets: (response.unbound_machine_sockets ?? []).map((socket) => ({
       memberId: socket.member_id,
       error: socket.error,
@@ -100,17 +105,12 @@ export function mergeMachineLists(
 }
 
 /** What the merge rule needs of a machine. */
-export interface MergeCandidate {
-  readonly id: string;
-  readonly kind?: Machine['kind'];
-  /** The `Health.machine_id` its daemon last answered; null when not known. */
-  readonly daemonMachineId: string | null;
-}
+export type MergeCandidate = Pick<Machine, 'id' | 'kind' | 'memberId'>;
 
 /**
- * SSH machines that are a listed mesh computer (decision R14): their daemon answered with that
- * member's ID. The mesh endpoint is used, so the SSH entry is hidden while the mesh computer is
- * listed; its connection stays until MESH-SSH decides about "trusted SSH".
+ * SSH machines that are a listed mesh computer (decision R14): the registry names that member as
+ * the one the machine is (enrolled with `pu mesh join --ssh`, or its trusted daemon reported it).
+ * The mesh endpoint is used, so the SSH entry is hidden while the mesh computer is listed.
  */
 export function sshMachinesMergedIntoMesh(machines: readonly MergeCandidate[]): Set<string> {
   const mesh = new Set(
@@ -121,8 +121,8 @@ export function sshMachinesMergedIntoMesh(machines: readonly MergeCandidate[]): 
       .filter(
         (machine) =>
           machine.kind !== 'mesh' &&
-          machine.daemonMachineId !== null &&
-          mesh.has(machine.daemonMachineId.toLowerCase()),
+          machine.memberId != null &&
+          mesh.has(machine.memberId.toLowerCase()),
       )
       .map((machine) => machine.id),
   );
@@ -130,8 +130,7 @@ export function sshMachinesMergedIntoMesh(machines: readonly MergeCandidate[]): 
 
 /** What the sidebar's machine selector needs of a machine state. */
 export interface SidebarMachineCandidate {
-  readonly machine: Pick<Machine, 'id' | 'kind'>;
-  readonly daemonMachineId?: string | null;
+  readonly machine: MergeCandidate;
 }
 
 /**
@@ -139,13 +138,7 @@ export interface SidebarMachineCandidate {
  * but an SSH machine merged into a listed mesh computer (R14), which shows once, as that computer.
  */
 export function sidebarMachines<T extends SidebarMachineCandidate>(machines: readonly T[]): T[] {
-  const merged = sshMachinesMergedIntoMesh(
-    machines.map((machine) => ({
-      id: machine.machine.id,
-      ...(machine.machine.kind === undefined ? {} : { kind: machine.machine.kind }),
-      daemonMachineId: machine.daemonMachineId ?? null,
-    })),
-  );
+  const merged = sshMachinesMergedIntoMesh(machines.map((machine) => machine.machine));
   return machines.filter((machine) => !merged.has(machine.machine.id));
 }
 
@@ -158,8 +151,10 @@ export function meshStreamChangesRoster(
   message: MeshStreamMessage,
   listed: ReadonlySet<string>,
 ): boolean {
-  if (message.type === 'pending') return false;
-  return message.type === 'snapshot' || !listed.has(message.member_id);
+  // Only a snapshot or an event names computers; any other frame, known or not, changes none.
+  if (message.type === 'snapshot') return true;
+  if (message.type !== 'event') return false;
+  return !listed.has(message.member_id);
 }
 
 /** The offline state a mesh probe's offline verdict reports (C43): its title is the row's label. */
