@@ -93,6 +93,16 @@ async fn given_a_hub_in_the_policy_should_link_report_presence_and_hand_on_polic
         })
     })
     .await;
+    // Code review 5: the hub lists itself, online at its own addresses, so
+    // it counts as a wake relay like any member.
+    until("the hub in presence", || {
+        a.engine.mesh_link().presence().iter().any(|entry| {
+            entry.member_id == hub.member_id
+                && entry.online
+                && entry.addresses.contains(&hub_address.to_string())
+        })
+    })
+    .await;
     let presence = a.engine.handle_request(Request::MeshPresence).await;
     let Response::MeshPresenceResult {
         hub: named,
@@ -102,9 +112,9 @@ async fn given_a_hub_in_the_policy_should_link_report_presence_and_hand_on_polic
         panic!("{presence:?}")
     };
     assert_eq!(named, hub.member_id);
+    let mine = members.iter().find(|m| m.member_id == a.member_id).unwrap();
     assert!(
-        members[0]
-            .observed
+        mine.observed
             .as_deref()
             .is_some_and(|o| o.starts_with("127.0.0.1:"))
     );

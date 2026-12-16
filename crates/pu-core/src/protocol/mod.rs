@@ -132,12 +132,12 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         version: Option<String>,
     },
-    /// Send magic packets for `member`'s published `targets` on this
-    /// computer's own networks (C51). Operation `wake`, granted by name
-    /// only.
+    /// Send magic packets for `member` on this computer's own networks
+    /// (C51), to the targets this computer recorded for it from the hub's
+    /// presence, never ones the caller names. Operation `wake`, granted by
+    /// name only.
     Wake {
         member: String,
-        targets: Vec<crate::mesh::wake::WakeTarget>,
     },
     Health,
     /// Negotiate the authenticated daemon account's durable Home workspace.

@@ -267,10 +267,7 @@ fn grouped_samples() -> Vec<(serde_json::Value, &'static str)> {
         // C51: an admin looks after a computer from another.
         (json!({"type": "daemon_restart"}), "daemon_restart"),
         (json!({"type": "daemon_update"}), "daemon_update"),
-        (
-            json!({"type": "wake", "member": "m-x", "targets": []}),
-            "wake",
-        ),
+        (json!({"type": "wake", "member": "m-x"}), "wake"),
     ]
 }
 

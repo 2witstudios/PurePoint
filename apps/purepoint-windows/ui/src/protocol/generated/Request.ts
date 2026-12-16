@@ -21,7 +21,6 @@ import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TriggerActionPayload } from './TriggerActionPayload';
-import type { WakeTarget } from './WakeTarget';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 
@@ -82,7 +81,7 @@ export type Request =
   | { type: 'push_test'; device_id: string }
   | { type: 'daemon_restart' }
   | { type: 'daemon_update'; version?: string | null }
-  | { type: 'wake'; member: string; targets: Array<WakeTarget> }
+  | { type: 'wake'; member: string }
   | { type: 'health' }
   | { type: 'open_machine_home' }
   | { type: 'spawn_machine_home'; scope: string; request_id: string; launch: Request }

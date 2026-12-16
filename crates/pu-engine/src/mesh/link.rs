@@ -720,6 +720,28 @@ fn own_addresses(engine: &Engine) -> Vec<String> {
     addresses
 }
 
+/// The hub's own presence entry, refreshed while members are linked, and
+/// its wake targets in its own book: the hub is a wake relay and can be
+/// woken like any member (C51, code review 5).
+fn hub_self(engine: &Engine, links: &HubLinks) {
+    let Ok(identity) = engine.mesh_identity() else {
+        return;
+    };
+    let now = super::unix_now();
+    let wake = super::wake::own_targets();
+    engine
+        .mesh_wake()
+        .record(&identity.me.member_id, &wake, now);
+    links.set_own(PresenceEntry {
+        member_id: identity.me.member_id,
+        online: true,
+        addresses: own_addresses(engine),
+        observed: None,
+        last_seen: now,
+        wake,
+    });
+}
+
 /// A member's answer to one control line from the hub.
 pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Option<Control> {
     match control {
@@ -965,6 +987,9 @@ struct HubLink {
 pub struct HubLinks {
     links: std::sync::Mutex<std::collections::HashMap<String, HubLink>>,
     generation: std::sync::atomic::AtomicU64,
+    /// The hub's own entry: online, its addresses and where to wake it, so
+    /// members see it as a wake relay (C51, code review 5).
+    own: std::sync::Mutex<Option<PresenceEntry>>,
 }
 
 /// At most this many members are linked at once (C37).
@@ -989,8 +1014,31 @@ impl HubLinks {
                 wake: link.wake.clone(),
             })
             .collect();
+        if let Some(own) = self.own.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            && !members.iter().any(|m| m.member_id == own.member_id)
+        {
+            members.push(own);
+        }
         members.sort_by(|a, b| a.member_id.cmp(&b.member_id));
         members
+    }
+
+    /// Set the hub's own entry, telling every member when it changed (its
+    /// `last_seen` alone is no change).
+    fn set_own(&self, entry: PresenceEntry) {
+        let changed = {
+            let mut own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+            let same = own.as_ref().is_some_and(|old| {
+                old.member_id == entry.member_id
+                    && old.addresses == entry.addresses
+                    && old.wake == entry.wake
+            });
+            *own = Some(entry);
+            !same
+        };
+        if changed {
+            self.broadcast_presence();
+        }
     }
 
     /// The sender and generation of `member_id`'s link, for a splice. The
@@ -1024,6 +1072,7 @@ impl HubLinks {
 
     /// Close every link (hub off, leave).
     pub fn close_all(&self) {
+        *self.own.lock().unwrap_or_else(|e| e.into_inner()) = None;
         for (_, link) in self.lock().drain() {
             link.close.send_replace(true);
         }
@@ -1208,6 +1257,7 @@ async fn serve_hub_control(
     else {
         return;
     };
+    hub_self(&engine, links);
     let member = cert.member_id.clone();
     engine.mesh_audit(format!(
         "session=- event=link peer={} address={} alpn=pu-hub/1 outcome=ok",
@@ -1311,6 +1361,7 @@ async fn serve_hub_control(
                 if engine.admit_peer(&cert).is_err() {
                     break;
                 }
+                hub_self(&engine, links);
             }
         }
     }

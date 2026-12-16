@@ -56,7 +56,6 @@ async fn given_a_wake_outside_a_mesh_should_refuse_it() {
             &Principal::Local,
             Request::Wake {
                 member: "m-x".into(),
-                targets: Vec::new(),
             },
         )
         .await;
@@ -84,4 +83,29 @@ fn given_an_update_should_fetch_the_installer_of_a_release_tag() {
         "{running}"
     );
     assert!(!running.contains("/main/"), "{running}");
+}
+
+/// Code review 3: the update fails when the download does, or when the
+/// installer does, and succeeds only when both do.
+#[cfg(unix)]
+#[test]
+fn given_a_failed_installer_download_should_fail_the_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |url: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", &super::installer_script(false, url)])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let ok = dir.path().join("ok.sh");
+    std::fs::write(&ok, "exit 0\n").unwrap();
+    let failing = dir.path().join("failing.sh");
+    std::fs::write(&failing, "exit 3\n").unwrap();
+    let missing = dir.path().join("missing.sh");
+    let url = |path: &std::path::Path| format!("file://{}", path.display());
+    assert!(run(&url(&ok)), "a good installer should succeed");
+    assert!(!run(&url(&missing)), "a failed download should fail");
+    assert!(!run(&url(&failing)), "a failed installer should fail");
 }

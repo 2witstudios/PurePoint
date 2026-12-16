@@ -888,25 +888,32 @@ fn given_a_signer_outside_the_admin_set_should_refuse_its_policy() {
     assert!(error.to_string().contains("roster's admins"), "{error}");
 }
 
-/// A new admin epoch orders above any version of the old one and may drop
-/// what the old epoch revoked; an older epoch is a rollback.
+/// A new admin epoch orders above any version of the old one but keeps
+/// every revocation the old one has (code review 2: a recovery-key change
+/// from a stale copy can't readmit a revoked member); an older epoch is a
+/// rollback.
 #[test]
 fn given_a_new_admin_epoch_should_supersede_the_old_one() {
     let mesh = signer();
     let mut old = mesh.policy();
     old.version = 50;
     old.revoked.push(Revoked {
-        id: Some("m-two".into()),
+        id: Some("m-revoked".into()),
         cert_serial: None,
         at: 1,
-        reason: "a removed admin's".into(),
+        reason: "lost".into(),
     });
     let mut set = mesh.admins.unverified().unwrap();
     set.epoch = 2;
     let admins = set.sign(mesh.root.recovery().unwrap()).unwrap();
     let mut next = mesh.policy();
-    next.version = 3;
     next.set_admins(&set);
+    let stale = next.sign(mesh.key.as_ref(), &admins).unwrap();
+    let error = stale
+        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&old))
+        .unwrap_err();
+    assert!(error.to_string().contains("drops a revocation"), "{error}");
+    next.revoked = old.revoked.clone();
     let envelope = next.sign(mesh.key.as_ref(), &admins).unwrap();
     assert_eq!(
         envelope

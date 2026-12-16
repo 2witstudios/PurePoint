@@ -143,7 +143,15 @@
       "attach_file"
     ]
   },
-  "groupOps": ["projects", "machine_home", "push_register", "mesh_join"],
+  "groupOps": [
+    "projects",
+    "machine_home",
+    "push_register",
+    "mesh_join",
+    "daemon_restart",
+    "daemon_update",
+    "wake"
+  ],
   "actions": [
     {
       "id": "spawnAgent",

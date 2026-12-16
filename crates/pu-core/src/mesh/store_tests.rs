@@ -699,6 +699,26 @@ mod windows_dacl {
         member.store.join(&bundle, &member.spki, now()).unwrap();
         assert_private(member.store.dir(), "after join");
     }
+
+    /// Code review 6: the root key is sealed machine-scoped (DPAPI blob
+    /// flag `CRYPTPROTECT_LOCAL_MACHINE`, which an S4U boot task can open)
+    /// in a file only the user and SYSTEM can open, and still issues.
+    #[test]
+    fn given_a_created_mesh_should_seal_the_root_key_machine_scoped_in_a_private_file() {
+        let admin = computer();
+        let member = computer();
+        admin.store.create("admin", Some("home"), now()).unwrap();
+        let key = admin.store.dir().join("root.key");
+        assert_private(&key, "root.key");
+        let sealed = std::fs::read(&key).unwrap();
+        // dwVersion, guidProvider, dwMasterKeyVersion, guidMasterKey, dwFlags.
+        let flags = u32::from_le_bytes(sealed[40..44].try_into().unwrap());
+        assert_ne!(flags & 0x4, 0, "not machine-scoped: flags {flags:#x}");
+        admin
+            .store
+            .sign_join(&member.request("member"), now())
+            .unwrap();
+    }
 }
 
 /// MESH-ISSUE.46: every peer request writes an audit line, so a line never

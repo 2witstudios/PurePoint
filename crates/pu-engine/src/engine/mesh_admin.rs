@@ -119,7 +119,7 @@ impl Engine {
                 Response::Ok
             }
             Request::DaemonUpdate { version } => self.start_update(principal, version),
-            Request::Wake { member, targets } => self.send_wake(&member, &targets).await,
+            Request::Wake { member } => self.send_wake(&member).await,
             other => error(
                 "INVALID_ARGUMENT",
                 format!("not a mesh admin request: {other:?}"),
@@ -237,7 +237,6 @@ impl Engine {
         let me = self.mesh_me();
         let request = Request::Wake {
             member: member_id.clone(),
-            targets: published.targets.clone(),
         };
         let relays: Vec<String> = match via {
             Some(via) => match self.resolve_member(via) {
@@ -312,8 +311,10 @@ impl Engine {
     }
 
     /// The relay's side of a wake: `member` must be on the roster and not
-    /// revoked; the packets go out only on this computer's own networks.
-    async fn send_wake(&self, member: &str, targets: &[WakeTarget]) -> Response {
+    /// revoked, and the packets go only to the targets this computer
+    /// recorded for it from the hub (code review 4: a caller can't aim them
+    /// at other machines), only on this computer's own networks.
+    async fn send_wake(&self, member: &str) -> Response {
         let Some(policy) = self.mesh_policy() else {
             return error(
                 crate::engine_state::codes::NOT_IN_MESH,
@@ -329,7 +330,13 @@ impl Engine {
                 format!("{member} is revoked"),
             );
         }
-        let targets = targets.to_vec();
+        let Some(published) = self.mesh_wake.get(&entry.id) else {
+            return error(
+                NO_WAKE_ADDRESS,
+                format!("this computer has no wake address recorded for {member}"),
+            );
+        };
+        let targets = published.targets;
         let sent = tokio::task::spawn_blocking(move || crate::mesh::wake::send(&targets)).await;
         match sent {
             Ok(Ok(count)) => {
@@ -424,14 +431,14 @@ fn update_command(version: Option<&str>) -> Result<tokio::process::Command, Stri
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            &format!("irm {} | iex", installer_url("install.ps1", version)),
+            &installer_script(true, &installer_url("install.ps1", version)),
         ]);
         command
     } else {
         let mut command = tokio::process::Command::new("sh");
         command.args([
             "-c",
-            &format!("curl -fsSL {} | sh", installer_url("install.sh", version)),
+            &installer_script(false, &installer_url("install.sh", version)),
         ]);
         command
     };
@@ -441,6 +448,25 @@ fn update_command(version: Option<&str>) -> Result<tokio::process::Command, Stri
         None => command.env_remove("PU_VERSION"),
     };
     Ok(command)
+}
+
+/// The shell script that downloads the installer at `url` to a file and
+/// then runs it, failing (nonzero exit) if either step fails (code review
+/// 3): a piped `curl | sh` reports the shell's status, so a failed download
+/// read as success and restarted the daemon on the old binary.
+fn installer_script(windows: bool, url: &str) -> String {
+    if windows {
+        format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $f = Join-Path ([IO.Path]::GetTempPath()) ('pu-install-' + [guid]::NewGuid() + '.ps1'); \
+             try {{ Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile $f; & $f; if (-not $?) {{ exit 1 }} }} \
+             finally {{ Remove-Item -Force -ErrorAction SilentlyContinue $f }}"
+        )
+    } else {
+        format!(
+            "set -eu; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; curl -fsSL '{url}' -o \"$f\"; sh \"$f\""
+        )
+    }
 }
 
 #[cfg(test)]

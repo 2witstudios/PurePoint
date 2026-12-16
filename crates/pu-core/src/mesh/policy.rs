@@ -611,11 +611,11 @@ impl Envelope {
     }
 
     /// [`Self::verify`], newer than `cached` by [`Rank`] (a rollback is
-    /// refused). A newer epoch starts at most at [`MAX_VERSION_STEP`];
-    /// within an epoch the version rises by at most that, the admin set is
-    /// the cached one, and every revocation `cached` has stays: revocations
-    /// only grow, so a policy an admin signed from a stale copy cannot undo
-    /// one.
+    /// refused), keeping every revocation `cached` has, in any epoch:
+    /// revocations only grow, so a policy signed from a stale copy cannot
+    /// undo one. A newer epoch starts at most at [`MAX_VERSION_STEP`];
+    /// within an epoch the version rises by at most that and the admin set
+    /// is the cached one.
     pub fn verify_newer(
         &self,
         root_der: &[u8],
@@ -631,6 +631,14 @@ impl Envelope {
                 "admin set {} is older than {}: rollback refused",
                 policy.admin_epoch, cached.admin_epoch
             )));
+        }
+        // Revocations only grow, across epochs too: a new admin set may drop
+        // admins, never a revocation, so a recovery-key change made from a
+        // stale copy can't readmit a revoked member.
+        if !cached.revoked.iter().all(|r| policy.revoked.contains(r)) {
+            return Err(MeshError::Policy(
+                "this policy drops a revocation: pull the newest policy first".into(),
+            ));
         }
         if policy.admin_epoch > cached.admin_epoch {
             if policy.version > MAX_VERSION_STEP {
@@ -668,11 +676,6 @@ impl Envelope {
                 "admin set {} differs from the one this computer holds: pull the newest policy first",
                 policy.admin_epoch
             )));
-        }
-        if !cached.revoked.iter().all(|r| policy.revoked.contains(r)) {
-            return Err(MeshError::Policy(
-                "this policy drops a revocation: pull the newest policy first".into(),
-            ));
         }
         Ok(policy)
     }

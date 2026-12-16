@@ -115,7 +115,10 @@ nonisolated enum MeshGrants {
     }
 
     /// The operations that act on the whole computer: never limited to projects (ruling 11).
-    static let groupOps = ["projects", "machine_home", "push_register", "mesh_join"]
+    static let groupOps = [
+        "projects", "machine_home", "push_register", "mesh_join",
+        "daemon_restart", "daemon_update", "wake",
+    ]
 
     private static let view = [
         "status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health", "subscribe_projects",

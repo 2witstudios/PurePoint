@@ -2,7 +2,8 @@
 //! (`root.pem`), its member certificate (`member.pem`), the applied policy
 //! (`policy.json`, which also names the mesh), local restrictions
 //! (`local.json`) and, on an admin, the root key (`root.key`: 0600 PKCS#8,
-//! DPAPI-protected on Windows), which only issues member certificates.
+//! machine-scoped DPAPI in an owner-only file on Windows), which only
+//! issues member certificates.
 //! Policies are signed with this computer's machine key, given to the store
 //! with [`MeshStore::with_key`], under the admin set in the current policy
 //! (MESH-ISSUE.23). Every write is atomic. Audit lines go to `audit.log` and
@@ -1189,8 +1190,16 @@ pub fn spki_of(cert_der: &[u8]) -> Result<Vec<u8>, MeshError> {
         .map_err(|e| MeshError::Certificate(e.to_string()))
 }
 
-/// The root key at rest: DPAPI (CurrentUser) on Windows, the PKCS#8 bytes
-/// in a 0600 file elsewhere (MESH-ISSUE.16 wraps it with the machine key).
+/// The root key at rest: machine-scoped DPAPI in an owner-only (protected
+/// DACL) file on Windows, the PKCS#8 bytes in a 0600 file elsewhere
+/// (MESH-ISSUE.16 wraps it with the machine key).
+///
+/// Code review 6: the headless hub runs as an S4U boot task, which has no
+/// password and so can't open the user's DPAPI master key: a CurrentUser
+/// seal left the boot-started hub unable to approve joins. The machine
+/// scope opens under S4U; the file's DACL (the user and SYSTEM only) is
+/// what keeps other accounts out (the user and SYSTEM; Administrators may
+/// read, as they could anyway), as the 0600 mode does elsewhere.
 #[cfg(not(windows))]
 fn seal(pkcs8: &[u8]) -> Result<Vec<u8>, MeshError> {
     Ok(pkcs8.to_vec())
@@ -1216,7 +1225,8 @@ mod dpapi {
     use std::io;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN,
+        CryptProtectData, CryptUnprotectData,
     };
 
     fn run(
@@ -1248,7 +1258,7 @@ mod dpapi {
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
+                CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN,
                 output,
             )
         })

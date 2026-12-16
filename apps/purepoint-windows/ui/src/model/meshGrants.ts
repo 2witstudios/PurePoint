@@ -92,6 +92,9 @@ export const MESH_GROUP_OPS: readonly string[] = [
   'machine_home',
   'push_register',
   'mesh_join',
+  'daemon_restart',
+  'daemon_update',
+  'wake',
 ];
 
 const PRESET_TITLES: Readonly<Record<MeshPreset, string>> = {
