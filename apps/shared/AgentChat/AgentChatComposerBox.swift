@@ -813,7 +813,9 @@ struct AgentChatComposerChips: View, Equatable {
 
     var body: some View {
         let _ = ChatPerf.event("composer.chips.body")
-        Group {
+        // An HStack, not a Group: the caller wraps this view in `.equatable()`, and an
+        // EquatableView lays a multi-view body out as an implicit VStack.
+        HStack(spacing: 6) {
             if state.showsMode {
                 let label = AgentChatComposerGating.label(current: state.currentMode, options: state.modes)
                     ?? state.modes.first?.label ?? ""
