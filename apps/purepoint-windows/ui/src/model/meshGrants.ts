@@ -96,8 +96,8 @@ export const MESH_GROUP_OPS: readonly string[] = [
   'projects',
   'machine_home',
   'push_register',
-  'point_guard',
   'mesh_join',
+  'point_guard',
 ];
 
 const PRESET_TITLES: Readonly<Record<MeshPreset, string>> = {

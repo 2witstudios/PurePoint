@@ -85,8 +85,8 @@ pub const GROUP_OPS: &[&str] = &[
     OP_PROJECTS,
     OP_MACHINE_HOME,
     OP_PUSH_REGISTER,
-    OP_POINT_GUARD,
     OP_MESH_JOIN,
+    OP_POINT_GUARD,
 ];
 
 /// The presets an admin grants from Devices (C42): each expands into named
