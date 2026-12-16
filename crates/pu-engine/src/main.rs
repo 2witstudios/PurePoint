@@ -360,14 +360,14 @@ fn restart(exe: Option<&std::path::Path>, args: &[String]) -> ! {
             std::process::exit(pu_core::paths::RESTART_EXIT_CODE);
         }
         use std::os::windows::process::CommandExt as _;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        let started = std::process::Command::new(&exe)
+        use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+        // The replacement outlives this process and has no console.
+        let started = pu_core::process::command(&exe)
             .args(&rest)
             .arg("--after-pid")
             .arg(std::process::id().to_string())
             .stdin(std::process::Stdio::null())
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+            .creation_flags(DETACHED_PROCESS | pu_core::process::HELPER_CREATION_FLAGS)
             .spawn();
         if let Err(error) = started {
             eprintln!("pu-engine: restart failed: {error}");
