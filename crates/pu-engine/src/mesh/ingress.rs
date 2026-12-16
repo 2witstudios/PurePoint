@@ -17,7 +17,6 @@ use pu_core::protocol::Response;
 
 use crate::engine::Engine;
 use crate::ipc_server::{IpcServer, PeerExchange};
-use crate::mesh::Roster;
 use crate::mesh::sessions::InFlight;
 use crate::principal::{NOT_GRANTED, Principal, operation_name};
 
@@ -83,12 +82,6 @@ impl Ingress {
             policy: self.engine.mesh_policy_version(),
             outcome: &outcome(exchange.response.as_deref()),
             ms,
-            // The roster in force now, not at the session's admission
-            // (review #9).
-            roster: match &self.principal {
-                Principal::Peer(peer) => self.engine.roster_of(&peer.cert),
-                Principal::Local => Roster::Present,
-            },
             // A shell outside any project names where it starts (Rev 2.8
             // ruling 2).
             cwd: match &exchange.request {
@@ -117,14 +110,12 @@ pub(crate) struct RequestAudit<'a> {
     pub policy: Option<u64>,
     pub outcome: &'a str,
     pub ms: u128,
-    pub roster: Roster,
     /// A `SpawnShell`'s working directory.
     pub cwd: Option<&'a str>,
 }
 
 /// `peer=<member> session=<id> op=<op> project=<p-…|-> agent=<ag-…|->
-/// policy=<version|-> outcome=<…> ms=<n>`, plus `roster=absent` for a peer
-/// the roster in force does not list (A5). The log adds the time.
+/// policy=<version|-> outcome=<…> ms=<n>`. The log adds the time.
 /// Every field is escaped ([`field`]), so nothing a peer sends can end a
 /// line or forge another field.
 pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {
@@ -141,9 +132,6 @@ pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {
         field(audit.outcome),
         audit.ms
     );
-    if audit.roster == Roster::Absent {
-        line.push_str(" roster=absent");
-    }
     if let Some(cwd) = audit.cwd {
         line.push_str(" cwd=");
         line.push_str(&field(cwd));
@@ -257,7 +245,6 @@ mod tests {
             policy: None,
             outcome: "ok\\\u{2028}",
             ms: 4,
-            roster: Roster::Present,
         };
         let line = request_line(&audit);
         assert_eq!(
@@ -275,30 +262,5 @@ mod tests {
             assert!(!valid_agent_id(bad), "{bad:?}");
         }
         assert!(!valid_agent_id(&format!("ag-{}", "a".repeat(65))));
-    }
-
-    #[test]
-    fn given_a_peer_absent_from_the_roster_should_mark_the_line() {
-        let audit = RequestAudit {
-            cwd: None,
-            peer: "m-b",
-            session: 7,
-            op: "status",
-            project: "-",
-            agent: "-",
-            policy: Some(3),
-            outcome: "ok",
-            ms: 4,
-            roster: Roster::Absent,
-        };
-        assert_eq!(
-            request_line(&audit),
-            "peer=m-b session=7 op=status project=- agent=- policy=3 outcome=ok ms=4 roster=absent"
-        );
-        let listed = RequestAudit {
-            roster: Roster::Present,
-            ..audit
-        };
-        assert!(!request_line(&listed).contains("roster"));
     }
 }

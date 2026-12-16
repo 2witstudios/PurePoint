@@ -57,7 +57,7 @@ fn invited(computer: &MeshComputer, token: &str) {
 #[tokio::test]
 async fn given_a_token_should_be_spent_on_its_first_use_even_when_the_proof_fails() {
     let a = MeshComputer::create();
-    let key = TestKey::new();
+    let key = TestKey::generate();
     invited(&a, "tok");
 
     assert_eq!(reason(&a, Some("nope"), &device(&key)), Some(Reason::Token));
@@ -67,7 +67,7 @@ async fn given_a_token_should_be_spent_on_its_first_use_even_when_the_proof_fail
     );
 
     let mut forged = device(&key);
-    forged.sig = device(&TestKey::new()).sig;
+    forged.sig = device(&TestKey::generate()).sig;
     assert_eq!(reason(&a, Some("tok"), &forged), Some(Reason::Proof));
     assert!(!a.engine.mesh_enrolment().invite_live(now()));
     assert_eq!(
@@ -80,7 +80,7 @@ async fn given_a_token_should_be_spent_on_its_first_use_even_when_the_proof_fail
 #[tokio::test]
 async fn given_an_expired_or_replaced_invite_should_refuse_its_token() {
     let a = MeshComputer::create();
-    let key = TestKey::new();
+    let key = TestKey::generate();
     let enrolment = a.engine.mesh_enrolment();
     enrolment.set_invite("old", now() - 1);
     assert!(!enrolment.invite_live(now()));
@@ -95,7 +95,7 @@ async fn given_an_expired_or_replaced_invite_should_refuse_its_token() {
 #[tokio::test]
 async fn given_each_failed_check_should_refuse_with_its_reason() {
     let a = MeshComputer::create();
-    let key = TestKey::new();
+    let key = TestKey::generate();
     let check = |request: &SignedJoinRequest| {
         invited(&a, "tok");
         reason(&a, Some("tok"), request)
@@ -115,23 +115,23 @@ async fn given_each_failed_check_should_refuse_with_its_reason() {
     assert_eq!(check(&computer), Some(Reason::Kind));
 
     // In the roster already, then revoked.
-    let member = TestKey::new();
+    let member = TestKey::generate();
     a.store
         .approve_device(&device(&member), Vec::new(), now())
         .unwrap();
     a.engine.invalidate_mesh_edge();
     assert_eq!(check(&device(&member)), Some(Reason::Member));
     a.store
-        .revoke(&device(&member).request.member_id, "lost", now())
+        .revoke(&device(&member).request.member_id, "lost", None, now())
         .unwrap();
     a.engine.invalidate_mesh_edge();
     assert_eq!(check(&device(&member)), Some(Reason::Revoked));
 
     // A full queue.
     for _ in 0..PENDING_MAX {
-        assert_eq!(check(&device(&TestKey::new())), None);
+        assert_eq!(check(&device(&TestKey::generate())), None);
     }
-    assert_eq!(check(&device(&TestKey::new())), Some(Reason::Full));
+    assert_eq!(check(&device(&TestKey::generate())), Some(Reason::Full));
 }
 
 /// Ruling 22: a redial carries no token and reaches only the entry holding
@@ -139,7 +139,7 @@ async fn given_each_failed_check_should_refuse_with_its_reason() {
 #[tokio::test]
 async fn given_a_redial_should_match_only_the_request_it_holds() {
     let a = MeshComputer::create();
-    let key = TestKey::new();
+    let key = TestKey::generate();
     let request = device(&key);
     assert_eq!(
         reason(&a, None, &request),
@@ -237,7 +237,7 @@ async fn next(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ToDevice>) -> ToDevi
 #[tokio::test]
 async fn given_an_approval_should_answer_the_waiting_device_and_drop_the_entry() {
     let a = MeshComputer::create();
-    let key = TestKey::new();
+    let key = TestKey::generate();
     let request = device(&key);
     let member = request.request.member_id.clone();
     invited(&a, "tok");
@@ -308,7 +308,7 @@ async fn given_an_approval_should_answer_the_waiting_device_and_drop_the_entry()
 #[tokio::test]
 async fn given_an_unconfirmed_approval_should_answer_the_redial_again() {
     let a = MeshComputer::create();
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     invited(&a, "tok");
     assert_eq!(reason(&a, Some("tok"), &request), None);
@@ -340,7 +340,7 @@ async fn given_an_unconfirmed_approval_should_answer_the_redial_again() {
 #[tokio::test]
 async fn given_a_long_poll_should_hold_no_slot_and_give_way_to_a_newer_session() {
     let a = MeshComputer::create();
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     invited(&a, "tok");
     let enrolment = a.engine.mesh_enrolment();
     let slot = enrolment.admit("source").unwrap();
@@ -366,7 +366,7 @@ async fn given_a_long_poll_should_hold_no_slot_and_give_way_to_a_newer_session()
 #[tokio::test]
 async fn given_a_refusal_should_answer_a_redialled_device() {
     let a = MeshComputer::create();
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     invited(&a, "tok");
     let (mut rx, keep) = session(&a.engine, enroll_line(Some("tok"), &request));
@@ -396,7 +396,7 @@ async fn given_a_refusal_should_answer_a_redialled_device() {
 #[tokio::test]
 async fn given_a_line_that_is_not_an_enrolment_should_refuse_it_as_malformed() {
     let a = MeshComputer::create();
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     invited(&a, "tok");
     // Ruling 27: a redial has no `token` key at all, never `null`.
     let null_token = format!(
@@ -552,7 +552,7 @@ async fn given_a_hostile_hub_should_keep_announcements_bounded_and_holders_fixed
 async fn given_a_b2_request_or_an_extreme_clock_should_refuse_it_at_once() {
     use base64::Engine as _;
     let a = MeshComputer::create();
-    let (tls, se) = (TestKey::new(), TestKey::new());
+    let (tls, se) = (TestKey::generate(), TestKey::generate());
     let mut request =
         MeshJoinRequest::new(MemberKind::Device, "phone", tls.public_key_spki(), now()).unwrap();
     request.member_id =
@@ -569,7 +569,7 @@ async fn given_a_b2_request_or_an_extreme_clock_should_refuse_it_at_once() {
     invited(&a, "tok");
     assert_eq!(reason(&a, Some("tok"), &b2), Some(Reason::Kind));
 
-    let key = TestKey::new();
+    let key = TestKey::generate();
     // The widest a signed request can carry (RFC 8785 integers).
     const MAX: i64 = (1 << 53) - 1;
     for issued_at in [-MAX, MAX] {
@@ -716,7 +716,10 @@ async fn given_the_edge_should_offer_enrolment_only_for_an_invite_or_a_named_red
     // Spent, the invite is gone: a held join keeps `pu-enroll/1` offered
     // for its redial (ruling 22, #578 review 1), but only to one naming
     // its hint (ruling 32).
-    assert_eq!(reason(&a, Some(&token), &device(&TestKey::new())), None);
+    assert_eq!(
+        reason(&a, Some(&token), &device(&TestKey::generate())),
+        None
+    );
     assert!(!a.engine.mesh_enrolment().invite_live(now()));
     refused(None).await;
     let other = pu_core::mesh::invite::redial_hint(&pu_core::mesh::invite::new_token()).unwrap();
@@ -733,7 +736,7 @@ fn given_a_redial_should_reach_only_the_join_its_hint_names() {
     let token = pu_core::mesh::invite::new_token();
     let hint = pu_core::mesh::invite::redial_hint(&token).unwrap();
     invited(&a, &token);
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     assert_eq!(reason(&a, Some(&token), &request), None);
     let held = a
         .store
@@ -813,7 +816,7 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
     assert!(subscription.pending.is_empty());
 
     // Held here through pu-enroll/1.
-    let request = device(&TestKey::new());
+    let request = device(&TestKey::generate());
     let held = request.request.member_id.clone();
     invited(&a, "tok");
     let (mut rx, _device_says, _keep) = talk(&a.engine, enroll_line(Some("tok"), &request), None);
@@ -821,7 +824,7 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
     assert_eq!(heard(&mut subscription).await, vec![held.clone()]);
 
     // Announced by the computer holding it, expiring in a moment.
-    let other = device(&TestKey::new());
+    let other = device(&TestKey::generate());
     let announced = other.request.member_id.clone();
     assert!(
         a.engine
@@ -866,7 +869,7 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
     // A snapshot is read when the subscriber arrives, not trusted from the
     // last list told: a join left on disk (by a daemon before a restart)
     // is in it.
-    let left = device(&TestKey::new());
+    let left = device(&TestKey::generate());
     let canonical =
         String::from_utf8(pu_core::mesh::jcs::canonicalize(&json(&left)).unwrap()).unwrap();
     let entry = pu_core::mesh::store::PendingJoin::new(canonical, &left, &a.member_id, now());
@@ -905,7 +908,10 @@ async fn given_a_hinted_redial_should_get_an_alert_only_when_no_join_matches() {
     let token = pu_core::mesh::invite::new_token();
     let hint = pu_core::mesh::invite::redial_hint(&token).unwrap();
     invited(&a, &token);
-    assert_eq!(reason(&a, Some(&token), &device(&TestKey::new())), None);
+    assert_eq!(
+        reason(&a, Some(&token), &device(&TestKey::generate())),
+        None
+    );
     assert!(!a.engine.mesh_enrolment().invite_live(now()));
     let enrolment = a.engine.mesh_enrolment();
     let alerted = |error: &str| error.contains("NoApplicationProtocol") || error.contains("Alert");

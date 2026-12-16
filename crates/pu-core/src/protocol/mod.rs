@@ -875,12 +875,9 @@ pub enum Request {
     MeshPolicyApply {
         envelope: crate::mesh::policy::Envelope,
     },
-    /// On an admin: add a grant, or mark a member an admin, and re-sign.
+    /// On an admin: add a grant and re-sign.
     MeshGrant {
-        #[serde(default)]
-        grant: Option<crate::mesh::policy::Grant>,
-        #[serde(default)]
-        admin: Option<String>,
+        grant: crate::mesh::policy::Grant,
     },
     /// On an admin: re-sign without the grants from `from` to `to`: with
     /// `ops` only those ops; without `projects` from every grant, with
@@ -905,22 +902,20 @@ pub enum Request {
         member: String,
         #[serde(default)]
         reason: Option<String>,
+        /// The paper recovery key: revoking an admin takes it
+        /// (`RECOVERY_KEY_NEEDED` without it; MESH-ISSUE.23).
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        recovery_key: Option<String>,
     },
-    /// Take the mesh root (PKCS#8, base64), which must match the pin.
-    MeshAdminImport {
-        root_key_b64: String,
-    },
-    /// Take the mesh root from its paper recovery key; this computer becomes
-    /// an admin.
+    /// Take the mesh root and recovery key from the paper key; this computer
+    /// keeps the root and joins the admin set (MESH-ISSUE.23).
     MeshRecover {
         recovery_key: String,
     },
     /// The signed policy in force here, as an envelope to distribute
     /// (answered by `MeshPolicyResult`).
     MeshPolicyGet,
-    /// On an admin: the mesh root (PKCS#8, base64) for `pu mesh admin add`
-    /// to hand a member over SSH (answered by `MeshRootKey`).
-    MeshAdminExport,
     /// Keep an address for a member (its ID or roster name) to dial:
     /// `host` or `host:port` (default port 47950). A local hint, never a
     /// trust anchor (C23). Answered by `MeshPeersResult`.
@@ -1851,10 +1846,6 @@ pub enum Response {
         bundle: crate::mesh::join::JoinBundle,
         member_id: String,
         name: String,
-    },
-    /// The mesh root, for a second admin (never logged).
-    MeshRootKey {
-        root_key_b64: String,
     },
     /// The policy now in force here, and the members it newly revoked.
     MeshPolicyResult {

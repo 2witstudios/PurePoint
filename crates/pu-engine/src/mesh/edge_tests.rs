@@ -34,7 +34,7 @@ impl Mesh {
     }
 
     fn member(&self) -> Credentials {
-        let key = TestKey::new();
+        let key = TestKey::generate();
         let spki = key.public_key_spki().to_vec();
         Credentials {
             cert_der: self.root.issue(MemberKind::Computer, &spki).unwrap(),

@@ -1,12 +1,21 @@
 //! The signed mesh policy, `grants.json` (C19), and local narrowing.
 //!
-//! An envelope `{format: 1, alg: "ES256", policy, sig}` carries the policy
-//! and the root's signature over its RFC 8785 canonical bytes. A computer
-//! applies a policy only if the signature verifies against the pinned root,
-//! it names the pinned mesh, its version is above the cached one (a
-//! rollback is refused), and it keeps every revocation the cached one had (a
-//! policy signed from a stale copy cannot undo one). `local.json` (unsigned)
-//! can only take grants away.
+//! An envelope `{format: 2, alg: "ES256", policy, signer, sig, admins}`
+//! carries the policy, an admin computer's signature over its RFC 8785
+//! canonical bytes with its machine key, and the admin set that names that
+//! key (MESH-ISSUE.23). The admin set `{mesh_id, epoch, admins}` is signed by
+//! the recovery key the pinned root certificate names, which exists only on
+//! paper: adding or removing an admin takes the paper key, so a removed
+//! admin's copy of the root key signs nothing anyone accepts.
+//!
+//! A computer applies a policy only if the admin set verifies against the
+//! pinned root, the signer is in it, the policy's `admin_epoch` is the set's,
+//! the roster's admins are exactly the set's, and it names the pinned mesh.
+//! Policies are ordered by (admin epoch, version): a rollback is refused, and
+//! within an epoch every revocation the cached one had must be kept (a
+//! policy signed from a stale copy cannot undo one). A new epoch starts from
+//! the recovery key's holder, so it may drop what a removed admin added.
+//! `local.json` (unsigned) can only take grants away.
 
 use base64::Engine as _;
 use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
@@ -14,10 +23,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::jcs;
-use super::root::{MemberCert, MemberKind, MeshError, MeshRoot};
-use crate::identity::p256_point;
+use super::root::{MemberCert, MemberKind, MeshError, RecoveryKey, member_id_from_spki};
+use crate::identity::{MachineIdentity, p256_point};
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 pub const ALG: &str = "ES256";
 
 /// What every computer may do on every other: read-only metadata and
@@ -192,8 +201,113 @@ pub struct Envelope {
     pub format: u32,
     pub alg: String,
     pub policy: Value,
-    /// Base64 of the root's ASN.1 DER ECDSA signature.
+    /// The admin computer whose machine key signed the policy.
+    pub signer: String,
+    /// Base64 of the signer's ASN.1 DER ECDSA signature.
     pub sig: String,
+    /// The admin set in force, signed by the recovery key.
+    pub admins: SignedAdminSet,
+}
+
+/// The computers whose machine keys may sign policies (MESH-ISSUE.23).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AdminSet {
+    pub mesh_id: String,
+    /// Raised by every change of the set.
+    pub epoch: u64,
+    pub admins: Vec<AdminKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AdminKey {
+    /// The admin computer's member ID, derived from `spki`.
+    pub id: String,
+    /// Base64 of its machine key's SubjectPublicKeyInfo, DER.
+    pub spki: String,
+}
+
+/// An [`AdminSet`] and the recovery key's signature over its canonical
+/// bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SignedAdminSet {
+    pub set: Value,
+    /// Base64 of the recovery key's ASN.1 DER ECDSA signature.
+    pub sig: String,
+}
+
+impl AdminKey {
+    /// The admin entry for a computer's machine key.
+    pub fn of(spki: &[u8]) -> Self {
+        Self {
+            id: member_id_from_spki(MemberKind::Computer, spki),
+            spki: base64::engine::general_purpose::STANDARD.encode(spki),
+        }
+    }
+
+    fn spki_der(&self) -> Option<Vec<u8>> {
+        base64::engine::general_purpose::STANDARD
+            .decode(&self.spki)
+            .ok()
+            .filter(|spki| p256_point(spki).is_some())
+            .filter(|spki| member_id_from_spki(MemberKind::Computer, spki) == self.id)
+    }
+}
+
+impl AdminSet {
+    pub fn contains(&self, member_id: &str) -> bool {
+        self.admins.iter().any(|admin| admin.id == member_id)
+    }
+
+    /// Sign with the recovery key.
+    pub fn sign(&self, recovery: &RecoveryKey) -> Result<SignedAdminSet, MeshError> {
+        if self.admins.is_empty() {
+            return Err(MeshError::Policy("a mesh needs an admin".into()));
+        }
+        let set = serde_json::to_value(self).map_err(policy_error)?;
+        let bytes = jcs::canonicalize(&set).map_err(policy_error)?;
+        Ok(SignedAdminSet {
+            set,
+            sig: base64::engine::general_purpose::STANDARD.encode(recovery.sign(&bytes)?),
+        })
+    }
+}
+
+impl SignedAdminSet {
+    /// The set, if the recovery key `recovery_spki` signed it for `mesh_id`
+    /// and every admin's ID is its key's.
+    pub fn verify(&self, recovery_spki: &[u8], mesh_id: &str) -> Result<AdminSet, MeshError> {
+        verify_es256(recovery_spki, &self.set, &self.sig)
+            .map_err(|_| MeshError::Policy("the admin set's signature does not verify".into()))?;
+        let set: AdminSet = serde_json::from_value(self.set.clone()).map_err(policy_error)?;
+        if set.mesh_id != mesh_id {
+            return Err(MeshError::Policy("the admin set is another mesh's".into()));
+        }
+        if set.admins.is_empty() || set.admins.iter().any(|admin| admin.spki_der().is_none()) {
+            return Err(MeshError::Policy("the admin set is malformed".into()));
+        }
+        Ok(set)
+    }
+
+    /// The set without checking it: only for one this computer verified.
+    pub fn unverified(&self) -> Result<AdminSet, MeshError> {
+        serde_json::from_value(self.set.clone()).map_err(policy_error)
+    }
+}
+
+/// Whether `sig` (base64 ASN.1 DER) by `spki` verifies over `value`'s
+/// canonical bytes.
+fn verify_es256(spki: &[u8], value: &Value, sig: &str) -> Result<(), MeshError> {
+    let point = p256_point(spki).ok_or_else(|| MeshError::Policy("not a P-256 key".into()))?;
+    let bytes = jcs::canonicalize(value).map_err(policy_error)?;
+    let sig = base64::engine::general_purpose::STANDARD
+        .decode(sig)
+        .map_err(policy_error)?;
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+        .verify(&bytes, &sig)
+        .map_err(|_| MeshError::Policy("the signature does not verify".into()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +317,8 @@ pub struct Policy {
     /// The mesh's display name, the same on every member (Rev 2.4.2).
     pub name: String,
     pub version: u64,
+    /// The epoch of the admin set this policy was signed under.
+    pub admin_epoch: u64,
     /// Unix seconds.
     pub issued_at: i64,
     pub hub: Option<String>,
@@ -290,6 +406,7 @@ impl Policy {
             mesh_id: mesh_id.to_string(),
             name: name.to_string(),
             version: 1,
+            admin_epoch: 1,
             issued_at: now,
             hub: None,
             hub_addresses: Vec::new(),
@@ -305,20 +422,44 @@ impl Policy {
         }
     }
 
-    /// Sign with the root into an envelope.
-    pub fn sign(&self, root: &MeshRoot) -> Result<Envelope, MeshError> {
-        if self.mesh_id != root.mesh_id() {
+    /// Sign with an admin computer's machine key under `admins`.
+    pub fn sign(
+        &self,
+        key: &dyn MachineIdentity,
+        admins: &SignedAdminSet,
+    ) -> Result<Envelope, MeshError> {
+        let set = admins.unverified()?;
+        if self.mesh_id != set.mesh_id {
             return Err(MeshError::Policy("the policy names another mesh".into()));
+        }
+        let signer = member_id_from_spki(MemberKind::Computer, key.public_key_spki());
+        if !set.contains(&signer) {
+            return Err(MeshError::Key(
+                "this computer is not a mesh admin: an admin with the recovery key can make it one"
+                    .into(),
+            ));
         }
         let policy = serde_json::to_value(self).map_err(policy_error)?;
         let bytes = jcs::canonicalize(&policy).map_err(policy_error)?;
-        let sig = root.sign(&bytes)?;
+        let sig = key
+            .sign(&bytes)
+            .map_err(|e| MeshError::Key(e.to_string()))?;
         Ok(Envelope {
             format: FORMAT,
             alg: ALG.into(),
             policy,
+            signer,
             sig: base64::engine::general_purpose::STANDARD.encode(sig),
+            admins: admins.clone(),
         })
+    }
+
+    /// Mark exactly the admin set's members as admins in the roster.
+    pub fn set_admins(&mut self, set: &AdminSet) {
+        self.admin_epoch = set.epoch;
+        for member in &mut self.members {
+            member.admin = set.contains(&member.id);
+        }
     }
 
     pub fn member(&self, id: &str) -> Option<&RosterEntry> {
@@ -364,31 +505,50 @@ impl Policy {
 }
 
 impl Envelope {
-    /// The policy, if this envelope is well formed and signed by the root
-    /// with SubjectPublicKeyInfo `root_spki` for `mesh_id`. Fails closed on
-    /// an unknown format or algorithm.
-    pub fn verify(&self, root_spki: &[u8], mesh_id: &str) -> Result<Policy, MeshError> {
+    /// The policy, if this envelope is well formed, its admin set is
+    /// signed by the recovery key the pinned root certificate `root_der`
+    /// names, and its signer is an admin of that set, for `mesh_id`. Fails
+    /// closed on an unknown format or algorithm.
+    pub fn verify(&self, root_der: &[u8], mesh_id: &str) -> Result<Policy, MeshError> {
         if self.format != FORMAT {
             return Err(MeshError::Policy(format!("unknown format {}", self.format)));
         }
         if self.alg != ALG {
             return Err(MeshError::Policy(format!("unknown algorithm {}", self.alg)));
         }
-        let point = p256_point(root_spki)
-            .ok_or_else(|| MeshError::Policy("the pinned root is not a P-256 key".into()))?;
-        let bytes = jcs::canonicalize(&self.policy).map_err(policy_error)?;
-        let sig = base64::engine::general_purpose::STANDARD
-            .decode(&self.sig)
-            .map_err(policy_error)?;
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
-            .verify(&bytes, &sig)
-            .map_err(|_| MeshError::Policy("the signature does not verify".into()))?;
+        let recovery = super::root::recovery_spki(root_der)?;
+        let set = self.admins.verify(&recovery, mesh_id)?;
+        let signer = set
+            .admins
+            .iter()
+            .find(|admin| admin.id == self.signer)
+            .and_then(AdminKey::spki_der)
+            .ok_or_else(|| MeshError::Policy(format!("{} is not an admin", self.signer)))?;
+        verify_es256(&signer, &self.policy, &self.sig)?;
         let policy: Policy = serde_json::from_value(self.policy.clone()).map_err(policy_error)?;
         if policy.mesh_id != mesh_id {
             return Err(MeshError::Policy(format!(
                 "the policy is for {}, not {mesh_id}",
                 policy.mesh_id
             )));
+        }
+        if policy.admin_epoch != set.epoch {
+            return Err(MeshError::Policy(
+                "the policy was signed under another admin set".into(),
+            ));
+        }
+        let roster_admins: std::collections::BTreeSet<&str> = policy
+            .members
+            .iter()
+            .filter(|member| member.admin)
+            .map(|member| member.id.as_str())
+            .collect();
+        let set_admins: std::collections::BTreeSet<&str> =
+            set.admins.iter().map(|admin| admin.id.as_str()).collect();
+        if roster_admins != set_admins {
+            return Err(MeshError::Policy(
+                "the roster's admins are not the admin set's".into(),
+            ));
         }
         Ok(policy)
     }
@@ -398,14 +558,23 @@ impl Envelope {
     /// policy an admin signed from a stale copy cannot undo one.
     pub fn verify_newer(
         &self,
-        root_spki: &[u8],
+        root_der: &[u8],
         mesh_id: &str,
         cached: Option<&Policy>,
     ) -> Result<Policy, MeshError> {
-        let policy = self.verify(root_spki, mesh_id)?;
+        let policy = self.verify(root_der, mesh_id)?;
         let Some(cached) = cached else {
             return Ok(policy);
         };
+        if policy.admin_epoch < cached.admin_epoch {
+            return Err(MeshError::Policy(format!(
+                "admin set {} is older than {}: rollback refused",
+                policy.admin_epoch, cached.admin_epoch
+            )));
+        }
+        if policy.admin_epoch > cached.admin_epoch {
+            return Ok(policy);
+        }
         if policy.version <= cached.version {
             return Err(MeshError::Policy(format!(
                 "version {} is not newer than {}: rollback refused",
@@ -496,13 +665,9 @@ fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
         .member(&peer.member_id)
         .filter(|entry| entry.cert_serial == peer.serial)
     else {
-        // Not in this computer's roster with this certificate (its policy
-        // may be stale): the default reads between computers, nothing more.
-        if computer {
-            for op in DEFAULT_READS {
-                add(op, None);
-            }
-        }
+        // Not in this computer's roster with this certificate: nothing. A
+        // certificate alone admits no one (MESH-ISSUE.23: an admin removed
+        // from the admin set may still hold the root key that issues them).
         return Granted::Ops(ops);
     };
     if entry.admin {

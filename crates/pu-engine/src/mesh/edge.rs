@@ -1085,8 +1085,8 @@ async fn serve_tls<S>(
         .mesh_sessions()
         .ticket(&member)
         .with_all(pre_handshake);
-    let roster = match engine.admit_peer(&cert) {
-        Ok(roster) => roster,
+    match engine.admit_peer(&cert) {
+        Ok(()) => {}
         Err(refusal) => {
             let code = match *refusal {
                 pu_core::protocol::Response::Error { code, .. } => code,
@@ -1108,14 +1108,10 @@ async fn serve_tls<S>(
         }
         if !engine.is_mesh_hub() {
             // Ruling 13 (MESH-ISSUE.48): one policy exchange with a member
-            // in this computer's roster before refusing, never a link (Q1).
-            // A member outside the roster gets none (Q2). The handshake
-            // permit stays held: the exchange is bounded by its deadline.
-            let exchange = if roster == super::Roster::Present {
-                super::link::refuse_with_policy(engine.clone(), tls, cert.clone()).await
-            } else {
-                super::link::Exchange::None
-            };
+            // (in this computer's roster: admitted) before refusing, never a
+            // link (Q1). The handshake permit stays held: the exchange is
+            // bounded by its deadline.
+            let exchange = super::link::refuse_with_policy(engine.clone(), tls, cert.clone()).await;
             audit(
                 "-",
                 &format!(

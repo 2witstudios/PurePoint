@@ -33,6 +33,7 @@ function meshResult(): Response {
       name: 'Home',
       version: 3,
       issued_at: 1,
+      admin_epoch: 1,
       hub: null,
       members: [
         { id: 'm-this', kind: 'computer', name: 'laptop', cert_serial: '1', admin: true },

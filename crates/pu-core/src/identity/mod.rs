@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod file_key;
+mod memory_key;
+pub use memory_key::MemoryKey;
 #[cfg(target_os = "macos")]
 mod secure_enclave;
 #[cfg(windows)]

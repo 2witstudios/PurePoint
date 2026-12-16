@@ -312,17 +312,13 @@ nonisolated enum MeshCertificates {
 
     /// Check an approval against the invite's pin and the request the device sent (C46 Delivery):
     /// the root is the pinned one, the certificate is this device's under that root, and the policy
-    /// is signed by it and lists this device with that certificate.
+    /// is signed by an admin under that root's recovery key and lists this device with that certificate.
     static func verifyBundle(_ bundle: MeshJoinBundle, invite: MeshInvite, request: MeshSignedJoinRequest,
                              now: Int64) -> Result<MeshEnrollment, MeshCertificateFailure> {
         guard let rootDER = der(pem: bundle.rootCertPEM), let memberDER = der(pem: bundle.memberCertPEM)
         else { return .failure(.malformed) }
         guard hexSHA256(rootDER) == invite.rootSHA256 else { return .failure(.rootNotPresented) }
-        let rootSPKI: Data
-        switch verifyRoot(rootDER, meshID: invite.meshID) {
-        case let .success(spki): rootSPKI = spki
-        case let .failure(failure): return .failure(failure)
-        }
+        if case let .failure(failure) = verifyRoot(rootDER, meshID: invite.meshID) { return .failure(failure) }
         let member: MeshMemberCertificate
         switch verifySessionMember(root: rootDER, member: memberDER, meshID: invite.meshID, now: now) {
         case let .success(checked): member = checked
@@ -334,7 +330,7 @@ nonisolated enum MeshCertificates {
         guard member.kind == .device, member.memberID == request.memberID, member.spki == request.certificateSPKI,
               member.enclaveSPKI == enclave
         else { return .failure(.wrongDevice) }
-        return verifyPolicy(bundle.policyEnvelope, rootSPKI: rootSPKI, meshID: invite.meshID, member: member).map { version in
+        return verifyPolicy(bundle.policyEnvelope, rootDER: rootDER, meshID: invite.meshID, member: member).map { version in
             MeshEnrollment(meshID: invite.meshID, memberID: member.memberID, memberCertDER: memberDER, rootCertDER: rootDER,
                            policyEnvelope: bundle.policyEnvelope, policyVersion: version)
         }
@@ -377,26 +373,52 @@ nonisolated enum MeshCertificates {
                                               enclaveSPKI: enclave))
     }
 
-    /// The policy version, when the envelope is format 1, ES256 and signed by the root over its
-    /// policy's JCS bytes (C19), for this mesh, listing `member` with its certificate and not revoking it.
-    static func verifyPolicy(_ envelope: Data, rootSPKI: Data, meshID: String,
+    /// The policy version, when the envelope is `pu_core::mesh::policy::Envelope::verify`'s: format 2
+    /// and ES256; its admin set signed by the recovery key the root names (MESH-ISSUE.23) and for
+    /// this mesh; its signer in that set and its signature over the policy's JCS bytes (C19); the
+    /// policy for this mesh under the set's epoch, with the set's admins as the roster's; and the
+    /// roster listing `member` with its certificate and not revoking it.
+    static func verifyPolicy(_ envelope: Data, rootDER: Data, meshID: String,
                              member: MeshMemberCertificate) -> Result<Int64, MeshCertificateFailure> {
         guard let object = (try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any],
-              MeshJSON.integer(object["format"]) == 1,
+              MeshJSON.integer(object["format"]) == 2,
               object["alg"] as? String == "ES256", let policy = object["policy"] as? [String: Any],
-              let sig = (object["sig"] as? String).flatMap({ Data(base64Encoded: $0) })
+              let signer = object["signer"] as? String, let sig = object["sig"] as? String,
+              let admins = object["admins"] as? [String: Any], let set = admins["set"] as? [String: Any],
+              let setSig = admins["sig"] as? String
         else { return .failure(.policy("malformed envelope")) }
-        guard let bytes = try? MeshJSON.canonical(policy),
-              let key = try? P256.Signing.PublicKey(derRepresentation: rootSPKI),
-              let signature = try? P256.Signing.ECDSASignature(derRepresentation: sig),
-              key.isValidSignature(signature, for: bytes)
-        else { return .failure(.policy("the signature does not verify")) }
+        guard let recovery = recoverySPKI(rootDER: rootDER, meshID: meshID) else {
+            return .failure(.policy("the root names no recovery key"))
+        }
+        guard verifyES256(spki: recovery, object: set, sig: setSig) else {
+            return .failure(.policy("the admin set's signature does not verify"))
+        }
+        guard set["mesh_id"] as? String == meshID else { return .failure(.policy("the admin set is another mesh's")) }
+        guard let epoch = MeshJSON.integer(set["epoch"]), let entries = set["admins"] as? [[String: Any]], !entries.isEmpty
+        else { return .failure(.policy("the admin set is malformed")) }
+        var adminKeys: [String: Data] = [:]
+        for entry in entries {
+            guard let id = entry["id"] as? String, let spki = (entry["spki"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  (try? P256.Signing.PublicKey(derRepresentation: spki)) != nil,
+                  MeshMemberID.derive(.computer, spki: spki) == id
+            else { return .failure(.policy("the admin set is malformed")) }
+            adminKeys[id] = spki
+        }
+        guard let signerKey = adminKeys[signer] else { return .failure(.policy("\(signer) is not an admin")) }
+        guard verifyES256(spki: signerKey, object: policy, sig: sig) else {
+            return .failure(.policy("the signature does not verify"))
+        }
         guard policy["mesh_id"] as? String == meshID else { return .failure(.policy("another mesh's policy")) }
         guard let version = MeshJSON.integer(policy["version"]) else {
             return .failure(.policy("no version"))
         }
+        guard MeshJSON.integer(policy["admin_epoch"]) == epoch else {
+            return .failure(.policy("the policy was signed under another admin set"))
+        }
         // pu-core's `Policy.members` is the roster.
         let roster = policy["members"] as? [[String: Any]] ?? []
+        let rosterAdmins = Set(roster.filter { $0["admin"] as? Bool == true }.compactMap { $0["id"] as? String })
+        guard rosterAdmins == Set(adminKeys.keys) else { return .failure(.policy("the roster's admins are not the admin set's")) }
         guard roster.contains(where: {
             $0["id"] as? String == member.memberID && $0["kind"] as? String == "device"
                 && $0["cert_serial"] as? String == member.serial
@@ -405,6 +427,26 @@ nonisolated enum MeshCertificates {
         guard !revoked.contains(where: { $0["id"] as? String == member.memberID || $0["cert_serial"] as? String == member.serial })
         else { return .failure(.policy("this device is revoked")) }
         return .success(version)
+    }
+
+    /// The recovery key's SPKI that the root names in its `pu://<mesh>/recovery/<base64url SPKI>` URI
+    /// (`pu_core::mesh::root::recovery_spki`).
+    static func recoverySPKI(rootDER: Data, meshID: String) -> Data? {
+        let prefix = "pu://\(meshID)/recovery/"
+        guard let encoded = X509(der: rootDER)?.uris.first(where: { $0.hasPrefix(prefix) })?.dropFirst(prefix.count)
+        else { return nil }
+        var base64 = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        return Data(base64Encoded: base64)
+    }
+
+    /// Whether `sig` (base64 ASN.1 DER ECDSA) by `spki` verifies over `object`'s JCS bytes.
+    private static func verifyES256(spki: Data, object: [String: Any], sig: String) -> Bool {
+        guard let bytes = try? MeshJSON.canonical(object), let der = Data(base64Encoded: sig),
+              let key = try? P256.Signing.PublicKey(derRepresentation: spki),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: der)
+        else { return false }
+        return key.isValidSignature(signature, for: bytes)
     }
 
     /// The DER of the first `CERTIFICATE` block in `pem`.

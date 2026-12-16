@@ -16,7 +16,7 @@ private nonisolated enum Fixture {
         var policy: [String: Any] = ["mesh_id": F.meshId, "version": 7, "members": members, "revoked": revoked,
                                      "hub_addresses": hubAddresses]
         if let name { policy["name"] = name }
-        return try! JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy, "sig": "x"])
+        return try! JSONSerialization.data(withJSONObject: ["format": 2, "alg": "ES256", "policy": policy, "sig": "x"])
     }
 
     static let roster: [[String: Any]] = [

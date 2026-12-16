@@ -2,8 +2,11 @@
 //! (`root.pem`), its member certificate (`member.pem`), the applied policy
 //! (`policy.json`, which also names the mesh), local restrictions
 //! (`local.json`) and, on an admin, the root key (`root.key`: 0600 PKCS#8,
-//! DPAPI-protected on Windows). Every write is atomic. Audit lines go to
-//! `audit.log` and never carry a key or a recovery key.
+//! DPAPI-protected on Windows), which only issues member certificates.
+//! Policies are signed with this computer's machine key, given to the store
+//! with [`MeshStore::with_key`], under the admin set in the current policy
+//! (MESH-ISSUE.23). Every write is atomic. Audit lines go to `audit.log` and
+//! never carry a key or a recovery key.
 //!
 //! Every read-modify-write holds [`MeshStore::lock`] (`mesh.lock`, a file
 //! lock, also held while the daemon reads the policy or root for the CLI),
@@ -19,12 +22,15 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::join::{JoinBundle, SignedJoinRequest};
-use super::policy::{Envelope, Grant, LocalRestrictions, Policy, Revoked, RosterEntry};
+use super::policy::{
+    AdminKey, AdminSet, Envelope, Grant, LocalRestrictions, Policy, Revoked, RosterEntry,
+    SignedAdminSet,
+};
 use super::root::{
     MemberCert, MemberKind, MeshError, MeshRoot, fingerprint, from_pem, mesh_id_of_root, pem,
     verify_member,
 };
-use crate::identity::read_private;
+use crate::identity::{MachineIdentity, read_private};
 use crate::private_fs::{
     create_private_dir, open_private_file, replace_file, sync_dir, write_private_file,
 };
@@ -133,6 +139,8 @@ pub struct Applied {
 #[derive(Debug, Clone)]
 pub struct MeshStore {
     dir: PathBuf,
+    /// This computer's machine key: it signs policies on an admin.
+    key: Option<std::sync::Arc<dyn MachineIdentity>>,
     /// What was last read and verified, keyed by the files' stat stamps
     /// (Rev 2.5 A4, MESH-ISSUE.29): a peer request stats the files and
     /// reads, parses or verifies one only when it changed. Only successes
@@ -202,10 +210,23 @@ impl MeshStore {
     pub fn new(pu_dir: &Path) -> Self {
         Self {
             dir: mesh_dir(pu_dir),
+            key: None,
             verified: Default::default(),
             #[cfg(test)]
             reads: Default::default(),
         }
+    }
+
+    /// This store, signing with `key` (this computer's machine key).
+    pub fn with_key(mut self, key: std::sync::Arc<dyn MachineIdentity>) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    fn key(&self) -> Result<&dyn MachineIdentity, MeshError> {
+        self.key
+            .as_deref()
+            .ok_or_else(|| MeshError::Key("this computer has no machine key".into()))
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -392,7 +413,7 @@ impl MeshStore {
         let envelope: Envelope =
             serde_json::from_slice(&bytes).map_err(|e| MeshError::Policy(e.to_string()))?;
         let mesh_id = mesh_id_of_root(&root)?;
-        let policy = envelope.verify(&spki_of(&root)?, &mesh_id)?;
+        let policy = envelope.verify(&root, &mesh_id)?;
         self.cache().policy = Some((key, policy.clone()));
         Ok(Some(policy))
     }
@@ -456,8 +477,19 @@ impl MeshStore {
     }
 
     fn require_root(&self) -> Result<MeshRoot, MeshError> {
-        self.root()?
-            .ok_or_else(|| MeshError::Key("this computer is not a mesh admin (no root key)".into()))
+        self.root()?.ok_or_else(|| {
+            MeshError::Key(
+                "this computer holds no mesh root key: `pu mesh recover` on it makes it an admin"
+                    .into(),
+            )
+        })
+    }
+
+    /// The admin set in force, for signing the next policy.
+    fn admins(&self) -> Result<SignedAdminSet, MeshError> {
+        self.envelope()?
+            .map(|envelope| envelope.admins)
+            .ok_or_else(|| MeshError::Policy("this computer has no mesh policy".into()))
     }
 
     pub fn summary(&self, member_spki: &[u8]) -> Result<Option<MeshSummary>, MeshError> {
@@ -472,7 +504,10 @@ impl MeshStore {
             .map_err(|e| MeshError::Certificate(e.to_string()))?;
         Ok(Some(MeshSummary {
             name: policy.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
-            admin: self.read("root.key")?.is_some(),
+            admin: policy
+                .as_ref()
+                .and_then(|p| p.member(&member_id))
+                .is_some_and(|entry| entry.admin),
             policy_version: policy.map(|p| p.version).unwrap_or_default(),
             cert_expires_at: expires_at,
             root_fingerprint: fingerprint(&root),
@@ -491,30 +526,42 @@ impl MeshStore {
         Ok(())
     }
 
-    /// `pu mesh create`: a new root, this computer's certificate as its first
-    /// admin, and the initial policy, named `mesh_name` or else after this
-    /// computer. Returns the summary and the paper recovery key, which is
-    /// never stored: it is derived before anything is written, and a create
-    /// run again on the mesh it made (still at its first policy, with this
-    /// computer its only member) returns the same mesh and key.
+    /// `pu mesh create`: a new root and recovery key, this computer's
+    /// certificate as its first admin, the admin set naming it, and the
+    /// initial policy, named `mesh_name` or else after this computer.
+    /// Returns the summary and the paper recovery key, which is never stored.
+    /// A create run again on the mesh it made (still at its first policy,
+    /// with this computer its only member) makes it again, with a new key.
     pub fn create(
         &self,
-        member_spki: &[u8],
         member_name: &str,
         mesh_name: Option<&str>,
         now: i64,
     ) -> Result<(MeshSummary, String), MeshError> {
         let _lock = self.lock()?;
+        let key = self.key()?;
+        let member_spki = key.public_key_spki().to_vec();
         let mesh_name = mesh_name.unwrap_or(member_name);
         crate::mesh::join::check_member_name(member_name)?;
-        if let Some(resumed) = self.resume_create(member_spki, mesh_name)? {
-            return Ok(resumed);
+        if self.untouched_create(&member_spki)? {
+            for name in MEMBERSHIP {
+                self.remove(name)?;
+            }
         }
         self.refuse_if_member()?;
         let root = MeshRoot::generate()?;
-        let recovery = root.recovery_key()?;
-        let cert = root.issue(MemberKind::Computer, member_spki)?;
+        let paper = root.paper_key()?;
+        let recovery = root
+            .recovery()
+            .ok_or_else(|| MeshError::Key("the new root has no recovery key".into()))?;
+        let cert = root.issue(MemberKind::Computer, &member_spki)?;
         let member = verify_member(root.cert_der(), &cert, root.mesh_id(), now)?;
+        let admins = AdminSet {
+            mesh_id: root.mesh_id().to_string(),
+            epoch: 1,
+            admins: vec![AdminKey::of(&member_spki)],
+        }
+        .sign(recovery)?;
         let policy = Policy::initial(
             root.mesh_id(),
             mesh_name,
@@ -528,7 +575,7 @@ impl MeshStore {
             },
             now,
         );
-        let envelope = policy.sign(&root)?;
+        let envelope = policy.sign(key, &admins)?;
         self.commit(&[
             ("root.key", seal(root.pkcs8())?),
             ("member.pem", pem("CERTIFICATE", &cert).into_bytes()),
@@ -540,32 +587,21 @@ impl MeshStore {
             &format!("create mesh={} admin={}", root.mesh_id(), member.member_id),
         );
         let summary = self
-            .summary(member_spki)?
+            .summary(&member_spki)?
             .ok_or_else(|| MeshError::Key("the new mesh was not stored".into()))?;
-        Ok((summary, recovery))
+        Ok((summary, paper))
     }
 
-    /// The mesh a create already made here, if it is untouched since.
-    fn resume_create(
-        &self,
-        member_spki: &[u8],
-        mesh_name: &str,
-    ) -> Result<Option<(MeshSummary, String)>, MeshError> {
-        let (Some(root), Some(policy)) = (self.root()?, self.policy()?) else {
-            return Ok(None);
+    /// Whether this computer holds a mesh a create made and nothing since.
+    fn untouched_create(&self, member_spki: &[u8]) -> Result<bool, MeshError> {
+        let (true, Some(policy)) = (self.holds_root(), self.policy()?) else {
+            return Ok(false);
         };
         let me = super::root::member_id_from_spki(MemberKind::Computer, member_spki);
-        let untouched = policy.version == 1
-            && policy.name == mesh_name
+        Ok(policy.version == 1
+            && policy.admin_epoch == 1
             && policy.members.len() == 1
-            && policy.members[0].id == me;
-        if !untouched {
-            return Ok(None);
-        }
-        let summary = self
-            .summary(member_spki)?
-            .ok_or_else(|| MeshError::Key("the mesh is not stored".into()))?;
-        Ok(Some((summary, root.recovery_key()?)))
+            && policy.members[0].id == me)
     }
 
     fn write_envelope(&self, envelope: &Envelope) -> Result<(), MeshError> {
@@ -669,7 +705,7 @@ impl MeshStore {
                 policy.grants.push(grant);
             }
         }
-        let envelope = self.publish(&root, &policy)?;
+        let envelope = self.publish(&policy)?;
         self.audit(
             now,
             &format!(
@@ -694,9 +730,25 @@ impl MeshStore {
             .ok_or_else(|| MeshError::Policy("this computer has no mesh policy".into()))
     }
 
-    /// Sign `policy` and apply it here.
-    fn publish(&self, root: &MeshRoot, policy: &Policy) -> Result<Envelope, MeshError> {
-        let envelope = policy.sign(root)?;
+    /// `policy` signed with this computer's machine key under the admin set
+    /// in force, applied nowhere (an admin handing a policy on by hand, and
+    /// tests).
+    pub fn sign(&self, policy: &Policy) -> Result<Envelope, MeshError> {
+        policy.sign(self.key()?, &self.admins()?)
+    }
+
+    /// Sign `policy` with this computer's machine key under the admin set
+    /// in force, and apply it here.
+    fn publish(&self, policy: &Policy) -> Result<Envelope, MeshError> {
+        self.publish_under(policy, &self.admins()?)
+    }
+
+    fn publish_under(
+        &self,
+        policy: &Policy,
+        admins: &SignedAdminSet,
+    ) -> Result<Envelope, MeshError> {
+        let envelope = policy.sign(self.key()?, admins)?;
         self.write_envelope(&envelope)?;
         Ok(envelope)
     }
@@ -720,7 +772,7 @@ impl MeshStore {
                 "the certificate is for another key".into(),
             ));
         }
-        bundle.policy_envelope.verify(&spki_of(&root)?, &mesh_id)?;
+        bundle.policy_envelope.verify(&root, &mesh_id)?;
         self.commit(&[
             ("member.pem", pem("CERTIFICATE", &cert).into_bytes()),
             ("policy.json", envelope_bytes(&bundle.policy_envelope)?),
@@ -769,7 +821,7 @@ impl MeshStore {
             .ok_or_else(|| MeshError::Policy("this computer is not in a mesh".into()))?;
         let mesh_id = mesh_id_of_root(&root)?;
         let cached = self.policy()?;
-        let policy = envelope.verify_newer(&spki_of(&root)?, &mesh_id, cached.as_ref())?;
+        let policy = envelope.verify_newer(&root, &mesh_id, cached.as_ref())?;
         self.write_envelope(envelope)?;
         let before = cached.map(|p| p.revoked).unwrap_or_default();
         Ok(Applied {
@@ -793,7 +845,6 @@ impl MeshStore {
         now: i64,
     ) -> Result<Envelope, MeshError> {
         let _lock = self.lock()?;
-        let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
         let hub = match member {
             None => None,
@@ -838,14 +889,13 @@ impl MeshStore {
         );
         policy.hub = hub;
         policy.hub_addresses = addresses;
-        self.publish(&root, &policy)
+        self.publish(&policy)
     }
 
     /// `pu mesh grant` on an admin.
     pub fn grant(&self, grant: Grant, now: i64) -> Result<Envelope, MeshError> {
         super::policy::check_grant(&grant)?;
         let _lock = self.lock()?;
-        let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
         self.audit(
             now,
@@ -855,7 +905,7 @@ impl MeshStore {
             ),
         );
         policy.grants.push(grant);
-        self.publish(&root, &policy)
+        self.publish(&policy)
     }
 
     /// `pu mesh ungrant` on an admin: the next policy without the matching
@@ -874,7 +924,6 @@ impl MeshStore {
         now: i64,
     ) -> Result<Option<Envelope>, MeshError> {
         let _lock = self.lock()?;
-        let root = self.require_root()?;
         let current = self.current_policy()?;
         let held = current
             .member(member_id)
@@ -886,7 +935,7 @@ impl MeshStore {
         policy.members.retain(|entry| entry.id != member_id);
         policy.grants.retain(|grant| grant.from != member_id);
         self.audit(now, &format!("withdraw member={member_id} serial={serial}"));
-        self.publish(&root, &policy).map(Some)
+        self.publish(&policy).map(Some)
     }
 
     pub fn ungrant(
@@ -905,7 +954,6 @@ impl MeshStore {
             ));
         }
         let _lock = self.lock()?;
-        let root = self.require_root()?;
         let current = self.current_policy()?;
         let grants = super::policy::ungrant(&current.grants, from, to, ops, projects);
         if grants == current.grants {
@@ -919,7 +967,7 @@ impl MeshStore {
             now,
             &format!("ungrant from={from} to={to} ops={ops:?} projects={projects:?}"),
         );
-        self.publish(&root, &policy)
+        self.publish(&policy)
     }
 
     /// `MeshUngrant { exact }` on an admin (Rev 2.8.4 ruling 19): the next
@@ -928,7 +976,6 @@ impl MeshStore {
     /// grant is equal: nothing is signed.
     pub fn ungrant_exact(&self, exact: &Grant, now: i64) -> Result<Option<Envelope>, MeshError> {
         let _lock = self.lock()?;
-        let root = self.require_root()?;
         let current = self.current_policy()?;
         let Some(at) = current.grants.iter().position(|grant| grant == exact) else {
             return Ok(None);
@@ -942,30 +989,50 @@ impl MeshStore {
                 exact.from, exact.to, exact.ops, exact.projects, exact.expires_at
             ),
         );
-        self.publish(&root, &policy).map(Some)
+        self.publish(&policy).map(Some)
     }
 
     /// `pu mesh revoke` on an admin: the next policy, with the member's
     /// certificate revoked, applied here. Returns the envelope to distribute
     /// and the revocation. `member` is an ID or a name only one member has.
-    /// An admin cannot be revoked: it holds the root key, so it could sign
-    /// itself back in (MESH-ISSUE.23: root rotation, an admin-key hierarchy).
+    /// Revoking an admin also takes it out of the admin set, which needs the
+    /// paper recovery key (`paper_key`); the mesh keeps at least one admin.
     pub fn revoke(
         &self,
         member: &str,
         reason: &str,
+        paper_key: Option<&str>,
         now: i64,
     ) -> Result<(Envelope, Revoked), MeshError> {
         let _lock = self.lock()?;
-        let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
         let entry = policy.resolve_member(member, "revoke")?.clone();
+        let mut admins = self.admins()?;
         if entry.admin {
-            return Err(MeshError::Policy(format!(
-                "{} is an admin, and an admin holds the root key: rotate the mesh root \
-                 (re-create the mesh)",
-                entry.id
-            )));
+            let Some(paper_key) = paper_key else {
+                return Err(MeshError::RecoveryKeyNeeded(format!(
+                    "{} is an admin: removing an admin takes the mesh's recovery key",
+                    entry.id
+                )));
+            };
+            let current = admins.unverified()?;
+            let set = AdminSet {
+                mesh_id: current.mesh_id.clone(),
+                epoch: current.epoch + 1,
+                admins: current
+                    .admins
+                    .into_iter()
+                    .filter(|admin| admin.id != entry.id)
+                    .collect(),
+            };
+            if set.admins.is_empty() {
+                return Err(MeshError::Policy(format!(
+                    "{} is the mesh's only admin: make another computer an admin first                      (`pu mesh recover` on it)",
+                    entry.id
+                )));
+            }
+            admins = self.sign_admins(paper_key, &set)?;
+            policy.set_admins(&set);
         }
         let revoked = Revoked {
             id: Some(entry.id.clone()),
@@ -981,7 +1048,7 @@ impl MeshStore {
             policy.hub = None;
         }
         policy.revoked.push(revoked.clone());
-        let envelope = self.publish(&root, &policy)?;
+        let envelope = self.publish_under(&policy, &admins)?;
         self.audit(
             now,
             &format!("revoke member={} reason={reason:?}", entry.id),
@@ -989,57 +1056,55 @@ impl MeshStore {
         Ok((envelope, revoked))
     }
 
-    /// Mark `member_id` an admin in the next policy (after it imported the
-    /// root).
-    pub fn mark_admin(&self, member_id: &str, now: i64) -> Result<Envelope, MeshError> {
-        let _lock = self.lock()?;
-        self.mark_admin_locked(member_id, now)
-    }
-
-    fn mark_admin_locked(&self, member_id: &str, now: i64) -> Result<Envelope, MeshError> {
-        let root = self.require_root()?;
-        let mut policy = self.current_policy()?.next(now);
-        let entry = policy
-            .members
-            .iter_mut()
-            .find(|m| m.id == member_id)
-            .ok_or_else(|| MeshError::Policy(format!("no member {member_id}")))?;
-        entry.admin = true;
-        self.audit(now, &format!("admin member={member_id}"));
-        self.publish(&root, &policy)
-    }
-
-    /// `pu mesh admin import`: take the root key (PKCS#8), which must be the
-    /// pinned root's.
-    pub fn import_root(&self, pkcs8: &[u8], now: i64) -> Result<(), MeshError> {
-        let _lock = self.lock()?;
+    /// `set`, signed with the recovery key from `paper_key`, which must be
+    /// the pinned mesh's.
+    fn sign_admins(&self, paper_key: &str, set: &AdminSet) -> Result<SignedAdminSet, MeshError> {
         let pinned = self
             .pinned_root()?
-            .ok_or_else(|| MeshError::Key("join the mesh before importing its root".into()))?;
-        let root = MeshRoot::load(pkcs8, &pinned)
-            .map_err(|_| MeshError::Key("this key is not the mesh's root".into()))?;
-        self.write("root.key", &seal(root.pkcs8())?)?;
-        self.audit(now, "admin import");
-        Ok(())
+            .ok_or_else(|| MeshError::Key("this computer is not in a mesh".into()))?;
+        let root = MeshRoot::recover(paper_key, &pinned)?;
+        let recovery = root
+            .recovery()
+            .ok_or_else(|| MeshError::Recovery("no recovery key".into()))?;
+        set.sign(recovery)
     }
 
-    /// `pu mesh recover`: the root from its paper key, checked against the
-    /// pin; this computer becomes an admin.
-    pub fn recover(
-        &self,
-        recovery_key: &str,
-        member_spki: &[u8],
-        now: i64,
-    ) -> Result<Envelope, MeshError> {
+    /// `pu mesh recover`: the root and the recovery key from the paper key,
+    /// checked against the pin. This computer keeps the root key (to issue
+    /// certificates) and joins the admin set, in a new epoch; the recovery
+    /// key is used once and never stored.
+    pub fn recover(&self, paper_key: &str, now: i64) -> Result<Envelope, MeshError> {
         let _lock = self.lock()?;
         let pinned = self
             .pinned_root()?
             .ok_or_else(|| MeshError::Key("join the mesh before recovering its root".into()))?;
-        let root = MeshRoot::recover(recovery_key, &pinned)?;
+        let root = MeshRoot::recover(paper_key, &pinned)?;
+        let recovery = root
+            .recovery()
+            .ok_or_else(|| MeshError::Recovery("no recovery key".into()))?;
+        let spki = self.key()?.public_key_spki().to_vec();
+        let me = AdminKey::of(&spki);
+        let mut policy = self.current_policy()?.next(now);
+        if policy.member(&me.id).is_none() {
+            return Err(MeshError::Policy(format!(
+                "{} is not in the mesh's roster",
+                me.id
+            )));
+        }
+        let current = self.admins()?.unverified()?;
+        let mut set = AdminSet {
+            epoch: current.epoch + 1,
+            ..current
+        };
+        if !set.contains(&me.id) {
+            set.admins.push(me.clone());
+        }
+        let admins = set.sign(recovery)?;
+        policy.set_admins(&set);
         self.write("root.key", &seal(root.pkcs8())?)?;
-        self.audit(now, "recover");
-        let member_id = super::root::member_id_from_spki(MemberKind::Computer, member_spki);
-        self.mark_admin_locked(&member_id, now)
+        let envelope = self.publish_under(&policy, &admins)?;
+        self.audit(now, &format!("recover admin={}", me.id));
+        Ok(envelope)
     }
 
     /// The addresses kept for members (`peers.json`).

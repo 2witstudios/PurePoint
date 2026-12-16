@@ -144,7 +144,7 @@ final class MeshDeviceTrustTests: XCTestCase {
 
     func testGivenAnEnrolmentTrustShouldReadItsPolicysRevocations() throws {
         let policy: [String: Any] = ["mesh_id": F.meshId, "version": 9, "revoked": [["id": "m-aaaaaaaaaaaaaaaa", "cert_serial": "0a"]]]
-        let envelope = try JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy, "sig": ""])
+        let envelope = try JSONSerialization.data(withJSONObject: ["format": 2, "alg": "ES256", "policy": policy, "sig": ""])
         let enrollment = MeshEnrollment(meshID: F.meshId, memberID: F.device, memberCertDER: F.deviceCert, rootCertDER: F.root,
                                         policyEnvelope: envelope, policyVersion: 9)
         let trust = MeshDeviceTrust(enrollment: enrollment)
@@ -155,7 +155,7 @@ final class MeshDeviceTrustTests: XCTestCase {
 
 // MARK: - Ruling 34: the Secure Enclave key in the certificate
 
-/// A policy envelope signed by the fixture root, listing `device` with `cert`.
+/// A policy envelope signed by the fixture computer, an admin, listing `device` with `cert`.
 private nonisolated func envelope(device: String, cert: Data) throws -> Data {
     let policy: [String: Any] = [
         "mesh_id": F.meshId, "name": "home", "version": 7, "issued_at": 1_796_000_000, "hub": NSNull(), "revoked": [],
@@ -164,9 +164,7 @@ private nonisolated func envelope(device: String, cert: Data) throws -> Data {
             ["id": device, "kind": "device", "name": "iphone", "cert_serial": try XCTUnwrap(X509(der: cert)).serialHex, "admin": false],
         ],
     ]
-    let sig = try P256.Signing.PrivateKey(rawRepresentation: F.rootKey).signature(for: try MeshJSON.canonical(policy))
-    return try JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy,
-                                                      "sig": sig.derRepresentation.base64EncodedString()])
+    return try F.envelope(policy: policy)
 }
 
 private nonisolated func pem(_ der: Data) -> String {

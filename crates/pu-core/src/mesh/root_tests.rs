@@ -81,12 +81,16 @@ fn given_another_mesh_or_an_expired_certificate_should_refuse_it() {
 }
 
 #[test]
-fn given_the_recovery_key_should_restore_the_root_and_refuse_a_typo_or_another_mesh() {
+fn given_the_paper_key_should_restore_the_root_and_recovery_key_and_refuse_a_typo_or_another_mesh()
+{
     let root = MeshRoot::generate().unwrap();
-    let key = root.recovery_key().unwrap();
+    let recovery = root.recovery().unwrap();
+    assert_eq!(recovery_spki(root.cert_der()).unwrap(), recovery.spki());
+    let key = root.paper_key().unwrap();
     assert!(key.split('-').all(|group| group.len() <= 5), "{key}");
     let restored = MeshRoot::recover(&key.to_lowercase(), root.cert_der()).unwrap();
     assert_eq!(restored.mesh_id(), root.mesh_id());
+    assert_eq!(restored.recovery().unwrap().spki(), recovery.spki());
     let (_, spki) = member_key();
     let der = restored.issue(MemberKind::Computer, &spki).unwrap();
     verify_member(root.cert_der(), &der, root.mesh_id(), now()).unwrap();
@@ -102,6 +106,16 @@ fn given_the_recovery_key_should_restore_the_root_and_refuse_a_typo_or_another_m
         MeshRoot::recover(&key, other.cert_der()),
         Err(MeshError::Recovery(_))
     ));
+}
+
+/// MESH-ISSUE.23: a root loaded from disk has no recovery key, so it can
+/// neither show the paper key nor sign an admin set.
+#[test]
+fn given_a_stored_root_should_hold_no_recovery_key() {
+    let root = MeshRoot::generate().unwrap();
+    let loaded = MeshRoot::load(root.pkcs8(), root.cert_der()).unwrap();
+    assert!(loaded.recovery().is_none());
+    assert!(loaded.paper_key().is_err());
 }
 
 #[test]

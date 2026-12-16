@@ -1,5 +1,57 @@
 use super::*;
+use crate::identity::MemoryKey;
 use crate::mesh::root::{MemberCert, MemberKind, MeshRoot};
+
+/// A mesh's root and one admin computer's machine key, in admin set 1.
+struct Signer {
+    root: MeshRoot,
+    key: std::sync::Arc<MemoryKey>,
+    admins: SignedAdminSet,
+}
+
+fn signer() -> Signer {
+    let root = MeshRoot::generate().unwrap();
+    let key = MemoryKey::generate();
+    let admins = AdminSet {
+        mesh_id: root.mesh_id().into(),
+        epoch: 1,
+        admins: vec![AdminKey::of(key.public_key_spki())],
+    }
+    .sign(root.recovery().unwrap())
+    .unwrap();
+    Signer { root, key, admins }
+}
+
+impl Signer {
+    fn admin(&self) -> String {
+        member_id_from_spki(MemberKind::Computer, self.key.public_key_spki())
+    }
+
+    /// [`policy`] for this mesh, its admin this signer.
+    fn policy(&self) -> Policy {
+        let mut policy = policy();
+        policy.mesh_id = self.mesh_id().into();
+        let admin = self.admin();
+        for member in &mut policy.members {
+            if member.id == "m-admin" {
+                member.id = admin.clone();
+            }
+        }
+        policy
+    }
+
+    fn envelope(&self, policy: &Policy) -> Result<Envelope, MeshError> {
+        policy.sign(self.key.as_ref(), &self.admins)
+    }
+
+    fn der(&self) -> &[u8] {
+        self.root.cert_der()
+    }
+
+    fn mesh_id(&self) -> &str {
+        self.root.mesh_id()
+    }
+}
 
 fn peer(id: &str, kind: MemberKind, serial: &str) -> MemberCert {
     MemberCert {
@@ -25,9 +77,8 @@ fn entry(id: &str, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry {
 
 #[test]
 fn given_a_forked_lineage_should_refuse_a_higher_version_that_drops_a_revocation() {
-    let root = MeshRoot::generate().unwrap();
-    let mut v5 = policy();
-    v5.mesh_id = root.mesh_id().into();
+    let root = signer();
+    let mut v5 = root.policy();
     v5.version = 5;
     // Admin A revokes m-two as v6; admin B, still on v5, signs its own v6
     // and then v7 without the revocation.
@@ -38,15 +89,15 @@ fn given_a_forked_lineage_should_refuse_a_higher_version_that_drops_a_revocation
         at: 300,
         reason: "lost".into(),
     });
-    let b7 = v5.next(310).next(320).sign(&root).unwrap();
+    let b7 = root.envelope(&v5.next(310).next(320)).unwrap();
     let error = b7
-        .verify_newer(root.spki(), root.mesh_id(), Some(&a6))
+        .verify_newer(root.der(), root.mesh_id(), Some(&a6))
         .unwrap_err();
     assert!(error.to_string().contains("drops a revocation"), "{error}");
     // A later policy that keeps it is applied.
-    let a7 = a6.next(330).sign(&root).unwrap();
+    let a7 = root.envelope(&a6.next(330)).unwrap();
     assert_eq!(
-        a7.verify_newer(root.spki(), root.mesh_id(), Some(&a6))
+        a7.verify_newer(root.der(), root.mesh_id(), Some(&a6))
             .unwrap()
             .version,
         7
@@ -71,49 +122,45 @@ fn policy() -> Policy {
 
 #[test]
 fn given_a_signed_policy_should_verify_it_and_refuse_tampering_rollback_or_unknown_formats() {
-    let root = MeshRoot::generate().unwrap();
-    let mut policy = policy();
-    policy.mesh_id = root.mesh_id().into();
-    let envelope = policy.sign(&root).unwrap();
-    assert_eq!(
-        envelope.verify(root.spki(), root.mesh_id()).unwrap(),
-        policy
-    );
+    let root = signer();
+    let policy = root.policy();
+    let envelope = root.envelope(&policy).unwrap();
+    assert_eq!(envelope.verify(root.der(), root.mesh_id()).unwrap(), policy);
 
     let mut tampered = envelope.clone();
     tampered.policy["version"] = serde_json::json!(9);
-    assert!(tampered.verify(root.spki(), root.mesh_id()).is_err());
+    assert!(tampered.verify(root.der(), root.mesh_id()).is_err());
 
-    let other = MeshRoot::generate().unwrap();
-    assert!(envelope.verify(other.spki(), root.mesh_id()).is_err());
-    assert!(envelope.verify(root.spki(), other.mesh_id()).is_err());
+    let other = signer();
+    assert!(envelope.verify(other.der(), root.mesh_id()).is_err());
+    assert!(envelope.verify(root.der(), other.mesh_id()).is_err());
 
     assert!(
         envelope
-            .verify_newer(root.spki(), root.mesh_id(), Some(&policy))
+            .verify_newer(root.der(), root.mesh_id(), Some(&policy))
             .is_err(),
         "same version"
     );
     let v2 = policy.next(200);
     assert!(
         envelope
-            .verify_newer(root.spki(), root.mesh_id(), Some(&v2))
+            .verify_newer(root.der(), root.mesh_id(), Some(&v2))
             .is_err(),
         "rollback"
     );
-    let next = v2.sign(&root).unwrap();
+    let next = root.envelope(&v2).unwrap();
     assert_eq!(
-        next.verify_newer(root.spki(), root.mesh_id(), Some(&policy))
+        next.verify_newer(root.der(), root.mesh_id(), Some(&policy))
             .unwrap()
             .version,
         2
     );
 
-    for (format, alg) in [(2, ALG), (FORMAT, "ES384")] {
+    for (format, alg) in [(1, ALG), (FORMAT, "ES384")] {
         let mut unknown = envelope.clone();
         unknown.format = format;
         unknown.alg = alg.into();
-        assert!(unknown.verify(root.spki(), root.mesh_id()).is_err());
+        assert!(unknown.verify(root.der(), root.mesh_id()).is_err());
     }
 }
 
@@ -264,7 +311,8 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
         ),
         Decision::Revoked
     );
-    // A certificate this (possibly stale) roster does not know: reads only.
+    // A certificate this (possibly stale) roster does not know: nothing,
+    // not even the reads (MESH-ISSUE.23).
     let newcomer = peer("m-new", MemberKind::Computer, "09");
     assert_eq!(
         authorize(
@@ -276,7 +324,7 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
             ProjectScope::None,
             0
         ),
-        Decision::Allowed
+        Decision::NotGranted
     );
     assert_eq!(
         authorize(
@@ -310,10 +358,9 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
 /// 2^53 − 1, makes it malformed, signed or not.
 #[test]
 fn given_a_float_or_an_unsafe_integer_in_the_policy_should_refuse_it_as_malformed() {
-    let root = MeshRoot::generate().unwrap();
-    let mut policy = policy();
-    policy.mesh_id = root.mesh_id().into();
-    let envelope = policy.sign(&root).unwrap();
+    let root = signer();
+    let policy = root.policy();
+    let envelope = root.envelope(&policy).unwrap();
     for (field, value) in [
         ("issued_at", serde_json::json!(100.0)),
         ("version", serde_json::json!(1.5)),
@@ -324,12 +371,12 @@ fn given_a_float_or_an_unsafe_integer_in_the_policy_should_refuse_it_as_malforme
     ] {
         let mut bad = envelope.clone();
         bad.policy[field] = value;
-        let error = bad.verify(root.spki(), root.mesh_id()).unwrap_err();
+        let error = bad.verify(root.der(), root.mesh_id()).unwrap_err();
         assert!(error.to_string().contains("canonical"), "{field}: {error}");
     }
     let mut unsafe_version = policy.clone();
     unsafe_version.version = crate::mesh::jcs::MAX_SAFE_INTEGER + 1;
-    assert!(unsafe_version.sign(&root).is_err(), "never signed");
+    assert!(root.envelope(&unsafe_version).is_err(), "never signed");
 }
 
 /// Review #1: a deny naming projects matches a project this computer cannot
@@ -427,10 +474,9 @@ fn given_a_pre_p3_policy_should_allow_the_widened_reads_unless_denied_locally() 
 /// verifies the envelope, because the signature covers the raw policy.
 #[test]
 fn given_hub_addresses_should_sign_them_and_stay_readable_by_older_members() {
-    let root = MeshRoot::generate().unwrap();
-    let mut policy = policy();
-    policy.mesh_id = root.mesh_id().into();
-    let before = policy.sign(&root).unwrap();
+    let root = signer();
+    let mut policy = root.policy();
+    let before = root.envelope(&policy).unwrap();
     assert!(
         before.policy.get("hub_addresses").is_none(),
         "absent when empty"
@@ -438,36 +484,33 @@ fn given_hub_addresses_should_sign_them_and_stay_readable_by_older_members() {
 
     policy.hub = Some("m-admin".into());
     policy.hub_addresses = vec!["hub.example.net:47950".into()];
-    let envelope = policy.sign(&root).unwrap();
-    assert_eq!(
-        envelope.verify(root.spki(), root.mesh_id()).unwrap(),
-        policy
-    );
+    let envelope = root.envelope(&policy).unwrap();
+    assert_eq!(envelope.verify(root.der(), root.mesh_id()).unwrap(), policy);
     let mut moved = envelope.clone();
     moved.policy["hub_addresses"] = serde_json::json!(["evil.example:47950"]);
     assert!(
-        moved.verify(root.spki(), root.mesh_id()).is_err(),
+        moved.verify(root.der(), root.mesh_id()).is_err(),
         "tampering"
     );
 
     // An older member: the same envelope with a field it doesn't know.
     let mut later = policy.clone();
     later.version += 1;
-    let mut raw = later.sign(&root).unwrap();
+    let mut raw = root.envelope(&later).unwrap();
     raw.policy["future_field"] = serde_json::json!(1);
     let resigned = {
         let bytes = super::jcs::canonicalize(&raw.policy).unwrap();
         Envelope {
             sig: base64::Engine::encode(
                 &base64::engine::general_purpose::STANDARD,
-                root.sign(&bytes).unwrap(),
+                root.key.sign(&bytes).unwrap(),
             ),
             ..raw
         }
     };
     assert_eq!(
         resigned
-            .verify(root.spki(), root.mesh_id())
+            .verify(root.der(), root.mesh_id())
             .unwrap()
             .hub_addresses,
         policy.hub_addresses
@@ -804,4 +847,77 @@ fn given_an_ungrant_should_take_away_only_what_it_names() {
     assert_eq!(ungrant(&grants, "m-b", "m-a", None, None), grants);
     let elsewhere = vec![grant("m-a", "m-c", &["spawn"], None)];
     assert_eq!(ungrant(&elsewhere, "m-a", "m-b", None, None), elsewhere);
+}
+
+/// MESH-ISSUE.23: only an admin of a set the recovery key signed may sign a
+/// policy, and the roster's admins are exactly the set's.
+#[test]
+fn given_a_signer_outside_the_admin_set_should_refuse_its_policy() {
+    let mesh = signer();
+    let policy = mesh.policy();
+    // A computer outside the set: refused when signing, and refused when an
+    // envelope claims a signer the set doesn't name.
+    let stranger = MemoryKey::generate();
+    assert!(policy.sign(stranger.as_ref(), &mesh.admins).is_err());
+    let mut forged = mesh.envelope(&policy).unwrap();
+    forged.signer = member_id_from_spki(MemberKind::Computer, stranger.public_key_spki());
+    assert!(forged.verify(mesh.der(), mesh.mesh_id()).is_err());
+    // An admin set the root key (not the recovery key) signed.
+    let root_signed = {
+        let set = mesh.admins.unverified().unwrap();
+        let bytes = super::jcs::canonicalize(&serde_json::to_value(&set).unwrap()).unwrap();
+        SignedAdminSet {
+            set: serde_json::to_value(&set).unwrap(),
+            sig: base64::engine::general_purpose::STANDARD.encode(mesh.root.sign(&bytes).unwrap()),
+        }
+    };
+    let error = policy
+        .sign(mesh.key.as_ref(), &root_signed)
+        .unwrap()
+        .verify(mesh.der(), mesh.mesh_id())
+        .unwrap_err();
+    assert!(error.to_string().contains("admin set"), "{error}");
+    // A roster that calls a member an admin the set doesn't name.
+    let mut promoted = mesh.policy();
+    promoted.members[1].admin = true;
+    let error = mesh
+        .envelope(&promoted)
+        .unwrap()
+        .verify(mesh.der(), mesh.mesh_id())
+        .unwrap_err();
+    assert!(error.to_string().contains("roster's admins"), "{error}");
+}
+
+/// A new admin epoch orders above any version of the old one and may drop
+/// what the old epoch revoked; an older epoch is a rollback.
+#[test]
+fn given_a_new_admin_epoch_should_supersede_the_old_one() {
+    let mesh = signer();
+    let mut old = mesh.policy();
+    old.version = 50;
+    old.revoked.push(Revoked {
+        id: Some("m-two".into()),
+        cert_serial: None,
+        at: 1,
+        reason: "a removed admin's".into(),
+    });
+    let mut set = mesh.admins.unverified().unwrap();
+    set.epoch = 2;
+    let admins = set.sign(mesh.root.recovery().unwrap()).unwrap();
+    let mut next = mesh.policy();
+    next.version = 3;
+    next.set_admins(&set);
+    let envelope = next.sign(mesh.key.as_ref(), &admins).unwrap();
+    assert_eq!(
+        envelope
+            .verify_newer(mesh.der(), mesh.mesh_id(), Some(&old))
+            .unwrap()
+            .admin_epoch,
+        2
+    );
+    let stale = mesh.envelope(&old.next(10)).unwrap();
+    let error = stale
+        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&next))
+        .unwrap_err();
+    assert!(error.to_string().contains("rollback"), "{error}");
 }

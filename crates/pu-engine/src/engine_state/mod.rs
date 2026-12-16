@@ -81,6 +81,8 @@ pub mod codes {
     /// A daemon that wasn't installed from a release (the macOS app's,
     /// or a development build) can't update itself (C51).
     pub const UPDATE_UNSUPPORTED: &str = "UPDATE_UNSUPPORTED";
+    /// Removing an admin takes the paper recovery key (MESH-ISSUE.23).
+    pub const RECOVERY_KEY_NEEDED: &str = "RECOVERY_KEY_NEEDED";
     /// The wake packets could not be sent from this computer (C51).
     pub const WAKE_FAILED: &str = "WAKE_FAILED";
 }

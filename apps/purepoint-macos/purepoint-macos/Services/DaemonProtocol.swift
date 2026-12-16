@@ -413,7 +413,6 @@ nonisolated enum DaemonRequest: Encodable {
         case .meshGrant(let grant):
             try container.encode("mesh_grant", forKey: .key("type"))
             try container.encode(grant, forKey: .key("grant"))
-            try container.encodeNil(forKey: .key("admin"))
         case .meshRevoke(let member):
             try container.encode("mesh_revoke", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))

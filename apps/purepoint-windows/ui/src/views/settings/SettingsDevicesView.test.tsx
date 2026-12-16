@@ -228,6 +228,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
       name: 'Home',
       version: 4,
       issued_at: 1,
+      admin_epoch: 1,
       hub: null,
       members: [
         { id: 'm-this', kind: 'computer', name: 'laptop', cert_serial: '1', admin: true },
@@ -413,6 +414,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         name: 'Home',
         version: 4,
         issued_at: 1,
+        admin_epoch: 1,
         hub: null,
         members: MEMBERS.map((member) =>
           member.id === 'm-this' ? { ...member, admin: thisIsAdmin } : member,

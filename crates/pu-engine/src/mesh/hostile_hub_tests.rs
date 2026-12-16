@@ -574,6 +574,7 @@ async fn given_bad_policies_from_the_hub_should_refuse_them() {
         .handle_request(Request::MeshRevoke {
             member: m.b.member_id.clone(),
             reason: None,
+            recovery_key: None,
         })
         .await;
     assert!(
@@ -593,12 +594,11 @@ async fn given_bad_policies_from_the_hub_should_refuse_them() {
     tampered.policy["version"] = serde_json::json!(version.unwrap() + 5);
     crate::mesh::link::member_handles(&m.a.engine, Control::Policy { envelope: tampered }).await;
     // Newer and validly signed, but without the revocation.
-    let root = m.hub.store.root().unwrap().unwrap();
     let mut forgiving = (*m.hub.engine.mesh_policy().unwrap())
         .clone()
         .next(crate::mesh::unix_now());
     forgiving.revoked.clear();
-    let forgiving = forgiving.sign(&root).unwrap();
+    let forgiving = m.hub.store.sign(&forgiving).unwrap();
     crate::mesh::link::member_handles(
         &m.a.engine,
         Control::Policy {

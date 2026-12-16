@@ -475,7 +475,7 @@ export type Request =
   | { type: 'mesh_join'; bundle?: JoinBundle | null }
   | { type: 'mesh_leave'; forget_root?: boolean }
   | { type: 'mesh_policy_apply'; envelope: Envelope }
-  | { type: 'mesh_grant'; grant?: Grant | null; admin?: string | null }
+  | { type: 'mesh_grant'; grant: Grant }
   | {
       type: 'mesh_ungrant';
       from: string;
@@ -484,11 +484,18 @@ export type Request =
       projects?: Array<string> | null;
       exact?: Grant | null;
     }
-  | { type: 'mesh_revoke'; member: string; reason?: string | null }
-  | { type: 'mesh_admin_import'; root_key_b64: string }
+  | {
+      type: 'mesh_revoke';
+      member: string;
+      reason?: string | null;
+      /**
+       * The paper recovery key: revoking an admin takes it
+       * (`RECOVERY_KEY_NEEDED` without it; MESH-ISSUE.23).
+       */
+      recovery_key?: string | null;
+    }
   | { type: 'mesh_recover'; recovery_key: string }
   | { type: 'mesh_policy_get' }
-  | { type: 'mesh_admin_export' }
   | { type: 'mesh_peer_add'; member: string; address: string }
   | { type: 'mesh_peer_remove'; member: string }
   | { type: 'mesh_peers' }

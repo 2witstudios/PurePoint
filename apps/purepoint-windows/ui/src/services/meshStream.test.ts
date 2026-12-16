@@ -28,6 +28,7 @@ function versioned(version: number, ...computers: string[]): Response {
       name: 'Home',
       version,
       issued_at: 1,
+      admin_epoch: 1,
       hub: null,
       members: ['m-this', ...computers].map((id) => ({
         id,
@@ -330,7 +331,6 @@ describe('MeshFollower admin requests (Devices, rulings 16–17)', () => {
   const grant = (to: string): MeshAdminRequest => ({
     type: 'mesh_grant',
     grant: { from: 'm-laptop', to, ops: ['spawn'], projects: null, expires_at: null },
-    admin: null,
   });
 
   it('given requests the daemon accepts, should send each in order and read the roster again', async () => {

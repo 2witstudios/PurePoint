@@ -31,12 +31,11 @@ async fn refusal_mesh() -> (MeshComputer, MeshComputer, MeshComputer, SocketAddr
 /// The admin's next policy, changed by `change` and signed; applied
 /// nowhere.
 fn next_policy(x: &MeshComputer, change: impl FnOnce(&mut Policy)) -> Envelope {
-    let root = x.store.root().unwrap().unwrap();
     let mut policy = (*x.engine.mesh_policy().unwrap())
         .clone()
         .next(crate::mesh::unix_now());
     change(&mut policy);
-    policy.sign(&root).unwrap()
+    x.store.sign(&policy).unwrap()
 }
 
 /// `admin` moves the hub to `to` at `address`, applied on `members` only
@@ -355,6 +354,7 @@ async fn given_a_policy_dropping_a_revocation_on_a_refusal_should_refuse_it() {
             .handle_request(Request::MeshRevoke {
                 member: y.member_id.clone(),
                 reason: None,
+                recovery_key: None,
             })
             .await;
         let Response::MeshPolicyResult { envelope, .. } = revoked else {
@@ -423,6 +423,7 @@ async fn given_a_revoked_member_should_get_no_exchange() {
         .handle_request(Request::MeshRevoke {
             member: m.member_id.clone(),
             reason: None,
+            recovery_key: None,
         })
         .await;
     let Response::MeshPolicyResult { envelope, .. } = revoked else {

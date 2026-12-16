@@ -58,9 +58,9 @@ async fn given_a_revoking_policy_should_fence_the_peer_and_take_its_agent_which_
     let root = project.to_string_lossy().to_string();
 
     // The mesh: an admin, this computer and the peer, all joined.
-    let admin = MeshStore::new(&tmp.path().join("admin"));
-    let admin_key = key();
-    admin.create(&admin_key.spki, "admin", None, now()).unwrap();
+    let admin = MeshStore::new(&tmp.path().join("admin"))
+        .with_key(pu_core::identity::MemoryKey::generate());
+    admin.create("admin", None, now()).unwrap();
     let this = key();
     let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
     MeshStore::new(&home)
@@ -136,7 +136,7 @@ async fn given_a_revoking_policy_should_fence_the_peer_and_take_its_agent_which_
     .expect("the peer's command was never accepted");
 
     // Revoke the peer and apply the policy here.
-    let (revoking, _) = admin.revoke(&peer_id, "lost", now()).unwrap();
+    let (revoking, _) = admin.revoke(&peer_id, "lost", None, now()).unwrap();
     let applied = engine.apply_mesh_policy(&revoking).await.unwrap();
     let Response::MeshPolicyResult { revoked, .. } = applied else {
         panic!("{applied:?}")
@@ -209,16 +209,16 @@ async fn given_a_revoking_policy_should_fence_the_peer_and_take_its_agent_which_
 async fn given_a_policy_with_a_revocation_should_refuse_the_member_after_a_restart() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("home");
-    let admin = MeshStore::new(&tmp.path().join("admin"));
-    let admin_key = key();
-    admin.create(&admin_key.spki, "admin", None, now()).unwrap();
+    let admin = MeshStore::new(&tmp.path().join("admin"))
+        .with_key(pu_core::identity::MemoryKey::generate());
+    admin.create("admin", None, now()).unwrap();
     let this = key();
     let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
     let store = MeshStore::new(&home);
     store.join(&bundle, &this.spki, now()).unwrap();
     let peer = key();
     let (_, entry) = admin.sign_join(&peer.request("peer"), now()).unwrap();
-    let (revoking, _) = admin.revoke(&entry.id, "lost", now()).unwrap();
+    let (revoking, _) = admin.revoke(&entry.id, "lost", None, now()).unwrap();
     store.apply(&revoking).unwrap();
 
     let engine = Engine::new();
@@ -235,8 +235,9 @@ async fn given_a_policy_with_a_revocation_should_refuse_the_member_after_a_resta
 async fn given_a_revocation_written_before_a_crash_should_fence_at_the_next_start() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("home");
-    let admin = MeshStore::new(&tmp.path().join("admin"));
-    admin.create(&key().spki, "admin", None, now()).unwrap();
+    let admin = MeshStore::new(&tmp.path().join("admin"))
+        .with_key(pu_core::identity::MemoryKey::generate());
+    admin.create("admin", None, now()).unwrap();
     let this = key();
     let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
     let store = MeshStore::new(&home);
@@ -255,7 +256,7 @@ async fn given_a_revocation_written_before_a_crash_should_fence_at_the_next_star
             .unwrap();
         state.begin_delivery(&peer, "ag-1", "text").await.unwrap();
     }
-    let (revoking, _) = admin.revoke(&entry.id, "lost", now()).unwrap();
+    let (revoking, _) = admin.revoke(&entry.id, "lost", None, now()).unwrap();
     store.apply(&revoking).unwrap();
 
     let engine = Engine::new();
@@ -279,8 +280,9 @@ async fn given_a_revocation_written_before_a_crash_should_fence_at_the_next_star
 async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("home");
-    let admin = MeshStore::new(&tmp.path().join("admin"));
-    admin.create(&key().spki, "admin", None, now()).unwrap();
+    let admin = MeshStore::new(&tmp.path().join("admin"))
+        .with_key(pu_core::identity::MemoryKey::generate());
+    admin.create("admin", None, now()).unwrap();
     let this = key();
     let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
     MeshStore::new(&home)
@@ -294,7 +296,6 @@ async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
         .await
         .unwrap();
 
-    let root = admin.root().unwrap().unwrap();
     let mut policy = admin.policy().unwrap().unwrap().next(now());
     policy.members.retain(|m| m.id != entry.id);
     policy.revoked.push(pu_core::mesh::policy::Revoked {
@@ -304,7 +305,7 @@ async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
         reason: "lost".into(),
     });
     let applied = engine
-        .apply_mesh_policy(&policy.sign(&root).unwrap())
+        .apply_mesh_policy(&admin.sign(&policy).unwrap())
         .await
         .unwrap();
     let Response::MeshPolicyResult { revoked, .. } = applied else {
@@ -315,15 +316,15 @@ async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
     assert!(engine.refuse_revoked(&peer).is_err());
 }
 
-/// MESH-ISSUE.24: the CLI reads the policy and the root key only through
-/// the daemon. An admin hands out its envelope and root; a member without
-/// the root gets an error, not a key.
+/// MESH-ISSUE.24: the CLI reads the policy only through the daemon, which
+/// answers with the envelope in force. The root key never leaves it
+/// (MESH-ISSUE.23).
 #[tokio::test]
-async fn given_policy_get_and_admin_export_should_answer_from_the_store() {
+async fn given_policy_get_should_answer_from_the_store() {
     let tmp = TempDir::new().unwrap();
     let admin_home = tmp.path().join("admin");
-    let admin = MeshStore::new(&admin_home);
-    admin.create(&key().spki, "admin", None, now()).unwrap();
+    let admin = MeshStore::new(&admin_home).with_key(pu_core::identity::MemoryKey::generate());
+    admin.create("admin", None, now()).unwrap();
     let engine = Engine::new();
     engine.init_mesh(&admin_home);
 
@@ -332,29 +333,6 @@ async fn given_policy_get_and_admin_export_should_answer_from_the_store() {
         panic!("{policy:?}")
     };
     assert_eq!(Some(envelope), admin.envelope().unwrap());
-    let exported = engine.handle_request(Request::MeshAdminExport).await;
-    let Response::MeshRootKey { root_key_b64 } = exported else {
-        panic!("{exported:?}")
-    };
-    let pkcs8 = base64::engine::general_purpose::STANDARD
-        .decode(root_key_b64)
-        .unwrap();
-    assert_eq!(pkcs8, admin.root().unwrap().unwrap().pkcs8());
-
-    // A member holds no root.
-    let this = key();
-    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
-    let member_home = tmp.path().join("member");
-    MeshStore::new(&member_home)
-        .join(&bundle, &this.spki, now())
-        .unwrap();
-    let member = Engine::new();
-    member.init_mesh(&member_home);
-    let refused = member.handle_request(Request::MeshAdminExport).await;
-    assert!(
-        matches!(&refused, Response::Error { code, .. } if code == "MESH"),
-        "{refused:?}"
-    );
 }
 
 #[tokio::test]
@@ -478,7 +456,7 @@ async fn given_an_ambiguous_name_peer_remove_should_refuse_and_keep_the_peer() {
             member.name = "b".into();
         }
     }
-    let envelope = twins.sign(&a.store.root().unwrap().unwrap()).unwrap();
+    let envelope = a.store.sign(&twins).unwrap();
     b.engine.apply_mesh_policy(&envelope).await.unwrap();
     let added = b
         .engine
@@ -658,7 +636,8 @@ async fn given_effective_grants_should_answer_what_the_member_allows() {
     let (all, _) = effective(&a, &b.member_id).await;
     assert!(all, "an admin may do everything");
 
-    // B's certificate reissued; its policy still lists the old serial.
+    // B's certificate reissued; its policy still lists the old serial, so
+    // the certificate is outside the roster and gets nothing (MESH-ISSUE.23).
     let mut policy = b.store.policy().unwrap().unwrap();
     for entry in &mut policy.members {
         if entry.id == b.member_id {
@@ -673,7 +652,7 @@ async fn given_effective_grants_should_answer_what_the_member_allows() {
     )
     .unwrap();
     let shown: Vec<&str> = shown.iter().map(|g| g.op.as_str()).collect();
-    assert_eq!(shown, pu_core::mesh::policy::DEFAULT_READS, "{shown:?}");
+    assert!(shown.is_empty(), "{shown:?}");
 }
 
 /// Rev 2.8.4 ruling 16: `MeshUngrant` re-signs without the named ops and

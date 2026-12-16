@@ -53,15 +53,6 @@ pub(crate) struct EdgeState {
     pub policy: std::sync::Arc<pu_core::mesh::policy::Policy>,
 }
 
-/// Whether the roster in force lists a peer with the certificate it
-/// presented (C22 step 4, A5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Roster {
-    Present,
-    /// Admitted with default reads only; the audit marks it.
-    Absent,
-}
-
 /// The ALPN value of the computer-to-computer protocol (C21).
 pub const ALPN_PEER: &[u8] = b"pu-peer/1";
 

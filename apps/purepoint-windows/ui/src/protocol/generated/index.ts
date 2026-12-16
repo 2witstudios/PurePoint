@@ -159,6 +159,7 @@ export type * from './SignalIdentity';
 export type * from './SignalObservation';
 export type * from './SignalOutcome';
 export type * from './SignalSnapshot';
+export type * from './SignedAdminSet';
 export type * from './SignedJoinRequest';
 export type * from './Snapshot';
 export type * from './SourceKind';

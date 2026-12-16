@@ -978,10 +978,8 @@ impl Engine {
             | Request::MeshGrant { .. }
             | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }
-            | Request::MeshAdminImport { .. }
             | Request::MeshRecover { .. }
             | Request::MeshPolicyGet
-            | Request::MeshAdminExport
             | Request::MeshPeerAdd { .. }
             | Request::MeshPeerRemove { .. }
             | Request::MeshPeers

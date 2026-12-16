@@ -260,7 +260,7 @@ pu recover <agent-id> [--mark-interrupted] [--json]
 
 ## mesh
 
-A mesh is your computers and devices, admitted by one root key. `pu mesh create` makes the root on this computer, makes it the first admin, and prints a recovery key once: write it down and keep it offline. Joining is the one approval on the joining computer: it pins the mesh root and prints the mesh ID and the root's fingerprint. A computer belongs to one mesh at a time.
+A mesh is your computers and devices, admitted by one root key. `pu mesh create` makes the root on this computer, makes it the first admin, and prints a paper recovery key once: write it down and keep it offline. Admins sign the mesh policy with their own computer's key; the recovery key decides who the admins are. Joining is the one approval on the joining computer: it pins the mesh root and prints the mesh ID and the root's fingerprint. A computer belongs to one mesh at a time.
 
 ```sh
 pu mesh create [--name <mesh name>] [--json]
@@ -273,15 +273,13 @@ pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops
 pu mesh revoke <member> [--reason <text>] [--push-ssh <host>…] [--json]
 pu mesh policy push --ssh <host>… [--json]
 pu mesh policy apply <file> | --stdin
-pu mesh admin add --ssh <member-host> [--json]   # sends the root key over SSH
-pu mesh admin import                     # reads the root key from stdin
-pu mesh recover                          # reads one line, not echoed on a terminal
+pu mesh recover                          # make this computer an admin; reads the paper key, not echoed
 pu mesh restart <member> [--json]        # restart its daemon (an admin)
 pu mesh update <member> [--version <v>] [--json]
 pu mesh wake <member> [--via <member>] [--json]
 ```
 
-Computers may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every computer that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). An admin cannot be revoked, because it holds the root key: to remove one, re-create the mesh. A computer refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the computer that created it unless `--name` is given. With `--json`, the per-member push lines go to stderr.
+Computers may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every computer that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin also takes it out of the admins, which needs the paper recovery key: `pu mesh revoke` asks for it. The last admin can't be revoked. To add an admin, run `pu mesh recover` on that computer. A computer refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the computer that created it unless `--name` is given. With `--json`, the per-member push lines go to stderr.
 
 ## daemon
 

@@ -756,7 +756,6 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   mesh_join_request_result: passthrough(),
   mesh_signed: passthrough(),
   mesh_policy_result: passthrough(),
-  mesh_root_key: passthrough(),
   mesh_peers_result: passthrough(),
   mesh_presence_result: passthrough(),
   mesh_admin_result: passthrough(),

@@ -124,11 +124,6 @@ pub enum MeshAction {
         #[command(subcommand)]
         action: PolicyAction,
     },
-    /// Second admins
-    Admin {
-        #[command(subcommand)]
-        action: AdminAction,
-    },
     /// Phones and tablets: invites and an admin's approvals (C46)
     Device {
         #[command(subcommand)]
@@ -306,18 +301,8 @@ pub enum DeviceAction {
     },
 }
 
-#[derive(Subcommand)]
-pub enum AdminAction {
-    /// Make a member an admin: send it the root key over SSH
-    Add {
-        #[arg(long)]
-        ssh: String,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Take the root key (base64 PKCS#8) from stdin
-    Import,
-}
+/// The daemon's code for a revoke that needs the paper recovery key.
+const RECOVERY_KEY_NEEDED: &str = "RECOVERY_KEY_NEEDED";
 
 /// A restart, update or wake: one answer, printed as a line.
 async fn admin_op(socket: &Path, request: Request, json: bool) -> Result<(), CliError> {
@@ -559,17 +544,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
             let mut reply = None;
             for grant in grants {
-                reply = Some(
-                    send(
-                        socket,
-                        Request::MeshGrant {
-                            grant: Some(grant),
-                            admin: None,
-                        },
-                        json,
-                    )
-                    .await?,
-                );
+                reply = Some(send(socket, Request::MeshGrant { grant }, json).await?);
             }
             if !unscoped.is_empty() {
                 // stderr, so --json stays one document.
@@ -611,7 +586,21 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             push_ssh,
             json,
         } => {
-            let reply = send(socket, Request::MeshRevoke { member, reason }, json).await?;
+            let request = |recovery_key| Request::MeshRevoke {
+                member: member.clone(),
+                reason: reason.clone(),
+                recovery_key,
+            };
+            // Revoking an admin takes the paper key (MESH-ISSUE.23): asked
+            // for only when the daemon says so, and never echoed.
+            let reply = match client::send_request(socket, &request(None)).await? {
+                Response::Error { code, message, .. } if code == RECOVERY_KEY_NEEDED => {
+                    eprintln!("{message}");
+                    let key = super::phone::read_secret("Enter the recovery key: ")?;
+                    send(socket, request(Some(key.trim().to_string())), json).await?
+                }
+                other => output::check_response(other, json)?,
+            };
             print_policy(&reply, json)?;
             if let Response::MeshPolicyResult { envelope, .. } = &reply {
                 push(envelope, &push_ssh, json).await?;
@@ -640,56 +629,6 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
         },
         MeshAction::Device { action } => device(socket, action).await,
-        MeshAction::Admin { action } => match action {
-            AdminAction::Add { ssh, json } => {
-                // The root key comes from the daemon, never from disk
-                // (MESH-ISSUE.24).
-                let key = match send(socket, Request::MeshAdminExport, json).await? {
-                    Response::MeshRootKey { root_key_b64 } => root_key_b64,
-                    other => return unexpected(other),
-                };
-                let reply =
-                    ssh_exchange(&ssh, &["mesh", "admin", "import"], key.as_bytes()).await?;
-                let member_id = String::from_utf8_lossy(&reply).trim().to_string();
-                let reply = send(
-                    socket,
-                    Request::MeshGrant {
-                        grant: None,
-                        admin: Some(member_id.clone()),
-                    },
-                    json,
-                )
-                .await?;
-                if json {
-                    print_json(&reply)?;
-                } else {
-                    println!("{member_id} is now a mesh admin");
-                }
-                if let Response::MeshPolicyResult { envelope, .. } = &reply {
-                    push(envelope, std::slice::from_ref(&ssh), json).await?;
-                }
-                Ok(())
-            }
-            AdminAction::Import => {
-                let key = read_stdin()?;
-                let reply = send(
-                    socket,
-                    Request::MeshAdminImport {
-                        root_key_b64: key.trim().to_string(),
-                    },
-                    false,
-                )
-                .await?;
-                // The admin reads this computer's member ID back.
-                if let Response::MeshResult {
-                    mesh: Some(mesh), ..
-                } = reply
-                {
-                    println!("{}", mesh.member_id);
-                }
-                Ok(())
-            }
-        },
         MeshAction::Peer { action } => {
             let (request, json) = match action {
                 PeerAction::Add {

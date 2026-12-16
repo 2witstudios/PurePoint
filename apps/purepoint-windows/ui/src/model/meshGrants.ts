@@ -229,7 +229,7 @@ export function meshGrantRequests(
   if (groups.length > 0) {
     grants.push({ from, to, ops: groups, projects: null, expires_at: null });
   }
-  return grants.map((grant) => ({ type: 'mesh_grant', grant, admin: null }));
+  return grants.map((grant) => ({ type: 'mesh_grant', grant }));
 }
 
 // MARK: - A member's grants
@@ -342,7 +342,7 @@ export function meshGrantDraft(
   const project = fields['project_id'];
   const projects = typeof project === 'string' && !MESH_GROUP_OPS.includes(op) ? [project] : null;
   const grant: Grant = { from: thisMember, to: member, ops: [op], projects, expires_at: null };
-  return { grant, request: { type: 'mesh_grant', grant, admin: null } };
+  return { grant, request: { type: 'mesh_grant', grant } };
 }
 
 /** The confirmation's words for a draft: `<op>`, `<name>` and `<projects>` filled in. */

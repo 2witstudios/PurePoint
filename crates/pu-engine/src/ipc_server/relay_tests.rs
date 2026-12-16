@@ -208,6 +208,7 @@ async fn given_an_admin_or_nested_call_should_refuse_it_locally_before_dialling(
         Request::MeshRevoke {
             member: b.member_id.clone(),
             reason: None,
+            recovery_key: None,
         },
     )
     .await;

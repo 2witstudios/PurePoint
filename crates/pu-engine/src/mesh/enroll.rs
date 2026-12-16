@@ -733,7 +733,7 @@ where
             .mesh_store_if_any()
             .and_then(|store| store.pending_get(&entry.member_id, now).ok().flatten());
         match held.and_then(|held| held.outcome) {
-            Some(PendingOutcome::Approved { bundle }) => return Some(approved(bundle)),
+            Some(PendingOutcome::Approved { bundle }) => return Some(approved(*bundle)),
             Some(PendingOutcome::Refused) => {
                 return Some(ToDevice::JoinRefused {
                     reason: Reason::Refused.as_str().into(),

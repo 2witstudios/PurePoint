@@ -113,14 +113,13 @@ async fn given_a_hub_in_the_policy_should_link_report_presence_and_hand_on_polic
     let granted = hub
         .engine
         .handle_request(Request::MeshGrant {
-            grant: Some(pu_core::mesh::policy::Grant {
+            grant: pu_core::mesh::policy::Grant {
                 from: a.member_id.clone(),
                 to: hub.member_id.clone(),
                 ops: vec!["kill".into()],
                 projects: None,
                 expires_at: None,
-            }),
-            admin: None,
+            },
         })
         .await;
     assert!(
@@ -146,14 +145,13 @@ async fn given_a_newer_policy_on_a_member_should_reach_the_hub() {
     let granted = admin
         .engine
         .handle_request(Request::MeshGrant {
-            grant: Some(pu_core::mesh::policy::Grant {
+            grant: pu_core::mesh::policy::Grant {
                 from: hub.member_id.clone(),
                 to: admin.member_id.clone(),
                 ops: vec!["kill".into()],
                 projects: None,
                 expires_at: None,
-            }),
-            admin: None,
+            },
         })
         .await;
     assert!(
@@ -165,8 +163,9 @@ async fn given_a_newer_policy_on_a_member_should_reach_the_hub() {
 
 /// Ruling 13, Q2 (and test 10: a refuser that exchanges nothing): B's
 /// policy doesn't name it the hub, and A, which joined after B's policy,
-/// is outside B's roster. B refuses A's link with no policy exchange, so
-/// it never learns A's newer policy; A keeps retrying and never links.
+/// is outside B's roster. B refuses A's certificate before any exchange
+/// (MESH-ISSUE.23: no session for a certificate outside the roster), so it
+/// never learns A's newer policy; A keeps retrying and never links.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_computer_that_is_not_the_hub_should_refuse_a_member_outside_its_roster() {
     let admin = MeshComputer::create();
@@ -195,7 +194,7 @@ async fn given_a_computer_that_is_not_the_hub_should_refuse_a_member_outside_its
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let refusals = text
             .lines()
-            .filter(|l| l.contains(&refused) && l.contains("outcome=error:NOT_THE_HUB;policy:none"))
+            .filter(|l| l.contains(&refused) && l.contains("outcome=error:PEER_IDENTITY"))
             .count();
         if refusals >= 2 || tokio::time::Instant::now() >= deadline {
             break text;
@@ -204,7 +203,7 @@ async fn given_a_computer_that_is_not_the_hub_should_refuse_a_member_outside_its
     };
     assert!(
         text.lines()
-            .filter(|l| l.contains(&refused) && l.contains("outcome=error:NOT_THE_HUB;policy:none"))
+            .filter(|l| l.contains(&refused) && l.contains("outcome=error:PEER_IDENTITY"))
             .count()
             >= 2,
         "refused with no exchange, and retried: {text}"
@@ -236,6 +235,7 @@ async fn given_a_revoked_member_should_close_its_link() {
         .handle_request(Request::MeshRevoke {
             member: a.member_id.clone(),
             reason: None,
+            recovery_key: None,
         })
         .await;
     assert!(
@@ -898,6 +898,7 @@ async fn given_a_candidate_stalling_its_hello_should_lose_to_one_that_completes(
     let hub = MeshComputer::create();
     let a = MeshComputer::join(&hub, "alpha");
     let b = MeshComputer::join(&hub, "bravo");
+    a.learn(&hub).await;
     let a_address = listen(&a).await;
     // A's own credentials behind a server that finishes TLS and goes quiet.
     let identity = a.engine.mesh_identity().unwrap();
@@ -981,7 +982,7 @@ async fn given_a_held_join_should_announce_it_only_after_the_link_has_stood() {
     let hub_address = listen(&hub).await;
     set_hub(&hub, &hub, hub_address, &[&b]).await;
     // B holds a device's join, as pu-enroll/1 would leave it.
-    let key = crate::test_helpers::TestKey::new();
+    let key = crate::test_helpers::TestKey::generate();
     let now = crate::mesh::unix_now();
     let request = pu_core::mesh::join::MeshJoinRequest::new(
         pu_core::mesh::root::MemberKind::Device,
