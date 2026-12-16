@@ -113,6 +113,19 @@ struct ProjectSettingsTests {
         #expect(app.toast != nil)
     }
 
+    @Test func givenComputersTheIPadShouldSendAndFollowThroughTheFirstRunningMeshMember() {
+        let ssh = UUID()
+        let stopped = UUID()
+        let desk = UUID()
+        let laptop = UUID()
+        // An SSH computer that is no mesh member does not reach the hub; a stopped daemon answers nothing.
+        let machines: [(id: UUID, running: Bool, memberId: String?)] = [
+            (ssh, true, nil), (stopped, false, "m-stopped"), (desk, true, "m-desk"), (laptop, true, "m-laptop"),
+        ]
+        #expect(AppState.meshDaemonMachine(machines) == desk)
+        #expect(AppState.meshDaemonMachine([(ssh, true, nil), (stopped, false, "m-stopped")]) == nil)
+    }
+
     private func until(_ done: () -> Bool) async throws {
         for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(10)) }
         #expect(done())
