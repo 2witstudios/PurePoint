@@ -29,7 +29,7 @@ pub enum Direction {
     Outbound,
 }
 
-/// How a session's bytes travel (C38 Rev 2.7: `direct|hub`).
+/// How a session's bytes travel (C38 Rev 2.7, MESH-SSH: `direct|hub|ssh`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RouteKind {
     /// A TCP connection between the two computers.
@@ -37,6 +37,8 @@ pub enum RouteKind {
     Direct,
     /// Spliced by the hub (C34).
     Hub,
+    /// Carried by `ssh <host> pu mesh relay` (MESH-SSH).
+    Ssh,
 }
 
 impl std::fmt::Display for RouteKind {
@@ -44,6 +46,7 @@ impl std::fmt::Display for RouteKind {
         f.write_str(match self {
             Self::Direct => "direct",
             Self::Hub => "hub",
+            Self::Ssh => "ssh",
         })
     }
 }

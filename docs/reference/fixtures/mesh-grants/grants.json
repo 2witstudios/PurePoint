@@ -23,7 +23,9 @@
       "fs_list",
       "fs_stat",
       "fs_read",
-      "channel_read"
+      "channel_read",
+      "browser_attach",
+      "point_guard"
     ],
     "control": [
       "status",
@@ -48,57 +50,8 @@
       "fs_stat",
       "fs_read",
       "channel_read",
-      "input",
-      "resize",
-      "claim_size",
-      "spawn",
-      "kill",
-      "suspend",
-      "resume",
-      "rename",
-      "conversation_send",
-      "conversation_submit",
-      "conversation_submit_steered",
-      "conversation_steer",
-      "conversation_steer_tracked",
-      "conversation_delivery",
-      "conversation_unqueue",
-      "conversation_interrupt",
-      "conversation_respond",
-      "conversation_retry",
-      "conversation_compact",
-      "conversation_set_model",
-      "conversation_set_mode",
-      "conversation_set_effort",
-      "conversation_set_setting",
-      "conversation_action",
-      "channel_send",
-      "channel_edit",
-      "channel_react"
-    ],
-    "manage": [
-      "status",
-      "read",
-      "logs",
-      "health",
-      "inventory",
-      "resolve_agent",
-      "agent_health",
-      "subscribe_projects",
-      "subscribe_status",
-      "subscribe_workspace",
-      "subscribe_fs",
-      "attach",
-      "conversation_get",
-      "conversation_poll",
-      "conversation_subscribe",
-      "conversation_attachment_read",
-      "diff",
-      "pulse",
-      "fs_list",
-      "fs_stat",
-      "fs_read",
-      "channel_read",
+      "browser_attach",
+      "point_guard",
       "input",
       "resize",
       "claim_size",
@@ -126,6 +79,61 @@
       "channel_send",
       "channel_edit",
       "channel_react",
+      "browser"
+    ],
+    "manage": [
+      "status",
+      "read",
+      "logs",
+      "health",
+      "inventory",
+      "resolve_agent",
+      "agent_health",
+      "subscribe_projects",
+      "subscribe_status",
+      "subscribe_workspace",
+      "subscribe_fs",
+      "attach",
+      "conversation_get",
+      "conversation_poll",
+      "conversation_subscribe",
+      "conversation_attachment_read",
+      "diff",
+      "pulse",
+      "fs_list",
+      "fs_stat",
+      "fs_read",
+      "channel_read",
+      "browser_attach",
+      "point_guard",
+      "input",
+      "resize",
+      "claim_size",
+      "spawn",
+      "kill",
+      "suspend",
+      "resume",
+      "rename",
+      "conversation_send",
+      "conversation_submit",
+      "conversation_submit_steered",
+      "conversation_steer",
+      "conversation_steer_tracked",
+      "conversation_delivery",
+      "conversation_unqueue",
+      "conversation_interrupt",
+      "conversation_respond",
+      "conversation_retry",
+      "conversation_compact",
+      "conversation_set_model",
+      "conversation_set_mode",
+      "conversation_set_effort",
+      "conversation_set_setting",
+      "conversation_action",
+      "channel_send",
+      "channel_edit",
+      "channel_react",
+      "browser",
       "projects",
       "machine_home",
       "push_register",
@@ -143,7 +151,13 @@
       "attach_file"
     ]
   },
-  "groupOps": ["projects", "machine_home", "push_register", "mesh_join"],
+  "groupOps": [
+    "projects",
+    "machine_home",
+    "push_register",
+    "mesh_join",
+    "point_guard"
+  ],
   "actions": [
     {
       "id": "spawnAgent",
@@ -2207,6 +2221,8 @@
               "fs_stat",
               "fs_read",
               "channel_read",
+              "browser_attach",
+              "point_guard",
               "input",
               "resize",
               "claim_size",
@@ -2233,7 +2249,8 @@
               "conversation_action",
               "channel_send",
               "channel_edit",
-              "channel_react"
+              "channel_react",
+              "browser"
             ],
             "projects": null,
             "expires_at": null
@@ -2276,7 +2293,9 @@
               "fs_list",
               "fs_stat",
               "fs_read",
-              "channel_read"
+              "channel_read",
+              "browser_attach",
+              "point_guard"
             ],
             "projects": null,
             "expires_at": null
@@ -2320,6 +2339,7 @@
               "fs_stat",
               "fs_read",
               "channel_read",
+              "browser_attach",
               "input",
               "resize",
               "claim_size",
@@ -2347,6 +2367,7 @@
               "channel_send",
               "channel_edit",
               "channel_react",
+              "browser",
               "fs_write",
               "fs_delete",
               "git_exec",
@@ -2370,7 +2391,7 @@
           "grant": {
             "from": "m-laptop",
             "to": "m-studio",
-            "ops": ["projects", "machine_home", "push_register"],
+            "ops": ["point_guard", "projects", "machine_home", "push_register"],
             "projects": null,
             "expires_at": null
           },
@@ -2379,7 +2400,7 @@
       ]
     },
     {
-      "name": "View for one project: no group ops, one grant",
+      "name": "View for one project: its one group op, point_guard, is granted unscoped (ruling 11)",
       "preset": "view",
       "from": "m-laptop",
       "to": "m-studio",
@@ -2412,9 +2433,21 @@
               "fs_list",
               "fs_stat",
               "fs_read",
-              "channel_read"
+              "channel_read",
+              "browser_attach"
             ],
             "projects": ["p-aaaaaaaaaaaaaaaa"],
+            "expires_at": null
+          },
+          "admin": null
+        },
+        {
+          "type": "mesh_grant",
+          "grant": {
+            "from": "m-laptop",
+            "to": "m-studio",
+            "ops": ["point_guard"],
+            "projects": null,
             "expires_at": null
           },
           "admin": null
@@ -2450,6 +2483,8 @@
           "fs_stat",
           "fs_read",
           "channel_read",
+          "browser_attach",
+          "point_guard",
           "input",
           "resize",
           "claim_size",
@@ -2476,7 +2511,8 @@
           "conversation_action",
           "channel_send",
           "channel_edit",
-          "channel_react"
+          "channel_react",
+          "browser"
         ],
         "projects": null,
         "expires_at": null
@@ -2507,6 +2543,7 @@
           "fs_stat",
           "fs_read",
           "channel_read",
+          "browser_attach",
           "input",
           "resize",
           "claim_size",
@@ -2534,6 +2571,7 @@
           "channel_send",
           "channel_edit",
           "channel_react",
+          "browser",
           "fs_write",
           "fs_delete",
           "git_exec",
@@ -2553,7 +2591,7 @@
       {
         "from": "m-laptop",
         "to": "m-studio",
-        "ops": ["projects", "machine_home", "push_register"],
+        "ops": ["point_guard", "projects", "machine_home", "push_register"],
         "projects": null,
         "expires_at": 1900000000
       },
@@ -2596,7 +2634,9 @@
           "fs_list",
           "fs_stat",
           "fs_read",
-          "channel_read"
+          "channel_read",
+          "browser_attach",
+          "point_guard"
         ],
         "projects": null
       },
@@ -2626,6 +2666,8 @@
           "fs_stat",
           "fs_read",
           "channel_read",
+          "browser_attach",
+          "point_guard",
           "input",
           "resize",
           "claim_size",
@@ -2652,7 +2694,8 @@
           "conversation_action",
           "channel_send",
           "channel_edit",
-          "channel_react"
+          "channel_react",
+          "browser"
         ],
         "projects": null,
         "expires_at": null
@@ -2844,6 +2887,8 @@
                 "fs_stat",
                 "fs_read",
                 "channel_read",
+                "browser_attach",
+                "point_guard",
                 "input",
                 "resize",
                 "claim_size",
@@ -2870,7 +2915,8 @@
                 "conversation_action",
                 "channel_send",
                 "channel_edit",
-                "channel_react"
+                "channel_react",
+                "browser"
               ],
               "projects": null,
               "expires_at": null
@@ -2912,6 +2958,7 @@
                 "fs_stat",
                 "fs_read",
                 "channel_read",
+                "browser_attach",
                 "input",
                 "resize",
                 "claim_size",
@@ -2939,6 +2986,7 @@
                 "channel_send",
                 "channel_edit",
                 "channel_react",
+                "browser",
                 "fs_write",
                 "fs_delete",
                 "git_exec",
@@ -2959,7 +3007,7 @@
         },
         {
           "to": "Studio",
-          "label": "projects, machine_home, push_register",
+          "label": "point_guard, projects, machine_home, push_register",
           "projects": null,
           "expiresAt": 1900000000,
           "ungrant": {
@@ -2969,7 +3017,12 @@
             "exact": {
               "from": "m-laptop",
               "to": "m-studio",
-              "ops": ["projects", "machine_home", "push_register"],
+              "ops": [
+                "point_guard",
+                "projects",
+                "machine_home",
+                "push_register"
+              ],
               "projects": null,
               "expires_at": 1900000000
             }
@@ -3033,7 +3086,9 @@
                 "fs_list",
                 "fs_stat",
                 "fs_read",
-                "channel_read"
+                "channel_read",
+                "browser_attach",
+                "point_guard"
               ],
               "projects": null,
               "expires_at": null
@@ -3075,6 +3130,8 @@
                 "fs_stat",
                 "fs_read",
                 "channel_read",
+                "browser_attach",
+                "point_guard",
                 "input",
                 "resize",
                 "claim_size",
@@ -3101,7 +3158,8 @@
                 "conversation_action",
                 "channel_send",
                 "channel_edit",
-                "channel_react"
+                "channel_react",
+                "browser"
               ],
               "projects": null,
               "expires_at": null

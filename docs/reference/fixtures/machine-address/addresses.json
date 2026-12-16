@@ -1,5 +1,5 @@
 {
-  "about": "The machine:id address (C28, MESH-ADDR; MESH-ISSUE.31). One table for every implementation of the grammar and the resolution order: pu-core's mesh::machine_address (which the CLI uses) loads it now, and the desktop, iPhone and bridge clients load it when they take addresses (P5, MESH-APP). `parse`: each `accept` argument is an address, split at its first colon into `machine` and `id`, with `kind` agent (ag-) or worktree (wt-); each `reject` argument is not an address and is used as it is. `resolve`: each place is this computer's member ID (`me`, null outside a mesh), its mesh roster (null outside a mesh) and the names of its registered SSH machines; each case resolves `machine` there to `local` (this computer), `mesh` (a roster computer: member_id, name, and whether an SSH machine of the same name was shadowed), `ssh` (the SSH machine of that name), or an error with its code, parts the message must contain and parts it must not. Rules: `local` always means this computer; roster names and member IDs match exactly (no case folding); only computers are targets, never devices; a roster computer wins over an SSH machine of the same name; a name two roster computers share is refused, naming their member IDs. `flag`: --machine beside an address is allowed only when both name the same computer.",
+  "about": "The machine:id address (C28, MESH-ADDR; MESH-ISSUE.31). One table for every implementation of the grammar and the resolution order: pu-core's mesh::machine_address (which the CLI uses) loads it now, and the desktop, iPhone and bridge clients load it when they take addresses (P5, MESH-APP). `parse`: each `accept` argument is an address, split at its first colon into `machine` and `id`, with `kind` agent (ag-) or worktree (wt-); each `reject` argument is not an address and is used as it is. `resolve`: each place is this computer's member ID (`me`, null outside a mesh), its mesh roster (null outside a mesh) and its registered SSH machines (`name`, the mesh `member_id` it was enrolled as if it was, and `trusted` when trusted SSH is on); each case resolves `machine` there to `local` (this computer), `mesh` (a roster computer: member_id, name, and whether an SSH machine of the same name was shadowed), `ssh` (the trusted SSH machine of that name, reached by its raw forward), or an error with its code, parts the message must contain and parts it must not. Rules: `local` always means this computer; roster names and member IDs match exactly (no case folding), SSH machine names in any case (as the registry keeps them unique); only computers are targets, never devices; a roster computer wins over an SSH machine of the same name, and `shadows_ssh` is true only when that SSH machine is enrolled as another member (or none); an SSH machine is reached by its raw forward only when trusted, otherwise it is the roster computer its `member_id` names, and one neither trusted nor enrolled (or enrolled as a member no longer in the roster) is refused with NOT_ENROLLED (MESH-SSH, D-H5, R14); a name two roster computers share is refused, naming their member IDs. `flag`: --machine beside an address is allowed only when both name the same computer.",
   "parse": {
     "accept": [
       { "arg": "mini:ag-9ljmf7hw", "machine": "mini", "id": "ag-9ljmf7hw", "kind": "agent" },
@@ -36,9 +36,28 @@
           { "id": "m-studio", "kind": "computer", "name": "studio" },
           { "id": "d-phone", "kind": "device", "name": "phone" }
         ],
-        "ssh": ["buildbox", "studio"]
+        "ssh": [
+          { "name": "buildbox", "trusted": true },
+          { "name": "studio" },
+          { "name": "box", "member_id": "m-mini" },
+          { "name": "spare" },
+          { "name": "gone", "member_id": "m-gone" },
+          { "name": "self", "member_id": "m-me" }
+        ]
       },
-      "alone": { "me": null, "roster": null, "ssh": ["buildbox"] },
+      "alone": {
+        "me": null,
+        "roster": null,
+        "ssh": [{ "name": "buildbox", "trusted": true }, { "name": "box", "member_id": "m-mini" }]
+      },
+      "merged": {
+        "me": "m-me",
+        "roster": [
+          { "id": "m-me", "kind": "computer", "name": "laptop" },
+          { "id": "m-studio", "kind": "computer", "name": "studio" }
+        ],
+        "ssh": [{ "name": "studio", "member_id": "m-studio" }]
+      },
       "twins": {
         "me": "m-me",
         "roster": [
@@ -60,9 +79,16 @@
       { "name": "a roster name in another case", "places": "in_a_mesh", "machine": "Mini", "expect": { "error": "UNKNOWN_MACHINE" } },
       { "name": "a device by name is no target", "places": "in_a_mesh", "machine": "phone", "expect": { "error": "UNKNOWN_MACHINE" } },
       { "name": "a device by member ID is no target", "places": "in_a_mesh", "machine": "d-phone", "expect": { "error": "UNKNOWN_MACHINE" } },
-      { "name": "an SSH machine in a mesh", "places": "in_a_mesh", "machine": "buildbox", "expect": { "target": "ssh", "name": "buildbox" } },
-      { "name": "an SSH machine outside a mesh", "places": "alone", "machine": "buildbox", "expect": { "target": "ssh", "name": "buildbox" } },
+      { "name": "a trusted SSH machine in a mesh", "places": "in_a_mesh", "machine": "buildbox", "expect": { "target": "ssh", "name": "buildbox" } },
+      { "name": "an SSH machine name in another case", "places": "in_a_mesh", "machine": "BuildBox", "expect": { "target": "ssh", "name": "buildbox" } },
+      { "name": "a trusted SSH machine outside a mesh", "places": "alone", "machine": "buildbox", "expect": { "target": "ssh", "name": "buildbox" } },
       { "name": "a roster computer shadows an SSH machine", "places": "in_a_mesh", "machine": "studio", "expect": { "target": "mesh", "member_id": "m-studio", "name": "studio", "shadows_ssh": true } },
+      { "name": "an enrolled SSH machine is the mesh computer it was enrolled as", "places": "in_a_mesh", "machine": "box", "expect": { "target": "mesh", "member_id": "m-mini", "name": "mini", "shadows_ssh": false } },
+      { "name": "an SSH machine enrolled as this computer", "places": "in_a_mesh", "machine": "self", "expect": { "target": "local" } },
+      { "name": "an SSH machine neither enrolled nor trusted", "places": "in_a_mesh", "machine": "spare", "expect": { "error": "NOT_ENROLLED", "contains": ["pu mesh join --ssh spare", "pu machine trust spare"] } },
+      { "name": "an SSH machine enrolled as a member no longer in the roster", "places": "in_a_mesh", "machine": "gone", "expect": { "error": "NOT_ENROLLED", "contains": ["m-gone", "pu mesh join --ssh gone"] } },
+      { "name": "an enrolled SSH machine outside a mesh", "places": "alone", "machine": "box", "expect": { "error": "NOT_ENROLLED", "contains": ["m-mini"] } },
+      { "name": "the same computer under a roster name and an SSH name", "places": "merged", "machine": "studio", "expect": { "target": "mesh", "member_id": "m-studio", "name": "studio", "shadows_ssh": false } },
       { "name": "an unknown name says where it looked", "places": "in_a_mesh", "machine": "nowhere", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["\"nowhere\"", "laptop, mini, studio", "buildbox", "`local`"], "excludes": ["phone"] } },
       { "name": "an unknown name outside a mesh", "places": "nothing", "machine": "nowhere", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["not in one", "(none)"] } },
       { "name": "a name two roster computers share", "places": "twins", "machine": "twin", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["m-a, m-b"] } },

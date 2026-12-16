@@ -24,7 +24,7 @@ PurePoint needs to ship to users as a self-contained product with no external ru
 - `bridge/`, production `node_modules` (only the target's optional natives, restored from lockfile integrity), `docs/` and `support/`
 - `runtime-manifest.json` with `layout: "linux"`, the release version compiled into `pu` (`PU_RELEASE_VERSION`) as `puVersion`, and payload-relative paths only
 
-The tarball has no links, nothing group/other-writable, root-owned entries and a fixed mtime. In `release.yml`, `linux-phone` builds each payload from the `linux` job's verified tarball and proves it: relocated, and installed by `install.sh` into a throwaway HOME, under an empty environment with a pinned-TLS enrollment. `sign-linux` signs the payloads with the release minisign key, and `attest` records their build provenance and attests the Point Guard npm SBOM against them, exactly as for the `pu` tarballs (DIST-004/005); `publish` waits for `linux-phone`.
+The tarball has no links, nothing group/other-writable, root-owned entries and a fixed mtime. In `release.yml`, `linux-phone` builds each payload from the `linux` job's verified tarball and proves it: relocated, and installed by `install.sh` into a throwaway HOME, under an empty environment. `sign-linux` signs the payloads with the release minisign key, and `attest` records their build provenance and attests the Point Guard npm SBOM against them, exactly as for the `pu` tarballs (DIST-004/005); `publish` waits for `linux-phone`.
 
 `install.sh` installs the payload only with `PU_WITH_PHONE=1`, or `PU_PHONE_ARCHIVE=<local tarball>`, after `pu` and `pu-engine`:
 - It refuses musl or glibc < 2.28 with "glibc ≥ 2.28 required for phone access", exiting 3 while `pu`/`pu-engine` stay installed.
@@ -87,7 +87,7 @@ Apple requires nested code to be signed and hardened-runtime entitlements to fol
 - Given a packaged candidate, should prove both advertised architectures under empty HOME and stripped PATH after relocation outside checkout.
 - Given an update, should stop owned managed children before replacement and preserve native auth/session/managed trust state.
 - Given ad-hoc CI success, should retain protected Developer ID/notarization and owner fresh-device acceptance as separate pending proof.
-- Bundle layout, runtime manifest, lifecycle/state/auth contracts and collision/recovery edge cases: `../product/point-guard-setup.md` PRPG r1 / PRPG-TRUST-1.
+- Bundle layout, runtime manifest, lifecycle/state/auth contracts and collision/recovery edge cases: `../product/point-guard-setup.md` Interfaces and Edge Cases.
 
 ## Edge Cases
 

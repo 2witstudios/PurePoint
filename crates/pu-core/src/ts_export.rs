@@ -58,6 +58,8 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"logs","agent_id":"ag-abc"}"#,
     r#"{"type":"diff","project_root":"/test"}"#,
     r#"{"type":"reorder_projects","project_roots":["/b","/a"]}"#,
+    r#"{"type":"project_settings_update","change":{"kind":"last_location","project_id":"p-a","location":"m-desk"}}"#,
+    r#"{"type":"project_settings_update","change":{"kind":"order","order":["p-b","p-a"]}}"#,
     r#"{"type":"push_register","device":{"device_id":"device-0001","label":"iPad","relay":"https://relay.example","ticket":"pt1.x","preview_key":"E75P6uryBMf9M1j8nAByGIHRdCeBKCJ+xnTzf3/pe20=","host_tag":"mac-1","kinds":{"question":true,"permission":true,"finished":false,"error":true},"previews":true}}"#,
     r#"{"type":"push_unregister","device_id":"device-0001"}"#,
     r#"{"type":"push_devices"}"#,

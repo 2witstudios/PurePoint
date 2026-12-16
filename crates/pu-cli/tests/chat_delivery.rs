@@ -28,9 +28,15 @@ while IFS= read -r line; do
 done
 "#;
 
+/// Each `pu` call's budget. Above the engine's own bound on a first message,
+/// which waits up to 20 s for the agent's background start
+/// (`WAIT_FOR_BACKGROUND_START` in pu-engine's `chat.rs`), so a slow start is
+/// not a failure here; equal to the CLI's own request timeout (MESH-ISSUE.69).
+const CLI_BUDGET: Duration = Duration::from_secs(30);
+
 async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
     let output = tokio::time::timeout(
-        Duration::from_secs(15),
+        CLI_BUDGET,
         tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
             .arg("--socket")
             .arg(socket)
@@ -42,7 +48,7 @@ async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
             .output(),
     )
     .await
-    .expect("CLI completed")
+    .unwrap_or_else(|_| panic!("pu {args:?} did not finish within {CLI_BUDGET:?}"))
     .unwrap();
     let status = output.status.code().unwrap();
     let response = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {

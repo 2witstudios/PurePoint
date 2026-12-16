@@ -52,6 +52,7 @@ core-foundation = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 junction = "2"
+which = "8"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",

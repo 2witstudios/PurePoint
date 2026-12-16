@@ -12,12 +12,6 @@ extension PiChatModel {
     }
 }
 
-extension ChatModel {
-    func flushFixture() async {
-        await withCheckedContinuation { continuation in writer.flush { continuation.resume() } }
-    }
-}
-
 @main struct PiChatChecks {
     @MainActor static func wait(_ description: String, until condition: () -> Bool) async throws {
         for _ in 0..<500 {
@@ -59,16 +53,9 @@ extension ChatModel {
         let defaults = UserDefaults(suiteName: "pointguard-fixture-" + UUID().uuidString)!
         defaults.set(env["POINTGUARD_FIXTURE_CLIENT_ID"]!, forKey: "pointguard.clientId")
         let model = PiChatModel(defaults: defaults)
-        let saved = try JSONDecoder().decode(TrustedHost.self, from: Data(contentsOf: URL(fileURLWithPath: home + "/phone-trust.json")))
-        let phoneDefaults = UserDefaults(suiteName: "phone-fixture-" + UUID().uuidString)!
-        phoneDefaults.set(saved.endpoint, forKey: "pi.endpoint")
-        let phone = ChatModel(defaults: phoneDefaults, trustLoader: { _ in saved })
-        precondition(model.clientId != phone.clientId)
         let url = URL(string: "ws://127.0.0.1:\(env["POINTGUARD_FIXTURE_PORT"]!)/v1")!
         await model.connectFixture(url, secret: env["POINTGUARD_FIXTURE_TOKEN"]!)
         try await wait("initial authoritative sync") { model.connected }
-        phone.connect()
-        try await wait("both connected") { phone.connected && model.connected }
         await model.loadConversations()
         precondition(model.conversations.first?.id == "fixture-history")
         model.draft = "Build Point Guard"
@@ -78,10 +65,7 @@ extension ChatModel {
             model.submissions.first?.status == "Accepted" && !model.busy
                 && model.snapshot?.messages.contains { $0.role == "assistant" && $0.text.contains("```swift") } == true
         }
-        try await wait("phone sees the same rich reply") { phone.snapshot?.revision == model.snapshot?.revision }
-        precondition(phone.snapshot!.messages.map(\.text) == model.snapshot!.messages.map(\.text))
-        precondition(phone.snapshot!.tools.map(\.text) == model.snapshot!.tools.map(\.text))
-        precondition(model.draft == "Later typing stays intact" && phone.draft.isEmpty)
+        precondition(model.draft == "Later typing stays intact")
         precondition(
             model.transcriptRows.contains {
                 if case .activity = $0 { return true }; return false
@@ -110,18 +94,11 @@ extension ChatModel {
         model.draft = "Queued follow-up"
         model.submit(mode: "after")
         try await wait("queued receipt") { model.submissions.last?.status == "Queued" }
-        try await wait("phone sees running Pi") { phone.busy }
-        phone.draft = "Phone follow-up"
-        phone.submit(mode: "after")
-        try await wait("phone queue accepted") { phone.submissions.last?.status == "Queued" }
-        let stopped = await phone.stop()
+        let stopped = await model.stop()
         precondition(stopped)
         try await wait("queue recovery after Stop") {
             !model.busy && model.recoverable.contains { $0.text == "Queued follow-up" }
         }
-        try await wait("phone recovers its own message") { phone.recoverable.contains { $0.text == "Phone follow-up" } }
-        precondition(!model.recoverable.contains { $0.text == "Phone follow-up" })
-        precondition(!phone.recoverable.contains { $0.text == "Queued follow-up" })
         let recovery = model.recoverable.first { $0.text == "Queued follow-up" }!
         model.draft = "Newer draft"
         model.restore(recovery, within: model.writeScope!)
@@ -144,15 +121,10 @@ extension ChatModel {
         precondition(model.snapshot?.sessionId == "fixture-history" && model.browsing == nil)
         await model.changeSession()
         precondition(model.snapshot?.messages.isEmpty == true)
-        try await wait("both follow the same session change") { phone.snapshot?.epoch == model.snapshot?.epoch }
-        precondition(phone.snapshot?.messages.isEmpty == true)
         model.disconnect()
-        precondition(phone.connected, "Disconnecting desktop leaves the phone connected")
-        phone.disconnect()
-        await phone.flushFixture()
         await model.flushFixture()
         print(
-            "Point Guard simultaneous phone/desktop checks passed: shared state, local drafts, owner-specific cancellation recovery, send, rich responses, tools, typing, reconnect without replay, queue/Stop recovery, extension selection, history, resume and new conversation."
+            "Point Guard desktop checks passed: local drafts, cancellation recovery, send, rich responses, tools, typing, reconnect without replay, queue/Stop recovery, extension selection, history, resume and new conversation."
         )
     }
 }

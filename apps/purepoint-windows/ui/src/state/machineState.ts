@@ -59,6 +59,8 @@ import {
   loadMachineRegistry,
   machineDaemonClient,
   removeMachineFromRegistry,
+  setMachineMember,
+  setMachineTrusted,
   watchMachineRegistry,
 } from '../services/machines';
 import {
@@ -130,11 +132,6 @@ export interface MachineStateFields {
    * unknown (not running, or not asked yet). Open at… needs 24 (C5 Rev 2.1, C7).
    */
   readonly daemonProtocol: number | null;
-  /**
-   * The `machine_id` the daemon reported in that `health_report` (its mesh member ID, C10); null
-   * while unknown. A mesh computer listed with this ID is the same computer (decision R14).
-   */
-  readonly daemonMachineId: string | null;
   /** The last drops and recoveries, oldest first (MACH-018). */
   readonly connectionLog: readonly ConnectionLogEntry[];
 }
@@ -163,6 +160,11 @@ export interface LiveMachineStateOptions {
   readonly projectsStream?: MachineProjectsStream;
   /** Where a mesh computer's effective grants are read again when it comes up (default: the follower). */
   readonly meshGrants?: Pick<MeshFollower, 'refreshGrants'>;
+  /**
+   * Records in the registry the mesh member a trusted machine's daemon reports it is (R14;
+   * default: `machines_set_member`).
+   */
+  readonly recordMember?: (machineId: string, memberId: string) => Promise<unknown>;
 }
 
 /** Starts and stops a machine's `subscribe_projects` stream; its pushes reach `handleProjectsChanged`. */
@@ -188,32 +190,6 @@ const USER_DISCONNECTED_KEY = 'PurePointDisconnectedMachines';
 
 function hiddenKey(id: string): string {
   return 'PurePointHiddenRemoteProjects.' + id.toLowerCase();
-}
-
-/**
- * The `machine_id` this machine's daemon last answered (decision R14), kept across launches so a
- * merged SSH machine stays merged before its first answer.
- */
-function daemonMachineIdKey(id: string): string {
-  return 'PurePointDaemonMachineId.' + id.toLowerCase();
-}
-
-function readDaemonMachineId(storage: AppStorage | null, id: string): string | null {
-  try {
-    const value = storage?.getItem(daemonMachineIdKey(id)) ?? null;
-    return value === null || value === '' ? null : value.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-function writeDaemonMachineId(storage: AppStorage | null, id: string, value: string | null): void {
-  try {
-    if (value === null) storage?.removeItem(daemonMachineIdKey(id));
-    else storage?.setItem(daemonMachineIdKey(id), value);
-  } catch {
-    // Not worth failing over.
-  }
 }
 
 function defaultStorage(): AppStorage | null {
@@ -292,6 +268,7 @@ export class LiveMachineState implements MachineState {
   private daemonRunRevision = 0;
   private pendingDisconnect: Promise<void> = Promise.resolve();
   private readonly meshGrants: Pick<MeshFollower, 'refreshGrants'> | null;
+  private readonly recordMember: (machineId: string, memberId: string) => Promise<unknown>;
 
   constructor(options: LiveMachineStateOptions) {
     this.owner = options.owner;
@@ -307,6 +284,7 @@ export class LiveMachineState implements MachineState {
     this.now = options.now ?? Date.now;
     this.projectsStream = options.projectsStream ?? relayProjectsStream;
     this.meshGrants = options.meshGrants ?? null;
+    this.recordMember = options.recordMember ?? setMachineMember;
     this.client = this.makeClient(options.machine.id);
     this.hiddenRoots = new Set(readList(this.storage, hiddenKey(options.machine.id)));
     this.store = createStore<MachineStateFields>()(() => ({
@@ -319,7 +297,6 @@ export class LiveMachineState implements MachineState {
       hasLoadedProjects: false,
       showsSnapshot: false,
       daemonProtocol: null,
-      daemonMachineId: readDaemonMachineId(this.storage, options.machine.id),
       connectionLog: [],
     }));
     this.connection = this.newConnection();
@@ -424,10 +401,6 @@ export class LiveMachineState implements MachineState {
     return this.s.daemonProtocol;
   }
 
-  get daemonMachineId(): string | null {
-    return this.s.daemonMachineId;
-  }
-
   get hasLoadedProjects(): boolean {
     return this.s.hasLoadedProjects;
   }
@@ -490,14 +463,13 @@ export class LiveMachineState implements MachineState {
    */
   update(from: Machine): void {
     if (from.id !== this.machine.id) return;
+    // Trusted SSH turned on or off changes whether the machine is relayed at all (D-H5).
     const hostChanged =
       from.sshHost !== this.machine.sshHost ||
-      (from.kind ?? 'ssh') !== (this.machine.kind ?? 'ssh');
+      (from.kind ?? 'ssh') !== (this.machine.kind ?? 'ssh') ||
+      (from.trusted === true) !== (this.machine.trusted === true);
     this.set({ machine: from });
     if (!hostChanged) return;
-    // Another host may be another computer: its daemon's identity is unknown until it answers.
-    this.set({ daemonMachineId: null });
-    writeDaemonMachineId(this.storage, this.id, null);
     const wasActive = this.state.kind !== 'disconnected';
     // Preserve unsaved projects across the host change — the user didn't initiate this.
     this.disconnect({ keepUnsaved: true });
@@ -539,7 +511,6 @@ export class LiveMachineState implements MachineState {
     let savers: RemoteLayoutSaver[];
     if (options.forgetting === true) {
       this.isForgotten = true;
-      writeDaemonMachineId(this.storage, this.id, null);
       savers = this.removeAllProjects(options.keepUnsaved ?? false);
       this.snapshots.remove(this.id);
       if (this.s.showsSnapshot) this.set({ showsSnapshot: false });
@@ -692,11 +663,18 @@ export class LiveMachineState implements MachineState {
     if (!isDaemonRunning(this.state) || revision !== this.daemonRunRevision) return;
     const protocol = health?.type === 'health_report' ? health.protocol_version : null;
     const machineId = health?.type === 'health_report' ? (health.machine_id ?? null) : null;
-    this.set({
-      daemonProtocol: protocol,
-      ...(machineId === null ? {} : { daemonMachineId: machineId.toLowerCase() }),
-    });
-    if (machineId !== null) writeDaemonMachineId(this.storage, this.id, machineId.toLowerCase());
+    this.set({ daemonProtocol: protocol });
+    // R14: the registry, shared with the CLI, keeps which mesh member this machine is.
+    const memberId = machineId?.toLowerCase() ?? null;
+    if (
+      memberId !== null &&
+      this.machine.kind !== 'mesh' &&
+      memberId !== (this.machine.memberId ?? null)
+    ) {
+      void this.recordMember(this.id, memberId).catch((error: unknown) => {
+        console.warn("PurePoint: could not record the machine's mesh member", error);
+      });
+    }
     this.followProjectsStream(protocol);
   }
 
@@ -1041,6 +1019,10 @@ export class TauriMachineDirectory implements MachineDirectory {
     // A mesh computer leaves with the roster (C41 ruling 6: never in machines.json).
     if (isMemberId(id)) return;
     await removeMachineFromRegistry(id);
+  }
+
+  setTrusted(id: string, trusted: boolean): Promise<Machine> {
+    return setMachineTrusted(id, trusted);
   }
 
   isUserDisconnected(id: string): boolean {

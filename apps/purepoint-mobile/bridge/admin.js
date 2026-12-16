@@ -9,19 +9,6 @@ export class AdminError extends Error {
     this.code = code;
   }
 }
-/** Local owner route; phones cannot reach this administrative listener. */
-export function setDeviceTerminals(trust, { deviceId, terminals }) {
-  if (
-    typeof deviceId !== "string" ||
-    !deviceId ||
-    !["off", "view", "control"].includes(terminals)
-  )
-    throw new AdminError(
-      "terminal_permission",
-      "Select Off, View or Control for a paired device.",
-    );
-  return trust.setTerminals(deviceId, terminals);
-}
 function matches(actual, expected) {
   const a = Buffer.from(actual ?? "");
   const b = Buffer.from(expected);
@@ -176,36 +163,4 @@ export async function serveAdmin({
         server.closeAllConnections();
       }),
   };
-}
-
-export function setDeviceWorkspaceManagement(
-  trust,
-  { deviceId, workspaceManagement },
-) {
-  if (
-    typeof deviceId !== "string" ||
-    !deviceId ||
-    typeof workspaceManagement !== "boolean"
-  )
-    throw new AdminError(
-      "workspace_permission",
-      "Select workspace management for a paired device.",
-    );
-  return trust.setWorkspaceManagement(deviceId, workspaceManagement);
-}
-
-export function renameDevice(trust, { deviceId, name }) {
-  if (
-    typeof deviceId !== "string" ||
-    !deviceId ||
-    typeof name !== "string" ||
-    !name.trim() ||
-    name.length > 80 ||
-    /[\x00-\x1f\x7f]/.test(name)
-  )
-    throw new AdminError(
-      "device_name",
-      "Use a device name of 1–80 printable characters.",
-    );
-  return trust.renameDevice(deviceId, name.trim());
 }

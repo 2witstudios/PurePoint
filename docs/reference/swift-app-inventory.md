@@ -178,7 +178,7 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | SettingsDisplayView.swift | Appearance, font sizes |
 | SettingsGeneralView.swift | General preferences |
 | SettingsHotkeysView.swift | Hotkey customization |
-| SettingsPointGuardView.swift | Point Guard settings (Pi bridge connection and pairing secret import; Shell launch command and skip permissions) |
+| SettingsPointGuardView.swift | Point Guard settings (Pi bridge connection; Shell launch command and skip permissions) |
 | SettingsSection.swift | Reusable settings section component |
 | SettingsView.swift | Modal settings panel |
 

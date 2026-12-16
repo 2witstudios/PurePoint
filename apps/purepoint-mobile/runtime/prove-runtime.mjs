@@ -12,9 +12,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
 import os from "node:os";
-import { randomUUID, createHash } from "node:crypto";
-import https from "node:https";
-import net from "node:net";
+import { randomUUID } from "node:crypto";
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const source = path.resolve(process.argv[2]);
 const folder = await mkdtemp(path.join(os.tmpdir(), "pointguard-relocated-"));
@@ -50,26 +48,8 @@ try {
     home,
     "Library/Application Support/PurePoint/PointGuard",
   );
-  const free = net.createServer();
-  await new Promise((resolve) => free.listen(0, "127.0.0.1", resolve));
-  const port = free.address().port;
-  await new Promise((resolve) => free.close(resolve));
   const descriptorFile = path.join(stateDir, "admin.json");
-  const assignedAddresses = new Set(
-    Object.values(os.networkInterfaces())
-      .flat()
-      .filter(Boolean)
-      .map((i) => i.address),
-  );
-  const unavailableHost = Array.from(
-    { length: 254 },
-    (_, i) => `100.127.255.${254 - i}`,
-  ).find((a) => !assignedAddresses.has(a));
-  assert.ok(
-    unavailableHost,
-    "Proof needs an unassigned valid private tailnet address",
-  );
-  const launch = async (cwd, remote = false) => {
+  const launch = async (cwd) => {
     const instanceId = randomUUID();
     let output = "";
     child = spawn(node, [entry, "--managed"], {
@@ -81,16 +61,7 @@ try {
         POINT_GUARD_LOCK_HELPER_PATH: lockHelper,
         POINT_GUARD_INSTANCE_ID: instanceId,
         PI_SKIP_VERSION_CHECK: "1",
-        // Only the named host: the runner's own LAN address must not become a route (LANP-7).
-        PI_MOBILE_LAN: "off",
         ...(cwd ? { PI_MOBILE_CWD: cwd } : {}),
-        ...(remote
-          ? {
-              PI_MOBILE_HOST:
-                remote === "unavailable" ? unavailableHost : "127.0.0.1",
-              PI_MOBILE_PORT: String(port),
-            }
-          : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -175,13 +146,7 @@ try {
   const session = first.ready.sessionId;
   assert.ok(session);
   await stop(first);
-  const unavailable = await launch(undefined, "unavailable");
-  assert.equal(unavailable.ready.chatURL, null);
-  assert.equal(unavailable.ready.remoteRecovery.code, "remote_unavailable");
-  assert.equal((await unavailable.admin("status")).phase, "ready");
-  await assert.rejects(unavailable.admin("pairing.create"));
-  await stop(unavailable);
-  const second = await launch(selected, true);
+  const second = await launch(selected);
   assert.equal(second.ready.sessionId, session);
   // Exercise the actual pinned SDK API-key prompt; no model request or billable prompt.
   const attempt = await second.admin("auth.start", {
@@ -207,47 +172,8 @@ try {
   }
   assert.equal(auth.status, "complete");
   assert.equal(auth.restartRequired, true);
-  const enrollment = await second.admin("pairing.create");
-  const qr = JSON.parse(enrollment.payload);
-  assert.equal(qr.certificateSHA256, second.ready.certificateSHA256);
-  assert.equal(qr.endpoint, second.ready.chatURL);
-  const enrolled = await new Promise((resolve, reject) => {
-    const request = https.request(
-      qr.endpoint.replace("wss:", "https:").replace("/v1", "/pair/enroll"),
-      {
-        method: "POST",
-        rejectUnauthorized: false,
-        headers: { "content-type": "application/json" },
-      },
-      (response) => {
-        const cert = response.socket.getPeerCertificate().raw;
-        assert.equal(
-          createHash("sha256").update(cert).digest("hex"),
-          qr.certificateSHA256,
-        );
-        let body = "";
-        response.on("data", (b) => (body += b));
-        response.on("end", () => {
-          assert.equal(response.statusCode, 200);
-          resolve(JSON.parse(body));
-        });
-      },
-    );
-    request.on("error", reject);
-    request.end(
-      JSON.stringify({
-        version: 1,
-        enrollmentToken: qr.enrollmentToken,
-        name: "Artifact proof device",
-      }),
-    );
-  });
-  assert.ok(enrolled.credential);
-  assert.equal((await second.admin("devices.list")).devices.length, 1);
   const authFile = path.join(home, ".pi/agent/auth.json");
   const authBytes = await readFile(authFile);
-  const trustFile = path.join(stateDir, "trust/trust.json");
-  const trustBytes = await readFile(trustFile);
   const runtimeState = JSON.parse(
     await readFile(path.join(stateDir, "runtime.json"), "utf8"),
   );
@@ -258,19 +184,15 @@ try {
   // Replace the entire artifact after awaiting owned exit; durable state lives outside it.
   await rm(app, { recursive: true });
   await cp(source, app, { recursive: true });
-  const third = await launch(selected, true);
+  const third = await launch(selected);
   assert.equal(third.ready.sessionId, session);
   assert.equal((await stat(path.dirname(authFile))).mode & 0o777, 0o755);
   assert.equal(third.ready.desktopClientId, runtimeState.desktopClientId);
-  assert.equal(third.ready.hostId, second.ready.hostId);
-  assert.equal(third.ready.certificateSHA256, second.ready.certificateSHA256);
   assert.deepEqual(await readFile(authFile), authBytes);
-  assert.deepEqual(await readFile(trustFile), trustBytes);
-  assert.equal((await third.admin("devices.list")).devices.length, 1);
   const bad = await fetch(third.ready.adminURL, {
     method: "POST",
     headers: {
-      authorization: `Bearer ${enrolled.credential}`,
+      authorization: `Bearer ${"x".repeat(43)}`,
       "content-type": "application/json",
     },
     body: JSON.stringify({ operation: "providers" }),
@@ -301,12 +223,11 @@ try {
   await crashedExit;
   child = null;
   await pause(100); // inherited helper stdin EOF; launch still fails closed if held
-  const recovered = await launch(selected, true);
-  assert.equal(recovered.ready.hostId, third.ready.hostId);
+  const recovered = await launch(selected);
+  assert.equal(recovered.ready.desktopClientId, third.ready.desktopClientId);
   assert.equal(recovered.ready.sessionId, session);
   assert.equal((await stat(path.join(stateDir, "runtime.lock"))).ino, inode);
   assert.deepEqual(await readFile(authFile), authBytes);
-  assert.deepEqual(await readFile(trustFile), trustBytes);
 
   // Enumerate only direct children of our exact disposable managed process,
   // then identify the packaged helper by its full executable path.
@@ -318,7 +239,7 @@ try {
     .filter(
       (row) => row && Number(row[2]) === child.pid && row[3] === lockHelper,
     );
-  assert.equal(helpers.length, 2, "Both owned store helpers must be present");
+  assert.equal(helpers.length, 1, "The owned state helper must be present");
   const lostOwner = child;
   const lostExit = once(lostOwner, "exit");
   process.kill(Number(helpers[0][1]), "SIGKILL");
@@ -333,13 +254,15 @@ try {
   child = null;
   await assert.rejects(fetch(recovered.ready.adminURL));
   await assert.rejects(readFile(descriptorFile));
-  const afterLoss = await launch(selected, true);
-  assert.equal(afterLoss.ready.hostId, recovered.ready.hostId);
+  const afterLoss = await launch(selected);
+  assert.equal(
+    afterLoss.ready.desktopClientId,
+    recovered.ready.desktopClientId,
+  );
   assert.equal(afterLoss.ready.sessionId, session);
-  assert.deepEqual(await readFile(trustFile), trustBytes);
   await stop(afterLoss);
   console.log(
-    `PASS clean relocated ${manifest.architecture} package: empty HOME/stripped PATH, SDK login, native session, separate authority, pinned trust, owned replacement, crash recovery, helper-loss teardown, collision/no adoption.`,
+    `PASS clean relocated ${manifest.architecture} package: empty HOME/stripped PATH, SDK login, native session, separate authority, owned replacement, crash recovery, helper-loss teardown, collision/no adoption.`,
   );
 } finally {
   // Only this proof's own child may be signaled; never production or unowned PID.

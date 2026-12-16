@@ -74,39 +74,10 @@ struct WorktreeLocationOption: Identifiable, Equatable {
     }
 }
 
-/// The per-client "last location chosen" in each project (C6): `lastLocation.<project_id>` =
-/// a machine ID or `local`, until a hub stores it (MESH-PROJ.6). In memory when `defaults` is nil.
-final class LastLocationStore {
-    static let shared = LastLocationStore(defaults: .standard)
-    static let localValue = "local"
-
-    private let defaults: UserDefaults?
-    private var memory: [String: String] = [:]
-
-    init(defaults: UserDefaults?) {
-        self.defaults = defaults
-    }
-
-    static func key(projectId: String) -> String { "lastLocation.\(projectId)" }
-
-    func location(projectId: String) -> String? {
-        guard let defaults else { return memory[Self.key(projectId: projectId)] }
-        return defaults.string(forKey: Self.key(projectId: projectId))
-    }
-
-    func save(_ location: String, projectId: String) {
-        guard let defaults else {
-            memory[Self.key(projectId: projectId)] = location
-            return
-        }
-        defaults.set(location, forKey: Self.key(projectId: projectId))
-    }
-}
-
 enum WorktreeLocationPicker {
     /// The value a location is stored as.
     static func locationId(_ location: CheckoutLocation) -> String {
-        location.machineId?.uuidString ?? LastLocationStore.localValue
+        location.machineId?.uuidString ?? ProjectSettings.localValue
     }
 
     /// One option per checkout, in the project's location order (Local first, then by

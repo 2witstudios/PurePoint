@@ -88,13 +88,13 @@ private func settle(_ condition: () -> Bool) async {
 @MainActor
 struct OpenAtComputerTests {
     private func app(
-        _ projects: [ProjectState], machines: [MachineState] = [], order: [String] = [], suite: String
+        _ projects: [ProjectState], machines: [MachineState] = [], order: [String] = []
     ) throws -> AppState {
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.set(order, forKey: ProjectGroupOrderStore.storageKey)
-        let app = AppState(
-            service: OpenAtTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false,
-            projectGroupOrder: ProjectGroupOrderStore(defaults: defaults))
+        let app = AppState(service: OpenAtTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        app.projectSettings = ProjectSettings(order: order)
+        app.daemonProjectSettings = app.projectSettings
+        // The daemon takes every change (MESH-PROJ.6); the order shown is what the tests check.
+        app.meshAdminSendForTesting = { _ in Data(#"{"type":"ok"}"#.utf8) }
         for project in projects { project.appState = app }
         for machine in machines {
             for project in machine.projects { project.appState = app }
@@ -147,15 +147,13 @@ struct OpenAtComputerTests {
     // MARK: - Menu
 
     @Test func givenAProjectWithARemoteShouldOfferOnlyConnectedComputersWithoutACheckout() throws {
-        let suite = "pp-openat-menu-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let studio = machine("studio")
         let held = checkout("/srv/notes", machine: studio.machine.id, identity: notes)
         studio.replaceProjectsForTesting([held])
         let lab = machine("lab")
         let attic = machine("attic", state: .offline("Connection refused"))
         let stopped = machine("basement", state: .connected(.stopped))
-        let app = try app([], machines: [studio, lab, attic, stopped], suite: suite)
+        let app = try app([], machines: [studio, lab, attic, stopped])
 
         let nodes = SidebarTree.build(projects: [], machines: app.machines, workspacesByProject: [:])
         let group = try #require(nodes.first { $0.id == SidebarNode.projectGroupID(projectId) })
@@ -174,11 +172,9 @@ struct OpenAtComputerTests {
     }
 
     @Test func givenAProjectWithNoRemoteShouldOfferNoOpenAt() throws {
-        let suite = "pp-openat-noremote-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let local = checkout("/Users/me/scratch", identity: ProjectIdentity(projectId: "l-qrstuvwxyzabcdef"))
         let legacy = checkout("/Users/me/old", identity: nil)
-        let app = try app([local, legacy], machines: [machine("lab")], suite: suite)
+        let app = try app([local, legacy], machines: [machine("lab")])
         let nodes = SidebarTree.build(projects: app.projects, machines: app.machines, workspacesByProject: [:])
         for node in nodes {
             #expect(!titles(SidebarMenus.contextMenu(for: node)).contains { $0.hasPrefix("Open at") })
@@ -186,14 +182,12 @@ struct OpenAtComputerTests {
     }
 
     @Test func givenDaemonProtocolsShouldOfferOnlyComputersAtTheProjectPlacementProtocol() throws {
-        let suite = "pp-openat-protocol-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let studio = machine("studio")
         studio.replaceProjectsForTesting([checkout("/srv/notes", machine: studio.machine.id, identity: notes)])
         let old = machine("old", protocol: DaemonProtocol.projectPlacementProtocol - 1)
         let unknown = machine("unknown", protocol: nil)
         let current = machine("current", protocol: DaemonProtocol.projectPlacementProtocol)
-        let app = try app([], machines: [studio, old, unknown, current], suite: suite)
+        let app = try app([], machines: [studio, old, unknown, current])
         let group = try #require(app.projectGroup(id: projectId))
         let offered = { group.openAtLocations(among: app.openAtComputers).map(\.name) }
         #if os(macOS)
@@ -214,10 +208,8 @@ struct OpenAtComputerTests {
     }
 
     @Test func givenAComputerBelowTheProjectPlacementProtocolShouldSendItNothing() async throws {
-        let suite = "pp-openat-old-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let old = machine("old", protocol: DaemonProtocol.projectPlacementProtocol - 1)
-        let app = try app([], machines: [old], suite: suite)
+        let app = try app([], machines: [old])
         let form = model(machineId: old.machine.id)
         form.destination = "/Users/me/code/notes"
         app.openAtComputer = form
@@ -292,10 +284,8 @@ struct OpenAtComputerTests {
     }
 
     @Test func givenEachDaemonErrorShouldSayWhyAndKeepTheSheetOpen() async throws {
-        let suite = "pp-openat-errors-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let lab = machine("lab")
-        let app = try app([], machines: [lab], suite: suite)
+        let app = try app([], machines: [lab])
         let cases: [(code: String, message: String, expected: String)] = [
             ("AUTH_FAILED", "Permission denied (publickey).",
              "lab couldn't sign in to the remote. Check its git credentials. Permission denied (publickey)."),
@@ -331,10 +321,8 @@ struct OpenAtComputerTests {
     }
 
     @Test func givenCancelShouldSendCancelCloneAndStayCancellingUntilTheCloneSaysCancelled() async throws {
-        let suite = "pp-openat-cancel-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let lab = machine("lab")
-        let app = try app([], machines: [lab], suite: suite)
+        let app = try app([], machines: [lab])
         let form = model(machineId: lab.machine.id)
         form.destination = "/Users/me/code/notes"
         app.openAtComputer = form
@@ -376,12 +364,10 @@ struct OpenAtComputerTests {
     }
 
     @Test func givenACancelSentAfterTheCloneFinishedShouldApplyItsResultAsASuccess() async throws {
-        let suite = "pp-openat-cancel-late-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let studio = machine("studio")
         studio.replaceProjectsForTesting([checkout("/srv/notes", machine: studio.machine.id, identity: notes)])
         let lab = machine("lab")
-        let app = try app([], machines: [studio, lab], order: [projectId], suite: suite)
+        let app = try app([], machines: [studio, lab], order: [projectId])
         let form = model(machineId: lab.machine.id)
         form.destination = "/Users/me/code/notes"
         app.openAtComputer = form
@@ -420,14 +406,12 @@ struct OpenAtComputerTests {
     // MARK: - Joining the project
 
     @Test func givenACloneShouldJoinItsProjectAsAnotherCheckoutPinnedAndInPlace() async throws {
-        let suite = "pp-openat-join-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let studio = machine("studio")
         let held = checkout("/srv/notes", machine: studio.machine.id, identity: notes)
         studio.replaceProjectsForTesting([held])
         let lab = machine("lab")
         let other = checkout("/Users/me/other", identity: ProjectIdentity(projectId: "p-other", remoteKey: "h/other"))
-        let app = try app([other], machines: [studio, lab], order: [projectId, "p-other"], suite: suite)
+        let app = try app([other], machines: [studio, lab], order: [projectId, "p-other"])
         let group = try #require(app.projectGroup(id: projectId))
 
         app.beginOpenAt(group, machineId: lab.machine.id) { _ in .suggestedCloneDir(path: "/Users/me/code/notes") }
@@ -475,20 +459,18 @@ struct OpenAtComputerTests {
         #expect(app.activeSidebarSelection == selection)
         #expect(app.pendingSelectProjectGroup == selection)
         // The project keeps its place and its own row state.
-        #expect(app.projectGroupOrder.order == [projectId, "p-other"])
+        #expect(app.projectSettings.order == [projectId, "p-other"])
         #expect(app.projectGroupRenames.isEmpty)
         // Lab now holds a checkout, so it is no longer offered.
         #expect(joined.openAtLocations(among: app.openAtComputers).allSatisfy { $0.machineId != lab.machine.id })
     }
 
     @Test func givenAFailedCloneShouldLeaveTheProjectsAsTheyWere() async throws {
-        let suite = "pp-openat-fail-\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let studio = machine("studio")
         let held = checkout("/srv/notes", machine: studio.machine.id, identity: notes)
         studio.replaceProjectsForTesting([held])
         let lab = machine("lab")
-        let app = try app([], machines: [studio, lab], order: [projectId], suite: suite)
+        let app = try app([], machines: [studio, lab], order: [projectId])
         let before = app.projectGroups.map { ($0.id, $0.checkouts.count) }
         let group = try #require(app.projectGroup(id: projectId))
         app.beginOpenAt(group, machineId: lab.machine.id) { _ in .error(code: "NETWORK", message: "offline") }
@@ -505,7 +487,7 @@ struct OpenAtComputerTests {
         #expect(app.openAtComputer === form)
         #expect(lab.projects.isEmpty)
         #expect(app.projectGroups.map { ($0.id, $0.checkouts.count) }.elementsEqual(before) { $0 == $1 })
-        #expect(app.projectGroupOrder.order == [projectId])
+        #expect(app.projectSettings.order == [projectId])
         #expect(app.activeSidebarSelection == .nav(.dashboard))
     }
 }

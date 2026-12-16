@@ -142,7 +142,7 @@ describe('PiChatModel connection', () => {
     expect(bridge.closes).toBe(1);
   });
 
-  it('given an invalid identity, address or secret should refuse to connect', async () => {
+  it('given an invalid identity or a non-loopback endpoint should refuse to connect', () => {
     const bridge = new ScriptedBridge();
     const chat = new PiChatModel({
       transport: bridge.transport,
@@ -152,10 +152,10 @@ describe('PiChatModel connection', () => {
     });
     chat.bindManagedConnection(ENDPOINT, 'not-a-uuid');
     expect(chat.error).toBe('Invalid managed desktop identity.');
-    await chat.pair('ws://8.8.8.8:1/v1', SECRET);
-    expect(chat.error).toContain('ending in /v1');
-    await chat.pair(ENDPOINT, 'short');
-    expect(chat.error).toContain('at least 32 characters');
+    chat.bindManagedConnection('ws://100.100.1.2:8787/v1', CLIENT);
+    expect(chat.error).toBe(
+      "Point Guard's chat endpoint is not this PC's loopback. Restart Point Guard.",
+    );
     expect(bridge.opens).toBe(0);
   });
 
@@ -169,7 +169,9 @@ describe('PiChatModel connection', () => {
     });
     chat.bindManagedConnection(ENDPOINT, CLIENT);
     await vi.waitFor(() => {
-      expect(chat.error).toBe('Add the pairing secret in Connection settings.');
+      expect(chat.error).toBe(
+        "Point Guard's local chat credential is missing. Restart Point Guard.",
+      );
     });
     expect(bridge.opens).toBe(0);
   });

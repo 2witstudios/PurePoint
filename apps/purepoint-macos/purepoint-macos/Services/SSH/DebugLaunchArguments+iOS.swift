@@ -13,21 +13,18 @@ import Observation
 /// - `-PUDebugTrustHostKey YES` confirms a first-use host key as if the user tapped Trust.
 /// - `-PUDebugSelectAgent <agent id>` selects the workspace holding that agent, as if the
 ///   user clicked its sidebar row.
-/// - `-PUDebugPointGuardPairingCode '<QR JSON>'` pairs Point Guard with that Mac enrollment
-///   code, as if the user scanned it.
 /// - `-PUDebugPointGuardSetup YES` opens Point Guard setup from the pane controls.
 /// - `-PUDebugOpen <route>` opens a screen through the navigation the UI uses (`DebugOpenRoute`).
 struct DebugLaunchArguments {
     var addMachine: (sshHost: String, name: String?)?
     var trustHostKey = false
     var selectAgent: String?
-    var pointGuardPairingCode: String?
     var pointGuardSetup = false
     var open: DebugOpenRoute?
 
     static let current = DebugLaunchArguments(defaults: .standard)
 
-    init(defaults: UserDefaults, arguments: [String] = ProcessInfo.processInfo.arguments) {
+    init(defaults: UserDefaults) {
         if let value = defaults.string(forKey: "PUDebugAddMachine"), !value.isEmpty {
             let parts = value.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -41,12 +38,6 @@ struct DebugLaunchArguments {
         trustHostKey = defaults.bool(forKey: "PUDebugTrustHostKey")
         if let value = defaults.string(forKey: "PUDebugSelectAgent"), !value.isEmpty {
             selectAgent = value
-        }
-        // Read raw: the defaults argument domain parses a JSON object as a property list.
-        if let index = arguments.firstIndex(of: "-PUDebugPointGuardPairingCode"), arguments.indices.contains(index + 1),
-            !arguments[index + 1].isEmpty
-        {
-            pointGuardPairingCode = arguments[index + 1]
         }
         pointGuardSetup = defaults.bool(forKey: "PUDebugPointGuardSetup")
         if let value = defaults.string(forKey: "PUDebugOpen"), !value.isEmpty {

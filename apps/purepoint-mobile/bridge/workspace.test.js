@@ -6,12 +6,17 @@ import { EventEmitter, once } from "node:events";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import WebSocket from "ws";
 import { createDaemons } from "./daemon.js";
 import { workspaceConnection, projectMetadata } from "./workspace.js";
 import { terminalConnection } from "./terminals.js";
-import { openTrustStore } from "./trust.js";
-import { serve } from "./network.js";
+import {
+  CONTROL,
+  MEMBER,
+  VIEW,
+  bridge,
+  deviceSocket,
+  tempDir,
+} from "./device-fixture.test-helper.js";
 import { daemonEndpoint } from "./pipe-name.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 
@@ -65,16 +70,34 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
         if (r.type === "health")
           send({ type: "health_report", protocol_version: protocolVersion });
         else if (r.type === "open_machine_home")
-          send({ type: "machine_home", scope: reportedHome, cwd: "/home/account", available: true });
+          send({
+            type: "machine_home",
+            scope: reportedHome,
+            cwd: "/home/account",
+            available: true,
+          });
         else if (r.type === "spawn_machine_home") {
           homeAgents.push({
-            id: "ag-home-first", name: "Home Terminal", project_root: r.scope,
-            agent_type: "terminal", state: "running", worktree_id: null,
+            id: "ag-home-first",
+            name: "Home Terminal",
+            project_root: r.scope,
+            agent_type: "terminal",
+            state: "running",
+            worktree_id: null,
           });
-          send({ type: "spawn_result", agent_id: "ag-home-first", worktree_id: null });
+          send({
+            type: "spawn_result",
+            agent_id: "ag-home-first",
+            worktree_id: null,
+          });
         } else if (r.type === "inventory") {
           if (r.project_root === reportedHome) {
-            send({ type: "inventory", project_root: r.project_root, complete: true, agents: homeAgents });
+            send({
+              type: "inventory",
+              project_root: r.project_root,
+              complete: true,
+              agents: homeAgents,
+            });
             continue;
           }
           if (holdMetadata) continue;
@@ -208,7 +231,12 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
               : { type: "create_worktree_result", worktree_id: "wt-child" },
           );
         else if (r.type === "create_worktree")
-          send(createWorktreeReply?.(r) ?? { type: "create_worktree_result", worktree_id: "wt-created" });
+          send(
+            createWorktreeReply?.(r) ?? {
+              type: "create_worktree_result",
+              worktree_id: "wt-created",
+            },
+          );
         else if (r.type === "delete_worktree_local")
           send(
             legacy
@@ -257,7 +285,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
       identity: { deviceId },
       permission: () => terminals,
       management: () => management,
-      homeGrant: (id) => id === "local" ? homeGrant : null,
+      homeGrant: (id) => (id === "local" ? homeGrant : null),
       ledger,
       daemons,
     });
@@ -269,8 +297,12 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     agents,
     ledger,
     connect,
-    grantHome(scope) { homeGrant = scope; },
-    reportHome(scope) { reportedHome = scope; },
+    grantHome(scope) {
+      homeGrant = scope;
+    },
+    reportHome(scope) {
+      reportedHome = scope;
+    },
     updateLayout(document) {
       layoutDocument = document;
       layoutRevision++;
@@ -417,7 +449,10 @@ test("a new worktree fetches its base first (C6) and a failed fetch offers the l
   assert.equal(creates().length, 0);
 
   f.protocolVersion(24);
-  const fetched = await client.request({ ...request, operationId: "fetch-0002" });
+  const fetched = await client.request({
+    ...request,
+    operationId: "fetch-0002",
+  });
   assert.equal(fetched.state, "succeeded");
   assert.deepEqual(creates().at(-1), {
     type: "create_worktree",
@@ -430,36 +465,77 @@ test("a new worktree fetches its base first (C6) and a failed fetch offers the l
   f.createWorktreeReply((r) =>
     r.allow_local_base
       ? null
-      : { type: "worktree_fetch_failed", project_root: "/registered", base: "main", reason: "Could not resolve host\ngithub.com", local_tip: tip },
+      : {
+          type: "worktree_fetch_failed",
+          project_root: "/registered",
+          base: "main",
+          reason: "Could not resolve host\ngithub.com",
+          local_tip: tip,
+        },
   );
-  const failed = await client.request({ ...request, operationId: "fetch-0003" });
+  const failed = await client.request({
+    ...request,
+    operationId: "fetch-0003",
+  });
   assert.equal(failed.state, "failed");
   assert.match(failed.message, /^workspace_fetch_failed: Could not fetch main/);
-  assert.deepEqual(failed.detail.fetchFailed, { base: "main", reason: "Could not resolve host github.com", localTip: tip });
-  assert.equal(creates().length, 2, "the bridge never retries with the local tip by itself");
+  assert.deepEqual(failed.detail.fetchFailed, {
+    base: "main",
+    reason: "Could not resolve host github.com",
+    localTip: tip,
+  });
+  assert.equal(
+    creates().length,
+    2,
+    "the bridge never retries with the local tip by itself",
+  );
 
   // The explicit "Use local main at 0123456" choice: the local tip, and no fetch (C6 Rev 2.1).
-  const local = await client.request({ ...request, operationId: "fetch-0004", fetchBase: false, allowLocalBase: true });
+  const local = await client.request({
+    ...request,
+    operationId: "fetch-0004",
+    fetchBase: false,
+    allowLocalBase: true,
+  });
   assert.equal(local.state, "succeeded");
   assert.equal(creates().at(-1).allow_local_base, true);
   assert.equal(creates().at(-1).fetch_base, false);
-  const both = await client.request({ ...request, operationId: "fetch-0008", allowLocalBase: true });
+  const both = await client.request({
+    ...request,
+    operationId: "fetch-0008",
+    allowLocalBase: true,
+  });
   assert.equal(both.state, "failed");
 
   // Without a fetch the request is today's, and the flags are refused where they mean nothing.
   f.createWorktreeReply(null);
-  const plain = await client.request({ ...request, operationId: "fetch-0005", fetchBase: undefined });
+  const plain = await client.request({
+    ...request,
+    operationId: "fetch-0005",
+    fetchBase: undefined,
+  });
   assert.equal(plain.state, "succeeded");
   assert.equal("fetch_base" in creates().at(-1), false);
-  const wrongType = await client.request({ ...request, operationId: "fetch-0007", fetchBase: "yes" });
+  const wrongType = await client.request({
+    ...request,
+    operationId: "fetch-0007",
+    fetchBase: "yes",
+  });
   assert.equal(wrongType.state, "failed");
   assert.equal(creates().length, 4);
 
   // Nested worktrees never fetch: the flags are refused, and nothing is sent.
-  const nested = await client.request({ ...request, operationId: "fetch-0009", parentWorktreeId: "wt-one" });
+  const nested = await client.request({
+    ...request,
+    operationId: "fetch-0009",
+    parentWorktreeId: "wt-one",
+  });
   assert.equal(nested.state, "failed");
   assert.match(nested.message, /never fetches/);
-  assert.equal(f.requests.some((r) => r.type === "nested_worktree"), false);
+  assert.equal(
+    f.requests.some((r) => r.type === "nested_worktree"),
+    false,
+  );
 });
 
 test("a fetch failure answering a request that did not fetch is an unexpected receipt", async (t) => {
@@ -467,10 +543,21 @@ test("a fetch failure answering a request that did not fetch is an unexpected re
   const client = f.connect();
   t.after(client.dispose);
   f.protocolVersion(24);
-  f.createWorktreeReply(() => ({ type: "worktree_fetch_failed", project_root: "/registered", base: "main", reason: "x", local_tip: null }));
+  f.createWorktreeReply(() => ({
+    type: "worktree_fetch_failed",
+    project_root: "/registered",
+    base: "main",
+    reason: "x",
+    local_tip: null,
+  }));
   const result = await client.request({
-    op: "workspace.createWorktree", operationId: "fetch-0201", machine: "local",
-    projectId: "/registered", name: "feature", fetchBase: false, allowLocalBase: true,
+    op: "workspace.createWorktree",
+    operationId: "fetch-0201",
+    machine: "local",
+    projectId: "/registered",
+    name: "feature",
+    fetchBase: false,
+    allowLocalBase: true,
   });
   assert.equal(result.state, "uncertain");
 });
@@ -480,10 +567,20 @@ test("a malformed fetch failure is an unexpected receipt, not a retryable failur
   const client = f.connect();
   t.after(client.dispose);
   f.protocolVersion(24);
-  f.createWorktreeReply(() => ({ type: "worktree_fetch_failed", project_root: "/elsewhere", base: "main", reason: "x", local_tip: null }));
+  f.createWorktreeReply(() => ({
+    type: "worktree_fetch_failed",
+    project_root: "/elsewhere",
+    base: "main",
+    reason: "x",
+    local_tip: null,
+  }));
   const result = await client.request({
-    op: "workspace.createWorktree", operationId: "fetch-0101", machine: "local",
-    projectId: "/registered", name: "feature", fetchBase: true,
+    op: "workspace.createWorktree",
+    operationId: "fetch-0101",
+    machine: "local",
+    projectId: "/registered",
+    name: "feature",
+    fetchBase: true,
   });
   assert.equal(result.state, "uncertain");
 });
@@ -524,7 +621,12 @@ test("View opens a browser-only workspace by its saved ID", async (t) => {
   const f = await fixture(t);
   const phone = f.connect();
   await phone.request(form({ operationId: "seed-0002" }));
-  const page = { id: 3, kind: "browser", browserTab: "T-9", url: "http://localhost:5173/" };
+  const page = {
+    id: 3,
+    kind: "browser",
+    browserTab: "T-9",
+    url: "http://localhost:5173/",
+  };
   f.updateLayout({
     version: 4,
     workspaces: [{ ...layoutWorkspace(layoutPane(0, page)), id: "ws-browser" }],
@@ -539,11 +641,21 @@ test("View opens a browser-only workspace by its saved ID", async (t) => {
   assert.equal(value.id, "ws-browser");
   assert.deepEqual(value.panes[0].tabs, [page]);
   await assert.rejects(
-    phone.request({ op: "workspace.layout", machine: "local", projectId: "/registered", workspaceId: "ws-gone" }),
+    phone.request({
+      op: "workspace.layout",
+      machine: "local",
+      projectId: "/registered",
+      workspaceId: "ws-gone",
+    }),
     /workspace_target/,
   );
   await assert.rejects(
-    phone.request({ op: "workspace.layout", machine: "local", projectId: "/elsewhere", workspaceId: "ws-browser" }),
+    phone.request({
+      op: "workspace.layout",
+      machine: "local",
+      projectId: "/elsewhere",
+      workspaceId: "ws-browser",
+    }),
     /workspace_target|workspace_invalid/,
   );
 });
@@ -787,15 +899,28 @@ async function until(fn) {
 test("fleet metadata carries each project's saved workspaces in the same stage", async (t) => {
   const f = await fixture(t);
   const machine = (await f.daemons.machines())[0];
-  const agentsInventory = { projects: [{ project_root: "/registered", available: true }] };
-  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"), { id: 8, kind: "file", path: "docs/notes.md" })));
+  const agentsInventory = {
+    projects: [{ project_root: "/registered", available: true }],
+  };
+  f.updateLayout(
+    layoutDocument(
+      layoutPane(0, layoutAgent(0, "ag-1"), {
+        id: 8,
+        kind: "file",
+        path: "docs/notes.md",
+      }),
+    ),
+  );
   const metadata = await projectMetadata(machine, { agentsInventory });
   assert.deepEqual(metadata.projects[0].workspaces, [
     { id: "ws-ag-1", worktreeId: null, panes: [["ag-1", ""]], browserTabs: [] },
   ]);
   assert.doesNotMatch(JSON.stringify(metadata), /notes\.md/);
   // Without the agents inventory's project list nothing is read, and nothing is guessed.
-  assert.equal((await projectMetadata(machine)).projects[0].workspaces, undefined);
+  assert.equal(
+    (await projectMetadata(machine)).projects[0].workspaces,
+    undefined,
+  );
 });
 
 test("fleet metadata relays each project's and worktree's git identity (protocol 23, C1)", async (t) => {
@@ -809,12 +934,20 @@ test("fleet metadata relays each project's and worktree's git identity (protocol
     default_branch: "main",
     current_branch: "main",
     head: "0123456789abcdef0123456789abcdef01234567",
-    upstream: { upstream_ref: "origin/main", ahead: 1, behind: 3, fetched_at_ms: 1765300000000 },
+    upstream: {
+      upstream_ref: "origin/main",
+      ahead: 1,
+      behind: 3,
+      fetched_at_ms: 1765300000000,
+    },
   };
   f.inventory((request, reply) => ({
     ...reply,
     projects: reply.projects.map((p) => ({ ...p, ...identity })),
-    worktrees: reply.worktrees.map((w) => ({ ...w, project_id: identity.project_id })),
+    worktrees: reply.worktrees.map((w) => ({
+      ...w,
+      project_id: identity.project_id,
+    })),
   }));
   const metadata = await projectMetadata(machine);
   assert.equal(metadata.metadataStatus, "complete");
@@ -826,12 +959,21 @@ test("fleet metadata relays each project's and worktree's git identity (protocol
     defaultBranch: "main",
     currentBranch: "main",
     head: "0123456789abcdef0123456789abcdef01234567",
-    upstream: { upstreamRef: "origin/main", ahead: 1, behind: 3, fetchedAtMs: 1765300000000, gone: false },
+    upstream: {
+      upstreamRef: "origin/main",
+      ahead: 1,
+      behind: 3,
+      fetchedAtMs: 1765300000000,
+      gone: false,
+    },
   });
   assert.equal(metadata.projects[0].id, "/registered");
   assert.equal(metadata.worktrees[0].projectId, "/registered");
   assert.equal(metadata.worktrees[0].gitProjectId, "p-abcdefghijklmnop");
-  assert.doesNotMatch(JSON.stringify(metadata), /project_id|remote_key|repo_name|upstream_ref|fetched_at_ms/);
+  assert.doesNotMatch(
+    JSON.stringify(metadata),
+    /project_id|remote_key|repo_name|upstream_ref|fetched_at_ms/,
+  );
 
   // An older daemon reports none: no identity key at all, so the phone groups as before.
   f.inventory((request, reply) => reply);
@@ -1605,48 +1747,31 @@ test("spawn instructions are optional; blank launches bare and plan mode needs i
   assert.match(f.requests.at(-1).prompt, /\S/);
 });
 
-test("real authenticated TLS WS old grants deny management, off leaks no fleet, downgrade events fence and reconnect reconciles", async (t) => {
-  const f = await fixture(t),
-    directory = path.join(f.home, "trust");
-  const trust = await openTrustStore({ directory });
-  t.after(() => trust.close());
+test("a mesh device session without create_worktree is denied management, off leaks no fleet and downgrades fence", async (t) => {
+  const f = await fixture(t);
   const controller = new EventEmitter();
-  controller.request = async () => ({ chatReady: true });
-  const server = await serve(controller, {
-    host: "127.0.0.1",
-    port: 0,
-    trust,
-    tls: trust.tls,
-    daemons: f.daemons,
+  /** @type {any} */ (controller).request = async () => ({ chatReady: true });
+  // Off, no management: only Point Guard, which follows them.
+  const grants = ["point_guard"];
+  const set = (...granted) =>
+    grants.splice(0, grants.length, "point_guard", ...granted);
+  const device = await bridge(tempDir(), {
+    grants,
+    controller,
+    // Workspaces reach this test's daemon; grants come from the device's.
+    connection: (options) =>
+      terminalConnection({ ...options, daemons: f.daemons }),
   });
-  t.after(() => server.shutdown());
-  const url = `wss://127.0.0.1:${server.address().port}/v1`;
-  const phone = await trust.enroll({
-    enrollmentToken: JSON.parse(
-      trust.createEnrollment({ endpoint: url }).payload,
-    ).enrollmentToken,
-    name: "Phone",
-  });
-  await trust.setWorkspaceManagement(phone.deviceId, false);
-  await trust.setTerminals(phone.deviceId, "off");
+  t.after(device.close);
   let sequence = 0;
   const connect = async () => {
-    const ws = new WebSocket(url, {
-      rejectUnauthorized: false,
-      headers: {
-        Authorization: `Bearer ${phone.credential}`,
-        "X-PointGuard-Client-ID": phone.clientId,
-      },
-    });
+    const { ws } = await deviceSocket(device.handoff);
     const messages = [];
     ws.on("message", (b) => messages.push(JSON.parse(b.toString())));
-    await once(ws, "open");
     t.after(() => ws.terminate());
     const request = async (fields) => {
       const id = `transport-${++sequence}`;
-      ws.send(
-        JSON.stringify({ version: 1, clientId: phone.clientId, id, ...fields }),
-      );
+      ws.send(JSON.stringify({ version: 1, clientId: MEMBER, id, ...fields }));
       await until(() =>
         messages.some((m) => m.type === "receipt" && m.id === id),
       );
@@ -1654,12 +1779,15 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
     };
     return { ws, messages, request };
   };
-  let c = await connect();
+  const c = await connect();
   assert.equal((await c.request({ op: "agents" })).ok, false);
   assert.equal(f.requests.length, 0);
-  await trust.setTerminals(phone.deviceId, "control");
-  assert.equal(trust.authorize(phone.credential).workspaceManagement, false);
+  set(...CONTROL);
   assert.equal((await c.request(form())).ok, false);
+  assert.equal(
+    (await c.request({ op: "permissions" })).data.workspaceManagement,
+    false,
+  );
   assert.equal(
     f.requests.some((r) => r.type === "spawn"),
     false,
@@ -1672,14 +1800,13 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
     worktreeId: "wt-one",
     confirm: true,
   };
-  await trust.setWorkspaceManagement(phone.deviceId, true);
-  await trust.setTerminals(phone.deviceId, "view");
+  set(...VIEW, "create_worktree");
   assert.equal((await c.request(removeWorktree)).ok, false);
   assert.equal(
     f.requests.some((r) => r.type.startsWith("delete_worktree")),
     false,
   );
-  await trust.setTerminals(phone.deviceId, "control");
+  set(...CONTROL, "create_worktree");
   assert.equal((await c.request(removeWorktree)).data.state, "succeeded");
   assert.deepEqual(
     f.requests.filter((r) => r.type.startsWith("delete_worktree")),
@@ -1693,11 +1820,11 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
   );
   const launched = await c.request(form());
   assert.equal(launched.data.state, "succeeded");
-  c.ws.terminate();
-  c = await connect();
+  // The same operation asked again reconciles to the one launch (across a
+  // reconnect too: the test after this one).
   assert.equal((await c.request(form())).data.state, "succeeded");
   assert.equal(f.agents.length, 1);
-  await trust.setWorkspaceManagement(phone.deviceId, false);
+  set(...CONTROL);
   assert.equal(
     (
       await c.request({
@@ -1711,25 +1838,50 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
     (await c.request(form({ operationId: "denied-002" }))).ok,
     false,
   );
-  await trust.setWorkspaceManagement(phone.deviceId, true);
+  set(...CONTROL, "create_worktree");
   f.hold(true);
   const held = c.request(form({ operationId: "held-00001" }));
   await until(() => f.requests.filter((r) => r.type === "spawn").length === 2);
-  await trust.setWorkspaceManagement(phone.deviceId, false);
+  set(...CONTROL);
+  // A device's grants are asked again at its next request, which fences the
+  // launch still in flight.
+  assert.equal(
+    (await c.request({ op: "permissions" })).data.workspaceManagement,
+    false,
+  );
   const heldReceipt = await held;
   assert.equal(heldReceipt.data.state, "uncertain");
   assert.equal(heldReceipt.data.detail, undefined);
   f.release();
   assert.equal(f.agents.length, 2);
-  await trust.setWorkspaceManagement(phone.deviceId, true);
+  set(...CONTROL, "create_worktree");
   assert.equal(
     (await c.request(form({ operationId: "held-00001" }))).data.state,
     "uncertain",
   );
   assert.equal(f.requests.filter((r) => r.type === "spawn").length, 2);
   assert.equal((await c.request({ op: "sync" })).data.chatReady, true);
-  // Windows cannot remove a held lock file: release it before the fixture cleanup.
-  await trust.close();
+});
+
+test("a mesh device that reconnects and asks its launch again reconciles to the one launch", async (t) => {
+  const f = await fixture(t);
+  const device = await bridge(tempDir(), {
+    grants: [...CONTROL, "create_worktree"],
+    connection: (options) =>
+      terminalConnection({ ...options, daemons: f.daemons }),
+  });
+  t.after(device.close);
+  const connect = async () => {
+    const { ws, request } = await deviceSocket(device.handoff);
+    t.after(() => ws.terminate());
+    return { ws, request: (fields) => request(fields.op, fields) };
+  };
+  let c = await connect();
+  assert.equal((await c.request(form())).data.state, "succeeded");
+  c.ws.terminate();
+  c = await connect();
+  assert.equal((await c.request(form())).data.state, "succeeded");
+  assert.equal(f.agents.length, 1);
 });
 
 test("opaque bounded config keys preserve dotted, spaced and Unicode agent types in catalog, presets and fixed launches", async (t) => {
@@ -2175,23 +2327,38 @@ test("given a paired Home grant, should fence launch by the exact machine and ac
   const f = await fixture(t);
   const paired = f.connect();
   const request = {
-    op: "workspace.terminal", operationId: "home-first", machine: "local",
-    projectId: "/private/state/home", target: "root",
+    op: "workspace.terminal",
+    operationId: "home-first",
+    machine: "local",
+    projectId: "/private/state/home",
+    target: "root",
   };
   assert.equal((await paired.request(request)).state, "failed");
-  assert.equal(f.requests.some((r) => r.type === "spawn_machine_home"), false);
+  assert.equal(
+    f.requests.some((r) => r.type === "spawn_machine_home"),
+    false,
+  );
 
   f.grantHome(request.projectId);
-  const result = await paired.request({ ...request, operationId: "home-authorized" });
+  const result = await paired.request({
+    ...request,
+    operationId: "home-authorized",
+  });
   assert.equal(result.state, "succeeded");
   assert.equal(result.detail.agentId, "ag-home-first");
   const sent = f.requests.find((r) => r.type === "spawn_machine_home");
   assert.equal(sent.scope, request.projectId);
   assert.equal(sent.launch.project_root, "");
 
-  const current = await paired.request({ ...request, op: "workspace.inventory" });
+  const current = await paired.request({
+    ...request,
+    op: "workspace.inventory",
+  });
   assert.equal(current.project.isMachineHome, true);
-  assert.deepEqual(current.agents.map((agent) => agent.id), ["ag-home-first"]);
+  assert.deepEqual(
+    current.agents.map((agent) => agent.id),
+    ["ag-home-first"],
+  );
   assert.deepEqual(current.worktrees, []);
 
   const beforePlacement = f.requests.length;
@@ -2205,16 +2372,38 @@ test("given a paired Home grant, should fence launch by the exact machine and ac
   });
   assert.equal(placement.state, "failed");
   assert.match(placement.message, /requires a registered project/);
-  assert.equal(f.requests.slice(beforePlacement).some(({ type }) =>
-    ["fs_read", "fs_write", "spawn_machine_home"].includes(type)), false);
+  assert.equal(
+    f.requests
+      .slice(beforePlacement)
+      .some(({ type }) =>
+        ["fs_read", "fs_write", "spawn_machine_home"].includes(type),
+      ),
+    false,
+  );
 
   f.reportHome("/private/state/different-home");
-  assert.equal((await paired.request({ ...request, operationId: "home-repointed" })).state, "failed");
+  assert.equal(
+    (await paired.request({ ...request, operationId: "home-repointed" })).state,
+    "failed",
+  );
   f.grantHome(null);
-  await assert.rejects(paired.request({
-    op: "workspace.operation", operationId: "home-authorized",
-  }), /Home grant removed/);
-  await assert.rejects(paired.request({ ...request, operationId: "home-authorized" }), /Home grant removed/);
-  await assert.rejects(paired.request({ ...request, op: "workspace.inventory" }), /registered available project/i);
-  assert.equal(f.requests.filter((r) => r.type === "spawn_machine_home").length, 1);
+  await assert.rejects(
+    paired.request({
+      op: "workspace.operation",
+      operationId: "home-authorized",
+    }),
+    /Home grant removed/,
+  );
+  await assert.rejects(
+    paired.request({ ...request, operationId: "home-authorized" }),
+    /Home grant removed/,
+  );
+  await assert.rejects(
+    paired.request({ ...request, op: "workspace.inventory" }),
+    /registered available project/i,
+  );
+  assert.equal(
+    f.requests.filter((r) => r.type === "spawn_machine_home").length,
+    1,
+  );
 });

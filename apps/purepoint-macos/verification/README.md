@@ -23,13 +23,7 @@ Validation performed during implementation:
 
 A full app build, XCTest and visual verification remain owner-run in Xcode, per the repository's macOS build-safety rules. Standalone checks do not establish complete target compilation or actual window layout.
 
-Point Guard pane checks can run without the app build phases:
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3 apps/purepoint-macos/verification/check-point-guard-workspace.py
-```
-
-The temporary package runs the existing pane stack, workspace reconciliation, model and grid-persistence tests plus Point Guard workspace tests against the actual registry and persistence code. File-editor storage and external app services/lifecycle are stubbed; these checks do not start a daemon, spawn processes, test the palette UI, or replace installed binaries. The production AppState, surface spawn method and daemon protocol also run in the isolated harness. The production PointGuardView also typechecks against stub rendering dependencies, including its observation of folder changes; this does not establish actual window behavior. Routing checks cover both split directions, shell/built-in/custom spawn request serialization, independent project selection, no open project, working-folder changes, file roots, agent lookup and promoting/demoting a Point Guard folder in the project sidebar. The Point Guard checks cover root-only agent placement, closing/reopening chat, fresh IDs after closing the last tab, retained focus, distinct project layouts, restart persistence and isolation after copying or renaming a project directory. Restored Point Guard IDs and the persisted active workspace are re-keyed to the current project path while preserving the pane layout. Identity-only migration also preserves newer schema versions and unknown fields; ordinary layout saves still refuse newer documents. If identity migration cannot be written, the registry publishes no layout for that project, shows a retryable error and retries after storage becomes writable. Permission and disk-full failures are injected in the isolated tests. Retry immediately reconciles the latest manifest received during a failed load, removing stale source-project agent tabs and adopting current destination agents.
+Point Guard pane, routing and spawn checks are XCTests in `purepoint-macosTests` (PointGuardRoutingTests, PointGuardWorkspaceTests, DaemonTransportTests), run by CI's macOS job and the owner's Xcode run.
 
 Owner acceptance:
 

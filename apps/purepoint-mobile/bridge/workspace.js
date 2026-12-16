@@ -164,9 +164,15 @@ const inventoryWorktree = (w) => ({
  * @param {string} projectId
  * @param {{ signal?: AbortSignal }} [options]
  */
-export async function registeredAvailableProject(machine, projectId, { signal } = {}) {
+export async function registeredAvailableProject(
+  machine,
+  projectId,
+  { signal } = {},
+) {
   const { projects } = await readInventory(machine, "projects", { signal });
-  return projects.some((p) => p.project_root === projectId && p.available === true);
+  return projects.some(
+    (p) => p.project_root === projectId && p.available === true,
+  );
 }
 
 /** Projects whose saved layouts one metadata read loads; more keep the agent list. */
@@ -201,11 +207,7 @@ async function savedWorkspaces(machine, projects, signal) {
       }
     }),
   );
-  return new Map(
-    /** @type {[string, unknown][]} */ (
-      entries.filter(Boolean)
-    ),
-  );
+  return new Map(/** @type {[string, unknown][]} */ (entries.filter(Boolean)));
 }
 
 /** Metadata failures preserve the independent agents projection. */
@@ -326,7 +328,13 @@ const fields = {
     "allowLocalBase",
     ...placementFields,
   ],
-  "workspace.createWorktree": ["name", "base", "parentWorktreeId", "fetchBase", "allowLocalBase"],
+  "workspace.createWorktree": [
+    "name",
+    "base",
+    "parentWorktreeId",
+    "fetchBase",
+    "allowLocalBase",
+  ],
   "workspace.terminal": ["target", "worktreeId", ...placementFields],
   "workspace.rename": ["agentId", "name"],
   "workspace.stop": ["agentId", "confirm"],
@@ -360,14 +368,27 @@ async function fetchFirst(machine, r, signal, check) {
   )
     fail("invalid", "fetchBase and allowLocalBase must be booleans");
   if (r.parentWorktreeId !== undefined)
-    fail("invalid", "A child worktree starts from its parent and never fetches");
+    fail(
+      "invalid",
+      "A child worktree starts from its parent and never fetches",
+    );
   if (r.allowLocalBase === true && r.fetchBase === true)
     fail("invalid", "Use the local base or fetch it, not both");
   if (r.fetchBase !== true && r.allowLocalBase !== true) return {};
-  const health = await daemonRequest(machine.socket, { type: "health" }, { signal });
+  const health = await daemonRequest(
+    machine.socket,
+    { type: "health" },
+    { signal },
+  );
   check();
-  if (!Number.isInteger(health.protocol_version) || health.protocol_version < fetchFirstProtocol)
-    fail("unsupported", "Update the machine's daemon to fetch the base before creating a worktree");
+  if (
+    !Number.isInteger(health.protocol_version) ||
+    health.protocol_version < fetchFirstProtocol
+  )
+    fail(
+      "unsupported",
+      "Update the machine's daemon to fetch the base before creating a worktree",
+    );
   return r.allowLocalBase === true
     ? { fetch_base: false, allow_local_base: true }
     : { fetch_base: true };
@@ -379,16 +400,27 @@ const ipcFetches = (ipc) =>
 
 /** `worktree_fetch_failed` (C6) as the phone sees it; anything malformed is an unexpected receipt. */
 function fetchFailure(reply, projectRoot) {
-  const reasonText = typeof reply.reason === "string" ? reply.reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim() : "";
+  const reasonText =
+    typeof reply.reason === "string"
+      ? reply.reason.replace(/[\x00-\x1f\x7f]+/g, " ").trim()
+      : "";
   if (
     reply.project_root !== projectRoot ||
     !bounded(reply.base, 256) ||
     !reasonText ||
     Buffer.byteLength(reasonText) > 2048 ||
-    (reply.local_tip != null && !(typeof reply.local_tip === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(reply.local_tip)))
+    (reply.local_tip != null &&
+      !(
+        typeof reply.local_tip === "string" &&
+        /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(reply.local_tip)
+      ))
   )
     throw new Error("Unexpected daemon receipt");
-  return { base: reply.base, reason: reasonText, localTip: reply.local_tip ?? null };
+  return {
+    base: reply.base,
+    reason: reasonText,
+    localTip: reply.local_tip ?? null,
+  };
 }
 
 /** Shared process ledger is device-scoped; socket disposal never authorizes replay. */
@@ -426,14 +458,34 @@ export function workspaceConnection({
   const registeredProject = async (machine, r, signal, check) => {
     if (homeGrant(machine.id) === r.projectId) {
       const home = await grantedHome(machine, homeGrant, { signal }, check);
-      if (!home || ![
-        "workspace.inventory", "workspace.catalog", "workspace.rename", "workspace.stop",
-        "workspace.spawn", "workspace.terminal",
-      ].includes(r.op))
-        fail("target", "Operation requires a registered Git project or granted Home workspace");
-      if (!home.available && !["workspace.inventory", "workspace.rename", "workspace.stop"].includes(r.op))
+      if (
+        !home ||
+        ![
+          "workspace.inventory",
+          "workspace.catalog",
+          "workspace.rename",
+          "workspace.stop",
+          "workspace.spawn",
+          "workspace.terminal",
+        ].includes(r.op)
+      )
+        fail(
+          "target",
+          "Operation requires a registered Git project or granted Home workspace",
+        );
+      if (
+        !home.available &&
+        !["workspace.inventory", "workspace.rename", "workspace.stop"].includes(
+          r.op,
+        )
+      )
         fail("target", "Home is unavailable");
-      return { id: home.scope, name: "Home", available: home.available, isMachineHome: true };
+      return {
+        id: home.scope,
+        name: "Home",
+        available: home.available,
+        isMachineHome: true,
+      };
     }
     const { projects } = await readInventory(machine, "projects", { signal });
     check();
@@ -521,7 +573,13 @@ export function workspaceConnection({
       name: a.name,
       available: a.available,
     }));
-    if (isHome) return { agents, presets: [], terminalAvailable: config.terminal_available, complete: true };
+    if (isHome)
+      return {
+        agents,
+        presets: [],
+        terminalAvailable: config.terminal_available,
+        complete: true,
+      };
     let presets = [],
       complete = true;
     try {
@@ -620,7 +678,8 @@ export function workspaceConnection({
         fail("capacity", "Operation ledger full; no mutation dispatched");
       entry = {
         payload,
-        homeBinding: homeScope === null ? null : { machine: r.machine, scope: homeScope },
+        homeBinding:
+          homeScope === null ? null : { machine: r.machine, scope: homeScope },
         result: { operationId: r.operationId, state: "pending" },
       };
       ledger.set(key, entry);
@@ -639,7 +698,13 @@ export function workspaceConnection({
         r.op === "workspace.reorderProjects" ? resolveOrder : resolve
       )(r, abort.signal, check);
       if (r.op === "workspace.catalog") {
-        const choices = await catalog(machine, project.id, abort.signal, check, project.isMachineHome);
+        const choices = await catalog(
+          machine,
+          project.id,
+          abort.signal,
+          check,
+          project.isMachineHome,
+        );
         await registeredProject(machine, r, abort.signal, check);
         return choices;
       }
@@ -866,9 +931,18 @@ export function workspaceConnection({
           fail("invalid", "Root/new target cannot include existing worktree");
         if (r.target === "newWorktree" && !bounded(r.name, 80))
           fail("invalid", "New worktree name required");
-        if (r.target !== "newWorktree" && (r.fetchBase !== undefined || r.allowLocalBase !== undefined))
+        if (
+          r.target !== "newWorktree" &&
+          (r.fetchBase !== undefined || r.allowLocalBase !== undefined)
+        )
           fail("invalid", "Fetching a base applies to a new worktree only");
-        const choices = await catalog(machine, project.id, abort.signal, check, project.isMachineHome);
+        const choices = await catalog(
+          machine,
+          project.id,
+          abort.signal,
+          check,
+          project.isMachineHome,
+        );
         let prompt = "",
           agent = "terminal";
         if (r.op === "workspace.spawn") {
@@ -921,7 +995,9 @@ export function workspaceConnection({
           ...(r.name ? { name: r.name } : {}),
           ...(r.base ? { base: r.base } : {}),
           plan_mode: r.planMode === true,
-          ...(r.target === "newWorktree" ? await fetchFirst(machine, r, abort.signal, check) : {}),
+          ...(r.target === "newWorktree"
+            ? await fetchFirst(machine, r, abort.signal, check)
+            : {}),
         };
       }
       if (r.parentWorktreeId !== undefined) {
@@ -950,7 +1026,8 @@ export function workspaceConnection({
         await registeredProject(machine, r, abort.signal, check);
       if (project?.isMachineHome && ipc.type === "spawn") {
         ipc = {
-          type: "spawn_machine_home", scope: project.id,
+          type: "spawn_machine_home",
+          scope: project.id,
           request_id: createHash("sha256").update(key).digest("hex"),
           launch: { ...ipc, project_root: "" },
         };

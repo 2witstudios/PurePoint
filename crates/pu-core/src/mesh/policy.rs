@@ -39,13 +39,19 @@ pub const DEFAULT_READS: &[&str] = &[
 /// so an admin's narrowing of them holds. A local deny removes any read.
 /// `mesh_join_announce` (Rev 2.8.5 ruling 23) is here too: any roster
 /// computer may tell an admin of a device join it holds, which only adds
-/// to the admin's list of pending joins.
+/// to the admin's list of pending joins. So are the hub-side project
+/// settings (MESH-PROJ.6): any roster computer reads the hub's document and
+/// the hub pushes it to each one. Changing it
+/// (`mesh_project_settings_update`) is an admin's only (P5b review #3):
+/// the document is everyone's project order and New-worktree default.
 pub const BASELINE_READS: &[&str] = &[
     "health",
     "inventory",
     "resolve_agent",
     "agent_health",
     "mesh_join_announce",
+    "mesh_project_settings_get",
+    "mesh_project_settings_push",
 ];
 
 /// Operation names that cover a group of requests (C42, Rev 2.8 ruling 2).
@@ -61,13 +67,27 @@ pub const OP_MACHINE_HOME: &str = "machine_home";
 /// `push_register`: `PushRegister` and `PushUnregister` of this client's
 /// notification token on the target.
 pub const OP_PUSH_REGISTER: &str = "push_register";
+/// `point_guard`: this computer's Point Guard chat, served by its bridge (no
+/// daemon request names it; the bridge asks with `CheckGrant`). Reading
+/// needs it and View; sending needs it with Control and `create_worktree`,
+/// since Point Guard holds a shell and the `pu` CLI. A group operation:
+/// Point Guard acts as this computer's owner across every project, so the
+/// bridge asks for each of those on no project, and a grant limited to
+/// projects never opens the chat.
+pub const OP_POINT_GUARD: &str = "point_guard";
 /// `mesh_join`: an admin claiming and deciding a device join another
 /// computer holds (`MeshJoinClaim`, `MeshJoinDeliver`; Rev 2.8.5 ruling
 /// 23). In no preset: admins hold every grant.
 pub const OP_MESH_JOIN: &str = "mesh_join";
 /// The group operations: each acts on the computer, not inside a project,
 /// so a grant naming one is never limited to projects.
-pub const GROUP_OPS: &[&str] = &[OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER, OP_MESH_JOIN];
+pub const GROUP_OPS: &[&str] = &[
+    OP_PROJECTS,
+    OP_MACHINE_HOME,
+    OP_PUSH_REGISTER,
+    OP_MESH_JOIN,
+    OP_POINT_GUARD,
+];
 
 /// The presets an admin grants from Devices (C42): each expands into named
 /// operations in the signed policy, so no preset name is on the wire.
@@ -97,6 +117,11 @@ pub mod presets {
         "fs_stat",
         "fs_read",
         "channel_read",
+        // Watch a browser tab; driving it is `browser` (Control).
+        "browser_attach",
+        // Read this computer's Point Guard chat (a device, through its
+        // bridge); sending needs Manage's `create_worktree` too.
+        super::OP_POINT_GUARD,
     ];
     /// View, plus driving agents and terminals.
     pub const CONTROL: &[&str] = &[
@@ -129,6 +154,8 @@ pub mod presets {
         "channel_send",
         "channel_edit",
         "channel_react",
+        // Drive a browser tab, on a stream or not.
+        "browser",
     ];
     /// Control, plus changing the computer: its projects, files, git and
     /// shells (`machine_home` is here, not in Control: ruling 2).

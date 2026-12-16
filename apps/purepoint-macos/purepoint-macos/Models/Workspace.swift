@@ -471,12 +471,6 @@ nonisolated enum FocusDirection: String, Codable, Sendable {
 
 // MARK: - Reconciler
 
-/// The tab an agent was spawned for, as recorded on its manifest entry.
-nonisolated struct SpawnPlacement: Codable, Hashable, Sendable {
-    let workspace: String
-    let surface: Int
-}
-
 /// One live agent as the manifest reports it.
 nonisolated struct LiveAgent: Equatable, Sendable {
     let id: String

@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
-import { randomUUID, X509Certificate } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import WebSocket from "ws";
 import { serve } from "./network.js";
 import { serveAdmin } from "./admin.js";
-import { openTrustStore } from "./trust.js";
+import {
+  CONTROL,
+  MEMBER,
+  VIEW,
+  bridge,
+  deviceSocket,
+  tempDir,
+} from "./device-fixture.test-helper.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 import { relayConversation } from "./conversations.js";
 import { pointGuardAcp, pointGuardOperations } from "./point-guard-acp.js";
@@ -22,24 +29,14 @@ function localState() {
   };
 }
 
-async function connect(server, identity, remote = false, certificate) {
-  const ws = new WebSocket(
-    `${remote ? "wss" : "ws"}://127.0.0.1:${server.address().port}/v1`,
-    {
-      rejectUnauthorized: !remote,
-      headers: {
-        Authorization: `Bearer ${identity.credential}`,
-        "X-PointGuard-Client-ID": identity.clientId,
-      },
+async function connect(server, identity) {
+  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/v1`, {
+    headers: {
+      Authorization: `Bearer ${identity.credential}`,
+      "X-PointGuard-Client-ID": identity.clientId,
     },
-  );
+  });
   await once(ws, "open");
-  if (remote) {
-    assert.equal(
-      ws._socket.getPeerCertificate().fingerprint256,
-      new X509Certificate(certificate).fingerprint256,
-    );
-  }
   return ws;
 }
 
@@ -69,9 +66,8 @@ function call(ws, identity, op, fields = {}, id = randomUUID()) {
   });
 }
 
-test("paired and owner connections resolve the same local Point Guard while live grants fence queued actions", async (t) => {
-  const directory = await privateTemp("pp-acp-trust-");
-  const trust = await openTrustStore({ directory });
+test("mesh device and owner connections resolve the same local Point Guard while live grants fence queued actions", async (t) => {
+  const directory = await privateTemp("pp-acp-");
   const controller = new EventEmitter();
   controller.request = async () => {
     throw new Error("Legacy Pi operation dispatched");
@@ -154,41 +150,37 @@ test("paired and owner connections resolve the same local Point Guard while live
       return route.configure(configuration);
     },
   });
-  const remote = await serve(controller, {
-    host: "127.0.0.1",
-    port: 0,
+  // The phone: a mesh device session with Control, management and Point Guard.
+  const grants = [...CONTROL, "create_worktree", "point_guard"];
+  const remote = await bridge(tempDir(), {
+    grants,
+    controller,
     pointGuard: route,
-    trust,
-    tls: trust.tls,
   });
   t.after(async () => {
     await Promise.all([
-      remote.shutdown(),
+      remote.close(),
       local.shutdown(),
       route.close(),
       admin.shutdown(),
     ]);
-    await trust.close();
     await rm(directory, { force: true, recursive: true });
   });
 
-  const endpoint = `wss://127.0.0.1:${remote.address().port}/v1`;
-  const enrollmentToken = JSON.parse(
-    trust.createEnrollment({ endpoint }).payload,
-  ).enrollmentToken;
-  const phone = await trust.enroll({ enrollmentToken, name: "Phone" });
+  const phone = { clientId: MEMBER };
   await assert.rejects(
-    connect(remote, { ...phone, clientId: "other" }, true, trust.tls.cert),
+    deviceSocket(remote.handoff, {
+      headers: { "X-PointGuard-Client-ID": "other" },
+    }),
+    { status: 403 },
   );
   await assert.rejects(
-    connect(
-      remote,
-      { ...phone, credential: owner.credential },
-      true,
-      trust.tls.cert,
-    ),
+    deviceSocket(remote.handoff, {
+      headers: { Authorization: `Bearer ${owner.credential}` },
+    }),
+    { status: 403 },
   );
-  const paired = await connect(remote, phone, true, trust.tls.cert);
+  const paired = (await deviceSocket(remote.handoff)).ws;
   const desktop = await connect(local, owner);
   const onPhone = (op, fields, id) => call(paired, phone, op, fields, id);
   const onDesktop = (op, fields) => call(desktop, owner, op, fields);
@@ -217,7 +209,7 @@ test("paired and owner connections resolve the same local Point Guard while live
   assert.equal(frames.length, 0);
 
   const adminURL = admin.url;
-  for (const credential of [phone.credential, owner.credential]) {
+  for (const credential of [owner.credential]) {
     const result = await fetch(adminURL, {
       method: "POST",
       headers: {
@@ -292,9 +284,18 @@ test("paired and owner connections resolve the same local Point Guard while live
     (await onPhone("point_guard_send", { ...scoped, text: "pair test" })).ok,
     true,
   );
-  assert.equal(Object.hasOwn(frames.at(-1).request, "expected_session_id"), false);
   assert.equal(
-    (await onDesktop("point_guard_send", { ...scoped, text: "empty binding", expected_session_id: "" })).ok,
+    Object.hasOwn(frames.at(-1).request, "expected_session_id"),
+    false,
+  );
+  assert.equal(
+    (
+      await onDesktop("point_guard_send", {
+        ...scoped,
+        text: "empty binding",
+        expected_session_id: "",
+      })
+    ).ok,
     true,
   );
   assert.equal(frames.at(-1).request.expected_session_id, "");
@@ -304,7 +305,7 @@ test("paired and owner connections resolve the same local Point Guard while live
     (await onPhone("point_guard_interrupt", scoped, duplicate)).ok,
     true,
   );
-  const reconnected = await connect(remote, phone, true, trust.tls.cert);
+  const reconnected = (await deviceSocket(remote.handoff)).ws;
   assert.equal(
     (await call(reconnected, phone, "point_guard_interrupt", scoped, duplicate))
       .ok,
@@ -327,7 +328,13 @@ test("paired and owner connections resolve the same local Point Guard while live
     request_id: "exact",
     decision: { option_id: "one" },
   });
-  await trust.setWorkspaceManagement(phone.deviceId, false);
+  grants.splice(grants.indexOf("create_worktree"), 1);
+  // A device's grants are asked again at its next request.
+  assert.equal(
+    (await onPhone("permissions")).data.chat,
+    "read",
+    "management withdrawn",
+  );
   finish();
   assert.equal((await inflight).ok, false);
   assert.equal((await queued).ok, false);
@@ -336,8 +343,12 @@ test("paired and owner connections resolve the same local Point Guard while live
     false,
   );
 
-  for (const terminals of ["control", "view", "off"]) {
-    await trust.setTerminals(phone.deviceId, terminals);
+  for (const [terminals, granted] of [
+    ["control", CONTROL],
+    ["view", VIEW],
+    ["off", []],
+  ]) {
+    grants.splice(0, grants.length, ...granted, "point_guard");
     assert.equal(
       (await onPhone("point_guard_get", scoped)).ok,
       terminals !== "off",
@@ -348,7 +359,7 @@ test("paired and owner connections resolve the same local Point Guard while live
     }
     assert.equal(frames.length, before);
   }
-  await trust.setTerminals(phone.deviceId, "view");
+  grants.splice(0, grants.length, ...VIEW, "point_guard");
   queue = Array.from({ length: 65 }, (_, i) => ({
     id: `q${i}`,
     text: "x".repeat(1024),
@@ -402,9 +413,18 @@ test("paired and owner connections resolve the same local Point Guard while live
   );
   assert.equal(frames.length, beforeDenied);
 
+  // Revoked: the daemon ends the session, and the phone's socket with it.
   const closed = once(paired, "close");
-  await trust.revokeDevice(phone.deviceId);
-  assert.equal((await closed)[0], 4001);
+  remote.revoke();
+  await closed;
+  // A session the daemon no longer binds is granted nothing.
+  const after = frames.length;
+  const stale = await deviceSocket(remote.handoff);
+  const refused = await stale.request("point_guard_get", scoped);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /View or Control/);
+  assert.equal(frames.length, after);
+  stale.ws.close();
 });
 
 test("backend and working folder retain independent selections and read-only history", async () => {

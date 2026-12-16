@@ -114,11 +114,9 @@ Key behaviors:
 | `pu push test <device>` | `--json` | Send one test push now, without retries, and print the outcome |
 | `pu push remove <device>` | `--json` | Stop pushing to a device |
 | `pu doctor --machine <name>` | `--json` | Check a machine for settings that drop connections and print a fix for each; changes nothing (MACH-019, see below) |
-| `pu phone install` / `uninstall` | `--now`, `--port` | Linux only: write, enable (and start) or remove the `pu-pointguard.service` user unit for the payload matching this `pu` (LPH-003). Uninstall keeps device trust |
+| `pu phone install` / `uninstall` | `--now` | Linux: write, enable (and start) or remove the `pu-pointguard.service` user unit for the payload matching this `pu` (LPH-003); Windows: the logon Run entry. Point Guard then serves chat to mesh devices from this host. Uninstall keeps Point Guard state |
 | `pu phone start` / `stop` / `restart` / `status` | `--force` (stop, restart), `--json` (status) | Service lifecycle. `stop`/`restart` ask the bridge to stop only while idle; `restart` moves to this `pu`'s payload and prunes older ones |
-| `pu phone run` | `--port` | Run the bridge in the foreground with an empty, explicit environment (hosts without systemd) |
-| `pu phone pair` | `--ttl <1-300>`, `--text` | Terminal QR (or `purepoint-pair:` paste code) for one single-use enrollment; revoked on any exit except success (LPH-007) |
-| `pu phone devices` / `grant` / `rename` / `revoke` | `--json`; `--terminals off\|view\|control`, `--workspace on\|off` | Device administration by name or unique id prefix (≥ 4 characters). Grants apply downgrades first and print the derived chat level (LPH-013) |
+| `pu phone run` | — | Run the bridge in the foreground with an empty, explicit environment (hosts without systemd) |
 | `pu phone login` / `model` / `cwd` | `[provider]`, `--api-key-stdin`; `[<provider>/<model>]`; `<path>` | Headless provider sign-in over the owner admin socket, model choice and working folder (LPH-009) |
 | `pu --machine <name> <command>` | conflicts with `--socket` | Run a command against a machine's daemon (see below) |
 
@@ -185,7 +183,7 @@ remains a one-time operator step after the batch. See
 
 ## Machines (`--machine`)
 
-See [Machines over SSH](machines.md) (MACH-003, MACH-006, MACH-008). `pu --machine <name> <command>` looks the name up case-insensitively in `~/.pu/machines.json` and talks to that machine's daemon:
+See [Machines over SSH](machines.md) (MACH-003, MACH-006, MACH-008, MACH-020). `pu --machine <name> <command>` resolves the name as a `<machine>:<id>` address does (`crates/pu-core/src/mesh/machine_address.rs`): `local`, a mesh roster computer, or an SSH machine in `~/.pu/machines.json` (case-insensitive). A mesh computer, an enrolled SSH machine included, is reached through the local daemon's mesh session. Only a trusted SSH machine is reached by its raw forward; one neither enrolled nor trusted fails with `NOT_ENROLLED`. For a trusted machine:
 
 - If the app's forward `~/.pu/machines/<id>/daemon.sock` answers `Health`, it is reused. Otherwise the CLI resolves the remote `$HOME` (`ssh -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none <host> 'printf %s "$HOME"'`), opens a private `ssh -N -L ~/.pu/machines/<id>/cli-<pid>.sock:<home>/.pu/daemon.sock` forward, waits up to 10s for it, and kills ssh and removes the socket when the command ends. Sockets left by CLI processes that died are swept on the next run.
 - The daemon is never auto-started. A stopped daemon fails with ``daemon not running on <name>; start it with `pu machine start <name>` ``; a protocol mismatch or unreachable host fails too. No local daemon is ever started.

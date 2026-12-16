@@ -9,14 +9,14 @@ terminals = (bridge / "terminals.js").read_text()
 daemon = (bridge / "daemon.js").read_text()
 workspace = (bridge / "workspace.js").read_text()
 layout = (bridge / "workspace-layout.js").read_text()
-timing = (root / "PurePoint/ChatDomain.swift").read_text().split("enum MobileRPCTiming", 1)[1]
+timing = (root.parent / "shared/AgentControl/BridgeWire.swift").read_text().split("enum MobileRPCTiming", 1)[1]
 fleet = terminals.split('if (r.op === "agents") {', 1)[1].split('if (r.op === "terminal.open"', 1)[0]
 limit = int(re.search(r"machines.length > (\d+)", fleet)[1])
 batch = int(re.search(r"offset \+= (\d+)", fleet)[1])
 timeouts = {int(value) for value in re.findall(r"timeout = (\d+)", daemon)}
 assert len(timeouts) == 1, "Review daemon stages when per-request deadlines change"
 request_ms = timeouts.pop()
-inspection = daemon.split("const inspect = async", 1)[1].split("return { machines, resolve, inspect }", 1)[0]
+inspection = daemon.split("async function inspect(", 1)[1].split("\n}\n", 1)[0]
 inspection_stages = inspection.count("await daemonRequest(")
 assert inspection_stages == 2, "Review health and agents inventory sequence"
 metadata = workspace.split("export async function projectMetadata", 1)[1].split("const complete", 1)[0]

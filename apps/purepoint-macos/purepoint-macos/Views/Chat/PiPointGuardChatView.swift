@@ -117,13 +117,18 @@ struct PiPointGuardChatView: View {
 
     var chatUnavailable: (title: String, icon: String, instruction: String)? {
         #if os(iOS)
-        if model.repairRequired {
-            return ("Re-pair with your Mac", "qrcode",
-                    "Mac trust changed or this iPad was revoked. Scan a new QR code from your Mac.")
+        guard !model.demo else { return nil }
+        if model.served == nil {
+            return ("No computer open", "desktopcomputer",
+                    "Open a computer in your mesh from Devices to use its Point Guard on this iPad.")
+        }
+        if model.served == false {
+            return ("Point Guard isn't served here", "exclamationmark.triangle",
+                    "This computer's PurePoint doesn't serve Point Guard to devices yet. Update it.")
         }
         if model.pointGuardChatGrant != nil && !model.canReadPointGuardChat {
             return ("Point Guard chat is locked", "lock.fill",
-                    "Ask the owner of the paired Mac to change this device’s access.")
+                    "Change this device’s grants in Devices on a computer in your mesh.")
         }
         #endif
         return nil

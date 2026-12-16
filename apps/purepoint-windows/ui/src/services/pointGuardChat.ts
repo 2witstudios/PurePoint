@@ -70,16 +70,15 @@ export const tauriChatTransport: PiChatTransport = {
   },
 };
 
-// MARK: - Pairing secrets (the Swift PiPairingSecret)
+// MARK: - The local chat credential (the Swift PiPairingSecret)
 
 /**
- * Where the pairing secret for an endpoint lives (`services/pairingSecret.ts`). A secret goes in,
- * never out: the socket's backend reads it.
+ * Where the desktop chat secret for an endpoint lives (`services/chatSecret.ts`). The backend
+ * saves it and the socket's backend reads it; the page only asks whether one is saved.
  */
 export interface PiSecretStore {
   /** Whether a secret is saved for `endpoint`. */
   has(endpoint: string): Promise<boolean>;
-  save(secret: string, endpoint: string): Promise<void>;
 }
 
 /** Secrets kept for this run only, for previews and tests (`initial`: endpoint → secret). */
@@ -90,10 +89,6 @@ export function memorySecretStore(
   return {
     secrets,
     has: (endpoint) => Promise.resolve((secrets.get(endpoint) ?? '') !== ''),
-    save: (secret, endpoint) => {
-      secrets.set(endpoint, secret);
-      return Promise.resolve();
-    },
   };
 }
 

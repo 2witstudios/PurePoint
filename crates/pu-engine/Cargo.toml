@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# For crates whose tests embed an Engine in-process: worktree homes go to a temp
+# dir, as in this crate's own tests (cfg(test) is off for a dependency).
+test-support = []
+
 [dependencies]
 pu-core = { path = "../pu-core" }
 pu-transport = { path = "../pu-transport" }
@@ -74,6 +79,8 @@ name = "pu-engine"
 path = "src/main.rs"
 
 [dev-dependencies]
+# This crate's integration tests (tests/*.rs) embed an Engine too.
+pu-engine = { path = ".", features = ["test-support"] }
 h2 = "0.4"
 http = "1"
 # Member keys for the mesh tests (MESH-ROOT).

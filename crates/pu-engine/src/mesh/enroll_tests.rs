@@ -545,11 +545,11 @@ async fn given_a_hostile_hub_should_keep_announcements_bounded_and_holders_fixed
     assert!(a.engine.mesh_enrolment().announced(now()).len() <= 3 * ANNOUNCED_PER_HOLDER);
 }
 
-/// #578 review 8 and 9: a B2 request is refused at once (it can't be
-/// approved before C45), and any `issued_at` is a clock refusal, never an
-/// overflow.
+/// Ruling 34: a B2 request is held for approval under its Secure Enclave
+/// key's ID (#578 review 8 refused it before C45). #578 review 9: any
+/// `issued_at` is a clock refusal, never an overflow.
 #[tokio::test]
-async fn given_a_b2_request_or_an_extreme_clock_should_refuse_it_at_once() {
+async fn given_a_b2_request_should_hold_it_and_an_extreme_clock_should_refuse_it() {
     use base64::Engine as _;
     let a = MeshComputer::create();
     let (tls, se) = (TestKey::new(), TestKey::new());
@@ -567,7 +567,11 @@ async fn given_a_b2_request_or_an_extreme_clock_should_refuse_it_at_once() {
     };
     assert!(b2.verify(now()).is_ok(), "a well-formed B2 request");
     invited(&a, "tok");
-    assert_eq!(reason(&a, Some("tok"), &b2), Some(Reason::Kind));
+    let held = admit(&a.engine, Some("tok"), None, &json(&b2)).unwrap();
+    assert_eq!(
+        held.member_id,
+        pu_core::mesh::root::member_id_from_spki(MemberKind::Device, se.public_key_spki())
+    );
 
     let key = TestKey::new();
     // The widest a signed request can carry (RFC 8785 integers).
@@ -760,6 +764,39 @@ fn given_a_redial_should_reach_only_the_join_its_hint_names() {
     assert!(!a.engine.mesh_enrolment().offered(now(), Some(&other)));
 }
 
+/// #585 review: the same request enrolled again with a new invite is
+/// redialled by that invite's hint, in the store and as the edge offers it
+/// (it kept the first one's, so the device could not redial for a day).
+#[test]
+fn given_a_reenrolment_with_a_new_invite_should_be_redialled_by_its_hint() {
+    let a = MeshComputer::create();
+    let request = device(&TestKey::new());
+    let first = pu_core::mesh::invite::new_token();
+    invited(&a, &first);
+    assert_eq!(reason(&a, Some(&first), &request), None);
+    let second = pu_core::mesh::invite::new_token();
+    let hint = pu_core::mesh::invite::redial_hint(&second).unwrap();
+    invited(&a, &second);
+    assert_eq!(reason(&a, Some(&second), &request), None);
+
+    let held = a
+        .store
+        .pending_get(&request.request.member_id, now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.redial_hint.as_deref(), Some(hint.as_str()));
+    let redial = |hint: Option<&str>| {
+        admit(&a.engine, None, hint, &json(&request))
+            .err()
+            .map(|(_, reason)| reason)
+    };
+    assert_eq!(redial(Some(&hint)), None);
+    // After a daemon start too (the store's hint).
+    a.engine.mesh_enrolment().set_held([]);
+    sweep(&a.engine);
+    assert!(a.engine.mesh_enrolment().offered(now(), Some(&hint)));
+}
+
 /// #578 code review 2: one decision of a join at a time on an admin.
 #[test]
 fn given_a_join_being_decided_should_refuse_a_second_decision() {
@@ -797,7 +834,9 @@ async fn heard(subscription: &mut crate::mesh::monitor::Subscription) -> Vec<Str
                 ids.sort();
                 return ids;
             }
-            MeshFrame::Event(_) => {}
+            MeshFrame::Event(_)
+            | MeshFrame::DeviceSessions { .. }
+            | MeshFrame::ProjectSettings { .. } => {}
         }
     }
 }
@@ -936,4 +975,41 @@ async fn given_a_hinted_redial_should_get_an_alert_only_when_no_join_matches() {
         .await
         .unwrap_err();
     assert!(alerted(&error), "{error}");
+}
+
+/// C48 at its boundaries on a computer's own face: a source's fifth
+/// `pu-enroll/1` in a minute is admitted and its sixth refused while
+/// another source keeps its own count; the fourth session in flight is
+/// admitted and the fifth refused, and a session refused for want of a
+/// slot spends none of its source's rate.
+#[test]
+fn given_c48s_enrolment_caps_should_admit_up_to_each_and_refuse_the_next() {
+    let a = MeshComputer::create();
+    let enrolment = a.engine.mesh_enrolment();
+    // C48's numbers; a change is a C48 revision (R25).
+    assert_eq!((PER_SOURCE_PER_MINUTE, MAX_IN_FLIGHT), (5, 4));
+
+    for n in 1..=PER_SOURCE_PER_MINUTE {
+        assert!(
+            enrolment.admit("busy").is_some(),
+            "enrolment {n} from one source"
+        );
+    }
+    assert!(
+        enrolment.admit("busy").is_none(),
+        "the sixth from that source"
+    );
+    assert!(enrolment.admit("other").is_some(), "another source's first");
+
+    let held: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|n| enrolment.admit(&format!("held-{n}")).expect("a slot"))
+        .collect();
+    assert!(enrolment.admit("late").is_none(), "a fifth in flight");
+    drop(held);
+    for n in 1..=PER_SOURCE_PER_MINUTE {
+        assert!(
+            enrolment.admit("late").is_some(),
+            "the refused source's enrolment {n}: no rate spent while full"
+        );
+    }
 }

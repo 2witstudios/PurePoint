@@ -13,8 +13,8 @@
 // Shape (DEC-14): published values live in a Zustand store (`chat.store`). The socket is held by
 // the backend (`services/pointGuardChat.ts`, see there for why); the managed runtime binds it
 // with `bindManagedConnection`, wired by `pointGuardChatBinding` to WIN-9.3's
-// `onConnection`/`onDisconnect` hooks. Pairing secrets are in Credential Manager (WIN-9.7,
-// `services/pairingSecret.ts`). The iPad pairing paths (`#if os(iOS)`) are not ported.
+// `onConnection`/`onDisconnect` hooks. Its secret is in Credential Manager (WIN-9.7,
+// `services/chatSecret.ts`); the chat only ever opens the bridge on this PC's loopback (C47).
 // Windows wording: "this PC" where the Mac says "your Mac".
 
 import { createStore, type StoreApi } from 'zustand/vanilla';
@@ -32,7 +32,6 @@ import {
   prefixCharacters,
   PiDraftState,
   PiSnapshotCursor,
-  validPairingSecret,
   type JsonValue,
   type PiComposerAttachment,
   type PiConversation,
@@ -43,7 +42,7 @@ import {
   type PiSubmission,
   type PiTranscriptRow,
 } from '../model/piChatDomain';
-import { credentialManagerSecrets } from '../services/pairingSecret';
+import { credentialManagerSecrets } from '../services/chatSecret';
 import {
   PiCoalescedWriter,
   tauriChatTransport,
@@ -230,6 +229,14 @@ function emptyFields(endpoint: string): PiChatFields {
 }
 
 /** The Point Guard chat. */
+
+/** `ws://127.0.0.1:<port>/v1` in canonical form: the only chat endpoint the app opens (C47). */
+export function loopbackEndpoint(input: string): string | null {
+  const address = piEndpoint(input);
+  if (address === null) return null;
+  const url = new URL(address);
+  return url.protocol === 'ws:' && url.hostname === '127.0.0.1' && url.port !== '' ? address : null;
+}
 export class PiChatModel {
   readonly store: StoreApi<PiChatFields>;
   private readonly transport: PiChatTransport;
@@ -542,38 +549,15 @@ export class PiChatModel {
     this.disconnect();
     this._clientId = clientId;
     this.setPref(KEY_CLIENT_ID, clientId);
-    this.managedEndpoint = piEndpoint(endpoint);
+    this.managedEndpoint = loopbackEndpoint(endpoint);
     this.connectSaved(endpoint);
   }
 
-  /** Save the secret for `endpoint` and connect to it. */
-  async pair(endpoint: string, secret: string): Promise<void> {
-    const address = piEndpoint(endpoint);
+  /** Connect to the managed loopback `endpoint` with the secret the backend saved for it. */
+  private connectSaved(endpoint: string): void {
+    const address = loopbackEndpoint(endpoint);
     if (address === null) {
-      this.error = 'Enter a Tailscale address ending in /v1, such as ws://100.100.1.2:8787/v1.';
-      return;
-    }
-    if (!validPairingSecret(secret)) {
-      this.error = 'Enter the pairing secret from Point Guard (at least 32 characters).';
-      return;
-    }
-    try {
-      await this.secrets.save(secret, address);
-    } catch (error) {
-      this.error = describe(error);
-      return;
-    }
-    this.connectSaved(address);
-  }
-
-  /**
-   * Connect to `endpoint` with its saved secret: after Settings imports a pairing secret
-   * (`services/pairingSecret.ts` `importPairing`), or from `pair`.
-   */
-  connectSaved(endpoint: string): void {
-    const address = piEndpoint(endpoint);
-    if (address === null) {
-      this.error = 'Enter a Tailscale address ending in /v1, such as ws://100.100.1.2:8787/v1.';
+      this.error = "Point Guard's chat endpoint is not this PC's loopback. Restart Point Guard.";
       return;
     }
     this.saveDraft();
@@ -591,11 +575,8 @@ export class PiChatModel {
   connect(): void {
     if (this.s.demo || !this.foreground || this.socket !== null || this.opening) return;
     const address = this.s.endpoint;
-    if (piEndpoint(address) === null) {
-      if (address !== '')
-        this.error = 'Enter the bridge address ending in /v1, or scan its pairing QR.';
-      return;
-    }
+    // Only the managed loopback endpoint (an older remote pairing's saved address never connects).
+    if (loopbackEndpoint(address) === null) return;
     if (this.connectionTask !== null) return;
     this.wantsConnection = true;
     this.set({ connectionStatus: 'Connecting to Point Guard…' });
@@ -620,7 +601,7 @@ export class PiChatModel {
 
   private startConnection(endpoint: string, saved: boolean): void {
     if (!saved) {
-      this.error = 'Add the pairing secret in Connection settings.';
+      this.error = "Point Guard's local chat credential is missing. Restart Point Guard.";
       return;
     }
     this.wantsConnection = true;

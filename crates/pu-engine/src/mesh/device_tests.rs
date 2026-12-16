@@ -57,6 +57,46 @@ fn device_of(a: &MeshComputer, name: &str) -> Credentials {
     }
 }
 
+/// Outcome B2 (ruling 34): a device enrolled in `a`'s mesh with a TLS key
+/// and a Secure Enclave key beside it, and that Secure Enclave key.
+fn b2_device_of(a: &MeshComputer, name: &str) -> (Credentials, Arc<TestKey>) {
+    use pu_core::identity::MachineIdentity as _;
+    use pu_core::mesh::join::MeshJoinRequest;
+    let (key, se) = (TestKey::new(), TestKey::new());
+    let request = MeshJoinRequest::new(MemberKind::Device, name, key.public_key_spki(), unix_now())
+        .unwrap()
+        .with_secure_enclave(se.public_key_spki())
+        .sign_b2(|bytes| key.sign(bytes), |bytes| se.sign(bytes))
+        .unwrap();
+    let (bundle, entry) = a
+        .store
+        .approve_device(&request, vec![], unix_now())
+        .unwrap();
+    let credentials = Credentials {
+        cert_der: pu_core::mesh::root::from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap(),
+        member_id: entry.id,
+        key,
+    };
+    (credentials, se)
+}
+
+/// Ruling 34: the `device_proof` line `key` signs over this session's
+/// exporter under `label`.
+fn proof_line(tls: &Tls, key: &dyn pu_core::identity::MachineIdentity, label: &[u8]) -> Vec<u8> {
+    use base64::Engine as _;
+    let exporter = tls
+        .get_ref()
+        .1
+        .export_keying_material([0u8; 32], label, Some(&[]))
+        .unwrap();
+    let sig = base64::engine::general_purpose::STANDARD.encode(key.sign(&exporter).unwrap());
+    format!(
+        "{}\n",
+        serde_json::json!({"type": "device_proof", "sig": sig})
+    )
+    .into_bytes()
+}
+
 /// A computer certificate in `a`'s mesh, not in its roster.
 fn computer_of(a: &MeshComputer) -> Credentials {
     use pu_core::identity::MachineIdentity as _;
@@ -228,6 +268,41 @@ async fn given_no_bridge_should_refuse_pu_device_with_no_application_protocol() 
     assert_eq!(access.reason.as_deref(), Some("no bridge runtime here"));
 }
 
+/// #585 review: a daemon that can't run a bridge itself (one `pu` started
+/// from `~/.pu/bin`) still serves devices while another bridge (the app's)
+/// waits parked at its hand-off socket: the device's session goes to it.
+#[tokio::test]
+async fn given_another_bridge_parked_should_offer_pu_device_without_one_of_its_own() {
+    let a = MeshComputer::create();
+    a.engine
+        .mesh_bridge()
+        .set_for_test(Err("no bridge runtime here".into()));
+    let (_listener, address) = listen(&a).await;
+    let mut lines = stub_bridge(&a);
+    for _ in 0..500 {
+        if a.engine.mesh_bridge().parked() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(a.engine.mesh_device_access().offered);
+    let device = device_of(&a, "phone");
+
+    let mut tls = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    tls.write_all(b"get /v1").await.unwrap();
+    let mut echoed = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut echoed))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(&echoed, b"GET /V1");
+    let line = lines.recv().await.unwrap();
+    assert_eq!(line["member_id"], device.member_id.as_str());
+}
+
 /// C45: an admitted device's stream goes to the bridge after the daemon's
 /// `device_session` line, both ways, and the session is open for binding
 /// while it lasts.
@@ -276,6 +351,125 @@ async fn given_a_bridge_should_hand_it_the_session_line_then_the_devices_bytes()
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(a.engine.mesh_device_sessions().get(session).is_none());
+}
+
+/// Ruling 34 (outcome B2): a device whose certificate carries its Secure
+/// Enclave key proves it over the exporter first, then is served as
+/// outcome A is, named by its Secure Enclave key; the bytes after the proof
+/// line reach the bridge untouched.
+#[tokio::test]
+async fn given_a_b2_device_with_its_proof_should_hand_it_off_named_by_its_secure_enclave_key() {
+    use pu_core::identity::MachineIdentity as _;
+    let a = MeshComputer::create();
+    bridge_found(&a);
+    let (_listener, address) = listen(&a).await;
+    let mut lines = stub_bridge(&a);
+    let (device, se) = b2_device_of(&a, "phone");
+    assert_eq!(
+        device.member_id,
+        pu_core::mesh::root::member_id_from_spki(MemberKind::Device, se.public_key_spki())
+    );
+
+    let mut tls = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    let mut first = proof_line(&tls, se.as_ref(), crate::mesh::device::PROOF_LABEL);
+    first.extend_from_slice(b"get /v1");
+    tls.write_all(&first).await.unwrap();
+    let mut echoed = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut echoed))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(&echoed, b"GET /V1");
+    let line = lines.recv().await.unwrap();
+    assert_eq!(line["member_id"], device.member_id.as_str());
+    assert_eq!(a.engine.mesh_device_access().sessions, 1);
+    let audit = audit_lines(&a, |text| text.contains("outcome=ok")).await;
+    assert!(
+        audit.contains(&format!("peer={} address=", device.member_id)),
+        "{audit}"
+    );
+}
+
+/// What a test device writes first on a session.
+type FirstBytes<'a> = Box<dyn Fn(&Tls) -> Vec<u8> + 'a>;
+
+/// Ruling 34: a B2 device with no proof in time, a malformed one, one its
+/// TLS key signed, or one over another exporter, is closed with nothing
+/// sent: no session, nothing handed to the bridge.
+#[tokio::test]
+async fn given_a_b2_device_without_a_good_proof_should_close_with_nothing_sent() {
+    let a = MeshComputer::create();
+    bridge_found(&a);
+    let (_listener, address) = listen(&a).await;
+    let mut lines = stub_bridge(&a);
+    let (device, se) = b2_device_of(&a, "phone");
+
+    let cases: [(&str, FirstBytes<'_>); 6] = [
+        ("late", Box::new(|_| Vec::new())),
+        (
+            "malformed",
+            Box::new(|_| b"{\"type\":\"hello\"}\n".to_vec()),
+        ),
+        (
+            "signature",
+            Box::new(|tls| proof_line(tls, device.key.as_ref(), crate::mesh::device::PROOF_LABEL)),
+        ),
+        (
+            "signature",
+            Box::new(|tls| proof_line(tls, se.as_ref(), b"EXPORTER-pu-device-other")),
+        ),
+        ("too_long", Box::new(|_| vec![b'x'; 2048])),
+        // A good signature under another type is no proof either.
+        (
+            "malformed",
+            Box::new(|tls| {
+                String::from_utf8(proof_line(
+                    tls,
+                    se.as_ref(),
+                    crate::mesh::device::PROOF_LABEL,
+                ))
+                .unwrap()
+                .replace("device_proof", "device_hello")
+                .into_bytes()
+            }),
+        ),
+    ];
+    for (why, first) in cases {
+        let outcome = format!("outcome=error:proof:{why}");
+        let seen = audit_lines(&a, |_| true).await.matches(&outcome).count();
+        let mut tls = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
+            .await
+            .unwrap();
+        let bytes = first(&tls);
+        if !bytes.is_empty() {
+            tls.write_all(&bytes).await.unwrap();
+        }
+        let received = read_all(&mut tls).await.unwrap_or_default();
+
+        assert!(received.is_empty(), "{why}: {received:?}");
+        let audit = audit_lines(&a, |text| text.matches(&outcome).count() > seen).await;
+        assert_eq!(audit.matches(&outcome).count(), seen + 1, "{why}: {audit}");
+    }
+    // Another session's proof doesn't fit this one (the exporter is per
+    // session).
+    let other = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    let replayed = proof_line(&other, se.as_ref(), crate::mesh::device::PROOF_LABEL);
+    let mut tls = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    tls.write_all(&replayed).await.unwrap();
+    assert!(read_all(&mut tls).await.unwrap_or_default().is_empty());
+    drop(other);
+
+    assert!(lines.try_recv().is_err(), "nothing reached the bridge");
+    assert_eq!(a.engine.mesh_device_access().sessions, 0);
+    let audit = audit_lines(&a, |_| false).await;
+    assert!(!audit.contains("outcome=ok"), "{audit}");
 }
 
 /// Ruling 24: a bridge that doesn't take the session in time gets the
@@ -388,6 +582,7 @@ fn bound(
         mesh_id: "x-test".into(),
         serial: "01".into(),
         spki: Vec::new(),
+        se_spki: None,
         expires_at: i64::MAX,
     };
     (
@@ -396,9 +591,19 @@ fn bound(
             closed,
             mesh_session: 0,
             in_flight: Arc::new(tokio::sync::Semaphore::new(1)),
+            from: here(),
         },
         close,
     )
+}
+
+/// A direct session from loopback, opened at 0.
+fn here() -> crate::mesh::device::Where {
+    crate::mesh::device::Where {
+        since: 0,
+        address: "127.0.0.1:1".into(),
+        via_hub: None,
+    }
 }
 
 /// C45's caps: sixteen devices at once; one already here may open more,
@@ -414,7 +619,10 @@ fn given_sixteen_devices_should_make_room_only_for_those_already_here() {
     for index in 0..DEVICES {
         if index % 2 == 0 {
             let (bound, close) = bound(&format!("d-{index}"));
-            open.push((sessions.open_now(bound.cert, bound.closed, 0), close));
+            open.push((
+                sessions.open_now(bound.cert, bound.closed, 0, here()),
+                close,
+            ));
         } else {
             held.push(sessions.reserve(&format!("d-{index}")).unwrap());
         }
@@ -505,9 +713,9 @@ fn given_devices_filling_their_pool_should_leave_the_computers_places() {
 fn given_a_closed_session_should_not_be_found() {
     let sessions = Arc::new(crate::mesh::device::DeviceSessions::default());
     let (first, close) = bound("d-a");
-    let first = sessions.open_now(first.cert, first.closed, 0);
+    let first = sessions.open_now(first.cert, first.closed, 0, here());
     let (second, _keep) = bound("d-b");
-    let second = sessions.open_now(second.cert, second.closed, 0);
+    let second = sessions.open_now(second.cert, second.closed, 0, here());
     assert_ne!(first.id, second.id);
 
     close.send_replace(Some("REVOKED".into()));
@@ -655,4 +863,173 @@ fn given_a_hub_should_name_it_in_the_session_line() {
             "via_hub": "m-hub",
         })
     );
+}
+
+/// Ruling 34's shared vector
+/// (`docs/reference/fixtures/mesh-device/device-proof.json`, which pu-core
+/// and the phone apps check too): its signature passes as a proof line,
+/// each refused row's signature or exporter is refused, every refused
+/// certificate fails, and a line that isn't exactly the proof is malformed.
+#[test]
+fn given_the_shared_device_proof_vector_should_check_its_proofs_as_it_says() {
+    use base64::Engine as _;
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/reference/fixtures/mesh-device/device-proof.json"
+    ))
+    .unwrap();
+    let bytes = |value: &serde_json::Value, key: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(value[key].as_str().unwrap())
+            .unwrap()
+    };
+    let field = |row: &serde_json::Value, key: &str| {
+        if row.get(key).is_some() {
+            bytes(row, key)
+        } else {
+            bytes(&fixture, key)
+        }
+    };
+    let se_spki = bytes(&fixture, "se_spki_der_b64");
+    let exporter = bytes(&fixture, "exporter_b64");
+    assert_eq!(exporter.len(), 32);
+    let sig = fixture["sig_b64"].as_str().unwrap();
+    let proof = |sig: &str| {
+        serde_json::json!({"type": "device_proof", "sig": sig})
+            .to_string()
+            .into_bytes()
+    };
+    let check = crate::mesh::device::check_proof;
+    assert_eq!(check(&proof(sig), &se_spki, &exporter), Ok(()));
+    let verify = |cert: &[u8]| {
+        let not_before = x509_parser::parse_x509_certificate(cert)
+            .unwrap()
+            .1
+            .validity()
+            .not_before
+            .timestamp();
+        pu_core::mesh::root::verify_member(
+            &bytes(&fixture, "root_cert_der_b64"),
+            cert,
+            fixture["mesh_id"].as_str().unwrap(),
+            not_before,
+        )
+    };
+    let b2 = verify(&bytes(&fixture, "member_cert_der_b64")).unwrap();
+    assert_eq!(b2.member_id, fixture["member_id"]);
+    assert_eq!(b2.se_spki.as_deref(), Some(se_spki.as_slice()));
+    for row in fixture["refused"].as_array().unwrap() {
+        if row.get("member_cert_der_b64").is_some() {
+            // Refused, or another member than this B2 device (outcome A).
+            assert!(
+                verify(&bytes(row, "member_cert_der_b64"))
+                    .map_or(true, |member| member.se_spki.as_deref()
+                        != Some(se_spki.as_slice())),
+                "{}",
+                row["name"]
+            );
+        } else {
+            let sig = base64::engine::general_purpose::STANDARD.encode(field(row, "sig_b64"));
+            assert_eq!(
+                check(&proof(&sig), &se_spki, &field(row, "exporter_b64")),
+                Err("signature"),
+                "{}",
+                row["name"]
+            );
+        }
+    }
+    for line in [
+        serde_json::json!({"type": "device_hello", "sig": sig})
+            .to_string()
+            .into_bytes(),
+        serde_json::json!({"type": "device_proof", "sig": sig, "key": "x"})
+            .to_string()
+            .into_bytes(),
+        proof("not base64!"),
+        b"GET /v1 HTTP/1.1\r".to_vec(),
+    ] {
+        assert_eq!(
+            check(&line, &se_spki, &exporter),
+            Err("malformed"),
+            "{}",
+            String::from_utf8_lossy(&line)
+        );
+    }
+}
+
+/// The next device-session list a SubscribeMesh subscriber hears,
+/// skipping probe events and pending lists.
+async fn heard_sessions(
+    subscription: &mut crate::mesh::monitor::Subscription,
+) -> Vec<pu_core::protocol::MeshDeviceSession> {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .expect("a device-session list in time")
+            .expect("the monitor");
+        if let pu_core::protocol::MeshFrame::DeviceSessions { sessions } = frame {
+            return sessions;
+        }
+    }
+}
+
+/// Ruling 33: SubscribeMesh's snapshot lists this computer's device
+/// sessions, and every open or close (a revocation's too) sends the whole
+/// list: `{session, member_id, since, address, via_hub}`.
+#[tokio::test]
+async fn given_device_sessions_should_tell_subscribers_each_open_and_close() {
+    let a = MeshComputer::create();
+    bridge_found(&a);
+    let (_listener, address) = listen(&a).await;
+    let mut lines = stub_bridge(&a);
+    let phone = device_of(&a, "phone");
+    let tablet = device_of(&a, "tablet");
+    let mut subscription = a.engine.subscribe_mesh();
+    assert!(subscription.device_sessions.is_empty());
+    let before = unix_now();
+
+    let mut first = connect(&a, address, &phone, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    first.write_all(b"x").await.unwrap();
+    let line = lines.recv().await.unwrap();
+    let heard = heard_sessions(&mut subscription).await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(heard[0].session, line["session"].as_str().unwrap());
+    assert_eq!(heard[0].member_id, phone.member_id);
+    assert_eq!(
+        heard[0].address,
+        first.get_ref().0.local_addr().unwrap().to_string()
+    );
+    assert!(!heard[0].via_hub);
+    assert!((before..=unix_now()).contains(&heard[0].since), "{heard:?}");
+
+    let mut second = connect(&a, address, &tablet, crate::mesh::ALPN_DEVICE)
+        .await
+        .unwrap();
+    second.write_all(b"x").await.unwrap();
+    lines.recv().await.unwrap();
+    let heard = heard_sessions(&mut subscription).await;
+    let mut members: Vec<&str> = heard.iter().map(|s| s.member_id.as_str()).collect();
+    members.sort_unstable();
+    let mut expected = [phone.member_id.as_str(), tablet.member_id.as_str()];
+    expected.sort_unstable();
+    assert_eq!(members, expected);
+    assert_eq!(
+        a.engine.subscribe_mesh().device_sessions,
+        heard,
+        "a new subscriber's snapshot"
+    );
+
+    a.engine.revoke_now(&phone.member_id);
+    let heard = heard_sessions(&mut subscription).await;
+    let members: Vec<&str> = heard.iter().map(|s| s.member_id.as_str()).collect();
+    assert_eq!(
+        members,
+        [tablet.member_id.as_str()],
+        "the revoked phone's closed"
+    );
+
+    drop(second);
+    assert!(heard_sessions(&mut subscription).await.is_empty());
+    drop(first);
 }

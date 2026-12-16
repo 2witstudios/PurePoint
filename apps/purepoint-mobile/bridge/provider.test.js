@@ -164,9 +164,20 @@ test("given unchanged native key expression should compare raw snapshot and perm
   assert.equal((await credentials.read("one")).key, "replacement-proof");
   api.close();
 });
-test('given OAuth returns an expired token should preserve the prior credential',async()=>{
- const {api,credentials}=setup(async()=>({type:'oauth',access:'expired-token',refresh:'expired-refresh',expires:1}));
- await credentials.modify('one',async()=>({type:'api_key',key:'existing-proof'}));
- const attempt=api.start('one','oauth');await tick();assert.equal(api.status(attempt.attemptId).status,'failed');
- assert.equal((await credentials.read('one')).key,'existing-proof');api.close();
+test("given OAuth returns an expired token should preserve the prior credential", async () => {
+  const { api, credentials } = setup(async () => ({
+    type: "oauth",
+    access: "expired-token",
+    refresh: "expired-refresh",
+    expires: 1,
+  }));
+  await credentials.modify("one", async () => ({
+    type: "api_key",
+    key: "existing-proof",
+  }));
+  const attempt = api.start("one", "oauth");
+  await tick();
+  assert.equal(api.status(attempt.attemptId).status, "failed");
+  assert.equal((await credentials.read("one")).key, "existing-proof");
+  api.close();
 });

@@ -64,22 +64,6 @@ export function startupFailure(error, stage, instanceId, pid = process.pid) {
       error?.code === "native_directory_unsafe"
         ? "Restore the Point Guard agent directory as a real directory owned by your user, with no group or other write permissions. Keep auth.json owner-only, then retry. Existing data has not been changed."
         : "Point Guard credentials are corrupt or not private. Restore owner-only permissions or a known private backup before retrying.";
-  } else if (stage === "trust") {
-    code = message.includes("expired")
-      ? "identity_expired"
-      : message.includes("private") || message.includes("owner")
-        ? "private_state"
-        : "identity_corrupt";
-    recovery =
-      code === "identity_expired"
-        ? "Host TLS identity expired. Restore a valid original identity or deliberately reset trust and re-pair every phone."
-        : code === "private_state"
-          ? "Restore private owner-only permissions for Point Guard trust state before retrying."
-          : "Host identity is missing, corrupt or mismatched. Restore the original private identity or deliberately reset trust and re-pair every phone.";
-  } else if (error?.code === "EADDRINUSE") {
-    code = "listener_collision";
-    recovery =
-      "The configured phone port is already occupied. Choose another port or quit its owning app; Point Guard will never adopt or stop that listener.";
   } else if (stage === "pi") {
     code = "native_session";
     recovery =

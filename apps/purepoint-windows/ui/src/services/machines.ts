@@ -41,7 +41,9 @@ import {
   type HealthProbe,
   HealthProbeTracker,
   type Machine,
+  NOT_IN_MESH_STATE,
   connectionStatesEqual,
+  relaysOverSsh,
 } from '../model/machine';
 import {
   NETWORK_RECHECK_MS,
@@ -68,10 +70,18 @@ interface WireMachine {
   readonly id: string;
   readonly name: string;
   readonly ssh_host: string;
+  readonly member_id?: string | null;
+  readonly trusted?: boolean;
 }
 
 function fromWire(machine: WireMachine): Machine {
-  return { id: machine.id.toLowerCase(), name: machine.name, sshHost: machine.ssh_host };
+  return {
+    id: machine.id.toLowerCase(),
+    name: machine.name,
+    sshHost: machine.ssh_host,
+    memberId: machine.member_id?.toLowerCase() ?? null,
+    trusted: machine.trusted === true,
+  };
 }
 
 /** The registered machines (`machines_load`). */
@@ -91,6 +101,19 @@ export async function addMachineToRegistry(
 /** Forget a machine (`machines_remove`); its daemon is untouched. */
 export function removeMachineFromRegistry(id: string): Promise<boolean> {
   return invoke<boolean>('machines_remove', { id });
+}
+
+/** Turn trusted SSH on or off (`machines_set_trusted`, D-H5); rejects with its message. */
+export async function setMachineTrusted(id: string, trusted: boolean): Promise<Machine> {
+  return fromWire(await invoke<WireMachine>('machines_set_trusted', { id, trusted }));
+}
+
+/**
+ * Record the mesh member a trusted machine's daemon reports it is (`machines_set_member`, R14):
+ * the registry keeps it, shared with the CLI.
+ */
+export async function setMachineMember(id: string, memberId: string): Promise<Machine> {
+  return fromWire(await invoke<WireMachine>('machines_set_member', { id, memberId }));
 }
 
 /** `%USERPROFILE%\.ssh\config`, empty when there is none. */
@@ -298,6 +321,11 @@ export class MachineConnection {
   }
 
   connect(): void {
+    // D-H5: an SSH machine is relayed only with trusted SSH on; nothing is tried otherwise.
+    if (this.machine.kind !== 'mesh' && !relaysOverSsh(this.machine)) {
+      this.report(NOT_IN_MESH_STATE);
+      return;
+    }
     if (this.running) {
       // The user's Connect probes a parked mesh computer again.
       this.unpark();

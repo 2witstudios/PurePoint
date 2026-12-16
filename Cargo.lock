@@ -1510,6 +1510,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "uuid",
+ "which",
  "windows-sys 0.101.0",
  "x509-parser",
 ]
@@ -1534,6 +1535,7 @@ dependencies = [
  "notify",
  "proptest",
  "pu-core",
+ "pu-engine",
  "pu-transport",
  "rand",
  "rcgen",

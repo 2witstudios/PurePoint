@@ -114,18 +114,38 @@ mod tests {
 
     #[test]
     fn given_raw_frames_should_read_snapshots_and_flat_events() {
-        let snapshot =
-            br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}]}"#;
-        let Line::Frame(MeshFrame::Snapshot { members, .. }) = read_line(snapshot) else {
+        let snapshot = br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}],"pending":[],"device_sessions":[{"session":"7","member_id":"d-a","since":1,"address":"10.0.0.2:1","via_hub":true}],"project_settings":{"version":0,"order":[],"projects":{}}}"#;
+        let Line::Frame(MeshFrame::Snapshot {
+            members,
+            device_sessions,
+            ..
+        }) = read_line(snapshot)
+        else {
             panic!("snapshot");
         };
         assert_eq!(members[0].member_id, "m-a");
+        assert!(device_sessions[0].via_hub);
         let event = br#"{"type":"event","member_id":"m-b","state":null,"since":2}"#;
         let Line::Frame(MeshFrame::Event(entry)) = read_line(event) else {
             panic!("event");
         };
         assert_eq!(entry.member_id, "m-b");
         assert_eq!(entry.state, None);
+    }
+
+    /// The daemon always sends a snapshot's pending joins, device sessions and project settings
+    /// (rulings 31 and 33, MESH-PROJ.6): a snapshot without one is not a frame, and never reaches
+    /// the UI.
+    #[test]
+    fn given_a_snapshot_missing_a_field_should_not_read_it_as_a_frame() {
+        for line in [
+            br#"{"type":"snapshot","members":[],"device_sessions":[],"project_settings":{"version":0,"order":[],"projects":{}}}"#.as_slice(),
+            br#"{"type":"snapshot","members":[],"pending":[],"project_settings":{"version":0,"order":[],"projects":{}}}"#,
+            br#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[]}"#,
+            br#"{"type":"device_sessions","sessions":[{"session":"7","member_id":"d-a","since":1,"address":"","via_hub":"hub"}]}"#,
+        ] {
+            assert_eq!(read_line(line), Line::Other, "{}", String::from_utf8_lossy(line));
+        }
     }
 
     #[test]

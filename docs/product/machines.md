@@ -55,6 +55,7 @@ Alternative considered: a dedicated mTLS worker protocol with enrollment, ledger
 ! [MACH-017] Every ssh command PurePoint runs passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`, and every long-lived one also passes `-o ServerAliveInterval=15 -o ServerAliveCountMax=3`. A dial to an unreachable host fails within 10 s, and a dead path is noticed even when ssh's own keepalive is blocked.
 ! [MACH-018] Every failed connection attempt is classified by cause (server refused the login, network, authentication, host key, `pu` missing, daemon stopped, other) from ssh's exit status and stderr. The machine shows that cause, and each client keeps an in-memory connection log of the last 50 drops and recoveries per machine. "Offline" alone does not tell a user whether to fix their network or their server.
 ! [MACH-019] `pu doctor --machine <name>` checks a machine for settings that cause drops and names the exact fix, changing nothing. Most remaining disconnects are caused by the server or the network, not by PurePoint.
+! [MACH-020] (MESH-SSH, D-H5, R14) An SSH machine is reached through the mesh unless it is marked trusted. `pu mesh join --ssh <name>` (and Enrol in Devices) run on an admin and enrol the machine into the mesh, the SSH login standing as proof of control; the machine records the `member_id` it joined as, and from then on it is that mesh computer: `--machine` and the desktop apps use mesh sessions, whose routes include SSH itself (`ssh <host> pu mesh relay`, end-to-end TLS to that computer's edge). A raw forward of the remote daemon's owner socket runs every request with full authority, so it is used only for a machine with `trusted` set (`pu machine trust <name>`). A machine that is neither is refused with `NOT_ENROLLED`. The iPad, which runs no daemon and is a mesh device rather than a computer, keeps its exec relay (MACH-009).
 
 ## Requirements
 
@@ -115,10 +116,10 @@ Machine = SSH destination. Endpoint = forwarded socket (Mac, Linux) or exec rela
 ### Machine registry `~/.pu/machines.json`
 
 ```json
-{ "version": 1, "machines": [ { "id": "UUID", "name": "studio", "ssh_host": "studio-mac" } ] }
+{ "version": 1, "machines": [ { "id": "UUID", "name": "studio", "ssh_host": "studio-mac", "member_id": "m-…", "trusted": true } ] }
 ```
 
-`name` is unique (case-insensitive) and is what `--machine` matches. The local forwarded socket for a machine is `~/.pu/machines/<id>/daemon.sock`; `~/.pu/machines` and each `<id>` directory are mode 0700 (Unix). Windows creates no forward sockets, and `machines.json` is a private file (owner-only DACL) written by atomic replace under an `fs4` lock on `machines.json.lock` (REQ-WINAPP-056).
+`name` is unique (case-insensitive) and is what `--machine` matches; `local` is reserved for this computer. `member_id` (absent until enrolled) is the mesh member the machine is, unique across machines; `trusted` (absent when off) is trusted SSH (MACH-020). The local forwarded socket for a machine is `~/.pu/machines/<id>/daemon.sock`; `~/.pu/machines` and each `<id>` directory are mode 0700 (Unix). Windows creates no forward sockets, and `machines.json` is a private file (owner-only DACL) written by atomic replace under an `fs4` lock on `machines.json.lock` (REQ-WINAPP-056).
 
 ### SSH forward (macOS and Linux)
 
@@ -265,4 +266,4 @@ The desktop sidebar is project-first ([desktop-app.md](desktop-app.md) APP-020):
 
 Home agent IDs, receipts and layouts belong to the authenticated daemon account and live in its private state beside the project registry. They are separate from the home directory used as the process's working directory. Registering or removing a project does not affect Home sessions. Restarting a client can reattach to a live terminal. Restarting the daemon preserves the agent records and provider-native chat session identifiers. A machine that cannot report its Home workspace must never fall back to the computer running the UI.
 
-Paired Apple clients receive Home sessions only after the owner grants the specific machine account under that device's access settings. For headless hosts, use `pu phone grant-home <device> on --machine-id <id>`. Omit the machine ID for the host account itself. Existing terminal and workspace permissions still determine what the device can do. Revoking the Home grant closes its terminal streams and fences pending Home requests. A saved grant belongs to the original account workspace even if the SSH entry is later pointed at a different host.
+Paired Apple clients receive Home sessions only after the owner grants the specific machine account under that device's access settings. Existing terminal and workspace permissions still determine what the device can do. Revoking the Home grant closes its terminal streams and fences pending Home requests. A saved grant belongs to the original account workspace even if the SSH entry is later pointed at a different host.
