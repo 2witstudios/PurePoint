@@ -39,13 +39,18 @@ pub const DEFAULT_READS: &[&str] = &[
 /// so an admin's narrowing of them holds. A local deny removes any read.
 /// `mesh_join_announce` (Rev 2.8.5 ruling 23) is here too: any roster
 /// computer may tell an admin of a device join it holds, which only adds
-/// to the admin's list of pending joins.
+/// to the admin's list of pending joins. So are the hub-side project
+/// settings (MESH-PROJ.6): any roster computer reads the hub's document and
+/// forwards its clients' changes, and the hub pushes it to each one.
 pub const BASELINE_READS: &[&str] = &[
     "health",
     "inventory",
     "resolve_agent",
     "agent_health",
     "mesh_join_announce",
+    "mesh_project_settings_get",
+    "mesh_project_settings_update",
+    "mesh_project_settings_push",
 ];
 
 /// Operation names that cover a group of requests (C42, Rev 2.8 ruling 2).

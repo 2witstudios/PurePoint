@@ -73,20 +73,14 @@ private func decode(_ text: String) throws -> DaemonResponse {
 @Suite(.serialized)
 @MainActor
 struct LocationPickerTests {
-    /// An app with `projects` as its Local checkouts and `machines`, whose last locations are
-    /// kept in memory, never in the real defaults.
+    /// An app with `projects` as its Local checkouts and `machines`, whose daemon takes every
+    /// change to the hub-side project settings (MESH-PROJ.6).
     private func app(
-        _ projects: [ProjectState], machines: [MachineState] = [], lastLocations: LastLocationStore? = nil,
+        _ projects: [ProjectState], machines: [MachineState] = [],
         localProtocol: Int? = DaemonProtocol.projectPlacementProtocol
     ) -> AppState {
-        // The order is not under test; it gets its own emptied suite.
-        let suite = "PurePoint.LocationPickerTests"
-        let defaults = UserDefaults(suiteName: suite) ?? .standard
-        defaults.removePersistentDomain(forName: suite)
-        let app = AppState(
-            service: PickerTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false,
-            projectGroupOrder: ProjectGroupOrderStore(defaults: defaults),
-            lastLocations: lastLocations ?? LastLocationStore(defaults: nil))
+        let app = AppState(service: PickerTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+        app.meshAdminSendForTesting = { _ in Data(#"{"type":"ok"}"#.utf8) }
         for project in projects { project.appState = app }
         for machine in machines {
             for project in machine.projects { project.appState = app }
@@ -245,8 +239,7 @@ struct LocationPickerTests {
         // Options are keyed by checkout: the second clone is selectable, and gets the request.
         let first = checkout("/Users/me/notes", identity: notes)
         let second = checkout("/Users/me/notes-2", identity: notes)
-        let store = LastLocationStore(defaults: nil)
-        let app = app([first, second], lastLocations: store)
+        let app = app([first, second])
         #expect(app.beginNewWorktree(from: first, kind: .worktree(name: nil)))
         let model = try #require(app.newWorktree)
         #expect(model.options.map(\.checkoutId) == [first.projectId, second.projectId])
@@ -261,7 +254,7 @@ struct LocationPickerTests {
         app.confirmNewWorktree(model) { project, _, _ in sent.append(project.projectId) }
         #expect(sent == [second.projectId])
         // The stored default is still the location; from the second clone it starts there.
-        #expect(store.location(projectId: notes.projectId!) == "local")
+        #expect(app.projectSettings.lastLocations[notes.projectId!] == "local")
         #expect(app.beginNewWorktree(from: second, kind: .worktree(name: nil)))
         #expect(app.newWorktree?.selected?.checkoutId == second.projectId)
     }
@@ -281,7 +274,6 @@ struct LocationPickerTests {
     // MARK: - Last location
 
     @Test func givenAChoiceShouldBeSavedPerProjectAndDefaultNextTime() throws {
-        let store = LastLocationStore(defaults: nil)
         let local = checkout("/Users/me/notes", identity: notes)
         let otherLocal = checkout("/Users/me/other", identity: other)
         let studio = machine(
@@ -290,7 +282,7 @@ struct LocationPickerTests {
                 checkout("/srv/notes", machine: UUID(), identity: notes),
                 checkout("/srv/other", machine: UUID(), identity: other),
             ])
-        let app = app([local, otherLocal], machines: [studio], lastLocations: store)
+        let app = app([local, otherLocal], machines: [studio])
 
         #expect(app.beginNewWorktree(from: local, kind: .worktree(name: nil)))
         let model = try #require(app.newWorktree)
@@ -298,8 +290,9 @@ struct LocationPickerTests {
         var sent: [(String, NewWorktreeKind, WorktreeFetch)] = []
         app.confirmNewWorktree(model) { sent.append(($0.projectId, $1, $2)) }
 
-        #expect(store.location(projectId: notes.projectId!) == studio.machine.id.uuidString)
-        #expect(store.location(projectId: other.projectId!) == nil)
+        // An SSH computer is stored as the machine ID only this client knows.
+        #expect(app.projectSettings.lastLocations[notes.projectId!] == studio.machine.id.uuidString)
+        #expect(app.projectSettings.lastLocations[other.projectId!] == nil)
         #expect(sent.first?.0 == studio.projects.first?.projectId)
         #expect(sent.first?.1 == .worktree(name: nil))
         #expect(sent.first?.2.fetchBase == true)
@@ -310,7 +303,6 @@ struct LocationPickerTests {
         #expect(app.newWorktree?.selected?.name == "studio")
         #expect(app.beginNewWorktree(from: otherLocal, kind: .worktree(name: nil)))
         #expect(app.newWorktree?.selected?.locationId == "local")
-        #expect(LastLocationStore.key(projectId: "p-abcdefghijklmnop") == "lastLocation.p-abcdefghijklmnop")
     }
 
     // MARK: - Fetch failure

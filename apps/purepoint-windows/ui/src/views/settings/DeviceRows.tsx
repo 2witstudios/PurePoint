@@ -1,5 +1,5 @@
-// Port of apps/purepoint-macos/purepoint-macos/Views/Settings/DeviceRows.swift (LANP-12/13,
-// LANP-15): the parts every Settings › Devices row shares.
+// Port of apps/purepoint-macos/purepoint-macos/Views/Settings/DeviceRows.swift: the parts every
+// Settings › Devices computer row shares.
 import type { MachineConnectionState } from '../../model/sidebarItem.ts';
 import {
   ROUTE_SYMBOLS,

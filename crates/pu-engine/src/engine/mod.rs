@@ -25,6 +25,7 @@ mod mesh_ssh;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard;
+mod project_settings;
 mod projects_push;
 mod pty_operations;
 mod push;
@@ -164,6 +165,9 @@ pub struct Engine {
     mesh_link: crate::mesh::link::LinkState,
     /// Every roster computer's state for Devices (C44).
     mesh_monitor: Arc<crate::mesh::monitor::Monitor>,
+    /// The hub-side project settings this computer serves, read from disk
+    /// on first use (MESH-PROJ.6).
+    project_settings: std::sync::Mutex<Option<pu_core::protocol::ProjectSettings>>,
     /// The links this computer holds while it is the hub (C35).
     mesh_hub_links: crate::mesh::link::HubLinks,
     /// The splices waiting for a dial-back (C34).
@@ -416,6 +420,7 @@ impl Engine {
             mesh_changed: tokio::sync::watch::channel(0).0,
             mesh_link: Default::default(),
             mesh_monitor,
+            project_settings: std::sync::Mutex::new(None),
             mesh_hub_links: Default::default(),
             mesh_splices: Default::default(),
             mesh_link_task: std::sync::OnceLock::new(),
@@ -1017,6 +1022,12 @@ impl Engine {
                 "INVALID_ARGUMENT",
                 "BindDeviceSession is the first request on a daemon connection",
             ),
+            request @ (Request::ProjectSettingsUpdate { .. }
+            | Request::MeshProjectSettingsGet
+            | Request::MeshProjectSettingsUpdate { .. }
+            | Request::MeshProjectSettingsPush { .. }) => {
+                self.handle_project_settings(principal, request).await
+            }
             // A stream the connection that sent it serves (ipc_server).
             Request::SubscribeMesh => Response::error(
                 "INVALID_ARGUMENT",

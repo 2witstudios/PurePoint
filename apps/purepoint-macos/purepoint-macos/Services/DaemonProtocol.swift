@@ -200,6 +200,8 @@ nonisolated enum DaemonRequest: Encodable {
     case meshDeviceApprove(member: String, preset: MeshGrants.Preset, to: String)
     /// On an admin: refuse a pending device (C46).
     case meshDeviceRefuse(member: String)
+    /// A change to the hub-side project settings (MESH-PROJ.6).
+    case projectSettingsUpdate(ProjectSettings.Change)
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
     case addGitProject(projectRoot: String, scope: String)
@@ -426,6 +428,9 @@ nonisolated enum DaemonRequest: Encodable {
         case .meshDeviceRefuse(let member):
             try container.encode("mesh_device_refuse", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
+        case .projectSettingsUpdate(let change):
+            try container.encode("project_settings_update", forKey: .key("type"))
+            try container.encode(change, forKey: .key("change"))
         case .meshUngrant(let ungrant):
             try container.encode("mesh_ungrant", forKey: .key("type"))
             try container.encode(ungrant.from, forKey: .key("from"))

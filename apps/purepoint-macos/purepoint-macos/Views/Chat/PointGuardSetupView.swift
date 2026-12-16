@@ -52,25 +52,16 @@ struct PointGuardSetupView: View {
                         }.disabled(chat.busy)
                     }.padding(8)
                 }
-                GroupBox("Phones and tablets") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Allow phones on this network", isOn: Binding(
-                            get: { service.allowsLAN },
-                            set: { allowed in Task { await service.setAllowsLAN(allowed, chat: chat) } }
-                        ))
-                        .toggleStyle(.switch)
-                        Text(PointGuardPhoneNetwork.caption(allowsLAN: service.allowsLAN,
-                                                            pending: service.lanRestartPending, computer: "Mac"))
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if let onOpenDevices {
-                            HStack {
-                                Text("Add devices and choose what each may do in Devices.")
-                                    .font(.callout).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Open Devices") { onOpenDevices() }
-                            }
-                        }
-                    }.padding(8)
+                // Phones and tablets join the mesh from Devices (C47: no LANP pairing).
+                if let onOpenDevices {
+                    GroupBox("Devices") {
+                        HStack {
+                            Text("Add phones and tablets to your mesh, and choose what each may do, in Devices.")
+                                .font(.callout).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Open Devices") { onOpenDevices() }
+                        }.padding(8)
+                    }
                 }
             if service.ready {
                 GroupBox("Provider") {

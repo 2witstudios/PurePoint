@@ -53,16 +53,14 @@ describe('Machines', () => {
   });
 
   it('given Add Machine, should save it in the shared registry and show it healthy', async () => {
-    // The footer's Add device opens on pairing a phone or tablet; SSH is its other choice (LANP-12).
-    await $('button[aria-label="Add device"]').click();
-    await $('[data-testid="add-device-sheet"]').$('button=Computer over SSH').click();
+    // The footer's Add computer opens the SSH form (LANP pairing is gone, C47).
+    await $('button[aria-label="Add computer"]').click();
     const sheet = $('[data-testid="add-machine-sheet"]');
     await expect(sheet).toBeDisplayed();
     await sheet.$('input[placeholder="studio"]').setValue('local');
     await sheet.$('input[placeholder="alias or user@host[:port]"]').setValue('fakehost');
     await sheet.$('button=Add').click();
     await expect(sheet).not.toBeExisting({ wait: 10_000 });
-    await expect($('[data-testid="add-device-sheet"]')).not.toBeExisting();
 
     // The shared registry `pu machine` reads (pu-core's schema).
     const registry = JSON.parse(readFileSync(join(local.home, '.pu', 'machines.json'), 'utf8')) as {

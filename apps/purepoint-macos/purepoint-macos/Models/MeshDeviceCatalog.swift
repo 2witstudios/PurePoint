@@ -82,21 +82,24 @@ nonisolated enum MeshDeviceCatalog {
     }
 
     enum StreamMessage: Decodable, Equatable, Sendable {
-        /// `pending` is the joins waiting for an admin (C46, ruling 31); nil when the daemon
-        /// didn't send them, which keeps the list shown.
-        /// `sessions` is this computer's open device sessions (C45, ruling 33); nil when the daemon
-        /// didn't send them, which keeps the list shown.
+        /// Every other roster computer, with the joins waiting for an admin (C46, ruling 31), this
+        /// computer's open device sessions (C45, ruling 33) and the hub-side project settings
+        /// (MESH-PROJ.6): a snapshot always carries all four.
         case snapshot(
-            [Entry], pending: [MeshDeviceJoin.Pending]? = nil, sessions: [MeshDeviceJoin.Session]? = nil)
+            [Entry], pending: [MeshDeviceJoin.Pending], sessions: [MeshDeviceJoin.Session],
+            projectSettings: ProjectSettings)
         case event(Entry)
         /// Every change to the pending joins sends the whole list (C46, ruling 31).
         case pending([MeshDeviceJoin.Pending])
         /// Every device session opening or closing here sends the whole list (C45, ruling 33).
         case deviceSessions([MeshDeviceJoin.Session])
+        /// Every change to the hub-side project settings sends the whole document (MESH-PROJ.6).
+        case projectSettings(ProjectSettings)
 
         private enum CodingKeys: String, CodingKey {
-            case type, members, pending, sessions
+            case type, members, pending, sessions, settings
             case deviceSessions = "device_sessions"
+            case projectSettings = "project_settings"
         }
 
         init(from decoder: Decoder) throws {
@@ -105,12 +108,15 @@ nonisolated enum MeshDeviceCatalog {
             case "snapshot":
                 self = .snapshot(
                     try c.decode([Entry].self, forKey: .members),
-                    pending: try c.decodeIfPresent([MeshDeviceJoin.Pending].self, forKey: .pending),
-                    sessions: try c.decodeIfPresent([MeshDeviceJoin.Session].self, forKey: .deviceSessions))
+                    pending: try c.decode([MeshDeviceJoin.Pending].self, forKey: .pending),
+                    sessions: try c.decode([MeshDeviceJoin.Session].self, forKey: .deviceSessions),
+                    projectSettings: try c.decode(ProjectSettings.self, forKey: .projectSettings))
             case "event": self = .event(try Entry(from: decoder))
             case "pending": self = .pending(try c.decode([MeshDeviceJoin.Pending].self, forKey: .pending))
             case "device_sessions":
                 self = .deviceSessions(try c.decode([MeshDeviceJoin.Session].self, forKey: .sessions))
+            case "project_settings":
+                self = .projectSettings(try c.decode(ProjectSettings.self, forKey: .settings))
             case let other:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown \(other)")
             }
@@ -123,11 +129,6 @@ nonisolated enum MeshDeviceCatalog {
         let host: String
         /// The `Health.machine_id` its daemon answered; nil when not known.
         let machineId: String?
-    }
-
-    struct LanpPhone: Equatable, Sendable {
-        let id: String
-        let name: String
     }
 
     struct ComputerRow: Equatable, Sendable {
@@ -160,16 +161,13 @@ nonisolated enum MeshDeviceCatalog {
         let sshHost: String?
     }
 
+    /// A roster device (phones and tablets are mesh devices only, C47).
     struct DeviceRow: Equatable, Sendable {
-        enum Source: String, Sendable { case mesh, lanp }
-
         let id: String
         let memberId: String?
         let name: String
-        let source: Source
         let admin: Bool
         let certNotAfter: Int64?
-        let note: String?
     }
 
     struct Catalog: Equatable, Sendable {
@@ -181,13 +179,13 @@ nonisolated enum MeshDeviceCatalog {
     /// and a pending or device-sessions frame none.
     static func apply(_ message: StreamMessage, to entries: [String: Entry]) -> [String: Entry] {
         switch message {
-        case .snapshot(let members, _, _):
+        case .snapshot(let members, _, _, _):
             return Dictionary(members.map { ($0.memberId, $0) }, uniquingKeysWith: { _, last in last })
         case .event(let entry):
             var next = entries
             next[entry.memberId] = entry
             return next
-        case .pending, .deviceSessions:
+        case .pending, .deviceSessions, .projectSettings:
             return entries
         }
     }
@@ -201,7 +199,7 @@ nonisolated enum MeshDeviceCatalog {
     /// this computer when the roster doesn't hold it.
     static func build(
         thisMember: String?, thisName: String, roster: [RosterMember], ssh: [SSHMachine],
-        lanpPhones: [LanpPhone], entries: [String: Entry]
+        entries: [String: Entry]
     ) -> Catalog {
         let me = thisMember.flatMap { id in roster.first { $0.id == id } }
         let name = me?.name ?? thisName
@@ -234,11 +232,7 @@ nonisolated enum MeshDeviceCatalog {
                 state: nil, sshHost: machine.host))
         }
         catalog.devices = roster.filter { $0.kind == "device" }.sorted(by: byName).map {
-            DeviceRow(id: $0.id, memberId: $0.id, name: $0.name, source: .mesh, admin: $0.admin,
-                      certNotAfter: $0.certNotAfter, note: nil)
-        } + lanpPhones.map {
-            DeviceRow(id: $0.id, memberId: nil, name: $0.name, source: .lanp, admin: false, certNotAfter: nil,
-                      note: "Paired to \(name) only")
+            DeviceRow(id: $0.id, memberId: $0.id, name: $0.name, admin: $0.admin, certNotAfter: $0.certNotAfter)
         }
         return catalog
     }

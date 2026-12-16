@@ -24,11 +24,23 @@
 // Device joins (C46, ruling 31): `invite` asks for a new QR. The joins waiting for an admin come
 // only from the stream: the snapshot's `pending`, then a `pending` frame with the full list on every
 // change (Approve and Refuse included). Nothing reads them by request.
+//
+// The hub-side project settings (MESH-PROJ.6) come from the stream too: the snapshot's
+// `project_settings`, then a `project_settings` frame with the whole document on each change. They
+// stay shown while the stream is down. `updateProjectSettings` shows a change at once and sends it
+// to the local daemon, which forwards it to the hub; a refusal puts back the daemon's document.
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { PendingDevice, Request, Response } from '../protocol';
+import {
+  EMPTY_PROJECT_SETTINGS,
+  type ProjectSettings,
+  type ProjectSettingsChange,
+  applyProjectSettingsChange,
+  projectSettingsFromFrame,
+} from '../model/projectSettings';
 import type { Machine } from '../model/machine';
 import {
   applyMeshStream,
@@ -48,7 +60,6 @@ import {
   type MeshDeviceInvite,
   approveRequest,
   inviteFrom,
-  isPendingFrame,
   pendingFromFrame,
   refuseRequest,
   sessionsFromFrame,
@@ -123,6 +134,18 @@ export const tauriMeshBackend: MeshBackend = {
     }),
 };
 
+/**
+ * The backend of an app that follows no daemon (tests): no stream, no mesh, and every change it
+ * sends is taken.
+ */
+export const detachedMeshBackend: MeshBackend = {
+  status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'not in a mesh' }),
+  request: () => Promise.resolve({ type: 'ok' }),
+  start: () => Promise.resolve(false),
+  stop: () => Promise.resolve(false),
+  onMessage: () => () => {},
+};
+
 export interface MeshFollowState {
   /** Null outside a mesh (or before the first read). */
   readonly roster: MeshRoster | null;
@@ -141,6 +164,8 @@ export interface MeshFollowState {
   readonly pending: readonly PendingDevice[] | null;
   /** This computer's device sessions (C45, ruling 33), from the stream; null when not known. */
   readonly sessions: readonly DeviceSession[] | null;
+  /** The hub-side project settings (MESH-PROJ.6) as shown: the daemon's, with a change in flight. */
+  readonly projectSettings: ProjectSettings;
 }
 
 function machineIds(roster: MeshRoster | null): string {
@@ -167,7 +192,24 @@ export class MeshFollower {
       grants: new Map(),
       pending: null,
       sessions: null,
+      projectSettings: EMPTY_PROJECT_SETTINGS,
     }));
+  }
+
+  /** The project settings as the local daemon last sent them. */
+  private daemonProjectSettings: ProjectSettings = EMPTY_PROJECT_SETTINGS;
+
+  /**
+   * Ask the local daemon for `change` to the hub-side project settings (it forwards it to the
+   * hub), showing it at once. A refusal puts back the document the daemon last sent; returns it.
+   */
+  async updateProjectSettings(change: ProjectSettingsChange): Promise<DaemonRefusal | null> {
+    this.store.setState({
+      projectSettings: applyProjectSettingsChange(this.store.getState().projectSettings, change),
+    });
+    const { refusal } = await this.send({ type: 'project_settings_update', change });
+    if (refusal !== null) this.store.setState({ projectSettings: this.daemonProjectSettings });
+    return refusal;
   }
 
   /** A new device invite (C46): the QR's payload and expiry, or why not. */
@@ -402,14 +444,22 @@ export class MeshFollower {
 
   /** One stream frame (exposed for tests). */
   handle(message: MeshStreamMessage): void {
-    // A frame is a stream that is up. Its joins, if it carries them, replace the list (ruling 31).
+    // A frame is a stream that is up. Its joins, if it carries them, replace the list (ruling 31);
+    // a snapshot always does.
     const pending = pendingFromFrame(message);
     if (pending !== undefined) this.store.setState({ pending });
     // So do this computer's device sessions (ruling 33).
     const sessions = sessionsFromFrame(message);
     if (sessions !== undefined) this.store.setState({ sessions });
-    // A `pending` or `device_sessions` frame names no member and changes no roster.
-    if (isPendingFrame(message) || message.type === 'device_sessions') {
+    // So does the hub-side project settings document (MESH-PROJ.6).
+    const settings = projectSettingsFromFrame(message);
+    if (settings !== undefined) {
+      this.daemonProjectSettings = settings;
+      this.store.setState({ projectSettings: settings });
+    }
+    // Only a snapshot or an event names computers: any other frame (pending joins, device
+    // sessions, project settings, or a type this client doesn't know) changes no entry or roster.
+    if (message.type !== 'snapshot' && message.type !== 'event') {
       this.store.setState({ live: true });
       return;
     }

@@ -100,19 +100,26 @@ struct MeshDeviceJoinFixtureTests {
         #expect(MeshDeviceJoin.sessions(after: try Self.frame(#"{"type":"device_sessions","sessions":[]}"#), current: [session]) == [])
         #expect(MeshDeviceCatalog.apply(frame, to: [:]).isEmpty)
         #expect(!MeshMachines.rosterMayHaveChanged(frame, listed: []))
-        let with = try Self.frame(#"{"type":"snapshot","members":[],"device_sessions":[\#(one)]}"#)
+        let with = try Self.frame(
+            #"{"type":"snapshot","members":[],"pending":[],"device_sessions":[\#(one)],"project_settings":{"version":0}}"#)
         #expect(MeshDeviceJoin.sessions(after: with, current: []) == [session])
-        let without = try Self.frame(#"{"type":"snapshot","members":[]}"#)
-        #expect(MeshDeviceJoin.sessions(after: without, current: [session]) == [session])
-        #expect(MeshDeviceJoin.sessions(after: .pending([]), current: [session]) == [session])
-        // `via_hub` is a bool; anything else is refused, and absent is direct.
+        // A snapshot always carries them: one without is no frame.
         #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(
-                MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a","via_hub":"hub.example:443"}"#.utf8))
+            try Self.frame(#"{"type":"snapshot","members":[],"pending":[],"project_settings":{"version":0}}"#)
         }
+        #expect(MeshDeviceJoin.sessions(after: .pending([]), current: [session]) == [session])
+        // `via_hub` is a bool, always sent (ruling 33 addendum): false is direct, and anything else
+        // is not a session.
         let direct = try JSONDecoder().decode(
-            MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a"}"#.utf8))
+            MeshDeviceJoin.Session.self,
+            from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a","via_hub":false}"#.utf8))
         #expect(!direct.viaHub)
+        for other in [#""via_hub":"hub.example:443""#, #""via_hub":1"#, #""via_hub":null"#, #""x":0"#] {
+            let line = #"{"session":"s","member_id":"d","since":1,"address":"a",\#(other)}"#
+            #expect(throws: (any Error).self) {
+                try JSONDecoder().decode(MeshDeviceJoin.Session.self, from: Data(line.utf8))
+            }
+        }
     }
 
     @Test func givenTheSharedWordsShouldUseThem() throws {
@@ -164,13 +171,14 @@ struct MeshDeviceJoinFixtureTests {
         #expect(!MeshMachines.rosterMayHaveChanged(frame, listed: []))
     }
 
-    @Test func givenASnapshotShouldTakeItsPendingListAndKeepTheListWhenItHasNone() throws {
-        let with = try Self.frame(#"{"type":"snapshot","members":[],"pending":[\#(Self.ipadJSON)]}"#)
-        #expect(with == .snapshot([], pending: [Self.ipad]))
+    @Test func givenASnapshotShouldTakeItsPendingListAndRefuseOneWithout() throws {
+        let with = try Self.frame(
+            #"{"type":"snapshot","members":[],"pending":[\#(Self.ipadJSON)],"device_sessions":[],"project_settings":{"version":0}}"#)
+        #expect(with == .snapshot([], pending: [Self.ipad], sessions: [], projectSettings: ProjectSettings()))
         #expect(MeshDeviceJoin.pending(after: with, current: []) == [Self.ipad])
-        let without = try Self.frame(#"{"type":"snapshot","members":[]}"#)
-        #expect(without == .snapshot([], pending: nil))
-        #expect(MeshDeviceJoin.pending(after: without, current: [Self.ipad]) == [Self.ipad])
+        #expect(throws: DecodingError.self) {
+            try Self.frame(#"{"type":"snapshot","members":[],"device_sessions":[],"project_settings":{"version":0}}"#)
+        }
         let event = MeshDeviceCatalog.StreamMessage.event(.init(memberId: "m-a", state: "ok", since: 2))
         #expect(MeshDeviceJoin.pending(after: event, current: [Self.ipad]) == [Self.ipad])
     }

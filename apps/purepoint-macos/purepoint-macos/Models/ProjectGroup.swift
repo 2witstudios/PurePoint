@@ -375,45 +375,30 @@ enum ProjectGrouping {
 
 // MARK: - Order
 
-/// Project order, by project ID, on this client (D-H18: order is per client until a hub syncs
-/// it). Before the first move the order is the one each daemon saved — local projects, then
-/// each computer's — so nothing changes on upgrade.
-@MainActor
-final class ProjectGroupOrderStore {
-    private(set) var order: [String]
-    private let defaults: UserDefaults
-    private let key: String
-
-    init(defaults: UserDefaults = .standard, key: String = ProjectGroupOrderStore.storageKey) {
-        self.defaults = defaults
-        self.key = key
-        order = defaults.stringArray(forKey: key) ?? []
-    }
-
-    /// Moves `groupId` to `index` among `groups` (as shown, unfiltered) and saves the result,
-    /// written in project IDs. Returns false when nothing moved.
-    @discardableResult
-    func move(_ groupId: String, to index: Int, in groups: [ProjectGroup]) -> Bool {
+/// The project order in the hub-side settings (MESH-PROJ.6), by project ID: the next order a move
+/// or a project ID change asks the daemon for. Before the first move it is the one each daemon
+/// saved: local projects, then each computer's.
+enum ProjectGroupOrder {
+    /// The order with `groupId` moved to `index` among `groups` (as shown, unfiltered), written
+    /// into `saved`; nil when nothing moved.
+    static func moving(_ groupId: String, to index: Int, in groups: [ProjectGroup], saved: [String]) -> [String]? {
         guard let next = ProjectOrder.moving(groupId, to: index, in: groups.map(\.id), root: { $0 }) else {
-            return false
+            return nil
         }
-        order = Self.merged(next, into: order, groups: groups)
-        defaults.set(order, forKey: key)
-        return true
+        return merged(next, into: saved, groups: groups)
     }
 
     /// A project's ID changed (MESH-PROJ.3): `new` takes `old`'s slot, or, when `new` already
-    /// has one, `old` is dropped. Returns whether the saved order changed.
-    @discardableResult
-    func rename(_ old: String, to new: String) -> Bool {
-        guard old != new, let index = order.firstIndex(of: old) else { return false }
+    /// has one, `old` is dropped. Nil when `saved` doesn't change.
+    static func renaming(_ old: String, to new: String, in saved: [String]) -> [String]? {
+        guard old != new, let index = saved.firstIndex(of: old) else { return nil }
+        var order = saved
         if order.contains(new) {
             order.remove(at: index)
         } else {
             order[index] = new
         }
-        defaults.set(order, forKey: key)
-        return true
+        return order
     }
 
     /// `shown` (the projects on screen, in their new order) written into `saved`: each shown
@@ -441,8 +426,6 @@ final class ProjectGroupOrderStore {
         }
         return result + shown.dropFirst(placed)
     }
-
-    nonisolated static let storageKey = "PurePointProjectGroupOrder"
 }
 
 // MARK: - Expansion migration

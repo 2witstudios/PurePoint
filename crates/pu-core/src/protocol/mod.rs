@@ -3,6 +3,7 @@ mod encoding;
 mod inventory;
 mod payloads;
 mod placement;
+mod project_settings;
 mod push;
 mod targets;
 mod workspace;
@@ -15,6 +16,7 @@ pub use browser::*;
 pub use inventory::*;
 pub use payloads::*;
 pub use placement::*;
+pub use project_settings::*;
 pub use push::*;
 pub use targets::*;
 pub use workspace::*;
@@ -975,6 +977,30 @@ pub enum Request {
         #[serde(default)]
         bundle: Option<crate::mesh::join::JoinBundle>,
     },
+    /// From a client: change one hub-side project setting (MESH-PROJ.6).
+    /// The hub keeps them when the mesh has one elsewhere, and this
+    /// computer forwards the change to it; otherwise this computer keeps
+    /// them. Answered by `ProjectSettingsResult` with the document after
+    /// it; every `SubscribeMesh` subscriber hears it as `project_settings`.
+    ProjectSettingsUpdate {
+        change: ProjectSettingsChange,
+    },
+    /// From a roster computer to the hub: its project settings document
+    /// (MESH-PROJ.6; a default operation between roster computers).
+    /// Answered by `ProjectSettingsResult`.
+    MeshProjectSettingsGet,
+    /// From a roster computer to the hub: a client's change, forwarded
+    /// (MESH-PROJ.6; a default operation between roster computers).
+    /// Answered by `ProjectSettingsResult`.
+    MeshProjectSettingsUpdate {
+        change: ProjectSettingsChange,
+    },
+    /// From the hub to each roster computer: the document after a change,
+    /// for its cache (MESH-PROJ.6; taken from the hub only). Answered by
+    /// `Ok`.
+    MeshProjectSettingsPush {
+        settings: ProjectSettings,
+    },
     /// What this computer may call on `member` (an ID or roster name) by the
     /// signed policy in force (C43): a hint for greying out actions, never
     /// a decision. Answered by `MeshEffectiveGrantsResult`.
@@ -1202,22 +1228,27 @@ pub struct MeshHubStatus {
 /// that whole list on every change to it (Rev 2.8.6 ruling 31). It also
 /// carries the device sessions open on this computer, and
 /// `device_sessions` replaces that whole list on every open or close
-/// (C45, ruling 33). Both lists are absent from an older daemon: read them
-/// as empty.
+/// (C45, ruling 33). It carries the hub-side project settings too, and
+/// `project_settings` replaces the whole document on every change
+/// (MESH-PROJ.6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MeshFrame {
     Snapshot {
         members: Vec<MeshMemberState>,
-        #[serde(default)]
         pending: Vec<PendingDevice>,
-        #[serde(default)]
         device_sessions: Vec<MeshDeviceSession>,
+        /// The hub-side project settings this computer serves (MESH-PROJ.6).
+        project_settings: ProjectSettings,
     },
     Event(Box<MeshMemberState>),
     Pending {
         pending: Vec<PendingDevice>,
+    },
+    /// The whole project settings document, on every change (MESH-PROJ.6).
+    ProjectSettings {
+        settings: ProjectSettings,
     },
     DeviceSessions {
         sessions: Vec<MeshDeviceSession>,
@@ -1848,6 +1879,10 @@ pub enum Response {
     /// Device joins waiting for an admin (C46).
     MeshDevicePendingResult {
         pending: Vec<PendingDevice>,
+    },
+    /// The hub-side project settings (MESH-PROJ.6).
+    ProjectSettingsResult {
+        settings: ProjectSettings,
     },
     /// A held device join, for the admin who claimed it (C46).
     MeshJoinClaimResult {

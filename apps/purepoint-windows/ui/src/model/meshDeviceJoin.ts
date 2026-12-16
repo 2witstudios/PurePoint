@@ -143,9 +143,8 @@ export function inviteFrom(response: Response): MeshDeviceInvite | null {
 
 /**
  * The joins a `SubscribeMesh` frame carries (ruling 31): a `snapshot`'s `pending`, or a
- * `{type: 'pending', pending}` frame's full list. Undefined when the frame carries none (a snapshot
- * from an older daemon, an event): the list stays as it was. Read from the raw frame until #578's
- * generated `MeshFrame` types carry them.
+ * `{type: 'pending', pending}` frame's full list; a snapshot always carries them. Undefined for any
+ * other frame: the list stays as it was.
  */
 export function pendingFromFrame(frame: unknown): PendingDevice[] | undefined {
   if (typeof frame !== 'object' || frame === null) return undefined;
@@ -200,7 +199,9 @@ function deviceSessionFrom(value: unknown): DeviceSession | null {
   if (
     typeof raw.session !== 'string' ||
     typeof raw.member_id !== 'string' ||
-    typeof raw.since !== 'number'
+    typeof raw.since !== 'number' ||
+    // Ruling 33 addendum: always a bool, true through the hub.
+    typeof raw.via_hub !== 'boolean'
   ) {
     return null;
   }
@@ -209,16 +210,15 @@ function deviceSessionFrom(value: unknown): DeviceSession | null {
     memberId: raw.member_id,
     since: raw.since,
     address: typeof raw.address === 'string' ? raw.address : '',
-    // `via_hub` is true, or names the hub; absent or false is direct.
-    viaHub: raw.via_hub === true || (typeof raw.via_hub === 'string' && raw.via_hub !== ''),
+    viaHub: raw.via_hub,
   };
 }
 
 /**
  * This computer's device sessions a raw `SubscribeMesh` frame carries (ruling 33: the stream is
- * their only source): a snapshot's `device_sessions` or a `device_sessions` frame's full list;
- * undefined when the frame doesn't carry them (the list stays as it was). Unreadable entries are
- * skipped.
+ * their only source): a snapshot's `device_sessions`, which it always carries, or a
+ * `device_sessions` frame's full list; undefined for any other frame (the list stays as it was).
+ * Unreadable entries are skipped.
  */
 export function sessionsFromFrame(frame: unknown): DeviceSession[] | undefined {
   if (typeof frame !== 'object' || frame === null) return undefined;

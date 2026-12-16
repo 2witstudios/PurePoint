@@ -23,9 +23,6 @@ struct MeshDeviceCatalogFixtureTests {
                 id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", host: $0["host"] as? String ?? "",
                 machineId: $0["machineId"] as? String)
         }
-        let phones = (input["lanpPhones"] as? [[String: Any]] ?? []).map {
-            MeshDeviceCatalog.LanpPhone(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "")
-        }
         var entries: [String: MeshDeviceCatalog.Entry] = [:]
         for message in input["stream"] as? [Any] ?? [] {
             let decoded = try JSONDecoder().decode(
@@ -34,7 +31,7 @@ struct MeshDeviceCatalogFixtureTests {
         }
         return MeshDeviceCatalog.build(
             thisMember: input["thisMember"] as? String, thisName: input["thisName"] as? String ?? "",
-            roster: roster, ssh: ssh, lanpPhones: phones, entries: entries)
+            roster: roster, ssh: ssh, entries: entries)
     }
 
     static func json(_ catalog: MeshDeviceCatalog.Catalog) -> [String: Any] {
@@ -56,8 +53,8 @@ struct MeshDeviceCatalogFixtureTests {
             },
             "devices": catalog.devices.map { row -> [String: Any] in
                 [
-                    "id": row.id, "memberId": value(row.memberId), "name": row.name, "source": row.source.rawValue,
-                    "admin": row.admin, "certNotAfter": value(row.certNotAfter), "note": value(row.note),
+                    "id": row.id, "memberId": value(row.memberId), "name": row.name,
+                    "admin": row.admin, "certNotAfter": value(row.certNotAfter),
                 ]
             },
         ]

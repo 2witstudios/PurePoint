@@ -1024,3 +1024,150 @@ async fn given_a_held_join_should_announce_it_only_after_the_link_has_stood() {
     until("the hub hears of the join", heard).await;
     assert!(linked.elapsed() >= super::ANNOUNCE_AFTER - Duration::from_millis(300));
 }
+
+/// MESH-PROJ.6: with no hub, a computer keeps its own project settings:
+/// a change is kept on disk, told to `SubscribeMesh` once, and a bad one
+/// is refused.
+#[tokio::test]
+async fn given_no_hub_should_keep_project_settings_here() {
+    use pu_core::protocol::{MeshFrame, ProjectSettingsChange};
+    let a = MeshComputer::create();
+    let mut subscription = a.engine.subscribe_mesh();
+    assert_eq!(subscription.project_settings.version, 0);
+
+    let change = ProjectSettingsChange::LastLocation {
+        project_id: "p1".into(),
+        location: Some(a.member_id.clone()),
+    };
+    let update = |change: ProjectSettingsChange| {
+        a.engine
+            .handle_request(Request::ProjectSettingsUpdate { change })
+    };
+    let Response::ProjectSettingsResult { settings } = update(change.clone()).await else {
+        panic!("not kept")
+    };
+    assert_eq!(settings.version, 1);
+    assert_eq!(settings.source.as_deref(), Some(a.member_id.as_str()));
+    assert_eq!(
+        settings.projects["p1"].last_location.as_deref(),
+        Some(a.member_id.as_str())
+    );
+    let frame = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        frame,
+        MeshFrame::ProjectSettings {
+            settings: settings.clone()
+        }
+    );
+    let kept: pu_core::protocol::ProjectSettings =
+        serde_json::from_slice(&std::fs::read(a.home.join("project-settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept, settings);
+
+    // The same change again changes nothing, and tells no one.
+    let Response::ProjectSettingsResult { settings: again } = update(change).await else {
+        panic!("not answered")
+    };
+    assert_eq!(again.version, 1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), subscription.next())
+            .await
+            .is_err()
+    );
+
+    let refused = update(ProjectSettingsChange::Order {
+        order: vec!["p1".into(), "p1".into()],
+    })
+    .await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "INVALID_ARGUMENT"),
+        "{refused:?}"
+    );
+
+    // A new subscriber's snapshot carries the document.
+    assert_eq!(a.engine.subscribe_mesh().project_settings, settings);
+}
+
+/// MESH-PROJ.6: in a mesh with a hub, a member's change goes to the hub,
+/// which keeps it and pushes it to every other computer; only the hub
+/// serves or pushes the document.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
+    use pu_core::protocol::ProjectSettingsChange;
+    let (hub, a, b, _, _) = hub_mesh().await;
+    for computer in [&hub, &a, &b] {
+        computer.engine.set_mesh_self_for_test();
+    }
+    let mut b_subscription = b.engine.subscribe_mesh();
+
+    let order = vec!["p2".to_string(), "p1".to_string()];
+    let answer = a
+        .engine
+        .handle_request(Request::ProjectSettingsUpdate {
+            change: ProjectSettingsChange::Order {
+                order: order.clone(),
+            },
+        })
+        .await;
+    let Response::ProjectSettingsResult { settings } = answer else {
+        panic!("{answer:?}")
+    };
+    assert_eq!(settings.order, order);
+    assert_eq!(settings.version, 1);
+    assert_eq!(settings.source.as_deref(), Some(hub.member_id.as_str()));
+    assert_eq!(hub.engine.project_settings(), settings);
+    assert_eq!(a.engine.project_settings(), settings);
+
+    // B hears it from the hub's push, and tells its clients.
+    // (skipping the probe events the links set off).
+    let heard = loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), b_subscription.next())
+            .await
+            .unwrap()
+            .unwrap();
+        if let pu_core::protocol::MeshFrame::ProjectSettings { settings } = frame {
+            break settings;
+        }
+    };
+    assert_eq!(heard, settings);
+    assert_eq!(b.engine.project_settings(), settings);
+
+    // Only the hub pushes, and only the hub serves the document.
+    let forged = pu_core::protocol::ProjectSettings {
+        version: 99,
+        source: Some(b.member_id.clone()),
+        ..Default::default()
+    };
+    let pushed = crate::mesh::enroll::call(
+        &b.engine,
+        &a.member_id,
+        &Request::MeshProjectSettingsPush { settings: forged },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(pushed, Response::Error { .. }), "{pushed:?}");
+    assert_eq!(a.engine.project_settings(), settings);
+    let asked =
+        crate::mesh::enroll::call(&a.engine, &b.member_id, &Request::MeshProjectSettingsGet)
+            .await
+            .unwrap();
+    assert!(matches!(asked, Response::Error { .. }), "{asked:?}");
+
+    // A computer that missed a push catches up from the hub.
+    hub.engine
+        .handle_request(Request::ProjectSettingsUpdate {
+            change: ProjectSettingsChange::Order { order: vec![] },
+        })
+        .await;
+    until("A hears the push", || {
+        a.engine.project_settings().version == 2
+    })
+    .await;
+    a.engine.set_project_settings_for_test(settings);
+    a.engine.project_settings_sync().await;
+    assert_eq!(a.engine.project_settings(), hub.engine.project_settings());
+    assert_eq!(a.engine.project_settings().version, 2);
+}

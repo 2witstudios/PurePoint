@@ -591,6 +591,8 @@ impl Engine {
         // The snapshot's pending list is read now, not trusted from the
         // last change (ruling 31).
         self.mesh_pending_changed();
+        // And the project settings it serves (MESH-PROJ.6).
+        self.project_settings_told();
         self.mesh_monitor.subscribe(self)
     }
 
@@ -877,6 +879,14 @@ impl Engine {
 
     /// Keep `listener` as this daemon's mesh listener (tests start their
     /// own on loopback).
+    /// What `start_mesh_edge` records at daemon start, without its
+    /// listener: work this computer starts on its own (the hub's project
+    /// settings push) reaches the engine.
+    #[cfg(test)]
+    pub(crate) fn set_mesh_self_for_test(self: &Arc<Self>) {
+        let _ = self.mesh_self.set(Arc::downgrade(self));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_mesh_listener_for_test(&self, listener: crate::mesh::edge::Listener) {
         *self

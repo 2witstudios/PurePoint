@@ -3,6 +3,8 @@
 // SubscribeMesh stream, SSH machines and legacy LANP phones. Pure: no daemon yet. Shared fixture:
 // docs/reference/fixtures/mesh-devices/devices.json.
 
+import type { MeshFrame, MeshMemberState } from '../protocol';
+
 /**
  * C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
  * other refusal, with its code alongside (`pu_core::mesh::reach`).
@@ -66,40 +68,15 @@ export interface MeshRosterMember {
   readonly cert_not_after?: number | null;
 }
 
-/** One SubscribeMesh entry (C44, ruling 8). */
-export interface MeshMemberEntry {
-  readonly member_id: string;
-  readonly state: string;
-  readonly route?: string | null;
-  /** The direct route's `ip:port`. */
-  readonly address?: string | null;
-  readonly rtt_ms?: number | null;
-  readonly since: number;
-  readonly last_seen?: number | null;
-  readonly daemon_version?: string | null;
-  readonly policy_version?: number | null;
-  readonly tried?:
-    | readonly {
-        readonly candidate: string;
-        readonly skipped: string;
-        readonly route?: string | null;
-      }[]
-    | null;
-  readonly error?: { readonly code: string; readonly message: string } | null;
-}
+/** One SubscribeMesh entry (C44, ruling 8): `state` is null until its first probe ("Checking…"). */
+export type MeshMemberEntry = MeshMemberState;
 
-export type MeshStreamMessage =
-  | {
-      readonly type: 'snapshot';
-      readonly members: readonly MeshMemberEntry[];
-      /** The pending device joins (Rev 2.8.6 ruling 31); absent from an older daemon. */
-      readonly pending?: readonly unknown[];
-      /** This computer's device sessions (C45, ruling 33); absent from an older daemon. */
-      readonly device_sessions?: readonly unknown[];
-    }
-  | ({ readonly type: 'event' } & MeshMemberEntry)
-  | { readonly type: 'pending'; readonly pending: readonly unknown[] }
-  | { readonly type: 'device_sessions'; readonly sessions: readonly unknown[] };
+/**
+ * One `SubscribeMesh` frame, as the backend re-emits it: it reads each line into pu-core's
+ * `MeshFrame` (`src-tauri/src/subscriptions/mesh.rs`), so a frame that doesn't fit, a snapshot
+ * without `pending`, `device_sessions` or `project_settings` included, never reaches the UI.
+ */
+export type MeshStreamMessage = MeshFrame;
 
 export interface MeshSshMachine {
   readonly id: string;
@@ -109,11 +86,6 @@ export interface MeshSshMachine {
   readonly machineId: string | null;
 }
 
-export interface MeshLanpPhone {
-  readonly id: string;
-  readonly name: string;
-}
-
 export interface MeshDeviceInputs {
   /** This computer's member ID; null outside a mesh. */
   readonly thisMember: string | null;
@@ -121,7 +93,6 @@ export interface MeshDeviceInputs {
   readonly thisName: string;
   readonly roster: readonly MeshRosterMember[];
   readonly ssh: readonly MeshSshMachine[];
-  readonly lanpPhones: readonly MeshLanpPhone[];
   /** Entries by member ID, from `applyMeshStream`. */
   readonly entries: ReadonlyMap<string, MeshMemberEntry>;
 }
@@ -157,10 +128,8 @@ export interface MeshDeviceRow {
   readonly id: string;
   readonly memberId: string | null;
   readonly name: string;
-  readonly source: 'mesh' | 'lanp';
   readonly admin: boolean;
   readonly certNotAfter: number | null;
-  readonly note: string | null;
 }
 
 export interface MeshDeviceCatalog {
@@ -168,7 +137,11 @@ export interface MeshDeviceCatalog {
   readonly devices: readonly MeshDeviceRow[];
 }
 
-/** The entries after one SubscribeMesh message: a snapshot replaces all, an event its member's. */
+/**
+ * The entries after one SubscribeMesh message: a snapshot replaces all, an event its member's.
+ * Every other frame (pending joins, device sessions, project settings, or a type this client
+ * doesn't know) is no computer's entry and changes none.
+ */
 export function applyMeshStream(
   entries: ReadonlyMap<string, MeshMemberEntry>,
   message: MeshStreamMessage,
@@ -176,12 +149,11 @@ export function applyMeshStream(
   if (message.type === 'snapshot') {
     return new Map(message.members.map((entry) => [entry.member_id, entry]));
   }
-  // The pending device joins are not a computer's entry (ruling 31).
-  if (message.type === 'pending' || message.type === 'device_sessions') return entries;
-  const entry: Record<string, unknown> = { ...message };
+  if (message.type !== 'event') return entries;
+  const entry: MeshMemberEntry & { type?: 'event' } = { ...message };
   delete entry.type;
   const next = new Map(entries);
-  next.set(message.member_id, entry as unknown as MeshMemberEntry);
+  next.set(entry.member_id, entry);
   return next;
 }
 
@@ -232,7 +204,7 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
   for (const member of others) {
     const entry = entries.get(member.id);
     const state =
-      entry !== undefined && STATES.has(entry.state) ? (entry.state as MeshComputerState) : null;
+      entry?.state != null && STATES.has(entry.state) ? (entry.state as MeshComputerState) : null;
     const known = state === null ? undefined : entry;
     const route = known?.route === 'direct' || known?.route === 'hub' ? known.route : null;
     const machine = ssh.find(
@@ -281,28 +253,16 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       sshHost: machine.host,
     });
   }
-  const devices: MeshDeviceRow[] = [
-    ...roster
-      .filter((member) => member.kind === 'device')
-      .sort(byName)
-      .map((member) => ({
-        id: member.id,
-        memberId: member.id,
-        name: member.name,
-        source: 'mesh' as const,
-        admin: member.admin,
-        certNotAfter: member.cert_not_after ?? null,
-        note: null,
-      })),
-    ...inputs.lanpPhones.map((phone) => ({
-      id: phone.id,
-      memberId: null,
-      name: phone.name,
-      source: 'lanp' as const,
-      admin: false,
-      certNotAfter: null,
-      note: `Paired to ${thisName} only`,
-    })),
-  ];
+  // Phones and tablets are roster devices only (C47: no LANP phones).
+  const devices: MeshDeviceRow[] = roster
+    .filter((member) => member.kind === 'device')
+    .sort(byName)
+    .map((member) => ({
+      id: member.id,
+      memberId: member.id,
+      name: member.name,
+      admin: member.admin,
+      certNotAfter: member.cert_not_after ?? null,
+    }));
   return { computers, devices };
 }

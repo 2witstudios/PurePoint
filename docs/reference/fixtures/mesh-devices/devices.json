@@ -1,8 +1,8 @@
 {
-  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `lanpPhones` (legacy LANP phones, C47); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name, then LANP phones in order, noted \"Paired to <this computer> only\". Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
+  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name (C47: no LANP phones). Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
   "cases": [
     {
-      "name": "outside a mesh: this computer, SSH machines and paired phones",
+      "name": "outside a mesh: this computer, SSH machines",
       "thisMember": null,
       "thisName": "Desk",
       "roster": [],
@@ -12,12 +12,6 @@
           "name": "Build box",
           "host": "build.local",
           "machineId": null
-        }
-      ],
-      "lanpPhones": [
-        {
-          "id": "phone-1",
-          "name": "Old iPhone"
         }
       ],
       "stream": [],
@@ -66,17 +60,7 @@
             "sshHost": "build.local"
           }
         ],
-        "devices": [
-          {
-            "id": "phone-1",
-            "memberId": null,
-            "name": "Old iPhone",
-            "source": "lanp",
-            "admin": false,
-            "certNotAfter": null,
-            "note": "Paired to Desk only"
-          }
-        ],
+        "devices": [],
         "text": [
           {
             "id": "this-computer",
@@ -135,7 +119,6 @@
         }
       ],
       "ssh": [],
-      "lanpPhones": [],
       "stream": [],
       "expect": {
         "computers": [
@@ -208,19 +191,15 @@
             "id": "d-ipad",
             "memberId": "d-ipad",
             "name": "Couch iPad",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": null,
-            "note": null
+            "certNotAfter": null
           },
           {
             "id": "d-phone",
             "memberId": "d-phone",
             "name": "iPhone",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": 1799000000,
-            "note": null
+            "certNotAfter": 1799000000
           }
         ],
         "text": [
@@ -288,10 +267,12 @@
         }
       ],
       "ssh": [],
-      "lanpPhones": [],
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-studio",
@@ -437,19 +418,15 @@
             "id": "d-ipad",
             "memberId": "d-ipad",
             "name": "Couch iPad",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": null,
-            "note": null
+            "certNotAfter": null
           },
           {
             "id": "d-phone",
             "memberId": "d-phone",
             "name": "iPhone",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": 1799000000,
-            "note": null
+            "certNotAfter": 1799000000
           }
         ],
         "text": [
@@ -522,7 +499,6 @@
         }
       ],
       "ssh": [],
-      "lanpPhones": [],
       "stream": [
         {
           "type": "event",
@@ -532,6 +508,9 @@
         },
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-studio",
@@ -619,19 +598,15 @@
             "id": "d-ipad",
             "memberId": "d-ipad",
             "name": "Couch iPad",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": null,
-            "note": null
+            "certNotAfter": null
           },
           {
             "id": "d-phone",
             "memberId": "d-phone",
             "name": "iPhone",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": 1799000000,
-            "note": null
+            "certNotAfter": 1799000000
           }
         ],
         "text": [
@@ -718,7 +693,6 @@
           "machineId": "m-unknown"
         }
       ],
-      "lanpPhones": [],
       "stream": [],
       "expect": {
         "computers": [
@@ -833,19 +807,15 @@
             "id": "d-ipad",
             "memberId": "d-ipad",
             "name": "Couch iPad",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": null,
-            "note": null
+            "certNotAfter": null
           },
           {
             "id": "d-phone",
             "memberId": "d-phone",
             "name": "iPhone",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": 1799000000,
-            "note": null
+            "certNotAfter": 1799000000
           }
         ],
         "text": [
@@ -927,10 +897,12 @@
         }
       ],
       "ssh": [],
-      "lanpPhones": [],
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-this",
@@ -1033,19 +1005,15 @@
             "id": "d-ipad",
             "memberId": "d-ipad",
             "name": "Couch iPad",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": null,
-            "note": null
+            "certNotAfter": null
           },
           {
             "id": "d-phone",
             "memberId": "d-phone",
             "name": "iPhone",
-            "source": "mesh",
             "admin": false,
-            "certNotAfter": 1799000000,
-            "note": null
+            "certNotAfter": 1799000000
           }
         ],
         "text": [
@@ -1123,10 +1091,12 @@
         }
       ],
       "ssh": [],
-      "lanpPhones": [],
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-expired",
@@ -1366,7 +1336,7 @@
       }
     },
     {
-      "name": "after leaving the mesh the roster is empty: SSH machines and paired phones stay",
+      "name": "after leaving the mesh the roster is empty: SSH machines stay",
       "thisMember": null,
       "thisName": "Desk",
       "roster": [],
@@ -1376,12 +1346,6 @@
           "name": "Studio over SSH",
           "host": "studio.local",
           "machineId": "m-studio"
-        }
-      ],
-      "lanpPhones": [
-        {
-          "id": "phone-1",
-          "name": "Old iPhone"
         }
       ],
       "stream": [
@@ -1437,17 +1401,7 @@
             "sshHost": "studio.local"
           }
         ],
-        "devices": [
-          {
-            "id": "phone-1",
-            "memberId": null,
-            "name": "Old iPhone",
-            "source": "lanp",
-            "admin": false,
-            "certNotAfter": null,
-            "note": "Paired to Desk only"
-          }
-        ],
+        "devices": [],
         "text": [
           {
             "id": "this-computer",
@@ -1493,10 +1447,12 @@
         }
       ],
       "ssh": [],
-      "lanpPhones": [],
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-studio",
@@ -1643,10 +1599,12 @@
         }
       ],
       "ssh": [],
-      "lanpPhones": [],
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-busy",
@@ -1865,10 +1823,12 @@
         }
       ],
       "ssh": [],
-      "lanpPhones": [],
       "stream": [
         {
           "type": "snapshot",
+          "pending": [],
+          "device_sessions": [],
+          "project_settings": { "version": 0 },
           "members": [
             {
               "member_id": "m-studio",

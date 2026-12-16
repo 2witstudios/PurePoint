@@ -49,7 +49,7 @@ struct MeshDeviceJoinStateTests {
 
     @Test func givenSessionFramesShouldListThisComputersSessionsAndClearThemWhenTheStreamEnds() {
         let app = app()
-        let session = MeshDeviceJoin.Session(session: "s-1", memberId: "d-a", since: 5, address: "10.0.0.2:1")
+        let session = MeshDeviceJoin.Session(session: "s-1", memberId: "d-a", since: 5, address: "10.0.0.2:1", viaHub: false)
         app.applyMeshFrame(.deviceSessions([session]))
         #expect(app.meshDeviceSessions == [session])
         #expect(app.meshStreamLive)

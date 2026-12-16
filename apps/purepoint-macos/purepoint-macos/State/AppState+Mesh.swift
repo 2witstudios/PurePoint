@@ -283,6 +283,41 @@ extension AppState {
         return message
     }
 
+    // MARK: - Hub-side project settings (MESH-PROJ.6)
+
+    /// Ask the local daemon for `change` (it forwards it to the hub), showing it at once. A refusal
+    /// puts back the document the daemon last sent and says why.
+    func updateProjectSettings(_ change: ProjectSettings.Change) {
+        projectSettings = change.applied(to: projectSettings)
+        #if os(macOS)
+        // An app not following this computer's daemon (a test) sends only where it was told to.
+        guard followsLocalDaemon || meshAdminSendForTesting != nil else { return }
+        Task {
+            guard let failure = await meshAdminRequest(.projectSettingsUpdate(change)) else { return }
+            projectSettings = daemonProjectSettings
+            showError(failure)
+        }
+        #endif
+    }
+
+    /// The value the picker's `option` is stored as in the hub-side settings, which every client
+    /// of the mesh reads (`ProjectSettings.storedLocation`).
+    func storedLocation(of option: WorktreeLocationOption) -> String {
+        let machine = machines.first { $0.id.uuidString == option.locationId }
+        let location = machine.map { CheckoutLocation.machine($0) } ?? .local(name: localMachineName)
+        return ProjectSettings.storedLocation(location, thisMember: meshRoster.thisMember) { id in
+            machines.first { $0.id == id }?.machine.meshMemberId
+        }
+    }
+
+    /// The picker's location for a stored last location, or nil when this client knows no such
+    /// location.
+    func pickerLocation(stored: String?) -> String? {
+        ProjectSettings.pickerLocation(
+            stored, thisMember: meshRoster.thisMember,
+            machines: machines.map { (id: $0.id, memberId: $0.machine.meshMemberId) })
+    }
+
     // MARK: - Settings › Devices (C44)
 
     /// One SubscribeMesh frame; nil when the stream ended, which clears what it showed.
@@ -300,6 +335,11 @@ extension AppState {
         if pending != meshPendingDevices { meshPendingDevices = pending }
         let sessions = MeshDeviceJoin.sessions(after: frame, current: meshDeviceSessions)
         if sessions != meshDeviceSessions { meshDeviceSessions = sessions }
+        let settings = ProjectSettings.after(frame, current: daemonProjectSettings)
+        if settings != daemonProjectSettings || settings != projectSettings {
+            daemonProjectSettings = settings
+            projectSettings = settings
+        }
         if MeshMachines.rosterMayHaveChanged(
             frame, listed: Set(meshRoster.members.map(\.id)), policyVersion: meshRoster.policyVersion)
         {
@@ -317,6 +357,6 @@ extension AppState {
         }
         return MeshDeviceCatalog.build(
             thisMember: meshRoster.thisMember, thisName: localMachineName, roster: meshRoster.members, ssh: ssh,
-            lanpPhones: [], entries: meshEntries)
+            entries: meshEntries)
     }
 }

@@ -1196,10 +1196,12 @@ pub(super) async fn handle_mesh_stream(
     let members = std::mem::take(&mut subscription.snapshot);
     let pending = std::mem::take(&mut subscription.pending);
     let device_sessions = std::mem::take(&mut subscription.device_sessions);
+    let project_settings = std::mem::take(&mut subscription.project_settings);
     let snapshot = MeshFrame::Snapshot {
         members,
         pending,
         device_sessions,
+        project_settings,
     };
     if send(writer, &snapshot).await.is_err() {
         return false;

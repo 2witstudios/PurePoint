@@ -68,10 +68,6 @@ nonisolated struct DeviceEntry: Identifiable, Equatable, Sendable {
         case thisComputer
         /// A computer added over SSH (`~/.pu/machines.json`).
         case sshComputer
-        case phone
-        case tablet
-
-        var isComputer: Bool { self == .thisComputer || self == .sshComputer }
     }
 
     let id: String
@@ -85,27 +81,21 @@ nonisolated struct DeviceEntry: Identifiable, Equatable, Sendable {
         switch kind {
         case .thisComputer: "desktopcomputer"
         case .sshComputer: "server.rack"
-        case .phone: "iphone"
-        case .tablet: "ipad"
         }
     }
 }
 
-/// Devices grouped as the one Devices place lists them (LANP-12/13): Computers run agents;
-/// Phones & tablets control computers.
+/// The computers Settings › Devices lists: this computer and those added over SSH. Phones and tablets are mesh devices, listed from the roster
+/// (`MeshDeviceCatalog`, C47: no LANP pairing).
 nonisolated struct DeviceCatalog: Equatable, Sendable {
     nonisolated struct SSHComputer: Sendable { let id: String; let name: String; let sshHost: String }
-    nonisolated struct Controller: Sendable { let id: String; let name: String }
 
     var computers: [DeviceEntry] = []
-    var phonesAndTablets: [DeviceEntry] = []
 
     /// `thisComputer` is this Mac with its listening endpoints (nil on iPad). Computers list
-    /// this Mac first, then SSH-added computers; controllers are paired phones and
-    /// tablets, a tablet when its name says iPad (the name the device paired with).
+    /// this Mac first, then SSH-added computers.
     static func build(thisComputer: (name: String, endpoints: [String])?,
-                      sshComputers: [SSHComputer] = [],
-                      controllers: [Controller] = []) -> DeviceCatalog {
+                      sshComputers: [SSHComputer] = []) -> DeviceCatalog {
         var catalog = DeviceCatalog()
         if let thisComputer {
             catalog.computers.append(DeviceEntry(
@@ -115,25 +105,6 @@ nonisolated struct DeviceCatalog: Equatable, Sendable {
         catalog.computers += sshComputers.map {
             DeviceEntry(id: $0.id, name: $0.name, kind: .sshComputer, routes: [.ssh], detail: $0.sshHost)
         }
-        catalog.phonesAndTablets = controllers.map {
-            DeviceEntry(id: $0.id, name: $0.name,
-                        kind: $0.name.localizedCaseInsensitiveContains("ipad") ? .tablet : .phone, routes: [])
-        }
         return catalog
-    }
-}
-
-/// The text form of a pairing code, for Copy on the Mac and Paste or typing on a phone or
-/// tablet. Matches `pu phone pair --text` and the iPhone's `PairingCode.pastePrefix`.
-nonisolated enum DevicePairingText {
-    static let prefix = "purepoint-pair:"
-
-    static func text(payload: String) -> String { prefix + payload }
-
-    /// The QR JSON inside pasted or typed text: surrounding whitespace trimmed and the
-    /// `purepoint-pair:` prefix dropped when present. Validation stays with the code parser.
-    static func json(from text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.hasPrefix(prefix) ? String(trimmed.dropFirst(prefix.count)) : trimmed
     }
 }

@@ -140,7 +140,13 @@ import {
   locationOptions,
   showsLocationPicker,
 } from '../model/locationPicker.ts';
-import { type LastLocationStore, lastLocationStore } from './lastLocationStore.ts';
+import {
+  type MeshFollower,
+  detachedMeshBackend,
+  MeshFollower as Follower,
+  sharedMeshFollower,
+} from '../services/meshStream.ts';
+import { pickerLocation, storedLastLocation, storedLocation } from '../model/projectSettings.ts';
 import { type NewWorktreeDialogTarget, useNewWorktreeDialog } from './newWorktreeDialog.ts';
 import type { WorktreeFetchFailed } from '../services/subscriptions.ts';
 
@@ -259,8 +265,8 @@ export interface AppStateFields {
   /** Advances when any project's (or machine's) own state changes. */
   readonly projectRevision: number;
   /**
-   * Project order by project ID on this client (D-H18: order is per client until a hub syncs it).
-   * Before the first move it is empty and the daemons' saved order stands.
+   * Project order by project ID, from the hub-side project settings (MESH-PROJ.6), so every client
+   * of the mesh shows it. Before the first move it is empty and the daemons' saved order stands.
    */
   readonly projectGroupOrder: readonly string[];
 }
@@ -296,15 +302,17 @@ export interface AppStateOptions {
    * clone needs for its progress frames. The backend's streamed-request command by default.
    */
   readonly cloneStreams?: (machineId: string | null) => DaemonStreamRequester;
-  /** The location picker's per-project default (C6); defaults to the app's stored one. */
-  readonly lastLocations?: LastLocationStore;
+  /**
+   * The mesh follower whose stream carries the hub-side project settings (MESH-PROJ.6): the
+   * project order and each project's last location. The app's by default; one following no daemon
+   * when `followsLocalDaemon` is off.
+   */
+  readonly mesh?: MeshFollower;
   /** Shows the New worktree dialog (tests pass their own); defaults to the shell's. */
   readonly showNewWorktreeDialog?: (target: NewWorktreeDialogTarget | null) => void;
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
-/** Swift `ProjectGroupOrderStore.storageKey`. */
-export const PROJECT_GROUP_ORDER_KEY = 'PurePointProjectGroupOrder';
 const POINT_GUARD_FOLDERS_KEY = 'PurePointPointGuardFolders';
 
 function defaultStorage(): AppStorage | null {
@@ -413,7 +421,7 @@ export class AppState implements ProjectStateOwner {
   private stopMachineWatcher: (() => void) | null = null;
   private readonly signalNotifications: AgentSignalNotifications | null;
   private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester;
-  private readonly lastLocations: LastLocationStore;
+  private readonly mesh: MeshFollower;
   private readonly showNewWorktreeDialog: (target: NewWorktreeDialogTarget | null) => void;
   private readonly sidebarExpansion: {
     getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
@@ -443,7 +451,9 @@ export class AppState implements ProjectStateOwner {
     this.sidebarExpansion = options.sidebarExpansion ?? useSidebarExpansionStore;
     // The backend has no streamed-request command yet, so the app has no clone channel (MESH-PROJ.4).
     this.cloneStreams = options.cloneStreams ?? backendStreamRequester;
-    this.lastLocations = options.lastLocations ?? lastLocationStore;
+    this.mesh =
+      options.mesh ??
+      (this.followsLocalDaemon ? sharedMeshFollower() : new Follower(detachedMeshBackend));
     this.showNewWorktreeDialog =
       options.showNewWorktreeDialog ??
       ((target) => {
@@ -468,8 +478,29 @@ export class AppState implements ProjectStateOwner {
       pendingFocusAgentId: null,
       pendingSignalDestination: null,
       projectRevision: 0,
-      projectGroupOrder: readList(this.storage, PROJECT_GROUP_ORDER_KEY) ?? [],
+      projectGroupOrder: this.mesh.store.getState().projectSettings.order,
     }));
+    // The order shown follows the hub-side document (a change made here included, until the
+    // daemon answers; a refusal puts the daemon's back).
+    this.mesh.store.subscribe((state, before) => {
+      if (state.projectSettings.order !== before.projectSettings.order) {
+        this.store.setState({ projectGroupOrder: state.projectSettings.order });
+      }
+    });
+  }
+
+  /** Ask for a change to the hub-side project settings; a refusal is said in a toast. */
+  private updateProjectSettings(
+    change: Parameters<MeshFollower['updateProjectSettings']>[0],
+  ): void {
+    void this.mesh.updateProjectSettings(change).then((refusal) => {
+      if (refusal !== null) this.showError(refusal.message);
+    });
+  }
+
+  /** This computer's member ID in its mesh, or null outside one. */
+  private get thisMember(): string | null {
+    return this.mesh.roster?.thisMember ?? null;
   }
 
   // MARK: Observable accessors
@@ -623,7 +654,8 @@ export class AppState implements ProjectStateOwner {
       selection?.kind === 'projectGroup' && selection.id === group.id
         ? selection.checkout
         : projectId;
-    const initial = defaultLocation(options, this.lastLocations.get(group.id), pinned);
+    const stored = storedLastLocation(this.mesh.store.getState().projectSettings, group.id);
+    const initial = defaultLocation(options, pickerLocation(stored, this.thisMember), pinned);
     this.showNewWorktreeDialog({
       projectName: group.name,
       options,
@@ -672,7 +704,11 @@ export class AppState implements ProjectStateOwner {
     option: LocationOption,
     create: (project: ProjectState) => Promise<NewWorktreeOutcome>,
   ): Promise<NewWorktreeOutcome> {
-    this.lastLocations.set(groupId, option.locationKey);
+    this.updateProjectSettings({
+      kind: 'last_location',
+      project_id: groupId,
+      location: storedLocation(option.locationKey, this.thisMember),
+    });
     const project = this.projectState(option.checkoutId);
     if (project === null) {
       return Promise.resolve({
@@ -1094,7 +1130,7 @@ export class AppState implements ProjectStateOwner {
 
   // MARK: Projects by project ID (RF-6)
 
-  /** The sidebar's projects, one per project ID, in this client's order (unfiltered). */
+  /** The sidebar's projects, one per project ID, in the hub-side order (unfiltered). */
   get projectGroups(): ProjectGroup[] {
     return sidebarProjectGroups(
       this.projectSnapshots(),
@@ -1105,14 +1141,14 @@ export class AppState implements ProjectStateOwner {
   }
 
   /**
-   * Move a whole project, every checkout with it, to `index` among the projects. The order is this
-   * client's (D-H18) until a hub syncs it.
+   * Move a whole project, every checkout with it, to `index` among the projects. The order is the
+   * hub-side one (MESH-PROJ.6), so every client of the mesh shows it.
    */
   moveProjectGroup(groupId: string, index: number): void {
     const next = movingGroup(this.s.projectGroupOrder, groupId, index, this.projectGroups);
     if (next === null) return;
     this.store.setState({ projectGroupOrder: next });
-    writeList(this.storage, PROJECT_GROUP_ORDER_KEY, next);
+    this.updateProjectSettings({ kind: 'order', order: next });
   }
 
   /**
@@ -1194,7 +1230,7 @@ export class AppState implements ProjectStateOwner {
         ? order.filter((id) => id !== from)
         : order.map((id) => (id === from ? to : id));
       this.store.setState({ projectGroupOrder: next });
-      writeList(this.storage, PROJECT_GROUP_ORDER_KEY, next);
+      this.updateProjectSettings({ kind: 'order', order: next });
     }
     const expansion = this.sidebarExpansion.getState();
     const fromKey = projectGroupRowKey(from);
@@ -1481,7 +1517,7 @@ export class AppState implements ProjectStateOwner {
       this.openProject(owner ?? root, resuming, 'registry');
     }
     // The daemon's list is in its saved order. Projects are shown in this client's order by project
-    // ID (`projectGroupOrder`), which starts from this one.
+    // ID (the hub-side `projectGroupOrder`), which starts from this one.
     this.sortLocalProjects(roots);
     this.lastLocalProjects = registered;
   }

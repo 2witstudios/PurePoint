@@ -2,6 +2,7 @@
 import type { MeshDeviceSession } from './MeshDeviceSession';
 import type { MeshMemberState } from './MeshMemberState';
 import type { PendingDevice } from './PendingDevice';
+import type { ProjectSettings } from './ProjectSettings';
 
 /**
  * A `SubscribeMesh` frame (C44, Rev 2.8.1 ruling 8): the first is a
@@ -11,8 +12,9 @@ import type { PendingDevice } from './PendingDevice';
  * that whole list on every change to it (Rev 2.8.6 ruling 31). It also
  * carries the device sessions open on this computer, and
  * `device_sessions` replaces that whole list on every open or close
- * (C45, ruling 33). Both lists are absent from an older daemon: read them
- * as empty.
+ * (C45, ruling 33). It carries the hub-side project settings too, and
+ * `project_settings` replaces the whole document on every change
+ * (MESH-PROJ.6).
  */
 export type MeshFrame =
   | {
@@ -20,7 +22,12 @@ export type MeshFrame =
       members: Array<MeshMemberState>;
       pending: Array<PendingDevice>;
       device_sessions: Array<MeshDeviceSession>;
+      /**
+       * The hub-side project settings this computer serves (MESH-PROJ.6).
+       */
+      project_settings: ProjectSettings;
     }
   | ({ type: 'event' } & MeshMemberState)
   | { type: 'pending'; pending: Array<PendingDevice> }
+  | { type: 'project_settings'; settings: ProjectSettings }
   | { type: 'device_sessions'; sessions: Array<MeshDeviceSession> };

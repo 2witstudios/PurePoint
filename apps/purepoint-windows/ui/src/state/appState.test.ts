@@ -18,6 +18,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 const { AppState, isTooBroadProjectRoot } = await import('./appState');
+const { MeshFollower } = await import('../services/meshStream');
 const { WorkspaceRegistry } = await import('./workspaceRegistry');
 const { ManualScheduler, MemoryWorkspacePersistence } =
   await import('./workspaceRegistry.fixtures');
@@ -66,6 +67,18 @@ function setup(answer: (request: Request) => Response = () => ({ type: 'ok' })) 
   const requests: Request[] = [];
   const started: string[] = [];
   const storage = memoryStorage();
+  // The hub-side project settings (MESH-PROJ.6) go to the local daemon through the mesh follower.
+  const meshSent: Request[] = [];
+  const mesh = new MeshFollower({
+    status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'not in a mesh' }),
+    request: (request) => {
+      meshSent.push(request);
+      return Promise.resolve({ type: 'ok' });
+    },
+    start: () => Promise.resolve(false),
+    stop: () => Promise.resolve(false),
+    onMessage: () => () => undefined,
+  });
   const app = new AppState({
     registry,
     client: {
@@ -78,8 +91,9 @@ function setup(answer: (request: Request) => Response = () => ({ type: 'ok' })) 
     followsLocalDaemon: false,
     storage,
     homeDirectory: 'C:\\Users\\me',
+    mesh,
   });
-  return { app, registry, requests, started, storage };
+  return { app, registry, requests, started, storage, mesh, meshSent };
 }
 
 beforeEach(() => {
@@ -172,8 +186,8 @@ describe('AppState project management', () => {
     expect(isTooBroadProjectRoot('C:\\Users\\meet', 'C:\\Users\\me')).toBe(false);
   });
 
-  it('moves a whole project by its ID and keeps the order on this PC', () => {
-    const { app, requests, storage } = setup();
+  it('moves a whole project by its ID and sends the order to the hub-side settings', () => {
+    const { app, requests, meshSent } = setup();
     for (const root of ['C:\\a', 'C:\\b', 'C:\\c']) app.openProject(root);
     app.applyLocalProjects(['C:\\a', 'C:\\b', 'C:\\c']);
     const [a, b, c] = app.projectGroups.map((group) => group.id);
@@ -184,9 +198,52 @@ describe('AppState project management', () => {
     expect(app.projectGroups.map((group) => group.id)).toEqual([c, a, b]);
     app.moveProjectGroupBefore(a, null);
     expect(app.projectGroups.map((group) => group.id)).toEqual([c, b, a]);
-    // The order is this client's: saved locally, and the daemon is not asked to reorder.
-    expect(JSON.parse(storage.map.get('PurePointProjectGroupOrder') ?? '[]')).toEqual([c, b, a]);
+    // The order is the hub-side one (MESH-PROJ.6): each move sends the whole order, and the
+    // daemon's own project list is not reordered.
+    expect(meshSent).toEqual([
+      { type: 'project_settings_update', change: { kind: 'order', order: [c, a, b] } },
+      { type: 'project_settings_update', change: { kind: 'order', order: [c, b, a] } },
+    ]);
     expect(requests.filter((request) => request.type === 'reorder_projects')).toEqual([]);
+  });
+
+  it('puts the order back and says why when the daemon refuses a move', async () => {
+    const { app, mesh } = setup();
+    for (const root of ['C:\\a', 'C:\\b']) app.openProject(root);
+    app.applyLocalProjects(['C:\\a', 'C:\\b']);
+    const [a, b] = app.projectGroups.map((group) => group.id);
+    if (a === undefined || b === undefined) throw new Error('missing groups');
+    mesh.handle({
+      type: 'project_settings',
+      settings: { version: 1, order: [a, b], projects: {} },
+    });
+    const refusing = new MeshFollower({
+      status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'x' }),
+      request: () =>
+        Promise.resolve({
+          type: 'error',
+          code: 'PEER_UNREACHABLE',
+          message: 'The hub did not answer.',
+        }),
+      start: () => Promise.resolve(false),
+      stop: () => Promise.resolve(false),
+      onMessage: () => () => undefined,
+    });
+    refusing.handle({
+      type: 'project_settings',
+      settings: { version: 1, order: [a, b], projects: {} },
+    });
+    const showError = vi.fn();
+    const refused = new AppState({ followsLocalDaemon: false, storage: null, mesh: refusing });
+    for (const root of ['C:\\a', 'C:\\b']) refused.openProject(root);
+    refused.applyLocalProjects(['C:\\a', 'C:\\b']);
+    refused.showError = showError;
+    refused.moveProjectGroup(b, 0);
+    expect(refused.store.getState().projectGroupOrder).toEqual([b, a]);
+    await vi.waitFor(() => {
+      expect(refused.store.getState().projectGroupOrder).toEqual([a, b]);
+    });
+    expect(showError).toHaveBeenCalledWith('The hub did not answer.');
   });
 });
 
