@@ -835,3 +835,133 @@ async fn given_a_peer_with_projects_should_register_only_beside_a_registered_pro
         "never registered"
     );
 }
+
+/// C45 (#585 gate, arch 1): a push registration a member made over its
+/// session is that member's. Another member can't replace or remove it;
+/// it goes when its member is revoked or is off the roster in force, and
+/// every member's go when this computer leaves the mesh. This computer's
+/// own registrations stay.
+#[tokio::test]
+async fn given_a_member_revoked_or_gone_should_drop_the_push_devices_it_registered() {
+    use crate::push::registry::tests::registration;
+    let mesh = crate::test_helpers::TestMesh::new();
+    let tmp = TempDir::new().unwrap();
+    let engine = Engine::new().with_push_dir(tmp.path().join("push"));
+    let phone = mesh.peer("phone", &["push_register", "push_unregister"]);
+    let other = mesh.peer("other", &["push_register", "push_unregister"]);
+    mesh.install(&engine);
+    let ids = || {
+        let mut ids: Vec<String> = engine
+            .push
+            .devices()
+            .into_iter()
+            .map(|device| device.device_id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    for (who, id) in [(&phone, "phone-0001"), (&other, "other-0001")] {
+        let registered = engine
+            .handle_request_as(
+                who,
+                Request::PushRegister {
+                    device: registration(id),
+                },
+            )
+            .await;
+        assert!(
+            matches!(registered, Response::PushDevices { .. }),
+            "{registered:?}"
+        );
+    }
+    let local = engine
+        .handle_request(Request::PushRegister {
+            device: registration("local-0001"),
+        })
+        .await;
+    assert!(matches!(local, Response::PushDevices { .. }), "{local:?}");
+    let taken = engine
+        .handle_request_as(
+            &other,
+            Request::PushRegister {
+                device: registration("phone-0001"),
+            },
+        )
+        .await;
+    assert!(matches!(taken, Response::Error { .. }), "{taken:?}");
+    let removed = engine
+        .handle_request_as(
+            &other,
+            Request::PushUnregister {
+                device_id: "phone-0001".into(),
+            },
+        )
+        .await;
+    assert!(matches!(removed, Response::Error { .. }), "{removed:?}");
+    // One the roster in force doesn't list (a member since removed).
+    engine
+        .push
+        .register_as(registration("gone-0001"), 1, Some("m-not-listed"))
+        .unwrap();
+    engine.prune_mesh_push();
+    assert_eq!(ids(), ["local-0001", "other-0001", "phone-0001"]);
+
+    let revoked = engine
+        .handle_request(Request::MeshRevoke {
+            member: phone.peer_member_id().unwrap().into(),
+            reason: None,
+            recovery_key: None,
+        })
+        .await;
+    assert!(
+        matches!(revoked, Response::MeshPolicyResult { .. }),
+        "{revoked:?}"
+    );
+    assert_eq!(ids(), ["local-0001", "other-0001"]);
+
+    // A policy another computer delivers drops its revoked member's too.
+    let other_id = other.peer_member_id().unwrap().to_string();
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else if entry.file_type().unwrap().is_file() {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    // The admin's copy, ahead of this computer's.
+    let admin_home = tmp.path().join("admin");
+    copy(&mesh.home, &admin_home);
+    let (revoking, _) = MeshStore::new(&admin_home)
+        .with_key(mesh.key.clone())
+        .revoke(&other_id, "lost", None, now())
+        .unwrap();
+    let applied = engine.apply_mesh_policy(&revoking).await;
+    assert!(applied.is_ok(), "{applied:?}");
+    assert_eq!(ids(), ["local-0001"]);
+
+    // And a daemon that starts with a member's registration it no longer
+    // lists (it stopped before pruning) drops it before serving.
+    engine
+        .push
+        .register_as(registration("gone-0002"), 1, Some("m-not-listed"))
+        .unwrap();
+    let restarted = Engine::new().with_push_dir(tmp.path().join("push"));
+    mesh.install(&restarted);
+    restarted.replay_mesh_revocations().await;
+    assert_eq!(restarted.push.devices().len(), 1);
+    engine
+        .push
+        .register_as(registration("other-0002"), 1, Some(&other_id))
+        .unwrap();
+
+    let left = engine
+        .handle_request(Request::MeshLeave { forget_root: true })
+        .await;
+    assert!(matches!(left, Response::MeshResult { .. }), "{left:?}");
+    assert_eq!(ids(), ["local-0001"]);
+}

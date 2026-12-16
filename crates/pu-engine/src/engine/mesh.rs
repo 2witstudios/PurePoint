@@ -120,6 +120,30 @@ impl Engine {
         for id in revoked_members(&policy.revoked, &[&policy]) {
             self.revoke_member(&id).await;
         }
+        self.prune_mesh_push();
+    }
+
+    /// Drop the push registrations of every mesh member the roster in force
+    /// doesn't list (a revocation takes the member off it), and all of them
+    /// once this computer is in no mesh (C45: a revoked phone stops getting
+    /// previews). An unreadable policy keeps them until it reads again.
+    pub(crate) fn prune_mesh_push(&self) {
+        let policy = match self.mesh.get().map(MeshStore::policy) {
+            None | Some(Ok(None)) => None,
+            Some(Ok(Some(policy))) => Some(policy),
+            Some(Err(_)) => return,
+        };
+        let dropped = self.push.retain_members(|member| {
+            policy
+                .as_ref()
+                .is_some_and(|policy| policy.members.iter().any(|entry| entry.id == member))
+        });
+        if dropped > 0 {
+            tracing::info!(
+                dropped,
+                "dropped push devices of members no longer in the mesh"
+            );
+        }
     }
 
     fn refuse_members(&self, members: &[String]) {
@@ -294,6 +318,7 @@ impl Engine {
             .take();
         self.mesh_sessions
             .close_all(crate::engine_state::codes::NOT_IN_MESH);
+        self.mesh_bridge.stop_listening();
         self.mesh_routes.close_all();
         self.mesh_hub_links.close_all();
         self.mesh_splices.close_all();
@@ -535,6 +560,26 @@ impl Engine {
         &self.mesh_sessions
     }
 
+    /// Whether the edge offers `pu-device/1`, and why not (ruling 26).
+    pub(crate) fn mesh_device_access(&self) -> pu_core::protocol::MeshDeviceAccess {
+        let available = self.mesh_bridge.available();
+        pu_core::protocol::MeshDeviceAccess {
+            offered: available.is_ok(),
+            reason: available.err(),
+            sessions: u32::try_from(self.mesh_device_sessions.count()).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The live device sessions (C45).
+    pub(crate) fn mesh_device_sessions(&self) -> &Arc<crate::mesh::device::DeviceSessions> {
+        &self.mesh_device_sessions
+    }
+
+    /// The bridge behind `pu-device/1` (C45).
+    pub(crate) fn mesh_bridge(&self) -> &crate::mesh::bridge::Bridge {
+        &self.mesh_bridge
+    }
+
     /// The mesh monitor (tests).
     #[cfg(test)]
     pub(crate) fn mesh_monitor_for_test(&self) -> &Arc<crate::mesh::monitor::Monitor> {
@@ -655,23 +700,9 @@ impl Engine {
             .map(|state| (state.identity, state.server))
     }
 
-    /// [`Self::mesh_edge`] and `pu-enroll/1`'s configuration (C46).
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn mesh_edge_configs(
-        &self,
-    ) -> Result<
-        (
-            crate::mesh::Identity,
-            Arc<rustls::ServerConfig>,
-            Arc<rustls::ServerConfig>,
-        ),
-        Refusal,
-    > {
-        self.mesh_edge_state()
-            .map(|state| (state.identity, state.server, state.enrol))
-    }
-
-    fn mesh_edge_state(&self) -> Result<crate::mesh::EdgeState, Refusal> {
+    /// What the edge presents: [`Self::mesh_edge`], `pu-enroll/1`'s
+    /// configuration (C46) and `pu-device/1`'s (C45).
+    pub(crate) fn mesh_edge_state(&self) -> Result<crate::mesh::EdgeState, Refusal> {
         let mut cache = self
             .mesh_edge
             .lock()
@@ -708,10 +739,24 @@ impl Engine {
                 detail: None,
             })
         })?;
+        let device = crate::mesh::edge::device_config(
+            &identity.trust,
+            &identity.me,
+            crate::mesh::edge::system_clock(),
+        )
+        .map(Arc::new)
+        .map_err(|error| {
+            Box::new(Response::Error {
+                code: "MESH".into(),
+                message: format!("the mesh device TLS configuration failed: {error}"),
+                detail: None,
+            })
+        })?;
         let state = crate::mesh::EdgeState {
             identity,
             server,
             enrol,
+            device,
             expires_at,
             policy,
         };
@@ -1034,6 +1079,99 @@ impl Engine {
     /// then, for a peer, the signed policy in force, read fresh for this
     /// request with this computer's member ID and the request's project
     /// (MESH-ISSUE.24). Unreadable mesh state refuses a peer (fail closed).
+    /// C45 (Rev 2.8.5 ruling 25): whether `principal` may call `op` on
+    /// `project_id` by the signed policy in force. `Ok`, or `not_granted`
+    /// (`REVOKED`, `CERT_EXPIRED`) with C43's detail. A local client may
+    /// call anything.
+    pub(crate) fn check_grant(
+        &self,
+        principal: &Principal,
+        op: &str,
+        project_id: Option<&str>,
+        any_project: bool,
+    ) -> Response {
+        use pu_core::mesh::policy::{Decision, ProjectScope};
+        let Principal::Peer(peer) = principal else {
+            return Response::Ok;
+        };
+        let me = || self.mesh_identity().ok().map(|id| id.me.member_id);
+        let detail =
+            |me: Option<String>, whose: Option<&str>, project: Option<String>| ErrorDetail {
+                op: Some(op.to_string()),
+                member_id: me,
+                project_id: project,
+                grant_hint: None,
+                whose: whose.map(str::to_string),
+                grantable: (!crate::principal::is_grantable(op)).then_some(false),
+            };
+        if let Err(refusal) = self.refuse_revoked(principal) {
+            return refusal.with_detail(detail(me(), None, None));
+        }
+        let Some(grants) = self.peer_grants() else {
+            return crate::principal::Denied::PolicyUnavailable
+                .into_response()
+                .with_detail(detail(me(), None, None));
+        };
+        let cert = &peer.cert;
+        let denied = if cert.mesh_id != grants.policy.mesh_id {
+            Some(crate::principal::Denied::NotGranted)
+        } else if grants.now >= cert.expires_at {
+            Some(crate::principal::Denied::CertExpired)
+        } else {
+            let decide = |scope| {
+                pu_core::mesh::policy::authorize(
+                    &grants.policy,
+                    &grants.local,
+                    cert,
+                    &grants.me,
+                    op,
+                    scope,
+                    grants.now,
+                )
+            };
+            let first = decide(project_id.map_or(ProjectScope::None, ProjectScope::Id));
+            // Any project: no project, or one a grant in force names.
+            let decision = if any_project && first != Decision::Allowed {
+                grants
+                    .policy
+                    .grants
+                    .iter()
+                    .filter_map(|grant| grant.projects.as_ref())
+                    .flatten()
+                    .map(|project| decide(ProjectScope::Id(project)))
+                    .find(|decision| *decision == Decision::Allowed)
+                    .unwrap_or(first)
+            } else {
+                first
+            };
+            match decision {
+                Decision::Allowed => None,
+                Decision::Revoked => Some(crate::principal::Denied::Revoked),
+                Decision::NotGranted => Some(crate::principal::Denied::NotGranted),
+            }
+        };
+        let Some(denied) = denied else {
+            return Response::Ok;
+        };
+        // The project only when the caller may see it (C43, review #4).
+        let project = project_id
+            .filter(|id| {
+                pu_core::mesh::policy::may_name_project(
+                    &grants.policy,
+                    &grants.local,
+                    cert,
+                    &grants.me,
+                    id,
+                    grants.now,
+                )
+            })
+            .map(str::to_string);
+        let whose = (denied == crate::principal::Denied::CertExpired).then_some("self");
+        denied
+            .into_response()
+            .with_detail(detail(Some(grants.me.clone()), whose, project))
+    }
+
     pub(crate) async fn authorize_request(
         &self,
         principal: &Principal,
@@ -1323,9 +1461,10 @@ impl Engine {
             Err(refusal) => *refusal,
         };
         // A create, join, sign, grant, revoke, leave or apply may have
-        // changed what a session presents.
+        // changed what a session presents, and who may still get pushes.
         if !read_only {
             self.invalidate_mesh_edge();
+            self.prune_mesh_push();
         }
         response
     }
@@ -1361,6 +1500,7 @@ impl Engine {
                     listening: None,
                     hub: None,
                     unbound_machine_sockets: None,
+                    devices: None,
                 }
             }
             Request::MeshStatus => {
@@ -1377,6 +1517,7 @@ impl Engine {
                     hub: self.mesh_hub_status(),
                     unbound_machine_sockets: Some(self.unbound_machine_sockets())
                         .filter(|unbound| !unbound.is_empty()),
+                    devices: Some(self.mesh_device_access()),
                 }
             }
             Request::MeshPresence => {
@@ -1478,6 +1619,7 @@ impl Engine {
                     listening: None,
                     hub: None,
                     unbound_machine_sockets: None,
+                    devices: None,
                 }
             }
             Request::MeshLeave { forget_root } => {
@@ -1496,6 +1638,7 @@ impl Engine {
                     listening: None,
                     hub: None,
                     unbound_machine_sockets: None,
+                    devices: None,
                 }
             }
             Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
@@ -1570,6 +1713,7 @@ impl Engine {
                     listening: None,
                     hub: None,
                     unbound_machine_sockets: None,
+                    devices: None,
                 }
             }
             // The CLI reads the mesh store only through these, so it never
@@ -1643,6 +1787,8 @@ impl Engine {
         for id in &ids {
             self.revoke_member(id).await;
         }
+        // A member the new roster drops loses its push devices too.
+        self.prune_mesh_push();
         policy_result(envelope.clone(), ids)
     }
 

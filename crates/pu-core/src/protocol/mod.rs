@@ -1018,6 +1018,30 @@ pub enum Request {
     MeshEffectiveGrants {
         member: String,
     },
+    /// From the bridge, the first request on a connection: act for the
+    /// device session `session` (the ID its `device_session` line named;
+    /// C45, R20). Answered by `Ok`, then every later request on the
+    /// connection is the device's, checked against its grants; the
+    /// connection ends with a `REVOKED` error when the session ends. An
+    /// unknown or ended session answers `REVOKED`. Local only, once.
+    BindDeviceSession {
+        session: String,
+    },
+    /// Whether the caller may call `op` (an operation or C42 group name)
+    /// on `project_id` by the signed policy in force (C45, Rev 2.8.5
+    /// ruling 25): `Ok`, or `not_granted` with C43's detail. With
+    /// `any_project`, whether it may on no project or on some project a
+    /// grant names (the bridge's View/Control and management, ruling 3).
+    /// Answered on a bound device connection, and locally (always `Ok`);
+    /// never for a peer computer.
+    CheckGrant {
+        op: String,
+        #[serde(default)]
+        project_id: Option<String>,
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        any_project: bool,
+    },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
     /// ruling 8): a `MeshFrame::Snapshot`, then a `MeshFrame::Event` each
     /// time one computer's entry changes. While a subscriber is open the
@@ -1159,6 +1183,22 @@ pub struct UnboundMachineSocket {
     pub member_id: String,
     /// Why the last bind failed.
     pub error: String,
+}
+
+/// Whether this computer takes phones and tablets (`pu-device/1`, C45),
+/// in `MeshStatus`. The daemon offers the protocol only when it finds the
+/// bridge it runs them through (Rev 2.8.5 ruling 26).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshDeviceAccess {
+    /// Whether the edge offers `pu-device/1`.
+    pub offered: bool,
+    /// Why it doesn't, when it doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reason: Option<String>,
+    /// The device sessions open on this computer.
+    pub sessions: u32,
 }
 
 /// This computer's link to the hub (C35), in `MeshStatus`.
@@ -1795,6 +1835,11 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         unbound_machine_sockets: Option<Vec<UnboundMachineSocket>>,
+        /// Whether phones and tablets can connect here (`MeshStatus` only,
+        /// C45, ruling 26).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        devices: Option<MeshDeviceAccess>,
     },
     /// A device invite (C46): `payload` is the QR's compact JSON.
     MeshDeviceInviteResult {

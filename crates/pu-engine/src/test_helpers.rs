@@ -186,6 +186,8 @@ pub(crate) struct TestMesh {
     pub home: std::path::PathBuf,
     store: pu_core::mesh::store::MeshStore,
     pub me: String,
+    /// This computer's machine key, an admin's.
+    pub key: std::sync::Arc<TestKey>,
 }
 
 /// A machine key held in memory.
@@ -202,32 +204,40 @@ impl TestMesh {
     pub(crate) fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let home = dir.path().join("home");
-        let store = pu_core::mesh::store::MeshStore::new(&home).with_key(TestKey::generate());
+        let key = TestKey::generate();
+        let store = pu_core::mesh::store::MeshStore::new(&home).with_key(key.clone());
         let (summary, _) = store.create("this", None, unix_now()).unwrap();
         Self {
             _dir: dir,
             home,
             store,
             me: summary.member_id,
+            key,
         }
     }
 
     /// A computer joined to the mesh as `name`, granted `ops` on this
     /// computer (none: the default reads only).
     pub(crate) fn peer(&self, name: &str, ops: &[&str]) -> crate::principal::Principal {
+        self.member(pu_core::mesh::root::MemberKind::Computer, name, ops)
+    }
+
+    /// A member of `kind` joined to the mesh as `name`, granted `ops` on
+    /// this computer.
+    pub(crate) fn member(
+        &self,
+        kind: pu_core::mesh::root::MemberKind,
+        name: &str,
+        ops: &[&str],
+    ) -> crate::principal::Principal {
         use pu_core::identity::MachineIdentity as _;
         use pu_core::mesh::join::MeshJoinRequest;
-        use pu_core::mesh::root::{MemberKind, from_pem, mesh_id_of_root, verify_member};
+        use pu_core::mesh::root::{from_pem, mesh_id_of_root, verify_member};
         let key = TestKey::generate();
-        let request = MeshJoinRequest::new(
-            MemberKind::Computer,
-            name,
-            key.public_key_spki(),
-            unix_now(),
-        )
-        .unwrap()
-        .sign(|bytes| key.sign(bytes))
-        .unwrap();
+        let request = MeshJoinRequest::new(kind, name, key.public_key_spki(), unix_now())
+            .unwrap()
+            .sign(|bytes| key.sign(bytes))
+            .unwrap();
         let (bundle, entry) = self.store.sign_join(&request, unix_now()).unwrap();
         if !ops.is_empty() {
             self.store
@@ -276,6 +286,7 @@ impl TestMesh {
 
     /// The mesh state this daemon authorizes peers against.
     pub(crate) fn install(&self, engine: &Engine) {
+        engine.set_machine_identity_for_test(self.key.clone());
         engine.init_mesh(&self.home);
     }
 }
@@ -390,6 +401,7 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
             expires_at: i64::MAX,
         },
         project: None,
+        session: 0,
     })
 }
 

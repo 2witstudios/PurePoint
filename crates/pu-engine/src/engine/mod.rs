@@ -139,6 +139,10 @@ pub struct Engine {
     mesh_edits: tokio::sync::Mutex<()>,
     /// Live mesh sessions, both directions (C22).
     mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
+    /// Live device sessions, for the bridge's bound connections (C45).
+    mesh_device_sessions: Arc<crate::mesh::device::DeviceSessions>,
+    /// The bridge behind `pu-device/1` (C45).
+    mesh_bridge: crate::mesh::bridge::Bridge,
     /// Outbound mesh sessions, one per member (C22).
     mesh_routes: crate::mesh::route::Routes,
     /// How many times a request's project was resolved (tests).
@@ -402,6 +406,8 @@ impl Engine {
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
+            mesh_device_sessions: Default::default(),
+            mesh_bridge: Default::default(),
             mesh_routes: Default::default(),
             #[cfg(test)]
             project_resolutions: Default::default(),
@@ -876,8 +882,12 @@ impl Engine {
                 }
                 health
             }
-            Request::PushRegister { device } => self.handle_push_register(device),
-            Request::PushUnregister { device_id } => self.handle_push_unregister(&device_id),
+            Request::PushRegister { device } => {
+                self.handle_push_register(device, principal.peer_member_id())
+            }
+            Request::PushUnregister { device_id } => {
+                self.handle_push_unregister(&device_id, principal.peer_member_id())
+            }
             Request::PushDevices => self.handle_push_devices(),
             Request::PushTest { device_id } => self.handle_push_test(&device_id).await,
             Request::OpenMachineHome => self.handle_open_machine_home().await,
@@ -1001,6 +1011,18 @@ impl Engine {
             | Request::MeshJoinDeliver { .. }) => {
                 self.handle_mesh_devices(principal, request).await
             }
+            // A local client may call anything; a bound device connection
+            // answers this itself (ipc_server), and a peer computer never
+            // reaches here (an admin request).
+            Request::CheckGrant {
+                op,
+                project_id,
+                any_project,
+            } => self.check_grant(principal, &op, project_id.as_deref(), any_project),
+            Request::BindDeviceSession { .. } => Response::error(
+                "INVALID_ARGUMENT",
+                "BindDeviceSession is the first request on a daemon connection",
+            ),
             // A stream the connection that sent it serves (ipc_server).
             Request::SubscribeMesh => Response::error(
                 "INVALID_ARGUMENT",

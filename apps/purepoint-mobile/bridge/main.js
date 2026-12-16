@@ -5,6 +5,12 @@ import { serve } from "./network.js";
 import { root, ensureToken } from "./setup.js";
 
 async function main() {
+  // The bridge a daemon runs for its device sessions (C45): no LANP listener.
+  if (process.argv.includes("--device")) {
+    const { runDevice } = await import("./device.js");
+    await runDevice();
+    return;
+  }
   if (!process.argv.includes("--fixture")) {
     const { runManaged } = await import("./runtime.js");
     await runManaged();

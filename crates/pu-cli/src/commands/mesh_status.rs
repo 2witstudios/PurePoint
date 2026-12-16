@@ -247,13 +247,16 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
     // The route of this computer's session to each (C38), and the
     // virtual sockets this daemon could not bind (C41).
     let mut unbound = Vec::new();
+    let mut devices = None;
     if let Ok(Response::MeshResult {
         sessions: Some(sessions),
         unbound_machine_sockets,
+        devices: access,
         ..
     }) = client::send_local_request(socket, &Request::MeshStatus).await
     {
         unbound = unbound_machine_sockets.unwrap_or_default();
+        devices = access;
         for row in rows.iter_mut().filter(|row| !row.local) {
             // The newest outbound session: an upgraded route (C38).
             row.route = sessions
@@ -272,6 +275,9 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         if !unbound.is_empty() {
             value["unbound_machine_sockets"] = serde_json::to_value(&unbound)?;
         }
+        if let Some(devices) = &devices {
+            value["devices"] = serde_json::to_value(devices)?;
+        }
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         print!("{}", table(&mesh.name, &rows));
@@ -283,6 +289,18 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
             println!(
                 "{name}'s virtual socket could not be bound (retrying): {}",
                 socket.error
+            );
+        }
+        // Ruling 26: say why phones and tablets can't connect here.
+        if let Some(pu_core::protocol::MeshDeviceAccess {
+            offered: false,
+            reason,
+            ..
+        }) = &devices
+        {
+            println!(
+                "Phones and tablets can't connect to this computer: {}",
+                reason.as_deref().unwrap_or("the device bridge is missing")
             );
         }
     }
