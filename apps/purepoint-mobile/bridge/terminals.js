@@ -83,6 +83,8 @@ export function terminalConnection({
   management = () => false,
   homeGrants = () => ({}),
   chat = () => "off",
+  // A mesh device registers for push only under `push_register` (C42).
+  push = () => true,
   ledger = new Map(),
   send,
   daemons = createDaemons(),
@@ -355,17 +357,24 @@ export function terminalConnection({
         (signal, check) => browsers.request(r, signal, check),
         browserAllowed,
       );
-    // Push carries previews of agent questions: any device that may view agents (PUSH-4.2).
+    // Push carries previews of agent questions: a device that may view
+    // agents (PUSH-4.2) and holds the push grant.
     if (pushOperation(r.op))
-      return operation(false, (signal, check) =>
-        r.op === "push.register"
-          ? registerPush(r, {
-              deviceId: identity?.deviceId,
-              daemons,
-              signal,
-              check,
-            })
-          : unregisterPush(identity?.deviceId, { daemons, signal, check }),
+      return operation(
+        false,
+        (signal, check) =>
+          r.op === "push.register"
+            ? registerPush(r, {
+                deviceId: identity?.deviceId,
+                daemons,
+                signal,
+                check,
+              })
+            : unregisterPush(identity?.deviceId, { daemons, signal, check }),
+        (control) => {
+          allowed(control);
+          if (!push()) throw new Error("Push permission required");
+        },
       );
     if (conversationOperation(r.op)) {
       const agentId = r.op === "conversation_attach" ? r.agentId : r.agent_id;

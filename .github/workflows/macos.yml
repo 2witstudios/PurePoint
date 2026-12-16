@@ -186,8 +186,6 @@ jobs:
           sh verification/check-navigation.sh
           sh verification/check-machines.sh
           sh verification/check-trust-rollback.sh
-          python3 verification/check-machine-network.py
-          python3 verification/check-trust.py
           swiftc -typecheck -strict-concurrency=complete -warnings-as-errors PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift PurePoint/PairingSecret.swift ../shared/AgentControl/AgentControlDomain.swift ../shared/AgentControl/AgentControlModel.swift ../shared/AgentControl/PhoneConversation.swift ../shared/AgentChat/AgentConversationControls.swift ../shared/AgentChat/AgentChatReviewModel.swift ../purepoint-macos/purepoint-macos/Models/Conversation.swift PurePoint/ChatModel.swift
           swiftc -frontend -parse PurePoint/*.swift ../shared/AgentControl/*.swift PurePointTests/*.swift
           plutil -lint PurePoint.xcodeproj/project.pbxproj PurePoint/Info.plist

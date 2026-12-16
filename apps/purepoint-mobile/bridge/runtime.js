@@ -7,8 +7,6 @@ import { randomUUID } from "node:crypto";
 import { Rpc } from "./rpc.js";
 import { Controller } from "./controller.js";
 import { serve } from "./network.js";
-import { createDaemons } from "./daemon.js";
-import { probeHome } from "./machine-home.js";
 import { launchArguments, nativeSessions, ensureToken } from "./setup.js";
 import {
   openRuntimeState,
@@ -16,13 +14,7 @@ import {
   privatePath,
 } from "./runtime-state.js";
 import { nativeProviderSetup } from "./native-provider.js";
-import {
-  serveAdmin,
-  AdminError,
-  setDeviceTerminals,
-  setDeviceWorkspaceManagement,
-  renameDevice,
-} from "./admin.js";
+import { serveAdmin, AdminError } from "./admin.js";
 import {
   platformDefaults,
   hostLabel,
@@ -30,16 +22,7 @@ import {
   ownerPipeName,
   piChildPath,
 } from "./platform.js";
-import { startRemote } from "./remote.js";
 import { LockError } from "./lock-helper.js";
-import {
-  hostClass,
-  bindableHost,
-  orderEndpoints,
-  compatibilityEndpoint,
-  capEndpoints,
-} from "./endpoints.js";
-import { lanAddresses, localName, startListenerSet } from "./lan.js";
 import { startupFailure } from "./runtime-errors.js";
 import { watchAppLifetime } from "./app-lifetime.js";
 
@@ -56,127 +39,6 @@ function idle(c) {
 }
 const endpoint = (scheme, host, server) =>
   `${scheme}://${host.includes(":") ? "[" + host + "]" : host}:${server.address().port}/v1`;
-/**
- * Remote peers must arrive from the tailnet, or from a private network when
- * phones on this network are allowed (LANP-7), or loopback in serve mode.
- */
-export function peerAllowed(mode, lan = true) {
-  return (raw) => {
-    const address = raw.startsWith("::ffff:") ? raw.slice(7) : raw;
-    if (mode === "serve") return address === "127.0.0.1" || address === "::1";
-    const kind = hostClass(address);
-    return (
-      kind === "loopback" || kind === "tailnet" || (lan && kind === "private")
-    );
-  };
-}
-/** LAN addresses, or none when interfaces cannot be read (explicit hosts stay wanted). */
-export function safeLanAddresses(read = lanAddresses) {
-  try {
-    return read();
-  } catch {
-    return [];
-  }
-}
-/** Explicit listener hosts from the app (`PI_MOBILE_HOSTS`, comma separated, and legacy `PI_MOBILE_HOST`). */
-export function explicitHosts(env, lan) {
-  const hosts = [
-    ...new Set(
-      [
-        ...String(env.PI_MOBILE_HOSTS ?? "").split(","),
-        env.PI_MOBILE_HOST ?? "",
-      ]
-        .map((host) => host.trim())
-        .filter(Boolean),
-    ),
-  ];
-  for (const host of hosts)
-    if (!bindableHost(host)) throw new Error("Invalid phone listener host.");
-  return hosts.filter((host) => lan || hostClass(host) !== "private");
-}
-const NO_ROUTE = {
-  lan: [
-    "No private network or Tailscale address is available on this computer.",
-    "Join a Wi-Fi or wired network, or connect Tailscale; phone access starts automatically.",
-  ],
-  tailnet: [
-    "Phones on this network are turned off, and Tailscale is not connected.",
-    "Connect Tailscale, or turn on Allow phones on this network; phone access starts automatically.",
-  ],
-};
-const COLLISION = new Set(["EADDRINUSE", "EACCES"]);
-function collisionRecovery({ host, code }, listening) {
-  const route = hostClass(host) === "tailnet" ? "Tailscale" : "network";
-  const cause =
-    code === "EACCES"
-      ? "permission to listen was refused"
-      : "another program is using the phone port";
-  return {
-    code: "remote_bind_failed",
-    message: `Phones cannot reach this computer on its ${route} address ${host}: ${cause}.`,
-    recovery:
-      "Quit the program using the phone port (or set a different PI_MOBILE_PORT), then restart Point Guard when idle." +
-      (listening ? " Other routes keep working." : ""),
-  };
-}
-/**
- * One remote surface over every route (LANP-2): explicit and LAN listeners,
- * plus headless tailnet discovery. `endpoints()` lists only listening
- * addresses; `chatURL()` is the compatibility endpoint for installed apps.
- */
-export function combineRemote({ set, tailnet, lan }) {
-  const endpoints = () =>
-    orderEndpoints([
-      ...(set?.endpoints() ?? []),
-      ...(tailnet?.chatURL() ? [tailnet.chatURL()] : []),
-    ]);
-  const status = () => {
-    const list = endpoints();
-    const tail = tailnet?.status();
-    const failed = set?.status().failed;
-    // An address that exists but cannot be bound (another program holds the
-    // port, or permission is refused) is a collision, not a missing network:
-    // it is reported with recovery even while other routes listen.
-    const collision = failed?.find(({ code }) => COLLISION.has(code));
-    const extras = {
-      ...(failed ? { failed } : {}),
-      ...(collision ? collisionRecovery(collision, list.length > 0) : {}),
-    };
-    if (list.length)
-      return {
-        state: "listening",
-        mode: tail?.state === "listening" ? tail.mode : "explicit",
-        endpoints: list,
-        lan,
-        ...(tail && tail.state !== "listening" ? { tailnet: tail } : {}),
-        ...extras,
-      };
-    if (tail && (!lan || tail.code === "serve_required"))
-      return { ...tail, lan };
-    const [message, recovery] = NO_ROUTE[lan ? "lan" : "tailnet"];
-    return {
-      state: "unavailable",
-      code: "remote_unavailable",
-      message,
-      recovery,
-      lan,
-      ...(tail ? { tailnet: tail } : {}),
-      ...extras,
-    };
-  };
-  return {
-    endpoints,
-    chatURL: () => compatibilityEndpoint(endpoints()),
-    status,
-    refresh: async () => {
-      await set?.refresh();
-      await tailnet?.refresh?.();
-    },
-    shutdown: async () => {
-      await Promise.all([set?.shutdown(), tailnet?.shutdown()]);
-    },
-  };
-}
 /** Wait for the exact owned RPC child, including the legacy close timeout path. */
 async function closeOwnedRpc(rpc) {
   const child = rpc.child;
@@ -208,16 +70,7 @@ export async function runManaged(
   const instanceId = env.POINT_GUARD_INSTANCE_ID ?? randomUUID();
   if (!uuid.test(instanceId))
     throw new Error("Invalid Point Guard launch identity.");
-  let state,
-    rpc,
-    controller,
-    trust,
-    provider,
-    admin,
-    local,
-    remote,
-    acp,
-    devices;
+  let state, rpc, controller, provider, admin, local, acp, devices;
   let stage = "lock";
   let stopped = false;
   let shutdownPromise;
@@ -281,14 +134,12 @@ export async function runManaged(
       await Promise.all([
         local?.shutdown(),
         devices?.shutdown(),
-        remote?.shutdown(),
         admin?.shutdown(),
         acp?.close().catch(() => {}),
       ]);
       if (rpc) await closeOwnedRpc(rpc);
       await controller?.drain();
       await persist().catch(() => {});
-      await trust?.close();
       await rm(descriptorFile, { force: true });
       await state?.close();
       stopWatchingApp();
@@ -357,14 +208,6 @@ export async function runManaged(
     checkCanceled();
     stage = "credentials";
     provider = await nativeProviderSetup(state.value.desktopClientId);
-    checkCanceled();
-    stage = "trust";
-    const { openTrustStore } = await import("./trust.js");
-    trust = await openTrustStore({
-      directory: path.join(directory, "trust"),
-      helperPath: env.POINT_GUARD_LOCK_HELPER_PATH,
-    });
-    trust.on("lockLost", onOwnershipLoss);
     checkCanceled();
     stage = "pi";
     const [pathKey, pathValue] = piChildPath(env, pu);
@@ -472,54 +315,7 @@ export async function runManaged(
       pointGuard: acp,
     });
     const nativeChatURL = endpoint("ws", "127.0.0.1", local);
-    const port = Number(env.PI_MOBILE_PORT ?? 8787);
-    if (!Number.isInteger(port) || port < 1 || port > 65535)
-      throw new Error("Invalid phone listener port.");
-    const listen = (host, allowPeer) =>
-      serve(controller, {
-        host,
-        port,
-        trust,
-        tls: trust.tls,
-        hostInfo,
-        allowPeer,
-        pointGuard: acp,
-      });
-    // LANP-7: "Allow phones on this network" (default on, D1). Off is tailnet only.
-    const lan = env.PI_MOBILE_LAN !== "off";
-    const phones = env.POINT_GUARD_PHONE !== "off";
-    const explicit = explicitHosts(env, lan);
-    const tailnet =
-      !explicit.length && platform.discoverTailnet && phones
-        ? // Headless hosts: discover, late-bind and rebind in the background.
-          await startRemote({
-            listen,
-            port,
-            peerAllowed: (mode) => peerAllowed(mode, lan),
-          })
-        : null;
-    const set =
-      explicit.length || (lan && phones)
-        ? await startListenerSet({
-            listen,
-            port,
-            // A failed interface read drops only LAN addresses; explicit hosts stay bound.
-            addresses: () => [
-              ...explicit,
-              ...(lan && phones ? safeLanAddresses() : []),
-            ],
-            allowPeer: peerAllowed("interface", lan),
-            // The Mac passes its Bonjour name; other hosts advertise their host name,
-            // which mDNS (Avahi, Windows) answers. An unresolvable name only loses the race.
-            name: lan
-              ? localName(env.PI_MOBILE_LOCAL_NAME ?? os.hostname())
-              : null,
-          })
-        : null;
-    if (set || tailnet) remote = combineRemote({ set, tailnet, lan });
-    const chatURL = () => remote?.chatURL() ?? null;
     const status = () => {
-      const link = remote?.status();
       return {
         phase:
           ownershipLost || controller.error || persistError
@@ -529,23 +325,8 @@ export async function runManaged(
         pid: process.pid,
         contractVersion: 1,
         nativeChatURL,
-        chatURL: chatURL(),
-        endpoints: remote?.endpoints() ?? [],
-        ...(link ? { remote: link } : {}),
-        // Any remote status with recovery is actionable, listening or not.
-        ...(link?.code && link.recovery
-          ? {
-              remoteRecovery: {
-                code: link.code,
-                message: link.message,
-                recovery: link.recovery,
-              },
-            }
-          : {}),
         hostKind: hostInfo.hostKind,
         hostLabel: hostInfo.hostLabel,
-        hostId: trust.hostId,
-        certificateSHA256: trust.certificateSHA256,
         desktopClientId: state.value.desktopClientId,
         sessionId: controller.state.sessionId,
         provider: controller.state.model?.provider,
@@ -659,61 +440,6 @@ export async function runManaged(
               setImmediate(() => shutdown().then(() => process.exit(0)));
               return {};
             });
-          case "pairing.create": {
-            const current = chatURL();
-            if (!current)
-              throw new AdminError(
-                "unreachable",
-                remote?.status().recovery ?? copy.unreachable,
-              );
-            // Every listening route, capped to what one pairing code carries (LANP-3).
-            const endpoints = capEndpoints(remote.endpoints());
-            if (r.endpoint !== undefined && !endpoints.includes(r.endpoint))
-              throw new AdminError(
-                "endpoint",
-                "Enrollment must use this service’s actual phone endpoint.",
-              );
-            return trust.createEnrollment({
-              endpoint: current,
-              endpoints,
-              ttlSeconds: r.ttlSeconds,
-            });
-          }
-          case "pairing.status":
-            return trust.enrollmentStatus(r.enrollmentId);
-          case "pairing.revoke":
-            trust.revokeEnrollment(r.enrollmentId);
-            return {};
-          case "devices.list":
-            return { devices: trust.listDevices() };
-          case "devices.workspaceManagement":
-            return await setDeviceWorkspaceManagement(trust, r);
-          case "devices.machineHome": {
-            if (
-              !uuid.test(r.deviceId) ||
-              typeof r.enabled !== "boolean" ||
-              typeof r.machineId !== "string"
-            )
-              throw new AdminError(
-                "invalid",
-                "Exact device, machine and Home permission required",
-              );
-            const scope = r.enabled
-              ? (await probeHome(await createDaemons().resolve(r.machineId)))
-                  .scope
-              : null;
-            return await trust.setMachineHome(r.deviceId, r.machineId, scope);
-          }
-          case "devices.terminals":
-            return await setDeviceTerminals(trust, r);
-          case "devices.rename":
-            return await renameDevice(trust, r);
-          case "devices.revoke":
-            await trust.revokeDevice(r.deviceId);
-            return {};
-          case "devices.rotate":
-            await trust.rotateDevice(r.deviceId);
-            return {};
           default:
             throw new AdminError(
               "operation",

@@ -2,6 +2,8 @@
 
 **Maturity: SPECIFIED** | ID Prefix: LPH | Dependencies: `product/point-guard-setup.md`, `product/machines.md`, `architecture/distribution.md`, `architecture/desktop-app-integration.md`, `product/cli.md`
 
+> **Pairing replaced by the mesh (ruling C47, Rev 2.8.7).** Phones no longer pair with a host over the bridge: there is no `pu phone pair`, `devices`, `grant`, `grant-home`, `rename` or `revoke`, and the bridge has no LAN or tailnet listener. Phones join the mesh as devices (`pu mesh device invite`, `pu mesh device approve`) and connect over ALPN `pu-device/1`; their access is a mesh grant (`pu mesh grant`, `pu mesh ungrant`, `pu mesh revoke`). `pu phone` now runs Point Guard as a service (install, uninstall, start, stop, restart, status, run, login, model, cwd) so mesh devices get Point Guard chat from the host. The terminal QR, endpoint selection, TLS identity and device-grant sections below (LPH-007, LPH-008, LPH-010, LPH-011, LPH-013) record the earlier design.
+
 ## Purpose
 
 Let a user pair an iPhone or iPad directly with a headless Linux machine running PurePoint, such as a cloud VM or a home server, with no Mac involved. Today a phone reaches a Linux daemon only through a Mac that stays on and forwards over SSH (`product/machines.md`, `apps/purepoint-mobile/README.md:3`). This spec runs the existing Point Guard bridge headless on Linux, shows the enrollment QR in a terminal, and keeps the trust model the Mac already uses: pinned TLS, a one-time QR, per-device credentials, checks on every message, and revocation.
@@ -164,13 +166,8 @@ Decided (LPH-005), one `pu phone` group:
 | `pu phone start` / `stop` / `restart` / `status` | systemd + `status` |
 | `pu phone run` | foreground `--managed` |
 | `pu phone login [provider] [--api-key-stdin]`, `pu phone model <provider>/<id>`, `pu phone cwd <path>` | `providers`, `auth.*`, `model.select`, `runtime.configure` |
-| `pu phone pair [--ttl 120] [--text]` | `pairing.create` → poll `pairing.status` → `pairing.revoke` on exit |
-| `pu phone devices [--json]` | `devices.list` |
-| `pu phone grant <device> [--terminals off\|view\|control] [--workspace on\|off]` | `devices.terminals`, `devices.workspaceManagement` (downgrades applied first; chat level is derived and shown) |
-| `pu phone rename <device> <name>` | `devices.rename` (new) |
-| `pu phone revoke <device>` | `devices.revoke` (re-pairing replaces a rotated credential) |
 
-Devices are addressed by name or a unique device-id prefix, and ambiguity is an error. Every command works over plain SSH with no TTY features except `pair` (LPH-007).
+Every command works over plain SSH with no TTY features. Devices and their grants are managed with `pu mesh` (C47).
 
 #### [LPH-006] Owner admin channel
 
@@ -297,10 +294,7 @@ Keeping the listener process minimal benefits both platforms. Rendering the QR i
 - Given a Linux host with phone access installed, `pu phone install --now` should write `pu-pointguard.service` (0644, no secrets) naming the exact versioned payload, enable and start it, and warn when lingering is off.
 - Given a payload whose manifest `puVersion` differs from `pu`'s release version, every `pu phone` command that runs or writes the unit should refuse and name the reinstall command.
 - Given `pu phone stop` or `restart` while Point Guard is busy, should refuse with the idle message unless `--force`; an idle stop should leave the unit inactive (exit 0, not restarted).
-- Given `pu phone restart` after an upgrade, should move the unit to the new payload, keep host identity and device trust, and prune only payload versions older than the one kept (never newer ones, the unit's payload or install staging directories).
-- Given `pu phone pair` on a terminal wide enough, should render a black-on-white QR with a quiet zone; otherwise (or with `--text`) should print a `purepoint-pair:` paste code. On SIGINT, SIGTERM, SIGHUP or any exit before use it should revoke the code, and on success print the enrolled device (identified by the durable device id) and its grants.
-- Given `pu phone grant`, should apply downgrades before upgrades, print the derived chat level, and warn when a change can enable full chat.
-- Given `pu phone devices --json`, should emit `deviceId`, `name`, `createdAt`, `revokedAt`, `terminals`, `workspaceManagement` and `chat`, and never credential or hash material.
+- Given `pu phone restart` after an upgrade, should move the unit to the new payload, keep Point Guard state, and prune only payload versions older than the one kept (never newer ones, the unit's payload or install staging directories).
 - Given `pu phone login`, should print auth URLs, device codes and links for use on another device, read secrets without echo or from `--api-key-stdin`, cancel the attempt on any exit except success, and say that a restart applies it.
 - Given a phone on a Linux host, the authenticated `/pair/verify` response should include `hostKind: "linux"` and a `hostLabel` of `[A-Za-z0-9-]{1,63}`, used by the phone for display only.
 - Given the iOS app, paste and scan should share one validation path, and a paste should be accepted only as `purepoint-pair:` followed by the QR JSON, at most 4 KB.
@@ -338,7 +332,6 @@ These apply to the Linux host, and those marked (shared) also apply to the Mac b
 
 ## Edge Cases
 
-- **SSH session drops during `pu phone pair`**: SIGHUP revokes the enrollment. If the revoke is uncertain, the token still expires within its TTL.
 - **Host reboots before `tailscaled` is up**: the unit starts, local admin works, and the remote listener binds when the tailnet appears (LPH-008).
 - **Tailscale IP changes** (re-auth or node key reset): the phone's saved endpoint stops matching. Tailscale IPs are normally stable, so the first slice asks the user to re-pair. Endpoint update over the pinned channel is a follow-up.
 - **Two bridges on one host** (`pu phone run` while the unit is active): the state lock refuses the second (`lock_busy`) and nothing is adopted.
@@ -352,7 +345,7 @@ These apply to the Linux host, and those marked (shared) also apply to the Mac b
 
 ## Implementation plan
 
-Implemented on `pu/linux-phone-host`. It builds on PR #264 (chat grants) and PR #265 (owner-only daemon socket, explicit `pu-engine` lookup: the bridge runs the `pu` beside the installed `pu-engine`). The user guide is [`guide/linux-server.md`](../guide/linux-server.md#5-pair-a-phone-or-ipad-optional).
+Implemented on `pu/linux-phone-host`. It builds on PR #264 (chat grants) and PR #265 (owner-only daemon socket, explicit `pu-engine` lookup: the bridge runs the `pu` beside the installed `pu-engine`). The user guide is [`guide/linux-server.md`](../guide/linux-server.md#5-point-guard-chat-for-phones-and-ipads-optional).
 
 ## Risks
 

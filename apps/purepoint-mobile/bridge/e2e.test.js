@@ -5,33 +5,32 @@ import { Rpc } from "./rpc.js";
 import { Controller } from "./controller.js";
 import { serve } from "./network.js";
 import { fileURLToPath } from "node:url";
-import { openTrustStore } from "./trust.js";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { privateTemp } from "./private-temp.test-helper.js";
+import {
+  CONTROL,
+  MEMBER,
+  VIEW,
+  bridge,
+  deviceSocket,
+  tempDir,
+} from "./device-fixture.test-helper.js";
+
+/**
+ * The phone is a mesh device session whose grants match the access asked
+ * for (`point_guard` always: chat follows its terminals and management); the
+ * desktop is this computer's own app over loopback. `grants` is the live
+ * list: change it to change the phone's access.
+ */
 async function trustedTransport(
   controller,
   { terminals = "control", workspaceManagement = true } = {},
 ) {
-  const directory = await privateTemp("pg-e2e-");
-  const trust = await openTrustStore({ directory });
-  const remote = await serve(controller, {
-    host: "127.0.0.1",
-    port: 0,
-    trust,
-    tls: trust.tls,
-  });
-  const url = `wss://127.0.0.1:${remote.address().port}/v1`;
-  const device = await trust.enroll({
-    enrollmentToken: JSON.parse(
-      trust.createEnrollment({ endpoint: url }).payload,
-    ).enrollmentToken,
-    name: "Fixture phone",
-  });
-  await trust.setTerminals(device.deviceId, terminals);
-  await trust.setWorkspaceManagement(device.deviceId, workspaceManagement);
+  const grants = [
+    ...(terminals === "control" ? CONTROL : terminals === "view" ? VIEW : []),
+    ...(workspaceManagement ? ["create_worktree"] : []),
+    "point_guard",
+  ];
+  const device = await bridge(tempDir(), { grants, controller });
   const desktop = {
     credential: randomBytes(32).toString("base64url"),
     clientId: "desktop",
@@ -43,18 +42,25 @@ async function trustedTransport(
   });
   const nativeURL = `ws://127.0.0.1:${local.address().port}/v1`;
   return {
-    phoneId: device.clientId,
-    setTerminals: (value) => trust.setTerminals(device.deviceId, value),
-    connect: (kind = "phone") =>
-      phone(
-        kind === "desktop" ? nativeURL : url,
-        kind === "desktop" ? desktop : device,
-      ),
+    phoneId: MEMBER,
+    grants,
+    /** A policy the daemon applies: open sockets hear it at once. */
+    apply: device.apply,
+    connect: async (kind = "phone") =>
+      kind === "desktop"
+        ? client(
+            new WebSocket(nativeURL, {
+              headers: {
+                Authorization: `Bearer ${desktop.credential}`,
+                "X-PointGuard-Client-ID": desktop.clientId,
+              },
+            }),
+            desktop.clientId,
+          )
+        : client((await deviceSocket(device.handoff)).ws, MEMBER),
     shutdown: async () => {
-      await remote.shutdown();
+      await device.close();
       await local.shutdown();
-      await trust.close();
-      await rm(directory, { recursive: true, force: true });
     },
   };
 }
@@ -63,15 +69,8 @@ const fixtureImage = {
   mimeType: "image/png",
   data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTz0AAAAASUVORK5CYII=",
 };
-function phone(url, { clientId, credential }) {
+function client(ws, clientId) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, {
-      rejectUnauthorized: false,
-      headers: {
-        Authorization: `Bearer ${credential}`,
-        "X-PointGuard-Client-ID": clientId,
-      },
-    });
     const pending = new Map();
     let id = 0;
     let epoch;
@@ -91,8 +90,7 @@ function phone(url, { clientId, credential }) {
         }
       }
     });
-    ws.once("error", reject);
-    ws.once("open", () =>
+    const opened = () =>
       resolve({
         ws,
         get snapshot() {
@@ -118,8 +116,12 @@ function phone(url, { clientId, credential }) {
             ws.once("close", resolve);
             ws.close();
           }),
-      }),
-    );
+      });
+    if (ws.readyState === WebSocket.OPEN) opened();
+    else {
+      ws.once("error", reject);
+      ws.once("open", opened);
+    }
   });
 }
 test("full fixture flow reconnects without replay, recovers queue on Stop and answers dialogs", async () => {
@@ -296,16 +298,18 @@ test("phone and desktop share streaming, queue ownership, dialogs, session races
       }),
     ]);
     const queued = await d.call("sync");
+    // Each owns its own entry; which lands first is the race (the phone's
+    // grants are asked of the daemon before its send reaches the controller).
     assert.deepEqual(
-      queued.queue.map((item) => item.clientId),
-      [server.phoneId, "desktop"],
+      queued.queue.map((item) => item.clientId).sort(),
+      [server.phoneId, "desktop"].sort(),
     );
     assert.notEqual(queued.queue[0].id, queued.queue[1].id);
     await d.call("stop", { epoch: running.epoch, runId: running.runId });
     const stopped = await p.call("sync");
     assert.deepEqual(
       stopped.canceled.map((item) => item.clientId),
-      [server.phoneId, "desktop"],
+      queued.queue.map((item) => item.clientId),
     );
     assert.deepEqual(
       stopped.canceled.map((item) => item.id),
@@ -435,7 +439,10 @@ test("View phones read chat and Off phones get none, end to end against the real
       p.snapshot.messages.some((m) => m.text === "from the Mac"),
       "read-only phone still receives broadcasts",
     );
-    await server.setTerminals("off");
+    // Off: the phone keeps point_guard but may no longer watch terminals.
+    server.grants.splice(0, server.grants.length, "point_guard");
+    // A device's grants are asked again at its next request.
+    await assert.rejects(p.call("sync"), /View or Control/);
     const seen = p.snapshot.revision;
     const latest = await desktop.call("sync");
     await desktop.call("send", {
@@ -445,11 +452,50 @@ test("View phones read chat and Off phones get none, end to end against the real
     });
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(p.snapshot.revision, seen, "off phone receives no snapshots");
-    await assert.rejects(p.call("sync"), /View or Control/);
     await assert.rejects(
       p.call("history", { sessionId: "x" }),
       /View or Control/,
     );
+  } finally {
+    if (p?.ws.readyState === WebSocket.OPEN) await p.close();
+    if (desktop?.ws.readyState === WebSocket.OPEN) await desktop.close();
+    await server.shutdown();
+    c.dispose();
+    await rpc.close();
+  }
+});
+
+test("a phone whose grants drop to Off stops hearing chat snapshots before it asks anything again", async () => {
+  const rpc = new Rpc(
+    process.execPath,
+    [fileURLToPath(new URL("./fixture.js", import.meta.url))],
+    process.cwd(),
+    process.env,
+  );
+  const c = new Controller(rpc, { list: async () => [] });
+  await c.refresh();
+  const server = await trustedTransport(c, {
+    terminals: "view",
+    workspaceManagement: false,
+  });
+  let p;
+  let desktop;
+  try {
+    p = await server.connect();
+    desktop = await server.connect("desktop");
+    await p.call("sync");
+    server.apply(["point_guard"]);
+    // The daemon applied it: the bridge re-asks without a request.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const seen = p.snapshot?.revision;
+    const latest = await desktop.call("sync");
+    await desktop.call("send", {
+      text: "after downgrade",
+      mode: latest.busy ? "after" : "send",
+      epoch: latest.epoch,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(p.snapshot?.revision, seen, "off phone receives no snapshots");
   } finally {
     if (p?.ws.readyState === WebSocket.OPEN) await p.close();
     if (desktop?.ws.readyState === WebSocket.OPEN) await desktop.close();

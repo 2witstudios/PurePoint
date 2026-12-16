@@ -19,9 +19,11 @@
 // the bridge itself decides (View, Control, management, chat, Home) comes
 // from those grants too (`check_grant`), never assumed. `policy_get` answers the
 // signed policy in force, which the device checks itself.
+import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
+import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import { daemonRequest, daemonRequests, deviceDaemons } from "./daemon.js";
 import { chatAllowed, chatLevel, clientRequests } from "./client.js";
@@ -145,6 +147,7 @@ export async function deviceGrants(target) {
     "create_worktree",
     "point_guard",
     "machine_home",
+    "push_register",
   ];
   let frames;
   try {
@@ -157,16 +160,18 @@ export async function deviceGrants(target) {
     if (REFUSED.has(error?.daemonCode)) frames = ops.map(() => ({}));
     else throw error;
   }
-  const [input, attach, manage, pointGuard, home] = frames.map((frame) => {
-    if (frame.type === "ok") return true;
-    if (frame.type === "error" && !REFUSED.has(frame.code))
-      // Busy or failing, not refused: this request fails, and the grants
-      // the device holds stay as they were.
-      throw Object.assign(new Error(frame.message ?? "Daemon error"), {
-        daemonCode: frame.code,
-      });
-    return false;
-  });
+  const [input, attach, manage, pointGuard, home, push] = frames.map(
+    (frame) => {
+      if (frame.type === "ok") return true;
+      if (frame.type === "error" && !REFUSED.has(frame.code))
+        // Busy or failing, not refused: this request fails, and the grants
+        // the device holds stay as they were.
+        throw Object.assign(new Error(frame.message ?? "Daemon error"), {
+          daemonCode: frame.code,
+        });
+      return false;
+    },
+  );
   const permission = attach ? (input ? "control" : "view") : "off";
   let homes = {};
   if (home)
@@ -182,6 +187,7 @@ export async function deviceGrants(target) {
       ? chatLevel({ terminals: permission, workspaceManagement: manage })
       : "off",
     homes,
+    push,
   };
 }
 
@@ -233,6 +239,9 @@ export async function serveDevice({
   retry = 500,
   controller = null,
   pointGuard = null,
+  // Where the daemon writes the signed policy and local restrictions, which
+  // are all a device's grants come from (`~/.pu/mesh/`).
+  policyDir = path.dirname(socketPath),
 }) {
   // Windows: the pipe the daemon's transport names from this path
   // (WINAPP-003), which the daemon creates owner-only.
@@ -241,6 +250,28 @@ export async function serveDevice({
   const devices = new WeakMap();
   // Each device socket's chat level now, for the controller's broadcasts.
   const chats = new Map();
+  // Each device's workspace ledger, across its sockets and reconnects, so a
+  // launch it asks again reconciles to the one it started.
+  const ledgers = new Map();
+  // Every open device socket's grant refresh. A policy the daemon applies
+  // reaches open sockets at once (a downgrade fences in-flight work), not
+  // only at their next request.
+  const refreshers = new Set();
+  let policyChanged = null;
+  /** @type {import("node:fs").FSWatcher | null} */
+  let watcher = null;
+  try {
+    watcher = fs.watch(policyDir, (_event, name) => {
+      if (name !== "policy.json" && name !== "local.json") return;
+      clearTimeout(policyChanged ?? undefined);
+      policyChanged = setTimeout(() => {
+        for (const refresh of refreshers) refresh().catch(() => {});
+      }, 50);
+    });
+    watcher.on("error", () => {});
+  } catch {
+    // No mesh directory yet: each request still asks its grants.
+  }
   // One listener per authoritative event, whatever the number of devices.
   const broadcast = (record) => {
     if (pointGuard?.enabled()) return;
@@ -291,15 +322,20 @@ export async function serveDevice({
       management: false,
       chat: "off",
       homes: {},
+      push: false,
     };
     chats.set(ws, () => allowed.chat);
+    if (!ledgers.has(session.member_id))
+      ledgers.set(session.member_id, new Map());
     const terminal = connection({
       ws,
+      ledger: ledgers.get(session.member_id),
       identity: { clientId: session.member_id, deviceId: session.member_id },
       permission: () => allowed.permission,
       management: () => allowed.management,
       homeGrants: () => allowed.homes,
       chat: () => allowed.chat,
+      push: () => allowed.push,
       send,
       // Its machine's socket is bound to the session (`connectDaemon`).
       daemons: /** @type {any} */ (
@@ -329,6 +365,7 @@ export async function serveDevice({
       clientId: session.member_id,
       open: () => ws.readyState === WebSocket.OPEN,
     });
+    refreshers.add(refresh);
     let outstanding = 0;
     ws.on("message", async (bytes) => {
       if (outstanding >= 16) {
@@ -368,6 +405,7 @@ export async function serveDevice({
     ws.on("error", () => {});
     ws.on("close", () => {
       chats.delete(ws);
+      refreshers.delete(refresh);
       terminal.dispose();
     });
   });
@@ -402,6 +440,8 @@ export async function serveDevice({
     parked: () => waiting.size,
     shutdown: async () => {
       stopped = true;
+      watcher?.close();
+      clearTimeout(policyChanged ?? undefined);
       controller?.off("snapshot", broadcast);
       controller?.off("editor", broadcast);
       for (const socket of waiting) socket.destroy();

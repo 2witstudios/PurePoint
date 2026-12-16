@@ -1,12 +1,7 @@
 import { terminalConnection } from "./terminals.js";
 import http from "node:http";
-import https from "node:https";
 import { timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
-import { bindableHost } from "./endpoints.js";
-import { createDaemons } from "./daemon.js";
-import { unregisterPush } from "./push.js";
-export { allowedHost } from "./endpoints.js";
 import { chatAllowed, chatLevel, clientRequests } from "./client.js";
 export { chatLevel } from "./client.js";
 function authenticated(header, token) {
@@ -15,150 +10,55 @@ function authenticated(header, token) {
   const expected = Buffer.from(`Bearer ${token}`);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
+/**
+ * This computer's own desktop app reaches Point Guard chat over loopback
+ * (C47 Rev 2.8.7). Phones and other devices come through the mesh as
+ * `pu-device/1` sessions (device.js); this listener is not a device path.
+ */
+const LOOPBACK = ["127.0.0.1", "::1"];
+const loopbackPeer = (address) =>
+  ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address);
 export async function serve(
   controller,
   {
     host,
     port,
-    trust = null,
-    localAdmin = null,
-    tls = null,
+    localAdmin,
     daemons = undefined,
     terminalQueueLimit = undefined,
-    hostInfo = undefined,
-    allowPeer = undefined,
     pointGuard = undefined,
   },
 ) {
-  if (!bindableHost(host))
-    throw new Error(
-      "Bind to an explicit private-network, Tailscale or loopback IP address. Public/wildcard addresses are refused.",
-    );
-  if (Boolean(trust) === Boolean(localAdmin))
-    throw new Error(
-      "Configure exactly one remote device trust or local desktop chat principal; legacy shared-token authorization is disabled.",
-    );
   if (
-    localAdmin &&
-    (!["127.0.0.1", "::1"].includes(host) ||
-      typeof localAdmin.token !== "string" ||
-      localAdmin.token.length < 32 ||
-      !/^[A-Za-z0-9_-]{1,100}$/.test(localAdmin.clientId))
+    !LOOPBACK.includes(host) ||
+    typeof localAdmin?.token !== "string" ||
+    localAdmin.token.length < 32 ||
+    !/^[A-Za-z0-9_-]{1,100}$/.test(localAdmin.clientId)
   )
     throw new Error(
       "Local desktop chat requires loopback and a fixed private principal.",
     );
-  if (trust && !tls)
-    throw new Error(
-      "Remote device trust requires pinned TLS; plaintext authorization is refused.",
-    );
-  const principal = (header) => {
-    if (localAdmin)
-      return authenticated(header, localAdmin.token)
-        ? { clientId: localAdmin.clientId, owner: true }
-        : null;
-    return typeof header === "string" && header.startsWith("Bearer ")
-      ? trust.authorize(header.slice(7))
+  const principal = (header) =>
+    authenticated(header, localAdmin.token)
+      ? { clientId: localAdmin.clientId, owner: true }
       : null;
-  };
-  let pairingRequests = 0;
-  const handler = async (req, res) => {
-    const respond = (code, data = null) => {
-      res.writeHead(code, {
-        "Content-Type": "application/json",
-        "Cache-Control": "no-store",
-      });
-      res.end(data ? JSON.stringify(data) : "");
-    };
-    if (req.headers.origin) {
-      respond(403);
-      return;
-    }
-    if (!trust || !["/pair/enroll", "/pair/verify"].includes(req.url)) {
-      respond(404);
-      return;
-    }
-    if (req.url === "/pair/verify") {
-      if (req.method !== "GET") {
-        respond(405);
-        return;
-      }
-      const identity = principal(req.headers.authorization);
-      respond(
-        identity ? 200 : 401,
-        identity
-          ? {
-              version: 1,
-              hostId: trust.hostId,
-              ...(hostInfo
-                ? { hostKind: hostInfo.hostKind, hostLabel: hostInfo.hostLabel }
-                : {}),
-              ...identity,
-            }
-          : null,
-      );
-      return;
-    }
-    if (req.method !== "POST") {
-      respond(405);
-      return;
-    }
-    if (pairingRequests >= 16) {
-      respond(503);
-      return;
-    }
-    pairingRequests++;
-    req.setTimeout(5000, () => req.destroy());
-    try {
-      let size = 0;
-      const chunks = [];
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > 8192) {
-          respond(413);
-          req.destroy();
-          return;
-        }
-        chunks.push(chunk);
-      }
-      const body = JSON.parse(Buffer.concat(chunks).toString());
-      if (body.version !== 1) {
-        respond(400);
-        return;
-      }
-      const enrolled = await trust.enroll({
-        enrollmentToken: body.enrollmentToken,
-        name: body.name,
-      });
-      respond(200, enrolled);
-    } catch {
-      if (!res.headersSent && !res.destroyed)
-        respond(401, {
-          error:
-            "Enrollment unavailable. Create a new pairing code on the host.",
-        });
-    } finally {
-      req.setTimeout(0);
-      pairingRequests--;
-    }
-  };
-  const server = tls
-    ? https.createServer(tls, handler)
-    : http.createServer(handler);
+  const server = http.createServer((req, res) => {
+    res.writeHead(req.headers.origin ? 403 : 404, {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    });
+    res.end("");
+  });
   // Pre-authentication limits: bounded sockets and absolute header/request
   // deadlines, so unauthenticated peers cannot hold the listener.
   server.maxConnections = 64;
   server.headersTimeout = 10000;
   server.requestTimeout = 10000;
   server.keepAliveTimeout = 5000;
-  if (allowPeer)
-    // Raw TCP accept, before any TLS handshake or request parsing.
-    server.on(
-      "connection",
-      (/** @type {import("node:net").Socket} */ socket) => {
-        if (!allowPeer(socket.remoteAddress ?? "")) socket.destroy();
-      },
-    );
+  // Raw TCP accept: only this computer.
+  server.on("connection", (/** @type {import("node:net").Socket} */ socket) => {
+    if (!loopbackPeer(socket.remoteAddress ?? "")) socket.destroy();
+  });
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: 1024 * 1024,
@@ -176,13 +76,6 @@ export async function serve(
         const clientId = req.headers["x-pointguard-client-id"];
         if (clientId !== identity.clientId) code = 403;
         else if (wss.clients.size >= 32) code = 503;
-        else if (
-          identity.deviceId &&
-          [...wss.clients].filter(
-            (ws) => identities.get(ws)?.deviceId === identity.deviceId,
-          ).length >= 4
-        )
-          code = 503;
         else code = 101;
       }
     }
@@ -247,7 +140,6 @@ export async function serve(
       queueLimit: terminalQueueLimit,
     });
     terminals.set(ws, terminal);
-    if (trust) terminal.notify();
     const handle = clientRequests({
       controller,
       pointGuard,
@@ -282,7 +174,7 @@ export async function serve(
         id = typeof r.id === "string" ? r.id : "";
         const current = principal(identities.get(ws)?.credential);
         if (!current) {
-          ws.close(4001, "Device trust revoked; re-pair deliberately");
+          ws.close(4001, "This desktop's chat token changed; reconnect");
           return;
         }
         if (r.clientId !== identities.get(ws).clientId)
@@ -310,32 +202,12 @@ export async function serve(
       clearInterval(heartbeat);
     });
   });
-  const revoked = (deviceId) => {
-    // A revoked phone stops getting pushes on every machine (PUSH-4.2).
-    unregisterPush(deviceId, { daemons: daemons ?? createDaemons() }).catch(
-      () => {},
-    );
-    for (const ws of wss.clients)
-      if (identities.get(ws)?.deviceId === deviceId) {
-        terminals.get(ws)?.dispose();
-        ws.close(4001, "Device trust revoked; re-pair deliberately");
-      }
-  };
-  const permissions = (deviceId) => {
-    for (const ws of wss.clients)
-      if (identities.get(ws)?.deviceId === deviceId)
-        terminals.get(ws)?.changed();
-  };
-  trust?.on("permissions", permissions);
-  trust?.on("revoked", revoked);
   try {
     await new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(port, host, () => resolve(null));
     });
   } catch (error) {
-    trust?.off("permissions", permissions);
-    trust?.off("revoked", revoked);
     controller.off("snapshot", snapshot);
     controller.off("editor", editor);
     throw error;
@@ -343,8 +215,6 @@ export async function serve(
   return {
     address: () => server.address(),
     shutdown: async () => {
-      trust?.off("permissions", permissions);
-      trust?.off("revoked", revoked);
       controller.off("snapshot", snapshot);
       controller.off("editor", editor);
       for (const ws of wss.clients) {

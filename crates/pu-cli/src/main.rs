@@ -403,7 +403,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
     },
-    /// Pair phones directly with this Linux or Windows host and manage them
+    /// Run Point Guard on this Linux or Windows host so mesh devices get its chat
     Phone {
         #[command(subcommand)]
         action: commands::phone::PhoneAction,

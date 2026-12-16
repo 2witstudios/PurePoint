@@ -1615,7 +1615,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     }
     let status = a.send(json!({"type": "mesh_status"})).await;
     assert_eq!(status["devices"]["offered"], true, "{status}");
-    let (_dir, _root, agent, _project) = project_with_agent(&a).await;
+    let (_dir, root, agent, _project) = project_with_agent(&a).await;
 
     // Ruling 33: A's SubscribeMesh lists its device sessions, none yet.
     let mut watching = Machine::connect(&a.socket).await;
@@ -1785,6 +1785,44 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
             .contains("isn't running on this computer"),
         "{chat}"
     );
+    // C49 step 6, browsers: View watches a tab (`browser_attach`), so the
+    // attach reaches A bound to the session (no such tab there), but View
+    // never drives one: the bridge refuses before A.
+    ws.send(&request(
+        "b1",
+        "browser.open",
+        json!({"machine": "local", "projectId": root, "tabId": "c49-no-tab"}),
+    ))
+    .await;
+    let watched = ws.receipt("b1").await;
+    assert!(
+        !watched["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Browsers need"),
+        "{watched}"
+    );
+    until("A answers the device's browser attach", || {
+        a.audit().lines().any(|line| {
+            line.contains(&format!("peer={member}")) && line.contains("op=browser_attach")
+        })
+    })
+    .await;
+    ws.send(&request(
+        "b2",
+        "browser.navigate",
+        json!({"streamId": "c49", "url": "https://example.com"}),
+    ))
+    .await;
+    let drive = ws.receipt("b2").await;
+    assert_eq!(drive["ok"], false, "{drive}");
+    assert!(
+        drive["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("view-only"),
+        "{drive}"
+    );
 
     // Control: the same keys go through.
     grant(&h, &member, &a_id, &["--preset", "control"]).await;
@@ -1823,6 +1861,46 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // C49 step 6, push: Control holds no `push_register`, so the bridge
+    // refuses a registration before A; Manage's reaches A as this device's.
+    let registration = json!({"device": {
+        "label": "c49 phone",
+        "relay": "https://push.example.dev",
+        "ticket": "pt1.c49",
+        "preview_key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "previews": false,
+        "kinds": {"question": true, "permission": true, "finished": false, "error": false},
+    }});
+    ws.send(&request("u1", "push.register", registration.clone()))
+        .await;
+    let refused = ws.receipt("u1").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Push permission required"),
+        "{refused}"
+    );
+    grant(&h, &member, &a_id, &["--preset", "manage"]).await;
+    sync_policy(&h, &a).await;
+    ws.send(&request("u2", "push.register", registration)).await;
+    let registered = ws.receipt("u2").await;
+    assert_eq!(registered["ok"], true, "{registered}");
+    assert_eq!(
+        registered["data"]["device_id"],
+        format!("phone-{member}"),
+        "{registered}"
+    );
+    until("A registers the device's push", || {
+        a.audit().lines().any(|line| {
+            line.contains(&format!("peer={member}"))
+                && line.contains("op=push_register")
+                && line.contains("outcome=ok")
+        })
+    })
+    .await;
+
     let refusals = a
         .audit()
         .lines()

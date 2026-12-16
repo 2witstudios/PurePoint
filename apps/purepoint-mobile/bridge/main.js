@@ -16,9 +16,7 @@ async function main() {
     await runManaged();
     return;
   }
-  // Explicit loopback-only developer fixture; never falls back from managed startup.
-  if (process.env.PI_MOBILE_HOST && process.env.PI_MOBILE_HOST !== "127.0.0.1")
-    throw new Error("Fixtures require loopback.");
+  // Loopback-only developer fixture; never falls back from managed startup.
   const token = await ensureToken(process.env.PI_MOBILE_TOKEN_FILE);
   const rpc = new Rpc(
     process.execPath,

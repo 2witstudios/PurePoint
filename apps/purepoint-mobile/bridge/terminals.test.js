@@ -1,16 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
-import { EventEmitter, once } from "node:events";
+import { once } from "node:events";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import WebSocket from "ws";
 import { createDaemons } from "./daemon.js";
 import { terminalConnection } from "./terminals.js";
-import { serve } from "./network.js";
-import { openTrustStore } from "./trust.js";
+import {
+  CONTROL,
+  MEMBER,
+  VIEW,
+  bridge,
+  deviceSocket,
+  tempDir,
+} from "./device-fixture.test-helper.js";
 import { daemonEndpoint } from "./pipe-name.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 
@@ -652,40 +657,27 @@ test("incremental UTF-8 preserves split bytes and resync discards old partial se
   );
 });
 
-// Real TLS/WebSocket + Unix socket boundary, including durable trust changes.
-test("authenticated WebSocket fences inventory/input on immediate trust downgrade and revocation", async (t) => {
+// A real mesh device session (WebSocket down the daemon's hand-off socket,
+// grants asked with check_grant) + the Unix socket boundary, with grant changes.
+test("a device session fences inventory/input on a grant downgrade and ends on revocation", async (t) => {
   const f = await fixture(t);
-  const trust = await openTrustStore({ directory: path.join(f.home, "trust") });
-  t.after(() => trust.close());
-  const controller = new EventEmitter();
-  controller.request = async () => ({});
-  const server = await serve(controller, {
-    host: "127.0.0.1",
-    port: 0,
-    trust,
-    tls: trust.tls,
-    daemons: f.daemons,
-    terminalQueueLimit: 20000,
+  // Off and no management: the device holds no grant yet.
+  const grants = [];
+  const device = await bridge(tempDir(), {
+    grants,
+    // Terminals reach this test's daemon; grants come from the device's.
+    connection: (options) =>
+      terminalConnection({
+        ...options,
+        daemons: f.daemons,
+        queueLimit: 20000,
+      }),
   });
-  t.after(server.shutdown);
-  const url = `wss://127.0.0.1:${server.address().port}/v1`;
-  const enrolled = await trust.enroll({
-    name: "Phone",
-    enrollmentToken: JSON.parse(
-      trust.createEnrollment({ endpoint: url }).payload,
-    ).enrollmentToken,
-  });
+  t.after(device.close);
   const open = async () => {
-    const ws = new WebSocket(url, {
-      rejectUnauthorized: false,
-      headers: {
-        Authorization: `Bearer ${enrolled.credential}`,
-        "X-PointGuard-Client-ID": enrolled.clientId,
-      },
-    });
+    const { ws } = await deviceSocket(device.handoff);
     const messages = [];
     ws.on("message", (b) => messages.push(JSON.parse(b.toString())));
-    await once(ws, "open");
     let next = 0;
     return {
       ws,
@@ -697,7 +689,7 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
             version: 1,
             id,
             op,
-            clientId: enrolled.clientId,
+            clientId: MEMBER,
             ...fields,
           }),
         );
@@ -708,8 +700,6 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
       },
     };
   };
-  await trust.setWorkspaceManagement(enrolled.deviceId, false);
-  await trust.setTerminals(enrolled.deviceId, "off");
   const a = await open(),
     b = await open();
   t.after(() => {
@@ -723,7 +713,7 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
   );
   assert.equal((await a.request("agents")).ok, false);
   assert.equal(f.requests.length, 0);
-  await trust.setTerminals(enrolled.deviceId, "control");
+  grants.push(...CONTROL);
   const opened = (
     await a.request("terminal.open", { machine: "local", agentId: "ag-one" })
   ).data;
@@ -766,15 +756,9 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
     text: "Hello",
   });
   await until(() => f.inputs.length === 1);
-  const changed = trust.setTerminals(enrolled.deviceId, "view");
-  assert.equal(
-    trust.authorize(enrolled.credential).terminals,
-    "view",
-    "fence exists before disk completion",
-  );
-  await changed;
-  assert.equal((await pending).ok, false);
-  await until(() => f.inputs[0].socket.destroyed);
+  // View: the grants change, and the device's next request asks them again,
+  // which fences the input still in flight.
+  grants.splice(0, grants.length, ...VIEW);
   assert.equal(
     (
       await a.request("terminal.keys", {
@@ -784,19 +768,23 @@ test("authenticated WebSocket fences inventory/input on immediate trust downgrad
     ).ok,
     false,
   );
-  await trust.setTerminals(enrolled.deviceId, "off");
+  assert.equal((await pending).ok, false);
+  await until(() => f.inputs[0].socket.destroyed);
+  grants.length = 0;
+  assert.equal((await a.request("permissions")).data.terminals, "off");
   await until(() =>
     a.messages.some(
       (r) => r.type === "terminal.closed" && r.streamId === opened.streamId,
     ),
   );
-  const close = once(a.ws, "close");
-  const revoke = trust.revokeDevice(enrolled.deviceId);
-  assert.equal(trust.authorize(enrolled.credential), null);
-  await revoke;
-  assert.equal((await close)[0], 4001);
-  // Windows cannot remove a held lock file: release it before the fixture cleanup.
-  await trust.close();
+  // Revoked: the daemon ends the session, and with it every socket and the
+  // terminals still attached over them.
+  const bAttach = f.attached[1].socket;
+  assert.equal(bAttach.destroyed, false);
+  const closed = Promise.all([once(a.ws, "close"), once(b.ws, "close")]);
+  device.revoke();
+  await closed;
+  await until(() => bAttach.destroyed);
 });
 
 test("isolated output bursts recover repeatedly after stable drained progress and own close is idempotent", async (t) => {

@@ -40,7 +40,6 @@ test(
         {
           env: {
             HOME: home,
-            PI_MOBILE_LAN: "off",
             PATH: "/no-external-tools",
             POINT_GUARD_STATE_DIR: state,
             POINT_GUARD_LOCK_HELPER_PATH:
@@ -90,7 +89,6 @@ test(
         {
           env: {
             HOME: home,
-            PI_MOBILE_LAN: "off",
             PATH: "/no-external-tools",
             POINT_GUARD_STATE_DIR: state,
             POINT_GUARD_LOCK_HELPER_PATH:
@@ -138,7 +136,6 @@ test(
         {
           env: {
             HOME: folder,
-            PI_MOBILE_LAN: "off",
             PATH: "/no-external-tools",
             POINT_GUARD_STATE_DIR: state,
             POINT_GUARD_LOCK_HELPER_PATH:

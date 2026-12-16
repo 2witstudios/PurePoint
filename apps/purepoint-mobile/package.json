@@ -8,7 +8,6 @@
   "scripts": {
     "start": "node bridge/main.js",
     "fixture": "node bridge/main.js --fixture",
-    "pair": "node bridge/pair.js",
     "test": "node --import ./verification/test-lock-helper.mjs --test --test-timeout=180000 bridge/*.test.js",
     "check": "tsc --noEmit",
     "package:runtime": "python3 runtime/package-runtime.py",
@@ -16,7 +15,6 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.0",
-    "qrcode": "1.5.4",
     "ws": "8.23.0"
   },
   "devDependencies": {

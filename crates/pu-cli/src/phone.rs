@@ -1,5 +1,6 @@
-//! Headless Point Guard phone host (`pu phone`): where the bridge lives, how
-//! the owner reaches its admin socket, the systemd unit, and the terminal QR.
+//! Headless Point Guard host (`pu phone`): where the bridge lives, how the
+//! owner reaches its admin socket, the systemd unit, and the terminal QR that
+//! `pu mesh device invite` shows.
 //!
 //! Zero-trust stance: the CLI verifies the admin socket's directory and file
 //! ownership and modes before sending the owner token, never reads a token
@@ -33,7 +34,6 @@ pub const PU_VERSION: &str = match option_env!("PU_RELEASE_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
-pub const DEFAULT_PORT: u16 = 8787;
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RESPONSE: usize = 1024 * 1024;
 /// The payload layout this `pu` runs (`runtime-manifest.json` `layout`).
@@ -423,7 +423,6 @@ pub const UNSET_ENVIRONMENT: &[&str] = &[
     "NODE_OPTIONS",
     "NODE_PATH",
     "NODE_EXTRA_CA_CERTS",
-    "PI_MOBILE_HOST",
     "PI_MOBILE_CWD",
     "PI_MOBILE_SESSION",
     "PI_MOBILE_TOKEN_FILE",
@@ -433,7 +432,6 @@ pub const UNSET_ENVIRONMENT: &[&str] = &[
     "POINT_GUARD_APP_LIFETIME",
     "POINT_GUARD_CLIENT_ID",
     "POINT_GUARD_INSTANCE_ID",
-    "POINT_GUARD_PHONE",
     "PU_AGENT_ID",
     "PU_PROJECT_ROOT",
     "PU_ENGINE_PATH",
@@ -447,7 +445,6 @@ pub struct UnitPaths<'a> {
     pub state: &'a Path,
     pub home: &'a Path,
     pub pu: &'a Path,
-    pub port: u16,
 }
 
 /// The explicit environment the bridge runs with (unit and `pu phone run`).
@@ -471,7 +468,6 @@ pub fn bridge_environment(p: &UnitPaths) -> Vec<(String, String)> {
             p.payload.join("bin/point-guard-lock").display().to_string(),
         ),
         ("POINT_GUARD_SUPERVISOR".into(), "systemd".into()),
-        ("PI_MOBILE_PORT".into(), p.port.to_string()),
     ]
 }
 
@@ -702,54 +698,6 @@ pub fn render_qr(payload: &str) -> Result<(String, usize), CliError> {
     Ok((out, size))
 }
 
-/// Resolve a device by exact name or unique id prefix among active devices.
-pub fn resolve_device<'a>(devices: &'a [Value], query: &str) -> Result<&'a Value, CliError> {
-    let active: Vec<&Value> = devices
-        .iter()
-        .filter(|d| d["revokedAt"].is_null())
-        .collect();
-    let by_name: Vec<&Value> = active
-        .iter()
-        .copied()
-        .filter(|d| d["name"].as_str() == Some(query))
-        .collect();
-    let matches = if by_name.is_empty() {
-        active
-            .into_iter()
-            .filter(|d| {
-                query.len() >= 4
-                    && d["deviceId"]
-                        .as_str()
-                        .is_some_and(|id| id.starts_with(&query.to_ascii_lowercase()))
-            })
-            .collect()
-    } else {
-        by_name
-    };
-    match matches.as_slice() {
-        [one] => Ok(one),
-        [] => Err(CliError::Other(format!(
-            "no paired device named {query:?} (or id prefix of at least 4 characters); see `pu phone devices`"
-        ))),
-        _ => Err(CliError::Other(format!(
-            "{query:?} matches several devices; use a longer id prefix"
-        ))),
-    }
-}
-
-/// Point Guard chat access implied by a device's grants: chat can run `pu`, so
-/// sending needs the broadest grant.
-pub fn chat_level(device: &Value) -> &'static str {
-    match (
-        device["terminals"].as_str().unwrap_or("off"),
-        device["workspaceManagement"].as_bool().unwrap_or(false),
-    ) {
-        ("control", true) => "send",
-        ("view" | "control", _) => "read",
-        _ => "none",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,7 +772,6 @@ mod tests {
             state: &home.join(".local/state/purepoint/point-guard"),
             home,
             pu: &home.join(".pu/bin/pu"),
-            port: 8787,
         })
     }
 
@@ -868,7 +815,10 @@ mod tests {
             "Environment=\"POINT_GUARD_LOCK_HELPER_PATH=/home/a b/.pu/pointguard/1.2.3/bin/point-guard-lock\"\n"
         ));
         assert!(unit.contains("Wants=pu-engine.service\n"));
-        assert!(!unit.contains("PI_MOBILE_HOST="));
+        assert!(
+            !unit.contains("Environment=\"PI_MOBILE_"),
+            "no listener settings: {unit}"
+        );
     }
 
     // POSIX paths and systemd units: Linux-only (Windows: phone_windows.rs).
@@ -983,36 +933,6 @@ mod tests {
             lines[0]
                 .trim_start_matches("\x1b[30;107m")
                 .starts_with("    ")
-        );
-    }
-
-    #[test]
-    fn given_devices_should_resolve_by_name_or_unique_prefix_among_active() {
-        let devices = vec![
-            json!({"deviceId": "aaaa1111-0000-4000-8000-000000000000", "name": "iPhone"}),
-            json!({"deviceId": "aaaa2222-0000-4000-8000-000000000000", "name": "iPad"}),
-            json!({"deviceId": "bbbb3333-0000-4000-8000-000000000000", "name": "Old", "revokedAt": 1}),
-        ];
-        assert_eq!(resolve_device(&devices, "iPad").unwrap()["name"], "iPad");
-        assert_eq!(resolve_device(&devices, "AAAA1").unwrap()["name"], "iPhone");
-        assert!(resolve_device(&devices, "aaaa").is_err(), "ambiguous");
-        assert!(resolve_device(&devices, "aaa").is_err(), "prefix too short");
-        assert!(resolve_device(&devices, "Old").is_err(), "revoked");
-        assert!(resolve_device(&devices, "bbbb").is_err(), "revoked prefix");
-    }
-
-    #[test]
-    fn given_grants_should_derive_chat_level() {
-        assert_eq!(chat_level(&json!({})), "none");
-        assert_eq!(chat_level(&json!({"terminals": "view"})), "read");
-        assert_eq!(chat_level(&json!({"terminals": "control"})), "read");
-        assert_eq!(
-            chat_level(&json!({"terminals": "control", "workspaceManagement": true})),
-            "send"
-        );
-        assert_eq!(
-            chat_level(&json!({"terminals": "off", "workspaceManagement": true})),
-            "none"
         );
     }
 

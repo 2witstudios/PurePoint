@@ -1,15 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
-import { EventEmitter, once } from "node:events";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import WebSocket from "ws";
 import { createDaemons } from "./daemon.js";
 import { terminalConnection } from "./terminals.js";
-import { serve } from "./network.js";
-import { openTrustStore } from "./trust.js";
+import {
+  CONTROL,
+  MEMBER,
+  VIEW,
+  bridge,
+  deviceSocket,
+  tempDir,
+} from "./device-fixture.test-helper.js";
 import { daemonEndpoint } from "./pipe-name.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 import {
@@ -749,58 +753,37 @@ test("the agent list marks chat agents so the phone opens them as conversations"
     );
 });
 
-test("end to end over the paired WebSocket: every op under Full, Terminals only, View only and No access", async (t) => {
+test("end to end over a mesh device session: every op under Full, Terminals only, View only and No access", async (t) => {
   const f = await fixture(t);
-  const trust = await openTrustStore({ directory: path.join(f.home, "trust") });
-  t.after(() => trust.close());
-  const controller = new EventEmitter();
-  controller.request = async () => ({});
-  const server = await serve(controller, {
-    host: "127.0.0.1",
-    port: 0,
-    trust,
-    tls: trust.tls,
-    daemons: f.daemons,
+  const live = [];
+  const device = await bridge(tempDir(), {
+    grants: live,
+    // Conversations reach this test's daemons; grants come from the device's.
+    connection: (options) =>
+      terminalConnection({ ...options, daemons: f.daemons }),
   });
-  t.after(server.shutdown);
-  const url = `wss://127.0.0.1:${server.address().port}/v1`;
-  const device = await trust.enroll({
-    name: "Phone",
-    enrollmentToken: JSON.parse(
-      trust.createEnrollment({ endpoint: url }).payload,
-    ).enrollmentToken,
-  });
-  const ws = new WebSocket(url, {
-    rejectUnauthorized: false,
-    headers: {
-      Authorization: `Bearer ${device.credential}`,
-      "X-PointGuard-Client-ID": device.clientId,
-    },
-  });
+  t.after(device.close);
+  const { ws } = await deviceSocket(device.handoff);
   t.after(() => ws.terminate());
   const messages = [];
   ws.on("message", (b) => messages.push(JSON.parse(b.toString())));
-  await once(ws, "open");
   let next = 0;
   const request = async (fields) => {
     const id = String(++next);
-    ws.send(
-      JSON.stringify({ version: 1, id, clientId: device.clientId, ...fields }),
-    );
+    ws.send(JSON.stringify({ version: 1, id, clientId: MEMBER, ...fields }));
     await until(() =>
       messages.some((r) => r.type === "receipt" && r.id === id),
     );
     return messages.find((r) => r.type === "receipt" && r.id === id);
   };
   const grants = [
-    ["Full", "control", true, "act"],
-    ["Terminals only", "control", false, "act"],
-    ["View only", "view", false, "read"],
-    ["No access", "off", false, "off"],
+    ["Full", [...CONTROL, "create_worktree"], "act"],
+    ["Terminals only", CONTROL, "act"],
+    ["View only", VIEW, "read"],
+    ["No access", [], "off"],
   ];
-  for (const [name, terminals, management, access] of grants) {
-    await trust.setTerminals(device.deviceId, terminals);
-    await trust.setWorkspaceManagement(device.deviceId, management);
+  for (const [name, granted, access] of grants) {
+    live.splice(0, live.length, ...granted);
     assert.equal(
       (await request({ op: "permissions" })).data.conversations,
       access,
@@ -820,7 +803,7 @@ test("end to end over the paired WebSocket: every op under Full, Terminals only,
     }
   }
   // Daemon refusals reach the phone unchanged, code included.
-  await trust.setTerminals(device.deviceId, "control");
+  live.splice(0, live.length, ...CONTROL);
   f.local.state.legacy = true;
   const refused = await request(sample("conversation_compact"));
   assert.equal(refused.ok, false);
@@ -835,7 +818,6 @@ test("end to end over the paired WebSocket: every op under Full, Terminals only,
     conversationActOperations.length + conversationReadOperations.length,
     conversationOperations.length,
   );
-  await trust.close();
 });
 
 const MiB = 1024 * 1024;

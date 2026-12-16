@@ -6,12 +6,17 @@ import { EventEmitter, once } from "node:events";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import WebSocket from "ws";
 import { createDaemons } from "./daemon.js";
 import { workspaceConnection, projectMetadata } from "./workspace.js";
 import { terminalConnection } from "./terminals.js";
-import { openTrustStore } from "./trust.js";
-import { serve } from "./network.js";
+import {
+  CONTROL,
+  MEMBER,
+  VIEW,
+  bridge,
+  deviceSocket,
+  tempDir,
+} from "./device-fixture.test-helper.js";
 import { daemonEndpoint } from "./pipe-name.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 
@@ -1742,48 +1747,31 @@ test("spawn instructions are optional; blank launches bare and plan mode needs i
   assert.match(f.requests.at(-1).prompt, /\S/);
 });
 
-test("real authenticated TLS WS old grants deny management, off leaks no fleet, downgrade events fence and reconnect reconciles", async (t) => {
-  const f = await fixture(t),
-    directory = path.join(f.home, "trust");
-  const trust = await openTrustStore({ directory });
-  t.after(() => trust.close());
+test("a mesh device session without create_worktree is denied management, off leaks no fleet and downgrades fence", async (t) => {
+  const f = await fixture(t);
   const controller = new EventEmitter();
-  controller.request = async () => ({ chatReady: true });
-  const server = await serve(controller, {
-    host: "127.0.0.1",
-    port: 0,
-    trust,
-    tls: trust.tls,
-    daemons: f.daemons,
+  /** @type {any} */ (controller).request = async () => ({ chatReady: true });
+  // Off, no management: only Point Guard, which follows them.
+  const grants = ["point_guard"];
+  const set = (...granted) =>
+    grants.splice(0, grants.length, "point_guard", ...granted);
+  const device = await bridge(tempDir(), {
+    grants,
+    controller,
+    // Workspaces reach this test's daemon; grants come from the device's.
+    connection: (options) =>
+      terminalConnection({ ...options, daemons: f.daemons }),
   });
-  t.after(() => server.shutdown());
-  const url = `wss://127.0.0.1:${server.address().port}/v1`;
-  const phone = await trust.enroll({
-    enrollmentToken: JSON.parse(
-      trust.createEnrollment({ endpoint: url }).payload,
-    ).enrollmentToken,
-    name: "Phone",
-  });
-  await trust.setWorkspaceManagement(phone.deviceId, false);
-  await trust.setTerminals(phone.deviceId, "off");
+  t.after(device.close);
   let sequence = 0;
   const connect = async () => {
-    const ws = new WebSocket(url, {
-      rejectUnauthorized: false,
-      headers: {
-        Authorization: `Bearer ${phone.credential}`,
-        "X-PointGuard-Client-ID": phone.clientId,
-      },
-    });
+    const { ws } = await deviceSocket(device.handoff);
     const messages = [];
     ws.on("message", (b) => messages.push(JSON.parse(b.toString())));
-    await once(ws, "open");
     t.after(() => ws.terminate());
     const request = async (fields) => {
       const id = `transport-${++sequence}`;
-      ws.send(
-        JSON.stringify({ version: 1, clientId: phone.clientId, id, ...fields }),
-      );
+      ws.send(JSON.stringify({ version: 1, clientId: MEMBER, id, ...fields }));
       await until(() =>
         messages.some((m) => m.type === "receipt" && m.id === id),
       );
@@ -1791,12 +1779,15 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
     };
     return { ws, messages, request };
   };
-  let c = await connect();
+  const c = await connect();
   assert.equal((await c.request({ op: "agents" })).ok, false);
   assert.equal(f.requests.length, 0);
-  await trust.setTerminals(phone.deviceId, "control");
-  assert.equal(trust.authorize(phone.credential).workspaceManagement, false);
+  set(...CONTROL);
   assert.equal((await c.request(form())).ok, false);
+  assert.equal(
+    (await c.request({ op: "permissions" })).data.workspaceManagement,
+    false,
+  );
   assert.equal(
     f.requests.some((r) => r.type === "spawn"),
     false,
@@ -1809,14 +1800,13 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
     worktreeId: "wt-one",
     confirm: true,
   };
-  await trust.setWorkspaceManagement(phone.deviceId, true);
-  await trust.setTerminals(phone.deviceId, "view");
+  set(...VIEW, "create_worktree");
   assert.equal((await c.request(removeWorktree)).ok, false);
   assert.equal(
     f.requests.some((r) => r.type.startsWith("delete_worktree")),
     false,
   );
-  await trust.setTerminals(phone.deviceId, "control");
+  set(...CONTROL, "create_worktree");
   assert.equal((await c.request(removeWorktree)).data.state, "succeeded");
   assert.deepEqual(
     f.requests.filter((r) => r.type.startsWith("delete_worktree")),
@@ -1830,11 +1820,11 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
   );
   const launched = await c.request(form());
   assert.equal(launched.data.state, "succeeded");
-  c.ws.terminate();
-  c = await connect();
+  // The same operation asked again reconciles to the one launch (across a
+  // reconnect too: the test after this one).
   assert.equal((await c.request(form())).data.state, "succeeded");
   assert.equal(f.agents.length, 1);
-  await trust.setWorkspaceManagement(phone.deviceId, false);
+  set(...CONTROL);
   assert.equal(
     (
       await c.request({
@@ -1848,25 +1838,50 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
     (await c.request(form({ operationId: "denied-002" }))).ok,
     false,
   );
-  await trust.setWorkspaceManagement(phone.deviceId, true);
+  set(...CONTROL, "create_worktree");
   f.hold(true);
   const held = c.request(form({ operationId: "held-00001" }));
   await until(() => f.requests.filter((r) => r.type === "spawn").length === 2);
-  await trust.setWorkspaceManagement(phone.deviceId, false);
+  set(...CONTROL);
+  // A device's grants are asked again at its next request, which fences the
+  // launch still in flight.
+  assert.equal(
+    (await c.request({ op: "permissions" })).data.workspaceManagement,
+    false,
+  );
   const heldReceipt = await held;
   assert.equal(heldReceipt.data.state, "uncertain");
   assert.equal(heldReceipt.data.detail, undefined);
   f.release();
   assert.equal(f.agents.length, 2);
-  await trust.setWorkspaceManagement(phone.deviceId, true);
+  set(...CONTROL, "create_worktree");
   assert.equal(
     (await c.request(form({ operationId: "held-00001" }))).data.state,
     "uncertain",
   );
   assert.equal(f.requests.filter((r) => r.type === "spawn").length, 2);
   assert.equal((await c.request({ op: "sync" })).data.chatReady, true);
-  // Windows cannot remove a held lock file: release it before the fixture cleanup.
-  await trust.close();
+});
+
+test("a mesh device that reconnects and asks its launch again reconciles to the one launch", async (t) => {
+  const f = await fixture(t);
+  const device = await bridge(tempDir(), {
+    grants: [...CONTROL, "create_worktree"],
+    connection: (options) =>
+      terminalConnection({ ...options, daemons: f.daemons }),
+  });
+  t.after(device.close);
+  const connect = async () => {
+    const { ws, request } = await deviceSocket(device.handoff);
+    t.after(() => ws.terminate());
+    return { ws, request: (fields) => request(fields.op, fields) };
+  };
+  let c = await connect();
+  assert.equal((await c.request(form())).data.state, "succeeded");
+  c.ws.terminate();
+  c = await connect();
+  assert.equal((await c.request(form())).data.state, "succeeded");
+  assert.equal(f.agents.length, 1);
 });
 
 test("opaque bounded config keys preserve dotted, spaced and Unicode agent types in catalog, presets and fixed launches", async (t) => {

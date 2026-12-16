@@ -60,7 +60,7 @@ class RoutingTests(unittest.TestCase):
             (["apps/purepoint-mobile/support/pu/SKILL.md"], ("macos", "mobile", "packaging")),
             (["apps/purepoint-mobile/PurePoint/ChatModel.swift"], ("mobile", "mobile_swift")),
             (["apps/purepoint-mobile/PurePointTests/ChatTests.swift"], ("mobile", "mobile_swift")),
-            (["apps/purepoint-mobile/verification/check-trust.py"], ("mobile", "mobile_swift")),
+            (["apps/purepoint-mobile/verification/check-machines.sh"], ("mobile", "mobile_swift")),
             (["apps/purepoint-mobile/PurePoint.xcodeproj/project.pbxproj"], ("mobile", "mobile_swift", "packaging")),
             (["apps/purepoint-mobile/README.md"], ("mobile",)),
             (["apps/purepoint-macos/App.swift"], ("macos",)),

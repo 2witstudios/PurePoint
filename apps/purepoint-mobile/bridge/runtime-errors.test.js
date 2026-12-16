@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import { startupFailure } from "./runtime-errors.js";
 test("given startup failure classes should give safe actionable attributed recovery", () => {
   for (const [stage, message, code] of [
-    ["trust", "expired secret", "identity_expired"],
-    ["trust", "mismatched secret", "identity_corrupt"],
     ["runtime", "secret", "missing_runtime"],
     ["cwd", "secret", "invalid_cwd"],
     ["capabilities", "secret", "local_capability_state"],

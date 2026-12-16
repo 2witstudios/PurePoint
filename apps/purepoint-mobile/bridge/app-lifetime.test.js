@@ -8,7 +8,6 @@ import path from "node:path";
 import os from "node:os";
 import { watchAppLifetime } from "./app-lifetime.js";
 import { openRuntimeState } from "./runtime-state.js";
-import { openTrustStore } from "./trust.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 // Skipped on Windows: POSIX signals and /usr/bin/true (Unix only); the rest run there with the lock helper.
 const posixOnly = {
@@ -79,12 +78,12 @@ test("app channel EOF or error signals loss once; disposing suppresses shutdown"
 });
 
 test(
-  "app owner crash releases live runtime and trust locks while preserving identity",
+  "app owner crash releases the live runtime lock while preserving its state",
   posixOnly,
   async () => {
     const home = await privateTemp("pointguard-app-crash-");
     const stateDir = path.join(home, "state");
-    let owner, runtimePid, replacement, trust;
+    let owner, runtimePid, replacement;
     let runtimeExited = false;
     try {
       const runtimeURL = new URL("./runtime.js", import.meta.url).href;
@@ -98,7 +97,7 @@ test(
           `
       import {spawn} from "node:child_process";
       const child = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(`import {runManaged} from ${JSON.stringify(runtimeURL)}; await runManaged();`)}], {
-        env: {...process.env, PI_MOBILE_LAN:"off", POINT_GUARD_APP_LIFETIME:"stdin"},
+        env: {...process.env, POINT_GUARD_APP_LIFETIME:"stdin"},
         stdio:["pipe","ignore","ignore"]
       });
       process.send({pid:child.pid});
@@ -108,7 +107,6 @@ test(
         {
           env: {
             ...process.env,
-            PI_MOBILE_LAN: "off",
             HOME: home,
             USERPROFILE: home, // Windows os.homedir()
             POINT_GUARD_STATE_DIR: stateDir,
@@ -131,10 +129,6 @@ test(
       assert.equal(ready.pid, runtimePid);
       await assert.rejects(openRuntimeState(stateDir), { code: "lock_busy" });
       const durable = await readFile(path.join(stateDir, "runtime.json"));
-      const identity = await readFile(path.join(stateDir, "trust/trust.json"));
-      const certificate = await readFile(
-        path.join(stateDir, "trust/identity-cert.pem"),
-      );
       const exited = once(owner, "exit");
       owner.kill("SIGKILL");
       await exited;
@@ -154,16 +148,6 @@ test(
       await assert.rejects(readFile(descriptorFile), { code: "ENOENT" });
       replacement = await openRuntimeState(stateDir);
       assert.equal(replacement.value.desktopClientId, ready.desktopClientId);
-      trust = await openTrustStore({ directory: path.join(stateDir, "trust") });
-      assert.equal(trust.hostId, ready.hostId);
-      assert.deepEqual(
-        await readFile(path.join(stateDir, "trust/trust.json")),
-        identity,
-      );
-      assert.deepEqual(
-        await readFile(path.join(stateDir, "trust/identity-cert.pem")),
-        certificate,
-      );
       assert.deepEqual(
         await readFile(path.join(stateDir, "runtime.json")),
         durable,
@@ -179,7 +163,6 @@ test(
           process.kill(runtimePid, "SIGTERM");
         } catch {}
       }
-      await trust?.close();
       await replacement?.close();
       await rm(home, { recursive: true, force: true });
     }
@@ -202,7 +185,6 @@ test(
         {
           env: {
             ...process.env,
-            PI_MOBILE_LAN: "off",
             HOME: home,
             USERPROFILE: home, // Windows os.homedir()
             POINT_GUARD_STATE_DIR: stateDir,
@@ -248,7 +230,6 @@ test("owner EOF during managed startup leaves locks available for a new launch",
       {
         env: {
           ...process.env,
-          PI_MOBILE_LAN: "off",
           HOME: home,
           USERPROFILE: home, // Windows os.homedir()
           POINT_GUARD_STATE_DIR: stateDir,

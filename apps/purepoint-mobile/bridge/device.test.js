@@ -1,262 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import WebSocket from "ws";
 import { connectDaemon, daemonRequest } from "./daemon.js";
 import { EventEmitter } from "node:events";
 import { deviceGrants, parseSessionLine, serveDevice } from "./device.js";
-import { daemonEndpoint } from "./pipe-name.js";
-
-const SESSION = "0123456789abcdef0123456789abcdef";
-const AGENT = "ag-one";
-const HOME = "/home/someone";
-const VIEW = ["attach", "health", "inventory"];
-const CONTROL = [...VIEW, "input", "resize", "claim_size"];
-const sessionLine = (overrides = {}) =>
-  JSON.stringify({
-    type: "device_session",
-    session: SESSION,
-    member_id: "d-phone",
-    mesh_id: "x-mesh",
-    computer: "m-this",
-    cert_serial: "01",
-    policy_version: 7,
-    address: "10.0.0.2:4433",
-    ...overrides,
-  }) + "\n";
-
-/** A short private directory: Unix socket paths must stay short. */
-function tempDir() {
-  return fs.mkdtempSync(
-    path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "pu-dev-"),
-  );
-}
-
-/** A signed policy as the daemon answers it (the device checks it, C19). */
-const ENVELOPE = Object.freeze({
-  format: 1,
-  alg: "ES256",
-  policy: { mesh_id: "x-mesh", version: 9 },
-  sig: "c2ln",
-});
-
-/**
- * A stand-in daemon. A connection is the device's only once bound to
- * `SESSION` (anything else is REVOKED); an unbound one is refused
- * `not_granted` whatever it asks, as a peer's would be. Bound, it answers by
- * `grants`: `check_grant`, `health`, `inventory` (one agent), `attach`
- * (`attach_ready`) and `input`/`claim_size` (recorded), and
- * `mesh_policy_get` whatever the grants (an error when `policy` is false).
- * Records every connection's lines.
- */
-async function fakeDaemon(
-  dir,
-  { grants = CONTROL, policy = true, busy = { value: false } } = {},
-) {
-  const socket = path.join(dir, "daemon.sock");
-  const connections = [];
-  const server = net.createServer((conn) => {
-    const lines = [];
-    connections.push(lines);
-    let bound = false;
-    let pending = "";
-    conn.on("data", (data) => {
-      pending += data.toString();
-      let end;
-      while ((end = pending.indexOf("\n")) !== -1) {
-        const request = JSON.parse(pending.slice(0, end));
-        pending = pending.slice(end + 1);
-        lines.push(request);
-        const refused = {
-          type: "error",
-          code: "not_granted",
-          message: "not granted",
-        };
-        let reply;
-        if (request.type === "bind_device_session" && lines.length === 1) {
-          bound = request.session === SESSION;
-          reply = bound
-            ? { type: "ok" }
-            : {
-                type: "error",
-                code: "REVOKED",
-                message: "this device session is not open",
-              };
-        } else if (!bound) reply = refused;
-        else if (request.type === "mesh_presence")
-          reply = {
-            type: "mesh_presence_result",
-            hub: "m-hub",
-            members: [{ member_id: "m-this", addresses: ["10.0.0.5:47950"] }],
-          };
-        else if (request.type === "mesh_policy_get")
-          reply = policy
-            ? {
-                type: "mesh_policy_result",
-                envelope: ENVELOPE,
-                version: 9,
-                revoked: [],
-              }
-            : {
-                type: "error",
-                code: "MESH",
-                message: "this computer has no mesh policy",
-              };
-        else if (request.type === "check_grant" && busy.value)
-          reply = { type: "error", code: "PEER_BUSY", message: "busy" };
-        else if (request.type === "check_grant")
-          reply =
-            request.any_project === true && grants.includes(request.op)
-              ? { type: "ok" }
-              : refused;
-        else if (!grants.includes(request.type)) reply = refused;
-        else if (request.type === "health")
-          reply = { type: "health_report", protocol_version: 24 };
-        else if (request.type === "inventory")
-          reply = {
-            type: "inventory",
-            agents: [
-              { id: AGENT, name: "one", agent_type: "claude", state: "idle" },
-            ],
-          };
-        else if (request.type === "attach") reply = { type: "attach_ready" };
-        else if (request.type === "open_machine_home")
-          reply = {
-            type: "machine_home",
-            scope: HOME,
-            cwd: HOME,
-            available: true,
-          };
-        else reply = null;
-        if (reply) conn.write(JSON.stringify(reply) + "\n");
-      }
-    });
-    conn.on("error", () => {});
-  });
-  await new Promise((resolve) =>
-    server.listen(daemonEndpoint(socket), resolve),
-  );
-  return {
-    socket,
-    connections,
-    close: () => new Promise((r) => server.close(r)),
-  };
-}
-
-/**
- * The daemon's side of the hand-off socket: it takes the bridge's parked
- * connections and writes a session down one when a device arrives.
- */
-async function fakeHandoff(dir) {
-  const socketPath = path.join(dir, "device.sock");
-  const parked = [];
-  const arrived = [];
-  const server = net.createServer((conn) => {
-    conn.on("error", () => {});
-    parked.push(conn);
-    arrived.shift()?.();
-  });
-  await new Promise((resolve) =>
-    server.listen(daemonEndpoint(socketPath), resolve),
-  );
-  const next = async () => {
-    while (!parked.length) await new Promise((r) => arrived.push(r));
-    return /** @type {net.Socket} */ (parked.shift());
-  };
-  return {
-    socketPath,
-    parked,
-    next,
-    close: () => {
-      for (const conn of parked) conn.destroy();
-      return new Promise((r) => server.close(r));
-    },
-  };
-}
-
-/** A device's WebSocket, written down a parked connection as the daemon does. */
-function deviceSocket(handoff, { line = sessionLine(), headers = {} } = {}) {
-  return handoff.next().then(
-    (conn) =>
-      new Promise((resolve, reject) => {
-        const ws = new WebSocket("ws://device/v1", {
-          headers: { "X-PointGuard-Client-ID": "d-phone", ...headers },
-          createConnection: () => {
-            conn.write(line);
-            return conn;
-          },
-        });
-        const frames = [];
-        const waiters = [];
-        ws.on("message", (bytes) => {
-          const frame = JSON.parse(bytes.toString());
-          const waiter = waiters.findIndex((w) => w.match(frame));
-          if (waiter === -1) frames.push(frame);
-          else waiters.splice(waiter, 1)[0].resolve(frame);
-        });
-        /** The next frame `match` accepts. */
-        const next = (match = () => true) => {
-          const index = frames.findIndex(match);
-          if (index !== -1) return Promise.resolve(frames.splice(index, 1)[0]);
-          return new Promise((r) => waiters.push({ match, resolve: r }));
-        };
-        let id = 0;
-        /** One request's receipt. */
-        const request = (op, fields = {}) => {
-          const rid = `r${++id}`;
-          ws.send(
-            JSON.stringify({
-              version: 1,
-              clientId: "d-phone",
-              id: rid,
-              op,
-              ...fields,
-            }),
-          );
-          return next((f) => f.type === "receipt" && f.id === rid);
-        };
-        ws.once("open", () => resolve({ ws, next, request }));
-        ws.once("unexpected-response", (_, res) =>
-          reject(
-            Object.assign(new Error("refused"), { status: res.statusCode }),
-          ),
-        );
-        ws.once("error", reject);
-      }),
-  );
-}
-
-/** Wait until `check` holds (up to 5 s). */
-async function until(check) {
-  for (let i = 0; i < 500 && !check(); i++)
-    await new Promise((r) => setTimeout(r, 10));
-  assert.ok(check(), "in time");
-}
-
-async function bridge(dir, { controller = null, ...options } = {}) {
-  const daemon = await fakeDaemon(dir, options);
-  const handoff = await fakeHandoff(dir);
-  const served = await serveDevice({
-    socketPath: handoff.socketPath,
-    daemonSocket: daemon.socket,
-    hostName: "host",
-    controller,
-  });
-  return {
-    daemon,
-    handoff,
-    served,
-    close: async () => {
-      await served.shutdown();
-      await handoff.close();
-      await daemon.close();
-      fs.rmSync(dir, { recursive: true, force: true });
-    },
-  };
-}
+import {
+  AGENT,
+  CONTROL,
+  ENVELOPE,
+  HOME,
+  SESSION,
+  VIEW,
+  bridge,
+  deviceSocket,
+  fakeDaemon,
+  fakeHandoff,
+  sessionLine,
+  tempDir,
+  until,
+} from "./device-fixture.test-helper.js";
 
 test("a device session line is checked before anything else is read", () => {
   assert.equal(parseSessionLine(sessionLine()).member_id, "d-phone");
@@ -470,19 +233,36 @@ test("a device's grants are asked on one bound connection, for any project; an e
   try {
     assert.deepEqual(
       await deviceGrants({ path: daemon.socket, bind: SESSION }),
-      { permission: "control", management: false, chat: "off", homes: {} },
+      {
+        permission: "control",
+        management: false,
+        chat: "off",
+        homes: {},
+        push: false,
+      },
     );
     assert.equal(daemon.connections.length, 1, "one connection for them all");
     assert.equal(daemon.connections[0][0].type, "bind_device_session");
     assert.deepEqual(
       daemon.connections[0].slice(1).map((l) => [l.type, l.op, l.any_project]),
-      ["input", "attach", "create_worktree", "point_guard", "machine_home"].map(
-        (op) => ["check_grant", op, true],
-      ),
+      [
+        "input",
+        "attach",
+        "create_worktree",
+        "point_guard",
+        "machine_home",
+        "push_register",
+      ].map((op) => ["check_grant", op, true]),
     );
     assert.deepEqual(
       await deviceGrants({ path: daemon.socket, bind: "f".repeat(32) }),
-      { permission: "off", management: false, chat: "off", homes: {} },
+      {
+        permission: "off",
+        management: false,
+        chat: "off",
+        homes: {},
+        push: false,
+      },
     );
     await assert.rejects(
       deviceGrants({ path: path.join(dir, "none.sock"), bind: SESSION }),
@@ -727,6 +507,44 @@ test("a busy daemon fails that request with its code and leaves the device's gra
       !heard.some((f) => f.type === "permissions"),
       "no permission change was announced",
     );
+    ws.close();
+  } finally {
+    await b.close();
+  }
+});
+
+test("a device registers for push only with the push_register grant, and is refused before the daemon without it", async () => {
+  const b = await bridge(tempDir(), { grants: [...VIEW] });
+  const pushed = () =>
+    b.daemon.connections.flat().filter((l) => l.type === "push_register");
+  const registration = {
+    device: {
+      label: "iPhone",
+      relay: "https://relay.example",
+      ticket: "t",
+      preview_key: "k",
+      previews: true,
+      kinds: {
+        question: true,
+        permission: true,
+        finished: false,
+        error: false,
+      },
+    },
+  };
+  try {
+    const { ws, next, request } = await deviceSocket(b.handoff);
+    await next();
+    const refused = await request("push.register", registration);
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.match(refused.error, /Push permission required/);
+    assert.deepEqual(pushed(), [], "never reached the daemon");
+
+    b.apply([...VIEW, "push_register"]);
+    const registered = await request("push.register", registration);
+    assert.equal(registered.ok, true, JSON.stringify(registered));
+    assert.equal(pushed().length, 1);
+    assert.equal(pushed()[0].device.device_id, "phone-d-phone");
     ws.close();
   } finally {
     await b.close();
