@@ -17,6 +17,7 @@ type Response = import('../protocol').Response;
 type MachineState = import('./appState').MachineState;
 type NewWorktreeDialogTarget = import('./newWorktreeDialog').NewWorktreeDialogTarget;
 type LastLocationStore = import('./lastLocationStore').LastLocationStore;
+type LocationOption = import('../model/locationPicker').LocationOption;
 
 const PROJECT_ID = 'p-abcdefghijklmnop';
 const ROOT = '/Users/me/notes';
@@ -94,10 +95,12 @@ function setup(
     withStudio?: boolean;
     studioAnswers?: unknown[];
     studioProtocol?: number | null;
+    locations?: (projectRoot: string) => Promise<Response | null>;
   } = {},
 ) {
   const local = daemon(options.localAnswers);
   const dialogs: (NewWorktreeDialogTarget | null)[] = [];
+  const updates: { target: NewWorktreeDialogTarget; options: readonly LocationOption[] }[] = [];
   const map = new Map<string, string>();
   const lastLocations: LastLocationStore = createLastLocationStore({
     getItem: (key: string) => map.get(key) ?? null,
@@ -114,6 +117,10 @@ function setup(
     showNewWorktreeDialog: (target) => {
       dialogs.push(target);
     },
+    updateNewWorktreeDialog: (target, next) => {
+      updates.push({ target, options: next });
+    },
+    projectLocations: options.locations ?? (() => Promise.resolve(null)),
   });
   app.handleProjectsChanged({
     projects: [ROOT],
@@ -136,7 +143,7 @@ function setup(
   if (options.withStudio !== false) app.store.setState({ machines: [remote.state] });
   const project = app.projectState(ROOT);
   if (project === null) throw new Error('missing checkout');
-  return { app, local, remote, project, dialogs, map };
+  return { app, local, remote, project, dialogs, map, updates };
 }
 
 const lastDialog = (dialogs: readonly (NewWorktreeDialogTarget | null)[]) => {
@@ -163,6 +170,48 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     expect(target.options[1]?.label).toBe('studio');
     expect(target.initialKey).toBe(ROOT);
     expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
+  });
+
+  it("should lay this computer's ProjectLocations report over the open picker (MESH-PLACE)", async () => {
+    const asked: string[] = [];
+    const { project, dialogs, updates } = setup({
+      locations: (projectRoot) => {
+        asked.push(projectRoot);
+        return Promise.resolve({
+          type: 'project_locations',
+          project_root: projectRoot,
+          project_id: PROJECT_ID,
+          default_location: 'local',
+          locations: [
+            {
+              key: 'local',
+              name: 'local',
+              state: 'self',
+              checkout: ROOT,
+              can_spawn: true,
+              tcc_protected: false,
+            },
+            {
+              key: 's1',
+              name: 'studio',
+              state: 'timeout',
+              checkout: null,
+              can_spawn: true,
+              tcc_protected: false,
+            },
+          ],
+        } as Response);
+      },
+    });
+    project.handlePaletteResult(NEW_WORKTREE, null);
+    await settle();
+    expect(asked).toEqual([ROOT]);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.target).toBe(lastDialog(dialogs));
+    expect(updates[0]?.options.map((option) => [option.label, option.reason])).toEqual([
+      [expect.any(String), null],
+      ['studio', "studio didn't answer in time"],
+    ]);
   });
 
   it('should start on the location last chosen in the project, then the pinned checkout', () => {

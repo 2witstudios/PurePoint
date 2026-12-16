@@ -14,6 +14,7 @@ import {
   unreachableReason,
 } from './projectGroup.ts';
 import type { FetchFirstFlags, WorktreeFetchFailed } from '../services/subscriptions.ts';
+import type { ProjectLocationsReport } from '../protocol/generated/ProjectLocationsReport.ts';
 
 /** The stored value of this computer's checkouts (C6: a machine ID or `local`). */
 export const LOCAL_LOCATION_KEY = 'local';
@@ -51,6 +52,8 @@ export interface LocationOption {
    * the worktree starts from its local base, and the picker says so.
    */
   readonly baseIsLocal: boolean;
+  /** A caution that leaves the option enabled (a macOS-protected folder); null without one. */
+  readonly warning: string | null;
 }
 
 /**
@@ -76,6 +79,7 @@ function option(
     baseIsLocal:
       (checkout.project.identity?.remoteKey ?? null) !== null &&
       !speaks(checkout.location.machineId),
+    warning: null,
   };
 }
 
@@ -167,6 +171,73 @@ export function localBaseChoiceLabel(failure: WorktreeFetchFailed): string | nul
   return failure.local_tip === null
     ? null
     : `Use local ${failure.base} at ${failure.local_tip.slice(0, 7)}`;
+}
+
+/**
+ * Why `ProjectLocations` (MESH-PLACE) says a location can't be used, by its C31 state; null for
+ * `self` and `ok`.
+ */
+export function locationStateReason(state: string, name: string): string | null {
+  switch (state) {
+    case 'self':
+    case 'ok':
+      return null;
+    case 'unreachable':
+      return `Can't reach ${name}`;
+    case 'timeout':
+      return `${name} didn't answer in time`;
+    case 'not_granted':
+      return `Not allowed on ${name}`;
+    case 'revoked':
+      return `${name} was removed from the mesh`;
+    case 'identity':
+      return `${name} answered with the wrong identity`;
+    case 'version':
+      return `${name} runs an older PurePoint`;
+    case 'expired':
+      return `${name}'s certificate expired`;
+    default:
+      return `${name} reported an error`;
+  }
+}
+
+/** A location whose policy doesn't grant this computer `spawn` there. */
+export function spawnNotGrantedReason(name: string): string {
+  return `This computer isn't allowed to start agents on ${name}`;
+}
+
+/** The checkout is under a folder macOS protects (TCC): agents there can stall on a prompt. */
+export function tccWarning(name: string): string {
+  return `This checkout on ${name} is in a folder macOS protects (Desktop, Documents, Downloads, iCloud Drive or a removable volume). Agents there may stop at a permission prompt no one can answer.`;
+}
+
+/**
+ * `options` with the local daemon's `ProjectLocations` report laid over them: a location whose C31
+ * state is not `self`/`ok` is disabled with that reason; for an agent (`forSpawn`), one where the
+ * policy doesn't grant `spawn` is too; a TCC-protected checkout keeps its option with a warning.
+ * A location the report doesn't name (an SSH computer) is left as it was. Report keys are
+ * `local` or a member ID, which is a mesh machine's ID lowercased.
+ */
+export function withProjectLocations(
+  options: readonly LocationOption[],
+  report: ProjectLocationsReport,
+  forSpawn: boolean,
+): LocationOption[] {
+  const rows = new Map(report.locations.map((row) => [row.key.toLowerCase(), row]));
+  return options.map((candidate) => {
+    const row = rows.get(candidate.locationKey.toLowerCase());
+    if (row === undefined) return candidate;
+    const reason =
+      candidate.reason ??
+      locationStateReason(row.state, candidate.label) ??
+      (forSpawn && !row.can_spawn ? spawnNotGrantedReason(candidate.label) : null);
+    return {
+      ...candidate,
+      isEnabled: reason === null,
+      reason,
+      warning: row.tcc_protected ? tccWarning(candidate.label) : null,
+    };
+  });
 }
 
 /** What creating a worktree with fetch-first came to. */

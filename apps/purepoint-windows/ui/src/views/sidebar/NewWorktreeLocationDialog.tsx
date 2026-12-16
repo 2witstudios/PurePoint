@@ -127,6 +127,11 @@ export function NewWorktreeLocationDialog({ target, onDismiss }: NewWorktreeLoca
           </fieldset>
         )}
         <div aria-live="polite">
+          {selected?.warning != null && (
+            <p className="sidebar-sheet-note" data-testid="new-worktree-location-warning">
+              {selected.warning}
+            </p>
+          )}
           {failedHere !== null && selected !== undefined && (
             <p className="sidebar-sheet-note" data-ok="false" role="alert">
               {fetchFailureMessage(failedHere.failure, selected.label)}

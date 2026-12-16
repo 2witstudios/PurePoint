@@ -26,7 +26,7 @@
 import { samePath } from '../model/fileNode';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
-import type { WorkspaceAnswer } from '../protocol';
+import type { Response, WorkspaceAnswer } from '../protocol';
 import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
 import type { DaemonRefusal } from '../model/meshMachines';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
@@ -51,6 +51,7 @@ import {
   groupIndexBefore,
   identitiesByRoot,
   identityFromWire,
+  isLocalLocation,
   localLocation,
   machineLocation,
   movingGroup,
@@ -139,6 +140,7 @@ import {
   locationKey,
   locationOptions,
   showsLocationPicker,
+  withProjectLocations,
 } from '../model/locationPicker.ts';
 import { type LastLocationStore, lastLocationStore } from './lastLocationStore.ts';
 import { type NewWorktreeDialogTarget, useNewWorktreeDialog } from './newWorktreeDialog.ts';
@@ -300,6 +302,16 @@ export interface AppStateOptions {
   readonly lastLocations?: LastLocationStore;
   /** Shows the New worktree dialog (tests pass their own); defaults to the shell's. */
   readonly showNewWorktreeDialog?: (target: NewWorktreeDialogTarget | null) => void;
+  /** Replaces an open dialog's options; the shell's dialog store by default. */
+  readonly updateNewWorktreeDialog?: (
+    target: NewWorktreeDialogTarget,
+    options: readonly LocationOption[],
+  ) => void;
+  /**
+   * Asks this computer's daemon where a project's worktrees can go (`ProjectLocations`); null when
+   * it can't say. The local daemon by default.
+   */
+  readonly projectLocations?: (projectRoot: string) => Promise<Response | null>;
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
@@ -415,6 +427,11 @@ export class AppState implements ProjectStateOwner {
   private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester;
   private readonly lastLocations: LastLocationStore;
   private readonly showNewWorktreeDialog: (target: NewWorktreeDialogTarget | null) => void;
+  private readonly updateNewWorktreeDialog: (
+    target: NewWorktreeDialogTarget,
+    options: readonly LocationOption[],
+  ) => void;
+  private readonly projectLocations: (projectRoot: string) => Promise<Response | null>;
   private readonly sidebarExpansion: {
     getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
   };
@@ -449,6 +466,17 @@ export class AppState implements ProjectStateOwner {
       ((target) => {
         useNewWorktreeDialog.getState().open(target);
       });
+    this.updateNewWorktreeDialog =
+      options.updateNewWorktreeDialog ??
+      ((target, next) => {
+        useNewWorktreeDialog.getState().update(target, next);
+      });
+    this.projectLocations =
+      options.projectLocations ??
+      ((projectRoot) =>
+        this.daemon
+          .send({ type: 'project_locations', project_root: projectRoot })
+          .catch(() => null));
     this.store = createStore<AppStateFields>()(() => ({
       projects: [],
       machines: [],
@@ -584,7 +612,7 @@ export class AppState implements ProjectStateOwner {
       });
       return true;
     }
-    this.showLocationPicker(group, projectId, options, submit);
+    this.showLocationPicker(group, projectId, options, false, submit);
     return true;
   }
 
@@ -597,7 +625,7 @@ export class AppState implements ProjectStateOwner {
     const group = this.groupContaining(projectId);
     if (group === undefined || !showsLocationPicker(group)) return false;
     const options = locationOptions(group, (machineId) => this.speaksProjectPlacement(machineId));
-    this.showLocationPicker(group, projectId, options, (option, allowLocalBase) =>
+    this.showLocationPicker(group, projectId, options, true, (option, allowLocalBase) =>
       this.createWorktreeAt(group.id, option, (project) =>
         project.spawnNewWorktree(spawn, allowLocalBase),
       ),
@@ -611,11 +639,16 @@ export class AppState implements ProjectStateOwner {
     );
   }
 
-  /** The picker, starting on the last location chosen, else the pinned checkout, else the first. */
+  /**
+   * The picker, starting on the last location chosen, else the pinned checkout, else the first.
+   * Once this computer's daemon reports the project's locations (MESH-PLACE), the options take its
+   * states, spawn grants (for an agent) and TCC warnings.
+   */
   private showLocationPicker(
     group: ProjectGroup,
     projectId: string,
     options: readonly LocationOption[],
+    forSpawn: boolean,
     submit: (option: LocationOption, allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
   ): void {
     const selection = this.activeSidebarSelection;
@@ -624,13 +657,20 @@ export class AppState implements ProjectStateOwner {
         ? selection.checkout
         : projectId;
     const initial = defaultLocation(options, this.lastLocations.get(group.id), pinned);
-    this.showNewWorktreeDialog({
+    const target: NewWorktreeDialogTarget = {
       projectName: group.name,
       options,
       showsPicker: true,
       initialKey: initial?.key ?? null,
       initialFailure: null,
       submit,
+    };
+    this.showNewWorktreeDialog(target);
+    const local = group.checkouts.find((checkout) => isLocalLocation(checkout.location));
+    if (local === undefined) return;
+    void this.projectLocations(local.project.projectRoot).then((response) => {
+      if (response?.type !== 'project_locations') return;
+      this.updateNewWorktreeDialog(target, withProjectLocations(options, response, forSpawn));
     });
   }
 
@@ -655,6 +695,7 @@ export class AppState implements ProjectStateOwner {
       reason: null,
       // Only a protocol 24 daemon reports a failed fetch.
       baseIsLocal: false,
+      warning: null,
     };
     this.showNewWorktreeDialog({
       projectName: project.projectName,
