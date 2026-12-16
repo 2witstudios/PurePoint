@@ -133,6 +133,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_device_approve", "member": "d-x"}),
         json!({"type": "mesh_device_refuse", "member": "d-x"}),
         json!({"type": "mesh_effective_grants", "member": "m-x"}),
+        json!({"type": "project_locations", "project_root": "/p"}),
         json!({"type": "subscribe_mesh"}),
         json!({"type": "mesh_peer_call", "member": "m-x", "request": {"type": "health"}}),
     ]
