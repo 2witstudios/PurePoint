@@ -83,6 +83,7 @@ export type * from './McpServer';
 export type * from './McpServerStatus';
 export type * from './MemberKind';
 export type * from './Mention';
+export type * from './MeshDeviceAccess';
 export type * from './MeshFrame';
 export type * from './MeshHubStatus';
 export type * from './MeshJoinRequest';

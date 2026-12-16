@@ -96,6 +96,9 @@ pub struct PeerContext {
     /// for both its authorization and its audit line (MESH-ISSUE.29);
     /// `None` until then.
     pub project: Option<ResolvedProject>,
+    /// The mesh session the call came over, for the audit (0 when there is
+    /// none).
+    pub session: u64,
 }
 
 impl PeerContext {
@@ -103,6 +106,7 @@ impl PeerContext {
         Self {
             cert,
             project: None,
+            session: 0,
         }
     }
 }
@@ -291,6 +295,10 @@ request_classes! {
         MeshDevicePending,
         MeshDeviceApprove,
         MeshDeviceRefuse,
+        // The bridge's connections for a device session (C45): bound
+        // locally, and a grant check answered only on a bound connection.
+        BindDeviceSession,
+        CheckGrant,
         // Removing a project is destructive and no remote flow needs it
         // (Rev 2.8 ruling 2): local only. Adding and ordering projects is
         // the `projects` grant (C42).

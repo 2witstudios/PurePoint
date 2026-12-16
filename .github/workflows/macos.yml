@@ -594,6 +594,15 @@ jobs:
         run: printf 'CARGO_TARGET_DIR=%s/runtime-rust-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.13.0"
+          cache: npm
+          cache-dependency-path: apps/purepoint-mobile/package-lock.json
+      # C49 steps 4–5 (mesh_p5_e2e) run the device bridge under a real daemon.
+      - name: Device bridge dependencies
+        working-directory: apps/purepoint-mobile
+        run: npm ci --ignore-scripts
       - run: cargo test --locked --all-targets
 
   # Linux phone host (LPH): `pu phone` unit tests, then the x64 bridge payload

@@ -5,9 +5,18 @@ import { readFile } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { daemonEndpoint } from "./pipe-name.js";
 
-/** Bounded newline JSON transport. No CLI, SSH, or daemon startup. */
+/**
+ * Bounded newline JSON transport. No CLI, SSH, or daemon startup.
+ *
+ * `socketPath` is the daemon's socket, or `{ path, bind }` for a device
+ * session (C45): the connection is then bound to session `bind` with its
+ * first request (`bind_device_session`), and every request on it is the
+ * device's, checked by the daemon against the device's grants. The
+ * daemon's `ok` for the bind is not passed on; a refusal ends the
+ * connection with the daemon's code.
+ */
 export function connectDaemon(
-  socketPath,
+  target,
   {
     onFrame,
     onClose = (error = undefined) => {},
@@ -17,6 +26,8 @@ export function connectDaemon(
     maxFrameBytes = 2 * 1024 * 1024,
   },
 ) {
+  const { path: socketPath, bind = null } =
+    typeof target === "string" ? { path: target } : target;
   // Unix: the socket itself. Windows: the daemon pipe named from it (WINAPP-003).
   let socket;
   if (platform === "win32") {
@@ -30,6 +41,11 @@ export function connectDaemon(
   let pending = "";
   const decoder = new StringDecoder("utf8");
   let closed = false;
+  let bound = bind === null;
+  if (!bound)
+    socket.write(
+      JSON.stringify({ type: "bind_device_session", session: bind }) + "\n",
+    );
   const finish = (error) => {
     if (closed) return;
     closed = true;
@@ -65,7 +81,17 @@ export function connectDaemon(
       const line = pending.slice(0, end);
       pending = pending.slice(end + 1);
       try {
-        onFrame(JSON.parse(line));
+        const frame = JSON.parse(line);
+        if (!bound) {
+          if (frame?.type !== "ok")
+            throw Object.assign(
+              new Error(frame?.message ?? "Device session unavailable"),
+              { daemonCode: frame?.code ?? "REVOKED" },
+            );
+          bound = true;
+          continue;
+        }
+        onFrame(frame);
       } catch (error) {
         finish(error);
       }
@@ -191,36 +217,55 @@ export function createDaemons({
     if (!machine) throw new Error("Unknown machine");
     return machine;
   };
-  const inspect = async (machine, options = {}) => {
-    const health = await daemonRequest(
+  return { machines, resolve, inspect };
+}
+
+/**
+ * The daemons a device session reaches (C45): this computer's daemon only,
+ * every connection bound to `session`.
+ */
+export function deviceDaemons({ socket, session, name = os.hostname() }) {
+  const machine = {
+    id: "local",
+    name,
+    socket: { path: socket, bind: session },
+  };
+  const machines = async () => [machine];
+  const resolve = async (id) => {
+    if (id !== machine.id) throw new Error("Unknown machine");
+    return machine;
+  };
+  return { machines, resolve, inspect };
+}
+
+async function inspect(machine, options = {}) {
+  const health = await daemonRequest(
+    machine.socket,
+    { type: "health" },
+    options,
+  );
+  if (
+    health.type !== "health_report" ||
+    !Number.isInteger(health.protocol_version)
+  )
+    throw new Error("Invalid daemon health");
+  try {
+    const inventory = await daemonRequest(
       machine.socket,
-      { type: "health" },
+      { type: "inventory", kind: "agents" },
       options,
     );
     if (
-      health.type !== "health_report" ||
-      !Number.isInteger(health.protocol_version)
+      inventory.type !== "inventory" ||
+      !Array.isArray(inventory.agents) ||
+      inventory.agents.length > 4096
     )
-      throw new Error("Invalid daemon health");
-    try {
-      const inventory = await daemonRequest(
-        machine.socket,
-        { type: "inventory", kind: "agents" },
-        options,
-      );
-      if (
-        inventory.type !== "inventory" ||
-        !Array.isArray(inventory.agents) ||
-        inventory.agents.length > 4096
-      )
-        throw new Error("Invalid daemon inventory");
-      return { version: health.protocol_version, inventory };
-    } catch (error) {
-      throw Object.assign(new Error("Daemon inventory unavailable"), {
-        inventoryUnavailable: true,
-        protocolVersion: health.protocol_version,
-      });
-    }
-  };
-  return { machines, resolve, inspect };
+      throw new Error("Invalid daemon inventory");
+    return { version: health.protocol_version, inventory };
+  } catch (error) {
+    throw Object.assign(new Error("Daemon inventory unavailable"), {
+      inventoryUnavailable: true,
+      protocolVersion: health.protocol_version,
+    });
+  }
 }
