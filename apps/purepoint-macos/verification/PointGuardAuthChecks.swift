@@ -123,7 +123,7 @@ import Foundation
         if case .bool(true) = reopened.providers.first?["configured"] {} else { fatalError("Saved credentials must remain visible") }
         precondition(reopened.authMessage == nil, "Saved credentials alone must not claim a new successful OAuth login")
         let fixture = AdminFixture()
-        let service = PointGuardServiceModel(requestOverride: { try await fixture.request($0, $1) }, remoteEndpoint: "wss://100.64.0.1:8787/v1")
+        let service = PointGuardServiceModel(requestOverride: { try await fixture.request($0, $1) })
         let first = Task { await service.login(provider: "first", type: "oauth") }
         await wait { fixture.starts["first"] != nil }
         await service.cancelLogin()

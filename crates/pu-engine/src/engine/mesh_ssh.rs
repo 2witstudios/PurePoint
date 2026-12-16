@@ -22,6 +22,9 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 const JOIN_DEADLINE: Duration = Duration::from_secs(30);
 /// The most a machine's join result may hold.
 const MAX_REPLY: u64 = 1024 * 1024;
+/// The most the machine's request line may hold (a signed join request is
+/// well under a kilobyte; `mesh::enroll` caps its lines the same).
+const MAX_REQUEST: u64 = 64 * 1024;
 
 impl Engine {
     pub(super) async fn mesh_join_ssh(&self, name: &str) -> Response {
@@ -51,21 +54,9 @@ impl Engine {
             .await
             .map_err(|e| failed(format!("ssh failed: {e}")))?;
         let mut relay = BufReader::new(relay);
-        let mut line = String::new();
-        match tokio::time::timeout(REQUEST_DEADLINE, relay.read_line(&mut line)).await {
-            Ok(Ok(n)) if n > 0 => {}
-            Ok(_) => {
-                return Err(failed(
-                    "sent no join request; is PurePoint installed there, with its daemon able to start?"
-                        .into(),
-                ));
-            }
-            Err(_) => {
-                return Err(failed(format!(
-                    "sent no join request within {REQUEST_DEADLINE:?}"
-                )));
-            }
-        }
+        let line = read_request(&mut relay, REQUEST_DEADLINE)
+            .await
+            .map_err(failed)?;
         let request: SignedJoinRequest = match serde_json::from_str(line.trim()) {
             Ok(request) => request,
             // The machine refused before sending one: its reply says why
@@ -111,6 +102,29 @@ impl Engine {
     }
 }
 
+/// The machine's first line, its join request (or its refusal): at most
+/// [`MAX_REQUEST`] bytes within `deadline`, so a machine that streams
+/// without a newline can't grow the daemon's memory.
+async fn read_request<R>(relay: &mut R, deadline: Duration) -> Result<String, String>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let mut line = String::new();
+    let mut limited = relay.take(MAX_REQUEST);
+    match tokio::time::timeout(deadline, limited.read_line(&mut line)).await {
+        Ok(Ok(0)) | Ok(Err(_)) => Err(
+            "sent no join request; is PurePoint installed there, with its daemon able to start?"
+                .into(),
+        ),
+        Ok(Ok(n)) if n as u64 >= MAX_REQUEST && !line.ends_with('\n') => Err(format!(
+            "sent a join request over {} KiB",
+            MAX_REQUEST / 1024
+        )),
+        Ok(Ok(_)) => Ok(line),
+        Err(_) => Err(format!("sent no join request within {deadline:?}")),
+    }
+}
+
 /// The machine's own error, when it sent one, named as the machine's.
 fn remote_refusal(machine: &str, text: &str, failed: &dyn Fn(String) -> Response) -> Response {
     match serde_json::from_str::<Response>(text) {
@@ -121,5 +135,49 @@ fn remote_refusal(machine: &str, text: &str, failed: &dyn Fn(String) -> Response
             "did not join ({})",
             text.chars().take(200).collect::<String>()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn given_a_request_line_should_read_it() {
+        let mut relay = BufReader::new(&b"{\"request\":1}\nrest"[..]);
+        let line = read_request(&mut relay, REQUEST_DEADLINE).await.unwrap();
+        assert_eq!(line, "{\"request\":1}\n");
+    }
+
+    #[tokio::test]
+    async fn given_a_request_at_the_cap_should_read_it_and_one_past_should_refuse() {
+        let mut at = vec![b'x'; MAX_REQUEST as usize - 1];
+        at.push(b'\n');
+        let line = read_request(&mut BufReader::new(&at[..]), REQUEST_DEADLINE).await;
+        assert_eq!(line.unwrap().len(), MAX_REQUEST as usize);
+
+        let mut over = vec![b'x'; MAX_REQUEST as usize];
+        over.push(b'\n');
+        let error = read_request(&mut BufReader::new(&over[..]), REQUEST_DEADLINE)
+            .await
+            .unwrap_err();
+        assert!(error.contains("over 64 KiB"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn given_endless_bytes_without_a_newline_should_stop_at_the_cap() {
+        let endless = tokio::io::repeat(b'x');
+        let error = read_request(&mut BufReader::new(endless), REQUEST_DEADLINE)
+            .await
+            .unwrap_err();
+        assert!(error.contains("over 64 KiB"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn given_nothing_should_say_no_request_came() {
+        let error = read_request(&mut BufReader::new(&b""[..]), REQUEST_DEADLINE)
+            .await
+            .unwrap_err();
+        assert!(error.contains("sent no join request"), "{error}");
     }
 }

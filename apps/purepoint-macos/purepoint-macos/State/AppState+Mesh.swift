@@ -386,8 +386,11 @@ extension AppState {
         if pending != meshPendingDevices { meshPendingDevices = pending }
         let sessions = MeshDeviceJoin.sessions(after: frame, current: meshDeviceSessions)
         if sessions != meshDeviceSessions { meshDeviceSessions = sessions }
-        let settings = ProjectSettings.after(frame, current: daemonProjectSettings)
-        if settings != daemonProjectSettings || settings != projectSettings {
+        // Only the frames that carry the document replace it: an unrelated frame must not undo
+        // an optimistic change still waiting for the daemon.
+        if let settings = ProjectSettings.carried(by: frame),
+            settings != daemonProjectSettings || settings != projectSettings
+        {
             daemonProjectSettings = settings
             projectSettings = settings
         }

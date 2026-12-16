@@ -39,3 +39,13 @@ struct PiChatError: LocalizedError {
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
 }
+
+/// The bridge's admin and desktop chat endpoints: this Mac's loopback only.
+enum PointGuardLoopback {
+    static func url(_ value: String, scheme: String, path: String) -> URL? {
+        guard let url = URL(string: value), url.scheme == scheme, url.host == "127.0.0.1",
+            url.port.map({ (1...65535).contains($0) }) == true, url.path == path,
+            url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return nil }
+        return url
+    }
+}
