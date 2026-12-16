@@ -30,6 +30,7 @@ fn daemon(tmp: &Path) -> Daemon {
 
 async fn pu(socket: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
     tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(socket)
         .args(args)

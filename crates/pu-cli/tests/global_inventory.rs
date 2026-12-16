@@ -52,6 +52,7 @@ async fn roots(reader: &mut BufReader<tokio::net::UnixStream>) -> Vec<String> {
 
 async fn cli(socket: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
     tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(socket)
         .args(args)
@@ -114,6 +115,7 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     }
     // Explicit project takes precedence over a builder's inherited project.
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(&socket)
         .args(["--project", first_s, "status", "--json"])
@@ -132,6 +134,7 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     assert_eq!(projects["complete"], true);
     assert_eq!(projects["projects"][0]["project_root"], first_s);
     let inherited = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(&socket)
         .args(["agents", "list", "--json"])
@@ -236,6 +239,7 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     let status = json(&socket, &outside, &["status", "--agent", wt_id, "--json"]).await;
     assert_eq!(status["id"], wt_id);
     let inherited_target = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(&socket)
         .args(["status", "--agent", wt_id, "--json"])
@@ -433,6 +437,7 @@ async fn given_projects_add_and_remove_should_change_what_every_client_lists() {
 
     // An agent's inherited PU_PROJECT_ROOT never chooses what to remove.
     let inherited = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(&socket)
         .args(["projects", "remove", "--json"])
@@ -700,6 +705,7 @@ async fn given_a_managed_caller_should_exclude_it_from_direct_and_group_stops() 
     let managed = |id: &str, args: &[&str]| {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
         command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&socket)
             .args(args)

@@ -1615,7 +1615,8 @@ async fn given_a_sign_in_just_before_an_idle_stop_should_keep_it() {
 }
 
 /// Sets a session cookie (no expiry) on `url` in project `/p`.
-async fn set_session_cookie(manager: &pu_engine::browser::BrowserManager, url: &str) {
+/// Returns the tab it set the cookie in.
+async fn set_session_cookie(manager: &pu_engine::browser::BrowserManager, url: &str) -> String {
     use pu_engine::browser::Caller;
     let tab = match manager
         .handle(
@@ -1635,7 +1636,7 @@ async fn set_session_cookie(manager: &pu_engine::browser::BrowserManager, url: &
         .handle(
             "/p",
             BrowserOp::Eval {
-                tab_id: Some(tab),
+                tab_id: Some(tab.clone()),
                 expression: "document.cookie = 'pu_sid=session-only; path=/'; document.cookie"
                     .into(),
             },
@@ -1647,6 +1648,7 @@ async fn set_session_cookie(manager: &pu_engine::browser::BrowserManager, url: &
             if value.as_str().is_some_and(|c| c.contains("pu_sid=session-only"))),
         "set: {set:?}"
     );
+    tab
 }
 
 // Chromium drops session cookies when it exits, and the project browser exits
@@ -1707,6 +1709,33 @@ async fn given_a_session_cookie_should_keep_it_across_a_browser_restart() {
         "restored as a session cookie: {session:?}"
     );
     restarted.shutdown().await;
+}
+
+// Closing the last tab stops the browser. On Windows and Linux Chromium quits
+// on its own once its last tab closes, which used to beat the daemon's graceful
+// close: session cookies went unsaved, and a cookie set just before could be
+// lost (MESH-ISSUE.75). The last tab now closes with the browser, gracefully.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_session_cookie_when_the_last_tab_closes_should_keep_it() {
+    let Some(_browser_permit) = browser_test_permit().await else {
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
+        return;
+    };
+    use pu_engine::browser::{BrowserManager, Caller};
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    let tab = set_session_cookie(&manager, &url).await;
+    let closed = manager
+        .handle("/p", BrowserOp::Close { tab_id: Some(tab) }, Caller::Agent)
+        .await;
+    assert!(matches!(closed, Response::Ok), "close: {closed:?}");
+    let state = signed_in_state(&manager, &url).await;
+    assert!(
+        state.contains("pu_sid=session-only"),
+        "a session cookie was lost when the last tab closed: {state:?}"
+    );
+    manager.shutdown().await;
 }
 
 // The sign-in window: a visible browser on the same profile, for sites that refuse

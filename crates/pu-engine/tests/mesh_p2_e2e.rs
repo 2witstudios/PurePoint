@@ -59,6 +59,7 @@ impl Daemon {
         let home_path = home.path().to_path_buf();
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"));
         command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&socket)
             .env("HOME", &home_path)

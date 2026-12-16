@@ -527,7 +527,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
     private let computer = MeshComputer(id: F.computer, name: "studio")
 
     func testGivenAComputerItsSessionShouldOpenAndBeHandedOn() async throws {
-        let connection = connection(model(), notice: .newer(ours: 7, theirs: 9))
+        let connection = connection(model(), notice: .newer(ours: MeshPolicyRank(adminEpoch: 1, version: 7), theirs: MeshPolicyRank(adminEpoch: 1, version: 9)))
         var opened: [String] = []
         var served: Set<String> = []
         connection.onOpen = { _, host, features in opened.append(host); served = features }
@@ -538,7 +538,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
         XCTAssertEqual(served, ["terminals"], "the hello's features are handed on with the session")
         XCTAssertEqual(connection.features, ["terminals"])
         XCTAssertEqual(connection.route, Fixture.hub)
-        XCTAssertEqual(connection.policyNotice, .newer(ours: 7, theirs: 9), "the deferred policy nit is surfaced")
+        XCTAssertEqual(connection.policyNotice, .newer(ours: MeshPolicyRank(adminEpoch: 1, version: 7), theirs: MeshPolicyRank(adminEpoch: 1, version: 9)), "the deferred policy nit is surfaced")
         XCTAssertTrue(connection.isOpen)
     }
 
