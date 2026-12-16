@@ -147,6 +147,20 @@ impl ProjectSettings {
         Ok(next)
     }
 
+    /// The document as `me`'s own, when another source (or none) kept it
+    /// last: a hub just named, or one that took over, serves what it holds
+    /// under its own name so the computers that follow it take it (`takes`
+    /// takes any version from a new source). None when it is `me`'s already.
+    pub fn adopted(&self, me: &str) -> Option<Self> {
+        if self.source.as_deref() == Some(me) {
+            return None;
+        }
+        Some(Self {
+            source: Some(me.to_owned()),
+            ..self.clone()
+        })
+    }
+
     /// Whether a cache holding `self` takes `incoming` from the hub
     /// `hub`: it must be the hub's, and newer, unless the cache holds
     /// another source's (the hub moved, or this computer just joined).
@@ -193,6 +207,27 @@ mod tests {
             .unwrap();
         assert_eq!(ordered.version, 2);
         assert_eq!(ordered.order, ["p-b", "p-a"]);
+    }
+
+    #[test]
+    fn given_a_new_hub_holding_another_sources_document_should_adopt_it_for_its_followers() {
+        let old_hub = ProjectSettings::default()
+            .applied(&location("p-a", Some("m-desk")), Some("m-old"))
+            .unwrap();
+        // The new hub cached the old hub's document; a follower holds it too.
+        let adopted = old_hub.adopted("m-new").unwrap();
+        assert_eq!(adopted.source.as_deref(), Some("m-new"));
+        assert_eq!(
+            (adopted.version, &adopted.projects, &adopted.order),
+            (old_hub.version, &old_hub.projects, &old_hub.order)
+        );
+        // Without adopting, the follower refuses what the new hub serves; adopted, it takes it.
+        assert!(!old_hub.takes(&old_hub, "m-new"));
+        assert!(old_hub.takes(&adopted, "m-new"));
+        // A document with no source yet (a hub named outside a mesh) is adopted too.
+        assert!(ProjectSettings::default().adopted("m-new").is_some());
+        // Already its own: nothing to adopt.
+        assert_eq!(adopted.adopted("m-new"), None);
     }
 
     #[test]

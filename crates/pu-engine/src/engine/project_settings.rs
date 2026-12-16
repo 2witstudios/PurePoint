@@ -17,6 +17,16 @@
 //!   5-minute upkeep, so one that was away catches up.
 //! - No migration: a computer that starts following a hub takes the hub's
 //!   document as it is (`ProjectSettings::takes`).
+//! - One lock orders every change (P5b review #8, #9): reading the held
+//!   document, applying or taking a change, saving it and telling
+//!   `SubscribeMesh` happen under `Engine::project_settings`, so two
+//!   changes at once get consecutive versions and the monitor never hears
+//!   an older document after a newer one. A push that arrives after a newer
+//!   one is refused by `takes`.
+//! - A hub serves the document as its own (P5b review #10): one that was
+//!   just named, or took over from another hub, adopts what it holds
+//!   (`ProjectSettings::adopted`) before it serves or pushes it, so the
+//!   computers that follow it take it.
 //! - Repository-tracked configuration (`.pu/` schedules, templates, agents)
 //!   stays in the repository (plan §3.8).
 
@@ -45,45 +55,41 @@ impl Engine {
         Some(self.mesh_store_if_any()?.dir().parent()?.join(FILE))
     }
 
-    /// The document this computer serves, read from disk the first time.
-    /// An unreadable file is an empty document.
-    pub(crate) fn project_settings(&self) -> ProjectSettings {
+    /// Run `f` on the held document under its lock, reading it from disk the
+    /// first time (an unreadable file is an empty document).
+    fn project_settings_held<R>(&self, f: impl FnOnce(&mut ProjectSettings) -> R) -> R {
         let mut held = self
             .project_settings
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(settings) = held.as_ref() {
-            return settings.clone();
-        }
-        let settings = self
-            .project_settings_path()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        *held = Some(settings);
-        held.clone().unwrap_or_default()
+        let settings = held.get_or_insert_with(|| {
+            self.project_settings_path()
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        });
+        f(settings)
     }
 
-    /// Keep `next` and tell `SubscribeMesh` (the monitor tells only a
-    /// change). A write that fails keeps it in memory, served until the
-    /// daemon restarts.
-    fn project_settings_keep(&self, next: ProjectSettings) {
-        {
-            let mut held = self
-                .project_settings
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if held.as_ref() != Some(&next) {
-                if let Some(path) = self.project_settings_path()
-                    && let Ok(bytes) = serde_json::to_vec_pretty(&next)
-                    && let Err(error) = pu_core::private_fs::write_private_file(&path, &bytes)
-                {
-                    tracing::warn!("could not save the project settings: {error}");
-                }
-                *held = Some(next.clone());
+    /// The document this computer serves.
+    pub(crate) fn project_settings(&self) -> ProjectSettings {
+        self.project_settings_held(|settings| settings.clone())
+    }
+
+    /// Keep `next` in `held` (the caller holds its lock) and tell
+    /// `SubscribeMesh` (the monitor tells only a change). A write that fails
+    /// keeps it in memory, served until the daemon restarts.
+    fn project_settings_keep(&self, held: &mut ProjectSettings, next: ProjectSettings) {
+        if *held != next {
+            if let Some(path) = self.project_settings_path()
+                && let Ok(bytes) = serde_json::to_vec_pretty(&next)
+                && let Err(error) = pu_core::private_fs::write_private_file(&path, &bytes)
+            {
+                tracing::warn!("could not save the project settings: {error}");
             }
+            *held = next;
         }
-        self.mesh_monitor.set_project_settings(&next);
+        self.mesh_monitor.set_project_settings(held);
     }
 
     /// A cache that missed a push.
@@ -95,10 +101,10 @@ impl Engine {
             .unwrap_or_else(|e| e.into_inner()) = Some(settings);
     }
 
-    /// Tell `SubscribeMesh` the document now (a subscription's snapshot).
+    /// Tell `SubscribeMesh` the document now (a subscription's snapshot),
+    /// under its lock so a change kept meanwhile is never overwritten.
     pub(crate) fn project_settings_told(&self) {
-        let settings = self.project_settings();
-        self.mesh_monitor.set_project_settings(&settings);
+        self.project_settings_held(|settings| self.mesh_monitor.set_project_settings(settings));
     }
 
     /// This computer's member ID in the mesh, if it is in one.
@@ -121,21 +127,44 @@ impl Engine {
         change: &ProjectSettingsChange,
     ) -> Result<ProjectSettings, String> {
         let me = self.project_settings_me();
-        let next = self.project_settings().applied(change, me.as_deref())?;
-        let changed = next.version != self.project_settings().version;
-        self.project_settings_keep(next.clone());
-        if changed
-            && self.is_mesh_hub()
-            && let Some(engine) = self.mesh_arc()
-        {
-            engine.project_settings_push(&next);
+        let (next, changed) = self.project_settings_held(|held| {
+            let next = held.applied(change, me.as_deref())?;
+            let changed = next.version != held.version;
+            self.project_settings_keep(held, next.clone());
+            Ok::<_, String>((next, changed))
+        })?;
+        if changed && self.is_mesh_hub() {
+            self.project_settings_push(&next);
         }
         Ok(next)
     }
 
+    /// On the hub: the document as this computer's own, adopting (and
+    /// pushing) what it holds when another source kept it last.
+    fn project_settings_as_hub(&self) -> ProjectSettings {
+        let Some(me) = self.project_settings_me() else {
+            return self.project_settings();
+        };
+        let (settings, adopted) = self.project_settings_held(|held| match held.adopted(&me) {
+            Some(next) => {
+                self.project_settings_keep(held, next.clone());
+                (next, true)
+            }
+            None => (held.clone(), false),
+        });
+        if adopted {
+            self.project_settings_push(&settings);
+        }
+        settings
+    }
+
     /// On the hub: hand the document to every other roster computer.
-    fn project_settings_push(self: &Arc<Self>, settings: &ProjectSettings) {
-        let (Some(policy), Some(me)) = (self.mesh_policy(), self.project_settings_me()) else {
+    fn project_settings_push(&self, settings: &ProjectSettings) {
+        let (Some(engine), Some(policy), Some(me)) = (
+            self.mesh_arc(),
+            self.mesh_policy(),
+            self.project_settings_me(),
+        ) else {
             return;
         };
         let revoked: std::collections::BTreeSet<_> = policy
@@ -148,7 +177,7 @@ impl Engine {
                 && member.id != me
                 && !revoked.contains(member.id.as_str())
         }) {
-            let engine = self.clone();
+            let engine = engine.clone();
             let member = member.id.clone();
             let request = Request::MeshProjectSettingsPush {
                 settings: settings.clone(),
@@ -162,16 +191,23 @@ impl Engine {
 
     /// Take `incoming` from `hub` into the cache, if it is newer.
     fn project_settings_take(&self, incoming: ProjectSettings, hub: &str) -> bool {
-        if !self.project_settings().takes(&incoming, hub) {
-            return false;
-        }
-        self.project_settings_keep(incoming);
-        true
+        self.project_settings_held(|held| {
+            if !held.takes(&incoming, hub) {
+                return false;
+            }
+            self.project_settings_keep(held, incoming);
+            true
+        })
     }
 
     /// Read the hub's document into the cache, when the hub is another
-    /// computer (after a mesh change, and on the upkeep).
+    /// computer; on the hub, adopt (and push) the one it holds (after a mesh
+    /// change, and on the upkeep).
     pub(crate) async fn project_settings_sync(self: &Arc<Self>) {
+        if self.is_mesh_hub() {
+            self.project_settings_as_hub();
+            return;
+        }
         let Some(hub) = self.project_settings_hub() else {
             return;
         };
@@ -230,7 +266,7 @@ impl Engine {
                 if !self.is_mesh_hub() {
                     return refused("MESH", "this computer is not the hub");
                 }
-                answer(self.project_settings())
+                answer(self.project_settings_as_hub())
             }
             Request::MeshProjectSettingsUpdate { change } => {
                 if !self.is_mesh_hub() {
