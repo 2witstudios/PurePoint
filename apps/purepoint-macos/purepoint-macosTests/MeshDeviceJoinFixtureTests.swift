@@ -105,10 +105,11 @@ struct MeshDeviceJoinFixtureTests {
         let without = try Self.frame(#"{"type":"snapshot","members":[]}"#)
         #expect(MeshDeviceJoin.sessions(after: without, current: [session]) == [session])
         #expect(MeshDeviceJoin.sessions(after: .pending([]), current: [session]) == [session])
-        // `via_hub` naming the hub is through the hub too; absent is direct.
-        let named = try JSONDecoder().decode(
-            MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a","via_hub":"hub.example:443"}"#.utf8))
-        #expect(named.viaHub)
+        // `via_hub` is a bool; anything else is refused, and absent is direct.
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(
+                MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a","via_hub":"hub.example:443"}"#.utf8))
+        }
         let direct = try JSONDecoder().decode(
             MeshDeviceJoin.Session.self, from: Data(#"{"session":"s","member_id":"d","since":1,"address":"a"}"#.utf8))
         #expect(!direct.viaHub)

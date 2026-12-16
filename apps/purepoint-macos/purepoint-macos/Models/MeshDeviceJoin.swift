@@ -88,12 +88,8 @@ nonisolated enum MeshDeviceJoin {
             memberId = try c.decode(String.self, forKey: .memberId)
             since = try c.decode(Int64.self, forKey: .since)
             address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
-            // `via_hub` is true, or names the hub; absent or false is direct.
-            if let flag = try? c.decodeIfPresent(Bool.self, forKey: .viaHub) {
-                viaHub = flag
-            } else if let hub = try? c.decodeIfPresent(String.self, forKey: .viaHub) {
-                viaHub = !hub.isEmpty
-            }
+            // `via_hub` is always a bool on the wire; absent is direct.
+            viaHub = try c.decodeIfPresent(Bool.self, forKey: .viaHub) ?? false
         }
     }
 
