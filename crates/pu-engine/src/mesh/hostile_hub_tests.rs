@@ -71,9 +71,13 @@ async fn mesh() -> Mesh {
         member.engine.apply_mesh_policy(&envelope).await.unwrap();
         tokio::spawn(crate::mesh::link::run(Arc::downgrade(&member.engine)));
     }
+    // Both ends: the hub registers a link before the member marks it up,
+    // so a test reading the member's link (a dial-back target) waits too.
     until("both link", || {
         hub.engine.mesh_hub_links().is_linked(&a.member_id)
             && hub.engine.mesh_hub_links().is_linked(&b.member_id)
+            && a.engine.mesh_link().linked().is_some()
+            && b.engine.mesh_link().linked().is_some()
     })
     .await;
     Mesh {
