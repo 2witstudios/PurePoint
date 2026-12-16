@@ -701,22 +701,30 @@ jobs:
           STATE="$HOME/.local/state/purepoint/point-guard"
           [ "$(stat -c %a "$STATE/admin")" = 700 ]
           [ "$(stat -c %a "$STATE/admin/admin.sock")" = 600 ]
-          "$PU" phone devices | grep -F "No paired devices"
-          HOST=$(jq -r .pointGuard.hostId "$RUNNER_TEMP/status.json")
+          # No LAN listener or pairing: devices reach Point Guard only through
+          # the daemon's device sessions (C47 Rev 2.8.7).
+          [ "$(jq -r '.pointGuard | has("chatURL") or has("endpoints") or has("hostId")' "$RUNNER_TEMP/status.json")" = false ]
+          # The bridge's own identity, kept in its private state.
+          CLIENT=$(jq -r '.pointGuard.desktopClientId // empty' "$RUNNER_TEMP/status.json")
+          [ -n "$CLIENT" ]
+          INSTANCE=$(jq -r .pointGuard.instanceId "$RUNNER_TEMP/status.json")
           # The bridge's environment excludes inherited loader and Node options.
           PID=$(systemctl --user show -p MainPID --value pu-pointguard.service)
           if tr '\0' '\n' < "/proc/$PID/environ" | grep -E '^(NODE_OPTIONS|LD_PRELOAD|PU_ENGINE_PATH)='; then exit 1; fi
           "$PU" phone restart
           ready
-          [ "$(jq -r .pointGuard.hostId "$RUNNER_TEMP/status.json")" = "$HOST" ]
+          # A new process with the same identity.
+          [ "$(jq -r .pointGuard.desktopClientId "$RUNNER_TEMP/status.json")" = "$CLIENT" ]
+          [ "$(jq -r .pointGuard.instanceId "$RUNNER_TEMP/status.json")" != "$INSTANCE" ]
           # An idle stop exits 0, so Restart=on-failure never resurrects it.
           "$PU" phone stop
           sleep 8
           [ "$(systemctl --user is-active pu-pointguard.service || true)" = inactive ]
           "$PU" phone uninstall
           [ ! -e "$UNIT_FILE" ]
-          # Device trust and host identity outlive the service.
-          [ -f "$STATE/trust/trust.json" ]
+          # The bridge's identity outlives the service, and no trust store is kept.
+          [ "$(jq -r .desktopClientId "$STATE/runtime.json")" = "$CLIENT" ]
+          [ ! -e "$STATE/trust" ]
       - name: Point Guard service journal
         if: failure()
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" journalctl --user -u pu-pointguard.service --no-pager | tail -200 || true
