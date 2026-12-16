@@ -1,8 +1,6 @@
 import Foundation
-#if !GIT_REVIEW_HARNESS
 import Testing
 @testable import PurePoint
-#endif
 
 extension Process {
     /// Git's repository variables. A Git process that runs another program (a hook,
@@ -26,8 +24,6 @@ extension Process {
     }
 }
 
-/// Can be run with swiftc -D GIT_REVIEW_HARNESS and the Git/manifest/workspace models,
-/// GitService, WorktreeWatcher and DiffState sources, without building/installing the app.
 private enum GitReviewChecks {
     struct Failure: Error { let message: String }
     static func require(_ condition: Bool, _ message: String) throws {
@@ -658,20 +654,6 @@ private enum GitReviewChecks {
     }
 }
 
-#if GIT_REVIEW_HARNESS
-@main struct GitReviewHarness {
-    @MainActor static func main() async throws {
-        try await GitReviewChecks.repositoryChecks()
-        try await GitReviewChecks.stateChecks()
-        try await GitReviewChecks.emptyRefreshChecks()
-        try await GitReviewChecks.lazyReviewChecks()
-        try await GitReviewChecks.reviewRegressionChecks()
-        try await GitReviewChecks.prefixRegressionChecks()
-        try await GitReviewChecks.rawConflictPathChecks()
-        try await GitReviewChecks.concurrentProcessChecks()
-    }
-}
-#else
 struct GitReviewTests {
     @Test func realRepositories() async throws { try await GitReviewChecks.repositoryChecks() }
     @Test @MainActor func selectionsAndRemoteRefresh() async throws { try await GitReviewChecks.stateChecks() }
@@ -682,4 +664,3 @@ struct GitReviewTests {
     @Test func rawConflictPaths() async throws { try await GitReviewChecks.rawConflictPathChecks() }
     @Test func concurrentGitPipesComplete() async throws { try await GitReviewChecks.concurrentProcessChecks() }
 }
-#endif
