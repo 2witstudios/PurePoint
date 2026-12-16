@@ -26,7 +26,7 @@ use crate::git::{local_git, remote_git_output};
 /// remote that refuses fetches by commit ID gets one full fetch per window
 /// for each caller, so a peer asking for bogus commits can't keep the
 /// receiver fetching everything.
-const FULL_FETCH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const FULL_FETCH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Who had which project fetched in full, and when.
 type FullFetches = std::collections::HashMap<(LaunchedBy, std::path::PathBuf), std::time::Instant>;
@@ -35,7 +35,7 @@ static FULL_FETCHES: std::sync::LazyLock<std::sync::Mutex<FullFetches>> =
     std::sync::LazyLock::new(Default::default);
 
 /// Whether `by` may have `root` fetched in full now, and if so, mark it.
-fn may_fetch_in_full(by: &LaunchedBy, root: &Path) -> bool {
+pub(super) fn may_fetch_in_full(by: &LaunchedBy, root: &Path) -> bool {
     let mut fetches = FULL_FETCHES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -55,13 +55,7 @@ pub(super) enum Source {
     /// A git remote configured in the repository, by name.
     Remote(String),
     /// The hub's mirror of the project (MESH-MIRROR).
-    Mirror {
-        hub: String,
-        project_id: String,
-        /// The project's origin, without credentials, for a hub that has
-        /// no checkout of it.
-        remote_url: Option<String>,
-    },
+    Mirror { hub: String, project_id: String },
 }
 
 impl Source {
@@ -96,15 +90,10 @@ impl Engine {
             .into_iter()
             .collect();
         let hub = self.mesh_policy().and_then(|policy| policy.hub.clone());
-        if let Some(hub) = hub {
-            let identity = self.git_identity(project_root).await;
-            if let Some(project_id) = identity.project_id {
-                sources.push(Source::Mirror {
-                    hub,
-                    project_id,
-                    remote_url: identity.remote_url,
-                });
-            }
+        if let Some(hub) = hub
+            && let Some(project_id) = self.git_identity(project_root).await.project_id
+        {
+            sources.push(Source::Mirror { hub, project_id });
         }
         sources
     }
@@ -196,12 +185,8 @@ impl Engine {
                     Err(error) => Err(error.to_string()),
                 }
             }
-            Source::Mirror {
-                hub,
-                project_id,
-                remote_url,
-            } => {
-                self.fetch_from_mirror(root, hub, project_id, remote_url.as_deref(), commit)
+            Source::Mirror { hub, project_id } => {
+                self.fetch_from_mirror(root, hub, project_id, commit, by)
                     .await
             }
         }

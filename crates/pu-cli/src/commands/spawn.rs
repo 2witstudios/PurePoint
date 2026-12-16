@@ -8,11 +8,14 @@ use pu_core::template;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// `--fetch` and `--allow-local-base` (plan §9 C6).
+/// `--fetch` and `--allow-local-base` (plan §9 C6), and `--no-publish`
+/// (MESH-MIRROR).
 #[derive(Clone, Copy, Default)]
 pub struct FetchBase {
     pub fetch: bool,
     pub allow_local_base: bool,
+    /// Don't put an unpushed base commit into the hub's mirror.
+    pub no_publish: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -337,8 +340,9 @@ async fn place(
         &commit[..commit.len().min(12)]
     );
     // A commit this computer doesn't have (a `--base <sha>` from
-    // elsewhere) is not this computer's to publish.
-    if on_a_remote_branch(local_root, &commit).await == Some(false) {
+    // elsewhere) is not this computer's to publish; `--no-publish` keeps
+    // it on this computer.
+    if !fetch_base.no_publish && on_a_remote_branch(local_root, &commit).await == Some(false) {
         publish_to_mirror(socket, local_root, &commit).await;
     }
     Ok(Placed {

@@ -124,17 +124,17 @@ nonisolated enum MeshGrants {
         "fs_stat", "fs_read", "channel_read",
     ]
     private static let control = [
-        "input", "resize", "claim_size", "spawn", "kill", "suspend", "resume", "rename", "conversation_send",
-        "conversation_submit", "conversation_submit_steered", "conversation_steer", "conversation_steer_tracked",
-        "conversation_delivery", "conversation_unqueue", "conversation_interrupt", "conversation_respond",
-        "conversation_retry", "conversation_compact", "conversation_set_model", "conversation_set_mode",
-        "conversation_set_effort", "conversation_set_setting", "conversation_action", "channel_send",
-        "channel_edit", "channel_react",
+        "input", "resize", "claim_size", "spawn", "mirror_fetch", "kill", "suspend", "resume", "rename",
+        "conversation_send", "conversation_submit", "conversation_submit_steered", "conversation_steer",
+        "conversation_steer_tracked", "conversation_delivery", "conversation_unqueue", "conversation_interrupt",
+        "conversation_respond", "conversation_retry", "conversation_compact", "conversation_set_model",
+        "conversation_set_mode", "conversation_set_effort", "conversation_set_setting", "conversation_action",
+        "channel_send", "channel_edit", "channel_react",
     ]
     private static let manage = [
         "projects", "machine_home", "push_register", "fs_write", "fs_delete", "git_exec", "suggest_clone_dir",
         "clone_project", "cancel_clone", "publish_project", "create_worktree", "nested_worktree",
-        "delete_worktree", "delete_worktree_local", "attach_file",
+        "delete_worktree", "delete_worktree_local", "attach_file", "mirror_push",
     ]
 
     // MARK: - Grants (MeshGrant, the policy's grants)

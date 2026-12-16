@@ -52,6 +52,7 @@
       "resize",
       "claim_size",
       "spawn",
+      "mirror_fetch",
       "kill",
       "suspend",
       "resume",
@@ -103,6 +104,7 @@
       "resize",
       "claim_size",
       "spawn",
+      "mirror_fetch",
       "kill",
       "suspend",
       "resume",
@@ -140,7 +142,8 @@
       "nested_worktree",
       "delete_worktree",
       "delete_worktree_local",
-      "attach_file"
+      "attach_file",
+      "mirror_push"
     ]
   },
   "groupOps": ["projects", "machine_home", "push_register", "mesh_join"],
@@ -2211,6 +2214,7 @@
               "resize",
               "claim_size",
               "spawn",
+              "mirror_fetch",
               "kill",
               "suspend",
               "resume",
@@ -2324,6 +2328,7 @@
               "resize",
               "claim_size",
               "spawn",
+              "mirror_fetch",
               "kill",
               "suspend",
               "resume",
@@ -2358,7 +2363,8 @@
               "nested_worktree",
               "delete_worktree",
               "delete_worktree_local",
-              "attach_file"
+              "attach_file",
+              "mirror_push"
             ],
             "projects": ["p-aaaaaaaaaaaaaaaa", "p-bbbbbbbbbbbbbbbb"],
             "expires_at": null
@@ -2454,6 +2460,7 @@
           "resize",
           "claim_size",
           "spawn",
+          "mirror_fetch",
           "kill",
           "suspend",
           "resume",
@@ -2511,6 +2518,7 @@
           "resize",
           "claim_size",
           "spawn",
+          "mirror_fetch",
           "kill",
           "suspend",
           "resume",
@@ -2545,7 +2553,8 @@
           "nested_worktree",
           "delete_worktree",
           "delete_worktree_local",
-          "attach_file"
+          "attach_file",
+          "mirror_push"
         ],
         "projects": ["p-aaaaaaaaaaaaaaaa"],
         "expires_at": 1900000000
@@ -2630,6 +2639,7 @@
           "resize",
           "claim_size",
           "spawn",
+          "mirror_fetch",
           "kill",
           "suspend",
           "resume",
@@ -2848,6 +2858,7 @@
                 "resize",
                 "claim_size",
                 "spawn",
+                "mirror_fetch",
                 "kill",
                 "suspend",
                 "resume",
@@ -2916,6 +2927,7 @@
                 "resize",
                 "claim_size",
                 "spawn",
+                "mirror_fetch",
                 "kill",
                 "suspend",
                 "resume",
@@ -2950,7 +2962,8 @@
                 "nested_worktree",
                 "delete_worktree",
                 "delete_worktree_local",
-                "attach_file"
+                "attach_file",
+                "mirror_push"
               ],
               "projects": ["p-aaaaaaaaaaaaaaaa"],
               "expires_at": 1900000000
@@ -3079,6 +3092,7 @@
                 "resize",
                 "claim_size",
                 "spawn",
+                "mirror_fetch",
                 "kill",
                 "suspend",
                 "resume",

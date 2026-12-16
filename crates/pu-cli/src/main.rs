@@ -97,6 +97,11 @@ enum Commands {
         /// connection drops)
         #[arg(long, value_name = "ID", requires = "at")]
         op_id: Option<String>,
+        /// With --at <computer>: don't put a base commit no remote branch
+        /// holds into the hub's project mirror first (that computer then has
+        /// to reach the commit some other way)
+        #[arg(long, requires = "at")]
+        no_publish: bool,
         /// Use a saved prompt template by name
         #[arg(long, conflicts_with = "file")]
         template: Option<String>,
@@ -1348,6 +1353,7 @@ async fn async_main() {
             allow_local_base,
             at: _,
             op_id,
+            no_publish,
             template,
             file,
             command,
@@ -1392,6 +1398,7 @@ async fn async_main() {
                 commands::spawn::FetchBase {
                     fetch,
                     allow_local_base,
+                    no_publish,
                 },
                 op_id,
                 json,

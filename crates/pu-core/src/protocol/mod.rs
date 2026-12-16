@@ -1026,29 +1026,24 @@ pub enum Request {
     /// `project_id` sends a git bundle holding `commit` and whatever it
     /// needs that `have` (commits the caller holds) does not reach, as
     /// `MirrorChunk` lines ending in `MirrorDone`. The hub fetches from
-    /// the project's origin first if its mirror lacks the commit;
-    /// `remote_url` (no credentials) names that origin when the hub has no
-    /// checkout of the project. `SOURCE_UNAVAILABLE` when no copy has it.
+    /// the origin of its own checkout first if its mirror lacks the
+    /// commit; a hub mirrors only projects it has a checkout of.
+    /// `SOURCE_UNAVAILABLE` when no copy has it.
     MirrorFetch {
         project_id: String,
         commit: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         have: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        remote_url: Option<String>,
     },
     /// To the hub (MESH-MIRROR): keep `commit` in the mirror of
     /// `project_id`. Answered `MirrorPushReady`; unless the hub `has` it,
     /// the caller then sends a bundle of it, without what `tips` reach, as
-    /// `MirrorChunk` lines ending in `MirrorDone`, answered `Ok`.
+    /// `MirrorChunk` lines ending in `MirrorDone`, answered `Ok`. A bundle
+    /// that would take the mirror past its quota is refused.
     MirrorPush {
         project_id: String,
         commit: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        remote_url: Option<String>,
     },
     /// Put `commit` (in `project_root`'s repository) into the hub's mirror
     /// of the project (MESH-MIRROR), so every location can start from it

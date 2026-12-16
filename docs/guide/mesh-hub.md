@@ -41,9 +41,13 @@ The hub bounds what it passes, so a busy or hostile client can't starve the othe
 
 ## Project mirror
 
-The hub keeps a copy of each project a computer asks it for, so worktrees can start at exact commits without the project's origin. That includes commits nobody has pushed yet, and a mesh with no internet at all. When you run `pu spawn --at <computer>` on a commit that no remote branch here contains, `pu` first puts that commit into the hub's mirror. The target computer then fetches it from the project's remote, or from the hub when the remote doesn't have it or can't be reached.
+The hub keeps a copy of each project it has a checkout of, made the first time a computer asks for it, so worktrees can start at exact commits without the project's origin. That includes commits nobody has pushed yet, and a mesh with no internet at all. A project the hub has no checkout of gets no mirror: register it on the hub first.
 
-The hub keeps its copy up to date from the project's origin with its own git credentials, every 15 minutes and whenever it is asked for a commit it lacks. It never pushes anything to the origin. Computers need grants on the hub for the projects involved:
+When you run `pu spawn --at <computer>` on a commit that no remote branch here contains, `pu` first puts that commit into the hub's mirror (it prints that it does). Your unpushed work is then on the hub, readable by every computer with `mirror_fetch` on the project, though never pushed to the origin. Pass `--no-publish` to keep it on this computer; the target then has to find the commit some other way, or the spawn is refused. The target computer fetches the commit from the project's remote, or from the hub when the remote doesn't have it or can't be reached.
+
+The hub keeps its copy up to date from the origin of its own checkout, with its own git credentials, every 15 minutes and whenever it is asked for a commit it lacks. It never pushes anything to the origin. It keeps at most 64 mirrors, 64 GiB in all and 8 GiB each, refuses a push that doesn't fit, lets go of pushed commits once a branch contains them or after 30 days, and removes a mirror nobody has used for 30 days.
+
+Computers need grants on the hub for the projects involved. `mirror_fetch` is part of the Control preset and `mirror_push` of Manage, or grant them alone:
 
 ```sh
 pu mesh grant --from '*computers' --to <hub> --ops mirror_fetch,mirror_push --projects <project ID>

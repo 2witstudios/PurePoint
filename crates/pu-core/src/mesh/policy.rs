@@ -104,6 +104,8 @@ pub mod presets {
         "resize",
         "claim_size",
         "spawn",
+        // A pinned commit from the hub's mirror, for a spawn (MESH-MIRROR).
+        "mirror_fetch",
         "kill",
         "suspend",
         "resume",
@@ -149,6 +151,8 @@ pub mod presets {
         "delete_worktree",
         "delete_worktree_local",
         "attach_file",
+        // Keeping a commit in the hub's mirror (MESH-MIRROR).
+        "mirror_push",
     ];
 
     /// The operations preset `name` (`view`, `control` or `manage`) grants,

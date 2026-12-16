@@ -1,42 +1,56 @@
 //! The hub's project mirror (MESH-MIRROR, D-H9 amended): the offline path
 //! for exact-commit placement.
 //!
-//! The hub keeps a bare mirror per project ID, made the first time a
-//! location asks for one (`<state dir>/mirrors/<project ID>.git`). It
-//! syncs from the project's origin with the hub's own git credentials: on
-//! demand when it lacks a commit asked of it, and every
-//! [`SYNC_INTERVAL`] for every mirror it keeps. The origin is the remote
-//! of the hub's own checkout of the project, else the network URL a
-//! location named, accepted only when its remote key is the project's ID.
+//! The hub keeps a bare mirror per project ID (`<state dir>/mirrors/<project
+//! ID>.git`), only for a project it has a checkout of: the mirror's origin
+//! is always that checkout's remote, set again on every use and sync, and
+//! never a URL a caller names. It syncs with the hub's own git credentials:
+//! on demand when it lacks a commit asked of it (a full fetch at most once
+//! per caller per [`FULL_FETCH_EVERY`]), and every [`SYNC_INTERVAL`].
 //!
 //! Commits travel over mesh sessions as git bundles, base64 in
 //! `MirrorChunk` lines ending in `MirrorDone` (length and SHA-256): a
 //! location fetches one that carries the commit without what it already
 //! holds (`MirrorFetch`), and a computer puts an unpushed commit into the
 //! mirror (`MirrorPush`, from `MirrorPublish`) so every location can start
-//! from it with no internet. Pushed commits are kept under
-//! `refs/pu/pushed/<commit>`; the mirror never pushes to the origin, so
+//! from it with no internet. The mirror never pushes to the origin, so
 //! publishing work stays its author's choice.
+//!
+//! A bundle is made and taken through a scratch repository that borrows the
+//! real one's objects (`objects/info/alternates`), so no ref is ever written
+//! to the repository it is made from. It is taken with `git fetch` under
+//! `transfer.fsckObjects` twice (bundle to scratch, then only the commit's
+//! closure from scratch to the repository), so a hostile tree (a `.git`
+//! entry, say) or objects the commit does not reach never land.
+//!
+//! Bounds: at most [`MAX_MIRRORS`] mirrors and [`MIRRORS_TOTAL`] bytes on a
+//! hub, [`MIRROR_QUOTA`] bytes per mirror (checked before a push is read,
+//! against the new objects before they land, and after). Kept commits are
+//! `refs/pu/<pushed|fetched>/<unix seconds>/<commit>`; one is dropped once a
+//! branch or tag reaches it or after [`KEEP_FOR`], and the mirror is then
+//! collected. A mirror unused for [`UNUSED_FOR`], or whose project the hub
+//! no longer has a checkout of, is removed.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::Weak;
+use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use pu_core::git_identity as gid;
 use pu_core::protocol::{MIRROR_UNAVAILABLE, Request, Response, SOURCE_UNAVAILABLE};
+use pu_core::types::LaunchedBy;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::Engine;
-use super::source::{has_commit, is_full_commit};
+use super::source::{FULL_FETCH_EVERY, has_commit, is_full_commit, may_fetch_in_full};
 use crate::git::{local_git, remote_git_output};
 
 /// Raw bytes per `MirrorChunk` line: base64 keeps a line well under the
 /// daemon's 1 MiB message limit.
 const CHUNK: usize = 512 * 1024;
 /// The largest bundle either side accepts.
-const MAX_BUNDLE: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_BUNDLE: u64 = 4 * GIB;
 /// The longest line either side reads while a bundle moves.
 const LINE_LIMIT: u64 = 1024 * 1024;
 /// How long either side waits for the next line of a bundle.
@@ -45,20 +59,63 @@ const LINE_DEADLINE: Duration = Duration::from_secs(60);
 const MAX_TIPS: usize = 256;
 /// How often the hub syncs every mirror it keeps from its origin.
 const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const GIB: u64 = 1024 * 1024 * 1024;
+/// The most mirrors a hub keeps.
+const MAX_MIRRORS: usize = 64;
+/// The most bytes all of a hub's mirrors take together.
+const MIRRORS_TOTAL: u64 = 64 * GIB;
+/// The most bytes one mirror takes.
+const MIRROR_QUOTA: u64 = 8 * GIB;
+/// How long a pushed or fetched commit no branch reaches is kept.
+const KEEP_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long a mirror nobody asks of is kept.
+const UNUSED_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// The file in a mirror whose modification time is its last use.
+const USED_MARK: &str = "pu-used";
 
 fn unavailable(message: impl Into<String>) -> Response {
     Response::error(MIRROR_UNAVAILABLE, message)
 }
 
-/// The network URL `url` as the hub may fetch it for `project_id`: no
-/// credentials, not a path on the hub, and its remote key is the
-/// project's ID (so a caller cannot point a project's mirror elsewhere).
-fn verified_origin(project_id: &str, url: &str) -> Option<String> {
-    if gid::local_remote_path(url).is_some() || gid::carries_credentials(url) {
-        return None;
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The bytes under `path`, links not followed.
+async fn dir_size(path: &Path) -> u64 {
+    fn walk(path: &Path) -> u64 {
+        let Ok(meta) = path.symlink_metadata() else {
+            return 0;
+        };
+        if !meta.is_dir() {
+            return meta.len();
+        }
+        std::fs::read_dir(path)
+            .map(|entries| entries.flatten().map(|e| walk(&e.path())).sum())
+            .unwrap_or(0)
     }
-    let key = gid::remote_key(url)?;
-    (gid::project_id(&key) == project_id).then(|| url.to_owned())
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || walk(&path))
+        .await
+        .unwrap_or(0)
+}
+
+/// The mirrors in `dir`: `<project ID>.git` folders.
+fn mirrors_in(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            let id = name.strip_suffix(".git")?;
+            (path.is_dir() && gid::is_project_id(id)).then(|| (id.to_owned(), path.clone()))
+        })
+        .collect()
 }
 
 /// The commits `repo`'s branches, remote-tracking branches and kept
@@ -71,6 +128,7 @@ async fn tips(repo: &Path) -> Vec<String> {
             "refs/heads",
             "refs/remotes",
             "refs/pu/pushed",
+            "refs/pu/fetched",
         ],
         repo,
     )
@@ -88,8 +146,121 @@ async fn tips(repo: &Path) -> Vec<String> {
     tips
 }
 
-/// A bundle in `repo` holding `commit` and everything it needs that `not`
-/// (commits, ignored where `repo` lacks them) does not reach.
+/// A commit kept in a mirror: its ref, when it was kept, and the commit.
+struct Kept {
+    name: String,
+    at: u64,
+    commit: String,
+}
+
+async fn kept(repo: &Path) -> Vec<Kept> {
+    let listed = local_git(
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/pu/pushed",
+            "refs/pu/fetched",
+        ],
+        repo,
+    )
+    .await
+    .unwrap_or_default();
+    listed
+        .lines()
+        .filter_map(|name| {
+            let mut parts = name.trim().rsplitn(3, '/');
+            let commit = parts.next()?.to_owned();
+            let at = parts.next()?.parse().ok()?;
+            Some(Kept {
+                name: name.trim().to_owned(),
+                at,
+                commit,
+            })
+        })
+        .collect()
+}
+
+/// Keep `commit` in `repo` as `kind` (`pushed` or `fetched`), from now.
+async fn keep(repo: &Path, kind: &str, commit: &str) -> Result<(), String> {
+    unkeep(repo, Some(kind), commit).await;
+    let name = format!("refs/pu/{kind}/{}/{commit}", now_secs());
+    local_git(&["update-ref", &name, commit], repo)
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+/// Stop keeping `commit` in `repo` (as `kind`, or as anything).
+async fn unkeep(repo: &Path, kind: Option<&str>, commit: &str) {
+    for entry in kept(repo).await {
+        let of_kind = kind.is_none_or(|kind| entry.name.starts_with(&format!("refs/pu/{kind}/")));
+        if entry.commit == commit && of_kind {
+            let _ = local_git(&["update-ref", "-d", &entry.name], repo).await;
+        }
+    }
+}
+
+/// Drop the kept commits of `repo` a branch or tag now reaches, or kept
+/// longer than [`KEEP_FOR`]; collect the mirror if any went. Answers how
+/// many went.
+async fn expire(repo: &Path, now: u64) -> usize {
+    let mut dropped = 0;
+    for entry in kept(repo).await {
+        let stale = now.saturating_sub(entry.at) > KEEP_FOR.as_secs();
+        let reached = !stale
+            && local_git(
+                &[
+                    "for-each-ref",
+                    "--count=1",
+                    "--format=%(refname)",
+                    "--contains",
+                    &entry.commit,
+                    "refs/heads",
+                    "refs/tags",
+                ],
+                repo,
+            )
+            .await
+            .is_ok_and(|out| !out.trim().is_empty());
+        if (stale || reached)
+            && local_git(&["update-ref", "-d", &entry.name], repo)
+                .await
+                .is_ok()
+        {
+            dropped += 1;
+        }
+    }
+    if dropped > 0 {
+        let _ = local_git(&["gc", "--quiet"], repo).await;
+    }
+    dropped
+}
+
+/// A scratch bare repository that borrows `repo`'s objects: what is
+/// written to it never touches `repo`.
+async fn scratch_over(repo: &Path) -> Result<tempfile::TempDir, String> {
+    let common = local_git(
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        repo,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let objects = Path::new(common.trim()).join("objects");
+    let scratch = tempfile::Builder::new()
+        .prefix("pu-mirror-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    local_git(&["init", "--bare", "--quiet"], scratch.path())
+        .await
+        .map_err(|e| e.to_string())?;
+    let alternates = scratch.path().join("objects/info/alternates");
+    std::fs::write(&alternates, format!("{}\n", objects.display())).map_err(|e| e.to_string())?;
+    Ok(scratch)
+}
+
+/// A bundle of `repo`'s `commit` and everything it needs that `not`
+/// (commits, ignored where `repo` lacks them) does not reach. Made in a
+/// scratch repository: `repo` gets no ref.
 async fn create_bundle(
     repo: &Path,
     commit: &str,
@@ -105,9 +276,10 @@ async fn create_bundle(
             known.push(tip.clone());
         }
     }
-    // A bundle carries refs, not bare commits: name it for the moment.
-    let name = format!("refs/pu/bundle/{}", pu_core::id::session_id());
-    local_git(&["update-ref", &name, commit], repo)
+    let scratch = scratch_over(repo).await?;
+    // A bundle carries refs, not bare commits: name it in the scratch.
+    let name = "refs/pu/bundle";
+    local_git(&["update-ref", name, commit], scratch.path())
         .await
         .map_err(|e| e.to_string())?;
     let file = tempfile::Builder::new()
@@ -115,49 +287,68 @@ async fn create_bundle(
         .suffix(".bundle")
         .tempfile()
         .map(tempfile::NamedTempFile::into_temp_path)
-        .map_err(|e| e.to_string());
-    let made = match &file {
-        Ok(path) => {
-            let path = path.to_string_lossy().into_owned();
-            let mut args = vec!["bundle", "create", "--quiet", path.as_str(), name.as_str()];
-            if !known.is_empty() {
-                args.push("--not");
-                args.extend(known.iter().map(String::as_str));
-            }
-            local_git(&args, repo).await.map_err(|e| e.to_string())
-        }
-        Err(error) => Err(error.clone()),
-    };
-    let _ = local_git(&["update-ref", "-d", &name], repo).await;
-    made?;
-    file
+        .map_err(|e| e.to_string())?;
+    let path = file.to_string_lossy().into_owned();
+    let mut args = vec!["bundle", "create", "--quiet", path.as_str(), name];
+    if !known.is_empty() {
+        args.push("--not");
+        args.extend(known.iter().map(String::as_str));
+    }
+    local_git(&args, scratch.path())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
-/// Unpack `bundle` into `repo` and check that `commit` arrived; with
-/// `keep`, name it there so it is never collected.
-async fn import_bundle(repo: &Path, bundle: &Path, commit: &str, keep: bool) -> Result<(), String> {
+/// Take `commit` from `bundle` into `repo`: only its closure, every object
+/// checked as a fetch's would be. With `room`, refused before anything
+/// lands when the new objects would take more than that many bytes.
+async fn import_bundle(
+    repo: &Path,
+    bundle: &Path,
+    commit: &str,
+    room: Option<u64>,
+) -> Result<(), String> {
+    let scratch = scratch_over(repo).await?;
     let bundle = bundle.to_string_lossy();
-    // Objects from another computer are checked as a fetch's would be.
-    local_git(
-        &[
+    let checked = |from: &str, refspec: &str| {
+        [
             "-c",
             "transfer.fsckObjects=true",
-            "bundle",
-            "unbundle",
-            &bundle,
-        ],
-        repo,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    if !has_commit(repo, commit).await {
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            from,
+            refspec,
+        ]
+        .map(str::to_owned)
+    };
+    let args = checked(&bundle, "+refs/*:refs/in/*");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    local_git(&args, scratch.path())
+        .await
+        .map_err(|e| format!("the bundle was refused: {e}"))?;
+    if !has_commit(scratch.path(), commit).await {
         return Err(format!("the bundle did not hold {commit}"));
     }
-    if keep {
-        let name = format!("refs/pu/pushed/{commit}");
-        local_git(&["update-ref", &name, commit], repo)
-            .await
-            .map_err(|e| e.to_string())?;
+    if let Some(room) = room {
+        let new = dir_size(&scratch.path().join("objects")).await;
+        if new > room {
+            return Err(format!(
+                "it would take {new} bytes, more than the {room} the mirror has room for"
+            ));
+        }
+    }
+    let from = scratch.path().to_string_lossy().into_owned();
+    let args = checked(&from, commit);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    local_git(&args, repo)
+        .await
+        .map_err(|e| format!("the commit was refused: {e}"))?;
+    if !has_commit(repo, commit).await {
+        return Err(format!("{commit} did not arrive"));
     }
     Ok(())
 }
@@ -218,11 +409,12 @@ async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Response, 
     serde_json::from_slice(&line).map_err(|e| format!("an unreadable line: {e}"))
 }
 
-/// Read a bundle as `MirrorChunk` lines into a temporary file, checking its
-/// length and digest against the closing `MirrorDone`. An `Error` line on
-/// the way is returned as it is.
+/// Read a bundle of at most `limit` bytes as `MirrorChunk` lines into a
+/// temporary file, checking its length and digest against the closing
+/// `MirrorDone`. An `Error` line on the way is returned as it is.
 async fn receive_bundle<R: AsyncBufRead + Unpin>(
     reader: &mut R,
+    limit: u64,
 ) -> Result<tempfile::TempPath, Response> {
     let refused = |message: String| unavailable(message);
     let file = tempfile::Builder::new()
@@ -241,8 +433,10 @@ async fn receive_bundle<R: AsyncBufRead + Unpin>(
                     .decode(data.as_bytes())
                     .map_err(|e| refused(format!("a chunk was not base64: {e}")))?;
                 bytes += chunk.len() as u64;
-                if bytes > MAX_BUNDLE {
-                    return Err(refused("the bundle is larger than 4 GiB".into()));
+                if bytes > limit {
+                    return Err(refused(format!(
+                        "the bundle is larger than the {limit} bytes there is room for"
+                    )));
                 }
                 digest.update(&chunk);
                 out.write_all(&chunk)
@@ -310,13 +504,25 @@ impl Engine {
         None
     }
 
-    /// This hub's mirror of `project_id`, made if it has none, with an
-    /// origin when one is known.
-    async fn mirror_repo(
-        &self,
-        project_id: &str,
-        remote_url: Option<&str>,
-    ) -> Result<PathBuf, Response> {
+    /// Point `repo`'s origin at the remote of the hub's own checkout of
+    /// `project_id`; `false` when the hub has none.
+    async fn set_origin(&self, project_id: &str, repo: &Path) -> Result<bool, std::io::Error> {
+        let Some(url) = self.checkout_origin(project_id).await else {
+            return Ok(false);
+        };
+        let current = local_git(&["config", "--get", "remote.origin.url"], repo)
+            .await
+            .unwrap_or_default();
+        if current.trim() != url {
+            local_git(&["config", "--", "remote.origin.url", &url], repo).await?;
+        }
+        Ok(true)
+    }
+
+    /// This hub's mirror of `project_id`, made if it has none and there is
+    /// room for another, its origin set from the hub's own checkout. A
+    /// project the hub has no checkout of gets no mirror.
+    async fn mirror_repo(&self, project_id: &str) -> Result<PathBuf, Response> {
         let dir = self.keeps_mirrors().map_err(|refusal| *refusal)?;
         if !gid::is_project_id(project_id) {
             return Err(Response::error(
@@ -324,42 +530,90 @@ impl Engine {
                 format!("{project_id:?} is not a project ID"),
             ));
         }
+        let no_checkout = || {
+            unavailable(format!(
+                "this hub has no checkout of {project_id}, so it keeps no mirror of it"
+            ))
+        };
+        if self.checkout_origin(project_id).await.is_none() {
+            return Err(no_checkout());
+        }
         let repo = dir.join(format!("{project_id}.git"));
         let failed = |e: std::io::Error| unavailable(format!("the mirror could not be made: {e}"));
         if !repo.join("HEAD").exists() {
+            if mirrors_in(&dir).len() >= MAX_MIRRORS {
+                return Err(unavailable(format!(
+                    "this hub already keeps {MAX_MIRRORS} project mirrors"
+                )));
+            }
+            if dir_size(&dir).await >= MIRRORS_TOTAL {
+                return Err(unavailable(format!(
+                    "this hub's mirrors already take {} GiB",
+                    MIRRORS_TOTAL / GIB
+                )));
+            }
             std::fs::create_dir_all(&repo).map_err(failed)?;
             local_git(&["init", "--bare", "--quiet"], &repo)
                 .await
                 .map_err(failed)?;
         }
-        let has_origin = local_git(&["config", "--get", "remote.origin.url"], &repo)
-            .await
-            .is_ok_and(|url| !url.is_empty());
-        if !has_origin {
-            let origin = match self.checkout_origin(project_id).await {
-                Some(url) => Some(url),
-                None => remote_url.and_then(|url| verified_origin(project_id, url)),
-            };
-            if let Some(url) = origin {
-                local_git(&["config", "--", "remote.origin.url", &url], &repo)
-                    .await
-                    .map_err(failed)?;
-            }
+        if !self.set_origin(project_id, &repo).await.map_err(failed)? {
+            return Err(no_checkout());
         }
+        let _ = std::fs::write(repo.join(USED_MARK), now_secs().to_string());
         Ok(repo)
     }
 
-    /// Sync `repo` from its origin: `commit` by its ID when the server
-    /// allows it (kept under `refs/pu/fetched/`), else every branch and tag.
-    async fn sync_mirror(&self, repo: &Path, commit: Option<&str>) -> Result<(), String> {
-        let has_origin = local_git(&["config", "--get", "remote.origin.url"], repo)
-            .await
-            .is_ok_and(|url| !url.is_empty());
-        if !has_origin {
-            return Err("the mirror has no origin to sync from".into());
+    /// The bytes a push may still add to `repo`: under its quota and the
+    /// hub's total.
+    async fn room(&self, repo: &Path) -> u64 {
+        let used = dir_size(repo).await;
+        let total = match self.mirrors_dir() {
+            Some(dir) => dir_size(&dir).await,
+            None => used,
+        };
+        MIRROR_QUOTA
+            .saturating_sub(used)
+            .min(MIRRORS_TOTAL.saturating_sub(total))
+    }
+
+    /// Keep `commit` from `bundle` in `repo` within its `room`; taken back
+    /// out if the mirror ends up over its quota all the same.
+    async fn keep_bundle(
+        &self,
+        repo: &Path,
+        bundle: &Path,
+        commit: &str,
+        room: u64,
+    ) -> Result<(), String> {
+        let _importing = self.lock_repository_fetch(repo).await;
+        import_bundle(repo, bundle, commit, Some(room)).await?;
+        keep(repo, "pushed", commit).await?;
+        if dir_size(repo).await > MIRROR_QUOTA {
+            unkeep(repo, None, commit).await;
+            let _ = local_git(&["gc", "--quiet", "--prune=now"], repo).await;
+            return Err(format!(
+                "it took the mirror past its {} GiB quota",
+                MIRROR_QUOTA / GIB
+            ));
         }
+        Ok(())
+    }
+
+    /// Sync `repo` from its origin: `commit` by its ID when the server
+    /// allows it (kept under `refs/pu/fetched/`), else every branch and tag,
+    /// for a caller (`by`) at most once per [`FULL_FETCH_EVERY`].
+    async fn sync_mirror(
+        &self,
+        repo: &Path,
+        commit: Option<&str>,
+        by: Option<&LaunchedBy>,
+    ) -> Result<(), String> {
         let _fetching = self.lock_repository_fetch(repo).await;
         if let Some(commit) = commit {
+            if has_commit(repo, commit).await {
+                return Ok(());
+            }
             let by_id = [
                 "fetch",
                 "--no-tags",
@@ -370,10 +624,16 @@ impl Engine {
             if matches!(remote_git_output(&by_id, repo).await, Ok(o) if o.status.success())
                 && has_commit(repo, commit).await
             {
-                let name = format!("refs/pu/fetched/{commit}");
-                let _ = local_git(&["update-ref", &name, commit], repo).await;
-                return Ok(());
+                return keep(repo, "fetched", commit).await;
             }
+        }
+        if let Some(by) = by
+            && !may_fetch_in_full(by, repo)
+        {
+            return Err(format!(
+                "its origin gave no such commit by ID, and was fetched in full for this caller                  under {}s ago",
+                FULL_FETCH_EVERY.as_secs()
+            ));
         }
         let all = [
             "fetch",
@@ -400,7 +660,7 @@ impl Engine {
         project_id: &str,
         commit: &str,
         have: &[String],
-        remote_url: Option<&str>,
+        by: &LaunchedBy,
     ) -> Result<tempfile::TempPath, Response> {
         if !is_full_commit(commit) {
             return Err(Response::error(
@@ -408,9 +668,9 @@ impl Engine {
                 format!("{commit:?} is not a full commit ID"),
             ));
         }
-        let repo = self.mirror_repo(project_id, remote_url).await?;
+        let repo = self.mirror_repo(project_id).await?;
         if !has_commit(&repo, commit).await {
-            let synced = self.sync_mirror(&repo, Some(commit)).await;
+            let synced = self.sync_mirror(&repo, Some(commit), Some(by)).await;
             if !has_commit(&repo, commit).await {
                 let why = synced
                     .err()
@@ -426,32 +686,30 @@ impl Engine {
             .map_err(|e| unavailable(format!("the hub could not bundle {commit}: {e}")))
     }
 
-    /// `MirrorFetch` on the hub: the bundle, or the refusal, on `writer`.
+    /// `MirrorFetch` on the hub, for `by`: the bundle, or the refusal, on
+    /// `writer`.
     pub(crate) async fn serve_mirror_fetch<W: AsyncWrite + Unpin>(
         &self,
         writer: &mut W,
         request: &Request,
+        by: &LaunchedBy,
     ) -> std::io::Result<()> {
         let Request::MirrorFetch {
             project_id,
             commit,
             have,
-            remote_url,
         } = request
         else {
             return Ok(());
         };
-        match self
-            .mirror_bundle(project_id, commit, have, remote_url.as_deref())
-            .await
-        {
+        match self.mirror_bundle(project_id, commit, have, by).await {
             Ok(bundle) => send_bundle(writer, &bundle).await,
             Err(refusal) => write_line(writer, &refusal).await,
         }
     }
 
     /// `MirrorPush` on the hub: say what the mirror has, then take the
-    /// caller's bundle and keep the commit.
+    /// caller's bundle, within the mirror's room, and keep the commit.
     pub(crate) async fn serve_mirror_push<R, W>(
         &self,
         reader: &mut R,
@@ -462,12 +720,7 @@ impl Engine {
         R: AsyncBufRead + Unpin,
         W: AsyncWrite + Unpin,
     {
-        let Request::MirrorPush {
-            project_id,
-            commit,
-            remote_url,
-        } = request
-        else {
+        let Request::MirrorPush { project_id, commit } = request else {
             return Ok(());
         };
         if !is_full_commit(commit) {
@@ -477,16 +730,12 @@ impl Engine {
             );
             return write_line(writer, &refusal).await;
         }
-        let repo = match self.mirror_repo(project_id, remote_url.as_deref()).await {
+        let repo = match self.mirror_repo(project_id).await {
             Ok(repo) => repo,
             Err(refusal) => return write_line(writer, &refusal).await,
         };
         if has_commit(&repo, commit).await {
-            let _ = local_git(
-                &["update-ref", &format!("refs/pu/pushed/{commit}"), commit],
-                &repo,
-            )
-            .await;
+            let _ = keep(&repo, "pushed", commit).await;
             return write_line(
                 writer,
                 &Response::MirrorPushReady {
@@ -496,19 +745,21 @@ impl Engine {
             )
             .await;
         }
+        let room = self.room(&repo).await;
+        if room == 0 {
+            let full = unavailable(format!("the hub's mirror of {project_id} is full"));
+            return write_line(writer, &full).await;
+        }
         let ready = Response::MirrorPushReady {
             has: false,
             tips: tips(&repo).await,
         };
         write_line(writer, &ready).await?;
-        let answer = match receive_bundle(reader).await {
-            Ok(bundle) => {
-                let _importing = self.lock_repository_fetch(&repo).await;
-                match import_bundle(&repo, &bundle, commit, true).await {
-                    Ok(()) => Response::Ok,
-                    Err(why) => unavailable(format!("the hub could not keep {commit}: {why}")),
-                }
-            }
+        let answer = match receive_bundle(reader, room.min(MAX_BUNDLE)).await {
+            Ok(bundle) => match self.keep_bundle(&repo, &bundle, commit, room).await {
+                Ok(()) => Response::Ok,
+                Err(why) => unavailable(format!("the hub could not keep {commit}: {why}")),
+            },
             Err(refusal) => refusal,
         };
         write_line(writer, &answer).await
@@ -526,19 +777,20 @@ impl Engine {
             .is_ok_and(|identity| identity.me.member_id == member)
     }
 
-    /// Fetch `commit` into `root` from the hub's mirror of `project_id`:
-    /// over the mesh, or from this computer's own mirror on the hub.
+    /// Fetch `commit` into `root` for `by` from the hub's mirror of
+    /// `project_id`: over the mesh, or from this computer's own mirror on
+    /// the hub.
     pub(super) async fn fetch_from_mirror(
         &self,
         root: &Path,
         hub: &str,
         project_id: &str,
-        remote_url: Option<&str>,
         commit: &str,
+        by: &LaunchedBy,
     ) -> Result<(), String> {
         let have = tips(root).await;
         let bundle = if self.is_me(hub) {
-            self.mirror_bundle(project_id, commit, &have, remote_url)
+            self.mirror_bundle(project_id, commit, &have, by)
                 .await
                 .map_err(|refusal| refusal_text(&refusal))?
         } else {
@@ -549,18 +801,17 @@ impl Engine {
                 project_id: project_id.to_owned(),
                 commit: commit.to_owned(),
                 have,
-                remote_url: remote_url.map(str::to_owned),
             };
             let mut line = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
             line.push(b'\n');
             write.write_all(&line).await.map_err(|e| e.to_string())?;
             let mut reader = tokio::io::BufReader::new(read);
-            receive_bundle(&mut reader)
+            receive_bundle(&mut reader, MAX_BUNDLE)
                 .await
                 .map_err(|refusal| refusal_text(&refusal))?
         };
         let _fetching = self.lock_repository_fetch(root).await;
-        import_bundle(root, &bundle, commit, false).await
+        import_bundle(root, &bundle, commit, None).await
     }
 
     /// `MirrorPublish`: put `commit` from `project_root` into the hub's
@@ -573,34 +824,32 @@ impl Engine {
                 format!("{commit:?} is not a full commit ID in this repository"),
             );
         }
-        let identity = self.git_identity(project_root).await;
-        let Some(project_id) = identity.project_id else {
+        let Some(project_id) = self.git_identity(project_root).await.project_id else {
             return Response::error("INVALID_ARGUMENT", "this project has no ID");
         };
         let hub = match self.mirror_hub() {
             Ok(hub) => hub,
             Err(refusal) => return *refusal,
         };
-        let remote_url = identity.remote_url;
         if self.is_me(&hub) {
-            let repo = match self.mirror_repo(&project_id, remote_url.as_deref()).await {
+            let repo = match self.mirror_repo(&project_id).await {
                 Ok(repo) => repo,
                 Err(refusal) => return refusal,
             };
             let kept = async {
+                if has_commit(&repo, commit).await {
+                    return keep(&repo, "pushed", commit).await;
+                }
                 let bundle = create_bundle(root, commit, &tips(&repo).await).await?;
-                let _importing = self.lock_repository_fetch(&repo).await;
-                import_bundle(&repo, &bundle, commit, true).await
+                let room = self.room(&repo).await;
+                self.keep_bundle(&repo, &bundle, commit, room).await
             };
             return match kept.await {
                 Ok(()) => Response::Ok,
                 Err(why) => unavailable(format!("the mirror could not keep {commit}: {why}")),
             };
         }
-        match self
-            .push_to_hub(root, &hub, &project_id, remote_url, commit)
-            .await
-        {
+        match self.push_to_hub(root, &hub, &project_id, commit).await {
             Ok(()) => Response::Ok,
             Err(refusal) => refusal,
         }
@@ -611,7 +860,6 @@ impl Engine {
         root: &Path,
         hub: &str,
         project_id: &str,
-        remote_url: Option<String>,
         commit: &str,
     ) -> Result<(), Response> {
         let failed =
@@ -627,7 +875,6 @@ impl Engine {
         let request = Request::MirrorPush {
             project_id: project_id.to_owned(),
             commit: commit.to_owned(),
-            remote_url,
         };
         let mut line = serde_json::to_vec(&request).map_err(|e| failed(e.to_string()))?;
         line.push(b'\n');
@@ -654,6 +901,32 @@ impl Engine {
             other => Err(failed(format!("an unexpected answer: {other:?}"))),
         }
     }
+
+    /// One round of upkeep over the mirrors in `dir`: remove those unused
+    /// for [`UNUSED_FOR`] or whose project the hub has no checkout of; sync
+    /// the rest from their origin and expire their kept commits.
+    async fn tend_mirrors(&self, dir: &Path, now: u64) {
+        for (project_id, repo) in mirrors_in(dir) {
+            let used = std::fs::read_to_string(repo.join(USED_MARK))
+                .ok()
+                .and_then(|at| at.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            let unused = now.saturating_sub(used) > UNUSED_FOR.as_secs();
+            let checked_out = !matches!(self.set_origin(&project_id, &repo).await, Ok(false));
+            if unused || !checked_out {
+                let _fetching = self.lock_repository_fetch(&repo).await;
+                if let Err(error) = std::fs::remove_dir_all(&repo) {
+                    tracing::info!(mirror = %repo.display(), %error, "mirror not removed");
+                }
+                continue;
+            }
+            if let Err(why) = self.sync_mirror(&repo, None, None).await {
+                tracing::info!(mirror = %repo.display(), "mirror sync failed: {why}");
+            }
+            let _fetching = self.lock_repository_fetch(&repo).await;
+            expire(&repo, now).await;
+        }
+    }
 }
 
 fn refusal_text(response: &Response) -> String {
@@ -663,8 +936,8 @@ fn refusal_text(response: &Response) -> String {
     }
 }
 
-/// On the hub, sync every mirror from its origin every [`SYNC_INTERVAL`],
-/// so the mirror has what an offline mesh will ask for.
+/// On the hub, tend every mirror every [`SYNC_INTERVAL`], so the mirror
+/// has what an offline mesh will ask for and nothing it no longer needs.
 pub(crate) async fn upkeep(engine: Weak<Engine>) {
     let mut every = tokio::time::interval(SYNC_INTERVAL);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -677,21 +950,7 @@ pub(crate) async fn upkeep(engine: Weak<Engine>) {
         let Ok(dir) = engine.keeps_mirrors() else {
             continue;
         };
-        sync_all(&engine, &dir).await;
-    }
-}
-
-async fn sync_all(engine: &Arc<Engine>, dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let repo = entry.path();
-        if repo.extension().is_some_and(|ext| ext == "git")
-            && let Err(why) = engine.sync_mirror(&repo, None).await
-        {
-            tracing::info!(mirror = %repo.display(), "mirror sync failed: {why}");
-        }
+        engine.tend_mirrors(&dir, now_secs()).await;
     }
 }
 

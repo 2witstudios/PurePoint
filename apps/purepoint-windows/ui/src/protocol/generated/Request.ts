@@ -538,14 +538,8 @@ export type Request =
   | { type: 'mesh_join_deliver'; member: string; bundle?: JoinBundle | null }
   | { type: 'mesh_effective_grants'; member: string }
   | { type: 'project_locations'; project_root: string; set_default?: string }
-  | {
-      type: 'mirror_fetch';
-      project_id: string;
-      commit: string;
-      have?: Array<string>;
-      remote_url?: string;
-    }
-  | { type: 'mirror_push'; project_id: string; commit: string; remote_url?: string }
+  | { type: 'mirror_fetch'; project_id: string; commit: string; have?: Array<string> }
+  | { type: 'mirror_push'; project_id: string; commit: string }
   | { type: 'mirror_publish'; project_root: string; commit: string }
   | { type: 'bind_device_session'; session: string }
   | { type: 'check_grant'; op: string; project_id?: string | null; any_project?: boolean }

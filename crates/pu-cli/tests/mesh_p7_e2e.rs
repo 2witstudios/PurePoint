@@ -674,6 +674,25 @@ async fn given_a_hub_mirror_should_start_worktrees_without_the_origin() {
             "{op}: {audit}"
         );
     }
+    // The hub mirrors only projects it has a checkout of: a project ID
+    // a caller names is never a mirror, nor a fetch from anywhere, even
+    // under a grant over every project.
+    grant_in(&w, &["mirror_fetch"], Value::Null).await;
+    let elsewhere = pu_core::git_identity::project_id("github.com/someone/elsewhere");
+    let refused =
+        w.b.send(
+            json!({"type": "mesh_peer_call", "member": w.a_id, "request": {
+                "type": "mirror_fetch", "project_id": elsewhere, "commit": commit,
+            }}),
+        )
+        .await;
+    assert_eq!(refused["code"], "MIRROR_UNAVAILABLE", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no checkout")),
+        "{refused}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

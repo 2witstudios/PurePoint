@@ -123,13 +123,14 @@ impl Engine {
     /// starts at an exact commit it chose (`base_commit`), never at whatever
     /// this computer's branch happens to hold, nor at a branch tip fetched
     /// by name. A nested worktree is exempt: it starts at its parent's
-    /// commit, on this computer.
+    /// commit, on this computer. So is a paired device (a phone): it has no
+    /// checkout, so this computer's branch is the base it means.
     pub(super) fn refuse_unpinned(
         launched_by: &LaunchedBy,
         creates_worktree: bool,
         base_commit: Option<&str>,
     ) -> Option<Response> {
-        if launched_by.is_local() || !creates_worktree || base_commit.is_some() {
+        if !launched_by.is_computer() || !creates_worktree || base_commit.is_some() {
             return None;
         }
         Some(op_error(

@@ -325,7 +325,8 @@ fn self_responsible(pid: u32) -> bool {
 }
 
 /// R2: a worktree created for another computer starts at an exact commit;
-/// a local one, or a request that creates no worktree, needs none.
+/// a local one, a paired device's, or a request that creates no worktree,
+/// needs none.
 #[test]
 fn given_a_peers_worktree_without_a_base_commit_should_be_refused() {
     let bravo = peer("m-bravo");
@@ -349,4 +350,6 @@ fn given_a_peers_worktree_without_a_base_commit_should_be_refused() {
     assert_eq!(refused(&bravo, true, Some(sha)), None);
     assert_eq!(refused(&bravo, false, None), None);
     assert_eq!(refused(&LaunchedBy::Local, true, None), None);
+    // A paired phone has no checkout: this computer's branch is its base.
+    assert_eq!(refused(&peer("d-phone"), true, None), None);
 }

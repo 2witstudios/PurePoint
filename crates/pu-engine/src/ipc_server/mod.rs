@@ -463,7 +463,10 @@ impl IpcServer {
         }
         // The hub's project mirror (MESH-MIRROR): a bundle out, or one in.
         if matches!(request, Request::MirrorFetch { .. }) {
-            return engine.serve_mirror_fetch(writer, &request).await.is_ok();
+            return engine
+                .serve_mirror_fetch(writer, &request, &principal.launched_by())
+                .await
+                .is_ok();
         }
         if matches!(request, Request::MirrorPush { .. }) {
             if !pending.is_empty() {

@@ -127,6 +127,13 @@ impl LaunchedBy {
         !self.is_local()
     }
 
+    /// Launched by another computer in the mesh (an `m-` member), not by
+    /// this computer or a paired device (`d-`), which has no checkout of
+    /// its own.
+    pub fn is_computer(&self) -> bool {
+        matches!(self, Self::Peer { member } if member.starts_with("m-"))
+    }
+
     /// After a launch for `by`: a peer's launch makes the agent the peer's
     /// for good; a local one leaves a peer's agent the peer's.
     pub fn and(&self, by: &LaunchedBy) -> LaunchedBy {
