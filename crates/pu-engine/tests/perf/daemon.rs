@@ -32,6 +32,7 @@ impl Daemon {
     pub async fn start(home: &Path, events: Arc<Mutex<Vec<PerfEvent>>>) -> Result<Self> {
         let socket = home.join(".pu").join("daemon.sock");
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&socket)
             .env("HOME", home)

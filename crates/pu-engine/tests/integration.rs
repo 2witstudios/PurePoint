@@ -836,6 +836,7 @@ async fn given_production_daemon_restart_should_restore_registry_without_project
     std::fs::create_dir_all(&project).unwrap();
     async fn launch(socket: &std::path::Path) -> tokio::process::Child {
         let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(socket)
             .stdin(std::process::Stdio::null())
@@ -1002,6 +1003,7 @@ async fn given_standalone_daemon_should_survive_sighup() {
     let tmp = TempDir::new().unwrap();
     let socket = tmp.path().join("hup.sock");
     let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(&socket)
         .stdin(std::process::Stdio::null())

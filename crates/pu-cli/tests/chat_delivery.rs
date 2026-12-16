@@ -38,6 +38,7 @@ async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
     let output = tokio::time::timeout(
         CLI_BUDGET,
         tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(socket)
             .arg("--project")
@@ -284,6 +285,7 @@ async fn wire_cli(args: &[&str], script: &[(&str, Value)]) -> std::process::Outp
     );
     let mut replies = std::iter::once(&health).chain(script);
     let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(socket)
         .args(args)

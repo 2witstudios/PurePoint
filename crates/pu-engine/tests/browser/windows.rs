@@ -244,6 +244,7 @@ pub(super) fn assert_exited(processes: &[(u32, OwnedHandle)]) {
 
 async fn daemon(home: &Path, socket: &Path) -> (tokio::process::Child, Client) {
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(socket)
         .env("HOME", home)

@@ -50,6 +50,7 @@ async fn local_clean(local_reply: Value) -> std::process::Output {
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&socket)
             .arg("--project")

@@ -96,6 +96,7 @@ impl Env {
     fn command(&self, args: &[&str], extra_env: &[(&str, &str)]) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
         command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .args(args)
             .current_dir(&self.root)
             .env("HOME", &self.local_home)

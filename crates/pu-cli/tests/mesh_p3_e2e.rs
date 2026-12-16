@@ -49,6 +49,7 @@ impl Daemon {
         std::fs::write(home.join(".pu/agent-settings.yaml"), SETTINGS).unwrap();
         let socket = home.join(".pu").join("daemon.sock");
         let child = tokio::process::Command::new(engine_binary())
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&socket)
             .env("HOME", &home)
@@ -92,6 +93,7 @@ impl Daemon {
     async fn pu(&self, args: &[&str]) -> Run {
         let started = Instant::now();
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&self.socket)
             .args(args)

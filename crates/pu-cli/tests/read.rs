@@ -16,6 +16,7 @@ const ECHO_COMMAND: &str = "findstr.exe x*";
 
 async fn cli(socket: &Path, args: &[&str]) -> std::process::Output {
     tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(socket)
         .args(args)

@@ -63,6 +63,7 @@ fn cli_output(
     args: &[&str],
 ) -> std::process::Output {
     let mut command = pu_core::process::command(env!("CARGO_BIN_EXE_pu"));
+    command.env("PU_DAEMON_PARENT_PID", std::process::id().to_string());
     if let Some(socket) = socket {
         command.arg("--socket").arg(socket);
     }
@@ -97,6 +98,7 @@ fn given_explicit_project_should_reject_batch_migration_in_either_flag_position(
         ["migrate-worktrees", "--project", root, "--all", "--apply"],
     ] {
         let output = pu_core::process::command(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .args(args)
             .env("HOME", root)
             .env("USERPROFILE", root)
@@ -225,6 +227,7 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
     let registry_bytes = save_registry(&[&[&broken], &saved_roots[..]].concat());
     let batch = |home: &Path, apply: bool, success: bool, guidance_count: usize| {
         let mut command = pu_core::process::command(env!("CARGO_BIN_EXE_pu"));
+        command.env("PU_DAEMON_PARENT_PID", std::process::id().to_string());
         command.args(["migrate-worktrees", "--all", "--json"]);
         if apply {
             command.arg("--apply");

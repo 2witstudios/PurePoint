@@ -81,6 +81,7 @@ impl Env {
     async fn pu(&self, args: &[&str], extra_env: &[(&str, &str)]) -> std::process::Output {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
         command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .args(args)
             .current_dir(&self.root)
             .env("HOME", &self.local_home)
@@ -415,6 +416,7 @@ async fn given_localhost_sshd_should_add_probe_and_target_the_machine() {
     std::fs::create_dir_all(&home).unwrap();
     let pu = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .args(args)
             .env("HOME", &home)
             .env_remove("PU_SSH")
