@@ -239,22 +239,6 @@ nonisolated enum PiConnectionAddress {
     }
 }
 // END shared address rule
-struct PiPairingCode: Decodable {
-    let type: String
-    let version: Int
-    let endpoint: String
-    let secret: String
-    static func parse(_ text: String) -> PiPairingCode? {
-        guard text.utf8.count <= 8192,
-            let code = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)),
-            code.type == "pi-mobile-pairing", code.version == 1,
-            PiConnectionAddress.url(code.endpoint) != nil,
-            code.secret.count >= 32, code.secret.utf8.count <= 1024,
-            !code.secret.contains("\n"), !code.secret.contains("\r")
-        else { return nil }
-        return code
-    }
-}
 nonisolated struct PiChatMessage: Codable, Identifiable, Equatable, Sendable {
     let id: String; let role: String; let text: String; var activity: String?; var error: String?
 }

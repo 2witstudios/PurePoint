@@ -49,21 +49,15 @@ struct PointGuardRuntime: Sendable {
 }
 struct PointGuardDescriptor: Decodable, Sendable {
     let schemaVersion: Int; let contractVersion: Int; let pid: Int32; let instanceId: String
-    let adminURL: String; let nativeChatURL: String; let chatURL: String?
-    let desktopClientId: String; let hostId: String; let certificateSHA256: String
-    /// Every listening phone route at readiness (LANP-2); absent from older bridges.
-    var endpoints: [String]?
+    /// The bridge's loopback admin and desktop chat endpoints; phones reach Point Guard only
+    /// through their mesh device session (C47), so the bridge names no other route.
+    let adminURL: String; let nativeChatURL: String
+    let desktopClientId: String
     func belongs(to pid: Int32, instanceId: String) -> Bool {
         self.pid == pid && self.instanceId == instanceId && schemaVersion == 1 && contractVersion == 1
-            && Self.localURL(adminURL, scheme: "http", path: "/admin/v1") != nil
-            && Self.localURL(nativeChatURL, scheme: "ws", path: "/v1") != nil
+            && PointGuardLoopback.url(adminURL, scheme: "http", path: "/admin/v1") != nil
+            && PointGuardLoopback.url(nativeChatURL, scheme: "ws", path: "/v1") != nil
             && UUID(uuidString: desktopClientId) != nil
-    }
-    static func localURL(_ value: String, scheme: String, path: String) -> URL? {
-        guard let url = URL(string: value), url.scheme == scheme, url.host == "127.0.0.1",
-            url.port.map({ (1...65535).contains($0) }) == true, url.path == path,
-            url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return nil }
-        return url
     }
 }
 enum PointGuardPrivateFile {

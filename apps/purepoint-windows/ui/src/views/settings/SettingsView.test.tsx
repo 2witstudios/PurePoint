@@ -240,7 +240,6 @@ describe('Point Guard', () => {
         request: () => Promise.resolve(null),
         chatConnection: () => Promise.reject(new Error('unused')),
         validateFolder: (path) => Promise.resolve(path),
-        setAllowsLAN: () => Promise.resolve(),
         onState: () => Promise.resolve(() => undefined),
       },
     });
@@ -257,11 +256,8 @@ describe('Point Guard', () => {
         ready: true,
         running: true,
         instanceId: 'run-1',
-        remoteEndpoint: null,
         layout: 'bundled',
         restarts: 0,
-        allowsLan: true,
-        launchedAllowsLan: true,
       });
     });
     expect(screen.getByTestId('point-guard-status')).toHaveTextContent('Connected');
