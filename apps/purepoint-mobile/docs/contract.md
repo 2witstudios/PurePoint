@@ -145,11 +145,17 @@ Maturity: SPECIFIED. The phone's only transport is its mesh device session (`pu-
 - REQ-MOB-013: Given old async snapshot/receipt/history/dialog/import/error/timer callbacks, should reject stale visible effects and retain recoverable originating-computer input. Delayed startup hydration should merge by computer, preserve newer edits and explicit file removals, and never replay.
 - REQ-MOB-014: Given a computer whose hello lacks a feature, should never request that feature's operations.
 
+! [MOB-011] The device keeps its signed policy current. A session whose hello names a newer `policy_version` and serves `policy` asks `policy_get`, and the device holds the envelope only when C19 passes on its side: the mesh root's signature, its own mesh, this device listed and unrevoked, a version newer than the one held, and every revocation it holds kept. A refused envelope leaves the held policy and says why. A computer the new policy revokes loses its open session. The iPhone and iPad share this (`MeshMembership.adopting(policy:now:)`).
+! [MOB-012] A session that serves `presence` asks `mesh.presence` and learns each computer's reported `addresses` that pass the address rule (never `observed`) as direct routes, after the invite's, for this run only.
+
+- REQ-MOB-018: Given a newer policy that passes C19, should hold it and apply its revocations; given one that fails any check, should keep the held policy and show the reason.
+- REQ-MOB-019: Given presence, should dial only rule-passing reported addresses and never the hub's observed source.
+
 ### Persistence and bounded recovery
 
 Preferences: `pg.hostSessions`, `pg.hostCanceledIds`, `pg.drafts`, `mesh.lastComputer`. Private recovery file `host-submissions-v1.json` is a computer-keyed map. Attachment drafts stay in their private file, keyed by computer and session. Limits are 50 receipts and 1000 canceled IDs per computer, 100 text-session drafts and 10 attachment-session drafts per computer. File reads/writes are bounded to 40 MiB; unreadable or corrupt recovery fails visibly and refuses sending. Newer unsent input remains in memory on storage failure. Seen editor IDs and pending editor offers are scoped to the computer for the app's lifetime.
 
-Verification: `PointGuardSessionTests` (feature gating, chat access before sync, per-computer drafts, events), `verification/check-recovery.sh`, domain/responsiveness checks and the bridge Node suite.
+Verification: `PointGuardSessionTests` (feature gating, chat access before sync, per-computer drafts, events), `MeshMembershipTests` (policy adoption under C19, presence routes), `verification/check-recovery.sh`, domain/responsiveness checks and the bridge Node suite.
 
 
 ## Agents on the phone (owner specification, 2026-10-16)

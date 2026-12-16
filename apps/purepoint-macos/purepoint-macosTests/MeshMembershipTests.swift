@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import PurePoint
@@ -241,6 +242,54 @@ final class MeshMembershipTests: XCTestCase {
         let notice = MeshPolicyNotice(ours: 7, theirs: 9)
         XCTAssertEqual(notice, .newer(ours: 7, theirs: 9))
         XCTAssertTrue(notice?.message.contains("v9") == true && notice?.message.contains("revoked") == true)
+    }
+
+    /// A policy envelope the mesh root really signs, listing this device under its certificate's serial.
+    private func signed(version: Int64, revoked: [[String: Any]] = [], meshID: String = F.meshId) throws -> Data {
+        let serial = try XCTUnwrap(X509(der: F.deviceCert)).serialHex
+        let roster = Fixture.roster.filter { $0["id"] as? String != F.device }
+            + [["id": F.device, "kind": "device", "name": "phone", "cert_serial": serial]]
+        let policy: [String: Any] = ["mesh_id": meshID, "version": version, "members": roster, "revoked": revoked]
+        let key = try P256.Signing.PrivateKey(rawRepresentation: F.rootKey)
+        let sig = try key.signature(for: MeshJSON.canonical(policy)).derRepresentation
+        return try JSONSerialization.data(withJSONObject: ["format": 1, "alg": "ES256", "policy": policy,
+                                                           "sig": sig.base64EncodedString()], options: [.sortedKeys])
+    }
+
+    func testGivenANewerSignedPolicyTheDeviceShouldHoldItOnlyWhenC19Passes() throws {
+        let now = try XCTUnwrap(X509(der: F.deviceCert)).notBefore
+        let revoked: [[String: Any]] = [["id": "m-gone"], ["cert_serial": "0e"]]
+        let held = Fixture.membership(policy: try signed(version: 7, revoked: revoked))
+
+        let next = try held.adopting(policy: try signed(version: 8, revoked: revoked + [["id": "m-zeta"]]), now: now).get()
+        XCTAssertEqual(next.policyVersion, 8)
+        XCTAssertFalse(next.computers.contains { $0.id == "m-zeta" }, "the newer policy's revocation applies")
+
+        func refusal(_ envelope: Data) -> MeshCertificateFailure? {
+            if case let .failure(failure) = held.adopting(policy: envelope, now: now) { return failure }
+            return nil
+        }
+        XCTAssertEqual(refusal(try signed(version: 7, revoked: revoked)), .policy("it isn't newer than the policy this device holds"))
+        XCTAssertEqual(refusal(try signed(version: 8, revoked: [["id": "m-gone"]])), .policy("it drops a revocation"))
+        XCTAssertNotNil(refusal(try signed(version: 8, revoked: revoked, meshID: F.otherMeshId)), "another mesh's policy")
+        var forged = try XCTUnwrap(JSONSerialization.jsonObject(with: try signed(version: 8, revoked: revoked)) as? [String: Any])
+        forged["sig"] = (try signed(version: 9, revoked: revoked)).base64EncodedString()
+        XCTAssertNotNil(refusal(try JSONSerialization.data(withJSONObject: forged)), "a signature over other bytes")
+    }
+
+    @MainActor func testGivenPresenceTheDeviceShouldDialOnlyRuleCheckedReportedAddresses() {
+        let model = MeshMembershipModel(store: MemoryMembershipStore(Fixture.membership()), enrollStore: EmptyEnrollStore())
+        model.learnPresence([
+            ["member_id": "m-alpha", "online": true, "addresses": ["10.0.0.7:7443", "8.8.8.8:7443"],
+             "observed": "192.168.1.99:50000", "last_seen": 1],
+            ["member_id": "m-zeta", "online": false, "addresses": ["203.0.113.5:7443"], "last_seen": 1],
+        ])
+        XCTAssertEqual(model.presence, ["m-alpha": ["10.0.0.7:7443"]], "public addresses and observed are never dialled")
+        let routes = model.membership?.routes(to: "m-alpha", learned: model.presence["m-alpha"] ?? [])
+        XCTAssertEqual(routes?.direct, ["10.0.0.7:7443"])
+        XCTAssertEqual(model.membership?.routes(to: F.computer, learned: [Fixture.inviteEndpoint]).direct, [Fixture.inviteEndpoint])
+        model.leave()
+        XCTAssertEqual(model.presence, [:])
     }
 }
 

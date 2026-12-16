@@ -128,6 +128,50 @@ import Foundation
         status = .connected
         onOpen(channel, host, features)
         channel.start()
+        if let notice = policyNotice, features.contains(DeviceFeature.policy) {
+            refreshPolicy(over: channel, notice: notice, token: token)
+        }
+        if features.contains(DeviceFeature.presence) { learnPresence(over: channel, token: token) }
+    }
+
+    /// Fetches the computer's newer policy and holds it when it passes C19 here; a policy that drops
+    /// the open computer then closes its session through the membership watch.
+    private func refreshPolicy(over channel: MeshDeviceChannel, notice: MeshPolicyNotice, token: Int) {
+        Task { [weak self] in
+            guard let data = try? await channel.request("policy_get"),
+                  let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let envelope = reply["envelope"] as? [String: Any],
+                  let bytes = try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]),
+                  let self, token == attempt
+            else { return }
+            guard case let .newer(ours, theirs) = notice else { return }
+            if let failure = membership.adoptPolicy(bytes) {
+                policyNotice = .refused(ours: ours, theirs: theirs, reason: Self.reason(failure))
+            } else {
+                policyNotice = nil
+            }
+        }
+    }
+
+    /// Learns the hub's addresses for the mesh's computers, for this and later sessions' direct routes.
+    private func learnPresence(over channel: MeshDeviceChannel, token: Int) {
+        Task { [weak self] in
+            guard let data = try? await channel.request("mesh.presence"),
+                  let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let members = reply["members"] as? [[String: Any]],
+                  let self, token == attempt
+            else { return }
+            membership.learnPresence(members)
+        }
+    }
+
+    nonisolated static func reason(_ failure: MeshCertificateFailure) -> String {
+        switch failure {
+        case let .policy(why): why
+        case .wrongMesh: "another mesh's root"
+        case .notAMember: "this device isn't in it"
+        default: "\(failure)"
+        }
     }
 
     /// Ends the session, keeping the computer chosen; `reason` shows when it wasn't asked for.

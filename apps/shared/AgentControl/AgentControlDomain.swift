@@ -16,7 +16,11 @@ nonisolated enum DeviceFeature {
     static let browser = "browser"
     /// Push registration (`push.register`, `push.unregister`).
     static let push = "push"
-    static let all: Set<String> = [terminals, pointGuard, conversations, workspaces, browser, push]
+    /// `policy_get`, the signed policy in force on the computer (C19).
+    static let policy = "policy"
+    /// `mesh.presence`, where the hub hears each computer (C47's routes).
+    static let presence = "presence"
+    static let all: Set<String> = [terminals, pointGuard, conversations, workspaces, browser, push, policy, presence]
 }
 
 nonisolated enum AgentTerminalPermission: String, Decodable, Sendable {
