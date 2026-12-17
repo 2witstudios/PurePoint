@@ -449,8 +449,8 @@ fn policy_error(error: impl std::fmt::Display) -> MeshError {
 }
 
 impl Policy {
-    /// The first policy of a new mesh: its creator, an admin, and the default
-    /// reads between computers (every mutation needs an explicit grant).
+    /// The first policy of a new mesh: its creator, an admin, and full use
+    /// between computers.
     pub fn initial(mesh_id: &str, name: &str, creator: RosterEntry, now: i64) -> Self {
         Self {
             mesh_id: mesh_id.to_string(),
@@ -462,13 +462,26 @@ impl Policy {
             hub_addresses: Vec::new(),
             members: vec![creator],
             revoked: Vec::new(),
-            grants: vec![Grant {
-                from: ALL_COMPUTERS.into(),
-                to: ALL_COMPUTERS.into(),
-                ops: DEFAULT_READS.iter().map(|op| op.to_string()).collect(),
-                projects: None,
-                expires_at: None,
-            }],
+            grants: vec![Self::full_use_between_computers()],
+        }
+    }
+
+    /// The grant that makes membership mean use: every computer may see and
+    /// drive every other (the reads plus the Manage preset). An admin narrows
+    /// a member with grants and `local.json`; the default is full use.
+    pub fn full_use_between_computers() -> Grant {
+        let mut ops: Vec<String> = DEFAULT_READS.iter().map(|op| op.to_string()).collect();
+        for op in presets::ops("manage").expect("manage is a preset") {
+            if !ops.contains(&op) {
+                ops.push(op);
+            }
+        }
+        Grant {
+            from: ALL_COMPUTERS.into(),
+            to: ALL_COMPUTERS.into(),
+            ops,
+            projects: None,
+            expires_at: None,
         }
     }
 

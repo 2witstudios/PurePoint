@@ -125,10 +125,12 @@ impl Engine {
             .clone()
             .ok_or_else(|| home_error("Home is unavailable"))?;
         let cwd = workspace.owner.cwd.clone();
-        let directory = workspace.owner.directory;
+        // The account's home folder, at the path recorded when Home was first opened. Its
+        // (device, inode) identity is not compared: macOS renumbers volumes across restarts and
+        // updates, which made Home permanently unavailable on an unchanged folder.
         tokio::task::spawn_blocking(move || {
-            if home.canonical()? == cwd && directory_identity(&cwd)? == directory {
-                Ok(())
+            if home.canonical()? == cwd {
+                directory_identity(&cwd).map(|_| ())
             } else {
                 Err(io::Error::other("the account's Home has changed"))
             }

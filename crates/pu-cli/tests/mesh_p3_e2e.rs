@@ -267,6 +267,15 @@ async fn given_two_computers_should_meet_c32() {
     let mut a = Daemon::start("alpha").await;
     let b = Daemon::start("bravo").await;
     let a_id = member_id(&a.send(json!({"type": "mesh_create", "name": "home"})).await);
+    // These checks start from the reads only: a new mesh grants full use
+    // between computers, so the admin narrows it first.
+    a.send(json!({"type": "mesh_ungrant", "from": "*computers", "to": "*computers"}))
+        .await;
+    a.send(json!({"type": "mesh_grant", "grant": {
+        "from": "*computers", "to": "*computers",
+        "ops": ["status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health"],
+    }}))
+    .await;
     let request = b.send(json!({"type": "mesh_join"})).await["request"].clone();
     let signed = a
         .send(json!({"type": "mesh_sign", "request": request}))

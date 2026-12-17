@@ -42,6 +42,15 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- Joining a mesh now means you can use it. A new mesh lets every computer spawn agents and terminals, type into them and stop them, open projects and use Home on every other computer, and a phone or tablet you approve gets the same on every computer (Manage). Before, a new computer could only look at the others, and an approved phone defaulted to View, so spawning from a phone failed with "available only to local clients or with a grant". Restarting, updating and waking another computer still need their own grant, and an admin can still narrow any member. An existing mesh keeps its permissions: on an admin, run `pu mesh grant --from '*computers' --to '*computers' --preset manage` and `pu mesh grant --from '*devices' --to '*computers' --preset manage` to give it the new default.
+
+### Fixed
+
+- Home works again on a Mac whose disk was renumbered by a restart or a macOS update. Home recorded the disk's device number when it was first opened and refused to start anything once that number changed, so its launcher offered only "Add Project…". It now checks only that your home folder is still at the same path.
+- On iPhone, the + on a project row lines up with the + on the rows under it again. It sat further left since the project-first sidebar.
+
 ## [0.16.2] — 2026-12-17
 
 ### Added

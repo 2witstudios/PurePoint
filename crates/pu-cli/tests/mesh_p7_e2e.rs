@@ -376,6 +376,15 @@ async fn grant_in(w: &World, ops: &[&str], projects: Value) {
 async fn given_two_computers_should_spawn_and_resume_at_an_exact_commit() {
     let w = world().await;
     let (a, b) = (&w.a, &w.b);
+    // These checks start from the reads only: a new mesh grants full use
+    // between computers, so the admin narrows it first.
+    a.send(json!({"type": "mesh_ungrant", "from": "*computers", "to": "*computers"}))
+        .await;
+    a.send(json!({"type": "mesh_grant", "grant": {
+        "from": "*computers", "to": "*computers",
+        "ops": ["status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health"],
+    }}))
+    .await;
     // bravo has a commit alpha has not seen: pushed to origin, not fetched.
     git(
         Path::new(&w.b_root),

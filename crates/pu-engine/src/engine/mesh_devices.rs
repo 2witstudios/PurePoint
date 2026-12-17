@@ -356,7 +356,8 @@ impl Engine {
             }
             (None, Some(ops)) => ops,
             (preset, None) => {
-                let preset = preset.unwrap_or_else(|| "view".into());
+                // A phone or tablet you approve can use your computers (MESH-FOUNDATION).
+                let preset = preset.unwrap_or_else(|| "manage".into());
                 presets::ops(&preset).ok_or_else(|| {
                     refusal(
                         "INVALID_ARGUMENT",

@@ -204,6 +204,28 @@ fn unix_now() -> i64 {
         .as_secs() as i64
 }
 
+/// Narrow a new mesh's default (full use between computers) to the reads, for
+/// tests of what a grant allows and refuses.
+fn restrict_to_reads(store: &pu_core::mesh::store::MeshStore) {
+    use pu_core::mesh::policy::{ALL_COMPUTERS, DEFAULT_READS, Grant, Policy};
+    store
+        .ungrant_exact(&Policy::full_use_between_computers(), unix_now())
+        .unwrap()
+        .expect("a new mesh grants full use");
+    store
+        .grant(
+            Grant {
+                from: ALL_COMPUTERS.into(),
+                to: ALL_COMPUTERS.into(),
+                ops: DEFAULT_READS.iter().map(|op| op.to_string()).collect(),
+                projects: None,
+                expires_at: None,
+            },
+            unix_now(),
+        )
+        .unwrap();
+}
+
 impl TestMesh {
     pub(crate) fn new() -> Self {
         let dir = TempDir::new().unwrap();
@@ -218,6 +240,13 @@ impl TestMesh {
             me: summary.member_id,
             key,
         }
+    }
+
+    /// A mesh whose computers start with the reads only.
+    pub(crate) fn read_only() -> Self {
+        let mesh = Self::new();
+        restrict_to_reads(&mesh.store);
+        mesh
     }
 
     /// A computer joined to the mesh as `name`, granted `ops` on this
@@ -339,6 +368,13 @@ impl MeshComputer {
             let (summary, paper) = store.create("a", None, unix_now()).unwrap();
             (summary.member_id, Some(paper))
         })
+    }
+
+    /// A new mesh whose computers start with the reads only.
+    pub(crate) fn create_read_only() -> Self {
+        let admin = Self::create();
+        restrict_to_reads(&admin.store);
+        admin
     }
 
     /// A computer that joins `admin`'s mesh as `name`.

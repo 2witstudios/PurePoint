@@ -203,7 +203,7 @@ export function MeshApproveSheet({
   onApprove: (preset: MeshPreset, target: string) => void;
   onCancel: () => void;
 }) {
-  const [preset, setPreset] = useState<MeshPreset>('view');
+  const [preset, setPreset] = useState<MeshPreset>('manage');
   const [target, setTarget] = useState('*computers');
   const title = deviceJoinText(TEXTS.approveTitle, { name: row.name });
   return (

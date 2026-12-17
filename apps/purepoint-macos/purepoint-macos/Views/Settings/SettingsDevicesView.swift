@@ -612,7 +612,7 @@ private struct MeshApproveSheet: View {
     let targets: [(id: String, name: String)]
     let approve: (MeshGrants.Preset, String) async -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var preset: MeshGrants.Preset = .view
+    @State private var preset: MeshGrants.Preset = .manage
     @State private var target = "*computers"
     @State private var sending = false
 

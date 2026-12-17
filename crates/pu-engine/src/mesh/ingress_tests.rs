@@ -72,7 +72,7 @@ async fn audit_lines(computer: &MeshComputer, until: impl Fn(&str) -> bool) -> S
 
 #[tokio::test]
 async fn given_a_grant_should_allow_the_operation_on_the_same_session_and_audit_it() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
     let (_listener, address) = listen(&a, Limits::default()).await;
     let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())

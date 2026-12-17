@@ -1038,7 +1038,7 @@ struct HomeView: View {
                         project: project.id, projectName: "Home", isMachineHome: true)
                 }
             }
-        }.padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(homeKey) }
+        }.frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(homeKey) }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
         if !collapsed.contains(homeKey) {
             ForEach(home.sessions) { session in
@@ -1068,7 +1068,7 @@ struct HomeView: View {
             if group.isLocalOnly { Text("No remote").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
             if let target { plusButton("New in \(group.name)") { launchTarget = target }.disabled(!available || !model.canManage) }
-        }.padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(groupKey) }
+        }.frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(groupKey) }
         .contextMenu {
             if let target {
                 Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !model.canManage)

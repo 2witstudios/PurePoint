@@ -608,7 +608,7 @@ async fn given_queued_audit_lines_flush_should_return_once_they_are_written() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_effective_grants_should_answer_what_the_member_allows() {
     use crate::test_helpers::MeshComputer;
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
     a.grant(&b, &["input"]);
     let effective = |on: &MeshComputer, member: &str| {
@@ -777,7 +777,7 @@ async fn given_overlapping_view_and_control_an_exact_ungrant_should_leave_view_w
 /// needs `machine_home`, and `$HOME`'s dot-directories never.
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_peer_with_projects_should_register_only_beside_a_registered_project() {
-    let mesh = crate::test_helpers::TestMesh::new();
+    let mesh = crate::test_helpers::TestMesh::read_only();
     let tmp = TempDir::new().unwrap();
     let home = pu_core::canon::CanonicalPath::canonical(tmp.path()).unwrap();
     let (app, other, documents, ssh) = (
