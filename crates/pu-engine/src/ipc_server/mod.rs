@@ -152,6 +152,29 @@ struct AgentField {
 /// even if those are changed.
 type PeerCheck = fn(&PeerIdentity) -> bool;
 
+/// Whether `peer` may use this connection. The client writes first, so an
+/// identity accept could not read (an elevated or other-session Windows
+/// client) is settled from its first bytes, within `timeout`.
+async fn confirm_peer(
+    stream: &Stream,
+    peer: PeerIdentity,
+    peer_allowed: PeerCheck,
+    timeout: std::time::Duration,
+) -> bool {
+    let pid = peer.pid;
+    match tokio::time::timeout(timeout, stream.confirm_peer(peer)).await {
+        Ok(peer) if peer_allowed(&peer) => true,
+        Ok(_) => {
+            tracing::warn!(peer_pid = ?pid, "rejecting connection from another user");
+            false
+        }
+        Err(_) => {
+            tracing::warn!(peer_pid = ?pid, "rejecting connection: its user was not confirmed in time");
+            false
+        }
+    }
+}
+
 pub struct IpcServer {
     listener: Listener,
     engine: Arc<Engine>,
@@ -232,10 +255,6 @@ impl IpcServer {
                             continue;
                         }
                     };
-                    if !(self.peer_allowed)(&peer) {
-                        tracing::warn!(peer_pid = ?peer.pid, "rejecting connection from another user");
-                        continue; // dropping the stream closes it
-                    }
                     // Never wait for a permit: waiting here would stall accepting,
                     // shutdown and signals, and parking the stream in a task would
                     // let stalled clients pile up descriptors past the cap.
@@ -247,8 +266,12 @@ impl IpcServer {
                     let engine = self.engine.clone();
                     let shutdown = self.shutdown.clone();
                     let first_line_timeout = self.first_line_timeout;
+                    let peer_allowed = self.peer_allowed;
                     tokio::spawn(async move {
                         let _permit = permit;
+                        if !confirm_peer(&stream, peer, peer_allowed, first_line_timeout).await {
+                            return; // dropping the stream closes it
+                        }
                         Self::handle_connection(stream, engine, shutdown, first_line_timeout).await;
                     });
                 }

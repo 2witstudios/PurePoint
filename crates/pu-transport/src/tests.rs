@@ -174,6 +174,122 @@ fn given_peer_uid_should_allow_only_the_daemon_user() {
     assert!(!same_user(None, 501), "unknown peer");
 }
 
+const ME: &str = "S-1-5-21-1499427193-3664944137-787066775-1001";
+const OTHER: &str = "S-1-5-21-1499427193-3664944137-787066775-1002";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+const SYSTEM: &str = "S-1-5-18";
+
+#[test]
+fn given_client_process_user_sid_should_accept_only_the_daemon_user() {
+    assert_eq!(process_peer_user(Some(ME), &ME), PeerUser::Same);
+    assert_eq!(process_peer_user(Some(OTHER), &ME), PeerUser::Other);
+    assert_eq!(process_peer_user(Some(SYSTEM), &ME), PeerUser::Other);
+    assert_eq!(
+        process_peer_user(Some(ADMINISTRATORS), &ME),
+        PeerUser::Other,
+        "an elevated token's owner is not its user"
+    );
+}
+
+#[test]
+fn given_unreadable_client_token_should_leave_the_identity_pending_not_refused() {
+    // An elevated SSH client's token denies a medium daemon (MESH Dec 16):
+    // that is no evidence of another user.
+    assert_eq!(process_peer_user(None, &ME), PeerUser::Pending);
+    assert!(
+        !PeerIdentity {
+            pid: Some(1),
+            user: PeerUser::Pending
+        }
+        .is_same_user(),
+        "a pending identity is not yet the same user"
+    );
+}
+
+#[test]
+fn given_connection_token_user_sid_should_accept_the_same_user_whatever_its_elevation() {
+    // The impersonation token of an elevated, other-logon-session client
+    // still carries the user's own SID as its user.
+    assert_eq!(connection_peer_user(Some(ME), &ME), PeerUser::Same);
+    assert_eq!(connection_peer_user(Some(OTHER), &ME), PeerUser::Other);
+    assert_eq!(connection_peer_user(Some(SYSTEM), &ME), PeerUser::Other);
+    assert_eq!(
+        connection_peer_user(None, &ME),
+        PeerUser::Other,
+        "still unknown after the client wrote: refused"
+    );
+}
+
+#[tokio::test]
+async fn given_a_settled_peer_confirm_should_keep_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut listener = Listener::bind(&ep).unwrap();
+    let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+    let _client = connect(&ep).await.unwrap();
+    let (stream, peer) = accept.await.unwrap();
+    assert!(stream.confirm_peer(peer).await.is_same_user());
+}
+
+/// A peer accept could not identify, as for an elevated client.
+#[cfg(windows)]
+async fn accept_pending(ep: &Endpoint) -> (Stream, PeerIdentity, Stream) {
+    let mut listener = Listener::bind(ep).unwrap();
+    let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+    let client = connect(ep).await.unwrap();
+    let (stream, peer) = accept.await.unwrap();
+    let pending = PeerIdentity {
+        user: PeerUser::Pending,
+        ..peer
+    };
+    (stream, pending, client)
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn given_pending_peer_that_writes_should_confirm_same_user_and_keep_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let (stream, pending, client) = accept_pending(&ep).await;
+    let (_cr, mut cw) = client.into_split();
+    cw.write_all(b"{\"type\":\"health\"}\n").await.unwrap();
+
+    let peer = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stream.confirm_peer(pending),
+    )
+    .await
+    .unwrap();
+    assert!(peer.is_same_user());
+
+    let (r, _w) = stream.into_split();
+    let mut line = String::new();
+    BufReader::new(r).read_line(&mut line).await.unwrap();
+    assert_eq!(
+        line, "{\"type\":\"health\"}\n",
+        "confirming consumed nothing"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn given_pending_peer_that_hangs_up_without_writing_should_still_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let (stream, pending, client) = accept_pending(&ep).await;
+    drop(client);
+    // The hang-up completes the read-ahead; the security context captured
+    // when the client opened the pipe is still its own, so this settles
+    // (as this same user) instead of waiting for bytes that never come.
+    let peer = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stream.confirm_peer(pending),
+    )
+    .await
+    .expect("confirming a hung-up peer must not wait forever");
+    assert!(peer.is_same_user());
+}
+
 #[cfg(windows)]
 #[test]
 fn given_server_token_trust_should_refuse_lower_integrity_and_sandboxed_servers() {
