@@ -573,11 +573,24 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertEqual(group.primary?.machine.id, "b")
     }
 
-    func testGivenHomeShouldStayUnderComputersAndNotBecomeAProject() throws {
+    func testGivenHomeShouldNotBecomeAProject() throws {
         let zed = try machine("z", name: "Zed", projects: [project("/home", name: "Home")], home: "/home")
         let alpha = try machine("a", name: "alpha", projects: [])
         XCTAssertTrue(PhoneProjectGrouping.groups([zed, alpha], connected: true).isEmpty)
-        XCTAssertEqual(PhoneProjectGrouping.computers([zed, alpha]).map(\.id), ["a", "z"])
+    }
+
+    func testGivenTheSameBranchOnTwoComputersShouldNameOnlyThoseRowsComputers() throws {
+        let p = { (root: String, branch: String) in self.project(root, name: "p", identity: self.identity("p-aaaaaaaaaaaaaaaa", key: "h/o/p", branch: branch)) }
+        let worktree = { (root: String) in
+            #"[{"projectId":"\#(root)","id":"wt-1","name":"one","path":"\#(root)/.pu/worktrees/wt-1","branch":"pu/one","status":"active","agentIds":[],"gitProjectId":"p-aaaaaaaaaaaaaaaa"}]"#
+        }
+        let a = try machine("a", name: "A", projects: [p("/a", "main")], worktrees: worktree("/a"))
+        let b = try machine("b", name: "B", projects: [p("/b", "dev")], worktrees: worktree("/b"))
+        let c = try machine("c", name: "C", projects: [p("/c", "main")])
+        let group = try XCTUnwrap(PhoneProjectGrouping.groups([a, b, c], connected: true).first)
+        XCTAssertEqual(group.branchesOnSeveralComputers, ["main", "pu/one"])
+        let alone = try XCTUnwrap(PhoneProjectGrouping.groups([a], connected: true).first)
+        XCTAssertEqual(alone.branchesOnSeveralComputers, [])
     }
 
     func testGivenADetachedHeadOrNoRemoteShouldTitleAndMarkTheCheckout() throws {

@@ -51,8 +51,10 @@ struct ConnectionView: View {
     @State private var joining: MeshJoinTarget?
     /// The join the scanner read; its sheet opens once the scanner's sheet has closed.
     @State private var afterScanner: MeshJoinTarget?
-    init(mesh: DeviceMesh) {
-        self.mesh = mesh; membership = mesh.membership; connection = mesh.connection
+    /// Opens the launch sheet in a computer's Home (MESH-ONE); Devices closes first.
+    let openHome: (AgentMachine) -> Void
+    init(mesh: DeviceMesh, openHome: @escaping (AgentMachine) -> Void = { _ in }) {
+        self.mesh = mesh; membership = mesh.membership; connection = mesh.connection; self.openHome = openHome
     }
     @Environment(\.dismiss) private var dismiss
     @State private var invite = ""
@@ -86,7 +88,7 @@ struct ConnectionView: View {
                         }
                     }.frame(maxWidth: .infinity).accessibilityElement(children: .contain)
                 }.listRowBackground(Color.clear)
-                PhoneMeshSections(mesh: mesh, showJoin: { joining = MeshJoinTarget(invite: nil) })
+                PhoneMeshSections(mesh: mesh, showJoin: { joining = MeshJoinTarget(invite: nil) }, openHome: openHome)
                 if membership.membership != nil { PhonePushSection() }
                 if membership.membership == nil {
                     Section {

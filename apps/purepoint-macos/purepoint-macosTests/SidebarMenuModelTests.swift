@@ -72,18 +72,8 @@ struct SidebarMenuModelTests {
             titles(SidebarMenus.contextMenu(for: nodes[0].children[1]))
                 == ["Kill All Agents (1)", "-", "Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
         #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[1].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
-        #expect(SidebarMenus.contextMenu(for: nodes[1]).isEmpty)
-        #expect(
-            titles(SidebarMenus.contextMenu(for: nodes[2]))
-                == ["Connect", "Connection Log\u{2026}", "-", "Remove Machine\u{2026}"])
-
-        machine.actionError = "ssh failed"
-        #expect(
-            titles(SidebarMenus.contextMenu(for: nodes[2]))
-                == ["Connect", "Dismiss Error", "Connection Log\u{2026}", "-", "Remove Machine\u{2026}"])
-        #expect(
-            SidebarMenus.machineAccessibilityActions(machine).map(\.name)
-                == ["Connect", "Dismiss Error", "Connection Log", "Remove Machine"])
+        // No Computers section: a computer's own actions live in Settings › Devices (MESH-ONE).
+        #expect(nodes.count == 1)
     }
 
     @Test func givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions() {
@@ -122,11 +112,10 @@ struct SidebarMenuModelTests {
         #expect(drop(c.groupKey, nil, 0) == "\(c.groupKey)<\(a.groupKey)")
         #expect(drop(a.groupKey, nil, 3) == "\(a.groupKey)<end")
         #expect(drop(a.groupKey, nil, 2) == "\(a.groupKey)<\(c.groupKey)")
-        // Its own place, among the Computers, or inside a project or computer row: no move.
+        // Its own place, past the end, or inside a project row: no move.
         #expect(drop(a.groupKey, nil, 0) == nil)
         #expect(drop(a.groupKey, nil, 1) == nil)
         #expect(drop(a.groupKey, nil, 4) == nil)
-        #expect(drop(a.groupKey, roots[4], 0) == nil)
         #expect(drop(a.groupKey, roots[1], 0) == nil)
     }
 

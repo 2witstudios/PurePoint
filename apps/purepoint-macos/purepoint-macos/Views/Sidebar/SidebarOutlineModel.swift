@@ -12,7 +12,6 @@ import Foundation
 struct SidebarRenderState: Equatable {
     let projects: [ProjectRenderState]
     let localName: String?
-    let localHome: ProjectRenderState?
     let machines: [MachineRenderState]
     /// Project order by project ID, and the location filter: both reshape the tree.
     var order: [String] = []
@@ -24,12 +23,7 @@ struct SidebarRenderState: Equatable {
         let id: UUID
         let name: String
         let state: MachineConnectionState
-        let statusText: String
-        let actionError: String?
-        let isStartingDaemon: Bool
-        let hiddenRevision: Int
         let projects: [ProjectRenderState]
-        let home: ProjectRenderState?
         let hasLoadedProjects: Bool
         let showsSnapshot: Bool
     }
@@ -85,8 +79,8 @@ struct SidebarRenderState: Equatable {
 extension SidebarRenderState {
     static func make(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
-        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
+        localName: String? = nil, order: [String] = [], filter: SidebarLocationFilter = .all,
+        localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> SidebarRenderState {
         let render = { (project: ProjectState) in
             projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [], now: now)
@@ -94,14 +88,11 @@ extension SidebarRenderState {
         let machineStates = machines.map { machine in
             MachineRenderState(
                 id: machine.machine.id, name: machine.machine.name, state: machine.state,
-                statusText: machine.statusText, actionError: machine.actionError,
-                isStartingDaemon: machine.isStartingDaemon, hiddenRevision: machine.hiddenCountRevision,
-                projects: machine.projects.map(render), home: machine.homeWorkspace.map(render),
+                projects: machine.projects.map(render),
                 hasLoadedProjects: machine.hasLoadedProjects, showsSnapshot: machine.showsSnapshot)
         }
         return SidebarRenderState(
-            projects: projects.map(render),
-            localName: localName, localHome: localHome.map(render), machines: machineStates,
+            projects: projects.map(render), localName: localName, machines: machineStates,
             order: order, filter: filter, localHealth: localHealth)
     }
 
@@ -184,13 +175,13 @@ extension SidebarRenderState {
 @MainActor
 enum SidebarTree {
     /// The project-first tree (D-H18, D-H19): one row per project, holding one row per
-    /// checkout — each main checkout by its branch, each worktree by its branch, every one
-    /// with its location badge — then the Computers section, which holds each computer's
-    /// Home sessions. Machines are not a level of the project tree.
+    /// checkout — each main checkout by its branch, each worktree by its branch — narrowed by
+    /// the location filter. Machines are not a level of the tree, and a row names its computer
+    /// only where the same branch is checked out on two computers (MESH-ONE).
     static func build(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
-        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
+        localName: String? = nil, order: [String] = [], filter: SidebarLocationFilter = .all,
+        localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> [SidebarNode] {
         var local = CheckoutLocation.local(name: localName ?? "This computer")
         local.health = localHealth
@@ -201,41 +192,16 @@ enum SidebarTree {
             }
         let allGroups = ProjectGrouping.groups(checkouts, order: order)
         let shown = ProjectGrouping.filtered(allGroups, by: filter.resolved(machineIds: machines.map(\.machine.id)))
+        // A branch is named by its computer whether or not the filter shows its twin.
+        let named = Dictionary(uniqueKeysWithValues: allGroups.map { ($0.id, $0.branchesOnSeveralComputers) })
 
-        var nodes = shown.map { projectGroupNode($0, workspacesByProject: workspacesByProject, now: now) }
+        var nodes = shown.map {
+            projectGroupNode($0, workspacesByProject: workspacesByProject, namedBranches: named[$0.id] ?? [], now: now)
+        }
         let shownIds = shown.map(\.id)
         for node in nodes { node.shownGroupIds = shownIds }
         if allGroups.isEmpty {
             nodes.append(SidebarNode(kind: .addProjectPrompt, rowKey: SidebarNode.rowKey("prompt", "add-project")))
-        }
-
-        func homeSessions(_ home: ProjectState?, under key: String, location: CheckoutLocation) -> [SidebarNode] {
-            guard let home else { return [] }
-            return (workspacesByProject[home.projectId] ?? []).map { workspace in
-                SidebarNode(
-                    kind: .workspace(workspace), rowKey: SidebarNode.rowKey("workspace", workspace.id, under: key),
-                    workspaceState: SidebarRenderState.workspace(workspace, in: home, now: now), location: location)
-            }
-        }
-
-        guard localName != nil || !machines.isEmpty else { return nodes }
-        nodes.append(SidebarNode.sectionHeaderNode("Computers"))
-        if let localName {
-            let key = SidebarNode.rowKey("machine", "local")
-            nodes.append(SidebarNode(
-                kind: .localMachine(name: localName, home: localHome), rowKey: key,
-                children: homeSessions(localHome, under: key, location: local)))
-        }
-        // This computer first, then the others by name (D-H18).
-        let others = machines.enumerated().sorted { a, b in
-            let order = a.element.machine.name.localizedStandardCompare(b.element.machine.name)
-            return order != .orderedSame ? order == .orderedAscending : a.offset < b.offset
-        }.map(\.element)
-        for machine in others {
-            let key = SidebarNode.machineKey(machine.machine.id)
-            nodes.append(SidebarNode(
-                kind: .machine(machine), rowKey: key,
-                children: homeSessions(machine.homeWorkspace, under: key, location: .machine(machine))))
         }
         return nodes
     }
@@ -249,17 +215,19 @@ enum SidebarTree {
 
     /// A project row: its main checkouts (Local first, then by computer name), then each
     /// checkout's worktrees in the same location order, so the same branch at two locations
-    /// is two rows with Local first (D-H19).
+    /// is two rows with Local first (D-H19), each naming its computer (`namedBranches`).
     static func projectGroupNode(
-        _ group: ProjectGroup, workspacesByProject: [String: [Workspace]], now: Date = Date()
+        _ group: ProjectGroup, workspacesByProject: [String: [Workspace]], namedBranches: Set<String>? = nil,
+        now: Date = Date()
     ) -> SidebarNode {
         var mains: [SidebarNode] = []
         var worktrees: [SidebarNode] = []
         let shared = CheckoutDivergence.sharedBranches(group.checkouts.map(\.project.identity))
+        let named = namedBranches ?? group.branchesOnSeveralComputers
         for checkout in group.checkouts {
             let rows = SidebarNode.checkoutNodes(
                 checkout.project, workspaces: workspacesByProject[checkout.project.projectId] ?? [],
-                location: checkout.location, now: now)
+                location: checkout.location, namedBranches: named, now: now)
             rows.main.sharesBranch = checkout.project.identity?.currentBranch.map(shared.contains) ?? false
             mains.append(rows.main)
             worktrees += rows.worktrees
@@ -305,24 +273,21 @@ enum SidebarTree {
     }
 
     /// Whether every row in the tree holds all the rows it will ever hold. `false` while a
-    /// project has yet to read its snapshot and a machine has yet to answer its inventory,
-    /// which is how the sidebar looks for the first moments after a relaunch or a machine
-    /// connection.
+    /// project has yet to read its snapshot, which is how the sidebar looks for the first
+    /// moments after a relaunch. (A computer yet to answer its inventory has no rows at all:
+    /// its controller checks `MachineState.reportsCompleteProjects` too.)
     ///
     /// An empty row in that window is not evidence that nothing is under it, so nothing may
     /// be pruned on that basis. A remote project is registered with the registry before its
-    /// snapshot has been read, which is why the registry cannot answer this on its own; and a
-    /// machine whose daemon is not running cannot answer for its rows either.
+    /// snapshot has been read, which is why the registry cannot answer this on its own.
     static func isSettled(_ nodes: [SidebarNode]) -> Bool {
         nodes.allSatisfy { node in
             switch node.kind {
             case .project(let project) where !project.hasLoadedWorktrees:
                 return false
-            case .machine(let machine) where !machine.reportsCompleteProjects:
-                return false
-            case .projectGroup, .project, .machine, .localMachine:
+            case .projectGroup, .project:
                 return isSettled(node.children)
-            case .worktree, .workspace, .sectionHeader, .addProjectPrompt:
+            case .worktree, .workspace, .addProjectPrompt:
                 return true
             }
         }
@@ -371,14 +336,12 @@ enum SidebarTree {
         return find(in: nodes, chain: []) ?? []
     }
 
-    /// Every checkout and Home in the tree, in sidebar order.
+    /// Every checkout in the tree, in sidebar order.
     static func allProjects(in nodes: [SidebarNode]) -> [ProjectState] {
         nodes.flatMap { node -> [ProjectState] in
             switch node.kind {
             case .projectGroup: return allProjects(in: node.children)
             case .project(let p): return [p]
-            case .machine(let machine): return [machine.homeWorkspace].compactMap { $0 } + allProjects(in: node.children)
-            case .localMachine(_, let home): return [home].compactMap { $0 } + allProjects(in: node.children)
             default: return []
             }
         }
@@ -393,13 +356,11 @@ enum SidebarTree {
         return nil
     }
 
-    /// Section titles cannot be selected. A machine row can — so keyboard and VoiceOver users
-    /// can reach its actions (Return toggles the connection; the context menu and accessibility
-    /// actions hold the rest) — but it addresses nothing in the detail view.
+    /// The empty-state prompt cannot be selected; every other row can.
     static func isSelectable(_ node: SidebarNode) -> Bool {
         switch node.kind {
-        case .sectionHeader, .addProjectPrompt: return false
-        case .projectGroup, .project, .worktree, .workspace, .machine, .localMachine: return true
+        case .addProjectPrompt: return false
+        case .projectGroup, .project, .worktree, .workspace: return true
         }
     }
 
@@ -413,9 +374,7 @@ enum SidebarTree {
         case .project(let p): return .project(p.projectId)
         case .worktree(let w): return .worktree(w.id, projectId: node.projectId)
         case .workspace(let w): return .workspace(w.id)
-        case .localMachine: return .environment(nil)
-        case .machine(let machine): return .environment(machine.id)
-        case .sectionHeader, .addProjectPrompt: return nil
+        case .addProjectPrompt: return nil
         }
     }
 
@@ -423,9 +382,8 @@ enum SidebarTree {
     static func targetId(for selection: SidebarSelection?) -> String? {
         switch selection {
         case .workspace(let id), .worktree(let id, _), .channel(let id), .project(let id): return id
-        case .environment(let id): return SidebarNode.machineID(id)
         case .projectGroup(let id, _): return SidebarNode.projectGroupID(id)
-        case .nav, nil: return nil
+        case .environment, .nav, nil: return nil
         }
     }
 
@@ -453,8 +411,6 @@ struct SidebarRowSnapshot: Equatable {
     let path: [String]
     let hasDisclosure: Bool
     let canAdd: Bool
-    let machineState: MachineConnectionState?
-    let machineActions: [String]
 }
 
 /// How a rebuilt tree differs from the one on screen.
@@ -474,17 +430,10 @@ extension SidebarTree {
         func visit(_ nodes: [SidebarNode], depth: Int, path: [String]) {
             for node in nodes {
                 let expanded = node.presentation(isExpanded: true)
-                var machineState: MachineConnectionState?
-                var machineActions: [String] = []
-                if case .machine(let machine) = node.kind {
-                    machineState = machine.state
-                    machineActions = SidebarMenus.machineAccessibilityActions(machine).map { $0.name }
-                }
                 rows.append(SidebarRowSnapshot(
                     rowKey: node.rowKey, depth: depth, expanded: expanded,
                     collapsed: node.isExpandable ? node.presentation(isExpanded: false) : expanded,
-                    path: path, hasDisclosure: node.hasDisclosure, canAdd: node.canAdd,
-                    machineState: machineState, machineActions: machineActions))
+                    path: path, hasDisclosure: node.hasDisclosure, canAdd: node.canAdd))
                 visit(node.children, depth: depth + 1, path: path + [expanded.title])
             }
         }
@@ -510,13 +459,12 @@ enum SidebarTone {
 }
 
 enum SidebarGlyph: Equatable {
-    case project, worktree, machine, working, attention, error, finished, idle, suspended, stopped, running, unresolved, document
+    case project, worktree, working, attention, error, finished, idle, suspended, stopped, running, unresolved, document
 
     var symbol: String? {
         switch self {
         case .project: "folder"
         case .worktree: "arrow.triangle.branch"
-        case .machine: "desktopcomputer"
         case .working: nil
         case .attention, .running: "circle.fill"
         case .error: "xmark"
@@ -564,7 +512,8 @@ struct SidebarRowPresentation: Equatable {
         let value: Int
     }
 
-    /// A checkout's trailing location badge: `Local`, or the computer's name (D-H12).
+    /// The trailing computer badge, on a checkout or worktree row whose branch is checked out
+    /// on two computers: the computer's name, so the two rows can be told apart (MESH-ONE).
     struct Badge: Equatable {
         let symbol: String
         let text: String
@@ -572,7 +521,7 @@ struct SidebarRowPresentation: Equatable {
         init(_ location: CheckoutLocation) {
             // Every computer is a desktop or server today; providers (Sprite) bring a cloud icon.
             symbol = "desktopcomputer"
-            text = location.badge
+            text = location.name
         }
     }
 
@@ -713,7 +662,7 @@ extension SidebarNode {
             row = SidebarRowPresentation(
                 title: branch, glyph: .worktree, unreadCount: unread, tooltip: project.projectRoot,
                 accessibilityLabel: branch)
-            if let location { row.badge = .init(location) }
+            if namesComputer, let location { row.badge = .init(location) }
             if let error = project.identity?.gitIdentityError {
                 row.tooltip = project.projectRoot + "\n" + "Git identity unavailable: " + error
             }
@@ -757,7 +706,7 @@ extension SidebarNode {
             row = SidebarRowPresentation(
                 title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree,
                 tooltip: worktree.branch, accessibilityLabel: worktree.branch)
-            if let location { row.badge = .init(location) }
+            if namesComputer, let location { row.badge = .init(location) }
             if !isExpanded, !worktree.agents.isEmpty {
                 row.notes.append(.init(text: String(worktree.agents.count), tone: .quiet))
                 row.accessibilityLabel += ", \(worktree.agents.count) agents"
@@ -776,29 +725,11 @@ extension SidebarNode {
             }
             row.applyHealth(location)
             return row
-        case .machine(let machine):
-            var details = Self.machineTooltip(
-                name: machine.machine.name, sshHost: machine.machine.isMesh ? nil : machine.machine.sshHost,
-                status: machine.statusText)
-            if let reason = machine.state.offlineDescription { details += " — " + reason }
-            if let error = machine.actionError { details += "\n" + error }
-            row = SidebarRowPresentation(
-                title: machine.machine.name, glyph: .machine, nameSize: 13, nameIsMedium: true,
-                notes: [.init(text: machine.statusText, tone: .quiet)],
-                warning: machine.actionError.map { _ in "Error" }, tooltip: details, accessibilityLabel: details)
-        case .localMachine(let name, _):
-            row = SidebarRowPresentation(
-                title: name, glyph: .machine, nameSize: 13, nameIsMedium: true,
-                notes: [.init(text: "(this computer)", tone: .quiet)],
-                accessibilityLabel: "\(name) (this computer)")
         case .addProjectPrompt:
             return SidebarRowPresentation(
                 title: "No projects yet", nameTone: .quiet,
                 tooltip: "Add Project\u{2026} registers a folder on this computer.",
                 accessibilityLabel: "No projects yet. Add Project")
-        case .sectionHeader(let title):
-            return SidebarRowPresentation(
-                title: title, nameTone: .quiet, nameSize: 11, nameIsMedium: true, accessibilityLabel: title)
         }
         if !isExpanded, subtreeNeedsAttention {
             row.notes.append(.needsYou)
@@ -807,12 +738,5 @@ extension SidebarNode {
         if let badge = row.badge { row.accessibilityLabel += ", " + badge.text }
         row.applyHealth(location)
         return row
-    }
-
-    /// A machine row's tooltip head: its name, its SSH host when it has one (a mesh computer has
-    /// none, so no empty parentheses), and its status.
-    nonisolated static func machineTooltip(name: String, sshHost: String?, status: String) -> String {
-        guard let sshHost, !sshHost.isEmpty else { return "\(name): \(status)" }
-        return "\(name) (\(sshHost)): \(status)"
     }
 }

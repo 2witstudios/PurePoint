@@ -1020,7 +1020,7 @@ nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
     let name: String
     var health: Health = .online
 
-    /// The badge on every checkout row: the computer's name, never "Local" (D-H12).
+    /// The badge on a row whose branch is checked out on two computers: the computer's name.
     var badge: String { name }
     var isReachable: Bool { health == .online }
     var unreachableReason: String? {
@@ -1082,6 +1082,17 @@ nonisolated struct PhoneProjectGroup: Identifiable {
         return shared
     }
 
+    /// The branches checked out on two or more computers, main checkouts and worktrees alike:
+    /// only their rows name the computer, so the two can be told apart (MESH-ONE).
+    var branchesOnSeveralComputers: Set<String> {
+        var computers: [String: Set<String>] = [:]
+        for checkout in checkouts {
+            let branches = [checkout.project.identity?.currentBranch].compactMap { $0 } + checkout.worktrees.map(\.branch)
+            for branch in branches where !branch.isEmpty { computers[branch, default: []].insert(checkout.location.machineId) }
+        }
+        return Set(computers.filter { $0.value.count > 1 }.keys)
+    }
+
     /// What a checkout row shows of its upstream (C16), or nil: its daemon reports no upstream,
     /// or it is up to date and its branch is checked out nowhere else in the project.
     func upstreamNote(for checkout: PhoneProjectCheckout) -> (note: String, status: PhoneUpstreamStatus)? {
@@ -1137,13 +1148,6 @@ nonisolated enum PhoneProjectGrouping {
         }
     }
 
-    /// Computers for the Computers section (Home agents, connection state), by name.
-    static func computers(_ machines: [AgentMachine]) -> [AgentMachine] {
-        machines.enumerated().sorted { a, b in
-            let order = a.element.name.localizedStandardCompare(b.element.name)
-            return order != .orderedSame ? order == .orderedAscending : a.offset < b.offset
-        }.map(\.element)
-    }
 }
 
 // MARK: - New worktree location (MESH-PROJ.5)

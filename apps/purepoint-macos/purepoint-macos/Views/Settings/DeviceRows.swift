@@ -62,3 +62,46 @@ extension MachineState {
         }
     }
 }
+
+/// An SSH computer's connection controls (MESH-ONE), moved from its sidebar row: `leading`
+/// (the Mac's Home), Connect or Disconnect, Start Daemon while it is stopped, Show Hidden
+/// Projects, Connection Log, and Dismiss Error under the error it shows.
+struct SSHMachineControls<Leading: View>: View {
+    let machine: MachineState
+    let showLog: () -> Void
+    @ViewBuilder var leading: () -> Leading
+
+    var body: some View {
+        if let error = machine.actionError {
+            HStack(spacing: 6) {
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Dismiss Error") { machine.actionError = nil }
+            }
+            .controlSize(.small)
+        }
+        HStack(spacing: 8) {
+            leading()
+            if machine.isConnectedOrConnecting {
+                Button("Disconnect") { machine.disconnect(remember: true) }
+            } else {
+                Button("Connect") { machine.connect() }
+            }
+            if machine.state == .connected(.stopped) {
+                Button(machine.isStartingDaemon ? "Starting Daemon\u{2026}" : "Start Daemon") { machine.startDaemon() }
+                    .disabled(machine.isStartingDaemon)
+            }
+            if machine.hiddenProjectCount > 0 {
+                Button("Show Hidden Projects (\(machine.hiddenProjectCount))") { machine.showHiddenProjects() }
+            }
+            Button("Connection Log\u{2026}", action: showLog)
+        }
+        .controlSize(.small)
+    }
+}
+
+extension SSHMachineControls where Leading == EmptyView {
+    init(machine: MachineState, showLog: @escaping () -> Void) {
+        self.init(machine: machine, showLog: showLog) { EmptyView() }
+    }
+}

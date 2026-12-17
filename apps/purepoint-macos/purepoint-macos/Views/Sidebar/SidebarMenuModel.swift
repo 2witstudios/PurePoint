@@ -7,13 +7,9 @@ import Foundation
 
 /// Everything a sidebar row's menus can do.
 enum SidebarMenuAction: Equatable {
+    /// From an unreachable computer's rows: connect it again, or show why it can't be reached.
     case connectMachine
-    case disconnectMachine
-    case startDaemon
-    case showHiddenProjects
-    case dismissMachineError
     case showConnectionLog
-    case removeMachine
     case renameWorkspace
     case killWorkspace
     case killWorktreeAgents
@@ -36,11 +32,10 @@ extension SidebarMenuAction {
         switch self {
         // Renaming a workspace renames the agent it is named after, through the daemon.
         case .killWorkspace, .killWorktreeAgents, .deleteWorktree, .killAllProjectAgents, .removeProject,
-            .startDaemon, .renameWorkspace, .publishProject:
+            .renameWorkspace, .publishProject:
             true
         // Project order is this client's, by project ID (D-H18).
-        case .connectMachine, .disconnectMachine, .showHiddenProjects, .dismissMachineError, .showConnectionLog,
-            .removeMachine, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
+        case .connectMachine, .showConnectionLog, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
             false
         // It runs on the chosen computer's daemon, which is offered only while it answers.
         case .openAt:
@@ -66,8 +61,7 @@ extension SidebarMenuAction {
         case .removeProject: .removeProject
         case .publishProject: .publishProject
         case .openAt: .cloneProject
-        case .connectMachine, .disconnectMachine, .startDaemon, .showHiddenProjects, .dismissMachineError,
-            .showConnectionLog, .removeMachine, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
+        case .connectMachine, .showConnectionLog, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
             nil
         }
     }
@@ -83,8 +77,7 @@ enum SidebarMenus {
         case .worktree(let worktree): entries = worktreeMenu(worktree)
         case .project(let project): entries = projectMenu(project)
         case .projectGroup(let group): return projectGroupMenu(group, shown: node.shownGroupIds)
-        case .machine(let machine): return machineMenu(machine)
-        case .sectionHeader, .localMachine, .addProjectPrompt: return []
+        case .addProjectPrompt: return []
         }
         if let location = node.location, let reason = location.unreachableReason {
             let unreachableEntries = unreachable(entries, reason: reason)
@@ -171,55 +164,6 @@ enum SidebarMenus {
             guard case .action(let title, let action, _, let help) = entry, action.needsLiveDaemon else { return entry }
             return .action(title, action, isEnabled: false, help: help)
         }
-    }
-
-    /// The machine's menu actions, reachable from VoiceOver's actions rotor.
-    static func machineAccessibilityActions(_ machine: MachineState) -> [(name: String, action: SidebarMenuAction)] {
-        var actions: [(name: String, action: SidebarMenuAction)] = []
-        if machine.isConnectedOrConnecting {
-            actions.append(("Disconnect", .disconnectMachine))
-        } else {
-            actions.append(("Connect", .connectMachine))
-        }
-        if machine.state == .connected(.stopped), !machine.isStartingDaemon {
-            actions.append(("Start Daemon", .startDaemon))
-        }
-        if machine.hiddenProjectCount > 0 {
-            actions.append(("Show Hidden Projects", .showHiddenProjects))
-        }
-        if machine.actionError != nil {
-            actions.append(("Dismiss Error", .dismissMachineError))
-        }
-        actions.append(("Connection Log", .showConnectionLog))
-        // A mesh computer comes from the roster, not machines.json: there is nothing to remove.
-        if !machine.machine.isMesh { actions.append(("Remove Machine", .removeMachine)) }
-        return actions
-    }
-
-    private static func machineMenu(_ machine: MachineState) -> [SidebarMenuEntry] {
-        var entries: [SidebarMenuEntry] = []
-        if machine.isConnectedOrConnecting {
-            entries.append(.action("Disconnect", .disconnectMachine))
-        } else {
-            entries.append(.action("Connect", .connectMachine))
-        }
-        if machine.state == .connected(.stopped) {
-            let title = machine.isStartingDaemon ? "Starting Daemon\u{2026}" : "Start Daemon"
-            entries.append(.action(title, .startDaemon, isEnabled: !machine.isStartingDaemon))
-        }
-        if machine.hiddenProjectCount > 0 {
-            entries.append(.action("Show Hidden Projects (\(machine.hiddenProjectCount))", .showHiddenProjects))
-        }
-        if machine.actionError != nil {
-            entries.append(.action("Dismiss Error", .dismissMachineError))
-        }
-        entries.append(.action("Connection Log\u{2026}", .showConnectionLog))
-        // A mesh computer comes from the roster, not machines.json: there is nothing to remove.
-        if !machine.machine.isMesh {
-            entries.append(.separator)
-            entries.append(.action("Remove Machine\u{2026}", .removeMachine))
-        }
-        return entries
     }
 
     private static func workspaceMenu(_ workspace: Workspace) -> [SidebarMenuEntry] {

@@ -82,8 +82,7 @@ final class SidebarMacCell: NSTableCellView {
 
     func configure(
         _ row: SidebarRowPresentation, canDisclose: Bool, expanded: Bool, animateDisclosure: Bool,
-        machineColor: NSColor?, additionalActions: [NSAccessibilityCustomAction], isWorkspace: Bool,
-        compact: Bool = false, showGuide: Bool = false
+        isWorkspace: Bool, compact: Bool = false, showGuide: Bool = false
     ) {
         guide.isHidden = !showGuide
         let oldChevronTransform = chevron?.layer?.affineTransform()
@@ -97,7 +96,7 @@ final class SidebarMacCell: NSTableCellView {
         arc = nil
 
         if let glyph = row.glyph {
-            let slot = makeSlot(glyph, machineColor: machineColor)
+            let slot = makeSlot(glyph)
             kindIcon?.alphaValue = row.glyphIsDimmed ? 0.35 : 1
             if canDisclose {
                 let button = NSButton()
@@ -151,18 +150,14 @@ final class SidebarMacCell: NSTableCellView {
             stack.addArrangedSubview(group)
         }
         for note in compact ? [] : row.notes {
-            let label = makeNote(note)
-            if machineColor != nil && note.tone == .quiet {
-                label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            }
-            stack.addArrangedSubview(label)
+            stack.addArrangedSubview(makeNote(note))
         }
         if !compact && row.unreadCount > 0 {
             let badge = SidebarMacBadge(count: row.unreadCount)
             stack.addArrangedSubview(badge)
         }
         if !compact, let location = row.badge {
-            // Read as part of the row's label, which names the location.
+            // The same branch on two computers: read as part of the row's label, which names it.
             let icon = makeIcon(location.symbol, description: nil, size: 9, color: Theme.sidebarIcon)
             let group = NSStackView(views: [icon, makeNote(.init(text: location.text, tone: .quiet))])
             group.spacing = 3
@@ -181,7 +176,7 @@ final class SidebarMacCell: NSTableCellView {
             addButton = button
         }
 
-        var actions = additionalActions
+        var actions: [NSAccessibilityCustomAction] = []
         if canDisclose {
             actions.append(NSAccessibilityCustomAction(name: expanded ? "Collapse" : "Expand") { [weak self] in
                 guard let toggle = self?.onToggle else { return false }
@@ -213,26 +208,14 @@ final class SidebarMacCell: NSTableCellView {
     @objc private func toggle() { onToggle?() }
     @objc private func add() { onAdd?() }
 
-    private func makeSlot(_ glyph: SidebarGlyph, machineColor: NSColor?) -> NSView {
+    private func makeSlot(_ glyph: SidebarGlyph) -> NSView {
         let slot = NSView()
         slot.translatesAutoresizingMaskIntoConstraints = false
         slot.widthAnchor.constraint(equalToConstant: SidebarRowLayout.slotWidth).isActive = true
         slot.heightAnchor.constraint(equalToConstant: PurePointTheme.sidebarRowHeight).isActive = true
         let content: NSView
         if let symbol = glyph.symbol {
-            let icon = makeIcon(symbol, description: nil, size: glyph.pointSize, color: glyph.tone.color)
-            if let machineColor {
-                let badge = SidebarMacMachineBadge(color: machineColor)
-                badge.translatesAutoresizingMaskIntoConstraints = false
-                icon.addSubview(badge)
-                NSLayoutConstraint.activate([
-                    badge.widthAnchor.constraint(equalToConstant: 8),
-                    badge.heightAnchor.constraint(equalToConstant: 8),
-                    badge.trailingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 2),
-                    badge.bottomAnchor.constraint(equalTo: icon.bottomAnchor, constant: 2),
-                ])
-            }
-            content = icon
+            content = makeIcon(symbol, description: nil, size: glyph.pointSize, color: glyph.tone.color)
         } else {
             let working = SidebarMacArcView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
             working.widthAnchor.constraint(equalToConstant: 16).isActive = true
@@ -320,24 +303,6 @@ private final class SidebarMacBadge: NSTextField {
         Theme.sidebarChip.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
         super.draw(dirtyRect)
-    }
-}
-
-private final class SidebarMacMachineBadge: NSView {
-    let color: NSColor
-
-    init(color: NSColor) {
-        self.color = color
-        super.init(frame: .zero)
-    }
-
-    required init?(coder: NSCoder) { fatalError("Sidebar badges are built in code") }
-
-    override func draw(_ dirtyRect: NSRect) {
-        Theme.sidebarBackground.setFill()
-        NSBezierPath(ovalIn: bounds).fill()
-        color.setFill()
-        NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1)).fill()
     }
 }
 

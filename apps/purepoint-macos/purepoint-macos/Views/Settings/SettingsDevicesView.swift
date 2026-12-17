@@ -7,6 +7,8 @@ import SwiftUI
 struct SettingsDevicesView: View {
     @Environment(AppState.self) private var appState
     @State private var removing: MachineState?
+    /// The computer whose Connection Log is open.
+    @State private var showingLog: MachineState?
     /// The SSH machine being enrolled, and the last enrolment or trust failure, by machine.
     @State private var enrolling: UUID?
     @State private var sshFailure: (machine: UUID, message: String)?
@@ -63,12 +65,18 @@ struct SettingsDevicesView: View {
         } message: { machine in
             Text(SidebarConfirmation.removeMachine(machine).message)
         }
+        .sheet(item: $showingLog) { machine in
+            MachineConnectionLogView(machine: machine) { showingLog = nil }
+        }
     }
 
     @ViewBuilder private func computerRow(_ entry: DeviceEntry) -> some View {
         switch entry.kind {
         case .thisComputer:
-            DeviceRowLabel(entry: entry, caption: "This Mac · runs Point Guard", highlighted: true)
+            VStack(alignment: .leading, spacing: 6) {
+                DeviceRowLabel(entry: entry, caption: "This Mac · runs Point Guard", highlighted: true)
+                MachineHomeButton(machine: nil)
+            }
         default:
             if let machine = appState.machines.first(where: { $0.id.uuidString.lowercased() == entry.id }) {
                 sshRow(entry, machine)
@@ -108,6 +116,9 @@ struct SettingsDevicesView: View {
                 }
             ))
             .disabled(busy)
+            SSHMachineControls(machine: machine, showLog: { showingLog = machine }) {
+                MachineHomeButton(machine: machine)
+            }
             Text("Forwards this computer's PurePoint daemon over SSH with full authority, as if you were at it. "
                  + "Without it, the computer is reached only through the mesh, under the mesh's access rules.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -426,6 +437,11 @@ private struct MeshDevicesGroup: View {
                     Text("Also added over SSH as \(host)").font(.caption).foregroundStyle(.secondary)
                 }
                 adminControls(memberId: row.memberId, offline: row.offline)
+                if row.source != .this, let machine = appState.machines.first(where: {
+                    $0.machine.meshMemberId != nil && $0.machine.meshMemberId == row.memberId
+                }) {
+                    MachineHomeButton(machine: machine)
+                }
             }
             Spacer()
             if let member = row.memberId, let ssh = mergedSSH[member] {
@@ -632,4 +648,26 @@ private struct MeshApproveSheet: View {
         .frame(width: 420)
     }
 }
+
+/// Home on a computer's row (MESH-ONE), which the sidebar's Computers section used to hold:
+/// the computer's newest Home session when one is open, else the launcher at its Home. Nil is
+/// this Mac.
+private struct MachineHomeButton: View {
+    let machine: MachineState?
+    @Environment(AppState.self) private var appState
+    @Environment(SettingsState.self) private var settingsState
+
+    var body: some View {
+        Button("Home") {
+            guard !appState.openNewestHomeSession(on: machine) else { return }
+            MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
+        }
+        .controlSize(.small)
+        // The launcher needs the computer's daemon; an open session doesn't.
+        .disabled(appState.newestHomeWorkspaceId(on: machine) == nil
+            && machine.map { !$0.state.isDaemonRunning } ?? false)
+        .accessibilityIdentifier("devices-home-\(machine?.machine.name ?? "local")")
+    }
+}
+
 #endif

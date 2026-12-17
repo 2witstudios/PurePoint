@@ -50,9 +50,6 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// Callback for hiding a remote project on this device only.
     var onHideProject: ((ProjectState) -> Void)?
 
-    /// Callback for forgetting a machine (its forward closes; nothing on it changes).
-    var onRemoveMachine: ((MachineState) -> Void)?
-
     /// Canonical workspaces per project root. The sidebar renders these and nothing else —
     /// there is no agent list to filter, so a pane cannot leak out as its own row.
     var workspacesByProject: [String: [Workspace]] = [:]
@@ -63,6 +60,9 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// While the location filter hides rows, the tree is not the whole tree: their closed
     /// state is kept rather than pruned.
     private var isFiltered = false
+    /// Whether every computer has answered its inventory. Until one has, its rows are missing
+    /// from the tree, so their closed state is kept rather than pruned.
+    private var machinesSettled = true
 
     /// Which rows the user closed. AppKit forgets expansion whenever it reloads, and a rebuild
     /// that adds, removes or moves rows reloads, so the answer is kept here and replayed.
@@ -98,7 +98,6 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        outlineView.onReturn = { [weak self] in self?.toggleSelectedMachineConnection() ?? false }
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         column.title = ""
@@ -143,10 +142,9 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     // MARK: - Data Rebuild
 
-    /// Rebuild the node tree: one row per project (by project ID) with its checkouts, then the
-    /// Computers section (D-H18).
+    /// Rebuild the node tree: one row per project (by project ID) with its checkouts (D-H18).
     func rebuildNodes(
-        projects: [ProjectState], machines: [MachineState] = [], localName: String? = nil, localHome: ProjectState? = nil,
+        projects: [ProjectState], machines: [MachineState] = [], localName: String? = nil,
         order: [String] = [], filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online
     ) {
         // Reloading mid-rename discards the cell holding the field editor, leaving it dead.
@@ -155,15 +153,15 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            localName: localName, localHome: localHome, order: order, filter: filter, localHealth: localHealth,
-            now: now)
+            localName: localName, order: order, filter: filter, localHealth: localHealth, now: now)
         guard nextRenderState != lastRenderState else { return }
         lastRenderState = nextRenderState
         isFiltered = filter.resolved(machineIds: machines.map(\.machine.id)) != .all
+        machinesSettled = machines.allSatisfy(\.reportsCompleteProjects)
 
         let nextNodes = SidebarTree.build(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName,
-            localHome: localHome, order: order, filter: filter, localHealth: localHealth, now: now)
+            order: order, filter: filter, localHealth: localHealth, now: now)
         // A project whose ID changed (published) keeps its row's expansion.
         expansionStore.carryOver(SidebarTree.projectGroupRowKeys(renamed: projectGroupRenames))
         // Rows the machine-first tree saved closed stay closed under their new keys.
@@ -232,7 +230,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         // under it has simply not loaded yet, and recording that as the whole tree would
         // erase the saved state of rows that have not arrived — a project's worktrees load
         // after its row, a machine's projects after its inventory answers.
-        guard isTreeSettled, !isFiltered else { return }
+        guard isTreeSettled, machinesSettled, !isFiltered else { return }
         expansionStore.record(liveClosed)
     }
 
@@ -503,23 +501,11 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             }
         }
 
-        var machineColor: NSColor?
-        var actions: [NSAccessibilityCustomAction] = []
         cell.onAdd = nil
         if node.canAdd {
             cell.onAdd = { [weak self, weak node] in
                 guard let node else { return }
                 self?.showCommandPalette(for: node)
-            }
-        }
-        if case .machine(let machine) = node.kind {
-            machineColor = machine.state.sidebarStatusColor
-            actions = SidebarMenus.machineAccessibilityActions(machine).map { entry in
-                NSAccessibilityCustomAction(name: entry.name) { [weak self, weak node] in
-                    guard let self, let node else { return false }
-                    perform(entry.action, on: node)
-                    return true
-                }
             }
         }
         var row = node.presentation(isExpanded: expanded)
@@ -536,8 +522,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         cell.setAccessibilityIdentifier("sidebar-row:" + node.rowKey)
         cell.configure(
             row, canDisclose: node.hasDisclosure, expanded: expanded,
-            animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,
-            isWorkspace: node.workspaceState != nil, compact: compact,
+            animateDisclosure: animateDisclosure, isWorkspace: node.workspaceState != nil, compact: compact,
             showGuide: compact && outlineView.parent(forItem: node) != nil)
     }
 
@@ -583,16 +568,6 @@ extension SidebarOutlineViewController: NSMenuDelegate {
         let clickedRow = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
         guard clickedRow >= 0, let node = outlineView.item(atRow: clickedRow) as? SidebarNode else { return }
         addItems(SidebarMenus.contextMenu(for: node), for: node, to: menu)
-    }
-
-    /// Return on a selected machine row connects or disconnects it.
-    func toggleSelectedMachineConnection() -> Bool {
-        let row = outlineView.selectedRow
-        guard row >= 0, let node = outlineView.item(atRow: row) as? SidebarNode,
-            case .machine(let machine) = node.kind
-        else { return false }
-        toggleConnection(of: machine)
-        return true
     }
 
     static let workspaceNameLabelId = NSUserInterfaceItemIdentifier("workspaceNameLabel")
@@ -738,7 +713,7 @@ private class SidebarMenuItemContext: NSObject {
     }
 }
 
-/// The sidebar outline, with Return acting on a selected machine row.
+/// The sidebar outline.
 final class SidebarKeyOutlineView: NSOutlineView {
     /// Full reloads so far. A refresh that only changes row content must not add one
     /// (PERF-NAV-5); tests assert on it.
@@ -749,8 +724,6 @@ final class SidebarKeyOutlineView: NSOutlineView {
         super.reloadData()
     }
 
-    /// Return pressed; true if handled.
-    var onReturn: (() -> Bool)?
     /// Called once this view has joined a window, so a focus request made before that can land.
     var onWindowAttached: ((NSOutlineView) -> Void)?
 
@@ -789,7 +762,6 @@ final class SidebarKeyOutlineView: NSOutlineView {
     override func mouseExited(with event: NSEvent) { onPointerOrViewportChange?() }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 76, onReturn?() == true { return }
         // Keep native parent/child navigation while the custom slot owns disclosure.
         if (event.keyCode == 123 || event.keyCode == 124),
             event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,

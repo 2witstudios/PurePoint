@@ -3,28 +3,8 @@ import SwiftUI
 import UIKit
 
 // The iPhone's and the iPad's mesh screens (C46, C45; MESH-PHONE): joining from a scanned invite,
-// the wait for an admin with the fingerprint to compare (ruling 28), and the membership with its
-// key mode (ruling 20) and the mesh's computers. Each app presents them in its own Devices screen.
-
-/// The key mode, always visible where the membership is: "A" or "B2" with what it means.
-struct MeshKeyModeRow: View {
-    let mode: MeshKeyMode
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(mode.code)
-                .font(.system(.caption, design: .monospaced).weight(.bold))
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(mode.label).font(.subheadline.weight(.semibold))
-                Text(mode.detail).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("mesh-key-mode")
-    }
-}
+// the wait for an admin with the fingerprint to compare (ruling 28), and the membership with the
+// mesh's computers. Each app presents them in its own Devices screen.
 
 /// A roster name for this device: the device's name, with what a roster name can't hold replaced.
 enum MeshDeviceName {
@@ -82,18 +62,13 @@ struct MeshJoinView: View {
             LabeledContent("Computer", value: invite.name)
             LabeledContent("Mesh", value: String(invite.meshID.prefix(12)))
                 .font(.system(.body, design: .monospaced))
-        } footer: {
-            Text("An admin approves this device on one of the mesh's computers. Until then it can't reach any of them.")
         }
         Section {
             TextField("Name", text: $name)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .accessibilityIdentifier("mesh-join-name")
             if let problem = MeshDeviceName.problem(name) { Text(problem).font(.footnote).foregroundStyle(.red) }
-        } header: { Text("Join as") } footer: {
-            Text("The name the mesh shows for this device.")
-        }
-        Section { MeshKeyModeRow(mode: model.keyMode) } header: { Text("Key") }
+        } header: { Text("Name") }
         Section {
             Button("Join") { model.join(invite: invite, name: name) }
                 .fontWeight(.semibold)
@@ -127,7 +102,6 @@ struct MeshJoinView: View {
         case .approved:
             Section {
                 Label("This device joined the mesh.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                if let membership = model.membership { MeshKeyModeRow(mode: membership.keyMode) }
             }
         case let .ended(message):
             Section {
@@ -147,13 +121,12 @@ struct MeshJoinView: View {
                     .textSelection(.enabled)
                     .accessibilityLabel("Fingerprint \(fingerprint.map(String.init).joined(separator: " "))")
                     .accessibilityIdentifier("mesh-join-fingerprint")
-                Text("On \(model.joiningComputer ?? "the computer"), open Settings › Devices: under Waiting to join, approve the request showing this code, and only if the codes match.")
+                Text("Approve on \(model.joiningComputer ?? "the computer"). Check it shows this code.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let expiresAt {
                     Text("The request waits until \(Date(timeIntervalSince1970: TimeInterval(expiresAt)).formatted(date: .abbreviated, time: .shortened)).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                MeshKeyModeRow(mode: model.keyMode).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
             }.frame(maxWidth: .infinity).padding(.vertical, 8)
         }
     }
@@ -161,13 +134,11 @@ struct MeshJoinView: View {
     private var cancelSection: some View {
         Section {
             Button("Stop waiting", role: .destructive) { model.cancelJoin() }
-        } footer: {
-            Text("You can leave this screen: the request keeps waiting, and the app picks it up when it opens again.")
         }
     }
 }
 
-/// The membership: the mesh, this device's key mode and fingerprint, and the mesh's computers.
+/// The membership: the mesh, this device's fingerprint, and the mesh's computers.
 struct MeshMembershipSections: View {
     @ObservedObject var model: MeshMembershipModel
     let membership: MeshMembership
@@ -175,40 +146,46 @@ struct MeshMembershipSections: View {
     var activeComputer: String?
     var activeStatus: String?
     let open: (MeshComputer) -> Void
+    /// Home on a computer's row (MESH-ONE): its action, or nil where it has none.
+    var home: (MeshComputer) -> (() -> Void)? = { _ in nil }
     @State private var confirmLeave = false
 
     var body: some View {
         Section {
             ForEach(membership.computers) { computer in
-                Button { open(computer) } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(computer.name).foregroundStyle(.primary).lineLimit(1)
-                            if computer.id == activeComputer, let activeStatus {
-                                Text(activeStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            } else if membership.routes(to: computer.id).isEmpty {
-                                Text("No address known: needs a hub").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button { open(computer) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(computer.name).foregroundStyle(.primary).lineLimit(1)
+                                if computer.id == activeComputer, let activeStatus {
+                                    Text(activeStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                } else if membership.routes(to: computer.id).isEmpty {
+                                    Text("Offline").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    }.contentShape(Rectangle()).frame(minHeight: 44)
+                            Spacer()
+                        }.contentShape(Rectangle()).frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(membership.routes(to: computer.id).isEmpty)
+                    .accessibilityIdentifier("mesh-computer-\(computer.id)")
+                    if let openHome = home(computer) {
+                        Button("Home", action: openHome).buttonStyle(.borderless)
+                            .accessibilityIdentifier("mesh-computer-home-\(computer.id)")
+                    }
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .disabled(membership.routes(to: computer.id).isEmpty)
-                .accessibilityIdentifier("mesh-computer-\(computer.id)")
             }
             if membership.computers.isEmpty {
-                Text("The mesh's policy lists no computers this device can reach.").foregroundStyle(.secondary)
+                Text("No computers yet.").foregroundStyle(.secondary)
             }
         } header: {
             Text(membership.meshName.map { "Mesh · \($0)" } ?? "Mesh")
-        } footer: {
-            Text("Terminals over the mesh use this device's own certificate. Point Guard chat stays on the computers paired above.")
         }
         Section {
-            MeshKeyModeRow(mode: membership.keyMode)
             LabeledContent("Fingerprint", value: membership.fingerprint).font(.system(.body, design: .monospaced))
             LabeledContent("Policy", value: membership.policy.description)
             Button("Leave mesh", role: .destructive) { confirmLeave = true }
@@ -216,7 +193,7 @@ struct MeshMembershipSections: View {
         .confirmationDialog("Leave the mesh on this device?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Leave mesh", role: .destructive) { model.leave() }
         } message: {
-            Text("This device forgets its mesh key and certificate. Remove it from the roster on a computer too. Joining again needs a new invite.")
+            Text("You'll need a new invite to rejoin.")
         }
     }
 }

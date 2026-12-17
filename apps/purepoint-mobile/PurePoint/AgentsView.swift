@@ -745,7 +745,7 @@ struct LaunchStatusSheet: View {
                     Button(launch.createsWork ? "Clear and allow new launches here" : "Clear", role: .destructive) { actions.dismiss(launch); dismiss() }
                         .disabled(!launch.clearable)
                 }.listRowBackground(Theme.surface)
-                Section { } footer: { Text("Nothing is resent after reconnecting. An unknown status doesn't mean it failed: check status or refresh the workspace before clearing it, so a launch that did commit isn't started twice.") }
+                Section { } footer: { Text("Status unknown.") }
             }
             .scrollContentBackground(.hidden).background(Theme.ground)
             .navigationTitle(launch.title).navigationBarTitleDisplayMode(.inline)
@@ -807,8 +807,10 @@ struct HomeView: View {
     let openConnections: () -> Void
     /// Whether the open computer serves Point Guard (`DeviceFeature.pointGuard`).
     var showsPointGuard = true
-    /// The device session's computer and state, above everything else.
-    var header: AnyView? = nil
+    /// A connection problem with the device session, shown with the other notices.
+    var connectionNotice: AnyView? = nil
+    /// A computer whose Home to launch in, set from Devices' Home (MESH-ONE).
+    var homeLaunch: Binding<AgentMachine?> = .constant(nil)
     @AppStorage("pi.workspaceCollapsedRows") private var collapsedRows = Data()
     @State private var collapsed: Set<String> = []
     @State private var launchTarget: WorkspaceTarget?
@@ -822,23 +824,19 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let header { header }
                 if showsPointGuard { pointGuardRow }
+                if let connectionNotice { connectionNotice }
                 notices
                 if model.permission != .off {
-                    // Project-first (MESH-TREE.3): project → checkout (branch, computer badge) →
-                    // agents, then the Computers section with Home agents and connection state.
+                    // Project-first (MESH-TREE.3): project → checkout (branch) → agents. A computer's
+                    // name shows only where the same branch is checked out on two computers.
                     let groups = PhoneProjectGrouping.groups(model.machines, connected: model.connected)
                     if !groups.isEmpty {
                         sectionHeader("PROJECTS")
                         ForEach(groups) { group in projectGroupTree(group) }
                     }
-                    if !model.machines.isEmpty {
-                        sectionHeader("COMPUTERS")
-                        ForEach(PhoneProjectGrouping.computers(model.machines)) { machine in machineTree(machine) }
-                    }
                     if model.machines.isEmpty && !model.loading && model.connected {
-                        Text("No machines. Pull to refresh, or register a project with pu on your computer.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
+                        Text("No projects yet.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
                     }
                     if model.loading && model.machines.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                 }
@@ -887,6 +885,13 @@ struct HomeView: View {
         } message: {
             Text("Running agents in this worktree will stop. The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. The GitHub branch will be kept.")
         }
+        .onChange(of: homeLaunch.wrappedValue?.id) { _, id in
+            guard id != nil, let machine = homeLaunch.wrappedValue, let home = machine.machineHome else { return }
+            homeLaunch.wrappedValue = nil
+            launchTarget = WorkspaceTarget(
+                host: model.bridgeIdentity, machine: machine.id, machineName: machine.name,
+                project: home.id, projectName: "Home", isMachineHome: true)
+        }
         .onAppear { collapsed = (try? JSONDecoder().decode(Set<String>.self, from: collapsedRows)) ?? [] }
         .onChange(of: collapsed) { _, rows in
             if let data = try? JSONEncoder().encode(rows) { collapsedRows = data }
@@ -920,7 +925,7 @@ struct HomeView: View {
             VStack(spacing: 10) {
                 Image(systemName: "lock").font(.title2).foregroundStyle(Theme.muted)
                     .frame(width: 56, height: 56).background(Color(hex: 0x1F1F23), in: Circle())
-                Text("Terminal access is off. Change this device's grants in Devices on a computer in your mesh.")
+                Text("No terminal access.")
                     .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity).padding(.horizontal, 32).padding(.top, 48).accessibilityElement(children: .combine)
         }
@@ -947,55 +952,8 @@ struct HomeView: View {
         }.buttonStyle(.plain).disabled(!model.canManage).accessibilityLabel(label)
     }
 
-    @ViewBuilder private func machineTree(_ machine: AgentMachine) -> some View {
-        let machineKey = key(machine.id)
-        let online = machine.online && model.connected
-        HStack(spacing: 8) {
-            disclosure(machineKey, label: machine.name)
-            StatusDot(color: !model.connected ? WorkspaceSidebarPalette.icon : machine.online ? Theme.online : Theme.offline)
-            Image(systemName: "desktopcomputer").font(.footnote).foregroundStyle(WorkspaceSidebarPalette.icon)
-            Text(machine.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Spacer()
-            Text(!model.connected ? "Unavailable" : machine.online ? "Online" : "Offline").font(.caption).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
-            if let home = machine.machineHome {
-                plusButton("New in Home on \(machine.name)") {
-                    launchTarget = WorkspaceTarget(
-                        host: model.bridgeIdentity, machine: machine.id, machineName: machine.name,
-                        project: home.id, projectName: "Home", isMachineHome: true)
-                }.disabled(!online || !home.available)
-            }
-        }.padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(machineKey) }
-        .contextMenu {
-            Button("Reorder Projects…", systemImage: "arrow.up.arrow.down") { reordering = machine }
-                .disabled(!online || !model.canReorderProjects || (machine.protocolVersion ?? 0) < 14
-                    || (machine.registeredProjects?.count ?? 0) < 2)
-        }
-        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-        if !collapsed.contains(machineKey) {
-            if !machine.online, let error = machine.error {
-                Text(error).font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 34).padding(.trailing, 12).padding(.bottom, 6)
-            }
-            if machine.metadataStatus != nil && machine.metadataStatus != "complete" {
-                NoticeBanner(text: machine.metadataError ?? "Project metadata incomplete. Refresh to retry.").padding(.leading, 28).padding(.bottom, 4)
-            }
-            if let home = machine.machineHome {
-                ForEach(machine.agents.filter { $0.projectRoot == home.id }) { agent in
-                    agentRow(machine, agent, indent: 42)
-                }
-                startingRows(machine: machine.id, project: home.id, worktree: nil, indent: 42)
-            }
-            if machine.registeredProjects == nil {
-                // Older bridges report agents without project metadata: group them by project root.
-                ForEach(machine.projects) { group in
-                    Text(group.name).font(.subheadline.weight(.semibold)).padding(.leading, 42).frame(minHeight: 40)
-                    ForEach(group.agents) { agent in agentRow(machine, agent, indent: 58) }
-                }
-            }
-        }
-    }
-
     /// One project: every checkout of it, each main checkout by its branch, then each
-    /// checkout's worktrees, every row with its computer's badge (D-H12, D-H19).
+    /// checkout's worktrees (D-H19).
     @ViewBuilder private func projectGroupTree(_ group: PhoneProjectGroup) -> some View {
         let groupKey = key("project", group.id)
         // The project row acts at the last location chosen for it, else the first reachable (D-H13).
@@ -1018,8 +976,12 @@ struct HomeView: View {
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
         if !collapsed.contains(groupKey) {
-            ForEach(group.checkouts) { checkout in checkoutTree(checkout, upstream: group.upstreamNote(for: checkout)) }
-            ForEach(group.checkouts) { checkout in checkoutWorktrees(checkout) }
+            let named = group.branchesOnSeveralComputers
+            ForEach(group.checkouts) { checkout in
+                checkoutTree(checkout, upstream: group.upstreamNote(for: checkout),
+                             namesComputer: checkout.project.identity?.currentBranch.map(named.contains) ?? false)
+            }
+            ForEach(group.checkouts) { checkout in checkoutWorktrees(checkout, named: named) }
         }
     }
 
@@ -1028,7 +990,7 @@ struct HomeView: View {
                         project: checkout.project.id, projectName: checkout.project.name)
     }
 
-    /// The computer's name on every checkout row: a phone has no Local (D-H12).
+    /// The computer's name, only on a row whose branch is checked out on two computers.
     private func locationBadge(_ location: PhoneCheckoutLocation) -> some View {
         Text(location.badge).font(.caption2.weight(.medium)).lineLimit(1)
             .foregroundStyle(WorkspaceSidebarPalette.secondaryText)
@@ -1039,7 +1001,7 @@ struct HomeView: View {
 
     /// A checkout's main row (its branch, or its name from a daemon below 23) and its root agents.
     /// An unreachable computer's checkouts stay, greyed, with its last-known state (D-H23).
-    @ViewBuilder private func checkoutTree(_ checkout: PhoneProjectCheckout, upstream: (note: String, status: PhoneUpstreamStatus)?) -> some View {
+    @ViewBuilder private func checkoutTree(_ checkout: PhoneProjectCheckout, upstream: (note: String, status: PhoneUpstreamStatus)?, namesComputer: Bool) -> some View {
         let machine = checkout.machine, project = checkout.project
         let checkoutKey = key(machine.id, project.id)
         let available = checkout.isReachable
@@ -1049,7 +1011,7 @@ struct HomeView: View {
             disclosure(checkoutKey, label: "\(checkout.title) on \(checkout.location.badge)")
             Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon)
             Text(checkout.title).font(.subheadline).lineLimit(1).truncationMode(.middle)
-            locationBadge(checkout.location)
+            if namesComputer { locationBadge(checkout.location) }
             if let upstream {
                 // C16: ahead/behind against the upstream, as of the computer's last fetch, in the
                 // quiet tone on every client (Rev 2.3.1).
@@ -1065,6 +1027,9 @@ struct HomeView: View {
         .contextMenu {
             Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !model.canManage)
             Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !model.canManage)
+            Button("Reorder Projects…", systemImage: "arrow.up.arrow.down") { reordering = machine }
+                .disabled(!online || !model.canReorderProjects || (machine.protocolVersion ?? 0) < 14
+                    || (machine.registeredProjects?.count ?? 0) < 2)
             Divider()
             // Removes it on the machine for every device; older daemons cannot.
             Button("Remove from \(machine.name)…", systemImage: "trash", role: .destructive) { removing = target }
@@ -1091,19 +1056,21 @@ struct HomeView: View {
         }
     }
 
-    /// A checkout's worktrees, nested under their parents, each with the checkout's badge.
-    @ViewBuilder private func checkoutWorktrees(_ checkout: PhoneProjectCheckout) -> some View {
+    /// A checkout's worktrees, nested under their parents; `named` are the branches checked out
+    /// on two computers, whose rows show the computer's name.
+    @ViewBuilder private func checkoutWorktrees(_ checkout: PhoneProjectCheckout, named: Set<String>) -> some View {
         let machine = checkout.machine, project = checkout.project
         let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
         ForEach(WorkspaceWorktreeRow.hierarchy(checkout.worktrees)) { row in
             if !row.ancestors.contains(where: { collapsed.contains(key(machine.id, project.id, $0)) }) {
                 worktreeTree(machine, project, row.worktree, rows: rows[row.worktree.id] ?? [], available: checkout.isReachable,
-                             location: checkout.location, indent: 16 + CGFloat(row.ancestors.count) * 16)
+                             location: checkout.location, namesComputer: named.contains(row.worktree.branch),
+                             indent: 16 + CGFloat(row.ancestors.count) * 16)
             }
         }
     }
 
-    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, rows: [WorkspaceSidebarRow], available: Bool, location: PhoneCheckoutLocation, indent: CGFloat) -> some View {
+    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, rows: [WorkspaceSidebarRow], available: Bool, location: PhoneCheckoutLocation, namesComputer: Bool, indent: CGFloat) -> some View {
         let worktreeKey = key(machine.id, project.id, worktree.id)
         let agents = machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == worktree.id }
         let active = worktree.status.isEmpty || worktree.status.lowercased() == "active"
@@ -1112,7 +1079,7 @@ struct HomeView: View {
             disclosure(worktreeKey, label: worktree.branch)
             Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon)
             Text(worktree.branch.isEmpty ? worktree.name : worktree.branch).font(.subheadline).lineLimit(1).truncationMode(.middle)
-            locationBadge(location)
+            if namesComputer { locationBadge(location) }
             if !active { Text(worktree.status.capitalized).font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer(minLength: 4)
             if !agents.isEmpty {
