@@ -38,6 +38,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, `pu` run from an SSH login as an administrator (an elevated session) reaches your own daemon again, which also makes `pu mesh join --ssh` work for Windows machines. Every command failed with "daemon did not start within 3 seconds", and the daemon logged "rejecting connection from another user". Other users are still refused.
+
 ## [0.16.1] — 2026-12-16
 
 ### Fixed
