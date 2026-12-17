@@ -516,3 +516,19 @@ final class AgentChatComposerDraft {
         return true
     }
 }
+
+/// The composer's menu chips, in the order their labels give way when the pane is narrow: the
+/// mode label truncates first, then effort, and the model label last. The row stays on one line;
+/// icons, chevrons, Options, attach and Send keep their size.
+nonisolated enum AgentChatComposerChipKind: CaseIterable, Sendable {
+    case mode, effort, model
+
+    /// SwiftUI offers the row's width to higher priorities first, so the lowest truncates first.
+    var layoutPriority: Double {
+        switch self {
+        case .mode: 0
+        case .effort: 1
+        case .model: 2
+        }
+    }
+}

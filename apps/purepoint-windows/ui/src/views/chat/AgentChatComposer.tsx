@@ -855,6 +855,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           {props.modeChip !== null && (
             <ChatMenuButton
               className="agent-chat-mode-chip"
+              anchorClassName="agent-chat-chip-slot agent-chat-chip-slot-mode"
               label={props.modeChip.accessibleLabel}
               title={props.modeChip.title}
               items={props.modeChip.items}
@@ -866,7 +867,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               }}
             >
               <ChatIcon name="shield" size={14} />
-              {props.modeChip.label}
+              <span className="agent-chat-chip-label">{props.modeChip.label}</span>
               <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
             </ChatMenuButton>
           )}
@@ -874,18 +875,20 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           {props.modelChip !== null && (
             <ChatMenuButton
               className="agent-chat-model-chip"
+              anchorClassName="agent-chat-chip-slot agent-chat-chip-slot-model"
               label={props.modelChip.accessibleLabel}
               items={props.modelChip.items}
               placement="above"
               align="end"
             >
-              {props.modelChip.label}
+              <span className="agent-chat-chip-label">{props.modelChip.label}</span>
               <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
             </ChatMenuButton>
           )}
           {props.effortChip != null && (
             <ChatMenuButton
               className="agent-chat-model-chip agent-chat-effort-chip"
+              anchorClassName="agent-chat-chip-slot agent-chat-chip-slot-effort"
               label={props.effortChip.accessibleLabel}
               title={props.effortChip.title}
               items={props.effortChip.items}
@@ -893,7 +896,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               align="end"
             >
               <ChatIcon name="gauge" size={14} />
-              {props.effortChip.label}
+              <span className="agent-chat-chip-label">{props.effortChip.label}</span>
               <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
             </ChatMenuButton>
           )}

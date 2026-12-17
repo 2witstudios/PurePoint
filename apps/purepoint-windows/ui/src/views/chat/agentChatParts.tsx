@@ -335,6 +335,7 @@ export function ChatMenuButton({
   label,
   title,
   className,
+  anchorClassName,
   children,
   items,
   placement = 'below',
@@ -347,6 +348,8 @@ export function ChatMenuButton({
   /** A heading at the top of the menu, which also names it: "Effort · Opus 5.5". */
   title?: string | undefined;
   className: string;
+  /** Classes for the wrapper the menu anchors to, after `agent-chat-menu-anchor`. */
+  anchorClassName?: string | undefined;
   children: ReactNode;
   items: readonly ChatMenuItem[];
   placement?: 'above' | 'below';
@@ -419,7 +422,13 @@ export function ChatMenuButton({
   };
 
   return (
-    <span className="agent-chat-menu-anchor">
+    <span
+      className={
+        anchorClassName === undefined
+          ? 'agent-chat-menu-anchor'
+          : `agent-chat-menu-anchor ${anchorClassName}`
+      }
+    >
       <button
         ref={button}
         type="button"

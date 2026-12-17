@@ -1786,11 +1786,57 @@ button.agent-chat-tool-line:focus-visible {
   color: transparent;
 }
 
+/*
+ * One row at every width (Swift AgentChatComposerBox): attach, ⚙, send options and Send keep
+ * their size; the mode, effort and model labels truncate, in that order, as the pane narrows.
+ */
 .agent-chat-toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.agent-chat-toolbar > * {
+  flex: none;
+}
+
+.agent-chat-toolbar > .agent-chat-spacer {
+  flex: 1 1 0;
+}
+
+.agent-chat-toolbar > .agent-chat-chip-slot {
+  min-width: 0;
+}
+
+/* Shrink weights far apart, so one label is ellipsed before the next starts to give way. */
+.agent-chat-toolbar > .agent-chat-chip-slot-mode {
+  flex: 0 10000 auto;
+}
+
+.agent-chat-toolbar > .agent-chat-chip-slot-effort {
+  flex: 0 100 auto;
+}
+
+.agent-chat-toolbar > .agent-chat-chip-slot-model {
+  flex: 0 1 auto;
+}
+
+.agent-chat-chip-slot > button {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.agent-chat-chip-slot > button > svg {
+  flex: none;
+}
+
+.agent-chat-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-chat-attach {
