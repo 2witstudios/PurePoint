@@ -29,6 +29,7 @@ export const workspaceOperations = [
   "workspace.rename",
   "workspace.stop",
   "workspace.removeProject",
+  "workspace.migrateWorktrees",
   "workspace.removeWorktreeLocal",
   "workspace.reorderProjects",
 ];
@@ -339,6 +340,7 @@ const fields = {
   "workspace.rename": ["agentId", "name"],
   "workspace.stop": ["agentId", "confirm"],
   "workspace.removeProject": ["confirm"],
+  "workspace.migrateWorktrees": ["apply", "confirm"],
   "workspace.removeWorktreeLocal": ["worktreeId", "confirm"],
   "workspace.reorderProjects": ["projectIds"],
 };
@@ -423,6 +425,54 @@ function fetchFailure(reply, projectRoot) {
   };
 }
 
+/** Operations on a whole registered project, which may be unavailable. */
+const projectWide = ["workspace.removeProject", "workspace.migrateWorktrees"];
+
+const nullableText = (value) => value === null || typeof value === "string";
+
+/**
+ * The daemon's `worktree_migration` receipt (`pu migrate-worktrees --json`'s
+ * report) as the phone sees it; anything malformed is an unexpected receipt.
+ */
+function migrationReceipt(reply, projectRoot) {
+  const report = reply.report;
+  if (
+    reply.project_root !== projectRoot ||
+    report == null ||
+    typeof report !== "object" ||
+    typeof report.applied !== "boolean" ||
+    typeof report.alreadyMigrated !== "boolean" ||
+    !(report.backup == null || typeof report.backup === "string") ||
+    !Array.isArray(report.worktrees) ||
+    report.worktrees.length > 4096 ||
+    !report.worktrees.every(
+      (w) =>
+        w != null &&
+        typeof w.worktreeId === "string" &&
+        typeof w.branch === "string" &&
+        nullableText(w.previousBase ?? null) &&
+        nullableText(w.parentWorktreeId ?? null) &&
+        typeof w.disposition === "string",
+    ) ||
+    (reply.recovery_needed != null &&
+      typeof reply.recovery_needed !== "boolean")
+  )
+    throw new Error("Unexpected daemon migration receipt");
+  return {
+    applied: report.applied,
+    alreadyMigrated: report.alreadyMigrated,
+    backup: report.backup ?? null,
+    worktrees: report.worktrees.map((w) => ({
+      worktreeId: w.worktreeId,
+      branch: w.branch,
+      previousBase: w.previousBase ?? null,
+      parentWorktreeId: w.parentWorktreeId ?? null,
+      disposition: w.disposition,
+    })),
+    recoveryNeeded: reply.recovery_needed === true,
+  };
+}
+
 /** Shared process ledger is device-scoped; socket disposal never authorizes replay. */
 export function workspaceConnection({
   identity,
@@ -490,8 +540,9 @@ export function workspaceConnection({
     const { projects } = await readInventory(machine, "projects", { signal });
     check();
     const project = projects.find((p) => p.project_root === r.projectId);
-    // An unavailable project can still be removed; nothing else runs in one.
-    if (!project || (!project.available && r.op !== "workspace.removeProject"))
+    // An unavailable project can still be removed or converted (an old worktree
+    // manifest is what makes it unavailable); nothing else runs in one.
+    if (!project || (!project.available && !projectWide.includes(r.op)))
       fail("target", "Registered available project required");
     return inventoryProject(project);
   };
@@ -501,7 +552,7 @@ export function workspaceConnection({
     const machine = await daemons.resolve(r.machine);
     check();
     const project = await registeredProject(machine, r, signal, check);
-    if (r.op === "workspace.removeProject") return { machine, project };
+    if (projectWide.includes(r.op)) return { machine, project };
     if (project.isMachineHome) {
       const [agents, health] = await Promise.all([
         readHomeAgents(machine, { scope: project.id }, { signal }, check),
@@ -894,6 +945,21 @@ export function workspaceConnection({
           project_root: project.id,
           suspend_agents: true,
         };
+      } else if (r.op === "workspace.migrateWorktrees") {
+        // A preview only reads the manifest; converting it needs explicit confirmation.
+        if (
+          (r.apply !== undefined && typeof r.apply !== "boolean") ||
+          (r.confirm !== undefined && typeof r.confirm !== "boolean")
+        )
+          fail("invalid", "apply and confirm must be booleans");
+        if (r.apply === true && r.confirm !== true)
+          fail("invalid", "Explicit conversion confirmation required");
+        // The daemon checks the device's `projects` grant, as for reopening the project.
+        ipc = {
+          type: "migrate_worktrees",
+          project_root: project.id,
+          apply: r.apply === true,
+        };
       } else if (r.op === "workspace.createWorktree") {
         if (!bounded(r.name, 80)) fail("invalid", "Worktree name required");
         ipc = {
@@ -1047,6 +1113,7 @@ export function workspaceConnection({
         "workspace.rename": "rename_result",
         "workspace.stop": "kill_result",
         "workspace.removeProject": "project_removed",
+        "workspace.migrateWorktrees": "worktree_migration",
         "workspace.removeWorktreeLocal": "delete_worktree_result",
         "workspace.reorderProjects": "project_order",
       }[r.op];
@@ -1089,6 +1156,10 @@ export function workspaceConnection({
           typeof reply.removed !== "boolean")
       )
         throw new Error("Unexpected daemon removal receipt");
+      const migration =
+        r.op === "workspace.migrateWorktrees"
+          ? migrationReceipt(reply, project.id)
+          : null;
       const stopped =
         r.op === "workspace.removeProject" && Array.isArray(reply.killed)
           ? reply.killed.length
@@ -1124,6 +1195,7 @@ export function workspaceConnection({
           ...(r.op === "workspace.reorderProjects"
             ? { projectIds: reply.project_roots }
             : {}),
+          ...(migration ? { migration } : {}),
         },
       };
       if (placement) {
@@ -1164,19 +1236,32 @@ export function workspaceConnection({
         r.parentWorktreeId !== undefined &&
         dispatched &&
         error.daemonCode === "PARSE_ERROR";
+      // A refused conversion changed nothing, and converting again is safe
+      // (an applied one reports `alreadyMigrated`): the daemon's reason is final.
+      const refusedMigration =
+        r.op === "workspace.migrateWorktrees" &&
+        dispatched &&
+        typeof error.daemonCode === "string";
       entry.result = {
         operationId: r.operationId,
         state:
-          dispatched && !unsupportedRemoval && !unsupportedNesting
+          dispatched &&
+          !unsupportedRemoval &&
+          !unsupportedNesting &&
+          !refusedMigration
             ? "uncertain"
             : "failed",
         message: unsupportedRemoval
           ? "workspace_unsupported: Update the machine's daemon to remove worktrees locally only."
           : unsupportedNesting
             ? "workspace_unsupported: Update the machine's daemon to create child worktrees."
-            : dispatched
-              ? "Mutation may have committed. Refresh operation status and authoritative inventory; never automatically retry."
-              : error.message,
+            : refusedMigration
+              ? error.daemonCode === "PARSE_ERROR"
+                ? "workspace_unsupported: Update the machine's daemon to convert worktrees."
+                : error.message
+              : dispatched
+                ? "Mutation may have committed. Refresh operation status and authoritative inventory; never automatically retry."
+                : error.message,
       };
     } finally {
       abort.abort();

@@ -46,6 +46,7 @@ mod status_feed;
 mod subscriptions;
 pub use subscriptions::WorkspaceRequest;
 mod trigger_executor;
+mod worktree_migration;
 mod worktree_ops;
 mod worktree_relocation;
 
@@ -962,6 +963,10 @@ impl Engine {
             } => self.add_git_project(&project_root, &scope).await,
             Request::Init { project_root } => self.open_project(&project_root, false).await,
             Request::ReopenProject { project_root } => self.open_project(&project_root, true).await,
+            Request::MigrateWorktrees {
+                project_root,
+                apply,
+            } => self.handle_migrate_worktrees(&project_root, apply).await,
 
             Request::RemoveProject {
                 project_root,

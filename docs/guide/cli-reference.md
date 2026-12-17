@@ -77,6 +77,19 @@ manifest format. If recovery from an earlier conversion is still pending, finish
 it with that same one-time relaunch after the batch. If it already ran, you're done.
 See [Nested worktrees and pull requests](workflows/nested-worktrees.md#upgrade-projects-from-before-v0140).
 
+For a project on another computer in your mesh, or a trusted SSH machine, name
+it and its root there. That computer's daemon (v0.14 or newer) runs the same
+conversion, and says when its startup recovery skipped any of the project's
+agents. `--all` and `--parent` run on the owning host only.
+
+```sh
+pu --machine NAME --project PATH migrate-worktrees
+pu --machine NAME --project PATH migrate-worktrees --apply
+```
+
+In the apps, a project that needs this conversion offers **Convert…** in its
+context menu, on any computer.
+
 ## spawn
 
 Spawn a supported agent as a chat in the project root or a worktree.

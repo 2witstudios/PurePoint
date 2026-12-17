@@ -609,6 +609,18 @@ nonisolated struct WorkspaceOperation: Codable, Sendable {
     struct Detail: Codable, Sendable {
         let agentId: String?; let worktreeId: String?; var projectIds: [String]?
         var fetchFailed: FetchFailure? = nil
+        /// `workspace.migrateWorktrees`: the daemon's conversion report.
+        var migration: WorktreeMigration? = nil
+    }
+    /// One project's worktree manifest conversion (`pu migrate-worktrees`), previewed or applied.
+    /// `recoveryNeeded`: applied, and agents skipped startup recovery while it needed converting.
+    struct WorktreeMigration: Codable, Equatable, Sendable {
+        struct Worktree: Codable, Equatable, Sendable { let worktreeId: String; let branch: String }
+        let applied: Bool
+        let alreadyMigrated: Bool
+        let backup: String?
+        let worktrees: [Worktree]
+        let recoveryNeeded: Bool
     }
     let operationId: String
     let state: String

@@ -50,6 +50,7 @@ import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 import type { WorktreeDiffEntry } from './WorktreeDiffEntry';
 import type { WorktreeEntry } from './WorktreeEntry';
+import type { WorktreeMigrationReport } from './WorktreeMigrationReport';
 import type { WorktreePulseEntry } from './WorktreePulseEntry';
 import type { JsonValue } from './serde_json/JsonValue';
 
@@ -126,6 +127,18 @@ export type Response =
        * Live sessions the manifest did not list, which cannot be resumed.
        */
       killed: Array<string>;
+    }
+  | {
+      type: 'worktree_migration';
+      project_root: string;
+      report: WorktreeMigrationReport;
+      /**
+       * Applied, and the project holds agents whose startup recovery
+       * (resuming a running chat, delivering held messages, an active
+       * trigger) was skipped while it needed migrating: relaunch the
+       * daemon once to recover them.
+       */
+      recovery_needed: boolean;
     }
   | { type: 'projects_subscribed' }
   | {

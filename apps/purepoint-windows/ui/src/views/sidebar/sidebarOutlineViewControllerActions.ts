@@ -180,6 +180,19 @@ export function performSidebarMenuAction(
       });
       return;
     }
+    case 'convertWorktrees': {
+      // Ask the project's computer what it would convert, then confirm before it does.
+      const project = findProject(nodes, action.projectId);
+      const preview = callbacks.onPreviewWorktreeMigration;
+      if (project === null || preview === undefined) return;
+      void preview(action.projectId).then((result) => {
+        if (result === null) return;
+        confirm(sidebarConfirmation.convertWorktrees(project, result, menuContext), () => {
+          callbacks.onConvertWorktrees?.(action.projectId);
+        });
+      });
+      return;
+    }
     case 'moveProjectUp':
     case 'moveProjectDown': {
       // Projects move whole, by project ID, among the ones the location filter shows; this client

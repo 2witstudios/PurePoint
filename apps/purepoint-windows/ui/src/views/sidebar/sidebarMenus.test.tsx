@@ -12,7 +12,7 @@ import {
   rowKey,
   selection as sidebarSelection,
 } from '../../model/sidebarItem.ts';
-import { contextMenu } from '../../model/sidebarMenu.ts';
+import { type WorktreeMigrationPreview, contextMenu } from '../../model/sidebarMenu.ts';
 import { type WorkspacesByProject, buildSidebarTree } from '../../model/sidebarOutline.ts';
 import { adoptingWorkspace, worktreeContainer } from '../../model/workspace.ts';
 import { createSidebarExpansionStore } from '../../state/sidebarExpansionStore.ts';
@@ -219,6 +219,50 @@ describe('sidebar context menus', () => {
     choose('Remove Project…');
     confirmDialog(`Remove ${first.projectRoot.split('/').pop() ?? ''}?`, 'Remove');
     expect(callbacks.onRemoveProject).toHaveBeenCalledWith(first.projectId);
+  });
+
+  it('given a project needing migration, should preview, confirm, then convert', async () => {
+    const project = { ...local('legacy'), worktreeMigrationRequired: true };
+    const name = project.projectRoot.split('/').pop() ?? '';
+    const onPreviewWorktreeMigration = vi.fn<
+      (projectId: string) => Promise<WorktreeMigrationPreview | null>
+    >(() => Promise.resolve({ worktreeCount: 2, backup: '/tmp/manifest.v1.json' }));
+    const onConvertWorktrees = vi.fn();
+    const view = renderOutline({
+      projects: [project],
+      onPreviewWorktreeMigration,
+      onConvertWorktrees,
+    });
+
+    openMenu(checkoutKey(project));
+    choose('Convert…');
+    expect(onPreviewWorktreeMigration).toHaveBeenCalledWith(project.projectId);
+    const dialog = await screen.findByRole('alertdialog', {
+      name: `Convert worktrees for ${name}?`,
+    });
+    expect(dialog).toHaveTextContent(
+      'PurePoint will convert 2 worktrees on this PC to the current format. ' +
+        'The original manifest is kept as a backup at /tmp/manifest.v1.json.',
+    );
+    expect(onConvertWorktrees).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Convert' }));
+    expect(onConvertWorktrees).toHaveBeenCalledWith(project.projectId);
+
+    // Nothing to confirm (already current, or the preview failed): no dialog.
+    onPreviewWorktreeMigration.mockResolvedValueOnce(null);
+    openMenu(checkoutKey(project));
+    choose('Convert…');
+    await Promise.resolve();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // Once converted the entry is gone.
+    view.rerender(
+      <SidebarOutlineViewController
+        expansionStore={createSidebarExpansionStore(null)}
+        projects={[{ ...project, worktreeMigrationRequired: false }]}
+      />,
+    );
+    expect(openMenu(checkoutKey(project))).not.toContain('Convert…');
   });
 
   it('given a remote project, should hide and retry; disconnected, connect its computer', () => {

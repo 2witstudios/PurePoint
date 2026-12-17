@@ -61,6 +61,8 @@ extension SidebarOutlineViewController {
             showConfirmation(.removeProject(project)) {
                 self.onRemoveProject?(project)
             }
+        case (.convertProject, .project(let project)):
+            convert(project)
         case (.publishProject, .project(let project)):
             project.appState?.beginPublish(project)
         case (.publishProject, .projectGroup(let group)):
@@ -75,6 +77,31 @@ extension SidebarOutlineViewController {
             appState.moveProjectGroup(group.id, step: action == .moveProjectUp ? -1 : 1, among: shown)
         default:
             break
+        }
+    }
+
+    /// Convert…: preview the project's worktree migration, confirm what it changes, apply it.
+    /// The project reopens once it is converted; a notice follows only when its computer's
+    /// daemon must relaunch to recover agents.
+    func convert(_ project: ProjectState) {
+        let failed = { [weak project] (error: Error) in
+            guard let project else { return }
+            project.appState?.showError("Could not convert \(project.projectName): \(error.localizedDescription)")
+        }
+        Task { @MainActor in
+            let preview: WorktreeMigration
+            do { preview = try await project.migrateWorktrees(apply: false) } catch { return failed(error) }
+            guard !preview.report.alreadyMigrated else { return }
+            showConfirmation(.convertProject(project, preview: preview.report)) {
+                Task { @MainActor in
+                    do {
+                        let result = try await project.migrateWorktrees(apply: true)
+                        if result.recoveryNeeded { self.showConfirmation(.convertedProject(project)) {} }
+                    } catch {
+                        failed(error)
+                    }
+                }
+            }
         }
     }
 

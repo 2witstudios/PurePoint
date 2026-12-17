@@ -26,6 +26,10 @@ project needs a one-time conversion that keeps its checkouts and saved agents.
    `pu migrate-worktrees --apply` to convert it. Run from the project root or
    pass `pu --project PATH migrate-worktrees` with the same flags. The original
    v0.14.0 CLI supports the single-project commands.
+4. Or, in the app on any computer of your mesh, choose **Convert…** from the
+   project's context menu: it shows what will change, then converts the project
+   on its own computer. From a terminal elsewhere,
+   `pu --machine NAME --project PATH migrate-worktrees` does the same.
 
 The migration command leaves the daemon's running state alone. A compatible daemon can read
 converted worktrees immediately. If saved agents or held messages need startup

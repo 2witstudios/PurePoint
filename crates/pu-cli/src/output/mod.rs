@@ -269,6 +269,10 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         } => {
             system::print_project_removed(project_root, *removed, suspended, killed);
         }
+        // `pu migrate-worktrees --machine` prints its report itself.
+        Response::WorktreeMigration { report, .. } => {
+            println!("{}", serde_json::to_string_pretty(report)?);
+        }
         Response::ProjectsSubscribed => {
             println!("Projects subscription active");
         }

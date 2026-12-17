@@ -64,6 +64,8 @@ matrix = {
     "workspace.rename": (target_ms + short_dispatch_ms, 100_000),
     "workspace.stop": (target_ms + short_dispatch_ms, 100_000),
     "workspace.removeProject": (global_management_ms + short_dispatch_ms, 100_000),
+    # Global Projects, then the membership recheck before dispatch (no health read).
+    "workspace.migrateWorktrees": (global_management_ms + short_dispatch_ms, 100_000),
     "workspace.removeWorktreeLocal": (target_ms + short_dispatch_ms, 100_000),
     "workspace.reorderProjects": (global_management_ms + short_dispatch_ms, 100_000),
     "workspace.catalog": (target_ms + catalog_ms, 35_000),

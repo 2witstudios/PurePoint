@@ -221,6 +221,9 @@ nonisolated enum DaemonRequest: Encodable {
     case reopenProject(projectRoot: String)
     /// Forgets a project on the daemon for every device; its files are untouched (protocol 13).
     case removeProject(projectRoot: String, suspendAgents: Bool = false)
+    /// Previews, or with `apply` performs, the one-time worktree manifest migration of a project
+    /// on the daemon's computer (`pu migrate-worktrees`). Answers `worktreeMigration`.
+    case migrateWorktrees(projectRoot: String, apply: Bool)
     /// Adds a remote to a checkout with none and, with `push`, pushes its current branch (C4,
     /// MESH-PROJ.3). `remoteName` nil is the daemon's default, `origin`.
     case publishProject(projectRoot: String, remoteUrl: String, remoteName: String? = nil, push: Bool)
@@ -486,6 +489,10 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("remove_project", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(suspendAgents, forKey: .key("suspend_agents"))
+        case .migrateWorktrees(let projectRoot, let apply):
+            try container.encode("migrate_worktrees", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(apply, forKey: .key("apply"))
         case .publishProject(let projectRoot, let remoteUrl, let remoteName, let push):
             try container.encode("publish_project", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -911,6 +918,9 @@ nonisolated enum DaemonResponse: Decodable {
     case machineHome(MachineHomeInfo)
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
+    /// `migrate_worktrees`: what the migration changes (or changed), and whether the daemon must
+    /// relaunch to recover agents it skipped while the project needed migrating.
+    case worktreeMigration(WorktreeMigration)
     case projectsSubscribed
     /// A published checkout's new identity, and the branch pushed (C4, MESH-PROJ.3).
     case publishProjectResult(projectRoot: String, identity: ProjectIdentity, pushedBranch: String?)
@@ -1020,6 +1030,7 @@ nonisolated enum DaemonResponse: Decodable {
             let p = try ProjectRemovedPayload(from: decoder)
             self = .projectRemoved(
                 projectRoot: p.projectRoot, removed: p.removed, suspended: p.suspended, killed: p.killed ?? [])
+        case "worktree_migration": self = .worktreeMigration(try WorktreeMigration(from: decoder))
         case "projects_subscribed":
             self = .projectsSubscribed
         case "publish_project_result":
@@ -1416,6 +1427,45 @@ private nonisolated struct ProjectRemovedPayload: Decodable {
         case removed
         case suspended
         case killed
+    }
+}
+
+/// A `worktree_migration` reply. The report is as `pu migrate-worktrees --json` prints it.
+nonisolated struct WorktreeMigration: Decodable, Equatable {
+    struct Report: Decodable, Equatable {
+        let applied: Bool
+        let alreadyMigrated: Bool
+        /// Where the v1 manifest is (or will be) kept; nil when already migrated.
+        let backup: String?
+        let worktrees: [Worktree]
+    }
+
+    struct Worktree: Decodable, Equatable {
+        let worktreeId: String
+        let branch: String
+    }
+
+    let projectRoot: String
+    let report: Report
+    let recoveryNeeded: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case projectRoot = "project_root"
+        case report
+        case recoveryNeeded = "recovery_needed"
+    }
+
+    init(projectRoot: String, report: Report, recoveryNeeded: Bool) {
+        self.projectRoot = projectRoot
+        self.report = report
+        self.recoveryNeeded = recoveryNeeded
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectRoot = try container.decode(String.self, forKey: .projectRoot)
+        report = try container.decode(Report.self, forKey: .report)
+        recoveryNeeded = try container.decodeIfPresent(Bool.self, forKey: .recoveryNeeded) ?? false
     }
 }
 

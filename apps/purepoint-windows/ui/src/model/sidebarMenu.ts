@@ -49,6 +49,8 @@ export type SidebarMenuAction =
   | { readonly kind: 'retryLayout'; readonly projectId: string }
   | { readonly kind: 'hideProject'; readonly projectId: string }
   | { readonly kind: 'removeProject'; readonly projectId: string }
+  /** Convert… a project whose worktree manifest predates the current format (`migrate_worktrees`). */
+  | { readonly kind: 'convertWorktrees'; readonly projectId: string }
   /** Add a remote to a checkout with none, and push (MESH-PROJ.3, contract C4). */
   | { readonly kind: 'publishProject'; readonly projectId: string }
   /** Open at <computer>… (MESH-PROJ.4): clone the project there; null `machineId` is this PC. */
@@ -65,6 +67,7 @@ export function needsLiveDaemon(action: SidebarMenuAction): boolean {
     case 'deleteWorktree':
     case 'killAllProjectAgents':
     case 'removeProject':
+    case 'convertWorktrees':
     case 'publishProject':
     case 'renameWorkspace':
       return true;
@@ -142,6 +145,9 @@ function meshActionFor(
       return { id: 'publishProject' };
     case 'removeProject':
       return { id: 'removeProject' };
+    // The same grant as adding or reopening a project there (`projects`).
+    case 'convertWorktrees':
+      return { id: 'addProject' };
     // A clone runs on the chosen computer, before any project of it is there.
     case 'openAtComputer':
       return { id: 'cloneProject', machineId: action.machineId };
@@ -354,6 +360,11 @@ function projectMenu(project: ProjectSnapshot, context: SidebarMenuContext): Sid
     entries.push(item('Publish…', { kind: 'publishProject', projectId }));
     entries.push(SEPARATOR);
   }
+  // A worktree manifest in an older format blocks the project until it is converted.
+  if (project.worktreeMigrationRequired === true) {
+    entries.push(item('Convert…', { kind: 'convertWorktrees', projectId }));
+    entries.push(SEPARATOR);
+  }
   const isRemote = projectIsRemote(project);
   if (isRemote && project.layoutError !== null) {
     entries.push(item('Retry Layout', { kind: 'retryLayout', projectId }));
@@ -405,6 +416,33 @@ function unsavedFileNames(
 ): readonly string[] {
   if (!projectIsRemote(project)) return [];
   return context.unsavedFileNames?.(project) ?? [];
+}
+
+/** What `migrate_worktrees` previewed for Convert…: the worktrees it would convert, and the backup. */
+export interface WorktreeMigrationPreview {
+  readonly worktreeCount: number;
+  readonly backup: string | null;
+}
+
+/** The computer a project lives on, as the conversion's words name it. */
+function conversionComputer(project: ProjectSnapshot, context: SidebarMenuContext): string {
+  return projectIsRemote(project) ? machineName(project, context) : `this ${SIDEBAR_DEVICE}`;
+}
+
+/** The notice after Convert…, only when agents were waiting to be recovered (null: none). */
+export function worktreeConversionNotice(
+  project: ProjectSnapshot,
+  recoveryNeeded: boolean,
+  context: SidebarMenuContext = {},
+): string | null {
+  if (!recoveryNeeded) return null;
+  const relaunch = projectIsRemote(project)
+    ? `Relaunch PurePoint on ${machineName(project, context)} once to recover them.`
+    : 'Relaunch PurePoint once to recover them.';
+  return (
+    `${projectName(project)} converted. ` +
+    `Some agents in this project were waiting to be recovered. ${relaunch}`
+  );
 }
 
 export const sidebarConfirmation = {
@@ -463,6 +501,28 @@ export const sidebarConfirmation = {
       `This hides the project in PurePoint on this ${SIDEBAR_DEVICE}. Nothing on the remote machine is changed.` +
         unsavedWarning(unsavedFileNames(project, context)),
       'Hide',
+    );
+  },
+
+  convertWorktrees(
+    project: ProjectSnapshot,
+    preview: WorktreeMigrationPreview,
+    context: SidebarMenuContext = {},
+  ): SidebarConfirmation {
+    const computer = conversionComputer(project, context);
+    const count = preview.worktreeCount;
+    const what =
+      count === 0
+        ? `this project's manifest on ${computer}`
+        : `${String(count)} worktree${plural(count)} on ${computer}`;
+    const backup =
+      preview.backup === null
+        ? ''
+        : ` The original manifest is kept as a backup at ${preview.backup}.`;
+    return confirmation(
+      `Convert worktrees for ${projectName(project)}?`,
+      `PurePoint will convert ${what} to the current format.` + backup,
+      'Convert',
     );
   },
 

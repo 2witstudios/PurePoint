@@ -667,6 +667,15 @@ export class ProjectState {
     this.refresh();
   }
 
+  /**
+   * Its computer converted the worktree manifest (Convert…): drop the guidance and reload. A
+   * registration that was waiting on the conversion is retried by the refresh.
+   */
+  worktreesConverted(): void {
+    this.store.setState({ worktreeMigrationRequired: false });
+    this.refresh();
+  }
+
   // MARK: Data
 
   private invalidateSignals(): void {

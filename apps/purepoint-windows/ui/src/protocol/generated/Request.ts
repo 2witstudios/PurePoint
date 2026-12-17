@@ -98,6 +98,7 @@ export type Request =
        */
       suspend_agents?: boolean;
     }
+  | { type: 'migrate_worktrees'; project_root: string; apply?: boolean }
   | { type: 'subscribe_projects' }
   | {
       type: 'publish_project';

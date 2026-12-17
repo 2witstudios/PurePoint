@@ -176,6 +176,125 @@ describe('AppState project management', () => {
     expect(showError).toHaveBeenCalledWith('Could not remove a: connection closed');
   });
 
+  describe('Convert… (migrate_worktrees)', () => {
+    const report = (overrides: Record<string, unknown> = {}) => ({
+      applied: false,
+      alreadyMigrated: false,
+      backup: 'C:\\a\\.pu\\manifest.v1.json',
+      worktrees: [
+        {
+          worktreeId: 'wt-1',
+          branch: 'pu/one',
+          previousBase: 'main',
+          parentWorktreeId: null,
+          disposition: 'converted',
+        },
+      ],
+      ...overrides,
+    });
+
+    function convertSetup(recoveryNeeded: boolean) {
+      const harness = setup((request) =>
+        request.type === 'migrate_worktrees'
+          ? {
+              type: 'worktree_migration',
+              project_root: request.project_root,
+              report: report({ applied: request.apply === true }),
+              recovery_needed: recoveryNeeded,
+            }
+          : { type: 'ok' },
+      );
+      harness.app.openProject('C:\\a');
+      const project = harness.app.projects[0] as ProjectState;
+      project.store.setState({ worktreeMigrationRequired: true });
+      return { ...harness, project };
+    }
+
+    const migrations = (requests: Request[]) =>
+      requests.filter((request) => request.type === 'migrate_worktrees');
+
+    it('previews, then converts and reloads the project, with no notice', async () => {
+      const { wireCallbacks } = await import('../views/sidebar/sidebarOutlineViewCallbacks');
+      const { app, project, requests } = convertSetup(false);
+      const showError = vi.spyOn(app, 'showError');
+      const callbacks = wireCallbacks(app, { select() {} });
+
+      const preview = await callbacks.onPreviewWorktreeMigration?.(project.projectId);
+      expect(preview).toEqual({ worktreeCount: 1, backup: 'C:\\a\\.pu\\manifest.v1.json' });
+      expect(migrations(requests)).toEqual([
+        { type: 'migrate_worktrees', project_root: 'C:\\a', apply: false },
+      ]);
+      // A preview changes nothing.
+      expect(project.snapshot().worktreeMigrationRequired).toBe(true);
+
+      requests.length = 0;
+      callbacks.onConvertWorktrees?.(project.projectId);
+      await tick();
+      expect(migrations(requests)).toEqual([
+        { type: 'migrate_worktrees', project_root: 'C:\\a', apply: true },
+      ]);
+      expect(project.snapshot().worktreeMigrationRequired).toBe(false);
+      // The project reloads its status.
+      expect(requests.some((request) => request.type === 'status')).toBe(true);
+      expect(showError).not.toHaveBeenCalled();
+    });
+
+    it('tells the user to relaunch only when agents were waiting to be recovered', async () => {
+      const { wireCallbacks } = await import('../views/sidebar/sidebarOutlineViewCallbacks');
+      const { app, project } = convertSetup(true);
+      const showError = vi.spyOn(app, 'showError');
+      wireCallbacks(app, { select() {} }).onConvertWorktrees?.(project.projectId);
+      await tick();
+      expect(showError).toHaveBeenCalledWith(
+        'a converted. Some agents in this project were waiting to be recovered. ' +
+          'Relaunch PurePoint once to recover them.',
+      );
+    });
+
+    it('given an already converted manifest, should just reload without asking', async () => {
+      const { wireCallbacks } = await import('../views/sidebar/sidebarOutlineViewCallbacks');
+      const { app, requests } = setup((request) =>
+        request.type === 'migrate_worktrees'
+          ? {
+              type: 'worktree_migration',
+              project_root: request.project_root,
+              report: report({ alreadyMigrated: true, backup: null, worktrees: [] }),
+              recovery_needed: false,
+            }
+          : { type: 'ok' },
+      );
+      app.openProject('C:\\a');
+      const project = app.projects[0] as ProjectState;
+      project.store.setState({ worktreeMigrationRequired: true });
+
+      const preview = await wireCallbacks(app, { select() {} }).onPreviewWorktreeMigration?.(
+        project.projectId,
+      );
+      expect(preview).toBeNull();
+      expect(migrations(requests)).toHaveLength(1);
+      expect(project.snapshot().worktreeMigrationRequired).toBe(false);
+    });
+
+    it('shows a failed conversion like other failed project actions', async () => {
+      const { wireCallbacks } = await import('../views/sidebar/sidebarOutlineViewCallbacks');
+      const { app } = setup((request) =>
+        request.type === 'migrate_worktrees'
+          ? { type: 'error', code: 'IO', message: 'disk full' }
+          : { type: 'ok' },
+      );
+      app.openProject('C:\\a');
+      const project = app.projects[0] as ProjectState;
+      const showError = vi.spyOn(app, 'showError');
+      const callbacks = wireCallbacks(app, { select() {} });
+
+      expect(await callbacks.onPreviewWorktreeMigration?.(project.projectId)).toBeNull();
+      expect(showError).toHaveBeenLastCalledWith('Could not convert a: disk full');
+      callbacks.onConvertWorktrees?.(project.projectId);
+      await tick();
+      expect(showError).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('refuses roots that are too broad', () => {
     expect(isTooBroadProjectRoot('C:\\', null)).toBe(true);
     expect(isTooBroadProjectRoot('c:', null)).toBe(true);

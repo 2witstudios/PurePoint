@@ -9,6 +9,7 @@ import {
   contextMenu,
   sidebarConfirmation,
   type SidebarMenuEntry,
+  worktreeConversionNotice,
 } from './sidebarMenu.ts';
 
 // The sidebar's menus and confirmations. (Port of SidebarMenuModelTests.swift; the Mac's
@@ -232,5 +233,75 @@ describe('mesh grant greying in the menus (C43 "Before acting")', () => {
     });
     expect(asked).toEqual([['m-studio', 'cloneProject', null]]);
     expect(entries[0]).toMatchObject({ title: 'Open at studio…', isEnabled: false });
+  });
+});
+
+describe('Convert… for a project whose worktree manifest predates the current format', () => {
+  const studio = { machineName: () => 'studio' };
+
+  function checkout(project: ReturnType<typeof makeProject>): SidebarNode {
+    const nodes = buildSidebarTree([project], [], {});
+    return row(row(nodes[0]).children[0]);
+  }
+
+  it('given a project needing migration, should offer Convert… first, and only then', () => {
+    const project = makeProject('/tmp/convert', { machineId: null, hasLoadedWorktrees: true });
+    expect(titles(contextMenu(checkout(project)))).not.toContain('Convert…');
+    const legacy = { ...project, worktreeMigrationRequired: true };
+    expect(titles(contextMenu(checkout(legacy)))).toEqual(['Convert…', '-', 'Remove Project…']);
+  });
+
+  it('given a mesh computer, should gate Convert… on the projects grant', () => {
+    const project = { ...makeProject('/srv/convert'), worktreeMigrationRequired: true };
+    const remote = {
+      ...checkout(project),
+      location: { machineId: 'm-studio', name: 'studio', health: ONLINE },
+    };
+    const entries = contextMenu(remote, {
+      meshActionGate: (_id, action) =>
+        action === 'addProject' ? { title: 'Not allowed on studio', message: 'No.' } : null,
+    });
+    expect(entries[0]).toMatchObject({
+      title: 'Convert…',
+      isEnabled: false,
+      tooltip: 'Not allowed on studio. No.',
+    });
+  });
+
+  it('should say how many worktrees convert, where, and where the backup is', () => {
+    const local = makeProject('/tmp/app', { machineId: null });
+    const remote = makeProject('/srv/app');
+    const backup = '/tmp/app/.pu/manifest.v1.json';
+    expect(
+      sidebarConfirmation.convertWorktrees(remote, { worktreeCount: 2, backup }, studio),
+    ).toEqual({
+      title: 'Convert worktrees for app?',
+      message:
+        'PurePoint will convert 2 worktrees on studio to the current format. ' +
+        `The original manifest is kept as a backup at ${backup}.`,
+      confirmTitle: 'Convert',
+    });
+    expect(sidebarConfirmation.convertWorktrees(local, { worktreeCount: 1, backup }).message).toBe(
+      `PurePoint will convert 1 worktree on this ${SIDEBAR_DEVICE} to the current format. ` +
+        `The original manifest is kept as a backup at ${backup}.`,
+    );
+    expect(
+      sidebarConfirmation.convertWorktrees(remote, { worktreeCount: 0, backup: null }, studio)
+        .message,
+    ).toBe("PurePoint will convert this project's manifest on studio to the current format.");
+  });
+
+  it('should tell the user to relaunch only when agents were waiting to be recovered', () => {
+    const local = makeProject('/tmp/app', { machineId: null });
+    const remote = makeProject('/srv/app');
+    expect(worktreeConversionNotice(local, false)).toBeNull();
+    expect(worktreeConversionNotice(local, true)).toBe(
+      'app converted. Some agents in this project were waiting to be recovered. ' +
+        'Relaunch PurePoint once to recover them.',
+    );
+    expect(worktreeConversionNotice(remote, true, studio)).toBe(
+      'app converted. Some agents in this project were waiting to be recovered. ' +
+        'Relaunch PurePoint on studio once to recover them.',
+    );
   });
 });

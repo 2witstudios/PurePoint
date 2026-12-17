@@ -26,9 +26,10 @@
 import { samePath } from '../model/fileNode';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
-import type { Response, WorkspaceAnswer } from '../protocol';
+import type { Response, WorkspaceAnswer, WorktreeMigrationReport } from '../protocol';
 import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
-import type { DaemonRefusal } from '../model/meshMachines';
+import { type DaemonRefusal, refusalMessage } from '../model/meshMachines';
+import { MachineOpenProjectError } from './machineStateOpenProject';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
 import { makeSignalAlertAgent, type SignalAlertAgent } from '../model/agentSignalPolicy';
 import {
@@ -209,6 +210,13 @@ export interface MachineState {
   unsavedFileNamesIn?(project: ProjectState): string[];
   /** The last drops and recoveries, oldest first (machines.md MACH-018). */
   readonly connectionLog?: readonly ConnectionLogEntry[];
+}
+
+/** What `migrate_worktrees` answered (`AppState.migrateWorktrees`). */
+export interface WorktreeMigrationOutcome {
+  readonly report: WorktreeMigrationReport;
+  /** Agents were waiting to be recovered: relaunching PurePoint there recovers them. */
+  readonly recoveryNeeded: boolean;
 }
 
 /** The machine registry and how machine states are made (Swift `MachineRegistryStore`). */
@@ -1162,6 +1170,32 @@ export class AppState implements ProjectStateOwner {
     if (response.type !== 'project_removed')
       throw new Error('The daemon did not remove the project.');
     this.closeProject(root);
+  }
+
+  /**
+   * `migrate_worktrees` on the project's computer, local or remote: a preview, or with `apply` the
+   * conversion. Once its manifest is current the project reloads. Rejects with the computer's
+   * refusal.
+   */
+  async migrateWorktrees(project: ProjectState, apply: boolean): Promise<WorktreeMigrationOutcome> {
+    const response = await project.client.send({
+      type: 'migrate_worktrees',
+      project_root: project.projectRoot,
+      apply,
+    });
+    if (response.type === 'error') {
+      const machine = this.machine(project);
+      if (machine === null) throw new Error(response.message);
+      throw new MachineOpenProjectError(
+        refusalMessage(response, machine.machine.name, this.mesh.roster),
+        response,
+      );
+    }
+    if (response.type !== 'worktree_migration') {
+      throw new Error('The daemon did not convert the project.');
+    }
+    if (response.report.applied || response.report.alreadyMigrated) project.worktreesConverted();
+    return { report: response.report, recoveryNeeded: response.recovery_needed };
   }
 
   /** Whether a path is too broad to open as a project (`/`, a drive root, home or above). */
