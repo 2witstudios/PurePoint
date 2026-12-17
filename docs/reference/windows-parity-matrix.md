@@ -200,6 +200,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/AgentConversation+Composer.swift` | 57 | `ui/src/views/chat/AgentChatComposer.tsx`, `ui/src/views/chat/AgentChatView.tsx` | WIN-8.16 | ported | — |
 | `State/AgentConversation.swift` | 227 | `ui/src/state/agentConversation.ts`, `ui/src/model/agentChatSession.ts` | WIN-8.16 | ported | — |
 | `State/AgentsHubState.swift` | 270 | `ui/src/state/agentsHubState.ts` | WIN-8.7 | ported | — |
+| `State/AppState+Home.swift` | 23 | `ui/src/views/settings/SettingsDevicesView.tsx` (each computer's Home… button) | WIN-9.5 | ported | MESH-ONE: Devices' Home opens the computer's newest Home session, else its Home launcher; Windows opens the launcher |
 | `State/AppState+LibraryScope+iOS.swift` | 123 | — | — | excluded | `+iOS` file (iPad build only) |
 | `State/AppState+Mesh.swift` | 89 | `ui/src/services/meshStream.ts` (`MeshFollower`), `ui/src/state/machineState.ts` (`TauriMachineDirectory`) | WIN-9.5 | ported | MESH-APP (C41, C44): the roster read at start, on each snapshot and on an event for an unlisted member; mesh computers merged into the machines list |
 | `State/AppState+PointGuardPlays.swift` | 20 | `ui/src/state/appStatePointGuardPlays.ts`, `ui/src/state/pointGuardSession.ts` (the app's chat, service and playbook) | WIN-8.13 | ported | — |
