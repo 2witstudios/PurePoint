@@ -34,6 +34,14 @@ describe('agent chat layout', () => {
     expect(declaration('.agent-chat-toolbar > *', 'flex-shrink')).toBe('0');
     expect(declaration('.agent-chat-toolbar > .agent-chat-chip-slot', 'min-width')).toBe('0px');
     expect(declaration('.agent-chat-chip-slot > button', 'min-width')).toBe('0px');
+    expect(declaration('.agent-chat-chip-slot > button', 'overflow')).toBe('hidden');
+    // The spacers still take the free space (the Point Guard toolbar uses .pg-spacer).
+    expect(
+      declaration(
+        '.agent-chat-toolbar > .agent-chat-spacer, .agent-chat-toolbar > .pg-spacer',
+        'flex-grow',
+      ),
+    ).toBe('1');
     expect(declaration('.agent-chat-chip-label', 'text-overflow')).toBe('ellipsis');
     expect(declaration('.agent-chat-chip-label', 'white-space')).toBe('nowrap');
     expect(declaration('.agent-chat-chip-label', 'overflow')).toBe('hidden');
