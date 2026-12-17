@@ -81,6 +81,7 @@ export interface ProjectRenderState {
 }
 
 export interface MachineRenderState {
+  readonly home: ProjectRenderState | null;
   readonly isLocal: boolean;
   readonly sshHost: string;
   readonly id: string;
@@ -165,6 +166,7 @@ export function makeSidebarRenderState(
       id: machine.id,
       name: machine.name,
       isLocal: machine.isLocal === true,
+      home: machine.home == null ? null : render(machine.home),
       sshHost: machine.sshHost,
       state: machine.state,
       statusText: machine.statusText,
@@ -337,7 +339,51 @@ export function buildSidebarTree(
       children: [],
     });
   }
+  const home = homeGroupNode(machines, workspacesByProject, now);
+  if (home !== null) nodes.push(home);
   return nodes;
+}
+
+/**
+ * The Home group (MESH-ONE): every computer's running Home sessions, this computer's first, as
+ * ordinary agent and terminal rows. Shown while any is running, and while this computer has its
+ * Home, whose + starts one there. Sessions name their computer when two computers run some.
+ */
+export function homeGroupNode(
+  machines: readonly MachineSnapshot[],
+  workspacesByProject: WorkspacesByProject,
+  now = Date.now(),
+): SidebarNode | null {
+  const key = rowKey('home', 'all');
+  const ordered = [
+    ...machines.filter((machine) => machine.isLocal === true),
+    ...machines.filter((machine) => machine.isLocal !== true),
+  ];
+  const homes: ProjectSnapshot[] = [];
+  const sessions: SidebarNode[][] = [];
+  for (const machine of ordered) {
+    const home = machine.home;
+    if (home == null) continue;
+    homes.push(home);
+    const rows = checkoutNodes(
+      home,
+      workspacesByProject[home.projectId] ?? [],
+      machineLocation(machine),
+      now,
+    ).main.children.map((child) => ({ ...child, rowKey: rowKey('workspace', child.id, key) }));
+    if (rows.length > 0) sessions.push(rows);
+  }
+  const canStart = machines.some((machine) => machine.isLocal === true && machine.home != null);
+  if (sessions.length === 0 && !canStart) return null;
+  const namesComputer = sessions.length > 1;
+  return {
+    kind: 'homeGroup',
+    homes,
+    canStart,
+    id: 'home-group',
+    rowKey: key,
+    children: sessions.flat().map((row) => (namesComputer ? { ...row, showsLocation: true } : row)),
+  };
 }
 
 /** Where a dropped project lands: the project ID it then sits before (null: the end). */
@@ -394,6 +440,7 @@ export function isSettled(nodes: readonly SidebarNode[]): boolean {
       case 'worktree':
       case 'workspace':
       case 'addProjectPrompt':
+      case 'homeGroup':
         return true;
     }
   });
@@ -468,6 +515,8 @@ export function allSidebarProjects(nodes: readonly SidebarNode[]): ProjectSnapsh
         return allSidebarProjects(node.children);
       case 'project':
         return [node.project];
+      case 'homeGroup':
+        return [...node.homes];
       default:
         return [];
     }
@@ -504,6 +553,7 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
     case 'workspace':
       return { kind: 'workspace', id: node.workspace.id };
     case 'addProjectPrompt':
+    case 'homeGroup':
       return null;
   }
 }
@@ -873,8 +923,25 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         tooltip: 'Add Project… registers a folder on this computer.',
         accessibilityLabel: 'No projects yet. Add Project',
       });
-    case 'workspace':
-      return workspacePresentation(node.workspaceState);
+    case 'workspace': {
+      const row = workspacePresentation(node.workspaceState);
+      // A Home session names its computer while two computers run some (MESH-ONE).
+      const location = shownLocation(node);
+      return location === null
+        ? row
+        : {
+            ...row,
+            badge: locationBadgeOf(location),
+            accessibilityLabel: row.accessibilityLabel + ', ' + location.name,
+          };
+    }
+    case 'homeGroup':
+      // Drawn as a project row (MESH-ONE).
+      return rowPresentation('Home', 'project', {
+        nameSize: 13,
+        nameIsMedium: projectIsProminent(node.children.length > 0, 0),
+        accessibilityLabel: 'Home',
+      });
   }
 }
 

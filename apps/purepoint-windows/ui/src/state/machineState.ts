@@ -444,6 +444,7 @@ export class LiveMachineState implements MachineState {
       hasLoadedProjects: s.hasLoadedProjects,
       showsSnapshot: s.showsSnapshot,
       projects: s.projects.map((project) => project.snapshot()),
+      home: this.homeWorkspace?.snapshot() ?? null,
     };
   }
 

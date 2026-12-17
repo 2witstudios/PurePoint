@@ -59,6 +59,63 @@ describe('SidebarOutlineModelTests', () => {
     expect(nodes.map((node) => node.id)).toEqual(['add-project']);
   });
 
+  it('givenHomeSessionsShouldShowAHomeGroupAfterTheProjects', () => {
+    const running = { kind: 'connected', daemon: { kind: 'running' } } as const;
+    const localHome = makeProject('/home/me', { machineId: null });
+    const studioHome = makeProject('/home/studio', { machineId: 'studio' });
+    const here = { ...makeMachine('Windows', { state: running }), id: 'local', isLocal: true };
+    const studio = makeMachine('studio', { state: running, home: studioHome });
+    const project = makeProject('/tmp/p');
+    const claude = adoptingWorkspace('home-claude', PROJECT_ROOT);
+    const terminal = adoptingWorkspace('studio-terminal', PROJECT_ROOT);
+
+    // Nothing running and this computer has no Home to start one in: no group.
+    expect(buildSidebarTree([project], [here, studio], {}).map((node) => node.kind)).toEqual([
+      'projectGroup',
+    ]);
+
+    // This computer's Home: the group shows, empty, with its + (MESH-ONE).
+    const withHome = { ...here, home: localHome };
+    const empty = buildSidebarTree([project], [withHome, studio], {});
+    expect(empty.map((node) => node.kind)).toEqual(['projectGroup', 'homeGroup']);
+    const group = empty[1];
+    if (group?.kind !== 'homeGroup') throw new Error('no Home group');
+    expect(group.canStart).toBe(true);
+    expect(group.children).toEqual([]);
+    const row = sidebarRowPresentation(group, true);
+    expect(row).toMatchObject({
+      title: 'Home',
+      glyph: 'project',
+      nameSize: 13,
+      nameIsMedium: false,
+    });
+    expect(selectionFor(group)).toBeNull();
+
+    // Sessions on one computer: ordinary rows one level in, naming no computer.
+    const one = buildSidebarTree([project], [withHome, studio], {
+      [localHome.projectId]: [claude],
+    });
+    const oneGroup = one[1];
+    expect(oneGroup?.children.map((node) => node.id)).toEqual([claude.id]);
+    expect(oneGroup?.children[0]?.kind).toBe('workspace');
+    expect(
+      sidebarRowPresentation(oneGroup?.children[0] as SidebarNode, true).badge,
+    ).toBeUndefined();
+    expect(sidebarRowPresentation(oneGroup as SidebarNode, true).nameIsMedium).toBe(true);
+
+    // On two computers: this computer's first, each naming its computer.
+    const two = buildSidebarTree([project], [studio, withHome], {
+      [localHome.projectId]: [claude],
+      [studioHome.projectId]: [terminal],
+    });
+    const twoGroup = two[1];
+    expect(twoGroup?.children.map((node) => node.id)).toEqual([claude.id, terminal.id]);
+    expect(
+      twoGroup?.children.map((node) => sidebarRowPresentation(node, true).badge?.text),
+    ).toEqual(['Local', 'studio']);
+    expect(isSettled([twoGroup as SidebarNode])).toBe(true);
+  });
+
   it('givenNoMachinesShouldShowNoComputersSection', () => {
     const project = makeProject('/tmp/p', { worktreeCount: 1 });
     const nodes = buildSidebarTree([project], [], {});

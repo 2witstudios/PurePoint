@@ -261,6 +261,8 @@ export interface MachineSnapshot {
   readonly isMesh?: boolean;
   /** This computer's daemon as its Local checkouts show it (only with `isLocal`); online if absent. */
   readonly localHealth?: CheckoutHealth;
+  /** The computer's Home project, whose sessions sit in the Home group (MESH-ONE). */
+  readonly home?: ProjectSnapshot | null;
   readonly state: MachineConnectionState;
   readonly statusText: string;
   /** The latest failure of an explicit action (start daemon, project discovery). */
@@ -339,10 +341,24 @@ export type SidebarNode =
       readonly projectId: string;
     })
   /** The empty state: no projects yet, with Add Project. */
-  | (NodeBase & { readonly kind: 'addProjectPrompt' });
+  | (NodeBase & { readonly kind: 'addProjectPrompt' })
+  /**
+   * After the projects: every computer's running Home sessions, from these Home projects
+   * (MESH-ONE). Its + starts a Home session on this computer, when `canStart`.
+   */
+  | (NodeBase & {
+      readonly kind: 'homeGroup';
+      readonly homes: readonly ProjectSnapshot[];
+      readonly canStart: boolean;
+    });
 
 export function isExpandable(node: SidebarNode): boolean {
-  return node.kind === 'projectGroup' || node.kind === 'project' || node.kind === 'worktree';
+  return (
+    node.kind === 'projectGroup' ||
+    node.kind === 'project' ||
+    node.kind === 'worktree' ||
+    node.kind === 'homeGroup'
+  );
 }
 
 /**

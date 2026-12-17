@@ -98,6 +98,7 @@ export function destructiveAction(node: SidebarNode): SidebarMenuAction | null {
       return { kind: 'removeProject', projectId: node.project.projectId };
     case 'projectGroup':
     case 'addProjectPrompt':
+    case 'homeGroup':
       return null;
   }
 }

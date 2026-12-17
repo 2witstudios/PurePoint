@@ -29,6 +29,7 @@ import type { WorkspacesByProject } from '../../model/sidebarOutline.ts';
 import {
   adoptingWorkspace,
   agentContent,
+  PROJECT_ROOT,
   splitPane,
   worktreeContainer,
 } from '../../model/workspace.ts';
@@ -1014,6 +1015,37 @@ describe('SidebarOutlineViewController project-first tree', () => {
 
     view.update({ filter: { kind: 'all' } });
     expect(isExpanded(hiddenKey)).toBe(false);
+  });
+
+  it('shows running Home sessions in a Home group after the projects, whose + starts one', () => {
+    const onShowMachinePalette = vi.fn();
+    const home = makeProject('/home/me', { machineId: null });
+    const session = adoptingWorkspace('home-agent', PROJECT_ROOT);
+    const here = {
+      ...makeMachine('Windows', { state: { kind: 'connected', daemon: { kind: 'running' } } }),
+      id: 'local',
+      isLocal: true,
+      home,
+    };
+    renderOutline({
+      projects: [makeSidebarProject('/work/app', 0)],
+      machines: [here],
+      workspacesByProject: { [home.projectId]: [session] },
+      expansionStore: memoryStore().store,
+      onShowMachinePalette,
+    });
+    const group = screen.getByTestId('sidebar-row-home');
+    expect(group).toHaveAttribute('aria-level', '1');
+    expect(group).toHaveAccessibleName('Home');
+    expect(group.querySelector('[data-symbol="folder"]')).not.toBeNull();
+    // Its sessions are ordinary agent rows, one level in, after every project.
+    const rowsNow = rows();
+    expect(rowsNow.indexOf(group)).toBeGreaterThan(0);
+    const sessionRow = rowsNow[rowsNow.indexOf(group) + 1];
+    expect(sessionRow).toHaveAttribute('data-kind', 'workspace');
+    expect(sessionRow).toHaveAttribute('aria-level', '2');
+    fireEvent.click(within(group).getByRole('button', { name: 'New Home Session' }));
+    expect(onShowMachinePalette).toHaveBeenCalledWith('local');
   });
 
   it('offers Add Project from the empty state', () => {

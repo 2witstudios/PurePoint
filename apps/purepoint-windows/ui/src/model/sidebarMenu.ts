@@ -205,6 +205,7 @@ export function contextMenu(
     case 'projectGroup':
       return meshGated(projectGroupMenu(node.group, context), null, null, context);
     case 'addProjectPrompt':
+    case 'homeGroup':
       return [];
   }
   const location = node.location ?? null;

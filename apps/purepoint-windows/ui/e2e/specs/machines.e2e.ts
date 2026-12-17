@@ -1,6 +1,7 @@
 // Machines (WIN-8.14): add a machine, see it healthy in Settings › Devices, open a project on it
 // through its Home launcher's remote folder picker, and stream an agent's terminal from it. The
-// sidebar has no Computers section (MESH-ONE): a computer's Home opens from its Devices row. The "machine" is a second daemon in its
+// sidebar has no Computers section (MESH-ONE): a computer's Home opens from its Devices row, and
+// its running sessions sit in the sidebar's Home group. The "machine" is a second daemon in its
 // own temp HOME (wdio.conf.ts), reached through the app's ssh relay with a fake `ssh.cmd` as
 // `PU_SSH` (fixtures/fakeSsh.ts) that runs `pu daemon proxy` against that daemon.
 
@@ -164,7 +165,9 @@ describe('Machines', () => {
       },
       { timeout: 30_000, timeoutMsg: 'remote Home session did not appear' },
     );
-    // A Home session has no sidebar row (MESH-ONE); it opens in front.
+    // A running Home session sits in the Home group after the projects (MESH-ONE).
+    await expect(agentRow(homeAgentId)).toBeExisting({ wait: 30_000 });
+    await expect($('[data-testid="sidebar-row-home"]')).toBeExisting();
     await expect(
       $(`[data-testid="terminal-pane"][data-agent-id="${homeAgentId}"] .xterm`),
     ).toBeDisplayed({ wait: 30_000 });

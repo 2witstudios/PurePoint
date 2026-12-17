@@ -179,7 +179,7 @@ export interface SidebarOutlineCallbacks {
   readonly onRenameAgent?: (projectId: string, agentId: string, name: string) => void;
   readonly onDeleteWorktree?: (projectId: string, worktreeId: string, localOnly: boolean) => void;
   readonly onRemoveProject?: (projectId: string) => void;
-  /** The empty state's add button opens this computer's Home palette. */
+  /** The empty state's and the Home group's add buttons open this computer's Home palette. */
   readonly onShowMachinePalette?: (machineId: string) => void;
   readonly onKillWorktreeAgents?: (projectId: string, worktreeId: string) => void;
   readonly onKillAllProjectAgents?: (projectId: string) => void;
@@ -343,6 +343,8 @@ function rowTestId(node: SidebarNode, title: string): string {
       return `sidebar-row-agent-${title}`;
     case 'projectGroup':
       return `sidebar-row-project-${title}`;
+    case 'homeGroup':
+      return 'sidebar-row-home';
     case 'project':
       return `sidebar-row-checkout-${title}`;
     default:
@@ -391,11 +393,18 @@ function CellActions({ node, tabIndex, onAdd }: CellActionsProps) {
   if (
     ((node.kind === 'project' || node.kind === 'worktree' || node.kind === 'workspace') &&
       isReachable(node.location)) ||
-    node.kind === 'addProjectPrompt'
+    node.kind === 'addProjectPrompt' ||
+    (node.kind === 'homeGroup' && node.canStart)
   ) {
     return (
       <AddButton
-        label={node.kind === 'addProjectPrompt' ? 'Add Project' : 'Add'}
+        label={
+          node.kind === 'addProjectPrompt'
+            ? 'Add Project'
+            : node.kind === 'homeGroup'
+              ? 'New Home Session'
+              : 'Add'
+        }
         tabIndex={tabIndex}
         onClick={() => {
           onAdd(node);
@@ -763,8 +772,9 @@ export function SidebarOutlineViewController({
 
   /** Open the palette for the clicked row, even if another project is selected. */
   const add = (node: SidebarNode) => {
-    if (node.kind === 'addProjectPrompt') {
-      // The launcher at this computer's Home, whose Add Project… registers a folder here.
+    if (node.kind === 'addProjectPrompt' || node.kind === 'homeGroup') {
+      // The launcher at this computer's Home, which starts a Home session; its Add Project…
+      // registers a folder here.
       callbacks.onShowMachinePalette?.('local');
     } else if (node.kind === 'project') {
       callbacks.onShowCommandPalette?.(node.project.projectId, null, true);

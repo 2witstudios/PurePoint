@@ -81,6 +81,7 @@ export function SidebarOutlineView({
     hiddenCountRevision: 0,
     hasLoadedProjects: true,
     projects: projectSnapshots,
+    home: app.localHome?.snapshot() ?? null,
   };
   // R14: an SSH machine that is a listed mesh computer shows once, as the mesh computer.
   const shown = sidebarMachines(machines);
