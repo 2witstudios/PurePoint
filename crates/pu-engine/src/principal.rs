@@ -214,6 +214,7 @@ pub fn operation_name(request: &Request) -> String {
         Request::Init { .. }
         | Request::AddProject { .. }
         | Request::ReopenProject { .. }
+        | Request::MigrateWorktrees { .. }
         | Request::ReorderProjects { .. } => return OP_PROJECTS.into(),
         Request::OpenMachineHome
         | Request::SpawnMachineHome { .. }
@@ -231,6 +232,7 @@ const GROUPED: &[&str] = &[
     "Init",
     "AddProject",
     "ReopenProject",
+    "MigrateWorktrees",
     "ReorderProjects",
     "OpenMachineHome",
     "SpawnMachineHome",
@@ -474,6 +476,9 @@ request_classes! {
         Init,
         AddProject,
         ReopenProject,
+        // Converting a registered project's v1 worktree manifest: what
+        // reopening it there needs first, so the same grant.
+        MigrateWorktrees,
         ReorderProjects,
         // `machine_home`: a shell with the owner's authority, outside any
         // project (Manage, never Control).

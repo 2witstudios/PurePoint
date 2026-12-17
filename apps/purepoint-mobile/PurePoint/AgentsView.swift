@@ -210,6 +210,12 @@ struct WorkspaceTarget: Identifiable, Equatable {
     }
 }
 
+extension WorkspaceProject {
+    /// Unavailable because its `.pu` worktree manifest predates the current format: the
+    /// daemon's inventory error then points at `pu migrate-worktrees`, which Convert… runs.
+    var needsWorktreeMigration: Bool { !available && error?.contains("migrate-worktrees") == true }
+}
+
 /// One launch or management request. It is saved before dispatch and kept while its outcome is uncertain.
 struct QuickLaunch: Codable, Identifiable, Equatable {
     let id: String
@@ -231,6 +237,8 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     /// the local tip after a failed fetch.
     var fetchBase: Bool? = nil
     var allowLocalBase: Bool? = nil
+    /// Worktree conversion: `true` converts; otherwise it only previews.
+    var apply: Bool? = nil
     var state = "pending"
     var message: String? = nil
     /// Set once the person refreshed the authoritative workspace after an uncertain outcome.
@@ -255,6 +263,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         case "rename": return "Renaming \(label)"
         case "stop": return "Stopping \(label)"
         case "removeProject", "removeWorktreeLocal": return "Removing \(label)"
+        case "migrateWorktrees": return "Converting \(label)"
         default: return label
         }
     }
@@ -284,6 +293,10 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         if let agentId { fields["agentId"] = agentId }
         if kind == "removeWorktreeLocal", let worktree { fields["worktreeId"] = worktree }
         if kind == "stop" || kind == "removeProject" || kind == "removeWorktreeLocal" { fields["confirm"] = true }
+        if kind == "migrateWorktrees" {
+            fields["apply"] = apply == true
+            if apply == true { fields["confirm"] = true }
+        }
         return fields
     }
 }
@@ -302,6 +315,27 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         var id: String { launch.id }
     }
     @Published var fetchRetry: FetchRetry?
+    /// A worktree conversion previewed and awaiting the person's confirmation.
+    struct Conversion: Identifiable, Equatable {
+        let launch: QuickLaunch
+        let migration: WorkspaceOperation.WorktreeMigration
+        var id: String { launch.id }
+        var title: String { "Convert worktrees for \(launch.projectName)?" }
+        var message: String {
+            let count = migration.worktrees.count
+            let what = count == 0 ? "this project's manifest" : "\(count) worktree\(count == 1 ? "" : "s")"
+            let backup = migration.backup.map { " at \($0)" } ?? ""
+            return "PurePoint will convert \(what) on \(launch.machineName) to the current format. The original manifest is kept as a backup\(backup)."
+        }
+        /// The conversion itself: a new, confirmed request for the same project.
+        func applying(id: String) -> QuickLaunch {
+            QuickLaunch(id: id, host: launch.host, machine: launch.machine, machineName: launch.machineName, project: launch.project,
+                        projectName: launch.projectName, worktree: nil, branch: nil, kind: "migrateWorktrees", label: launch.label, apply: true)
+        }
+    }
+    @Published var conversion: Conversion?
+    /// A converted project whose waiting agents recover only when PurePoint relaunches on its computer.
+    @Published var convertedNeedingRelaunch: QuickLaunch?
     private let defaults: UserDefaults
     private static let key = "pi.quickLaunch.v1"
 
@@ -365,6 +399,14 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
                     if let warning = receipt.message {
                         failure = warning
                     }
+                    // The model refreshed after the request: an already converted project needs nothing more.
+                    if launch.kind == "migrateWorktrees", let migration = receipt.detail?.migration, model.contextToken == context {
+                        if !migration.applied, !migration.alreadyMigrated {
+                            conversion = Conversion(launch: launch, migration: migration)
+                        } else if migration.applied, migration.recoveryNeeded {
+                            convertedNeedingRelaunch = launch
+                        }
+                    }
                     if launch.opensAgent, let agentId = receipt.detail?.agentId, model.contextToken == context,
                        let machine = model.machines.first(where: { $0.id == launch.machine }),
                        let agent = machine.agents.first(where: { $0.id == agentId }) { open(machine, agent) }
@@ -393,6 +435,12 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         }
     }
 
+    /// Converts the previewed project's worktrees after the person confirmed.
+    func convert(_ conversion: Conversion, model: AgentControlModel, open: @escaping (AgentMachine, ControlledAgent) -> Void) {
+        self.conversion = nil
+        run(conversion.applying(id: UUID().uuidString), model: model, open: open)
+    }
+
     /// The explicit "Use local <base> at <sha>" choice after a failed fetch: a new request.
     func useLocalBase(_ retry: FetchRetry, model: AgentControlModel, open: @escaping (AgentMachine, ControlledAgent) -> Void) {
         fetchRetry = nil
@@ -419,7 +467,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
             let status = try await model.operationStatus(
                 launch.id, projectRemoval: launch.kind == "removeProject" ? (launch.machine, launch.project) : nil)
             guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
-            if launch.kind == "removeProject", status.state == "succeeded" {
+            if ["removeProject", "migrateWorktrees"].contains(launch.kind), status.state == "succeeded" {
                 await model.refresh()
             }
             var updated = launch; updated.state = status.state; updated.message = status.message
@@ -886,6 +934,26 @@ struct HomeView: View {
         } message: {
             Text("Running agents in this worktree will stop. The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. The GitHub branch will be kept.")
         }
+        .confirmationDialog(
+            actions.conversion?.title ?? "",
+            isPresented: Binding(get: { actions.conversion != nil }, set: { if !$0 { actions.conversion = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Convert") {
+                if let conversion = actions.conversion { actions.convert(conversion, model: model, open: openAgent) }
+            }
+            Button("Cancel", role: .cancel) { actions.conversion = nil }
+        } message: {
+            Text(actions.conversion?.message ?? "")
+        }
+        .alert(
+            actions.convertedNeedingRelaunch.map { "\($0.projectName) converted" } ?? "",
+            isPresented: Binding(get: { actions.convertedNeedingRelaunch != nil }, set: { if !$0 { actions.convertedNeedingRelaunch = nil } })
+        ) {
+            Button("OK", role: .cancel) { actions.convertedNeedingRelaunch = nil }
+        } message: {
+            Text(actions.convertedNeedingRelaunch.map { "Some agents in this project were waiting to be recovered. Relaunch PurePoint on \($0.machineName) once to recover them." } ?? "")
+        }
         .onChange(of: homeLaunch.wrappedValue?.id) { _, id in
             guard id != nil, let machine = homeLaunch.wrappedValue, let home = machine.machineHome else { return }
             homeLaunch.wrappedValue = nil
@@ -899,6 +967,7 @@ struct HomeView: View {
         }
         .onChange(of: model.bridgeIdentity) { _, _ in
             launchTarget = nil; creatingWorktree = nil; renaming = nil; stopping = nil; removing = nil; removingWorktree = nil; reordering = nil
+            actions.conversion = nil; actions.convertedNeedingRelaunch = nil
         }
     }
 
@@ -1065,6 +1134,12 @@ struct HomeView: View {
                 .disabled(!online || !model.canReorderProjects || (machine.protocolVersion ?? 0) < 14
                     || (machine.registeredProjects?.count ?? 0) < 2)
             Divider()
+            // An old worktree manifest makes the project unavailable until it is converted.
+            if project.needsWorktreeMigration {
+                Button("Convert…", systemImage: "arrow.triangle.2.circlepath") {
+                    actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "migrateWorktrees", label: target.projectName), model: model, open: openAgent)
+                }.disabled(!online || !model.canManage)
+            }
             // Removes it on the machine for every device; older daemons cannot.
             Button("Remove from \(machine.name)…", systemImage: "trash", role: .destructive) { removing = target }
                 .disabled(!online || !model.canManage || (machine.protocolVersion ?? 0) < 13)

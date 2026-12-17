@@ -14,23 +14,29 @@ use super::{lock_manifest, read_manifest, write_atomic};
 type Object = IndexMap<String, Box<RawValue>>;
 const LEGACY_GUARD_TARGET: &str = ".manifest-v1-disabled";
 
-#[derive(Serialize)]
+/// What `pu migrate-worktrees` and the daemon's `MigrateWorktrees` report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeMigrationReport {
     pub applied: bool,
     pub already_migrated: bool,
+    /// Where the v1 manifest is kept: where it will go on a preview, where
+    /// it went once applied. None when the project was already migrated.
+    #[cfg_attr(feature = "ts", ts(type = "string | null"))]
     pub backup: Option<PathBuf>,
     pub worktrees: Vec<WorktreeMigrationEntry>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeMigrationEntry {
     pub worktree_id: String,
     pub branch: String,
     pub previous_base: Option<String>,
     pub parent_worktree_id: Option<String>,
-    pub disposition: &'static str,
+    pub disposition: String,
 }
 
 #[derive(Deserialize)]
@@ -136,7 +142,7 @@ pub fn migrate_worktrees(
             branch: entry.branch.clone(),
             previous_base: entry.base_branch.clone(),
             parent_worktree_id: parent.map(str::to_owned),
-            disposition,
+            disposition: disposition.into(),
         });
     }
 
@@ -178,8 +184,8 @@ pub fn migrate_worktrees(
         // An interrupted migration can resume from the backup alone.
         write_atomic(&current, migrated.as_bytes())?;
         report.applied = true;
-        report.backup = Some(backup_path);
     }
+    report.backup = Some(backup_path);
     Ok(report)
 }
 
@@ -360,6 +366,10 @@ mod tests {
         let preview = migrate_worktrees(path, false, &BTreeMap::new()).unwrap();
         assert_eq!(preview.worktrees.len(), 3);
         assert!(!preview.applied);
+        assert_eq!(
+            preview.backup.as_deref(),
+            Some(paths::manifest_backup_path(path).as_path())
+        );
         assert_eq!(
             std::fs::read_to_string(paths::legacy_manifest_path(path)).unwrap(),
             original

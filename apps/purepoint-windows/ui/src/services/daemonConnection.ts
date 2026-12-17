@@ -616,6 +616,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   }),
   init_result: (o) => ({ type: 'init_result', created: at(o, 'created', boolean, '$') }),
   project_removed: passthrough(),
+  worktree_migration: passthrough(),
   projects_subscribed: () => ({ type: 'projects_subscribed' }),
   projects_changed: decodeProjectsChanged,
   spawn_result: (o) => ({

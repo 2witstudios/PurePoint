@@ -242,6 +242,7 @@ fn grouped_samples() -> Vec<(serde_json::Value, &'static str)> {
         (json!({"type": "init", "project_root": root}), "projects"),
         (
             json!({"type": "reopen_project", "project_root": root}),
+            json!({"type": "migrate_worktrees", "project_root": root, "apply": true}),
             "projects",
         ),
         (

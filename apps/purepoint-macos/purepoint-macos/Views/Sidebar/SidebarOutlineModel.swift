@@ -721,7 +721,7 @@ extension SidebarNode {
             } else if let message = project.worktreeMigrationMessage {
                 let warning = "Worktree migration required"
                 row.warning = warning
-                row.tooltip = message + " Select this project for upgrade instructions."
+                row.tooltip = message + " Choose Convert\u{2026} from this project's menu to migrate it."
                 row.accessibilityLabel += ", \(warning)"
             } else if project.isRemote, let error = project.registry?.layoutErrorsByProject[project.projectId] {
                 row.warning = "Layout error"

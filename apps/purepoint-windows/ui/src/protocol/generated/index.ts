@@ -204,6 +204,8 @@ export type * from './WorkspaceSummary';
 export type * from './WorktreeDiffEntry';
 export type * from './WorktreeEntry';
 export type * from './WorktreeInventoryEntry';
+export type * from './WorktreeMigrationEntry';
+export type * from './WorktreeMigrationReport';
 export type * from './WorktreePulseEntry';
 export type * from './WorktreeStatus';
 export type * from './WorktreesConfig';

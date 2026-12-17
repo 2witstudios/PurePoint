@@ -171,6 +171,16 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         suspend_agents: bool,
     },
+    /// Preview, or with `apply` perform, the one-time worktree manifest
+    /// migration of a project on this computer: what `pu migrate-worktrees`
+    /// does in its primary checkout. A peer needs the `projects` grant (C42),
+    /// as for reopening the project. Answers `WorktreeMigration`.
+    MigrateWorktrees {
+        project_root: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        apply: bool,
+    },
     /// Stream the registered project roots: once now, then on every change.
     SubscribeProjects,
     /// Add a remote to a registered project after `git ls-remote` reads it,
@@ -1567,6 +1577,18 @@ pub enum Response {
         #[serde(default)]
         killed: Vec<String>,
     },
+    /// `MigrateWorktrees`: the migration's report (as `pu migrate-worktrees
+    /// --json` prints it).
+    WorktreeMigration {
+        project_root: String,
+        report: crate::manifest::WorktreeMigrationReport,
+        /// Applied, and the project holds agents whose startup recovery
+        /// (resuming a running chat, delivering held messages, an active
+        /// trigger) was skipped while it needed migrating: relaunch the
+        /// daemon once to recover them.
+        #[serde(default)]
+        recovery_needed: bool,
+    },
     ProjectsSubscribed,
     ProjectsChanged {
         projects: Vec<String>,
@@ -2200,6 +2222,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::ReopenProject {
+                project_root: $root,
+                ..
+            }
+            | Self::MigrateWorktrees {
                 project_root: $root,
                 ..
             }

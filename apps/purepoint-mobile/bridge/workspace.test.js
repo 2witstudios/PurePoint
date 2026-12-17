@@ -37,6 +37,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     catalogKeys = ["custom"],
     presetType = "custom";
   let createWorktreeReply = null;
+  let migrationReply = null;
   let homeGrant = null;
   let reportedHome = "/private/state/home";
   const homeAgents = [];
@@ -264,6 +265,28 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
           });
         else if (r.type === "reorder_projects")
           send({ type: "project_order", project_roots: r.project_roots });
+        else if (r.type === "migrate_worktrees")
+          send(
+            migrationReply?.(r) ?? {
+              type: "worktree_migration",
+              project_root: r.project_root,
+              report: {
+                applied: r.apply,
+                alreadyMigrated: false,
+                backup: `${r.project_root}/.pu/manifest.v1.json`,
+                worktrees: [
+                  {
+                    worktreeId: "wt-old",
+                    branch: "pu/old",
+                    previousBase: "main",
+                    parentWorktreeId: null,
+                    disposition: "kept",
+                  },
+                ],
+              },
+              recovery_needed: r.apply,
+            },
+          );
       }
     });
   });
@@ -328,6 +351,9 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     },
     createWorktreeReply(reply) {
       createWorktreeReply = reply;
+    },
+    migrationReply(reply) {
+      migrationReply = reply;
     },
     hold(v) {
       hold = v;
@@ -2171,6 +2197,121 @@ test("project removal needs confirmation and a daemon that can forget projects f
     expected,
     { ...expected, project_root: "/missing" },
   ]);
+});
+
+test("worktree conversion previews, converts only when confirmed, and runs in an unavailable project", async (t) => {
+  const f = await fixture(t),
+    c = f.connect();
+  t.after(c.dispose);
+  // A v1 manifest leaves the project unavailable; conversion is what fixes it.
+  const needsMigration = {
+    project_root: "/old",
+    name: "Old project",
+    available: false,
+    error:
+      "Worktree migration required. In the primary checkout, run `pu migrate-worktrees` to preview, then `pu migrate-worktrees --apply`.",
+    counts: { agents: 0 },
+  };
+  f.inventory((request, reply) =>
+    request.project_root
+      ? reply
+      : {
+          ...reply,
+          complete: false,
+          projects: [...reply.projects, needsMigration],
+        },
+  );
+  const convert = (operationId, extra = {}) =>
+    c.request({
+      op: "workspace.migrateWorktrees",
+      operationId,
+      machine: "local",
+      projectId: "/old",
+      ...extra,
+    });
+  const sent = () => f.requests.filter((r) => r.type === "migrate_worktrees");
+
+  for (const [operationId, extra, message] of [
+    ["convert-unconfirmed", { apply: true }, /confirmation/],
+    ["convert-not-bool", { apply: "yes" }, /booleans/],
+  ]) {
+    const refused = await convert(operationId, extra);
+    assert.equal(refused.state, "failed");
+    assert.match(refused.message, message);
+  }
+  await assert.rejects(
+    convert("convert-extra-field", { apply: false, force: true }),
+    /Unsupported operation fields/,
+  );
+  assert.deepEqual(sent(), []);
+  f.grant("control", false);
+  await assert.rejects(convert("convert-no-grant"), /workspace_permission/);
+  f.grant("control", true);
+  assert.equal(
+    (await convert("convert-unregistered", { projectId: "/nowhere" })).state,
+    "failed",
+  );
+  assert.deepEqual(sent(), []);
+
+  const preview = await convert("convert-preview");
+  assert.equal(preview.state, "succeeded");
+  assert.deepEqual(preview.detail.migration, {
+    applied: false,
+    alreadyMigrated: false,
+    backup: "/old/.pu/manifest.v1.json",
+    worktrees: [
+      {
+        worktreeId: "wt-old",
+        branch: "pu/old",
+        previousBase: "main",
+        parentWorktreeId: null,
+        disposition: "kept",
+      },
+    ],
+    recoveryNeeded: false,
+  });
+  const applied = await convert("convert-apply", {
+    apply: true,
+    confirm: true,
+  });
+  assert.equal(applied.state, "succeeded");
+  assert.equal(applied.detail.migration.applied, true);
+  assert.equal(applied.detail.migration.recoveryNeeded, true);
+  assert.deepEqual(sent(), [
+    { type: "migrate_worktrees", project_root: "/old", apply: false },
+    { type: "migrate_worktrees", project_root: "/old", apply: true },
+  ]);
+
+  // The daemon's refusal (a peer without the projects grant) changed nothing: final, with its reason.
+  f.migrationReply(() => ({
+    type: "error",
+    code: "NOT_GRANTED",
+    message: "This device lacks the projects grant",
+  }));
+  const refused = await convert("convert-refused", {
+    apply: true,
+    confirm: true,
+  });
+  assert.equal(refused.state, "failed");
+  assert.equal(refused.message, "This device lacks the projects grant");
+  f.migrationReply(() => ({
+    type: "error",
+    code: "PARSE_ERROR",
+    message: "unknown variant migrate_worktrees",
+  }));
+  const old = await convert("convert-old-daemon");
+  assert.equal(old.state, "failed");
+  assert.match(old.message, /Update the machine's daemon to convert worktrees/);
+  // A malformed receipt may hide a committed conversion.
+  f.migrationReply((r) => ({
+    type: "worktree_migration",
+    project_root: r.project_root,
+    report: { applied: "yes" },
+  }));
+  assert.equal(
+    (await convert("convert-malformed", { apply: true, confirm: true })).state,
+    "uncertain",
+  );
 });
 
 test("local-only worktree removal requires confirmation, the exact target, and full grants", async (t) => {

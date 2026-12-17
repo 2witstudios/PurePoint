@@ -597,6 +597,21 @@ final class ProjectState: Identifiable {
         externalWriteCheck = nil
     }
 
+    /// Convert…: the one-time worktree migration of this project, run by its computer's daemon
+    /// (`migrate_worktrees`): a preview, or with `apply` the migration itself. An applied one
+    /// opens the project again, now that its manifest reads.
+    func migrateWorktrees(apply: Bool) async throws -> WorktreeMigration {
+        switch try await client.send(.migrateWorktrees(projectRoot: projectRoot, apply: apply)) {
+        case .worktreeMigration(let result):
+            if result.report.applied || result.report.alreadyMigrated { startWatching() }
+            return result
+        case .error(_, let message, _):
+            throw MachineOpenProjectError(message: message)
+        default:
+            throw MachineOpenProjectError(message: "The daemon did not convert \(projectName).")
+        }
+    }
+
     private func captureWorktreeMigration(_ error: Error) {
         if case .manifestMigrationRequired(let message)? = error as? DaemonWorkspaceError {
             worktreeMigrationMessage = message

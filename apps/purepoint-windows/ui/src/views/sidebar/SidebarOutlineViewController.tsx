@@ -50,6 +50,7 @@ import {
   type SidebarMenuAction,
   type SidebarMenuContext,
   type SidebarMenuEntry,
+  type WorktreeMigrationPreview,
   contextMenu,
 } from '../../model/sidebarMenu.ts';
 import {
@@ -179,6 +180,15 @@ export interface SidebarOutlineCallbacks {
   readonly onRenameAgent?: (projectId: string, agentId: string, name: string) => void;
   readonly onDeleteWorktree?: (projectId: string, worktreeId: string, localOnly: boolean) => void;
   readonly onRemoveProject?: (projectId: string) => void;
+  /**
+   * Convert…: preview `migrate_worktrees` on the project's computer. Null when there is nothing to
+   * confirm (already converted, or it failed and said so).
+   */
+  readonly onPreviewWorktreeMigration?: (
+    projectId: string,
+  ) => Promise<WorktreeMigrationPreview | null>;
+  /** Convert… confirmed: convert the project's worktrees, then reload it. */
+  readonly onConvertWorktrees?: (projectId: string) => void;
   /** The empty state's and the Home group's add buttons open this computer's Home palette. */
   readonly onShowMachinePalette?: (machineId: string) => void;
   readonly onKillWorktreeAgents?: (projectId: string, worktreeId: string) => void;

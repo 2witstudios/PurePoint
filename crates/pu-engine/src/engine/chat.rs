@@ -480,43 +480,7 @@ impl Engine {
             let running = tokio::task::spawn_blocking(move || {
                 roots
                     .into_iter()
-                    .flat_map(|root| {
-                        let root = Path::new(&root);
-                        let Ok(manifest) = pu_core::manifest::read_manifest(root) else {
-                            return Vec::new();
-                        };
-                        manifest
-                            .all_agents()
-                            .into_iter()
-                            .filter(|agent| {
-                                agent.mode.is_chat() && agent.status.is_alive() && !agent.suspended
-                            })
-                            .filter_map(|agent| {
-                                let has_queue = std::fs::read(Self::chat_store(root, &agent.id))
-                                    .ok()
-                                    .and_then(|bytes| StoredConversation::decode(&bytes).ok())
-                                    .is_some_and(|stored| stored.has_held_message());
-                                let intent = if has_queue {
-                                    Some(Restore::Queued)
-                                } else if Recovery::is_running(&Self::chat_recovery_path(
-                                    root, &agent.id,
-                                )) {
-                                    Some(Restore::Running)
-                                } else {
-                                    None
-                                };
-                                (intent.is_some()
-                                    || matches!(
-                                        agent.trigger_state,
-                                        Some(
-                                            pu_core::types::TriggerState::Active
-                                                | pu_core::types::TriggerState::Gating
-                                        )
-                                    ))
-                                .then(|| (agent.id.clone(), intent))
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                    .flat_map(|root| Self::startup_recoveries(Path::new(&root)))
                     .collect::<Vec<_>>()
             })
             .await
@@ -543,6 +507,43 @@ impl Engine {
                 }
             }
         });
+    }
+
+    /// The chats in `root` that startup recovery restores: running ones
+    /// with held messages or a turn in flight, and ones whose trigger is
+    /// active. Empty when the manifest cannot be read (one that still needs
+    /// migrating, for one).
+    pub(super) fn startup_recoveries(root: &Path) -> Vec<(String, Option<Restore>)> {
+        let Ok(manifest) = pu_core::manifest::read_manifest(root) else {
+            return Vec::new();
+        };
+        manifest
+            .all_agents()
+            .into_iter()
+            .filter(|agent| agent.mode.is_chat() && agent.status.is_alive() && !agent.suspended)
+            .filter_map(|agent| {
+                let has_queue = std::fs::read(Self::chat_store(root, &agent.id))
+                    .ok()
+                    .and_then(|bytes| StoredConversation::decode(&bytes).ok())
+                    .is_some_and(|stored| stored.has_held_message());
+                let intent = if has_queue {
+                    Some(Restore::Queued)
+                } else if Recovery::is_running(&Self::chat_recovery_path(root, &agent.id)) {
+                    Some(Restore::Running)
+                } else {
+                    None
+                };
+                (intent.is_some()
+                    || matches!(
+                        agent.trigger_state,
+                        Some(
+                            pu_core::types::TriggerState::Active
+                                | pu_core::types::TriggerState::Gating
+                        )
+                    ))
+                .then(|| (agent.id.clone(), intent))
+            })
+            .collect()
     }
 
     fn chat_recovery_path(project_root: &Path, agent_id: &str) -> PathBuf {

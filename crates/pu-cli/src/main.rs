@@ -145,7 +145,9 @@ enum Commands {
 \
         In the primary checkout, preview with `pu migrate-worktrees`, then run `pu migrate-worktrees --apply`.
 \
-        For all registered projects on this host, run `pu migrate-worktrees --all`, then `pu migrate-worktrees --all --apply`."
+        For all registered projects on this host, run `pu migrate-worktrees --all`, then `pu migrate-worktrees --all --apply`.
+\
+        For a project on another computer, run `pu migrate-worktrees --machine <computer> --project <root there>`, then add `--apply`: that computer's daemon migrates it."
     )]
     MigrateWorktrees {
         /// Use this host's default local registry to migrate all registered projects
@@ -1269,20 +1271,26 @@ async fn async_main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
-    if let Commands::MigrateWorktrees {
-        all,
-        apply,
-        parent,
-        json,
-    } = cli.command
+    // On this host the CLI migrates in process (a pre-v0.14 daemon may still
+    // be running); `--machine` asks that computer's daemon to (below).
+    let migrates_here = cli.home
+        || (cli.machine.is_none() && cli.socket.is_none())
+        || matches!(&cli.command, Commands::MigrateWorktrees { all, parent, .. } if *all || !parent.is_empty());
+    if migrates_here
+        && let Commands::MigrateWorktrees {
+            all,
+            apply,
+            parent,
+            json,
+        } = cli.command
     {
-        let result = if cli.machine.is_some() || cli.socket.is_some() {
-            Err(error::CliError::Other(
-                "on the project host, preview with `pu migrate-worktrees`, then run `pu migrate-worktrees --apply`".into(),
-            ))
-        } else if cli.home {
+        let result = if cli.home {
             Err(error::CliError::Other(
                 "worktree migration applies to Git projects on the project host".into(),
+            ))
+        } else if cli.machine.is_some() || cli.socket.is_some() {
+            Err(error::CliError::Other(
+                "--all and --parent run on the project host only: there, preview with `pu migrate-worktrees`, then run `pu migrate-worktrees --apply`".into(),
             ))
         } else if all && cli.project.is_some() {
             Err(error::CliError::Other(
@@ -1376,7 +1384,9 @@ async fn async_main() {
     let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
-        Commands::MigrateWorktrees { .. } => unreachable!("handled locally above"),
+        Commands::MigrateWorktrees { apply, json, .. } => {
+            commands::worktrees::migrate_on_daemon(&socket, apply, json).await
+        }
         Commands::WorktreeBase {
             worktree,
             verify_pr,

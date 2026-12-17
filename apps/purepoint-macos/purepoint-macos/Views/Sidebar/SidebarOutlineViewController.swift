@@ -639,9 +639,9 @@ extension SidebarOutlineViewController: NSMenuDelegate {
         let alert = NSAlert()
         alert.messageText = confirmation.title
         alert.informativeText = confirmation.message
-        alert.alertStyle = .warning
+        alert.alertStyle = confirmation.cancels ? .warning : .informational
         alert.addButton(withTitle: confirmation.confirmTitle)
-        alert.addButton(withTitle: "Cancel")
+        if confirmation.cancels { alert.addButton(withTitle: "Cancel") }
 
         if let window = view.window {
             alert.beginSheetModal(for: window) { response in

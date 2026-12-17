@@ -43,6 +43,7 @@ nonisolated enum MobileRPCTiming {
         case "workspace.rename": return 100_000_000_000
         case "workspace.stop": return 100_000_000_000
         case "workspace.removeProject": return 100_000_000_000
+        case "workspace.migrateWorktrees": return 100_000_000_000
         case "workspace.removeWorktreeLocal": return 100_000_000_000
         case "workspace.reorderProjects": return 100_000_000_000
         default: return 35_000_000_000

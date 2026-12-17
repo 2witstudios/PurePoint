@@ -129,6 +129,11 @@ struct ProjectRefreshTests {
         #expect(project.worktreeMigrationMessage == "version 1")
         let row = SidebarNode(kind: .project(project), rowKey: project.projectId)
         #expect(row.presentation(isExpanded: false).warning == "Worktree migration required")
+        // Convert… heads the project's menu only while the migration is required.
+        guard case .action("Convert\u{2026}", .convertProject, true, _)? = SidebarMenus.contextMenu(for: row).first else {
+            Issue.record("expected Convert… first in the project's menu")
+            return
+        }
 
         project.refresh()
         await waitUntil { service.waiting == 1 }
@@ -137,6 +142,52 @@ struct ProjectRefreshTests {
         #expect(project.hasLoadedWorktrees)
         #expect(project.worktreeMigrationMessage == nil)
         #expect(row.presentation(isExpanded: false).warning == nil)
+        #expect(
+            !SidebarMenus.contextMenu(for: row).contains {
+                if case .action(_, .convertProject, _, _) = $0 { true } else { false }
+            })
+    }
+
+    @Test func givenAMigrationPreviewShouldConfirmItsWorktreesAndBackup() {
+        let service = GatedWorkspaceService()
+        let app = AppState(service: service, followsLocalDaemon: false)
+        let project = makeProject(service: service, app: app)
+        let worktree = WorktreeMigration.Worktree(worktreeId: "wt-1", branch: "pu/a")
+        let preview = { (count: Int) in
+            WorktreeMigration.Report(
+                applied: false, alreadyMigrated: false, backup: "/p/.pu/manifest.v1.json.bak",
+                worktrees: Array(repeating: worktree, count: count))
+        }
+
+        let two = SidebarConfirmation.convertProject(project, preview: preview(2))
+        #expect(two.title == "Convert worktrees for \(project.projectName)?")
+        #expect(
+            two.message
+                == "PurePoint will convert 2 worktrees on Machine to the current format. "
+                + "The original manifest is kept as a backup at /p/.pu/manifest.v1.json.bak.")
+        #expect(two.confirmTitle == "Convert" && two.cancels)
+        #expect(SidebarConfirmation.convertProject(project, preview: preview(1)).message.contains("convert 1 worktree on"))
+        #expect(
+            SidebarConfirmation.convertProject(project, preview: preview(0)).message
+                .hasPrefix("PurePoint will convert this project's manifest on Machine"))
+
+        let notice = SidebarConfirmation.convertedProject(project)
+        #expect(!notice.cancels && notice.message.contains("Relaunch PurePoint on Machine once"))
+    }
+
+    @Test func givenAWorktreeMigrationReplyShouldDecodeIt() throws {
+        let json = #"""
+            {"type":"worktree_migration","project_root":"/p","report":{"applied":true,"alreadyMigrated":false,
+            "backup":"/p/.pu/manifest.v1.json.bak","worktrees":[{"worktreeId":"wt-1","branch":"pu/a","previousBase":"main",
+            "parentWorktreeId":null,"disposition":"unmatched_base"}]},"recovery_needed":true}
+            """#
+        guard case .worktreeMigration(let reply) = try JSONDecoder().decode(DaemonResponse.self, from: Data(json.utf8))
+        else {
+            Issue.record("expected worktreeMigration")
+            return
+        }
+        #expect(reply.projectRoot == "/p" && reply.recoveryNeeded && reply.report.applied)
+        #expect(reply.report.worktrees == [WorktreeMigration.Worktree(worktreeId: "wt-1", branch: "pu/a")])
     }
 
     @Test func stoppingDropsTheQueuedRefresh() async {

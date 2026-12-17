@@ -749,6 +749,40 @@ final class PhoneWorktreeLocationTests: XCTestCase {
                                 worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature")
         XCTAssertNil(plain.fields["fetchBase"])
     }
+
+    @MainActor
+    func testGivenAProjectNeedingWorktreeMigrationShouldPreviewThenConvertOnlyWhenConfirmed() throws {
+        let project = { (available: Bool, error: String?) throws -> WorkspaceProject in
+            try JSONDecoder().decode(WorkspaceProject.self, from: JSONSerialization.data(withJSONObject: [
+                "id": "/r", "name": "r", "available": available, "error": error.map { $0 as Any } ?? NSNull(),
+            ]))
+        }
+        XCTAssertTrue(try project(false, "Worktree migration required. In the primary checkout, run `pu migrate-worktrees` to preview.").needsWorktreeMigration)
+        XCTAssertFalse(try project(false, "Project folder unavailable").needsWorktreeMigration)
+        XCTAssertFalse(try project(true, nil).needsWorktreeMigration)
+
+        let preview = QuickLaunch(id: "op-1", host: "h", machine: "m", machineName: "Studio", project: "/r", projectName: "repo",
+                                  worktree: nil, branch: nil, kind: "migrateWorktrees", label: "repo")
+        XCTAssertEqual(preview.fields["apply"] as? Bool, false)
+        XCTAssertNil(preview.fields["confirm"])
+        let receipt = { (count: Int) throws -> WorkspaceOperation.WorktreeMigration in
+            let worktrees = (0..<count).map { #"{"worktreeId":"wt-\#($0)","branch":"pu/\#($0)","previousBase":null,"parentWorktreeId":null,"disposition":"kept"}"# }
+            return try XCTUnwrap(JSONDecoder().decode(WorkspaceOperation.self, from: Data(#"{"operationId":"op-1","state":"succeeded","message":null,"detail":{"migration":{"applied":false,"alreadyMigrated":false,"backup":"/r/.pu/manifest.v1.json","worktrees":[\#(worktrees.joined(separator: ","))],"recoveryNeeded":false}}}"#.utf8)).detail?.migration)
+        }
+        let backup = "The original manifest is kept as a backup at /r/.pu/manifest.v1.json."
+        let one = WorkspaceActions.Conversion(launch: preview, migration: try receipt(1))
+        XCTAssertEqual(one.title, "Convert worktrees for repo?")
+        XCTAssertEqual(one.message, "PurePoint will convert 1 worktree on Studio to the current format. " + backup)
+        XCTAssertEqual(WorkspaceActions.Conversion(launch: preview, migration: try receipt(3)).message,
+                       "PurePoint will convert 3 worktrees on Studio to the current format. " + backup)
+        XCTAssertEqual(WorkspaceActions.Conversion(launch: preview, migration: try receipt(0)).message,
+                       "PurePoint will convert this project's manifest on Studio to the current format. " + backup)
+        let apply = one.applying(id: "op-2")
+        XCTAssertEqual(apply.id, "op-2")
+        XCTAssertEqual(apply.fields["apply"] as? Bool, true)
+        XCTAssertEqual(apply.fields["confirm"] as? Bool, true)
+        XCTAssertEqual(apply.fields["projectId"] as? String, "/r")
+    }
 }
 
 // MARK: - MESH-DIVERGE: ahead/behind per checkout (C16)

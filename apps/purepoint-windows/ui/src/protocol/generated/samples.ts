@@ -8,6 +8,8 @@ export const requestInputs: Request[] = [
   { type: 'subscribe_projects' },
   { type: 'reopen_project', project_root: '/test' },
   { type: 'remove_project', project_root: '/test' },
+  { type: 'migrate_worktrees', project_root: '/test' },
+  { type: 'migrate_worktrees', project_root: '/test', apply: true },
   { type: 'spawn', project_root: '/test', prompt: 'fix bug' },
   {
     type: 'spawn',
@@ -268,6 +270,8 @@ export const requestOutputs: Request[] = [
   { type: 'subscribe_projects' },
   { type: 'reopen_project', project_root: '/test' },
   { type: 'remove_project', project_root: '/test', suspend_agents: false },
+  { type: 'migrate_worktrees', project_root: '/test', apply: false },
+  { type: 'migrate_worktrees', project_root: '/test', apply: true },
   {
     type: 'spawn',
     project_root: '/test',
@@ -700,6 +704,25 @@ export const responseOutputs: Response[] = [
     agent_count: 2,
   },
   { type: 'project_order', project_roots: ['/b', '/a'] },
+  {
+    type: 'worktree_migration',
+    project_root: '/test',
+    report: {
+      applied: false,
+      alreadyMigrated: false,
+      backup: '/test/.pu/manifest.v1.json.bak',
+      worktrees: [
+        {
+          worktreeId: 'wt-1',
+          branch: 'pu/a',
+          previousBase: 'main',
+          parentWorktreeId: null,
+          disposition: 'unmatched_base',
+        },
+      ],
+    },
+    recovery_needed: false,
+  },
   {
     type: 'push_devices',
     devices: [

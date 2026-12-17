@@ -18,6 +18,8 @@ enum SidebarMenuAction: Equatable {
     case retryLayout
     case hideProject
     case removeProject
+    /// Run the one-time worktree manifest migration of a project that needs it, on its computer.
+    case convertProject
     case moveProjectUp
     case moveProjectDown
     /// Add a remote to a checkout that has none, and push it (MESH-PROJ.3).
@@ -32,7 +34,7 @@ extension SidebarMenuAction {
         switch self {
         // Renaming a workspace renames the agent it is named after, through the daemon.
         case .killWorkspace, .killWorktreeAgents, .deleteWorktree, .killAllProjectAgents, .removeProject,
-            .renameWorkspace, .publishProject:
+            .renameWorkspace, .publishProject, .convertProject:
             true
         // Project order is this client's, by project ID (D-H18).
         case .connectMachine, .showConnectionLog, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
@@ -59,6 +61,8 @@ extension SidebarMenuAction {
         case .killWorkspace, .killWorktreeAgents, .killAllProjectAgents: .killAgent
         case .deleteWorktree(let localOnly): localOnly ? .deleteWorktreeLocal : .deleteWorktree
         case .removeProject: .removeProject
+        // The `projects` grant, as for adding (reopening) the project there.
+        case .convertProject: .addProject
         case .publishProject: .publishProject
         case .openAt: .cloneProject
         case .connectMachine, .showConnectionLog, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
@@ -192,6 +196,11 @@ enum SidebarMenus {
 
     private static func projectMenu(_ project: ProjectState) -> [SidebarMenuEntry] {
         var entries: [SidebarMenuEntry] = []
+        // Only while its manifest needs the one-time worktree migration.
+        if project.worktreeMigrationMessage != nil {
+            entries.append(.action("Convert\u{2026}", .convertProject))
+            entries.append(.separator)
+        }
         // A checkout with no remote can be published from its own row (MESH-PROJ.3).
         if project.identity?.isUnpublished == true {
             entries.append(publishEntry)
@@ -231,11 +240,13 @@ private var sidebarDevice: String {
 
 // MARK: - Confirmations
 
-/// A confirmation a sidebar action asks for before it runs.
+/// A confirmation a sidebar action asks for before it runs. Without `cancels` it is a notice:
+/// one button, which runs the action.
 struct SidebarConfirmation: Equatable {
     let title: String
     let message: String
     var confirmTitle = "Kill All"
+    var cancels = true
 }
 
 @MainActor
@@ -248,6 +259,31 @@ extension SidebarConfirmation {
                 + "\(machine.machine.name) keep running and are not changed."
                 + unsavedWarning(machine.unsavedFileNames),
             confirmTitle: "Remove")
+    }
+
+    /// Convert…'s confirmation, from the migration's preview.
+    static func convertProject(_ project: ProjectState, preview: WorktreeMigration.Report) -> SidebarConfirmation {
+        let count = preview.worktrees.count
+        let place = project.isRemote ? "on \(SidebarMenus.machineName(of: project))" : "on this computer"
+        let what =
+            count == 0
+            ? "this project's manifest \(place)"
+            : "\(count) worktree\(count == 1 ? "" : "s") \(place)"
+        let backup = preview.backup.map { " The original manifest is kept as a backup at \($0)." } ?? ""
+        return SidebarConfirmation(
+            title: "Convert worktrees for \(project.projectName)?",
+            message: "PurePoint will convert \(what) to the current format.\(backup)",
+            confirmTitle: "Convert")
+    }
+
+    /// After Convert, only when the daemon skipped agents' startup recovery while the project
+    /// needed migrating.
+    static func convertedProject(_ project: ProjectState) -> SidebarConfirmation {
+        let relaunch = project.isRemote ? "on \(SidebarMenus.machineName(of: project)) " : ""
+        return SidebarConfirmation(
+            title: "\(project.projectName) converted",
+            message: "Some agents in this project were waiting to be recovered. Relaunch PurePoint \(relaunch)once to recover them.",
+            confirmTitle: "OK", cancels: false)
     }
 
     static func closeWorkspace(agentCount: Int) -> SidebarConfirmation {

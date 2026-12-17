@@ -90,8 +90,8 @@ pub const BASELINE_READS: &[&str] = &[
 /// Operation names that cover a group of requests (C42, Rev 2.8 ruling 2).
 /// Each is granted by name only, never by a default.
 ///
-/// `projects`: `Init`, `AddProject`, `ReopenProject`, `ReorderProjects` on
-/// the target. Never project-scoped: a grant naming it with `projects` is
+/// `projects`: `Init`, `AddProject`, `ReopenProject`, `MigrateWorktrees`,
+/// `ReorderProjects` on the target. Never project-scoped: a grant naming it with `projects` is
 /// refused.
 pub const OP_PROJECTS: &str = "projects";
 /// `machine_home`: `OpenMachineHome`, `SpawnMachineHome`, `SpawnShell`. A

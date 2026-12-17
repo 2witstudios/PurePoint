@@ -38,7 +38,7 @@ extension SidebarOutlineViewController {
         let alert = UIAlertController(title: confirmation.title, message: confirmation.message, preferredStyle: .alert)
         let confirm = UIAlertAction(title: confirmation.confirmTitle, style: .default) { _ in action() }
         alert.addAction(confirm)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if confirmation.cancels { alert.addAction(UIAlertAction(title: "Cancel", style: .cancel)) }
         alert.preferredAction = confirm
 
         var presenter: UIViewController = view.window?.rootViewController ?? self
