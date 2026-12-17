@@ -99,14 +99,27 @@ pub fn daemon_endpoint() -> io::Result<Endpoint> {
 pub struct PeerIdentity {
     /// The peer's process id, when the platform reports it.
     pub pid: Option<u32>,
-    same_user: bool,
+    user: PeerUser,
+}
+
+/// Whether a peer runs as the daemon's user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PeerUser {
+    Same,
+    Other,
+    /// Windows: the client's process token could not be opened, as happens
+    /// when it is elevated (an administrator's SSH session) or in another
+    /// logon session; [`Stream::confirm_peer`] settles it from the
+    /// connection's own security context once the client has written.
+    Pending,
 }
 
 impl PeerIdentity {
     /// True when the peer runs as the same user as this process (Unix uid,
-    /// Windows user SID). Unknown identities are never the same user.
+    /// Windows user SID). Unknown identities are never the same user: call
+    /// [`Stream::confirm_peer`] first where the client writes first.
     pub fn is_same_user(&self) -> bool {
-        self.same_user
+        self.user == PeerUser::Same
     }
 }
 
@@ -115,6 +128,30 @@ impl PeerIdentity {
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn same_user(peer_uid: Option<u32>, euid: u32) -> bool {
     peer_uid == Some(euid)
+}
+
+/// The Windows rule at accept, from the user SID of the client process's
+/// token (`None` when that token cannot be opened). Only the token's user
+/// counts: its owner (BUILTIN\Administrators when elevated), integrity
+/// level and logon session do not.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn process_peer_user<S: PartialEq>(process_user: Option<S>, me: &S) -> PeerUser {
+    match process_user {
+        Some(sid) if &sid == me => PeerUser::Same,
+        Some(_) => PeerUser::Other,
+        None => PeerUser::Pending,
+    }
+}
+
+/// The Windows rule once the client has written, from the user SID of the
+/// connection's impersonation token (`None` when impersonation failed). An
+/// identity still unknown here is refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn connection_peer_user<S: PartialEq>(token_user: Option<S>, me: &S) -> PeerUser {
+    match token_user {
+        Some(sid) if &sid == me => PeerUser::Same,
+        _ => PeerUser::Other,
+    }
 }
 
 /// Who serves the client end `pipe` of a named pipe: its process id and
@@ -126,7 +163,11 @@ pub fn pipe_server_identity(pipe: std::os::windows::io::RawHandle) -> io::Result
     let same_user = win_sys::process_user_sid(pid)? == win_sys::current_user_sid()?;
     Ok(PeerIdentity {
         pid: Some(pid),
-        same_user,
+        user: if same_user {
+            PeerUser::Same
+        } else {
+            PeerUser::Other
+        },
     })
 }
 
@@ -149,6 +190,25 @@ impl Stream {
     /// Write without waiting; `WouldBlock` when the peer is not ready.
     pub fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
         self.0.try_write(buf)
+    }
+
+    /// Settle `peer`, as [`Listener::accept`] reported it for this stream,
+    /// for protocols where the client writes first. Unix identities are
+    /// already settled. On Windows an identity accept could not read (an
+    /// elevated or other-session client) waits for the client's first bytes,
+    /// which stay unread, then takes the user from the connection's security
+    /// context. Bound it with a timeout: a client that never writes never
+    /// settles.
+    pub async fn confirm_peer(&self, peer: PeerIdentity) -> PeerIdentity {
+        if peer.user != PeerUser::Pending {
+            return peer;
+        }
+        #[cfg(windows)]
+        let user = self.0.confirm_peer().await;
+        // Unix identities are never pending.
+        #[cfg(not(windows))]
+        let user = PeerUser::Other;
+        PeerIdentity { user, ..peer }
     }
 }
 

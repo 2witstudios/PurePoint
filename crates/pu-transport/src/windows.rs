@@ -84,6 +84,24 @@ impl Stream {
     pub fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
         self.0.pipe.try_write(buf)
     }
+
+    /// The client's user from the connection's own security context.
+    /// Impersonation needs a completed read: readiness means tokio's
+    /// read-ahead has done one, and the bytes stay in its buffer for the
+    /// next read.
+    pub(crate) async fn confirm_peer(&self) -> crate::PeerUser {
+        let Pipe::Server(pipe) = &self.0.pipe else {
+            return crate::PeerUser::Other;
+        };
+        let token_user = match pipe.readable().await {
+            Ok(()) => win_sys::pipe_client_token_sid(pipe.as_raw_handle()).ok(),
+            Err(_) => None,
+        };
+        match win_sys::current_user_sid() {
+            Ok(me) => crate::connection_peer_user(token_user, &me),
+            Err(_) => crate::PeerUser::Other,
+        }
+    }
 }
 
 impl ReadHalf {
@@ -302,12 +320,16 @@ impl Listener {
         let connected = std::mem::replace(&mut self.next, fresh);
         result?;
         let pid = win_sys::pipe_client_pid(connected.as_raw_handle()).ok();
-        let same_user = pid
-            .and_then(|p| win_sys::process_user_sid(p).ok())
-            .is_some_and(|sid| sid == self.me);
+        // A medium-integrity daemon cannot open the token of an elevated
+        // client (an administrator's SSH session): its DACL grants only
+        // Administrators and SYSTEM. That leaves the identity pending.
+        let process_user = pid.and_then(|p| win_sys::process_user_sid(p).ok());
         Ok((
             Stream::new(Pipe::Server(connected)),
-            PeerIdentity { pid, same_user },
+            PeerIdentity {
+                pid,
+                user: crate::process_peer_user(process_user, &self.me),
+            },
         ))
     }
 }

@@ -36,8 +36,8 @@ use pu_transport::{Endpoint, Listener, Stream};
 
 use super::relay::{self, Carry};
 use super::{
-    FIRST_LINE_TIMEOUT, Frame, IpcReader, IpcWriter, PeerCheck, conn, read_frame, reject_busy,
-    reject_frame_too_large, write_response,
+    FIRST_LINE_TIMEOUT, Frame, IpcReader, IpcWriter, PeerCheck, confirm_peer, conn, read_frame,
+    reject_busy, reject_frame_too_large, write_response,
 };
 use crate::engine::Engine;
 use crate::engine_state::codes::{NOT_IN_MESH, REVOKED};
@@ -334,10 +334,6 @@ async fn accept_loop(
                 continue;
             }
         };
-        if !(peer_allowed)(&peer) {
-            tracing::warn!(peer_pid = ?peer.pid, "rejecting a virtual socket connection from another user");
-            continue;
-        }
         let Ok(permit) = conn_limit.clone().try_acquire_owned() else {
             reject_busy(stream);
             continue;
@@ -347,6 +343,9 @@ async fn accept_loop(
         let closed = closed.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            if !confirm_peer(&stream, peer, peer_allowed, FIRST_LINE_TIMEOUT).await {
+                return;
+            }
             handle_connection(stream, engine, member, closed).await;
         });
     }
