@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { makeMachine, makeProject } from './sidebarFixtures.ts';
 import { makeWorktreeModel } from './workspaceModel.ts';
 import {
+  ALL_LOCATIONS,
   branchTitle,
+  filteredGroups,
   groupIndexBefore,
   groupKey,
   groupPrimary,
@@ -18,6 +20,9 @@ import {
   mergedOrder,
   migrateExpansion,
   movingGroup,
+  parseLocationFilter,
+  locationFilterRaw,
+  resolvedLocationFilter,
   unreachableReason,
   type ProjectIdentity,
 } from './projectGroup.ts';
@@ -317,29 +322,61 @@ describe('ProjectGroupTests', () => {
     ).toEqual([c.projectId, 'p-a', 'p-b']);
   });
 
-  it('given a move or drop, should reorder whole projects by ID', () => {
-    const studio = computer('studio', [remote('x', '/s/other', identity('p-other'))]);
+  it('given a move or drop while a filter hides some projects, should keep the hidden in place', () => {
+    const studio = computer('studio', [remote('x', '/s/hidden', identity('p-hidden'))]);
     const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
-    const all = sidebarProjectGroups(projects, [studio], ['p-a', 'p-other', 'p-b']);
-    expect(all.map((g) => g.id)).toEqual(['p-a', 'p-other', 'p-b']);
+    const all = sidebarProjectGroups(projects, [studio], ['p-a', 'p-hidden', 'p-b']);
+    expect(all.map((g) => g.id)).toEqual(['p-a', 'p-hidden', 'p-b']);
 
-    // Every project is in the tree, wherever it is checked out (MESH-ONE: no location filter).
-    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), ['p-a', 'p-other', 'p-b']);
-    expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-a', 'p-other', 'p-b']);
+    // Filtered to Local, the tree shows a and b; dropping b before a works on the full list.
+    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), ['p-a', 'p-hidden', 'p-b'], {
+      kind: 'local',
+    });
+    expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-a', 'p-b']);
     const drop = projectDrop('p-b', null, 0, nodes);
     expect(drop).toEqual({ groupId: 'p-b', before: 'p-a' });
     if (drop === null) throw new Error('no drop');
     const index = groupIndexBefore(all, drop.groupId, drop.before);
-    expect(movingGroup([], 'p-b', index, all)).toEqual(['p-b', 'p-a', 'p-other']);
+    expect(movingGroup([], 'p-b', index, all)).toEqual(['p-b', 'p-a', 'p-hidden']);
 
-    expect(movingGroup(['p-a', 'p-other', 'p-b'], 'p-a', 2, all)).toEqual([
-      'p-other',
+    // Move Up on a by ID: the hidden project keeps its place relative to the rest.
+    expect(movingGroup(['p-a', 'p-hidden', 'p-b'], 'p-a', 2, all)).toEqual([
+      'p-hidden',
       'p-b',
       'p-a',
     ]);
     // A key of a project not on screen at all keeps its slot; projects never saved go after.
-    expect(movingGroup(['p-gone'], 'p-b', 0, all)).toEqual(['p-gone', 'p-b', 'p-a', 'p-other']);
+    expect(movingGroup(['p-gone'], 'p-b', 0, all)).toEqual(['p-gone', 'p-b', 'p-a', 'p-hidden']);
     expect(movingGroup([], 'p-a', 0, all)).toBeNull();
+  });
+
+  it('given a location filter, should hide projects with no checkout there', () => {
+    const studio = computer('studio', [
+      remote('x', '/s/both', identity('p-both')),
+      remote('x', '/s/only', identity('p-only')),
+    ]);
+    const groups = sidebarProjectGroups([local('/both', identity('p-both'))], [studio]);
+    expect(filteredGroups(groups, { kind: 'local' }).map((g) => g.id)).toEqual(['p-both']);
+    const onStudio = filteredGroups(groups, { kind: 'machine', id: studio.id });
+    expect(onStudio.map((g) => g.id)).toEqual(['p-both', 'p-only']);
+    expect(onStudio[0]?.checkouts).toHaveLength(1);
+    // A filter naming a removed computer shows everything.
+    expect(resolvedLocationFilter({ kind: 'machine', id: 'gone' }, [studio.id])).toEqual(
+      ALL_LOCATIONS,
+    );
+    expect(parseLocationFilter(locationFilterRaw({ kind: 'machine', id: studio.id }))).toEqual({
+      kind: 'machine',
+      id: studio.id,
+    });
+    expect(parseLocationFilter('nonsense')).toEqual(ALL_LOCATIONS);
+  });
+
+  it('given a mesh computer chosen or saved as the filter, should keep it (C41)', () => {
+    expect(parseLocationFilter(locationFilterRaw({ kind: 'machine', id: 'm-studio' }))).toEqual({
+      kind: 'machine',
+      id: 'm-studio',
+    });
+    expect(parseLocationFilter('m-')).toEqual(ALL_LOCATIONS);
   });
 
   it('given computers, should show no Computers section and no computer rows (MESH-ONE)', () => {
@@ -408,8 +445,11 @@ describe('Move Up and Down among the shown projects', () => {
   });
 
   it('given the shown list, should enable Move Up and Down from it', () => {
+    const studio = computer('studio', [remote('x', '/s/h', identity('p-hidden'))]);
     const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
-    const nodes = buildSidebarTree(projects, [], {}, Date.now(), ['p-hidden', 'p-a', 'p-b']);
+    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), ['p-hidden', 'p-a', 'p-b'], {
+      kind: 'local',
+    });
     const [first, second] = groupRows(nodes);
     if (first === undefined || second === undefined) throw new Error('missing rows');
     const context = { projectGroupIds: () => ['p-a', 'p-b'] };
@@ -523,6 +563,11 @@ describe('Review fixes (#449)', () => {
     const row = sidebarRowPresentation(group, true);
     expect(row.tooltip).toBeUndefined();
     expect(row.notes).toEqual([]);
+  });
+
+  it('given no other computer, should ignore a stored Local filter', () => {
+    expect(resolvedLocationFilter({ kind: 'local' }, [])).toEqual(ALL_LOCATIONS);
+    expect(resolvedLocationFilter({ kind: 'local' }, ['m-1'])).toEqual({ kind: 'local' });
   });
 });
 

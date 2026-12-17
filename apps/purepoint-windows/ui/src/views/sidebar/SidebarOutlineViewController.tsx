@@ -52,7 +52,12 @@ import {
   type SidebarMenuEntry,
   contextMenu,
 } from '../../model/sidebarMenu.ts';
-import { isReachable } from '../../model/projectGroup.ts';
+import {
+  ALL_LOCATIONS,
+  type SidebarLocationFilter,
+  isReachable,
+  resolvedLocationFilter,
+} from '../../model/projectGroup.ts';
 import {
   hasDisclosure,
   type WorkspacesByProject,
@@ -183,7 +188,7 @@ export interface SidebarOutlineCallbacks {
   readonly onRetryLayout?: (projectId: string) => void;
   /**
    * Move Up (`step` -1) / Move Down (+1): a whole project, by project ID, one place among the
-   * projects `shown`.
+   * projects `shown` (the ones the location filter leaves).
    */
   readonly onStepProjectGroup?: (groupId: string, step: number, shown: readonly string[]) => void;
   /** A drag dropped a project just before another (null: at the end), by project ID. */
@@ -211,6 +216,8 @@ export interface SidebarOutlineViewControllerProps extends SidebarOutlineCallbac
   readonly menuContext?: SidebarMenuContext;
   /** Project order by project ID on this client (D-H18). */
   readonly order?: readonly string[];
+  /** The sidebar header's location filter. */
+  readonly filter?: SidebarLocationFilter;
 }
 
 /** One visible row. */
@@ -544,6 +551,7 @@ export function SidebarOutlineViewController({
   expansionStore = useSidebarExpansionStore,
   menuContext,
   order = EMPTY_ORDER,
+  filter = ALL_LOCATIONS,
   ...callbacks
 }: SidebarOutlineViewControllerProps) {
   // Rebuild the tree only when what the rows show has changed (Swift `lastRenderState`), so an
@@ -557,16 +565,24 @@ export function SidebarOutlineViewController({
     activeWorkspaceId,
     now,
     order,
+    filter,
   );
   const [tree, setTree] = useState<TreeCache>(() => ({
     renderState,
-    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order),
+    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order, filter),
   }));
   let nodes = tree.nodes;
   if (!structurallyEqual(tree.renderState, renderState)) {
-    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order);
+    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order, filter);
     setTree({ renderState, nodes });
   }
+  // While the location filter hides rows, the tree is not the whole tree: their closed state is
+  // kept rather than pruned.
+  const isFiltered =
+    resolvedLocationFilter(
+      filter,
+      machines.filter((machine) => machine.isLocal !== true).map((machine) => machine.id),
+    ).kind !== 'all';
 
   const closedRowKeys = useStore(expansionStore, (state) => state.closedRowKeys);
   const rows = visibleRows(nodes, closedRowKeys);
@@ -622,10 +638,10 @@ export function SidebarOutlineViewController({
   useEffect(() => {
     // Rows the machine-first tree saved closed stay closed under their new keys.
     expansionStore.getState().migrate(migrationRows(nodes));
-    if (!isSettled(nodes) || !computersSettled) return;
+    if (!isSettled(nodes) || !computersSettled || isFiltered) return;
     const store = expansionStore.getState();
     store.record(sidebarExpansion(nodes, store.closedRowKeys).closed);
-  }, [nodes, computersSettled, expansionStore]);
+  }, [nodes, computersSettled, expansionStore, isFiltered]);
 
   // A row inside a closed row has no row of its own yet, so its ancestors are opened first.
   useEffect(() => {

@@ -11,6 +11,8 @@ import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
 import { LOCAL_COMPUTER_NAME } from '../../model/sidebarOutline.ts';
 import { sidebarMachines } from '../../model/meshMachines.ts';
+import { filteredGroups, resolvedLocationFilter } from '../../model/projectGroup.ts';
+import { useSidebarLocationFilterStore } from '../../state/sidebarLocationFilterStore.ts';
 import { meshActionGate } from '../../model/meshGrants.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
 import type { WorkspaceRegistryState } from '../../state/workspaceRegistry.ts';
@@ -54,6 +56,7 @@ export function SidebarOutlineView({
   const machines = useStore(app.store, (state) => state.machines);
   const order = useStore(app.store, (state) => state.projectGroupOrder);
   const localHealth = useStore(app.store, (state) => state.localDaemonHealth);
+  const filter = useSidebarLocationFilterStore((state) => state.filter);
   // Any project's own state (agents, worktrees) or a layout error changing re-renders the rows.
   useStore(app.store, (state) => state.projectRevision);
   const registryStore = app.registry?.store ?? NO_REGISTRY;
@@ -96,8 +99,15 @@ export function SidebarOutlineView({
       },
       isPointGuardFolder: (root) => app.isPointGuardFolder(root),
       openAtTargets: (group) => app.openAtTargets(group),
-      // Move Up/Down steps among the projects.
-      projectGroupIds: () => app.projectGroups.map((group) => group.id),
+      // Move Up/Down steps among the projects the location filter shows.
+      projectGroupIds: () =>
+        filteredGroups(
+          app.projectGroups,
+          resolvedLocationFilter(
+            filter,
+            sidebarMachines(machines).map((machine) => machine.machine.id),
+          ),
+        ).map((group) => group.id),
       meshActionGate: (machineId, action, projectKey) => {
         const machine = machines.find((candidate) => candidate.machine.id === machineId);
         if (machine?.machine.kind !== 'mesh') return null;
@@ -116,7 +126,7 @@ export function SidebarOutlineView({
         return state === null ? [] : (machine?.unsavedFileNamesIn?.(state) ?? []);
       },
     }),
-    [app, machines, grants],
+    [app, machines, filter, grants],
   );
 
   return (
@@ -128,6 +138,7 @@ export function SidebarOutlineView({
       selection={selection}
       menuContext={menuContext}
       order={order}
+      filter={filter}
       {...(expansionStore === undefined ? {} : { expansionStore })}
       {...callbacks}
     />

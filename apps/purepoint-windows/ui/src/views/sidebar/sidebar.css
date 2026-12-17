@@ -179,31 +179,6 @@
   color: var(--pp-sidebar-success);
 }
 
-.sidebar-machine-badge {
-  position: absolute;
-  right: -3px;
-  bottom: -1px;
-  box-sizing: content-box;
-  width: 5px;
-  height: 5px;
-  border: 1px solid var(--pp-sidebar-background);
-  border-radius: 50%;
-  background: var(--pp-sidebar-icon);
-}
-
-.sidebar-machine-badge[data-color='green'] {
-  background: var(--sidebar-green);
-}
-.sidebar-machine-badge[data-color='red'] {
-  background: var(--sidebar-red);
-}
-.sidebar-machine-badge[data-color='orange'] {
-  background: var(--sidebar-orange);
-}
-.sidebar-machine-badge[data-color='yellow'] {
-  background: var(--sidebar-yellow);
-}
-
 .sidebar-disclosure,
 .sidebar-add-button {
   display: grid;
@@ -268,19 +243,11 @@
   }
 }
 
-.sidebar-row-name,
-.sidebar-note[data-machine-status='true'] {
+.sidebar-row-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.sidebar-row-name {
   margin-inline-end: auto;
-}
-
-.sidebar-row[data-kind='sectionHeader'] .sidebar-row-name {
-  color: var(--pp-sidebar-secondary-text);
 }
 
 .sidebar-row-name[data-medium='true'] {
@@ -295,10 +262,6 @@
   color: var(--pp-sidebar-secondary-text);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-}
-
-.sidebar-note[data-machine-status='true'] {
-  flex: 0 1 auto;
 }
 
 .sidebar-note[data-tone='accent'] {
@@ -570,12 +533,6 @@
     outline: 1px solid ButtonText;
     outline-offset: -1px;
   }
-
-  .sidebar-machine-badge[data-color] {
-    forced-color-adjust: none;
-    background: CanvasText;
-    border-color: Canvas;
-  }
 }
 
 /* Confirmation (Swift NSAlert sheet). */
@@ -837,4 +794,26 @@
 /* An unreachable computer's rows stay, greyed, with their last-known state. */
 .sidebar-row[data-dimmed='true'] > * {
   opacity: 0.5;
+}
+
+.sidebar-location-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 8px 2px;
+  padding: 0 6px;
+  height: 22px;
+  border-radius: 5px;
+  color: var(--pp-sidebar-secondary-text);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sidebar-location-filter select {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
 }

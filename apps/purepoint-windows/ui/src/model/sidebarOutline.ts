@@ -27,19 +27,23 @@ import {
 } from './sidebarItem.ts';
 import { divergenceNote, divergenceSummary, sharedBranches } from './checkoutDivergence.ts';
 import {
+  ALL_LOCATIONS,
   type CheckoutHealth,
   type CheckoutLocation,
   type ExpansionMigrationRow,
   type ProjectCheckout,
   type ProjectGroup,
   type ProjectIdentity,
+  type SidebarLocationFilter,
   branchTitle,
+  filteredGroups,
   groupPrimary,
   groupProjects,
   isReachable,
   localLocation,
   locationBadge,
   machineLocation,
+  resolvedLocationFilter,
   unreachableReason,
 } from './projectGroup.ts';
 
@@ -101,8 +105,9 @@ export interface SidebarRenderState {
   readonly activeWorkspaceId: string | null;
   readonly projects: readonly ProjectRenderState[];
   readonly machines: readonly MachineRenderState[];
-  /** Project order by project ID, which reshapes the tree. */
+  /** Project order by project ID, and the location filter: both reshape the tree. */
   readonly order: readonly string[];
+  readonly filter: SidebarLocationFilter;
 }
 
 function projectRenderState(
@@ -147,12 +152,14 @@ export function makeSidebarRenderState(
   activeWorkspaceId: string | null,
   now = Date.now(),
   order: readonly string[] = [],
+  filter: SidebarLocationFilter = ALL_LOCATIONS,
 ): SidebarRenderState {
   const render = (project: ProjectSnapshot) =>
     projectRenderState(project, workspacesByProject[project.projectId] ?? [], now);
   return {
     activeWorkspaceId,
     order,
+    filter,
     projects: projects.map(render),
     machines: machines.map((machine) => ({
       id: machine.id,
@@ -316,10 +323,13 @@ export function buildSidebarTree(
   workspacesByProject: WorkspacesByProject,
   now = Date.now(),
   order: readonly string[] = [],
+  filter: SidebarLocationFilter = ALL_LOCATIONS,
 ): SidebarNode[] {
-  const groups = sidebarProjectGroups(projects, machines, order);
-  const nodes = groups.map((group) => projectGroupNode(group, workspacesByProject, now));
-  if (groups.length === 0) {
+  const allGroups = sidebarProjectGroups(projects, machines, order);
+  const remoteIds = machines.filter((machine) => machine.isLocal !== true).map((m) => m.id);
+  const shown = filteredGroups(allGroups, resolvedLocationFilter(filter, remoteIds));
+  const nodes = shown.map((group) => projectGroupNode(group, workspacesByProject, now));
+  if (allGroups.length === 0) {
     nodes.push({
       kind: 'addProjectPrompt',
       id: 'add-project',

@@ -181,7 +181,8 @@ export function performSidebarMenuAction(
     }
     case 'moveProjectUp':
     case 'moveProjectDown': {
-      // Projects move whole, by project ID; this client keeps the order (D-H18).
+      // Projects move whole, by project ID, among the ones the location filter shows; this client
+      // keeps the order (D-H18).
       const shown = menuContext?.projectGroupIds?.() ?? [];
       if (!shown.includes(action.groupId)) return;
       callbacks.onStepProjectGroup?.(

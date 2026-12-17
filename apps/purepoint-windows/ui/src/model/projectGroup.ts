@@ -8,7 +8,7 @@
 
 import type { ProjectGitIdentity } from '../protocol';
 import { type UpstreamStatus, upstreamFromWire } from './checkoutDivergence.ts';
-import { lastPathComponent } from './projectKey.ts';
+import { isMachineId, lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
 
 // MARK: - Identity
@@ -274,6 +274,65 @@ function machineHealth(machine: MachineSnapshot): CheckoutHealth {
   }
 }
 
+// MARK: - Location filter
+
+/** The sidebar header's location filter (D-H18): every location, this computer, or one other. */
+export type SidebarLocationFilter =
+  | { readonly kind: 'all' }
+  | { readonly kind: 'local' }
+  | { readonly kind: 'machine'; readonly id: string };
+
+export const ALL_LOCATIONS: SidebarLocationFilter = { kind: 'all' };
+
+/** A saved or chosen filter: an SSH machine's UUID or a mesh computer's member ID (C41). */
+export function parseLocationFilter(raw: string | null | undefined): SidebarLocationFilter {
+  if (raw === 'local') return { kind: 'local' };
+  if (raw != null && isMachineId(raw)) return { kind: 'machine', id: raw.toLowerCase() };
+  return ALL_LOCATIONS;
+}
+
+export function locationFilterRaw(filter: SidebarLocationFilter): string {
+  switch (filter.kind) {
+    case 'all':
+      return 'all';
+    case 'local':
+      return 'local';
+    case 'machine':
+      return filter.id.toLowerCase();
+  }
+}
+
+export function filterIncludes(filter: SidebarLocationFilter, location: CheckoutLocation): boolean {
+  switch (filter.kind) {
+    case 'all':
+      return true;
+    case 'local':
+      return isLocalLocation(location);
+    case 'machine':
+      return location.machineId?.toLowerCase() === filter.id.toLowerCase();
+  }
+}
+
+/**
+ * The filter as it applies to the computers that exist: one naming a computer that was removed
+ * shows everything rather than an empty tree.
+ */
+export function resolvedLocationFilter(
+  filter: SidebarLocationFilter,
+  machineIds: readonly string[],
+): SidebarLocationFilter {
+  // With no other computer there is only one location: the menu is hidden, so a stored Local
+  // filter must not keep narrowing the tree (or stop its open/closed state being saved).
+  if (machineIds.length === 0) return ALL_LOCATIONS;
+  if (
+    filter.kind === 'machine' &&
+    !machineIds.some((id) => id.toLowerCase() === filter.id.toLowerCase())
+  ) {
+    return ALL_LOCATIONS;
+  }
+  return filter;
+}
+
 // MARK: - Groups
 
 /** One checkout of a project: a registered root on one computer, with its worktrees. */
@@ -386,6 +445,18 @@ export function sortedGroups(
     .map((group, offset) => ({ group, offset, place: place(group) }))
     .sort((a, b) => (a.place !== b.place ? a.place - b.place : a.offset - b.offset))
     .map(({ group }) => group);
+}
+
+/** The groups a location filter keeps, each with only its checkouts at that location. */
+export function filteredGroups(
+  groups: readonly ProjectGroup[],
+  filter: SidebarLocationFilter,
+): ProjectGroup[] {
+  if (filter.kind === 'all') return [...groups];
+  return groups.flatMap((group) => {
+    const kept = group.checkouts.filter((checkout) => filterIncludes(filter, checkout.location));
+    return kept.length === 0 ? [] : [{ ...group, checkouts: kept }];
+  });
 }
 
 // MARK: - Order
