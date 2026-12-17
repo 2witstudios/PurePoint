@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A machine's Connection Log (MACH-018): its last 50 drops and failed attempts, newest first,
 /// each with its cause, ssh's message and how long the machine took to recover. Opened from
-/// the machine's sidebar menu on both platforms; it follows the log as it changes.
+/// its row in Settings › Devices on both platforms; it follows the log as it changes.
 struct MachineConnectionLogView: View {
     let machine: MachineState
     /// Set by the presenting controller, which dismisses the sheet.

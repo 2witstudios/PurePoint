@@ -47,12 +47,10 @@ enum SidebarKeyNavigation {
     }
 }
 
-/// The sidebar outline, with Return acting on a selected machine row: the iOS twin of the
+/// The sidebar outline: the iOS twin of the
 /// Mac's `NSOutlineView` subclass. It takes the keyboard itself, as the Mac outline does when
 /// it is first responder, so arrow keys move the selection rather than the focus system.
 final class SidebarKeyOutlineView: UICollectionView {
-    /// Return pressed; true if handled.
-    var onReturn: (() -> Bool)?
     /// An arrow key pressed; true if handled.
     var onArrowKey: ((SidebarKeyNavigation.Key) -> Bool)?
     /// Called once this view has joined a window, so a focus request made before that can land.
@@ -93,11 +91,10 @@ final class SidebarKeyOutlineView: UICollectionView {
         }
     }
 
-    /// Plain keys only: a modified arrow or Return belongs to the app's key commands.
+    /// Plain keys only: a modified arrow belongs to the app's key commands.
     func handle(_ key: UIKey) -> Bool {
         guard key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty else { return false }
         switch key.keyCode {
-        case .keyboardReturnOrEnter, .keypadEnter: return onReturn?() == true
         case .keyboardUpArrow: return onArrowKey?(.up) == true
         case .keyboardDownArrow: return onArrowKey?(.down) == true
         case .keyboardLeftArrow: return onArrowKey?(.left) == true

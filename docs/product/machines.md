@@ -258,9 +258,9 @@ Findings name the exact change: `MaxStartups` below 30 → `MaxStartups 30:<rate
 - **Mux relay outlives its client**: a client that vanished without closing stdin (a killed `ssh.exe` whose sshd has not noticed yet) leaves the relay with no input; the 60 s input timeout ends it and its daemon connections.
 - **Slow or stalled links**: every remote file and git call runs off Swift's shared concurrency pool (a dedicated queue per git service and for host I/O), so a degraded machine cannot stall local projects.
 
-## Home sessions and the Computers section
+## Home sessions
 
-The desktop sidebar is project-first ([desktop-app.md](desktop-app.md) APP-020): machines are not a level of the project tree but a location badge on each checkout and a location filter. Below the projects, the Computers section starts with the current computer and then lists connected or saved SSH machines by name, each with its connection state and its account's Home sessions. A machine's **+** and the New shortcut in that machine context open the same terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
+The desktop sidebar is project-first ([desktop-app.md](desktop-app.md) APP-020): machines are not a level of the project tree, and it has no Computers section (MESH-ONE). Running Home sessions sit in the sidebar's **Home** group after the projects, whose **+** opens this computer's launcher. Each computer's row in Settings › Devices (this computer, SSH machines, mesh computers) has **Home**, which opens that computer's newest Home session, else the terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
 
 **Add Project…** in the machine launcher asks for a folder on that machine. An existing repository keeps its current history. A newly initialized Git repository gets an empty first commit so its first worktree can open without automatically staging files from the chosen folder. The registered folder appears as a checkout under its project (or as a new project) after Git and PurePoint initialization succeed.
 

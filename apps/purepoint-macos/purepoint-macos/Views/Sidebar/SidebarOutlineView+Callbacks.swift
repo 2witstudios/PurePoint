@@ -126,12 +126,6 @@ extension SidebarOutlineView {
             }
         }
 
-        vc.onRemoveMachine = { [viewCache] machine in
-            for project in machine.projects {
-                for agent in project.allAgents { viewCache.remove(agentId: agent.id) }
-            }
-            appState.removeMachine(machine)
-        }
 
     }
 }

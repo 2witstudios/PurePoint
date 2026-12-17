@@ -13,16 +13,13 @@ extension SidebarOutlineViewController {
         case .worktree, .workspace:
             guard let project = owningProject(for: node) else { return }
             onShowCommandPalette?(project, SidebarTree.selection(for: node), false)
-        case .localMachine, .addProjectPrompt:
-            // The launcher at this computer's Home, whose Add Project… registers a folder here.
+        case .addProjectPrompt, .homeGroup:
+            // The launcher at this computer's Home, which starts a Home session; its Add
+            // Project… registers a folder here.
             #if os(macOS)
             onShowMachinePalette?(nil)
             #endif
-        case .machine(let machine):
-            #if os(macOS)
-            if machine.state.isDaemonRunning { onShowMachinePalette?(machine) }
-            #endif
-        case .sectionHeader, .projectGroup:
+        case .projectGroup:
             break
         }
     }
@@ -30,26 +27,12 @@ extension SidebarOutlineViewController {
     /// Runs a menu action chosen on a row.
     func perform(_ action: SidebarMenuAction, on node: SidebarNode) {
         switch (action, node.kind) {
-        case (.connectMachine, .machine(let machine)):
-            machine.connect()
-        case (.connectMachine, _):
-            // From a disconnected computer's checkout, agent or terminal row.
+        case (.connectMachine, _), (.showConnectionLog, _):
+            // From an unreachable computer's checkout, agent or terminal row.
             guard let id = node.location?.machineId,
                 let machine = node.owner?.appState?.machines.first(where: { $0.machine.id == id })
             else { return }
-            machine.connect()
-        case (.disconnectMachine, .machine(let machine)):
-            confirmDisconnect(machine)
-        case (.startDaemon, .machine(let machine)):
-            machine.startDaemon()
-        case (.showHiddenProjects, .machine(let machine)):
-            machine.showHiddenProjects()
-        case (.dismissMachineError, .machine(let machine)):
-            machine.actionError = nil
-        case (.showConnectionLog, .machine(let machine)):
-            showConnectionLog(machine)
-        case (.removeMachine, .machine(let machine)):
-            confirmRemove(machine)
+            if action == .connectMachine { machine.connect() } else { showConnectionLog(machine) }
         case (.renameWorkspace, .workspace):
             beginRename(node)
         case (.killWorkspace, .workspace(let workspace)):
@@ -92,23 +75,6 @@ extension SidebarOutlineViewController {
             appState.moveProjectGroup(group.id, step: action == .moveProjectUp ? -1 : 1, among: shown)
         default:
             break
-        }
-    }
-
-    /// Return on a machine row connects or disconnects it.
-    func toggleConnection(of machine: MachineState) {
-        if machine.isConnectedOrConnecting { confirmDisconnect(machine) } else { machine.connect() }
-    }
-
-    /// Nothing is discarded any more (checkouts and their tabs stay, greyed), so a disconnect
-    /// needs no confirmation.
-    func confirmDisconnect(_ machine: MachineState) {
-        machine.disconnect(remember: true)
-    }
-
-    func confirmRemove(_ machine: MachineState) {
-        showConfirmation(.removeMachine(machine)) {
-            self.onRemoveMachine?(machine)
         }
     }
 

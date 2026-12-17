@@ -398,7 +398,7 @@ struct SidebarOutlineViewControllerTests {
                 endpoint: .machine(UUID()), host: UnavailableProjectHost())
             project.worktrees = [makeSidebarWorktree("wt-0")]
             let rows = SidebarNode.checkoutNodes(project, workspaces: [])
-            return SidebarNode(kind: .sectionHeader("rows"), rowKey: "scope", children: [rows.main] + rows.worktrees)
+            return SidebarNode(kind: .addProjectPrompt, rowKey: "scope", children: [rows.main] + rows.worktrees)
         }
         let first = checkout()
         let second = checkout()
@@ -441,7 +441,8 @@ extension SidebarOutlineViewControllerTests {
         let projectCell = try cell(projectNode)
         let worktreeCell = try cell(worktreeNode)
         #expect(projectCell.accessibilityLabel()?.contains("Needs you") == false)
-        #expect(worktreeCell.accessibilityLabel()?.contains("Lab") == true)
+        // Its branch is on one computer only, so the row doesn't name it (MESH-ONE).
+        #expect(worktreeCell.accessibilityLabel()?.contains("Lab") == false)
         #expect(NSAccessibility.unignoredChildren(from: [projectCell]).first as? NSView === projectCell)
         #expect(projectCell.accessibilityCustomActions()?.map(\.name) == ["Collapse"])
         #expect(worktreeCell.accessibilityCustomActions()?.map(\.name) == ["Collapse", "Add"])

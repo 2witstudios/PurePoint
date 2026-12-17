@@ -170,9 +170,7 @@ struct PhonePushSection: View {
                     Toggle("Errors", isOn: $error)
                     Toggle("Show previews", isOn: $previews)
                 }.disabled(!enabled)
-            } header: { Text("Notifications") } footer: {
-                Text("The computer you open pushes these while PurePoint is closed. Previews are encrypted on the computer for this iPhone; the relay and Apple see only that an agent needs you.")
-            }
+            } header: { Text("Notifications") }
             .listRowBackground(Theme.surface)
             .onChange(of: [enabled, question, permission, finished, error, previews]) { _, _ in PhonePush.shared.refresh() }
         }

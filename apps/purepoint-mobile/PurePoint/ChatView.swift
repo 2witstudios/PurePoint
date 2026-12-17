@@ -19,6 +19,10 @@ struct ChatView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [MobileRoute] = []
     @State private var showConnection = false
+    /// The computer whose Home Devices asked to open: its launch sheet opens once Devices has
+    /// closed (MESH-ONE).
+    @State private var pendingHome: AgentMachine?
+    @State private var homeLaunch: AgentMachine?
     @State private var showPhotos = false
     @State private var showFiles = false
     @State private var dialogSelection = 0
@@ -43,10 +47,8 @@ struct ChatView: View {
                     showConnection = true
                 },
                 showsPointGuard: model.demo || model.served,
-                header: model.demo ? nil : AnyView(MeshSessionHeader(connection: mesh.connection, openDevices: {
-                    mesh.agentControl.cancelPendingAgentRestore()
-                    showConnection = true
-                })))
+                connectionNotice: model.demo ? nil : AnyView(MeshConnectionNotice(connection: mesh.connection)),
+                homeLaunch: $homeLaunch)
             .navigationDestination(for: MobileRoute.self) { route in
                 switch route {
                 case .pointGuard:
@@ -62,7 +64,11 @@ struct ChatView: View {
             }
         }
         .tint(Theme.accentText)
-        .sheet(isPresented: $showConnection, onDismiss: presentPendingDialog) { ConnectionView(mesh: mesh) }
+        .sheet(isPresented: $showConnection, onDismiss: {
+            if let machine = pendingHome { pendingHome = nil; homeLaunch = machine } else { presentPendingDialog() }
+        }) {
+            ConnectionView(mesh: mesh, openHome: { machine in pendingHome = machine; showConnection = false })
+        }
         .sheet(item: dialogBinding) { dialog in ExtensionDialogView(model: model, dialog: dialog, selection: dialogSelection) }
         .sheet(item: $actions.review, onDismiss: presentPendingDialog) { launch in LaunchStatusSheet(model: mesh.agentControl, actions: actions, launch: launch) }
         .onChange(of: model.snapshot?.dialogs.first?.id) { _, _ in

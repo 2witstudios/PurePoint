@@ -162,20 +162,12 @@ struct SidebarOutlineViewControllerIOSTests {
         }
     }
 
-    @Test func givenMachinesShouldShowTheComputersSectionAndMachineRows() throws {
+    @Test func givenMachinesShouldShowNoComputersSection() throws {
         let (controller, _) = try makeController()
         let machine = MachineState(machine: Machine(name: "studio", sshHost: "me@studio"), appState: nil, registry: nil)
         controller.rebuildNodes(projects: [], machines: [machine])
 
-        #expect(visibleIds(controller) == [
-            SidebarNode.rowKey("prompt", "add-project"), SidebarNode.rowKey("section", "COMPUTERS"),
-            SidebarNode.machineKey(machine.id),
-        ])
-        let header = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 1, section: 0)))
-        #expect(header.accessibilityLabel == "Computers")
-        let row = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 2, section: 0)))
-        #expect(row.accessibilityLabel?.hasPrefix("studio (me@studio): ") == true)
-        #expect(row.accessibilityCustomActions?.map(\.name) == ["Connect", "Connection Log", "Remove Machine"])
+        #expect(visibleIds(controller) == [SidebarNode.rowKey("prompt", "add-project")])
     }
 
     @Test func givenARowTheUserClosedShouldStayClosedWhenAnUnrelatedRefreshRebuildsTheTree() throws {
@@ -316,24 +308,13 @@ struct SidebarOutlineViewControllerIOSTests {
         #expect(controller.handleArrowKey(.left))
         #expect(reported.last == .projectGroup(project.groupKey, checkout: project.projectId))
 
-        // Down passes the main checkout and the worktree, then skips the COMPUTERS title to
-        // reach the machine row.
+        // Down passes the main checkout to the worktree, the last row: there is no Computers
+        // section below it.
         #expect(controller.handleArrowKey(.down))
         #expect(controller.handleArrowKey(.down))
         #expect(reported.last == .worktree("0", projectId: project.projectId))
         #expect(controller.handleArrowKey(.down))
-        let selected = try #require(controller.outlineView.indexPathsForSelectedItems?.first)
-        #expect(visibleIds(controller)[selected.item] == SidebarNode.machineKey(machine.id))
-        // The machine selection identifies the launcher’s destination.
-        #expect(reported.last == .environment(machine.id))
-    }
-
-    @Test func givenReturnOnARowThatIsNotAMachineShouldLeaveTheKeyUnhandled() throws {
-        let (controller, _) = try makeController()
-        let project = makeProject(root: "/tmp/ios-return-\(UUID().uuidString)", worktreeCount: 0)
-        controller.rebuildNodes(projects: [project])
-        controller.selectNode(for: .projectGroup(project.groupKey, checkout: project.projectId))
-        #expect(!controller.toggleSelectedMachineConnection())
+        #expect(reported.last == .worktree("0", projectId: project.projectId))
     }
 
     @Test func givenScrolledSidebarShouldPreserveScrollPositionAcrossARebuild() throws {

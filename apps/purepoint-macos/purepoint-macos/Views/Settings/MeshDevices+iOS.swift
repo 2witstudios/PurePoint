@@ -6,7 +6,7 @@ import UIKit
 import VisionKit
 
 // The iPad's mesh (C45, C46; MESH-PHONE): joining from Add computer, the membership in Settings ›
-// Devices with its key mode, and each mesh computer's agents and terminals over this iPad's own
+// Devices, and each mesh computer's agents and terminals over this iPad's own
 // `pu-device/1` session, on the same `DeviceMesh` and agent screens as the iPhone.
 
 /// Settings › Devices' mesh box on the iPad.
@@ -30,7 +30,6 @@ struct MeshDevicesBox: View {
                         Spacer()
                         Button("Open mesh…") { showMesh = true }.accessibilityIdentifier("mesh-open")
                     }
-                    MeshKeyModeRow(mode: current.keyMode)
                     Text("\(current.computers.count) computer\(current.computers.count == 1 ? "" : "s") · fingerprint \(current.fingerprint)")
                         .font(.caption.monospaced()).foregroundStyle(.secondary)
                 } else if membership.isJoining || membership.phase != .idle {
@@ -42,7 +41,6 @@ struct MeshDevicesBox: View {
                 } else {
                     Text("Not in a mesh. To join one, choose Add computer › Join a mesh and scan the code a mesh computer shows under Add a phone or tablet.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    MeshKeyModeRow(mode: membership.keyMode)
                 }
                 if let error = membership.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             }
@@ -208,7 +206,6 @@ struct MeshInviteEntry: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("On a computer in the mesh, open Settings › Devices and choose Add a phone or tablet, then scan its code. This iPad joins with its own key, once an admin approves it.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            MeshKeyModeRow(mode: membership.keyMode)
             if membership.membership != nil {
                 Text("This iPad is already in a mesh. Leave it in Settings › Devices to join another.").foregroundStyle(.secondary)
             } else {

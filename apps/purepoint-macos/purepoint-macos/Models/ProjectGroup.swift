@@ -133,16 +133,13 @@ nonisolated struct CheckoutLocation: Hashable, Sendable {
 
     /// Nil for this computer.
     let machineId: UUID?
-    /// The computer's name; for this computer, its own name (the badge still says "Local").
+    /// The computer's name; for this computer, its own name.
     let name: String
     var health: Health = .online
 
     static func local(name: String) -> CheckoutLocation { CheckoutLocation(machineId: nil, name: name) }
 
     var isLocal: Bool { machineId == nil }
-
-    /// The trailing badge: `Local` here, the computer's name elsewhere.
-    var badge: String { isLocal ? "Local" : name }
 
     var isReachable: Bool { health == .online }
 
@@ -286,6 +283,21 @@ struct ProjectGroup {
         let held = Set(checkouts.map(\.location.machineId))
         return computers.filter { $0.isReachable && !held.contains($0.machineId) }
             .sorted(by: CheckoutLocation.precedes)
+    }
+
+    /// The branches checked out on two or more computers, main checkouts and worktrees alike:
+    /// only their rows name the computer, so the two can be told apart (MESH-ONE). Mirrors the
+    /// phone's `PhoneProjectGroup.branchesOnSeveralComputers`.
+    var branchesOnSeveralComputers: Set<String> {
+        var computers: [String: Set<UUID?>] = [:]
+        for checkout in checkouts {
+            let branches = [checkout.project.identity?.currentBranch].compactMap { $0 }
+                + checkout.project.worktrees.map(\.branch)
+            for branch in branches where !branch.isEmpty {
+                computers[branch, default: []].insert(checkout.location.machineId)
+            }
+        }
+        return Set(computers.filter { $0.value.count > 1 }.keys)
     }
 
     /// The keys this project's rows and order were saved under before projects had IDs.

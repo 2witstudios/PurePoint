@@ -33,6 +33,6 @@ final class MeshJoinScanTests: XCTestCase {
         XCTAssertTrue(app.textFields["mesh-join-name"].waitForExistence(timeout: 10), "the join sheet shows the name to join as")
         let computer = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'studio'")).firstMatch
         XCTAssertTrue(computer.exists, "for the inviting computer")
-        XCTAssertTrue(app.descendants(matching: .any)["mesh-key-mode"].exists, "with the key mode")
+        XCTAssertFalse(app.descendants(matching: .any)["mesh-key-mode"].exists, "and no key mode")
     }
 }

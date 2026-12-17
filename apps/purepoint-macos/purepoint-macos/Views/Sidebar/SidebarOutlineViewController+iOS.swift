@@ -46,9 +46,6 @@ class SidebarOutlineViewController: UIViewController {
     /// Callback for hiding a remote project on this device only.
     var onHideProject: ((ProjectState) -> Void)?
 
-    /// Callback for forgetting a machine (its forward closes; nothing on it changes).
-    var onRemoveMachine: ((MachineState) -> Void)?
-
     /// Canonical workspaces per project root. The sidebar renders these and nothing else —
     /// there is no agent list to filter, so a pane cannot leak out as its own row.
     var workspacesByProject: [String: [Workspace]] = [:]
@@ -79,6 +76,9 @@ class SidebarOutlineViewController: UIViewController {
     )?
     /// While the location filter hides rows, their closed state is kept rather than pruned.
     var isFiltered = false
+    /// Whether every computer has answered its inventory. Until one has, its rows are missing
+    /// from the tree, so their closed state is kept rather than pruned.
+    var machinesSettled = true
 
     init(expansionStore: SidebarExpansionStore) {
         self.expansionStore = expansionStore
@@ -114,7 +114,6 @@ class SidebarOutlineViewController: UIViewController {
         outlineView.allowsFocus = false
         outlineView.dragInteractionEnabled = false
         outlineView.alwaysBounceVertical = true
-        outlineView.onReturn = { [weak self] in self?.toggleSelectedMachineConnection() ?? false }
         outlineView.onArrowKey = { [weak self] key in self?.handleArrowKey(key) ?? false }
         outlineView.onFirstResponderChanged = { [weak self] in self?.updateEmphasis() }
 
@@ -136,9 +135,8 @@ class SidebarOutlineViewController: UIViewController {
 
     // MARK: - Data Rebuild
 
-    /// Rebuild the node tree: one row per project (by project ID) with its checkouts, then the
-    /// Computers section (D-H18). The iPad has no local checkout, so every badge names a
-    /// computer (D-H12).
+    /// Rebuild the node tree: one row per project (by project ID) with its checkouts (D-H18).
+    /// The iPad has no local checkout, so a badge always names a computer (D-H12).
     func rebuildNodes(
         projects: [ProjectState], machines: [MachineState] = [], order: [String] = [],
         filter: SidebarLocationFilter = .all
@@ -156,6 +154,7 @@ class SidebarOutlineViewController: UIViewController {
         guard nextRenderState != lastRenderState else { return }
         lastRenderState = nextRenderState
         isFiltered = filter.resolved(machineIds: machines.map(\.machine.id)) != .all
+        machinesSettled = machines.allSatisfy(\.reportsCompleteProjects)
 
         let nextNodes = SidebarTree.build(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject, order: order,
@@ -220,8 +219,9 @@ class SidebarOutlineViewController: UIViewController {
     /// empty row before then has simply not answered yet. See `SidebarTree.isSettled(_:)`.
     private func restoreExpansionState() {
         let expansion = SidebarTree.expansion(projectNodes, closedRowKeys: expansionStore.closedRowKeys)
-        // A filtered tree is not the whole tree: the hidden rows keep their closed state.
-        guard SidebarTree.isSettled(projectNodes), !isFiltered else { return }
+        // A filtered tree is not the whole tree, and a computer yet to answer has rows still to
+        // come: the rows not shown keep their closed state.
+        guard SidebarTree.isSettled(projectNodes), machinesSettled, !isFiltered else { return }
         expansionStore.record(expansion.closed)
     }
 
@@ -389,15 +389,6 @@ class SidebarOutlineViewController: UIViewController {
         outlineView.scrollRectToVisible(frame, animated: false)
     }
 
-    /// Return on a selected machine row connects or disconnects it.
-    func toggleSelectedMachineConnection() -> Bool {
-        guard let indexPath = selectedIndexPath, let node = node(at: indexPath),
-            case .machine(let machine) = node.kind
-        else { return false }
-        toggleConnection(of: machine)
-        return true
-    }
-
     private func updateEmphasis() {
         let emphasized = outlineView.isFirstResponder
         for case let cell as SidebarRowCell in outlineView.visibleCells {
@@ -448,7 +439,6 @@ class SidebarOutlineViewController: UIViewController {
         let expanded = showsExpanded(key)
         cell.isEmphasized = outlineView.isFirstResponder
 
-        var machineColor: UIColor?
         var addButton: UIButton?
         var actions: [UIAccessibilityCustomAction] = []
         if node.canAdd {
@@ -457,10 +447,6 @@ class SidebarOutlineViewController: UIViewController {
                 showCommandPalette(for: node)
             }
             addButton = SidebarRowContent.inlineAddButton(action: action)
-        }
-        if case .machine(let machine) = node.kind {
-            machineColor = machine.state.sidebarStatusColor
-            actions = machineAccessibilityActions(machine, key: key)
         }
 
         cell.onToggleExpansion = { [weak self] in self?.toggleExpansion(key) }
@@ -493,7 +479,7 @@ class SidebarOutlineViewController: UIViewController {
         }
         cell.configure(
             row, key: key, level: section.contains(key) ? section.level(of: key) : 0,
-            canDisclose: node.hasDisclosure, expanded: expanded, machineColor: machineColor,
+            canDisclose: node.hasDisclosure, expanded: expanded,
             addButton: addButton, actions: actions, isWorkspace: node.workspaceState != nil, compact: compact)
     }
 

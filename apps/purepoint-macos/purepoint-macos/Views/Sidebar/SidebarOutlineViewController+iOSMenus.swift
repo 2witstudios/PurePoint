@@ -5,17 +5,6 @@ import UIKit
 // built from the shared `SidebarMenus` entries and run through the shared `perform(_:on:)`.
 
 extension SidebarOutlineViewController {
-    /// The machine's menu actions, reachable from VoiceOver's actions rotor.
-    func machineAccessibilityActions(_ machine: MachineState, key: String) -> [UIAccessibilityCustomAction] {
-        SidebarMenus.machineAccessibilityActions(machine).map { entry in
-            UIAccessibilityCustomAction(name: entry.name) { [weak self] _ in
-                guard let self, let node = self.nodesByKey[key] else { return false }
-                self.perform(entry.action, on: node)
-                return true
-            }
-        }
-    }
-
     // MARK: - Menus
 
     /// A menu from the shared entries; each separator starts a new inline group, which UIKit

@@ -1,49 +1,23 @@
 import SwiftUI
 
-// The iPhone's mesh (C45, C47): the open computer's session above its Point Guard and agents, and
-// Devices' membership, computers and join.
+// The iPhone's mesh (C45, C47): connection problems on Home, and Devices' membership, computers
+// and join.
 
-/// The session's computer, state, route and key mode, and the policy notice when there is one.
-struct MeshSessionHeader: View {
+/// A connection problem on Home, through the notices: why the session failed, with Try again,
+/// and the policy notice when there is one. Nothing while the session is fine.
+struct MeshConnectionNotice: View {
     @ObservedObject var connection: MeshDeviceConnection
-    /// Opens Devices, where a computer is chosen.
-    let openDevices: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Button(action: openDevices) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "desktopcomputer").font(.body).foregroundStyle(Theme.muted).frame(width: 28).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(connection.computer?.name ?? "No computer open").font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                            HStack(spacing: 5) {
-                                StatusDot(color: MeshSessionCopy.tone(connection.status), size: 6)
-                                Text(MeshSessionCopy.status(connection)).lineLimit(2)
-                            }.font(.caption).foregroundStyle(Theme.muted)
-                        }
-                        Spacer()
-                    }.contentShape(Rectangle()).frame(minHeight: 44)
-                }.buttonStyle(.plain).accessibilityHint("Open Devices").accessibilityIdentifier("mesh-session-header")
-                if let mode = connection.membership.membership?.keyMode {
-                    Text("Key \(mode.code)")
-                        .font(.system(.caption, design: .monospaced).weight(.bold))
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6))
-                        .accessibilityLabel(mode.label)
-                        .accessibilityIdentifier("mesh-session-key-mode")
-                }
-            }
-            if case .failed = connection.status {
-                Button("Try again") { connection.retry() }.font(.subheadline.weight(.semibold)).padding(.leading, 38)
-            }
-            if let notice = connection.policyNotice {
-                MeshPolicyNoticeView(notice: notice)
-                    .padding(10).background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
-            }
-        }.padding(.horizontal, 4).padding(.top, 4)
+        if case let .failed(message) = connection.status {
+            NoticeBanner(text: message, systemImage: "wifi.slash", actionTitle: "Try again") { connection.retry() }
+                .padding(.horizontal, 4).padding(.top, 6)
+        }
+        if let notice = connection.policyNotice {
+            NoticeBanner(text: notice.message).padding(.horizontal, 4).padding(.top, 6)
+                .accessibilityIdentifier("mesh-policy-notice")
+        }
     }
-
 }
 
 /// How the device session reads on the iPhone's screens.
@@ -70,18 +44,24 @@ enum MeshSessionCopy {
 struct PhoneMeshSections: View {
     @ObservedObject var connection: MeshDeviceConnection
     @ObservedObject var membership: MeshMembershipModel
+    @ObservedObject var agents: AgentControlModel
     let showJoin: () -> Void
+    /// Opens the launch sheet in a computer's Home (MESH-ONE).
+    let openHome: (AgentMachine) -> Void
 
-    init(mesh: DeviceMesh, showJoin: @escaping () -> Void) {
+    init(mesh: DeviceMesh, showJoin: @escaping () -> Void, openHome: @escaping (AgentMachine) -> Void = { _ in }) {
         connection = mesh.connection
         membership = mesh.membership
+        agents = mesh.agentControl
         self.showJoin = showJoin
+        self.openHome = openHome
     }
 
     var body: some View {
         if let current = membership.membership {
             MeshMembershipSections(model: membership, membership: current, activeComputer: connection.computer?.id,
-                                   activeStatus: activeStatus, open: { connection.open($0) })
+                                   activeStatus: activeStatus, open: { connection.open($0) },
+                                   home: { computer in homeMachine(computer).map { machine in { openHome(machine) } } })
                 .listRowBackground(Theme.surface)
         } else if membership.isJoining || membership.phase != .idle {
             Section {
@@ -97,6 +77,13 @@ struct PhoneMeshSections: View {
         if let error = membership.error {
             Section { Text(error).foregroundStyle(Theme.danger).textSelection(.enabled) }.listRowBackground(Theme.surface)
         }
+    }
+
+    /// The open computer's machine with a Home it can launch in: Home needs the session.
+    private func homeMachine(_ computer: MeshComputer) -> AgentMachine? {
+        guard computer.id == connection.computer?.id, agents.connected, agents.canManage else { return nil }
+        let homes = agents.machines.filter { $0.online && $0.machineHome?.available == true }
+        return homes.first { $0.name == computer.name } ?? (homes.count == 1 ? homes.first : nil)
     }
 
     private var joinTitle: String {

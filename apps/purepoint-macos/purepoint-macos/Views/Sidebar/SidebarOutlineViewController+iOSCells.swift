@@ -93,7 +93,7 @@ final class SidebarRowCell: UICollectionViewCell {
 
     func configure(
         _ row: SidebarRowPresentation, key: String, level: Int, canDisclose: Bool, expanded: Bool,
-        machineColor: UIColor?, addButton: UIButton?, actions: [UIAccessibilityCustomAction], isWorkspace: Bool, compact: Bool = false
+        addButton: UIButton?, actions: [UIAccessibilityCustomAction], isWorkspace: Bool, compact: Bool = false
     ) {
         // A row being renamed keeps its editor during changes in selection or focus.
         guard !isRenaming else { return }
@@ -114,7 +114,7 @@ final class SidebarRowCell: UICollectionViewCell {
         disclosureButton.removeFromSuperview()
         chevron.removeFromSuperview()
         if let glyph = row.glyph {
-            stack.addArrangedSubview(makeSlot(glyph, machineColor: machineColor))
+            stack.addArrangedSubview(makeSlot(glyph))
         }
         let name = SidebarRowContent.label(
             row.title, font: .systemFont(ofSize: row.nameSize, weight: row.nameIsMedium ? .medium : .regular),
@@ -136,15 +136,11 @@ final class SidebarRowCell: UICollectionViewCell {
             stack.addArrangedSubview(SidebarRowContent.countIcon(count))
         }
         for note in compact ? [] : row.notes {
-            let label = SidebarRowContent.note(note)
-            if machineColor != nil && note.tone == .quiet {
-                label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            }
-            stack.addArrangedSubview(label)
+            stack.addArrangedSubview(SidebarRowContent.note(note))
         }
         if !compact && row.unreadCount > 0 { stack.addArrangedSubview(SidebarRowContent.badge(count: row.unreadCount)) }
         if !compact, let location = row.badge {
-            // Read as part of the row's label, which names the location.
+            // The same branch on two computers: read as part of the row's label, which names it.
             let icon = SidebarRowContent.icon(location.symbol, size: 9, color: Theme.sidebarIcon)
             let group = UIStackView(arrangedSubviews: [icon, SidebarRowContent.note(.init(text: location.text, tone: .quiet))])
             group.alignment = .center
@@ -167,7 +163,7 @@ final class SidebarRowCell: UICollectionViewCell {
         updateSelectionBackground()
     }
 
-    private func makeSlot(_ glyph: SidebarGlyph, machineColor: UIColor?) -> UIView {
+    private func makeSlot(_ glyph: SidebarGlyph) -> UIView {
         let slot = UIView()
         slot.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -175,24 +171,11 @@ final class SidebarRowCell: UICollectionViewCell {
             slot.heightAnchor.constraint(equalToConstant: PurePointTheme.sidebarRowHeight),
         ])
 
-        let showsKindWithDisclosure = canDisclose && (machineColor != nil || glyph == .project)
+        let showsKindWithDisclosure = canDisclose && glyph == .project
         if let symbol = glyph.symbol, !canDisclose || showsKindWithDisclosure {
             let icon = SidebarRowContent.icon(
                 symbol, size: showsKindWithDisclosure ? 10 : glyph.pointSize, color: glyph.tone.color)
             place(icon, in: slot, offset: showsKindWithDisclosure ? 3 : 0)
-            if let machineColor {
-                let badge = UIView()
-                badge.backgroundColor = machineColor
-                badge.layer.cornerRadius = 3
-                badge.translatesAutoresizingMaskIntoConstraints = false
-                slot.addSubview(badge)
-                NSLayoutConstraint.activate([
-                    badge.widthAnchor.constraint(equalToConstant: 6),
-                    badge.heightAnchor.constraint(equalToConstant: 6),
-                    badge.trailingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 2),
-                    badge.bottomAnchor.constraint(equalTo: icon.bottomAnchor, constant: 2),
-                ])
-            }
         } else if glyph == .working {
             let view = SidebarUIKitArcView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
             place(view, in: slot)

@@ -5,21 +5,6 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Machine status
-
-extension MachineConnectionState {
-    /// The machine row's status dot.
-    var sidebarStatusColor: NSColor {
-        switch self {
-        case .connected(.running): .systemGreen
-        case .connected(.stopped): .systemOrange
-        case .connected(.incompatible): .systemRed
-        case .connecting, .waitingForNetwork: .systemYellow
-        case .offline: .systemRed
-        case .disconnected: .tertiaryLabelColor
-        }
-    }
-}
 extension SidebarTone {
     var color: NSColor {
         switch self {

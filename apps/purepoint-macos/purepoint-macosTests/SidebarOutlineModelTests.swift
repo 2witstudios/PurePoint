@@ -41,19 +41,11 @@ struct SidebarOutlineModelTests {
 
     // MARK: - Tree
 
-    @Test func givenAMeshComputerShouldShowNoSSHHostInItsTooltip() {
-        #expect(SidebarNode.machineTooltip(name: "studio", sshHost: nil, status: "Can't reach studio")
-            == "studio: Can't reach studio")
-        #expect(SidebarNode.machineTooltip(name: "studio", sshHost: "", status: "Offline") == "studio: Offline")
-        #expect(SidebarNode.machineTooltip(name: "box", sshHost: "me@box", status: "Connected") == "box (me@box): Connected")
-    }
-
-    @Test func givenAMachineAndNoProjectsShouldShowAddProjectThenTheComputersSection() {
+    @Test func givenAMachineAndNoProjectsShouldShowOnlyAddProject() {
         let machine = MachineState(machine: Machine(name: "studio", sshHost: "me@studio"), appState: nil, registry: nil)
         let nodes = SidebarTree.build(projects: [], machines: [machine], workspacesByProject: [:])
 
-        #expect(nodes.map(\.id) == ["add-project", "section:COMPUTERS", "machine-node:" + machine.id.uuidString.lowercased()])
-        #expect(nodes[2].rowKey == SidebarNode.machineKey(machine.id))
+        #expect(nodes.map(\.id) == ["add-project"])
         #expect(!SidebarTree.isSelectable(nodes[0]))
     }
 
@@ -109,19 +101,47 @@ struct SidebarOutlineModelTests {
         #expect(SidebarTree.isSettled(nodes()))
     }
 
-    @Test func givenHomeSessionsShouldShowThemUnderThisComputerBelowTheProjects() {
+    @Test func givenHomeSessionsShouldShowThemInTheHomeGroupAfterTheProjects() throws {
         let home = makeProject(root: "/tmp/desktop-home-state", worktreeCount: 0)
         let project = makeProject(root: "/tmp/desktop-project", worktreeCount: 0)
         let workspace = Workspace.adopting(agentId: "home-terminal", container: .projectRoot)
         let nodes = SidebarTree.build(
             projects: [project], machines: [], workspacesByProject: [home.projectId: [workspace]],
             localName: "Mac Studio", localHome: home)
-        #expect(nodes.map(\.id) == [
-            SidebarNode.projectGroupID(project.groupKey), "section:COMPUTERS", SidebarNode.machineID(nil),
-        ])
-        #expect(nodes[2].children.map(\.id) == [workspace.id])
-        #expect(nodes[2].presentation(isExpanded: true).notes == [.init(text: "(this computer)", tone: .quiet)])
-        #expect(SidebarTree.selection(for: nodes[2]) == .environment(nil))
+        #expect(nodes.map(\.id) == [SidebarNode.projectGroupID(project.groupKey), "home-group"])
+        let group = try #require(nodes.last)
+        #expect(group.children.map(\.id) == [workspace.id])
+        #expect(group.presentation(isExpanded: true).title == "Home")
+        #expect(group.presentation(isExpanded: true).glyph == .project)
+        #expect(group.children[0].presentation(isExpanded: true).badge == nil)
+        #expect(SidebarTree.selection(for: group) == nil)
+        #expect(SidebarTree.allProjects(in: nodes).contains { $0 === home })
+    }
+
+    @Test func givenNoHomeSessionsShouldShowTheHomeGroupOnlyWhereItCanStartOne() {
+        let home = makeProject(root: "/tmp/idle-home", worktreeCount: 0)
+        let nodes = SidebarTree.build(
+            projects: [], machines: [], workspacesByProject: [:], localName: "Mac Studio", localHome: home)
+        #if os(macOS)
+        #expect(nodes.map(\.id) == ["add-project", "home-group"])
+        #expect(nodes[1].canAdd)
+        #else
+        #expect(nodes.map(\.id) == ["add-project"])
+        #endif
+        let noHome = SidebarTree.build(projects: [], machines: [], workspacesByProject: [:], localName: "Mac Studio")
+        #expect(noHome.map(\.id) == ["add-project"])
+    }
+
+    @Test func givenHomeSessionsOnTwoComputersShouldNameEachSessionsComputer() throws {
+        let home = makeProject(root: "/tmp/home-here", worktreeCount: 0)
+        let remoteHome = makeProject(root: "/tmp/home-there", worktreeCount: 0)
+        let here = Workspace.adopting(agentId: "home-here", container: .projectRoot)
+        let there = Workspace.adopting(agentId: "home-there", container: .projectRoot)
+        let group = try #require(SidebarTree.homeGroupNode(
+            [(home, .local(name: "Mac")), (remoteHome, .local(name: "studio"))], canStartHere: true,
+            workspacesByProject: [home.projectId: [here], remoteHome.projectId: [there]]))
+        #expect(group.children.map(\.id) == [here.id, there.id])
+        #expect(group.children.map { $0.presentation(isExpanded: true).badge?.text } == ["Mac", "studio"])
     }
 
     @Test func givenARowShouldReportTheSelectionTheMacReports() {
@@ -139,10 +159,8 @@ struct SidebarOutlineModelTests {
         #expect(SidebarTree.selection(for: checkout) == .project(project.projectId))
         #expect(SidebarTree.selection(for: worktree) == .worktree("wt-0", projectId: project.projectId))
         #expect(SidebarTree.selection(for: worktree.children[0]) == .workspace(workspace.id))
-        #expect(SidebarTree.selection(for: nodes[1]) == nil)
-        #expect(SidebarTree.selection(for: nodes[2]) == .environment(machine.id))
-        #expect(!SidebarTree.isSelectable(nodes[1]))
-        #expect(SidebarTree.isSelectable(nodes[2]))
+        #expect(nodes.count == 1)
+        #expect(SidebarTree.targetId(for: .environment(machine.id)) == nil)
         #expect(SidebarTree.targetId(for: .nav(.agents)) == nil)
         #expect(SidebarTree.targetId(for: .channel(project.projectId)) == project.projectId)
         #expect(SidebarTree.ancestors(where: { $0.id == workspace.id }, in: nodes).map(\.id)

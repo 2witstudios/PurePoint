@@ -8,6 +8,8 @@ struct SettingsDevicesView: View {
     @Environment(AppState.self) private var appState
     @State private var showAdd = false
     @State private var removing: MachineState?
+    /// The computer whose Connection Log is open.
+    @State private var showingLog: MachineState?
 
     private var catalog: DeviceCatalog {
         DeviceCatalog.build(
@@ -61,14 +63,25 @@ struct SettingsDevicesView: View {
         } message: { machine in
             Text(SidebarConfirmation.removeMachine(machine).message)
         }
+        .sheet(item: $showingLog) { machine in
+            MachineConnectionLogView(machine: machine) { showingLog = nil }
+        }
     }
 
     @ViewBuilder private func computerRow(_ entry: DeviceEntry) -> some View {
         if let machine = appState.machines.first(where: { $0.id.uuidString.lowercased() == entry.id }) {
-            HStack(alignment: .top) {
-                DeviceRowLabel(entry: entry, caption: machine.deviceStatus)
-                Spacer()
-                Button("Remove…", role: .destructive) { removing = machine }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top) {
+                    DeviceRowLabel(entry: entry, caption: machine.deviceStatus)
+                    Spacer()
+                    Button("Remove…", role: .destructive) { removing = machine }
+                }
+                SSHMachineControls(machine: machine, showLog: { showingLog = machine }) {
+                    // The iPad has no Home launcher: Home opens the newest Home session, if any.
+                    if appState.newestHomeWorkspaceId(on: machine) != nil {
+                        Button("Home") { appState.openNewestHomeSession(on: machine) }
+                    }
+                }
             }
         }
     }
