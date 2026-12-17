@@ -826,6 +826,7 @@ struct AgentChatComposerChips: View, Equatable {
                     section: nil, flash: state.modeFlash, choose: onChooseMode
                 )
                 .equatable()
+                .layoutPriority(AgentChatComposerChipKind.mode.layoutPriority)
                 .modifier(AgentChatShake(shakes: state.modeShake))
             }
             if state.showsModel {
@@ -836,6 +837,7 @@ struct AgentChatComposerChips: View, Equatable {
                     section: nil, flash: false, choose: onChooseModel
                 )
                 .equatable()
+                .layoutPriority(AgentChatComposerChipKind.model.layoutPriority)
             }
             if state.showsEffort {
                 let label = AgentChatComposerGating.effortLabel(current: state.currentEffort, options: state.efforts)
@@ -846,6 +848,7 @@ struct AgentChatComposerChips: View, Equatable {
                     section: state.effortSection, flash: false, choose: onChooseEffort
                 )
                 .equatable()
+                .layoutPriority(AgentChatComposerChipKind.effort.layoutPriority)
             }
             if state.showsOptions {
                 Button { showsOptions = true } label: {
@@ -893,10 +896,14 @@ private struct AgentChatComposerOptionChip: View, Equatable {
             }
         } label: {
             HStack(spacing: 6) {
-                if let systemImage { Image(systemName: systemImage).font(.system(size: 12, weight: .medium)) }
+                if let systemImage {
+                    Image(systemName: systemImage).font(.system(size: 12, weight: .medium)).fixedSize()
+                }
+                // The label is the only part that gives way: it truncates in a narrow pane.
                 Text(label)
                     .lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).fixedSize()
             }
             .font(AgentChatTheme.smallFont)
             .foregroundStyle(flash ? AgentChatControlsStyle.lightAccent
@@ -912,7 +919,9 @@ private struct AgentChatComposerOptionChip: View, Equatable {
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
-        .fixedSize()
+        // Its own height, but not its own width: in a narrow pane the label truncates instead of
+        // laying the whole chat out wider than the pane.
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel(accessibilityLabel)
     }
 

@@ -2081,3 +2081,58 @@ final class AgentChatCompactionTextTests: XCTestCase {
             "Codex is summarizing earlier messages to free its context. It carries on when it's done.")
     }
 }
+
+#if os(macOS)
+import AppKit
+
+/// A narrow chat pane: the composer's chips must fit the width they are offered, not lay the whole
+/// chat out wider than the pane (which the hosting view then centres and clips on both sides).
+@MainActor
+final class AgentChatComposerChipsNarrowLayoutTests: XCTestCase {
+    private func chips() -> some View {
+        var session = ConversationSessionInfo()
+        session.modes = [ConversationOption(id: "bypassPermissions", label: "Bypass Permissions", description: nil)]
+        session.currentMode = "bypassPermissions"
+        session.models = [ConversationOption(id: "opus", label: "Opus 5.5 with a long model name", description: nil)]
+        session.currentModel = "opus"
+        session.efforts = [ConversationOption(id: "medium", label: "Medium", description: nil)]
+        session.currentEffort = "medium"
+        var gating = AgentChatComposerGating(snapshot: nil)
+        gating.modeChip = true
+        gating.modelChip = true
+        gating.effortChip = true
+        gating.optionsChip = true
+        let state = AgentChatComposerChips.State(
+            gating: gating, session: session,
+            thread: ConversationThread(driver: "claude", nativeSessionId: nil, model: "opus", agentVersion: nil),
+            modeFlash: false, modeShake: 0, hasSetMode: true, hasSetModel: true, hasSetEffort: true,
+            hasSetSetting: true)
+        return AgentChatComposerChips(
+            state: state, onChooseMode: { _ in }, onChooseModel: { _ in }, onChooseEffort: { _ in },
+            onSetSetting: { _, _ in })
+            .equatable()
+    }
+
+    func testGivenANarrowPaneTheChipsShouldFitTheOfferedWidthOnOneRow() {
+        let host = NSHostingController(rootView: chips())
+        let natural = host.sizeThatFits(in: CGSize(width: CGFloat.infinity, height: .infinity))
+        XCTAssertGreaterThan(natural.width, 260, "the labels need more than the narrow width")
+
+        let narrow = host.sizeThatFits(in: CGSize(width: 260, height: CGFloat.infinity))
+        XCTAssertLessThanOrEqual(narrow.width, 260, "the labels truncate instead of overflowing the pane")
+        XCTAssertEqual(narrow.height, natural.height, accuracy: 0.5, "the chips stay on one row")
+    }
+
+    func testGivenRoomTheChipsShouldKeepTheirFullLabels() {
+        let host = NSHostingController(rootView: chips())
+        let natural = host.sizeThatFits(in: CGSize(width: CGFloat.infinity, height: .infinity))
+        let roomy = host.sizeThatFits(in: CGSize(width: 2000, height: CGFloat.infinity))
+        XCTAssertEqual(roomy.width, natural.width, accuracy: 0.5, "the chips do not stretch")
+    }
+
+    func testTheModeLabelGivesWayFirstAndTheModelLabelLast() {
+        let order = AgentChatComposerChipKind.allCases.sorted { $0.layoutPriority < $1.layoutPriority }
+        XCTAssertEqual(order, [.mode, .effort, .model])
+    }
+}
+#endif

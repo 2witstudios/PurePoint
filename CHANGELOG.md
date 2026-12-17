@@ -41,6 +41,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - On Windows, `pu` run from an SSH login as an administrator (an elevated session) reaches your own daemon again, which also makes `pu mesh join --ssh` work for Windows machines. Every command failed with "daemon did not start within 3 seconds", and the daemon logged "rejecting connection from another user". Other users are still refused.
+- A chat pane dragged narrow keeps its whole layout inside the pane. On macOS the mode, model and effort chips under the message box kept their full width, so the chat was laid out wider than the pane and clipped on both sides: the header, transcript, your messages and the composer controls were cut off. On Windows those controls wrapped onto a second row. They now stay on one row, and their labels truncate as the pane narrows: mode first, then effort, then model.
 
 ## [0.16.1] — 2026-12-16
 
