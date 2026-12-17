@@ -12,7 +12,11 @@ use pu_core::protocol::Response;
 use super::Engine;
 
 impl Engine {
-    pub(super) async fn handle_migrate_worktrees(&self, project_root: &str, apply: bool) -> Response {
+    pub(super) async fn handle_migrate_worktrees(
+        &self,
+        project_root: &str,
+        apply: bool,
+    ) -> Response {
         self.wait_for_registry_scan().await;
         // Not while the project opens: its `Init` reads the manifest.
         let _activity = self.lock_project(project_root).await;

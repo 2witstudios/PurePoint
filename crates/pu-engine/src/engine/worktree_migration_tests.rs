@@ -12,16 +12,16 @@ async fn v1_project(tmp: &Path) -> (Engine, String) {
     let engine = Engine::with_project_registry(tmp.join("registry.json")).unwrap();
     let root = tmp.join("project");
     std::fs::create_dir_all(&root).unwrap();
-    let root = root.canonical()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    let root = root.canonical().unwrap().to_string_lossy().into_owned();
     let response = engine
         .handle_request(Request::Init {
             project_root: root.clone(),
         })
         .await;
-    assert!(matches!(response, Response::InitResult { .. }), "{response:?}");
+    assert!(
+        matches!(response, Response::InitResult { .. }),
+        "{response:?}"
+    );
     let project = Path::new(&root);
     let current_path = paths::manifest_path(project);
     let legacy_path = paths::legacy_manifest_path(project);
@@ -115,7 +115,9 @@ async fn given_a_v1_project_should_preview_then_apply_its_migration() {
 async fn given_a_folder_without_a_project_should_refuse_the_migration() {
     let tmp = tempfile::tempdir().unwrap();
     let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
-    let root = tmp.path().canonical()
+    let root = tmp
+        .path()
+        .canonical()
         .unwrap()
         .to_string_lossy()
         .into_owned();

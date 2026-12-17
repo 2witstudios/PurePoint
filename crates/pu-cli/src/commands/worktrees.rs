@@ -367,21 +367,32 @@ fn migration_applied() {
 /// that computer's projects (`--project`), run by its daemon. The daemon
 /// says whether its startup recovery skipped any of the project's agents.
 pub async fn migrate_on_daemon(socket: &Path, apply: bool, json: bool) -> Result<(), CliError> {
-    let project_root = match (commands::explicit_project(), crate::machine_target::remote_machine()) {
+    let project_root = match (
+        commands::explicit_project(),
+        crate::machine_target::remote_machine(),
+    ) {
         (Some(root), _) => root,
         (None, Some(machine)) => return Err(commands::remote_project_required(machine)),
         (None, None) => commands::project_root_string()?,
     };
     daemon_ctrl::ensure_daemon(socket).await?;
-    let response =
-        client::send_request(socket, &Request::MigrateWorktrees { project_root, apply }).await?;
+    let response = client::send_request(
+        socket,
+        &Request::MigrateWorktrees {
+            project_root,
+            apply,
+        },
+    )
+    .await?;
     let Response::WorktreeMigration {
         report,
         recovery_needed,
         ..
     } = output::check_response(response, json)?
     else {
-        return Err(CliError::Other("unexpected response to migrate_worktrees".into()));
+        return Err(CliError::Other(
+            "unexpected response to migrate_worktrees".into(),
+        ));
     };
     print_migration_report(&report, json)?;
     if report.applied {
