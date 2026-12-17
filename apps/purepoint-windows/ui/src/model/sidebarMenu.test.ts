@@ -7,7 +7,6 @@ import { buildSidebarTree, projectDrop } from './sidebarOutline.ts';
 import {
   SIDEBAR_DEVICE,
   contextMenu,
-  machineAccessibilityActions,
   sidebarConfirmation,
   type SidebarMenuEntry,
 } from './sidebarMenu.ts';
@@ -61,39 +60,8 @@ describe('SidebarMenuModelTests', () => {
       '-',
       'Kill Agent',
     ]);
-    expect(contextMenu(row(nodes[1]))).toEqual([]);
-    expect(titles(contextMenu(row(nodes[2])))).toEqual([
-      'Connect',
-      'Connection Log…',
-      '-',
-      'Remove Machine…',
-    ]);
-
-    // `machine.actionError = "ssh failed"`: a new snapshot, so a rebuilt tree.
-    const failed = { ...machine, actionError: 'ssh failed' };
-    const rebuilt = buildSidebarTree([project], [failed], { [project.projectId]: [single] });
-    expect(titles(contextMenu(row(rebuilt[2])))).toEqual([
-      'Connect',
-      'Dismiss Error',
-      'Connection Log…',
-      '-',
-      'Remove Machine…',
-    ]);
-    expect(machineAccessibilityActions(failed).map((action) => action.name)).toEqual([
-      'Connect',
-      'Dismiss Error',
-      'Connection Log',
-      'Remove Machine',
-    ]);
-
-    // A mesh computer leaves with the roster: nothing to remove here (C41).
-    const mesh = { ...machine, isMesh: true };
-    const meshTree = buildSidebarTree([project], [mesh], { [project.projectId]: [single] });
-    expect(titles(contextMenu(row(meshTree[2])))).toEqual(['Connect', 'Connection Log…']);
-    expect(machineAccessibilityActions(mesh).map((action) => action.name)).toEqual([
-      'Connect',
-      'Connection Log',
-    ]);
+    // No Computers section: the tree is the project alone (MESH-ONE).
+    expect(nodes).toHaveLength(1);
   });
 
   it('givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions', () => {
@@ -126,7 +94,7 @@ describe('SidebarMenuModelTests', () => {
     expect(drop(a.projectId, null, 0)).toBeNull();
     expect(drop(a.projectId, null, 1)).toBeNull();
     expect(drop(a.projectId, null, 4)).toBeNull();
-    expect(drop(a.projectId, row(roots[4]), 0)).toBeNull();
+    expect(drop(a.projectId, row(roots[2]), 0)).toBeNull();
     expect(drop(a.projectId, row(roots[1]), 0)).toBeNull();
   });
 

@@ -284,10 +284,6 @@ export class HealthProbeTracker {
   }
 }
 
-/** Shown on a machine whose `pu` predates the multiplexed relay (MACH-013). */
-export const LEGACY_RELAY_NOTE =
-  'PurePoint on this machine is older and needs one SSH login per connection. Upgrade it there for a steadier connection.';
-
 // MARK: - Status text (Swift `MachineState.statusText`)
 
 export function machineStatusText(state: MachineConnectionState, projectCount: number): string {

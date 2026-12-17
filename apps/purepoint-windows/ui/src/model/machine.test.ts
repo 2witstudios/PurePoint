@@ -7,7 +7,6 @@ import {
   HealthProbeTracker,
   INVALID_HOST_MESSAGE,
   INVALID_NAME_MESSAGE,
-  LEGACY_RELAY_NOTE,
   connectionStatesEqual,
   isValidMachineName,
   isValidSshHost,
@@ -144,10 +143,6 @@ describe('legacy relay (MACH-013)', () => {
         daemon: { kind: 'running', legacyRelay: false },
       }),
     ).toBe(true);
-  });
-
-  it('given a legacy machine, should say to upgrade PurePoint there', () => {
-    expect(LEGACY_RELAY_NOTE).toContain('Upgrade');
   });
 });
 

@@ -13,7 +13,6 @@ import { makeAgent, makeMachine, makeProject, sidebarSignalAgent } from './sideb
 import { makeWorktreeModel } from './workspaceModel.ts';
 import {
   checkoutNodes,
-  machineKey,
   projectGroupNodeId,
   selection,
   type ProjectSnapshot,
@@ -30,6 +29,7 @@ import {
   initializeActiveProjectIfNeeded,
   isSelectable,
   isSettled,
+  machinesSettled,
   selectionFor,
   sidebarAncestors,
   sidebarExpansion,
@@ -51,16 +51,12 @@ function projectNode(project: ProjectSnapshot, workspaces: readonly Workspace[])
 describe('SidebarOutlineModelTests', () => {
   // MARK: - Tree
 
-  it('givenMachinesShouldAppendAComputersSectionHoldingEachMachine', () => {
+  it('givenMachinesShouldShowNoComputersSection', () => {
     const machine = makeMachine('studio', { sshHost: 'me@studio' });
     const nodes = buildSidebarTree([], [machine], {});
 
-    expect(nodes.map((node) => node.id)).toEqual([
-      'add-project',
-      'section:COMPUTERS',
-      'machine-node:' + machine.id.toLowerCase(),
-    ]);
-    expect(nodes[2]?.rowKey).toBe(machineKey(machine.id));
+    // MESH-ONE: a computer's Home opens from Settings › Devices, not a sidebar section.
+    expect(nodes.map((node) => node.id)).toEqual(['add-project']);
   });
 
   it('givenNoMachinesShouldShowNoComputersSection', () => {
@@ -99,22 +95,25 @@ describe('SidebarOutlineModelTests', () => {
     expect(isSettled(nodes({ ...project, hasLoadedWorktrees: true }))).toBe(true);
   });
 
+  it('givenAComputerThatHasNotReportedItsProjectsShouldNotCountAsSettled', () => {
+    // With no computer rows (MESH-ONE), the computers themselves gate pruning closed rows.
+    const running = { kind: 'connected', daemon: { kind: 'running' } } as const;
+    const loading = makeMachine('studio', { state: running, hasLoadedProjects: false });
+    expect(machinesSettled([loading])).toBe(false);
+    expect(machinesSettled([{ ...loading, hasLoadedProjects: true }])).toBe(true);
+    expect(machinesSettled([{ ...loading, state: { kind: 'disconnected' } }])).toBe(false);
+    expect(machinesSettled([{ ...loading, isLocal: true }])).toBe(true);
+  });
+
   it('givenARowShouldReportTheSelectionTheMacReports', () => {
     const project = makeProject('/tmp/select', { worktreeCount: 1 });
     const workspace = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const machine = makeMachine('m');
     const nodes = buildSidebarTree([project], [machine], { [project.projectId]: [workspace] });
-    const [groupRow, section, machineRow] = nodes;
+    const [groupRow] = nodes;
     const checkout = groupRow?.children[0];
     const worktree = groupRow?.children[1];
-    if (
-      groupRow === undefined ||
-      section === undefined ||
-      machineRow === undefined ||
-      checkout === undefined
-    ) {
-      throw new Error('missing rows');
-    }
+    if (groupRow === undefined || checkout === undefined) throw new Error('missing rows');
     if (worktree === undefined) throw new Error('no worktree row');
     const workspaceRow = worktree.children[0];
     if (workspaceRow === undefined) throw new Error('no workspace row');
@@ -125,10 +124,9 @@ describe('SidebarOutlineModelTests', () => {
     expect(selectionFor(checkout)).toEqual(selection.project(project.projectId));
     expect(selectionFor(worktree)).toEqual(selection.worktree('wt-0', project.projectId));
     expect(selectionFor(workspaceRow)).toEqual(selection.workspace(workspace.id));
-    expect(selectionFor(section)).toBeNull();
-    expect(selectionFor(machineRow)).toEqual(selection.environment(machine.id));
-    expect(isSelectable(section)).toBe(false);
-    expect(isSelectable(machineRow)).toBe(true);
+    expect(isSelectable(groupRow)).toBe(true);
+    // A computer's Home has no row to select (MESH-ONE).
+    expect(targetId(selection.environment(machine.id))).toBeNull();
     expect(targetId(selection.nav('agents'))).toBeNull();
     expect(targetId(selection.channel(project.projectId))).toBe(project.projectId);
     expect(targetId(selection.projectGroup(project.projectId, project.projectId))).toBe(

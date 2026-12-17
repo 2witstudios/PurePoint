@@ -1,15 +1,13 @@
-// The machine views (WIN-8.14): Add Machine, a machine row's actions, and the remote folder picker.
+// The machine views (WIN-8.14): Add Machine, the remote folder picker and the connection log.
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from '../../protocol';
-import { makeMachine } from '../../model/sidebarFixtures.ts';
 import type { MachineState } from '../../state/appState.ts';
 import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
 import { AddMachineSheet } from './AddMachineSheet.tsx';
 import { RemoteFolderPicker } from './RemoteFolderPicker.tsx';
 import { ConnectionLogDialog } from './ConnectionLogDialog.tsx';
-import { SidebarOutlineViewController } from './SidebarOutlineViewController.tsx';
 
 describe('AddMachineSheet', () => {
   function renderSheet() {
@@ -73,35 +71,6 @@ describe('AddMachineSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
     expect(testConnection).toHaveBeenCalledWith('studio-mac');
     expect(await screen.findByText('Connected. The machine runs Windows.')).toBeInTheDocument();
-  });
-});
-
-describe('machine rows', () => {
-  it('given a stopped daemon, should offer Start Daemon; a running one, Open Machine Launcher', () => {
-    const onStartDaemon = vi.fn();
-    const onOpenRemoteProject = vi.fn();
-    const stopped = makeMachine('studio', {
-      state: { kind: 'connected', daemon: { kind: 'stopped' } },
-      statusText: 'Daemon stopped',
-    });
-    const running = makeMachine('build', {
-      state: { kind: 'connected', daemon: { kind: 'running' } },
-      statusText: 'Connected',
-    });
-    render(
-      <SidebarOutlineViewController
-        projects={[]}
-        machines={[stopped, running]}
-        onStartDaemon={onStartDaemon}
-        onShowMachinePalette={onOpenRemoteProject}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Start Daemon' }));
-    expect(onStartDaemon).toHaveBeenCalledWith(stopped.id);
-    const open = screen.getAllByRole('button', { name: 'Open Machine Launcher' });
-    expect(open).toHaveLength(1);
-    fireEvent.click(open[0] as HTMLElement);
-    expect(onOpenRemoteProject).toHaveBeenCalledWith(running.id);
   });
 });
 

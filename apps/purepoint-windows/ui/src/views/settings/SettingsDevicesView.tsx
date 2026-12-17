@@ -51,6 +51,8 @@ import {
   meshMemberGrants,
 } from '../../model/meshGrants.ts';
 import { type SidebarConfirmation, sidebarConfirmation } from '../../model/sidebarMenu.ts';
+import { isDaemonRunning } from '../../model/sidebarItem.ts';
+import { showMachinePalette } from '../palette/openPalette.ts';
 import type { MeshAdminRequest } from '../../services/meshStream.ts';
 import { MeshGrantSheet, MeshMemberAdmin, MeshRecoveryKeyDialog } from './MeshMemberAdmin.tsx';
 import { MeshApproveSheet, MeshInviteSheet, MeshPendingJoins } from './MeshDeviceJoin.tsx';
@@ -331,6 +333,7 @@ export function SettingsDevicesView({
               <div className="settings-row devices-row-top">
                 <DeviceRowLabel entry={entry} caption="This PC · runs Point Guard" highlighted />
                 <span className="settings-spacer" />
+                <HomeButton app={app} machineId="local" name={entry.name} />
                 {!pg.ready && <span className="settings-caption-inline">{pg.phase}</span>}
                 {!pg.running && (
                   <button
@@ -624,6 +627,9 @@ function MeshComputerRowView({
           </div>
         </div>
         <span className="settings-spacer" />
+        {row.memberId !== null && (
+          <HomeButton app={app} machineId={row.memberId.toLowerCase()} name={row.name} />
+        )}
         {merged.map((machine) => (
           <button
             key={machine.machine.id}
@@ -648,6 +654,34 @@ function MeshComputerRowView({
       ))}
       {admin}
     </div>
+  );
+}
+
+/**
+ * Home…: the computer's Home launcher, where its Home sessions start (MESH-ONE: the sidebar has no
+ * Computers section). Disabled while the computer's daemon is not running.
+ */
+function HomeButton({ app, machineId, name }: { app: AppState; machineId: string; name: string }) {
+  useStore(app.store, (state) => state.projectRevision);
+  const machine = app.machines.find((candidate) => candidate.machine.id === machineId);
+  const running =
+    machineId === 'local' ||
+    (machine?.discoverHome !== undefined && isDaemonRunning(machine.snapshot().state));
+  return (
+    <button
+      type="button"
+      className="settings-button"
+      data-testid={`devices-home-${machineId}`}
+      disabled={!running}
+      title={`Open ${name}'s Home launcher`}
+      onClick={() => {
+        // The launcher opens over the window, so Settings steps aside.
+        app.setShowSettings(false);
+        showMachinePalette(app, machineId);
+      }}
+    >
+      Home…
+    </button>
   );
 }
 
@@ -762,6 +796,7 @@ function SshComputerRow({
       <div className="settings-row devices-row-top">
         <DeviceRowLabel entry={entry} caption={machineDeviceStatus(machine.snapshot().state)} />
         <span className="settings-spacer" />
+        <HomeButton app={app} machineId={machine.machine.id} name={name} />
         {enrol !== null && (
           <button
             type="button"

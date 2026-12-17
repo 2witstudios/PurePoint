@@ -250,10 +250,6 @@ export function isDaemonRunning(state: MachineConnectionState): boolean {
   return state.kind === 'connected' && state.daemon.kind === 'running';
 }
 
-export function isDaemonStopped(state: MachineConnectionState): boolean {
-  return state.kind === 'connected' && state.daemon.kind === 'stopped';
-}
-
 /** What the sidebar reads from one `MachineState`. */
 export interface MachineSnapshot {
   /** Lowercase UUID. */
@@ -265,7 +261,6 @@ export interface MachineSnapshot {
   readonly isMesh?: boolean;
   /** This computer's daemon as its Local checkouts show it (only with `isLocal`); online if absent. */
   readonly localHealth?: CheckoutHealth;
-  readonly home?: ProjectSnapshot | null;
   readonly state: MachineConnectionState;
   readonly statusText: string;
   /** The latest failure of an explicit action (start daemon, project discovery). */
@@ -282,10 +277,6 @@ export interface MachineSnapshot {
    */
   readonly showsSnapshot?: boolean;
   readonly projects: readonly ProjectSnapshot[];
-}
-
-export function machineIsConnectedOrConnecting(machine: MachineSnapshot): boolean {
-  return machine.state.kind !== 'disconnected';
 }
 
 /**
@@ -309,10 +300,15 @@ interface NodeBase {
   readonly rowKey: string;
   readonly children: readonly SidebarNode[];
   /**
-   * Where a checkout row, and every row under it, lives: its badge and health. Absent for project
-   * and computer rows.
+   * Where a checkout row, and every row under it, lives: its health, and its menu's computer.
+   * Absent for project rows.
    */
   readonly location?: CheckoutLocation | null;
+  /**
+   * A checkout row whose branch is also checked out on another computer: it keeps its computer's
+   * name badge so the two rows can be told apart (MESH-ONE). No other row shows a location.
+   */
+  readonly showsLocation?: boolean;
   /** The keys this row was saved under in the machine-first tree, for the expansion migration. */
   readonly legacyRowKeys?: readonly string[];
 }
@@ -320,7 +316,7 @@ interface NodeBase {
 export type SidebarNode =
   /** A project: every checkout of one repository, wherever it is (RF-6). */
   | (NodeBase & { readonly kind: 'projectGroup'; readonly group: ProjectGroup })
-  /** A main checkout, titled by its current branch with its location badge (D-H19). */
+  /** A main checkout, titled by its current branch (D-H19). */
   | (NodeBase & {
       readonly kind: 'project';
       readonly project: ProjectSnapshot;
@@ -342,19 +338,11 @@ export type SidebarNode =
       readonly workspaceState: WorkspaceRenderState;
       readonly projectId: string;
     })
-  /** The "Computers" section title below the projects. */
-  | (NodeBase & { readonly kind: 'sectionHeader'; readonly title: string })
-  | (NodeBase & { readonly kind: 'machine'; readonly machine: MachineSnapshot })
   /** The empty state: no projects yet, with Add Project. */
   | (NodeBase & { readonly kind: 'addProjectPrompt' });
 
 export function isExpandable(node: SidebarNode): boolean {
-  return (
-    node.kind === 'projectGroup' ||
-    node.kind === 'project' ||
-    node.kind === 'worktree' ||
-    node.kind === 'machine'
-  );
+  return node.kind === 'projectGroup' || node.kind === 'project' || node.kind === 'worktree';
 }
 
 /**
@@ -373,33 +361,6 @@ export function rowKey(kind: string, id: string, parent: string | null = null): 
 /** A machine row's key. Projects on it are keyed under this. */
 export function machineKey(machineId: string): string {
   return rowKey('machine', machineId.toLowerCase());
-}
-
-export function machineNodeId(machineId: string): string {
-  return 'machine-node:' + machineId.toLowerCase();
-}
-
-export function sectionHeaderNode(title: string): SidebarNode {
-  return {
-    kind: 'sectionHeader',
-    title,
-    id: 'section:' + title.toUpperCase(),
-    rowKey: rowKey('section', title.toUpperCase()),
-    children: [],
-  };
-}
-
-export function machineNode(
-  machine: MachineSnapshot,
-  children: readonly SidebarNode[],
-): SidebarNode {
-  return {
-    kind: 'machine',
-    machine,
-    id: machineNodeId(machine.id),
-    rowKey: machineKey(machine.id),
-    children,
-  };
 }
 
 /** A main checkout row's key: its `ProjectKey`, whichever project it belongs to. */

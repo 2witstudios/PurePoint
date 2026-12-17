@@ -38,10 +38,10 @@ describe('PurePoint smoke', () => {
       'aria-label',
       expect.stringContaining(`${basename(projectRoot)}, project`),
     );
-    await expect(checkoutRow(basename(projectRoot))).toHaveAttribute(
-      'aria-label',
-      expect.stringContaining('Local'),
-    );
+    // On one computer, the checkout names no location (MESH-ONE).
+    const checkout = checkoutRow(basename(projectRoot));
+    await expect(checkout).toBeDisplayed();
+    await expect(checkout.$('[data-testid="sidebar-location-badge"]')).not.toBeExisting();
   });
 
   it('installs its CLI copy into the fixture HOME', async () => {

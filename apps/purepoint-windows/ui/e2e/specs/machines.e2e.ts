@@ -1,5 +1,6 @@
-// Machines (WIN-8.14): add a machine, see it healthy, open a project on it through the remote
-// folder picker, and stream an agent's terminal from it. The "machine" is a second daemon in its
+// Machines (WIN-8.14): add a machine, see it healthy in Settings › Devices, open a project on it
+// through its Home launcher's remote folder picker, and stream an agent's terminal from it. The
+// sidebar has no Computers section (MESH-ONE): a computer's Home opens from its Devices row. The "machine" is a second daemon in its
 // own temp HOME (wdio.conf.ts), reached through the app's ssh relay with a fake `ssh.cmd` as
 // `PU_SSH` (fixtures/fakeSsh.ts) that runs `pu daemon proxy` against that daemon.
 
@@ -23,8 +24,30 @@ function env(name: string): string {
   return value;
 }
 
-function machineRow(name: string) {
-  return $(`[data-testid="sidebar-row-machine-${name}"]`);
+/** Settings › Devices, open. */
+async function openDevices() {
+  await browser.keys(['Control', ',']);
+  const settings = $('[data-testid="settings-view"]');
+  await expect(settings).toBeDisplayed();
+  await $('[data-testid="settings-section-devices"]').click();
+  return settings;
+}
+
+/** An SSH computer's row in Settings › Devices, by its machines.json id. */
+function devicesRow(id: string) {
+  return $(`[data-testid="devices-computer-${id}"]`);
+}
+
+/** The computer's Home launcher, from its row in Settings › Devices (which closes Settings). */
+async function openHome(id: string) {
+  await openDevices();
+  const home = devicesRow(id).$('button=Home…');
+  await expect(home).toBeEnabled({ wait: 30_000 });
+  await home.click();
+  await $('[data-testid="settings-view"]').waitForExist({ reverse: true });
+  const palette = $('[data-testid="command-palette"]');
+  await expect(palette).toBeDisplayed({ wait: 30_000 });
+  return palette;
 }
 
 async function screenText(agentId: string): Promise<string> {
@@ -44,6 +67,8 @@ describe('Machines', () => {
   const remoteProject = join(remoteHome, 'remote-project');
   const sshLog = join(env('PU_E2E_RUN_ROOT'), 'fake-ssh', 'ssh.log');
   let agentId = '';
+  /** The added machine's machines.json id. */
+  let machineId = '';
 
   before(async () => {
     await expect(projectRow('e2e-project')).toBeDisplayed({ wait: 30_000 });
@@ -72,34 +97,25 @@ describe('Machines', () => {
       ['local', 'fakehost', false],
     ]);
     const id = registry.machines[0]?.id ?? '';
+    machineId = id;
 
     // A new SSH machine is neither trusted nor a mesh computer, so the app doesn't relay to it.
-    const row = machineRow('local');
+    const settings = await openDevices();
+    const row = devicesRow(id);
     await expect(row).toBeDisplayed({ wait: 30_000 });
-    await expect(row).toHaveAttribute(
-      'aria-label',
-      expect.stringContaining('local (fakehost): Not in the mesh — '),
-      {
-        wait: 30_000,
-      },
-    );
+    await expect(row).toHaveText(expect.stringContaining('Not in the mesh'), { wait: 30_000 });
 
     // Settings › Devices › Trusted SSH (MESH-SSH, D-H5): the app relays to it over SSH.
-    await browser.keys(['Control', ',']);
-    const settings = $('[data-testid="settings-view"]');
-    await expect(settings).toBeDisplayed();
-    await $('[data-testid="settings-section-devices"]').click();
     const trusted = $(`[data-testid="devices-trusted-${id}"] input[role="switch"]`);
     await expect(trusted).toBeDisplayed({ wait: 15_000 });
     await trusted.click();
     await expect(trusted).toBeSelected({ wait: 15_000 });
-    await browser.keys('Escape');
-    await settings.waitForExist({ reverse: true });
 
     // Healthy: the relayed `health` answered with this app's protocol.
-    await expect(row).toHaveAttribute('aria-label', 'local (fakehost): Connected', {
-      wait: 60_000,
-    });
+    await expect(row).toHaveText(expect.stringContaining('Connected'), { wait: 60_000 });
+    await expect(row).not.toHaveText(expect.stringContaining('Not in the mesh'));
+    await browser.keys('Escape');
+    await settings.waitForExist({ reverse: true });
     // Through the relay: the uname probe, then the machine's one multiplexed `pu daemon proxy`
     // (MACH-013) with connection sharing off.
     const log = readFileSync(sshLog, 'utf8').replace(/"/g, '');
@@ -108,28 +124,7 @@ describe('Machines', () => {
   });
 
   it('given the folder picker, should open a project on the machine', async () => {
-    const machine = machineRow('local');
-    const add = machine.$('button[aria-label="Open Machine Launcher"]');
-    const settings = '.sidebar-footer button[aria-label="Settings"]';
-    const focusFooter = () =>
-      browser.execute(
-        (selector) => document.querySelector<HTMLElement>(selector)?.focus(),
-        settings,
-      );
-
-    // The machine has no children yet, so its Add button is the last tab stop in the outline.
-    await $(settings).moveTo();
-    await focusFooter();
-    expect(Number((await add.getCSSProperty('opacity')).value)).toBe(0);
-    await browser.keys(['Shift', 'Tab']);
-    await expect(add).toBeFocused();
-    expect(Number((await add.getCSSProperty('opacity')).value)).toBe(1);
-
-    await focusFooter();
-    await machine.moveTo();
-    await add.click();
-    const palette = $('[data-testid="command-palette"]');
-    await expect(palette).toBeDisplayed();
+    const palette = await openHome(machineId);
     await expect(palette.$('span=Terminal')).toBeDisplayed();
     await expect(palette.$('span=Worktree')).not.toBeExisting();
     await palette.$('span=Add Project…').doubleClick();
@@ -146,19 +141,14 @@ describe('Machines', () => {
     await picker.$('button=Open').click();
     await expect(picker).not.toBeExisting({ wait: 30_000 });
 
-    // The machine's daemon registered it, and it is listed under the machine.
+    // The machine's daemon registered it, and it is a project in the tree like any other.
     expect(existsSync(join(remoteProject, '.pu', 'manifest-v2.json'))).toBe(true);
     const row = projectRow('remote-project');
     await expect(row).toBeDisplayed({ wait: 30_000 });
-    await expect(machineRow('local')).toHaveAttribute('aria-label', 'local (fakehost): 1 project', {
-      wait: 30_000,
-    });
   });
 
-  it('given a focused remote machine, should launch a Home terminal with the new agent shortcut', async () => {
-    await machineRow('local').click();
-    await browser.keys(['Control', 'Shift', 'n']);
-    const palette = $('[data-testid="command-palette"]');
+  it("given a remote machine's Devices row, should launch a Home terminal from its Home launcher", async () => {
+    const palette = await openHome(machineId);
     await expect(palette.$('.palette-scope')).toHaveText(expect.stringContaining('local / Home'));
     await palette.$('span=Terminal').doubleClick();
     await expect(palette.$('textarea[aria-label="Prompt"]')).toBeFocused();
@@ -174,10 +164,10 @@ describe('Machines', () => {
       },
       { timeout: 30_000, timeoutMsg: 'remote Home session did not appear' },
     );
-    await expect(agentRow(homeAgentId)).toBeExisting({ wait: 30_000 });
+    // A Home session has no sidebar row (MESH-ONE); it opens in front.
     await expect(
       $(`[data-testid="terminal-pane"][data-agent-id="${homeAgentId}"] .xterm`),
-    ).toBeDisplayed();
+    ).toBeDisplayed({ wait: 30_000 });
     expect(existsSync(join(remoteHome, '.git'))).toBe(false);
     expect(existsSync(join(remoteHome, '.pu', 'manifest.json'))).toBe(false);
 

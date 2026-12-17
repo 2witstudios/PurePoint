@@ -6,7 +6,6 @@
 
 import { type Workspace, isPointGuard, containersEqual, worktreeContainer } from './workspace.ts';
 import { isAgentAlive } from './workspaceModel.ts';
-import { LEGACY_RELAY_NOTE } from './machine.ts';
 import {
   type MachineConnectionState,
   type MachineSnapshot,
@@ -14,8 +13,6 @@ import {
   type SidebarNode,
   type SidebarSelection,
   isExpandable,
-  machineNode,
-  machineNodeId,
   rowKey,
   machineReportsCompleteProjects,
   attentionLabels,
@@ -27,27 +24,22 @@ import {
   legacyMachineKey,
   projectGroupNodeId,
   projectGroupRowKey,
-  sectionHeaderNode,
 } from './sidebarItem.ts';
 import { divergenceNote, divergenceSummary, sharedBranches } from './checkoutDivergence.ts';
 import {
-  ALL_LOCATIONS,
   type CheckoutHealth,
   type CheckoutLocation,
   type ExpansionMigrationRow,
   type ProjectCheckout,
   type ProjectGroup,
   type ProjectIdentity,
-  type SidebarLocationFilter,
   branchTitle,
-  filteredGroups,
   groupPrimary,
   groupProjects,
   isReachable,
   localLocation,
   locationBadge,
   machineLocation,
-  resolvedLocationFilter,
   unreachableReason,
 } from './projectGroup.ts';
 
@@ -85,7 +77,6 @@ export interface ProjectRenderState {
 }
 
 export interface MachineRenderState {
-  readonly home: ProjectRenderState | null;
   readonly isLocal: boolean;
   readonly sshHost: string;
   readonly id: string;
@@ -110,9 +101,8 @@ export interface SidebarRenderState {
   readonly activeWorkspaceId: string | null;
   readonly projects: readonly ProjectRenderState[];
   readonly machines: readonly MachineRenderState[];
-  /** Project order by project ID, and the location filter: both reshape the tree. */
+  /** Project order by project ID, which reshapes the tree. */
   readonly order: readonly string[];
-  readonly filter: SidebarLocationFilter;
 }
 
 function projectRenderState(
@@ -157,20 +147,17 @@ export function makeSidebarRenderState(
   activeWorkspaceId: string | null,
   now = Date.now(),
   order: readonly string[] = [],
-  filter: SidebarLocationFilter = ALL_LOCATIONS,
 ): SidebarRenderState {
   const render = (project: ProjectSnapshot) =>
     projectRenderState(project, workspacesByProject[project.projectId] ?? [], now);
   return {
     activeWorkspaceId,
     order,
-    filter,
     projects: projects.map(render),
     machines: machines.map((machine) => ({
       id: machine.id,
       name: machine.name,
       isLocal: machine.isLocal === true,
-      home: machine.home == null ? null : render(machine.home),
       sshHost: machine.sshHost,
       state: machine.state,
       statusText: machine.statusText,
@@ -226,10 +213,59 @@ export function sidebarProjectGroups(
   return groupProjects(projectCheckouts(projects, machines, localHealth), order);
 }
 
+/** Where a checkout row lives, as one key per computer. */
+function locationKey(location: CheckoutLocation | null | undefined): string {
+  return location?.machineId?.toLowerCase() ?? 'local';
+}
+
+/** The branch a checkout row is on: a main checkout's current branch, or a worktree's. */
+function rowBranch(node: SidebarNode): string | null {
+  if (node.kind === 'project') return node.project.identity?.currentBranch ?? null;
+  if (node.kind === 'worktree') return node.worktree.branch;
+  return null;
+}
+
+/** Every main checkout and worktree row, nested ones included. */
+function checkoutRows(nodes: readonly SidebarNode[]): SidebarNode[] {
+  return nodes.flatMap((node) =>
+    node.kind === 'project' || node.kind === 'worktree'
+      ? [node, ...checkoutRows(node.children)]
+      : [],
+  );
+}
+
+/** The branches checked out on more than one computer among `rows` (MESH-ONE). */
+export function branchesOnSeveralComputers(rows: readonly SidebarNode[]): Set<string> {
+  const computers = new Map<string, Set<string>>();
+  for (const row of checkoutRows(rows)) {
+    const branch = rowBranch(row);
+    if (branch === null) continue;
+    const seen = computers.get(branch) ?? new Set<string>();
+    seen.add(locationKey(row.location));
+    computers.set(branch, seen);
+  }
+  return new Set([...computers].flatMap(([branch, seen]) => (seen.size > 1 ? [branch] : [])));
+}
+
+/** `nodes` with the rows on one of `branches` marked to show their computer's name. */
+function markingLocations(
+  nodes: readonly SidebarNode[],
+  branches: ReadonlySet<string>,
+): SidebarNode[] {
+  return nodes.map((node) => {
+    if (node.kind !== 'project' && node.kind !== 'worktree') return node;
+    const branch = rowBranch(node);
+    const children = markingLocations(node.children, branches);
+    return branch !== null && branches.has(branch)
+      ? { ...node, children, showsLocation: true }
+      : { ...node, children };
+  });
+}
+
 /**
  * A project row: its main checkouts (Local first, then by computer name), then each checkout's
  * worktrees in the same location order, so the same branch at two locations is two rows with Local
- * first (D-H19).
+ * first (D-H19). Only those rows name their computer (MESH-ONE).
  */
 export function projectGroupNode(
   group: ProjectGroup,
@@ -254,12 +290,13 @@ export function projectGroupNode(
     );
     worktrees.push(...rows.worktrees);
   }
+  const children = [...mains, ...worktrees];
   return {
     kind: 'projectGroup',
     group,
     id: projectGroupNodeId(group.id),
     rowKey: projectGroupRowKey(group.id),
-    children: [...mains, ...worktrees],
+    children: markingLocations(children, branchesOnSeveralComputers(children)),
     // The machine-first tree's project row for each checkout: closing it closed the project.
     legacyRowKeys: group.checkouts.map((checkout) =>
       rowKey('project', checkout.project.projectId, legacyMachineKey(checkout.location)),
@@ -267,15 +304,11 @@ export function projectGroupNode(
   };
 }
 
-function compareMachineNames(a: MachineSnapshot, b: MachineSnapshot): number {
-  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-}
-
 /**
  * The project-first tree (D-H18, D-H19): one row per project, holding one row per checkout — each
- * main checkout by its branch, each worktree by its branch, every one with its location badge —
- * then the Computers section, which holds each computer's Home sessions. Machines are not a level
- * of the project tree.
+ * main checkout by its branch, each worktree by its branch. Machines are not a level of the tree,
+ * and the tree has no Computers section: a computer's Home is opened from Settings › Devices
+ * (MESH-ONE).
  */
 export function buildSidebarTree(
   projects: readonly ProjectSnapshot[],
@@ -283,47 +316,16 @@ export function buildSidebarTree(
   workspacesByProject: WorkspacesByProject,
   now = Date.now(),
   order: readonly string[] = [],
-  filter: SidebarLocationFilter = ALL_LOCATIONS,
 ): SidebarNode[] {
-  const allGroups = sidebarProjectGroups(projects, machines, order);
-  const remoteIds = machines.filter((machine) => machine.isLocal !== true).map((m) => m.id);
-  const shown = filteredGroups(allGroups, resolvedLocationFilter(filter, remoteIds));
-  const nodes = shown.map((group) => projectGroupNode(group, workspacesByProject, now));
-  if (allGroups.length === 0) {
+  const groups = sidebarProjectGroups(projects, machines, order);
+  const nodes = groups.map((group) => projectGroupNode(group, workspacesByProject, now));
+  if (groups.length === 0) {
     nodes.push({
       kind: 'addProjectPrompt',
       id: 'add-project',
       rowKey: rowKey('prompt', 'add-project'),
       children: [],
     });
-  }
-  if (machines.length === 0) return nodes;
-  nodes.push(sectionHeaderNode('Computers'));
-  // This computer first, then the others by name (D-H18).
-  const ordered = [
-    ...machines.filter((machine) => machine.isLocal === true),
-    ...machines.filter((machine) => machine.isLocal !== true).sort(compareMachineNames),
-  ];
-  for (const machine of ordered) {
-    const key = machineNode(machine, []).rowKey;
-    const location = machineLocation(machine);
-    const home = machine.home;
-    nodes.push(
-      machineNode(
-        machine,
-        home == null
-          ? []
-          : checkoutNodes(
-              home,
-              workspacesByProject[home.projectId] ?? [],
-              location,
-              now,
-            ).main.children.map((child) => ({
-              ...child,
-              rowKey: rowKey('workspace', child.id, key),
-            })),
-      ),
-    );
   }
   return nodes;
 }
@@ -379,18 +381,23 @@ export function isSettled(nodes: readonly SidebarNode[]): boolean {
         return isSettled(node.children);
       case 'project':
         return node.project.hasLoadedWorktrees && isSettled(node.children);
-      case 'machine':
-        return (
-          (node.machine.isLocal === true || machineReportsCompleteProjects(node.machine)) &&
-          isSettled(node.children)
-        );
       case 'worktree':
       case 'workspace':
-      case 'sectionHeader':
       case 'addProjectPrompt':
         return true;
     }
   });
+}
+
+/**
+ * Whether every computer has reported its project list: until one has, the checkouts it will
+ * report are not in the tree yet, so their closed rows may not be pruned (an offline computer
+ * keeps them for when it is back).
+ */
+export function machinesSettled(machines: readonly MachineSnapshot[]): boolean {
+  return machines.every(
+    (machine) => machine.isLocal === true || machineReportsCompleteProjects(machine),
+  );
 }
 
 export interface SidebarExpansion {
@@ -443,7 +450,7 @@ export function sidebarAncestors(
   return find(nodes, []) ?? [];
 }
 
-/** Every checkout and Home in the tree, in sidebar order. */
+/** Every checkout in the tree, in sidebar order. */
 export function allSidebarProjects(nodes: readonly SidebarNode[]): ProjectSnapshot[] {
   return nodes.flatMap((node) => {
     switch (node.kind) {
@@ -451,11 +458,6 @@ export function allSidebarProjects(nodes: readonly SidebarNode[]): ProjectSnapsh
         return allSidebarProjects(node.children);
       case 'project':
         return [node.project];
-      case 'machine':
-        return [
-          ...(node.machine.home == null ? [] : [node.machine.home]),
-          ...allSidebarProjects(node.children),
-        ];
       default:
         return [];
     }
@@ -472,12 +474,9 @@ export function worktreeNode(id: string, nodes: readonly SidebarNode[]): Sidebar
   return null;
 }
 
-/**
- * Section titles cannot be selected. A machine row can — so keyboard and screen-reader users can
- * reach its actions — but it addresses nothing in the detail view.
- */
+/** The empty-state prompt cannot be selected. */
 export function isSelectable(node: SidebarNode): boolean {
-  return node.kind !== 'sectionHeader' && node.kind !== 'addProjectPrompt';
+  return node.kind !== 'addProjectPrompt';
 }
 
 /** What selecting a row tells the rest of the app; null for rows that report nothing. */
@@ -494,9 +493,6 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
       return { kind: 'worktree', id: node.worktree.id, projectId: node.projectId };
     case 'workspace':
       return { kind: 'workspace', id: node.workspace.id };
-    case 'machine':
-      return { kind: 'environment', id: node.machine.id };
-    case 'sectionHeader':
     case 'addProjectPrompt':
       return null;
   }
@@ -505,31 +501,10 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
 /** The row id a selection addresses; null means no row should be selected. */
 export function targetId(selection: SidebarSelection | null): string | null {
   if (selection === null || selection.kind === 'nav') return null;
-  if (selection.kind === 'environment') return machineNodeId(selection.id);
+  // A computer's Home has no row in the tree (MESH-ONE).
+  if (selection.kind === 'environment') return null;
   if (selection.kind === 'projectGroup') return projectGroupNodeId(selection.id);
   return selection.id;
-}
-
-// MARK: - Machine status
-
-/** The machine row's status dot, as a theme colour role (the Mac's system colours). */
-export type MachineStatusColor = 'green' | 'orange' | 'red' | 'yellow' | 'tertiary';
-
-export function sidebarStatusColor(state: MachineConnectionState): MachineStatusColor {
-  switch (state.kind) {
-    case 'connected':
-      return state.daemon.kind === 'running'
-        ? 'green'
-        : state.daemon.kind === 'stopped'
-          ? 'orange'
-          : 'red';
-    case 'connecting':
-      return 'yellow';
-    case 'offline':
-      return state.waitingForNetwork === true ? 'yellow' : 'red';
-    case 'disconnected':
-      return 'tertiary';
-  }
 }
 
 // MARK: - Active project routing (AppState.updateActiveProject)
@@ -616,7 +591,6 @@ export function initializeActiveProjectIfNeeded(
 export type SidebarGlyph =
   | 'project'
   | 'worktree'
-  | 'machine'
   | 'working'
   | 'attention'
   | 'error'
@@ -635,7 +609,10 @@ type SidebarNote = {
 
 type SidebarCount = { readonly label: 'panes' | 'tabs'; readonly value: number };
 
-/** A checkout's trailing location badge: `Local`, or the computer's name (D-H12). */
+/**
+ * A checkout's trailing location badge: `Local`, or the computer's name (D-H12). Shown only on a
+ * row whose branch is also checked out on another computer (MESH-ONE).
+ */
 export type SidebarBadge = {
   /** Every computer is a desktop or server today; providers (Sprite) bring a cloud icon. */
   readonly symbol: 'desktopcomputer';
@@ -794,7 +771,7 @@ function presentProjectGroup(
 
 function presentProject(
   project: ProjectSnapshot,
-  location: CheckoutLocation | null,
+  badge: CheckoutLocation | null,
   sharesBranch = false,
 ): SidebarRowPresentation {
   const title = branchTitle(project.identity) ?? projectName(project);
@@ -831,9 +808,7 @@ function presentProject(
   const row = rowPresentation(title, 'worktree', {
     unreadCount,
     accessibilityLabel: title + (details === null ? '' : ', ' + details) + unread,
-    ...(location == null
-      ? {}
-      : { badge: { symbol: 'desktopcomputer', text: locationBadge(location) } }),
+    ...(badge === null ? {} : { badge: locationBadgeOf(badge) }),
     ...status,
   });
   // Ahead/behind its upstream (C16): shown when either is non-zero, and always when the same
@@ -850,27 +825,14 @@ function presentProject(
   };
 }
 
-function presentMachine(machine: MachineSnapshot): SidebarRowPresentation {
-  let details = `${machine.name} (${machine.sshHost}): ${machine.statusText}`;
-  if (machine.state.kind === 'offline') {
-    details += ' — ' + machine.state.reason;
-    if (machine.state.summary !== undefined) details += '\n' + machine.state.summary;
-  }
-  if (
-    machine.state.kind === 'connected' &&
-    machine.state.daemon.kind === 'running' &&
-    machine.state.daemon.legacyRelay === true
-  )
-    details += '\n' + LEGACY_RELAY_NOTE;
-  if (machine.actionError !== null) details += '\n' + machine.actionError;
-  return rowPresentation(machine.name, 'machine', {
-    nameSize: 13,
-    nameIsMedium: true,
-    notes: [{ text: machine.statusText, tone: 'quiet' }],
-    ...(machine.actionError === null ? {} : { warning: 'Error' }),
-    tooltip: details,
-    accessibilityLabel: details,
-  });
+/** The badge of a row that names its computer. */
+function locationBadgeOf(location: CheckoutLocation): SidebarBadge {
+  return { symbol: 'desktopcomputer', text: locationBadge(location) };
+}
+
+/** Where a checkout row says it lives: only when it shows its location (MESH-ONE). */
+function shownLocation(node: SidebarNode): CheckoutLocation | null {
+  return node.showsLocation === true ? (node.location ?? null) : null;
 }
 
 function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresentation {
@@ -883,27 +845,17 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         isExpanded,
       );
     case 'project':
-      return presentProject(node.project, node.location ?? null, node.sharesBranch === true);
-    case 'machine':
-      return node.machine.isLocal === true
-        ? rowPresentation(node.machine.name, 'machine', {
-            nameIsMedium: true,
-            notes: [{ text: '(this computer)', tone: 'quiet' }],
-            accessibilityLabel: `${node.machine.name} (this computer)`,
-          })
-        : presentMachine(node.machine);
+      return presentProject(node.project, shownLocation(node), node.sharesBranch === true);
     case 'worktree': {
       const { branch, agents } = node.worktree;
       const count = !isExpanded ? agents.length : 0;
-      const location = node.location ?? null;
+      const location = shownLocation(node);
       return rowPresentation(displayBranch(branch), 'worktree', {
         tooltip: branch,
         notes: count > 0 ? [{ text: String(count), tone: 'quiet' }] : [],
         accessibilityLabel:
           count > 0 ? `${branch}, ${String(count)} ${count === 1 ? 'agent' : 'agents'}` : branch,
-        ...(location === null
-          ? {}
-          : { badge: { symbol: 'desktopcomputer', text: locationBadge(location) } }),
+        ...(location === null ? {} : { badge: locationBadgeOf(location) }),
       });
     }
     case 'addProjectPrompt':
@@ -913,11 +865,6 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
       });
     case 'workspace':
       return workspacePresentation(node.workspaceState);
-    case 'sectionHeader':
-      return rowPresentation(node.title, null, {
-        nameSize: 11,
-        nameIsMedium: true,
-      });
   }
 }
 

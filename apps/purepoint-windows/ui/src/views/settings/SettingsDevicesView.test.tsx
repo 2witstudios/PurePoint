@@ -26,6 +26,12 @@ import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
 import type { SubscriptionStateEvent } from '../../services/subscriptions.ts';
 import { meshSnapshot } from '../../test/meshSnapshot.ts';
 
+const palette = vi.hoisted(() => ({ showMachinePalette: vi.fn() }));
+vi.mock('../palette/openPalette.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../palette/openPalette.ts')>()),
+  ...palette,
+}));
+
 const STOPPED: PointGuardSnapshot = {
   phase: 'Stopped',
   error: null,
@@ -1072,6 +1078,41 @@ describe('SettingsDevicesView', () => {
     expect(screen.queryByRole('switch', { name: 'Allow phones on this network' })).toBeNull();
     expect(screen.queryByText('Retry pending pairing revocations')).toBeNull();
     expect(sent.map((r) => r.operation)).not.toContain('devices.list');
+  });
+
+  it("given a computer row, Home… should close Settings and open that computer's Home launcher (MESH-ONE)", async () => {
+    const box = machine('m-1', 'linux-box', 'jono@box');
+    const stopped = {
+      ...machine('m-2', 'attic', 'jono@attic'),
+      discoverHome: vi.fn(),
+    } as unknown as MachineState;
+    const reachable = {
+      ...box,
+      discoverHome: vi.fn(),
+    } as unknown as MachineState;
+    Object.assign(stopped, {
+      snapshot: () => ({
+        ...machine('m-2', 'attic', 'jono@attic').snapshot(),
+        state: { kind: 'connected', daemon: { kind: 'stopped' } },
+      }),
+    });
+    const { app } = await renderDevices(READY, { machines: [reachable, stopped] });
+    const hide = vi.spyOn(app, 'setShowSettings');
+
+    fireEvent.click(
+      within(screen.getByTestId('devices-this-pc')).getByRole('button', { name: 'Home…' }),
+    );
+    expect(hide).toHaveBeenCalledWith(false);
+    expect(palette.showMachinePalette).toHaveBeenLastCalledWith(app, 'local');
+
+    fireEvent.click(
+      within(screen.getByTestId('devices-computer-m-1')).getByRole('button', { name: 'Home…' }),
+    );
+    expect(palette.showMachinePalette).toHaveBeenLastCalledWith(app, 'm-1');
+    // A computer whose daemon is not running has no Home to open.
+    expect(
+      within(screen.getByTestId('devices-computer-m-2')).getByRole('button', { name: 'Home…' }),
+    ).toBeDisabled();
   });
 
   it('given a stopped Point Guard, should offer Start / Retry instead of starting it', async () => {

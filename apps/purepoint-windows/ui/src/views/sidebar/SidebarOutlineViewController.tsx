@@ -2,7 +2,8 @@
 // (WIN-7.2).
 //
 // The project tree: projects by project ID, their checkouts (main checkout and worktrees, each by
-// branch with a location badge), the workspaces (agents) in each, and a Computers section. The Mac hosts an `NSOutlineView`; here it is a virtualized list of 26px rows drawn from
+// branch), and the workspaces (agents) in each. The Mac hosts an `NSOutlineView`; here it is a
+// virtualized list of 26px rows drawn from
 // the outline model (`model/sidebarOutline.ts`), which already holds everything platform-free —
 // the tree, which rows are open, what a row's selection means. This file only draws it and turns
 // clicks and keys into the model's operations.
@@ -40,8 +41,6 @@ import {
   type ProjectSnapshot,
   type SidebarNode,
   type SidebarSelection,
-  isDaemonRunning,
-  isDaemonStopped,
   isExpandable,
   projectAllAgents,
   selectionsEqual,
@@ -53,18 +52,14 @@ import {
   type SidebarMenuEntry,
   contextMenu,
 } from '../../model/sidebarMenu.ts';
-import {
-  ALL_LOCATIONS,
-  type SidebarLocationFilter,
-  isReachable,
-  resolvedLocationFilter,
-} from '../../model/projectGroup.ts';
+import { isReachable } from '../../model/projectGroup.ts';
 import {
   hasDisclosure,
   type WorkspacesByProject,
   buildSidebarTree,
   isSelectable,
   isSettled,
+  machinesSettled,
   makeSidebarRenderState,
   migrationRows,
   selectionFor,
@@ -179,12 +174,7 @@ export interface SidebarOutlineCallbacks {
   readonly onRenameAgent?: (projectId: string, agentId: string, name: string) => void;
   readonly onDeleteWorktree?: (projectId: string, worktreeId: string, localOnly: boolean) => void;
   readonly onRemoveProject?: (projectId: string) => void;
-  readonly onRemoveMachine?: (machineId: string) => void;
-  /** Enter on a machine row (Swift `toggleConnection(of:)`). */
-  readonly onToggleMachineConnection?: (machineId: string) => void;
-  /** A machine's Start Daemon (Swift `machine.startDaemon()`). */
-  readonly onStartDaemon?: (machineId: string) => void;
-  /** A machine row’s add button opens its Home palette. */
+  /** The empty state's add button opens this computer's Home palette. */
   readonly onShowMachinePalette?: (machineId: string) => void;
   readonly onKillWorktreeAgents?: (projectId: string, worktreeId: string) => void;
   readonly onKillAllProjectAgents?: (projectId: string) => void;
@@ -193,17 +183,12 @@ export interface SidebarOutlineCallbacks {
   readonly onRetryLayout?: (projectId: string) => void;
   /**
    * Move Up (`step` -1) / Move Down (+1): a whole project, by project ID, one place among the
-   * projects `shown` (the ones the location filter leaves).
+   * projects `shown`.
    */
   readonly onStepProjectGroup?: (groupId: string, step: number, shown: readonly string[]) => void;
   /** A drag dropped a project just before another (null: at the end), by project ID. */
   readonly onDropProjectGroup?: (groupId: string, before: string | null) => void;
   readonly onConnectMachine?: (machineId: string) => void;
-  readonly onDisconnectMachine?: (machineId: string) => void;
-  readonly onShowHiddenProjects?: (machineId: string) => void;
-  readonly onDismissMachineError?: (machineId: string) => void;
-  /** Grant… on a machine's `not_granted` refusal (ruling 17): confirm, then sign the grant. */
-  readonly onGrantRefusal?: (machineId: string) => void;
   /** A machine's Connection Log… (MACH-018). */
   readonly onShowConnectionLog?: (machineId: string) => void;
   /** Publish… on a checkout with no remote: the Publish sheet (MESH-PROJ.3). */
@@ -226,8 +211,6 @@ export interface SidebarOutlineViewControllerProps extends SidebarOutlineCallbac
   readonly menuContext?: SidebarMenuContext;
   /** Project order by project ID on this client (D-H18). */
   readonly order?: readonly string[];
-  /** The sidebar header's location filter. */
-  readonly filter?: SidebarLocationFilter;
 }
 
 /** One visible row. */
@@ -351,8 +334,6 @@ function rowTestId(node: SidebarNode, title: string): string {
       return `sidebar-row-worktree-${node.worktree.name}`;
     case 'workspace':
       return `sidebar-row-agent-${title}`;
-    case 'sectionHeader':
-      return `sidebar-row-section-${node.title.toUpperCase()}`;
     case 'projectGroup':
       return `sidebar-row-project-${title}`;
     case 'project':
@@ -397,44 +378,17 @@ type CellActionsProps = {
   readonly node: SidebarNode;
   readonly tabIndex: number;
   readonly onAdd: (node: SidebarNode) => void;
-  readonly onStartDaemon: ((machineId: string) => void) | undefined;
 };
 
-function CellActions({ node, tabIndex, onAdd, onStartDaemon }: CellActionsProps) {
-  if (node.kind === 'machine' && isDaemonStopped(node.machine.state)) {
-    return (
-      <button
-        type="button"
-        className="sidebar-row-action"
-        tabIndex={tabIndex}
-        disabled={node.machine.isStartingDaemon}
-        onMouseDown={(event) => {
-          event.stopPropagation();
-        }}
-        onClick={(event) => {
-          event.stopPropagation();
-          onStartDaemon?.(node.machine.id);
-        }}
-      >
-        {node.machine.isStartingDaemon ? 'Starting Daemon…' : 'Start Daemon'}
-      </button>
-    );
-  }
+function CellActions({ node, tabIndex, onAdd }: CellActionsProps) {
   if (
     ((node.kind === 'project' || node.kind === 'worktree' || node.kind === 'workspace') &&
       isReachable(node.location)) ||
-    node.kind === 'addProjectPrompt' ||
-    (node.kind === 'machine' && isDaemonRunning(node.machine.state))
+    node.kind === 'addProjectPrompt'
   ) {
     return (
       <AddButton
-        label={
-          node.kind === 'machine'
-            ? 'Open Machine Launcher'
-            : node.kind === 'addProjectPrompt'
-              ? 'Add Project'
-              : 'Add'
-        }
+        label={node.kind === 'addProjectPrompt' ? 'Add Project' : 'Add'}
         tabIndex={tabIndex}
         onClick={() => {
           onAdd(node);
@@ -590,7 +544,6 @@ export function SidebarOutlineViewController({
   expansionStore = useSidebarExpansionStore,
   menuContext,
   order = EMPTY_ORDER,
-  filter = ALL_LOCATIONS,
   ...callbacks
 }: SidebarOutlineViewControllerProps) {
   // Rebuild the tree only when what the rows show has changed (Swift `lastRenderState`), so an
@@ -604,24 +557,16 @@ export function SidebarOutlineViewController({
     activeWorkspaceId,
     now,
     order,
-    filter,
   );
   const [tree, setTree] = useState<TreeCache>(() => ({
     renderState,
-    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order, filter),
+    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order),
   }));
   let nodes = tree.nodes;
   if (!structurallyEqual(tree.renderState, renderState)) {
-    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order, filter);
+    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order);
     setTree({ renderState, nodes });
   }
-  // While the location filter hides rows, the tree is not the whole tree: their closed state is
-  // kept rather than pruned.
-  const isFiltered =
-    resolvedLocationFilter(
-      filter,
-      machines.filter((machine) => machine.isLocal !== true).map((machine) => machine.id),
-    ).kind !== 'all';
 
   const closedRowKeys = useStore(expansionStore, (state) => state.closedRowKeys);
   const rows = visibleRows(nodes, closedRowKeys);
@@ -671,15 +616,16 @@ export function SidebarOutlineViewController({
   const selectedIndex =
     selectedKey === null ? null : rows.findIndex((row) => row.node.rowKey === selectedKey);
 
+  const computersSettled = machinesSettled(machines);
   // Record the rows that are closed once the tree is settled, dropping rows that are gone
   // (Swift `restoreExpansionState`).
   useEffect(() => {
     // Rows the machine-first tree saved closed stay closed under their new keys.
     expansionStore.getState().migrate(migrationRows(nodes));
-    if (!isSettled(nodes) || isFiltered) return;
+    if (!isSettled(nodes) || !computersSettled) return;
     const store = expansionStore.getState();
     store.record(sidebarExpansion(nodes, store.closedRowKeys).closed);
-  }, [nodes, expansionStore, isFiltered]);
+  }, [nodes, computersSettled, expansionStore]);
 
   // A row inside a closed row has no row of its own yet, so its ancestors are opened first.
   useEffect(() => {
@@ -801,9 +747,7 @@ export function SidebarOutlineViewController({
 
   /** Open the palette for the clicked row, even if another project is selected. */
   const add = (node: SidebarNode) => {
-    if (node.kind === 'machine') {
-      callbacks.onShowMachinePalette?.(node.machine.id);
-    } else if (node.kind === 'addProjectPrompt') {
+    if (node.kind === 'addProjectPrompt') {
       // The launcher at this computer's Home, whose Add Project… registers a folder here.
       callbacks.onShowMachinePalette?.('local');
     } else if (node.kind === 'project') {
@@ -906,12 +850,8 @@ export function SidebarOutlineViewController({
     switch (event.key) {
       case 'Enter': {
         event.preventDefault();
-        const node = row.node;
-        if (node.kind === 'machine') callbacks.onToggleMachineConnection?.(node.machine.id);
-        else {
-          const next = selectionFor(node);
-          if (next !== null) callbacks.onSelectionChanged?.(next);
-        }
+        const next = selectionFor(row.node);
+        if (next !== null) callbacks.onSelectionChanged?.(next);
         return;
       }
       case 'F2':
@@ -1011,7 +951,6 @@ export function SidebarOutlineViewController({
           <span className="sidebar-glyph-slot" data-disclosure={disclosure}>
             <SidebarGlyphView
               glyph={cell.glyph}
-              node={node}
               animate={motion && viewport.height > 0 && isVisible}
             />
             {disclosure && (
@@ -1070,12 +1009,7 @@ export function SidebarOutlineViewController({
           </span>
         ))}
         {cell.notes.map(({ text, tone }, index) => (
-          <span
-            className="sidebar-note"
-            data-tone={tone}
-            data-machine-status={node.kind === 'machine' && index === 0 ? 'true' : undefined}
-            key={index}
-          >
+          <span className="sidebar-note" data-tone={tone} key={index}>
             {text}
           </span>
         ))}
@@ -1099,12 +1033,7 @@ export function SidebarOutlineViewController({
             {cell.badge.text}
           </span>
         )}
-        <CellActions
-          node={node}
-          tabIndex={tabIndex}
-          onAdd={add}
-          onStartDaemon={callbacks.onStartDaemon}
-        />
+        <CellActions node={node} tabIndex={tabIndex} onAdd={add} />
       </div>
     );
   });

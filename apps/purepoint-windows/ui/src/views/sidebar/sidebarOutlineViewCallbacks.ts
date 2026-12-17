@@ -20,7 +20,6 @@ import {
   openCommandPalette,
   showMachinePalette,
 } from '../palette/openPalette.ts';
-import { MachineOpenProjectError } from '../../state/machineStateOpenProject.ts';
 import { useMachineSheets } from './machineSheets.ts';
 import type {
   SidebarOutlineCallbacks,
@@ -80,35 +79,9 @@ export function wireCallbacks(
       if (project === null) return;
       app.removeProject(project).catch((error: unknown) => {
         if (error instanceof Error && error.name === 'AbortError') return;
-        const machine = app.machine(project);
-        if (project.machineId === null) {
-          app.showError(`Could not remove ${project.projectName}: ${errorMessage(error)}`);
-        } else if (machine !== null) {
-          const message = `Could not remove ${project.projectName}: ${errorMessage(error)}`;
-          const refusal = error instanceof MachineOpenProjectError ? error.refusal : null;
-          if (machine.failAction === undefined) machine.actionError = message;
-          else machine.failAction(message, refusal);
-        } else {
-          app.reportBackground(error, `removing ${project.projectRoot}`);
-        }
+        // The sidebar has no computer row to hold the error (MESH-ONE): it is shown here.
+        app.showError(`Could not remove ${project.projectName}: ${errorMessage(error)}`);
       });
-    },
-
-    onRemoveMachine: (machineId) => {
-      const machine = app.machines.find((candidate) => candidate.machine.id === machineId);
-      if (machine !== undefined) app.removeMachine(machine);
-    },
-
-    // Return on a machine row connects or disconnects it.
-    onToggleMachineConnection: (machineId) => {
-      const machine = app.machines.find((candidate) => candidate.machine.id === machineId);
-      if (machine === undefined) return;
-      if (machine.snapshot().state.kind === 'disconnected') machine.connect();
-      else machine.disconnect({ remember: true });
-    },
-
-    onStartDaemon: (machineId) => {
-      app.machines.find((candidate) => candidate.machine.id === machineId)?.startDaemon();
     },
 
     onShowMachinePalette: (machineId) => {
@@ -141,18 +114,6 @@ export function wireCallbacks(
 
     onConnectMachine: (machineId) => {
       machine(machineId)?.connect();
-    },
-
-    onDisconnectMachine: (machineId) => {
-      machine(machineId)?.disconnect({ remember: true });
-    },
-
-    onShowHiddenProjects: (machineId) => {
-      machine(machineId)?.showHiddenProjects();
-    },
-
-    onDismissMachineError: (machineId) => {
-      machine(machineId)?.dismissError();
     },
 
     onShowConnectionLog: (machineId) => {
