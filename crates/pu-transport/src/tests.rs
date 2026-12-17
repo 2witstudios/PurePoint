@@ -273,18 +273,21 @@ async fn given_pending_peer_that_writes_should_confirm_same_user_and_keep_its_by
 
 #[cfg(windows)]
 #[tokio::test]
-async fn given_pending_peer_that_hangs_up_without_writing_should_be_refused() {
+async fn given_pending_peer_that_hangs_up_without_writing_should_still_settle() {
     let dir = tempfile::tempdir().unwrap();
     let ep = endpoint(&dir);
     let (stream, pending, client) = accept_pending(&ep).await;
     drop(client);
+    // The hang-up completes the read-ahead; the security context captured
+    // when the client opened the pipe is still its own, so this settles
+    // (as this same user) instead of waiting for bytes that never come.
     let peer = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         stream.confirm_peer(pending),
     )
     .await
-    .unwrap();
-    assert!(!peer.is_same_user());
+    .expect("confirming a hung-up peer must not wait forever");
+    assert!(peer.is_same_user());
 }
 
 #[cfg(windows)]
