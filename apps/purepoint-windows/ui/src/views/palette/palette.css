@@ -154,6 +154,35 @@
 .palette-item-title {
   font-size: 16px;
   font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The Location (MESH-FOUNDATION): "on <computer> Ctrl+Tab", at the header's trailing edge. */
+.palette-location {
+  margin-left: auto;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--secondary-text);
+}
+
+.palette-location select {
+  font: inherit;
+  font-weight: 500;
+  color: var(--pp-app-text);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.palette-location-key {
+  font-size: 11px;
+  color: var(--pp-system-tertiary-label);
 }
 
 .palette-name {

@@ -1,15 +1,12 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/NewWorktreeLocationSheet.swift
 // (MESH-PROJ.5).
 //
-// New worktree in a project with checkouts at several locations: where to create it, starting on
-// the location last chosen in the project. The chosen computer's daemon fetches the base first
-// (contract C6); when it cannot, nothing is created and the dialog stays open on that failure,
-// offering Retry and, when the daemon knows the local tip, the explicit "Use local <base>". The
-// rules and wording are model/locationPicker.ts.
+// A new worktree whose base the chosen computer's daemon could not fetch (contract C6): nothing
+// was created, and the dialog offers Retry and, when the daemon knows the local tip, the explicit
+// "Use local <base>". The rules and wording are model/locationPicker.ts.
 
 import { useId, useState } from 'react';
 import {
-  type LocationOption,
   fetchFailureMessage,
   launchErrorMessage,
   localBaseChoiceLabel,
@@ -22,29 +19,20 @@ export interface NewWorktreeLocationDialogProps {
   readonly onDismiss: () => void;
 }
 
-interface Failure {
-  readonly failure: WorktreeFetchFailed;
-  readonly key: string;
-}
-
 export function NewWorktreeLocationDialog({ target, onDismiss }: NewWorktreeLocationDialogProps) {
   const titleId = useId();
-  const [selectedKey, setSelectedKey] = useState<string | null>(target.initialKey);
-  const [failure, setFailure] = useState<Failure | null>(target.initialFailure);
+  const [failure, setFailure] = useState<WorktreeFetchFailed | null>(target.initialFailure);
   const [error, setError] = useState<string | null>(null);
   const [inFlight, setInFlight] = useState(false);
-  const selected: LocationOption | undefined = target.options.find(
-    (candidate) => candidate.key === selectedKey,
-  );
-  const canCreate = selected?.isEnabled === true && !inFlight;
-  const failedHere = failure !== null && failure.key === selectedKey ? failure : null;
-  const useLocalLabel = failedHere === null ? null : localBaseChoiceLabel(failedHere.failure);
+  const { option } = target;
+  const canCreate = !inFlight;
+  const useLocalLabel = failure === null ? null : localBaseChoiceLabel(failure);
 
   const submit = (allowLocalBase: boolean) => {
-    if (selected === undefined || !canCreate) return;
+    if (!canCreate) return;
     setInFlight(true);
     setError(null);
-    target.submit(selected, allowLocalBase).then(
+    target.submit(allowLocalBase).then(
       (outcome) => {
         setInFlight(false);
         switch (outcome.kind) {
@@ -52,14 +40,14 @@ export function NewWorktreeLocationDialog({ target, onDismiss }: NewWorktreeLoca
             onDismiss();
             return;
           case 'fetchFailed':
-            setFailure({ failure: outcome.failure, key: selected.key });
+            setFailure(outcome.failure);
             return;
           case 'error':
             setFailure(null);
             setError(
               outcome.message === '' && outcome.code === undefined
                 ? 'The worktree was not created.'
-                : launchErrorMessage(outcome.code, outcome.message, selected.label),
+                : launchErrorMessage(outcome.code, outcome.message, option.label),
             );
             return;
         }
@@ -95,51 +83,12 @@ export function NewWorktreeLocationDialog({ target, onDismiss }: NewWorktreeLoca
         }}
       >
         <h2 id={titleId} className="sidebar-confirm-title">
-          New worktree in {target.projectName}
+          New worktree in {target.projectName} on {option.label}
         </h2>
-        {target.showsPicker && (
-          <fieldset className="sidebar-sheet-field" disabled={inFlight}>
-            <legend>Location</legend>
-            {target.options.map((candidate) => (
-              <label
-                key={candidate.key}
-                className="remote-folder-hidden"
-                title={candidate.reason ?? undefined}
-              >
-                <input
-                  type="radio"
-                  name="new-worktree-location"
-                  value={candidate.key}
-                  checked={candidate.key === selectedKey}
-                  disabled={!candidate.isEnabled}
-                  onChange={() => {
-                    setSelectedKey(candidate.key);
-                    setError(null);
-                  }}
-                />
-                {candidate.label}
-                {candidate.root !== null && (
-                  <span className="sidebar-sheet-note">{` (${candidate.root})`}</span>
-                )}
-                {candidate.baseIsLocal && (
-                  <span className="sidebar-sheet-note">{' (base is local)'}</span>
-                )}
-                {candidate.reason !== null && (
-                  <span className="sidebar-sheet-note"> ({candidate.reason})</span>
-                )}
-              </label>
-            ))}
-          </fieldset>
-        )}
         <div aria-live="polite">
-          {selected?.warning != null && (
-            <p className="sidebar-sheet-note" data-testid="new-worktree-location-warning">
-              {selected.warning}
-            </p>
-          )}
-          {failedHere !== null && selected !== undefined && (
+          {failure !== null && (
             <p className="sidebar-sheet-note" data-ok="false" role="alert">
-              {fetchFailureMessage(failedHere.failure, selected.label)}
+              {fetchFailureMessage(failure, option.label)}
             </p>
           )}
           {error !== null && (
@@ -171,7 +120,7 @@ export function NewWorktreeLocationDialog({ target, onDismiss }: NewWorktreeLoca
               submit(false);
             }}
           >
-            {inFlight ? 'Creating…' : failedHere === null ? 'Create' : 'Retry'}
+            {inFlight ? 'Creating…' : failure === null ? 'Create' : 'Retry'}
           </button>
         </div>
       </div>
