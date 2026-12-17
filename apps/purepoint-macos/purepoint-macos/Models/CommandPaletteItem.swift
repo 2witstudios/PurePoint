@@ -31,6 +31,16 @@ enum CommandPaletteItem: Identifiable {
         }
     }
 
+    /// Whether the palette shows its Location for this item (MESH-FOUNDATION): a new agent or a
+    /// project-level worktree. A Child Worktree grows where its parent is.
+    var startsAtLocation: Bool {
+        switch self {
+        case .builtIn(let v): v.kind != .childWorktree
+        case .agentDef: true
+        case .swarm, .files, .browser, .addProject, .file: false
+        }
+    }
+
     var displayName: String {
         switch self {
         case .builtIn(let v): v.displayName
@@ -210,4 +220,14 @@ enum CommandPaletteResult {
     case openFilePane(path: String?)
     case openBrowserPane
     case addProject
+
+    /// Whether the palette's Location says where this starts (MESH-FOUNDATION): a new agent or
+    /// a project-level worktree. A Child Worktree grows where its parent is.
+    var startsAtLocation: Bool {
+        switch self {
+        case .spawnBuiltIn, .spawnAgentDef: true
+        case .createWorktree(_, let nested): !nested
+        case .runSwarm, .openFilePane, .openBrowserPane, .addProject: false
+        }
+    }
 }

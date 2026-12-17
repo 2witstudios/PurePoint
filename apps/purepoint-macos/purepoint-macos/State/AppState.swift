@@ -888,10 +888,16 @@ final class AppState {
         return DaemonProtocol.speaksProjectPlacement(machines.first { $0.machine.id == machineId }?.daemonProtocol)
     }
 
-    /// Opens the sheet to clone `group` onto the computer `machineId` names (nil: Local).
-    /// `suggest` replaces the computer's daemon for the suggested folder in tests.
+    /// Opens the sheet to clone `group` onto the computer `machineId` names (nil: Local). With
+    /// `startsAtOnce` (a spawn the palette sent there) the clone starts into the suggested folder
+    /// without waiting for Open, and `then` runs on the new checkout once it is in.
+    /// `suggest` and `stream` replace the computer's daemon in tests.
     func beginOpenAt(
-        _ group: ProjectGroup, machineId: UUID?, suggest: ((DaemonRequest) async throws -> DaemonResponse)? = nil
+        _ group: ProjectGroup, machineId: UUID?, startsAtOnce: Bool = false,
+        suggest: ((DaemonRequest) async throws -> DaemonResponse)? = nil,
+        stream: ((DaemonRequest) -> AsyncThrowingStream<DaemonResponse, any Error>)? = nil,
+        refresh: (() async -> Void)? = nil,
+        then: ((ProjectState) -> Void)? = nil
     ) {
         guard let remoteURL = group.cloneRemoteURL,
             let location = group.openAtLocations(among: openAtComputers).first(where: { $0.machineId == machineId })
@@ -899,9 +905,13 @@ final class AppState {
         let model = OpenAtComputerModel(
             projectName: group.name, groupId: group.id, remoteURL: remoteURL, machineId: machineId,
             computerName: location.name)
+        model.then = then
         openAtComputer = model
         let client = openAtClient(machineId)
-        Task { await model.loadSuggestion(send: suggest ?? { try await client.send($0) }) }
+        Task {
+            await model.loadSuggestion(send: suggest ?? { try await client.send($0) })
+            if startsAtOnce, model.canOpen { await self.confirmOpenAt(model, stream: stream, refresh: refresh) }
+        }
     }
 
     /// The daemon that clones onto `machineId` (nil: Local).
@@ -971,6 +981,7 @@ final class AppState {
         let selection = SidebarSelection.projectGroup(checkout.groupKey, checkout: checkout.projectId)
         updateActiveProject(for: selection)
         pendingSelectProjectGroup = selection
+        model.then?(checkout)
     }
 
     /// A publish result's identity, applied to its checkout.
@@ -1032,31 +1043,54 @@ final class AppState {
         projectGroups.first { group in group.checkouts.contains { $0.project === checkout } }
     }
 
-    /// Opens the New worktree sheet when `checkout`'s project has checkouts at more than one
-    /// location, defaulting to the last location chosen in it, else `checkout` (the pinned
-    /// one), else the first reachable. False when there is nothing to choose: the caller
-    /// creates at `checkout` directly.
-    func beginNewWorktree(from checkout: ProjectState, kind: NewWorktreeKind) -> Bool {
-        guard let group = projectGroup(containing: checkout), WorktreeLocationPicker.showsPicker(for: group) else {
-            return false
-        }
-        let options = WorktreeLocationPicker.options(for: group, speaksProjectPlacement: speaksProjectPlacement)
-        let choice = WorktreeLocationPicker.defaultOption(
-            options, stored: pickerLocation(stored: projectSettings.lastLocations[group.id]),
-            pinnedCheckout: checkout.projectId)
-        let model = NewWorktreeModel(
-            projectId: group.id, projectName: group.name, kind: kind, options: options, showsPicker: true,
-            selectedId: choice?.id)
-        newWorktree = model
+    // MARK: - Spawn location (MESH-FOUNDATION)
+
+    /// The palette's Location for work started from `checkout`: every computer holding the project,
+    /// or able to clone it, starting on `checkout`'s own computer. Nil for a computer's own row,
+    /// whose work runs there.
+    func spawnLocationChoice(for checkout: ProjectState) -> SpawnLocationChoice? {
+        guard !checkout.isMachineHome, let group = projectGroup(containing: checkout) else { return nil }
+        let options = WorktreeLocationPicker.spawnLocations(
+            for: group, computers: openAtComputers, preferring: checkout.projectId)
+        guard !options.isEmpty else { return nil }
+        let choice = SpawnLocationChoice(
+            projectId: group.id, options: options,
+            selectedId: WorktreeLocationPicker.defaultLocation(
+                options, from: checkout.projectId,
+                stored: pickerLocation(stored: projectSettings.lastLocations[group.id])))
         if let local = group.checkouts.first(where: { $0.location.isLocal }) {
             let root = local.project.projectRoot
-            Task { [weak self, weak model] in
-                guard let self, let report = await self.projectLocations(projectRoot: root), let model else { return }
-                model.update(WorktreeLocationPicker.applying(
-                    report, to: model.options, forSpawn: model.forSpawn, reportKey: self.locationReportKey))
+            Task { [weak self, weak choice] in
+                guard let self, let report = await self.projectLocations(projectRoot: root), let choice else { return }
+                choice.update(WorktreeLocationPicker.applying(
+                    report, to: choice.options, forSpawn: true, reportKey: self.locationReportKey))
             }
         }
-        return true
+        return choice
+    }
+
+    /// The palette's answer, started on the computer `location` chose: there on `checkout` itself
+    /// (with the palette's selection), on that computer's checkout of the project (at its root), or,
+    /// when it has none, once the project has been cloned there. A Child Worktree, and anything
+    /// else that is not a spawn, stays with `checkout`.
+    func handlePaletteResult(
+        _ result: CommandPaletteResult, from checkout: ProjectState, at location: SpawnLocationChoice?,
+        selection: SidebarSelection?, parentWorktreeId: String?, hub: AgentsHubState
+    ) {
+        guard let location, let chosen = location.selected, result.startsAtLocation else {
+            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, hub: hub)
+            return
+        }
+        updateProjectSettings(.lastLocation(projectId: location.projectId, location: storedLocation(of: chosen.id)))
+        if chosen.checkoutId == checkout.projectId {
+            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, hub: hub)
+        } else if let id = chosen.checkoutId {
+            projectState(forId: id)?.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, hub: hub)
+        } else if let group = projectGroups.first(where: { $0.id == location.projectId }) {
+            beginOpenAt(group, machineId: chosen.machineId, startsAtOnce: true) { cloned in
+                cloned.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, hub: hub)
+            }
+        }
     }
 
     /// This computer's daemon's `ProjectLocations` for a local checkout (MESH-PLACE); nil when it
@@ -1088,15 +1122,15 @@ final class AppState {
             ?? CheckoutLocation.local(name: localMachineName)
         let option = WorktreeLocationOption(
             locationId: WorktreeLocationPicker.locationId(location), name: location.name,
-            checkoutId: checkout.projectId, unavailableReason: nil)
+            checkoutId: checkout.projectId)
         let model = NewWorktreeModel(
             projectId: group?.id ?? checkout.projectId, projectName: group?.name ?? checkout.projectName,
-            kind: kind, options: [option], showsPicker: false, selectedId: option.id)
+            kind: kind, at: option)
         model.failed(failure, at: location.name)
         newWorktree = model
     }
 
-    /// Create at the chosen location, remembering it for this project. `allowLocalBase` is the
+    /// Retry at the location that failed. `allowLocalBase` is the
     /// person's explicit "Use local <base>" after a fetch failure; nothing falls back on its own.
     /// It sends no fetch (C6 Rev 2.1), so the worktree starts at the local tip that was shown.
     /// `create` replaces sending it to the checkout's daemon in tests.
@@ -1104,8 +1138,8 @@ final class AppState {
         _ model: NewWorktreeModel, allowLocalBase: Bool = false,
         create: ((ProjectState, NewWorktreeKind, WorktreeFetch) -> Void)? = nil
     ) {
-        guard let option = model.selected, let checkout = projectState(forId: option.checkoutId) else { return }
-        updateProjectSettings(.lastLocation(projectId: model.projectId, location: storedLocation(of: option)))
+        let option = model.selected
+        guard let checkout = projectState(forId: option.checkoutId) else { return }
         model.beginCreate()
         let pinned = pinnedBaseCommit(at: checkout)
         let fetch = WorktreeFetch(

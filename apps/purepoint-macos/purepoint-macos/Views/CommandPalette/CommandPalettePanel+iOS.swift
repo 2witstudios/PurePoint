@@ -158,6 +158,7 @@ class CommandPalettePanel: UIViewController {
             builtInVariants: AgentVariant.allVariants, agents: [], swarms: []),
         usePointGuardNames: Bool = true,
         initialItem: CommandPaletteItem? = nil,
+        location: SpawnLocationChoice? = nil,
         onSelect: @escaping (CommandPaletteResult) -> Void
     ) -> CommandPalettePanel {
         if let existing = current, existing.isVisible {
@@ -174,6 +175,7 @@ class CommandPalettePanel: UIViewController {
             panel?.dismiss()
         }
         vc.usePointGuardNames = usePointGuardNames
+        vc.location = location
         panel.loadViewIfNeeded()
         vc.setItems(items)
         panel.showRelativeTo(window: window ?? NSApp.keyWindow)
@@ -188,7 +190,8 @@ class CommandPalettePanel: UIViewController {
         AppLifecycleHooks.presentPalette = { presentation in
             show(
                 relativeTo: NSApp.keyWindow, items: presentation.items,
-                usePointGuardNames: presentation.usePointGuardNames, onSelect: presentation.onSelect)
+                usePointGuardNames: presentation.usePointGuardNames, location: presentation.location,
+                onSelect: presentation.onSelect)
         }
     }
 }

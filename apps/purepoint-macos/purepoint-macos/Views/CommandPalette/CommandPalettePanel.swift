@@ -7,6 +7,7 @@ class CommandPalettePanel: NSPanel {
     private static weak var current: CommandPalettePanel?
     private static let openCoordinator = CommandPaletteOpenCoordinator()
     private var localMouseMonitor: Any?
+    private var localKeyMonitor: Any?
 
     override var canBecomeKey: Bool { true }
 
@@ -48,6 +49,15 @@ class CommandPalettePanel: NSPanel {
             }
             return event
         }
+        // ⌃Tab and ⌃⇧Tab step through the Location's computers from any field (MESH-FOUNDATION).
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self, event.keyCode == 48,
+                event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.control),
+                let vc = self.contentViewController as? CommandPaletteViewController,
+                vc.cycleLocation(by: event.modifierFlags.contains(.shift) ? -1 : 1)
+            else { return event }
+            return nil
+        }
     }
 
     func dismiss() {
@@ -58,12 +68,16 @@ class CommandPalettePanel: NSPanel {
             NSEvent.removeMonitor(monitor)
             localMouseMonitor = nil
         }
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            localKeyMonitor = nil
+        }
         parent?.removeChildWindow(self)
         orderOut(nil)
     }
 
     deinit {
-        if let monitor = localMouseMonitor {
+        for monitor in [localMouseMonitor, localKeyMonitor].compactMap({ $0 }) {
             NSEvent.removeMonitor(monitor)
         }
     }
@@ -94,6 +108,7 @@ class CommandPalettePanel: NSPanel {
         usePointGuardNames: Bool = true,
         initialItem: CommandPaletteItem? = nil,
         scopeLabel: String? = nil,
+        location: SpawnLocationChoice? = nil,
         onSelect: @escaping (CommandPaletteResult) -> Void
     ) -> CommandPalettePanel {
         if let existing = current, existing.isVisible {
@@ -113,6 +128,7 @@ class CommandPalettePanel: NSPanel {
         }
         vc.usePointGuardNames = usePointGuardNames
         vc.scopeLabel = scopeLabel
+        vc.location = location
         _ = vc.view
         vc.setItems(items)
         panel.showRelativeTo(window: window)
@@ -129,6 +145,8 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     var onSelect: ((CommandPaletteResult) -> Void)?
     var onDismiss: (() -> Void)?
     var scopeLabel: String?
+    /// Which computer a new agent or worktree starts on; nil where there is no choice.
+    var location: SpawnLocationChoice?
 
     private enum Phase {
         case selection
@@ -156,6 +174,8 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     private let promptHeader = NSStackView()
     private let promptHeaderIcon = NSImageView()
     private let promptHeaderLabel = NSTextField(labelWithString: "")
+    private let locationRow = NSStackView()
+    private let locationPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let nameLabel = NSTextField(labelWithString: "Name")
     private let nameField = NSTextField()
     private let slugPreview = NSTextField(labelWithString: "")
@@ -333,8 +353,80 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         promptHeader.alignment = .centerY
         promptHeader.addArrangedSubview(promptHeaderIcon)
         promptHeader.addArrangedSubview(promptHeaderLabel)
+        promptHeaderLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        promptHeaderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        promptHeaderLabel.lineBreakMode = .byTruncatingTail
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        promptHeader.addArrangedSubview(spacer)
+        setupLocationRow()
+        promptHeader.addArrangedSubview(locationRow)
         promptHeader.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(promptHeader)
+    }
+
+    /// "on <computer> ⌃⇥": the Location (MESH-FOUNDATION), a menu of every computer, which ⌃Tab
+    /// steps through without leaving the keyboard.
+    private func setupLocationRow() {
+        let on = NSTextField(labelWithString: "on")
+        on.font = .systemFont(ofSize: 13)
+        on.textColor = .secondaryLabelColor
+        locationPopUp.controlSize = .small
+        locationPopUp.font = .systemFont(ofSize: 13, weight: .medium)
+        locationPopUp.isBordered = false
+        locationPopUp.autoenablesItems = false
+        locationPopUp.target = self
+        locationPopUp.action = #selector(locationPopUpChanged)
+        locationPopUp.toolTip = "Where this starts. \u{2303}Tab to change"
+        locationPopUp.setAccessibilityIdentifier("command-palette-location")
+        locationPopUp.setContentHuggingPriority(.required, for: .horizontal)
+        locationPopUp.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let key = NSTextField(labelWithString: "\u{2303}\u{21E5}")
+        key.font = .systemFont(ofSize: 11)
+        key.textColor = .tertiaryLabelColor
+        locationRow.orientation = .horizontal
+        locationRow.spacing = 4
+        locationRow.alignment = .firstBaseline
+        locationRow.addArrangedSubview(on)
+        locationRow.addArrangedSubview(locationPopUp)
+        locationRow.addArrangedSubview(key)
+        locationRow.setContentHuggingPriority(.required, for: .horizontal)
+        locationRow.isHidden = true
+    }
+
+    /// Shows the Location for `item` when it starts work somewhere, with the current choice.
+    private func showLocation(for item: CommandPaletteItem) {
+        guard let location, item.startsAtLocation else {
+            locationRow.isHidden = true
+            return
+        }
+        locationPopUp.removeAllItems()
+        for option in location.options {
+            locationPopUp.addItem(withTitle: option.title)
+            let menuItem = locationPopUp.lastItem
+            menuItem?.isEnabled = option.isEnabled
+            menuItem?.toolTip = option.warning
+            menuItem?.representedObject = option.id
+        }
+        if let index = location.options.firstIndex(where: { $0.id == location.selectedId }) {
+            locationPopUp.selectItem(at: index)
+        }
+        locationRow.isHidden = false
+    }
+
+    @objc private func locationPopUpChanged() {
+        guard let id = locationPopUp.selectedItem?.representedObject as? String else { return }
+        location?.select(id)
+    }
+
+    /// ⌃Tab: the next computer (`step` -1: the previous). False when no Location is showing.
+    func cycleLocation(by step: Int) -> Bool {
+        guard let location, !locationRow.isHidden else { return false }
+        location.cycle(by: step)
+        if let index = location.options.firstIndex(where: { $0.id == location.selectedId }) {
+            locationPopUp.selectItem(at: index)
+        }
+        return true
     }
 
     private func setupNameField() {
@@ -493,6 +585,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         promptHeaderIcon.contentTintColor = .labelColor
         promptHeaderLabel.stringValue = item.displayName
         promptHeader.isHidden = false
+        showLocation(for: item)
 
         if draftItemID != item.id {
             promptTextView.string = ""
