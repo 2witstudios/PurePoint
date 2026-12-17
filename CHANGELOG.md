@@ -42,6 +42,14 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- Start an agent or a worktree on any of your computers from the palette. Its naming and prompt step now says "on <computer>": pick another computer from that menu, or press Ctrl+Tab (⌃Tab on a Mac) to step through them. It starts on the computer of the row you opened it from. A computer that doesn't have the project yet is offered as "(clones first)": choosing it clones the project there, into the folder that computer suggests, and then starts. On the Mac, iPad and Windows.
+
+### Removed
+
+- The location picker in New Worktree, which appeared only for projects already checked out on more than one computer. The palette's computer choice replaces it.
+
 ### Changed
 
 - Joining a mesh now means you can use it. A new mesh lets every computer spawn agents and terminals, type into them and stop them, open projects and use Home on every other computer, and a phone or tablet you approve gets the same on every computer (Manage). Before, a new computer could only look at the others, and an approved phone defaulted to View, so spawning from a phone failed with "available only to local clients or with a grant". Restarting, updating and waking another computer still need their own grant, and an admin can still narrow any member. An existing mesh keeps its permissions: on an admin, run `pu mesh grant --from '*computers' --to '*computers' --preset manage` and `pu mesh grant --from '*devices' --to '*computers' --preset manage` to give it the new default.
