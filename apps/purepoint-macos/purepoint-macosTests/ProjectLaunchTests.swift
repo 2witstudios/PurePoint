@@ -254,7 +254,7 @@ struct LaunchRestoreTests {
         let workspace = try #require(registry.workspaces(forProject: root).first)
 
         // then: the row says it is waiting, and the agent's status is dimmed
-        let waiting = SidebarNode(kind: .project(project), rowKey: "p").presentation(isExpanded: true)
+        let waiting = SidebarTree.projectRow(project).presentation(isExpanded: true)
         #expect(waiting.notes.contains { $0.text == "Waiting for daemon…" })
         let state = SidebarRenderState.workspace(workspace, in: project)
         #expect(state.isProvisional)
@@ -268,7 +268,7 @@ struct LaunchRestoreTests {
         while project.daemonWaitFailure == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
 
         // then: the row says not connected, with the reason in its tooltip
-        let failed = SidebarNode(kind: .project(project), rowKey: "p").presentation(isExpanded: true)
+        let failed = SidebarTree.projectRow(project).presentation(isExpanded: true)
         #expect(failed.warning == "Not connected")
         #expect(failed.tooltip?.contains(project.daemonWaitFailure ?? "-") == true)
 
@@ -390,14 +390,14 @@ struct SidebarAwaitingDaemonMenuTests {
     @Test func givenRowAwaitingTheDaemonShouldDisableOnlyDaemonActions() {
         let entries: [SidebarMenuEntry] = [
             .action("Rename…", .renameWorkspace), .separator, .action("Kill Agent", .killWorkspace),
-            .action("Remove Project…", .removeProject),
+            .action("Remove Project…", .removeProject(checkout: "p")),
         ]
         #expect(
             SidebarMenus.awaitingDaemon(entries) == [
                 // Renaming a workspace renames its agent through the daemon.
                 .action("Rename…", .renameWorkspace, isEnabled: false), .separator,
                 .action("Kill Agent", .killWorkspace, isEnabled: false),
-                .action("Remove Project…", .removeProject, isEnabled: false),
+                .action("Remove Project…", .removeProject(checkout: "p"), isEnabled: false),
             ])
     }
 }

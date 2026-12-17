@@ -1,6 +1,6 @@
 import Foundation
 
-// Upstream divergence per checkout (MESH-DIVERGE, contract C16). The daemon counts each main
+// A checkout's upstream (contract C16). The daemon counts each main
 // checkout's commits ahead of and behind its upstream from local refs only (it never fetches for
 // this), so the numbers are as fresh as the last fetch, which `fetchedAt` dates.
 
@@ -51,43 +51,4 @@ nonisolated struct UpstreamStatus: Equatable, Sendable, Codable {
     var isUpToDate: Bool { ahead == 0 && behind == 0 }
 
     var fetchedAt: Date? { fetchedAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
-}
-
-/// What a checkout row shows of its upstream (C16).
-nonisolated enum CheckoutDivergence {
-    /// The row's note: "upstream gone" when the upstream no longer exists; else `↑n ↓m` when
-    /// either count is non-zero. A checkout whose branch is also
-    /// checked out at another location of its project (`showsUpToDate`) always shows its state,
-    /// "Up to date" included. Nil when there is nothing to show.
-    static func note(_ upstream: UpstreamStatus?, showsUpToDate: Bool) -> String? {
-        guard let upstream else { return nil }
-        if upstream.gone { return "upstream gone" }
-        if !upstream.isUpToDate { return "↑\(upstream.ahead) ↓\(upstream.behind)" }
-        return showsUpToDate ? "Up to date" : nil
-    }
-
-    /// The tooltip line and accessibility phrase: the counts against the upstream ref (or that the
-    /// ref is gone), and how fresh the remote view is ("as of" the last fetch).
-    static func summary(_ upstream: UpstreamStatus, formatDate: (Date) -> String = Self.formatDate) -> String {
-        let state = upstream.gone
-            ? "Upstream \(upstream.upstreamRef) is gone"
-            : upstream.isUpToDate
-            ? "Up to date with \(upstream.upstreamRef)"
-            : "\(upstream.ahead) ahead, \(upstream.behind) behind \(upstream.upstreamRef)"
-        let freshness = upstream.fetchedAt.map { "as of " + formatDate($0) } ?? "not fetched yet"
-        return state + ", " + freshness
-    }
-
-    static func formatDate(_ date: Date) -> String { date.formatted(date: .abbreviated, time: .shortened) }
-
-    /// The branches checked out at two or more of these checkouts: their rows always show their
-    /// upstream state. A detached HEAD has no branch and never counts.
-    static func sharedBranches(_ identities: [ProjectIdentity?]) -> Set<String> {
-        var seen: Set<String> = []
-        var shared: Set<String> = []
-        for case let branch? in identities.map({ $0?.currentBranch }) where !branch.isEmpty {
-            if !seen.insert(branch).inserted { shared.insert(branch) }
-        }
-        return shared
-    }
 }

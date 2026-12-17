@@ -17,7 +17,11 @@ final class ProjectState: Identifiable {
     var isRemote: Bool { key.isRemote }
     var homeInfo: MachineHomeInfo?
     var isMachineHome: Bool { homeInfo != nil }
-    var projectName: String { isMachineHome ? "Home" : ProjectKey.name(ofRoot: projectRoot) }
+    /// A computer's root workspace is named for its computer; a project for its folder.
+    var projectName: String {
+        guard isMachineHome else { return ProjectKey.name(ofRoot: projectRoot) }
+        return appState?.machine(for: self)?.machine.name ?? appState?.localMachineName ?? "This computer"
+    }
     /// This checkout's git identity, once its daemon reports it (MESH-PROJ.1). Nil until then,
     /// and always from a daemon older than the identity fields.
     var identity: ProjectIdentity?

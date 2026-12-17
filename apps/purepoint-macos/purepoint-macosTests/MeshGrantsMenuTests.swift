@@ -44,8 +44,8 @@ struct MeshGrantsMenuTests {
 
     private let entries: [SidebarMenuEntry] = [
         .action("Rename\u{2026}", .renameWorkspace), .separator,
-        .action("Remove from studio\u{2026}", .removeProject),
-        .action("Hide on This Mac\u{2026}", .hideProject),
+        .action("Remove from studio\u{2026}", .removeProject(checkout: "/srv/app")),
+        .action("Hide on This Mac\u{2026}", .hideProject(checkout: "/srv/app")),
     ]
 
     private func states(_ entries: [SidebarMenuEntry]) -> [String: String?] {

@@ -121,7 +121,7 @@ struct PublishProjectTests {
 
     // MARK: - Menu
 
-    @Test func givenAnUnpublishedCheckoutShouldOfferPublishOnItsRowAndItsProjectRowOnly() throws {
+    @Test func givenAnUnpublishedCheckoutShouldOfferPublishOnItsProjectRow() throws {
         let notes = checkout("/Users/me/notes", identity: unpublished)
         let repo = checkout("/Users/me/repo", identity: published)
         let nodes = SidebarTree.build(
@@ -130,14 +130,12 @@ struct PublishProjectTests {
         let repoGroup = try #require(nodes.first { $0.id == SidebarNode.projectGroupID(publishedId) })
 
         #expect(titles(SidebarMenus.contextMenu(for: notesGroup))["Publish\u{2026}"] == true)
-        #expect(titles(SidebarMenus.contextMenu(for: try #require(notesGroup.children.first)))["Publish\u{2026}"] == true)
         #expect(titles(SidebarMenus.contextMenu(for: repoGroup))["Publish\u{2026}"] == nil)
-        #expect(titles(SidebarMenus.contextMenu(for: try #require(repoGroup.children.first)))["Publish\u{2026}"] == nil)
 
         // A daemon that reports no identity says nothing about remotes, so offers nothing.
         let legacy = checkout("/Users/me/old", identity: nil)
         let legacyNodes = SidebarTree.build(projects: [legacy], machines: [], workspacesByProject: [:])
-        let legacyGroup = try #require(legacyNodes.first)
+        let legacyGroup = try #require(legacyNodes.projectRows.first)
         #expect(titles(SidebarMenus.contextMenu(for: legacyGroup))["Publish\u{2026}"] == nil)
     }
 
@@ -147,7 +145,6 @@ struct PublishProjectTests {
         let nodes = SidebarTree.build(projects: [], machines: [studio], workspacesByProject: [:])
         let group = try #require(nodes.first { $0.id == SidebarNode.projectGroupID(localOnlyId) })
         #expect(titles(SidebarMenus.contextMenu(for: group))["Publish\u{2026}"] == false)
-        #expect(titles(SidebarMenus.contextMenu(for: try #require(group.children.first)))["Publish\u{2026}"] == false)
     }
 
     // MARK: - Model
