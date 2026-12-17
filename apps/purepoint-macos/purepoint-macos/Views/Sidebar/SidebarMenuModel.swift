@@ -282,7 +282,8 @@ extension SidebarConfirmation {
         let relaunch = project.isRemote ? "on \(SidebarMenus.machineName(of: project)) " : ""
         return SidebarConfirmation(
             title: "\(project.projectName) converted",
-            message: "Some agents in this project were waiting to be recovered. Relaunch PurePoint \(relaunch)once to recover them.",
+            message: "Some agents in this project were waiting to be recovered. "
+                + "Relaunch PurePoint \(relaunch)once to recover them.",
             confirmTitle: "OK", cancels: false)
     }
 

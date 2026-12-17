@@ -130,7 +130,8 @@ struct ProjectRefreshTests {
         let row = SidebarNode(kind: .project(project), rowKey: project.projectId)
         #expect(row.presentation(isExpanded: false).warning == "Worktree migration required")
         // Convert… heads the project's menu only while the migration is required.
-        guard case .action("Convert\u{2026}", .convertProject, true, _)? = SidebarMenus.contextMenu(for: row).first else {
+        let menu = SidebarMenus.contextMenu(for: row)
+        guard case .action("Convert\u{2026}", .convertProject, true, _)? = menu.first else {
             Issue.record("expected Convert… first in the project's menu")
             return
         }
@@ -166,7 +167,8 @@ struct ProjectRefreshTests {
                 == "PurePoint will convert 2 worktrees on Machine to the current format. "
                 + "The original manifest is kept as a backup at /p/.pu/manifest.v1.json.bak.")
         #expect(two.confirmTitle == "Convert" && two.cancels)
-        #expect(SidebarConfirmation.convertProject(project, preview: preview(1)).message.contains("convert 1 worktree on"))
+        let one = SidebarConfirmation.convertProject(project, preview: preview(1))
+        #expect(one.message.contains("convert 1 worktree on"))
         #expect(
             SidebarConfirmation.convertProject(project, preview: preview(0)).message
                 .hasPrefix("PurePoint will convert this project's manifest on Machine"))
