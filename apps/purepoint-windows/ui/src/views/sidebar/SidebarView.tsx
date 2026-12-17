@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarView.swift (WIN-7.2).
 //
 // The sidebar column: the Point Guard header (which doubles as the Dashboard button), the other
-// nav items, the location filter, the project outline (projects, then Computers), and the footer.
+// nav items, the location filter, the project outline, and the footer.
 
 import { useStore } from 'zustand';
 import {

@@ -11,8 +11,6 @@ import {
   type MachineSnapshot,
   type ProjectSnapshot,
   type SidebarNode,
-  isDaemonStopped,
-  machineIsConnectedOrConnecting,
   projectAllAgents,
   projectIsRemote,
   projectName,
@@ -20,7 +18,7 @@ import {
 import { type ProjectGroup, isReachable, unreachableReason } from './projectGroup.ts';
 import { isUnpublished } from './publishProject.ts';
 import type { OpenAtTarget } from './openAtComputer.ts';
-import { MESH_ADMIN_TEXTS, type MeshActionGate, type MeshActionId } from './meshGrants.ts';
+import { type MeshActionGate, type MeshActionId } from './meshGrants.ts';
 
 /**
  * The device a hidden project stays hidden on — "Mac" on the Mac, "iPad" on the iPad. Windows
@@ -33,14 +31,7 @@ export const SIDEBAR_DEVICE = 'PC';
 /** Everything a sidebar row's menus can do, with the ids each action addresses. */
 export type SidebarMenuAction =
   | { readonly kind: 'connectMachine'; readonly machineId: string }
-  | { readonly kind: 'disconnectMachine'; readonly machineId: string }
-  | { readonly kind: 'startDaemon'; readonly machineId: string }
-  | { readonly kind: 'showHiddenProjects'; readonly machineId: string }
-  | { readonly kind: 'dismissMachineError'; readonly machineId: string }
-  /** Grant… on a machine's `not_granted` refusal, on an admin (ruling 17). */
-  | { readonly kind: 'grantRefusal'; readonly machineId: string }
   | { readonly kind: 'showConnectionLog'; readonly machineId: string }
-  | { readonly kind: 'removeMachine'; readonly machineId: string }
   | { readonly kind: 'renameWorkspace'; readonly workspaceId: string }
   | {
       readonly kind: 'killWorkspace';
@@ -75,7 +66,6 @@ export function needsLiveDaemon(action: SidebarMenuAction): boolean {
     case 'killAllProjectAgents':
     case 'removeProject':
     case 'publishProject':
-    case 'startDaemon':
     case 'renameWorkspace':
       return true;
     default:
@@ -133,11 +123,6 @@ export interface SidebarMenuContext {
     action: MeshActionId,
     projectKey: string | null,
   ) => MeshActionGate | null;
-  /**
-   * Whether to offer Grant… for the refusal behind machine `machineId`'s error: this computer is
-   * an admin and the refusal drafts a grant (`meshGrantDraft`, ruling 17).
-   */
-  readonly meshGrantOffer?: (machineId: string) => boolean;
 }
 
 /** The mesh grant an entry's action needs, and on which computer and project (null: none). */
@@ -219,10 +204,8 @@ export function contextMenu(
       break;
     case 'projectGroup':
       return meshGated(projectGroupMenu(node.group, context), null, null, context);
-    case 'machine':
-      return machineMenu(node.machine, context);
-    case 'sectionHeader':
     case 'addProjectPrompt':
+    case 'homeGroup':
       return [];
   }
   const location = node.location ?? null;
@@ -303,79 +286,6 @@ function projectGroupMenu(group: ProjectGroup, context: SidebarMenuContext): Sid
     item('Move Up', { kind: 'moveProjectUp', groupId: group.id }, index > 0),
     item('Move Down', { kind: 'moveProjectDown', groupId: group.id }, index < ids.length - 1),
   );
-  return entries;
-}
-
-export interface SidebarAccessibilityAction {
-  readonly name: string;
-  readonly action: SidebarMenuAction;
-}
-
-/** The machine's menu actions, reachable from a screen reader's actions list. */
-export function machineAccessibilityActions(
-  machine: MachineSnapshot,
-): SidebarAccessibilityAction[] {
-  const machineId = machine.id;
-  const actions: SidebarAccessibilityAction[] = [];
-  if (machineIsConnectedOrConnecting(machine)) {
-    actions.push({ name: 'Disconnect', action: { kind: 'disconnectMachine', machineId } });
-  } else {
-    actions.push({ name: 'Connect', action: { kind: 'connectMachine', machineId } });
-  }
-  if (isDaemonStopped(machine.state) && !machine.isStartingDaemon) {
-    actions.push({ name: 'Start Daemon', action: { kind: 'startDaemon', machineId } });
-  }
-  if (machine.hiddenProjectCount > 0) {
-    actions.push({
-      name: 'Show Hidden Projects',
-      action: { kind: 'showHiddenProjects', machineId },
-    });
-  }
-  if (machine.actionError !== null) {
-    actions.push({ name: 'Dismiss Error', action: { kind: 'dismissMachineError', machineId } });
-  }
-  actions.push({ name: 'Connection Log', action: { kind: 'showConnectionLog', machineId } });
-  // A mesh computer leaves with the roster, never from here (C41).
-  if (machine.isMesh !== true) {
-    actions.push({ name: 'Remove Machine', action: { kind: 'removeMachine', machineId } });
-  }
-  return actions;
-}
-
-function machineMenu(machine: MachineSnapshot, context: SidebarMenuContext): SidebarMenuEntry[] {
-  if (machine.isLocal === true) return [];
-  const machineId = machine.id;
-  const entries: SidebarMenuEntry[] = [];
-  if (machineIsConnectedOrConnecting(machine)) {
-    entries.push(item('Disconnect', { kind: 'disconnectMachine', machineId }));
-  } else {
-    entries.push(item('Connect', { kind: 'connectMachine', machineId }));
-  }
-  if (isDaemonStopped(machine.state)) {
-    const title = machine.isStartingDaemon ? 'Starting Daemon…' : 'Start Daemon';
-    entries.push(item(title, { kind: 'startDaemon', machineId }, !machine.isStartingDaemon));
-  }
-  if (machine.hiddenProjectCount > 0) {
-    entries.push(
-      item(`Show Hidden Projects (${String(machine.hiddenProjectCount)})`, {
-        kind: 'showHiddenProjects',
-        machineId,
-      }),
-    );
-  }
-  if (machine.actionError !== null) {
-    if (context.meshGrantOffer?.(machineId) === true) {
-      entries.push(item(MESH_ADMIN_TEXTS.grant, { kind: 'grantRefusal', machineId }));
-    }
-    entries.push(item('Dismiss Error', { kind: 'dismissMachineError', machineId }));
-  }
-  // MACH-018: the last drops and recoveries, and why each happened.
-  entries.push(item('Connection Log…', { kind: 'showConnectionLog', machineId }));
-  // A mesh computer leaves with the roster, never from here (C41).
-  if (machine.isMesh !== true) {
-    entries.push(SEPARATOR);
-    entries.push(item('Remove Machine…', { kind: 'removeMachine', machineId }));
-  }
   return entries;
 }
 

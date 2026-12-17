@@ -5,34 +5,23 @@
 // canonical workspace list and rebuilds the tree. Here the stores are subscribed to and every
 // change re-renders the controller, which rebuilds only when what the rows show has changed.
 
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { createStore, useStore } from 'zustand';
 import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.ts';
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
-import { filteredGroups, resolvedLocationFilter } from '../../model/projectGroup.ts';
 import { LOCAL_COMPUTER_NAME } from '../../model/sidebarOutline.ts';
-import {
-  meshIsAdmin,
-  refusalMessage,
-  rosterName,
-  sidebarMachines,
-} from '../../model/meshMachines.ts';
-import {
-  type MeshGrantDraft,
-  meshActionGate,
-  meshGrantDraft,
-  meshGrantDraftTexts,
-} from '../../model/meshGrants.ts';
+import { sidebarMachines } from '../../model/meshMachines.ts';
+import { filteredGroups, resolvedLocationFilter } from '../../model/projectGroup.ts';
+import { useSidebarLocationFilterStore } from '../../state/sidebarLocationFilterStore.ts';
+import { meshActionGate } from '../../model/meshGrants.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
 import type { WorkspaceRegistryState } from '../../state/workspaceRegistry.ts';
-import { useSidebarLocationFilterStore } from '../../state/sidebarLocationFilterStore.ts';
 import { useAppState } from '../shell/appContext.ts';
 import {
   type SidebarExpansionStoreApi,
   type SidebarSelectOptions,
   SidebarOutlineViewController,
 } from './SidebarOutlineViewController.tsx';
-import { SidebarConfirmationDialog } from './SidebarOutlineViewController.tsx';
 import { wireCallbacks } from './sidebarOutlineViewCallbacks.ts';
 
 /** Stands in for the registry's store while the app has none. */
@@ -50,11 +39,8 @@ export interface SidebarOutlineViewProps {
     options?: SidebarSelectOptions,
   ) => void;
   readonly expansionStore?: SidebarExpansionStoreApi;
-  /**
-   * This computer's mesh (default: the app's follower): each mesh computer's effective grants, and
-   * the roster and admin requests behind Grant… on a refusal.
-   */
-  readonly mesh?: Pick<MeshFollower, 'store' | 'adminRequests'>;
+  /** This computer's mesh (default: the app's follower): each mesh computer's effective grants. */
+  readonly mesh?: Pick<MeshFollower, 'store'>;
 }
 
 export function SidebarOutlineView({
@@ -66,12 +52,6 @@ export function SidebarOutlineView({
   const app = useAppState();
   // What this computer may do on each mesh computer (C43): its menus grey out the rest.
   const grants = useStore(mesh.store, (state) => state.grants);
-  const roster = useStore(mesh.store, (state) => state.roster);
-  // Grant… on a refusal (ruling 17): the drafted grant, waiting for the admin's confirmation.
-  const [drafting, setDrafting] = useState<{
-    readonly machineId: string;
-    readonly draft: MeshGrantDraft;
-  } | null>(null);
   const projects = useStore(app.store, (state) => state.projects);
   const machines = useStore(app.store, (state) => state.machines);
   const order = useStore(app.store, (state) => state.projectGroupOrder);
@@ -107,18 +87,6 @@ export function SidebarOutlineView({
   const shown = sidebarMachines(machines);
   const machineSnapshots = [local, ...shown.map((machine) => machine.snapshot())];
 
-  // The grant a machine's refusal drafts, on an admin; null otherwise.
-  const draftFor = useCallback(
-    (machineId: string): MeshGrantDraft | null => {
-      if (!meshIsAdmin(roster)) return null;
-      const refusal = machines.find((m) => m.machine.id === machineId)?.actionRefusal ?? null;
-      return refusal === null
-        ? null
-        : meshGrantDraft(refusal.code, refusal.detail, roster?.thisMember ?? null);
-    },
-    [machines, roster],
-  );
-
   const callbacks = useMemo(
     () => wireCallbacks(app, { select: onSelectionChange }),
     [app, onSelectionChange],
@@ -153,69 +121,27 @@ export function SidebarOutlineView({
           identity?.projectId ?? null,
         );
       },
-      meshGrantOffer: (machineId) => draftFor(machineId) !== null,
       unsavedFileNames: (project) => {
         const state = app.projectState(project.projectId);
         const machine = machines.find((m) => m.machine.id === state?.machineId);
         return state === null ? [] : (machine?.unsavedFileNamesIn?.(state) ?? []);
       },
     }),
-    [app, machines, filter, grants, draftFor],
+    [app, machines, filter, grants],
   );
 
-  const draftWords =
-    drafting === null
-      ? null
-      : meshGrantDraftTexts(
-          drafting.draft,
-          rosterName(roster, drafting.draft.grant.to) ??
-            machines.find((m) => m.machine.id === drafting.machineId)?.machine.name ??
-            drafting.draft.grant.to,
-        );
-
   return (
-    <>
-      <SidebarOutlineViewController
-        projects={[]}
-        machines={machineSnapshots}
-        workspacesByProject={workspacesByProject}
-        activeWorkspaceId={activeWorkspaceId}
-        selection={selection}
-        menuContext={menuContext}
-        order={order}
-        filter={filter}
-        {...(expansionStore === undefined ? {} : { expansionStore })}
-        {...callbacks}
-        onGrantRefusal={(machineId) => {
-          const draft = draftFor(machineId);
-          if (draft !== null) setDrafting({ machineId, draft });
-        }}
-      />
-      {drafting !== null && draftWords !== null && (
-        <SidebarConfirmationDialog
-          confirmation={{
-            title: draftWords.title,
-            message: draftWords.message,
-            confirmTitle: draftWords.confirm,
-          }}
-          onConfirm={() => {
-            const { machineId, draft } = drafting;
-            setDrafting(null);
-            void mesh.adminRequests([draft.request]).then((refusal) => {
-              const machine = machines.find((m) => m.machine.id === machineId);
-              if (machine === undefined) return;
-              // Signed: the refused action can be tried again; refused: say why, as the others do.
-              machine.actionError =
-                refusal === null
-                  ? null
-                  : refusalMessage(refusal, machine.machine.name, mesh.store.getState().roster);
-            });
-          }}
-          onCancel={() => {
-            setDrafting(null);
-          }}
-        />
-      )}
-    </>
+    <SidebarOutlineViewController
+      projects={[]}
+      machines={machineSnapshots}
+      workspacesByProject={workspacesByProject}
+      activeWorkspaceId={activeWorkspaceId}
+      selection={selection}
+      menuContext={menuContext}
+      order={order}
+      filter={filter}
+      {...(expansionStore === undefined ? {} : { expansionStore })}
+      {...callbacks}
+    />
   );
 }

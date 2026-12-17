@@ -26,6 +26,12 @@ import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
 import type { SubscriptionStateEvent } from '../../services/subscriptions.ts';
 import { meshSnapshot } from '../../test/meshSnapshot.ts';
 
+const palette = vi.hoisted(() => ({ showMachinePalette: vi.fn() }));
+vi.mock('../palette/openPalette.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../palette/openPalette.ts')>()),
+  ...palette,
+}));
+
 const STOPPED: PointGuardSnapshot = {
   phase: 'Stopped',
   error: null,
@@ -202,6 +208,49 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     const base = machine(id, name, 'jono@' + name);
     return { ...base, machine: { ...base.machine, memberId } };
   }
+
+  it("given a mesh computer's not_granted refusal, an admin should Grant… past it from its row, then Dismiss Error", async () => {
+    const mesh = meshFollower(ROSTER);
+    let actionError: string | null =
+      'Not allowed on studio. inventory needs a grant from an admin.';
+    const dismissError = vi.fn(() => {
+      actionError = null;
+    });
+    const studio = {
+      ...machine('m-studio', 'studio', ''),
+      machine: { id: 'm-studio', name: 'studio', sshHost: '', kind: 'mesh' },
+      actionRefusal: {
+        code: 'not_granted',
+        message: 'not granted',
+        detail: { op: 'inventory', member_id: 'm-studio' },
+      },
+      dismissError,
+      snapshot: () => ({ ...machine('m-studio', 'studio', '').snapshot(), actionError }),
+    } as unknown as MachineState;
+    await renderDevices(READY, { mesh: mesh.follower, machines: [studio] });
+    const error = await screen.findByTestId('devices-machine-error-m-studio');
+    expect(error).toHaveTextContent('inventory needs a grant from an admin.');
+    fireEvent.click(within(error).getByRole('button', { name: 'Grant…' }));
+    const asked = screen.getByRole('alertdialog', { name: 'Allow inventory on studio?' });
+    expect(mesh.request).not.toHaveBeenCalled();
+    fireEvent.click(within(asked).getByRole('button', { name: 'Grant' }));
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({
+        type: 'mesh_grant',
+        grant: {
+          from: 'm-this',
+          to: 'm-studio',
+          ops: ['inventory'],
+          projects: null,
+          expires_at: null,
+        },
+      });
+    });
+    // Signed: the error clears.
+    await waitFor(() => {
+      expect(dismissError).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it('given the roster and the stream, should list every computer with its state, once', async () => {
     const mesh = meshFollower(ROSTER);
@@ -1072,6 +1121,94 @@ describe('SettingsDevicesView', () => {
     expect(screen.queryByRole('switch', { name: 'Allow phones on this network' })).toBeNull();
     expect(screen.queryByText('Retry pending pairing revocations')).toBeNull();
     expect(sent.map((r) => r.operation)).not.toContain('devices.list');
+  });
+
+  it("given a computer row, Home… should close Settings and open that computer's Home launcher (MESH-ONE)", async () => {
+    const box = machine('m-1', 'linux-box', 'jono@box');
+    const stopped = {
+      ...machine('m-2', 'attic', 'jono@attic'),
+      discoverHome: vi.fn(),
+    } as unknown as MachineState;
+    const reachable = {
+      ...box,
+      discoverHome: vi.fn(),
+    } as unknown as MachineState;
+    Object.assign(stopped, {
+      snapshot: () => ({
+        ...machine('m-2', 'attic', 'jono@attic').snapshot(),
+        state: { kind: 'connected', daemon: { kind: 'stopped' } },
+      }),
+    });
+    const { app } = await renderDevices(READY, { machines: [reachable, stopped] });
+    const hide = vi.spyOn(app, 'setShowSettings');
+
+    fireEvent.click(
+      within(screen.getByTestId('devices-this-pc')).getByRole('button', { name: 'Home…' }),
+    );
+    expect(hide).toHaveBeenCalledWith(false);
+    expect(palette.showMachinePalette).toHaveBeenLastCalledWith(app, 'local');
+
+    fireEvent.click(
+      within(screen.getByTestId('devices-computer-m-1')).getByRole('button', { name: 'Home…' }),
+    );
+    expect(palette.showMachinePalette).toHaveBeenLastCalledWith(app, 'm-1');
+    // A computer whose daemon is not running has no Home to open.
+    expect(
+      within(screen.getByTestId('devices-computer-m-2')).getByRole('button', { name: 'Home…' }),
+    ).toBeDisabled();
+  });
+
+  it("given an SSH computer, should offer the sidebar's computer controls on its row (MESH-ONE)", async () => {
+    const base = machine('m-1', 'linux-box', 'jono@box');
+    let state: { kind: string; daemon?: { kind: string } } = {
+      kind: 'connected',
+      daemon: { kind: 'stopped' },
+    };
+    let actionError: string | null = 'ssh failed';
+    const calls = {
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      startDaemon: vi.fn(),
+      showHiddenProjects: vi.fn(),
+      dismissError: vi.fn(),
+    };
+    const box = {
+      ...base,
+      ...calls,
+      connectionLog: [],
+      snapshot: () => ({ ...base.snapshot(), state, actionError, hiddenProjectCount: 2 }),
+    } as unknown as MachineState;
+    const { app } = await renderDevices(READY, { machines: [box] });
+    const rerender = () => {
+      act(() => {
+        app.store.setState((current) => ({ projectRevision: current.projectRevision + 1 }));
+      });
+    };
+    const actions = screen.getByTestId('devices-machine-actions-m-1');
+    fireEvent.click(within(actions).getByRole('button', { name: 'Start Daemon' }));
+    expect(calls.startDaemon).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(actions).getByRole('button', { name: 'Show Hidden Projects (2)' }));
+    expect(calls.showHiddenProjects).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(actions).getByRole('button', { name: 'Disconnect' }));
+    expect(calls.disconnect).toHaveBeenCalledWith({ remember: true });
+    fireEvent.click(within(actions).getByRole('button', { name: 'Connection Log…' }));
+    expect(screen.getByRole('dialog', { name: /Connection Log/ })).toBeInTheDocument();
+
+    // Its failed action shows on the row; no refusal to grant past, so only Dismiss Error.
+    const error = screen.getByTestId('devices-machine-error-m-1');
+    expect(error).toHaveTextContent('ssh failed');
+    expect(within(error).queryByRole('button', { name: 'Grant…' })).toBeNull();
+    fireEvent.click(within(error).getByRole('button', { name: 'Dismiss Error' }));
+    expect(calls.dismissError).toHaveBeenCalledTimes(1);
+
+    state = { kind: 'disconnected' };
+    actionError = null;
+    rerender();
+    const after = screen.getByTestId('devices-machine-actions-m-1');
+    expect(within(after).queryByRole('button', { name: 'Start Daemon' })).toBeNull();
+    fireEvent.click(within(after).getByRole('button', { name: 'Connect' }));
+    expect(calls.connect).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('devices-machine-error-m-1')).toBeNull();
   });
 
   it('given a stopped Point Guard, should offer Start / Retry instead of starting it', async () => {

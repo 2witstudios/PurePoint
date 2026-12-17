@@ -8,12 +8,7 @@
 // Differences from Swift: rows and callbacks are addressed by ids, so the project, worktree and
 // machine a descriptor names are looked up in the outline's nodes rather than held.
 
-import {
-  type MachineSnapshot,
-  type ProjectSnapshot,
-  type SidebarNode,
-  machineIsConnectedOrConnecting,
-} from '../../model/sidebarItem.ts';
+import { type ProjectSnapshot, type SidebarNode } from '../../model/sidebarItem.ts';
 import {
   type SidebarConfirmation,
   type SidebarMenuAction,
@@ -70,17 +65,6 @@ export function findWorktree(
   return found;
 }
 
-export function findMachine(
-  nodes: readonly SidebarNode[],
-  machineId: string,
-): MachineSnapshot | null {
-  return (
-    nodes
-      .flatMap((node) => (node.kind === 'machine' ? [node.machine] : []))
-      .find((machine) => machine.id === machineId) ?? null
-  );
-}
-
 export function findWorkspace(
   workspacesByProject: WorkspacesByProject,
   workspaceId: string,
@@ -112,11 +96,9 @@ export function destructiveAction(node: SidebarNode): SidebarMenuAction | null {
       };
     case 'project':
       return { kind: 'removeProject', projectId: node.project.projectId };
-    case 'machine':
-      return { kind: 'removeMachine', machineId: node.machine.id };
     case 'projectGroup':
-    case 'sectionHeader':
     case 'addProjectPrompt':
+    case 'homeGroup':
       return null;
   }
 }
@@ -131,32 +113,9 @@ export function performSidebarMenuAction(
     case 'connectMachine':
       callbacks.onConnectMachine?.(action.machineId);
       return;
-    case 'disconnectMachine':
-      confirmDisconnect(action.machineId, context);
-      return;
-    case 'startDaemon':
-      callbacks.onStartDaemon?.(action.machineId);
-      return;
-    case 'showHiddenProjects':
-      callbacks.onShowHiddenProjects?.(action.machineId);
-      return;
-    case 'dismissMachineError':
-      callbacks.onDismissMachineError?.(action.machineId);
-      return;
-    case 'grantRefusal':
-      callbacks.onGrantRefusal?.(action.machineId);
-      return;
     case 'showConnectionLog':
       callbacks.onShowConnectionLog?.(action.machineId);
       return;
-    case 'removeMachine': {
-      const machine = findMachine(nodes, action.machineId);
-      if (machine === null) return;
-      confirm(sidebarConfirmation.removeMachine(machine), () => {
-        callbacks.onRemoveMachine?.(machine.id);
-      });
-      return;
-    }
     case 'renameWorkspace':
       context.beginRename(action.workspaceId);
       return;
@@ -235,20 +194,4 @@ export function performSidebarMenuAction(
       return;
     }
   }
-}
-
-/** Swift `toggleConnection(of:)`: Enter on a machine row connects or disconnects it. */
-export function toggleConnection(machineId: string, context: SidebarActionContext): void {
-  const machine = findMachine(context.nodes, machineId);
-  if (machine === null) return;
-  if (machineIsConnectedOrConnecting(machine)) confirmDisconnect(machineId, context);
-  else context.callbacks.onConnectMachine?.(machineId);
-}
-
-/**
- * Swift `confirmDisconnect(_:)`: nothing is discarded any more (checkouts and their tabs stay,
- * greyed), so a disconnect needs no confirmation.
- */
-function confirmDisconnect(machineId: string, context: SidebarActionContext): void {
-  context.callbacks.onDisconnectMachine?.(machineId);
 }

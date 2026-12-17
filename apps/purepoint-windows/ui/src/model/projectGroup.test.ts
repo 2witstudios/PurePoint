@@ -4,7 +4,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeMachine, makeProject } from './sidebarFixtures.ts';
 import { makeWorktreeModel } from './workspaceModel.ts';
-import { adoptingWorkspace, PROJECT_ROOT } from './workspace.ts';
 import {
   ALL_LOCATIONS,
   branchTitle,
@@ -192,6 +191,56 @@ describe('ProjectGroupTests', () => {
     expect(mains.map((row) => badge(row))).toEqual(['Local', 'studio']);
   });
 
+  it('given branches on one computer each, should show no location badge (MESH-ONE)', () => {
+    const studio = computer('studio', [
+      remote('x', '/srv/repo', identity('p-repo', { currentBranch: 'dev' })),
+    ]);
+    // Two checkouts of main on this computer are not told apart by a computer name.
+    const nodes = buildSidebarTree(
+      [local('/repo', identity('p-repo')), local('/repo2', identity('p-repo'))],
+      [studio],
+      {},
+    );
+    const [group] = groupRows(nodes);
+    const mains = group?.children.filter((child) => child.kind === 'project') ?? [];
+    expect(mains.map((row) => sidebarRowPresentation(row, true).title)).toEqual([
+      'main',
+      'main',
+      'dev',
+    ]);
+    expect(mains.map((row) => badge(row))).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('given a worktree branch on two computers, should badge only those two rows', () => {
+    const worktree = (id: string, branch: string) =>
+      makeWorktreeModel({ id, name: id, path: `/w/${id}`, branch, status: 'active', agents: [] });
+    const here = {
+      ...local('/repo', identity('p-repo')),
+      worktrees: [worktree('wt-shared', 'pu/shared'), worktree('wt-mine', 'pu/mine')],
+    };
+    const there = {
+      ...remote('x', '/srv/repo', identity('p-repo', { currentBranch: 'dev' })),
+      worktrees: [worktree('wt-shared-2', 'pu/shared')],
+    };
+    const nodes = buildSidebarTree([here], [computer('studio', [there])], {});
+    const [group] = groupRows(nodes);
+    const rows = group?.children ?? [];
+    expect(rows.map((row) => sidebarRowPresentation(row, true).title)).toEqual([
+      'main',
+      'dev',
+      'shared',
+      'mine',
+      'shared',
+    ]);
+    expect(rows.map((row) => badge(row))).toEqual([
+      undefined,
+      undefined,
+      'Local',
+      undefined,
+      'studio',
+    ]);
+  });
+
   it('given an offline computer, should keep its checkout greyed with the reason', () => {
     const offline = computer('laptop', [remote('x', '/l/repo', identity('p-repo'))], {
       state: { kind: 'offline', reason: 'timed out' },
@@ -330,33 +379,17 @@ describe('ProjectGroupTests', () => {
     expect(parseLocationFilter('m-')).toEqual(ALL_LOCATIONS);
   });
 
-  it('given computers, should list this computer first then the others by name, with only Home sessions', () => {
-    const home = { ...makeProject('/home/me', { machineId: null }), identity: null };
+  it('given computers, should show no Computers section and no computer rows (MESH-ONE)', () => {
     const here: MachineSnapshot = {
       ...makeMachine('Windows', { state: RUNNING }),
       id: 'local',
       isLocal: true,
-      home,
     };
     const zed = computer('zed', [remote('x', '/z/repo', identity('p-repo'))]);
     const alpha = computer('alpha');
-    const workspace = adoptingWorkspace('home-agent', PROJECT_ROOT);
-    const nodes = buildSidebarTree([], [zed, here, alpha], { [home.projectId]: [workspace] });
-    const sectionIndex = nodes.findIndex((node) => node.kind === 'sectionHeader');
-    const section = nodes[sectionIndex];
-    expect(section?.kind === 'sectionHeader' ? section.title : null).toBe('Computers');
-    const machines = nodes.slice(sectionIndex + 1);
-    expect(machines.map((node) => (node.kind === 'machine' ? node.machine.name : null))).toEqual([
-      'Windows',
-      'alpha',
-      'zed',
-    ]);
-    const herePresentation = sidebarRowPresentation(machines[0] as SidebarNode, true);
-    expect(herePresentation.notes).toContainEqual({ text: '(this computer)', tone: 'quiet' });
-    expect(herePresentation.accessibilityLabel).toBe('Windows (this computer)');
-    // A computer holds only its Home sessions; its projects are in the project tree.
-    expect(machines[0]?.children.map((node) => node.id)).toEqual([workspace.id]);
-    expect(machines[2]?.children).toEqual([]);
+    const nodes = buildSidebarTree([], [zed, here, alpha], {});
+    // Only projects: a computer's Home is opened from Settings › Devices.
+    expect(nodes.map((node) => node.kind)).toEqual(['projectGroup']);
     expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-repo']);
   });
 

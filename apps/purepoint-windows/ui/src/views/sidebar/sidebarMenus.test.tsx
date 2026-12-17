@@ -9,7 +9,6 @@ import {
   type ProjectSnapshot,
   type SidebarNode,
   checkoutRowKey,
-  machineKey,
   rowKey,
   selection as sidebarSelection,
 } from '../../model/sidebarItem.ts';
@@ -134,10 +133,8 @@ describe('sidebar context menus', () => {
     expect(openMenu(worktreeKey)).toEqual(modelTitles(find(worktreeKey)));
     const workspaceKey = row(worktreeKey).nextElementSibling?.getAttribute('data-row-key') ?? '';
     expect(openMenu(workspaceKey)).toEqual(['Rename…', '---', 'Kill Agent']);
-    expect(openMenu(machineKey(machine.id))).toEqual(modelTitles(find(machineKey(machine.id))));
-    // A section title has no menu.
-    fireEvent.contextMenu(row(nodes.find((node) => node.kind === 'sectionHeader')?.rowKey ?? ''));
-    expect(screen.queryByRole('menu')).toBeNull();
+    // No computer rows: the tree holds only projects (MESH-ONE).
+    expect(nodes.every((node) => node.kind === 'projectGroup')).toBe(true);
   });
 
   it('given a workspace row, should rename and kill from its menu', () => {
@@ -224,7 +221,7 @@ describe('sidebar context menus', () => {
     expect(callbacks.onRemoveProject).toHaveBeenCalledWith(first.projectId);
   });
 
-  it('given a remote project and its machine, should hide, retry and run the machine entries', () => {
+  it('given a remote project, should hide and retry; disconnected, connect its computer', () => {
     const remote = {
       ...makeProject('/srv/app', { worktreeCount: 0, hasLoadedWorktrees: true }),
       layoutError: 'Could not save.',
@@ -240,12 +237,7 @@ describe('sidebar context menus', () => {
       onHideProject: vi.fn(),
       onRetryLayout: vi.fn(),
       onRemoveProject: vi.fn(),
-      onDisconnectMachine: vi.fn(),
       onConnectMachine: vi.fn(),
-      onShowHiddenProjects: vi.fn(),
-      onDismissMachineError: vi.fn(),
-      onShowConnectionLog: vi.fn(),
-      onRemoveMachine: vi.fn(),
     };
     const view = renderOutline({
       projects: [],
@@ -269,26 +261,6 @@ describe('sidebar context menus', () => {
     confirmDialog('Hide app?', 'Hide');
     expect(callbacks.onHideProject).toHaveBeenCalledWith(remote.projectId);
 
-    const key = machineKey(machine.id);
-    openMenu(key);
-    choose('Show Hidden Projects (1)');
-    expect(callbacks.onShowHiddenProjects).toHaveBeenCalledWith(machine.id);
-    openMenu(key);
-    choose('Dismiss Error');
-    expect(callbacks.onDismissMachineError).toHaveBeenCalledWith(machine.id);
-    openMenu(key);
-    choose('Connection Log…');
-    expect(callbacks.onShowConnectionLog).toHaveBeenCalledWith(machine.id);
-    // Disconnect keeps the checkouts and their tabs, so it does not ask.
-    openMenu(key);
-    choose('Disconnect');
-    expect(callbacks.onDisconnectMachine).toHaveBeenCalledWith(machine.id);
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    openMenu(key);
-    choose('Remove Machine…');
-    confirmDialog('Remove studio?', 'Remove');
-    expect(callbacks.onRemoveMachine).toHaveBeenCalledWith(machine.id);
-
     view.rerender(
       <SidebarOutlineViewController
         expansionStore={createSidebarExpansionStore(null)}
@@ -297,8 +269,8 @@ describe('sidebar context menus', () => {
         {...callbacks}
       />,
     );
-    openMenu(key);
-    choose('Connect');
+    openMenu(remoteKey);
+    choose('Connect studio');
     expect(callbacks.onConnectMachine).toHaveBeenCalledWith(machine.id);
   });
 
@@ -368,8 +340,9 @@ describe('project drag', () => {
     const remote = makeProject('/srv/x', { worktreeCount: 0 });
     const machine = makeMachine('m', { projects: [remote] });
     const roots = buildSidebarTree([a, b], [machine], {});
-    const [nodeA, nodeB, nodeRemote, header, machineNode] = roots;
-    if (!nodeA || !nodeB || !nodeRemote || !header || !machineNode) throw new Error('tree');
+    const [nodeA, nodeB, nodeRemote] = roots;
+    if (!nodeA || !nodeB || !nodeRemote) throw new Error('tree');
+    expect(roots).toHaveLength(3);
     // A remote checkout is a project like any other: projects are not split by computer.
     expect(projectDropTarget(a.projectId, nodeB, 'after', roots)?.drop).toEqual({
       groupId: a.projectId,
@@ -387,14 +360,13 @@ describe('project drag', () => {
       position: 'before',
       drop: { groupId: b.projectId, before: a.projectId },
     });
-    // The Computers title is the end of the projects.
-    expect(projectDropTarget(a.projectId, header, 'before', roots)?.drop).toEqual({
+    // After the last project is the end.
+    expect(projectDropTarget(a.projectId, nodeRemote, 'after', roots)?.drop).toEqual({
       groupId: a.projectId,
       before: null,
     });
-    // Where it already is, or a computer row: no drop.
+    // Where it already is: no drop.
     expect(projectDropTarget(a.projectId, nodeA, 'before', roots)).toBeNull();
-    expect(projectDropTarget(a.projectId, machineNode, 'before', roots)).toBeNull();
   });
 
   it('given an agent row, should not be draggable; a project row is', () => {
@@ -403,38 +375,5 @@ describe('project drag', () => {
     expect(row(projectRowKey(project))).toHaveAttribute('draggable', 'true');
     expect(row(checkoutKey(project))).not.toHaveAttribute('draggable');
     expect(row(worktreeRowKey(project, 'wt-0'))).not.toHaveAttribute('draggable');
-  });
-});
-
-describe('Grant… on a refusal (ruling 17)', () => {
-  it('given a machine error an admin can grant past, should offer Grant… and run its callback', () => {
-    const machine = makeMachine('studio', {
-      state: { kind: 'connected', daemon: { kind: 'running' } },
-      actionError: 'Not allowed on studio. inventory needs a grant from an admin.',
-    });
-    const onGrantRefusal = vi.fn();
-    renderOutline({
-      projects: [],
-      machines: [machine],
-      menuContext: { meshGrantOffer: (machineId) => machineId === machine.id },
-      onGrantRefusal,
-    });
-    const items = openMenu(machineKey(machine.id));
-    expect(items.indexOf('Grant…')).toBe(items.indexOf('Dismiss Error') - 1);
-    choose('Grant…');
-    expect(onGrantRefusal).toHaveBeenCalledWith(machine.id);
-  });
-
-  it('given no grant to offer, should not show Grant…', () => {
-    const machine = makeMachine('studio', {
-      state: { kind: 'connected', daemon: { kind: 'running' } },
-      actionError: 'Failed',
-    });
-    renderOutline({
-      projects: [],
-      machines: [machine],
-      menuContext: { meshGrantOffer: () => false },
-    });
-    expect(openMenu(machineKey(machine.id))).not.toContain('Grant…');
   });
 });

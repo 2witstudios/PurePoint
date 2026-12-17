@@ -29,6 +29,7 @@ import type { WorkspacesByProject } from '../../model/sidebarOutline.ts';
 import {
   adoptingWorkspace,
   agentContent,
+  PROJECT_ROOT,
   splitPane,
   worktreeContainer,
 } from '../../model/workspace.ts';
@@ -424,7 +425,7 @@ describe('SidebarOutlineViewController', () => {
     return { project: withRootAgent, rootWorkspace, worktreeWorkspace, workspacesByProject };
   }
 
-  it('draws one workspace glyph, a neutral unread badge and machine status', () => {
+  it('draws one workspace glyph and a neutral unread badge, and no location or computer rows', () => {
     const { store } = memoryStore();
     const { project, rootWorkspace, workspacesByProject } = fixture();
     const machine = makeMachine('studio', {
@@ -441,10 +442,11 @@ describe('SidebarOutlineViewController', () => {
     const projectRow = requireRow(projectKey(project));
     expect(projectRow.style.height).toBe(`${String(SIDEBAR_ROW_HEIGHT)}px`);
     expect(projectRow.querySelector('[data-symbol="folder"]')).not.toBeNull();
-    // The main checkout carries the channel badge, its location and the + control.
+    // The main checkout carries the channel badge and the + control; on one computer only, no
+    // location badge (MESH-ONE).
     const checkoutRow = requireRow(checkoutKey(project));
     expect(within(checkoutRow).getByLabelText('3 unread channel messages')).toHaveTextContent('3');
-    expect(within(checkoutRow).getByTestId('sidebar-location-badge')).toHaveTextContent('Local');
+    expect(within(checkoutRow).queryByTestId('sidebar-location-badge')).toBeNull();
     expect(within(checkoutRow).getByRole('button', { name: 'Add' })).toHaveAttribute(
       'tabindex',
       '0',
@@ -454,9 +456,9 @@ describe('SidebarOutlineViewController', () => {
     expect(worktreeRow.querySelector('[data-symbol="arrow.triangle.branch"]')).not.toBeNull();
     expect(within(worktreeRow).getByText('branch-0')).toBeInTheDocument();
     expect(worktreeRow).toHaveAttribute('title', expect.stringMatching(/ › pu\/branch-0$/));
-    expect(worktreeRow).toHaveAccessibleName('pu/branch-0, Local');
+    expect(worktreeRow).toHaveAccessibleName('pu/branch-0');
     toggle(worktreeKey(project, 'wt-0'));
-    expect(worktreeRow).toHaveAccessibleName('pu/branch-0, 1 agent, Local');
+    expect(worktreeRow).toHaveAccessibleName('pu/branch-0, 1 agent');
 
     const workspaceRow = requireRow(rowKey('workspace', rootWorkspace.id, checkoutKey(project)));
     expect(workspaceRow).toHaveAccessibleName('root-agent, Running');
@@ -464,15 +466,9 @@ describe('SidebarOutlineViewController', () => {
     expect(workspaceRow.querySelector('[data-glyph="running"]')).not.toBeNull();
     expect(within(workspaceRow).queryByText('Running')).not.toBeInTheDocument();
 
-    expect(screen.getByText('Computers')).toBeInTheDocument();
-    expect(screen.queryByText('Environments')).not.toBeInTheDocument();
-    const machineRow = requireRow(machineKey(machine.id));
-    expect(machineRow.querySelector('[data-symbol="desktopcomputer"]')).not.toBeNull();
-    expect(machineRow.querySelector('.sidebar-machine-badge')).toHaveAttribute(
-      'data-color',
-      'green',
-    );
-    expect(within(machineRow).getByText('Connected')).toBeInTheDocument();
+    // No Computers section (MESH-ONE).
+    expect(screen.queryByText('Computers')).not.toBeInTheDocument();
+    expect(rowFor(machineKey(machine.id))).toBeNull();
   });
 
   it('moves Needs you to the visible collapsed ancestor and clears it when the signal expires', () => {
@@ -552,7 +548,7 @@ describe('SidebarOutlineViewController', () => {
     view.update({ machines: [{ ...machine, projects: [{ ...project, isUnavailable: true }] }] });
     expect(within(row).getByText('Unavailable')).toBeInTheDocument();
     expect(within(row).queryByLabelText('Layout error')).not.toBeInTheDocument();
-    expect(row).toHaveAccessibleName('remote-project, unavailable, studio');
+    expect(row).toHaveAccessibleName('remote-project, unavailable');
     // The path names the project, then the checkout.
     expect(row).toHaveAttribute(
       'title',
@@ -574,7 +570,7 @@ describe('SidebarOutlineViewController', () => {
     expect(row.getAttribute('aria-label')).toContain(', 2 panes');
   });
 
-  it('reports the selection of a project, a worktree, a workspace and a machine', () => {
+  it('reports the selection of a project, a worktree and a workspace', () => {
     const { store } = memoryStore();
     const { project, worktreeWorkspace, workspacesByProject } = fixture();
     const machine = makeMachine('studio');
@@ -605,18 +601,9 @@ describe('SidebarOutlineViewController', () => {
       sidebarSelection.workspace(worktreeWorkspace.id),
     );
 
-    // The machine row selects the launcher’s destination.
-    view.update({ selection: sidebarSelection.workspace(worktreeWorkspace.id) });
-    onSelectionChanged.mockClear();
-    fireEvent.mouseDown(requireRow(machineKey(machine.id)), { button: 0 });
-    expect(onSelectionChanged).toHaveBeenLastCalledWith(sidebarSelection.environment(machine.id));
+    // A computer's Home has no row: its selection selects none.
     view.update({ selection: sidebarSelection.environment(machine.id) });
-    expect(requireRow(machineKey(machine.id))).toHaveAttribute('aria-selected', 'true');
-
-    // The section title cannot be selected.
-    const header = rows().find((row) => row.getAttribute('data-kind') === 'sectionHeader');
-    expect(header).toBeDefined();
-    expect(header).not.toHaveAttribute('aria-selected');
+    expect(rows().some((row) => row.getAttribute('aria-selected') === 'true')).toBe(false);
 
     // A nav selection clears the outline's.
     view.update({ selection: sidebarSelection.nav('agents') });
@@ -711,44 +698,38 @@ describe('SidebarOutlineViewController', () => {
   });
 
   it('steps over rows that cannot be selected (SidebarKeyNavigation)', () => {
-    const machine = makeMachine('studio');
     const nodes = [
       projectNode(makeSidebarProject('/a', 0)),
-      ...visibleRows(
-        [
-          { kind: 'sectionHeader', title: 'MACHINES', id: 's', rowKey: 's', children: [] },
-          { kind: 'machine', machine, id: 'm', rowKey: 'm', children: [] },
-        ],
-        new Set(),
-      ).map((row) => row.node),
+      { kind: 'addProjectPrompt', id: 'p', rowKey: 'p', children: [] } as const,
+      projectNode(makeSidebarProject('/b', 0)),
     ];
     const visible = visibleRows(nodes, new Set());
-    expect(sidebarKeyCommand('down', visible, 0)).toEqual({ kind: 'select', index: 2 });
-    expect(sidebarKeyCommand('up', visible, 2)).toEqual({ kind: 'select', index: 0 });
-    expect(sidebarKeyCommand('up', visible, null)).toEqual({ kind: 'select', index: 2 });
+    const last = visible.length - 1;
+    const prompt = visible.findIndex((row) => row.node.kind === 'addProjectPrompt');
+    expect(sidebarKeyCommand('down', visible, prompt - 1)).toEqual({
+      kind: 'select',
+      index: prompt + 1,
+    });
+    expect(sidebarKeyCommand('up', visible, prompt + 1)).toEqual({
+      kind: 'select',
+      index: prompt - 1,
+    });
+    expect(sidebarKeyCommand('up', visible, null)).toEqual({ kind: 'select', index: last });
     expect(sidebarKeyCommand('right', visible, null)).toEqual({ kind: 'none' });
   });
 
-  it('runs Enter on a machine row as connect or disconnect, and on other rows as a selection', () => {
+  it('runs Enter on a row as its selection', () => {
     const { store } = memoryStore();
     const { project } = fixture();
-    const machine = makeMachine('studio');
-    const onToggleMachineConnection = vi.fn();
     const onSelectionChanged = vi.fn();
-    const view = renderOutline({
+    renderOutline({
       projects: [project],
-      machines: [machine],
       selection: sidebarSelection.project(project.projectId),
       expansionStore: store,
-      onToggleMachineConnection,
       onSelectionChanged,
     });
     fireEvent.keyDown(tree(), { key: 'Enter' });
     expect(onSelectionChanged).toHaveBeenCalledWith(sidebarSelection.project(project.projectId));
-
-    view.update({ selection: sidebarSelection.environment(machine.id) });
-    fireEvent.keyDown(tree(), { key: 'Enter' });
-    expect(onToggleMachineConnection).toHaveBeenCalledWith(machine.id);
   });
 
   it('renames a workspace inline with F2, renaming its agent', () => {
@@ -837,19 +818,15 @@ describe('SidebarOutlineViewController', () => {
     expect(onDeleteWorktree).toHaveBeenCalledWith(project.projectId, 'wt-1', true);
   });
 
-  it('removes a project or a machine with Delete after its confirmation', () => {
+  it('removes a project with Delete after its confirmation', () => {
     const { store } = memoryStore();
     const { project } = fixture();
-    const machine = makeMachine('studio');
     const onRemoveProject = vi.fn();
-    const onRemoveMachine = vi.fn();
-    const view = renderOutline({
+    renderOutline({
       projects: [project],
-      machines: [machine],
       selection: sidebarSelection.project(project.projectId),
       expansionStore: store,
       onRemoveProject,
-      onRemoveMachine,
     });
 
     fireEvent.keyDown(tree(), { key: 'Delete' });
@@ -861,12 +838,6 @@ describe('SidebarOutlineViewController', () => {
     fireEvent.keyDown(tree(), { key: 'Delete' });
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(onRemoveProject).toHaveBeenCalledWith(project.projectId);
-
-    view.update({ selection: sidebarSelection.environment(machine.id) });
-    fireEvent.keyDown(tree(), { key: 'Delete' });
-    screen.getByRole('alertdialog', { name: 'Remove studio?' });
-    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-    expect(onRemoveMachine).toHaveBeenCalledWith(machine.id);
   });
 
   it('kills a one-agent workspace with Delete, and asks first for a workspace of several', () => {
@@ -1046,6 +1017,37 @@ describe('SidebarOutlineViewController project-first tree', () => {
     expect(isExpanded(hiddenKey)).toBe(false);
   });
 
+  it('shows running Home sessions in a Home group after the projects, whose + starts one', () => {
+    const onShowMachinePalette = vi.fn();
+    const home = makeProject('/home/me', { machineId: null });
+    const session = adoptingWorkspace('home-agent', PROJECT_ROOT);
+    const here = {
+      ...makeMachine('Windows', { state: { kind: 'connected', daemon: { kind: 'running' } } }),
+      id: 'local',
+      isLocal: true,
+      home,
+    };
+    renderOutline({
+      projects: [makeSidebarProject('/work/app', 0)],
+      machines: [here],
+      workspacesByProject: { [home.projectId]: [session] },
+      expansionStore: memoryStore().store,
+      onShowMachinePalette,
+    });
+    const group = screen.getByTestId('sidebar-row-home');
+    expect(group).toHaveAttribute('aria-level', '1');
+    expect(group).toHaveAccessibleName('Home');
+    expect(group.querySelector('[data-symbol="folder"]')).not.toBeNull();
+    // Its sessions are ordinary agent rows, one level in, after every project.
+    const rowsNow = rows();
+    expect(rowsNow.indexOf(group)).toBeGreaterThan(0);
+    const sessionRow = rowsNow[rowsNow.indexOf(group) + 1];
+    expect(sessionRow).toHaveAttribute('data-kind', 'workspace');
+    expect(sessionRow).toHaveAttribute('aria-level', '2');
+    fireEvent.click(within(group).getByRole('button', { name: 'New Home Session' }));
+    expect(onShowMachinePalette).toHaveBeenCalledWith('local');
+  });
+
   it('offers Add Project from the empty state', () => {
     const onShowMachinePalette = vi.fn();
     renderOutline({ projects: [], expansionStore: memoryStore().store, onShowMachinePalette });
@@ -1098,7 +1100,6 @@ describe('Sidebar location filter', () => {
           hiddenCountRevision: 0,
           hasLoadedProjects: true,
           projects: [],
-          home: null,
         }),
       }) as unknown as MachineState;
     app.store.setState({
@@ -1165,10 +1166,9 @@ describe('SidebarView', () => {
     expect(within(button).queryByRole('img')).not.toBeInTheDocument();
   });
 
-  it('shows the local machine before a project opens and groups the project under it', () => {
+  it('shows no Computers section, and the project at the top level', () => {
     const app = renderShell();
-    expect(screen.getByText('Computers')).toBeInTheDocument();
-    expect(screen.getByRole('treeitem', { name: 'Windows (this computer)' })).toBeInTheDocument();
+    expect(screen.queryByText('Computers')).not.toBeInTheDocument();
     // With no project yet, the tree offers to add one.
     expect(screen.getByRole('treeitem', { name: /No projects yet/ })).toBeInTheDocument();
     act(() => {
@@ -1179,10 +1179,7 @@ describe('SidebarView', () => {
       'aria-level',
       '1',
     );
-    expect(screen.getByRole('treeitem', { name: 'purepoint, Local' })).toHaveAttribute(
-      'aria-level',
-      '2',
-    );
+    expect(screen.getByRole('treeitem', { name: 'purepoint' })).toHaveAttribute('aria-level', '2');
   });
 
   it('changes the detail as a project is selected, and back to a nav screen', () => {
@@ -1322,7 +1319,7 @@ describe('SidebarView', () => {
     const app = makeTestApp(storage);
     const { first, second } = openProjectsWithDuplicateWorktreeIds(app);
     renderShell(app);
-    fireEvent.mouseDown(screen.getByRole('treeitem', { name: 'first, Local' }), { button: 0 });
+    fireEvent.mouseDown(screen.getByRole('treeitem', { name: 'first' }), { button: 0 });
     expect(app.activeProjectRoot).toBe(first.projectId);
     act(() => {
       second.markWorktreesLoadedForTesting();

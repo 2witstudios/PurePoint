@@ -56,12 +56,6 @@ export function projectDropTarget(
   position: ProjectDropPosition,
   roots: readonly SidebarNode[],
 ): ProjectDropTarget | null {
-  if (hovered.kind === 'sectionHeader') {
-    // The Computers title: after the last project.
-    const index = roots.indexOf(hovered);
-    const drop = index === -1 ? null : projectDrop(groupId, null, index, roots);
-    return drop === null ? null : { rowKey: hovered.rowKey, position: 'before', drop };
-  }
   // Hovering on or inside a project means that project.
   const project =
     hovered.kind === 'projectGroup'

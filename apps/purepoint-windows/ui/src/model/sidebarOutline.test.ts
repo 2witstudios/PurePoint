@@ -13,7 +13,6 @@ import { makeAgent, makeMachine, makeProject, sidebarSignalAgent } from './sideb
 import { makeWorktreeModel } from './workspaceModel.ts';
 import {
   checkoutNodes,
-  machineKey,
   projectGroupNodeId,
   selection,
   type ProjectSnapshot,
@@ -30,6 +29,7 @@ import {
   initializeActiveProjectIfNeeded,
   isSelectable,
   isSettled,
+  machinesSettled,
   selectionFor,
   sidebarAncestors,
   sidebarExpansion,
@@ -51,16 +51,69 @@ function projectNode(project: ProjectSnapshot, workspaces: readonly Workspace[])
 describe('SidebarOutlineModelTests', () => {
   // MARK: - Tree
 
-  it('givenMachinesShouldAppendAComputersSectionHoldingEachMachine', () => {
+  it('givenMachinesShouldShowNoComputersSection', () => {
     const machine = makeMachine('studio', { sshHost: 'me@studio' });
     const nodes = buildSidebarTree([], [machine], {});
 
-    expect(nodes.map((node) => node.id)).toEqual([
-      'add-project',
-      'section:COMPUTERS',
-      'machine-node:' + machine.id.toLowerCase(),
+    // MESH-ONE: a computer's Home opens from Settings › Devices, not a sidebar section.
+    expect(nodes.map((node) => node.id)).toEqual(['add-project']);
+  });
+
+  it('givenHomeSessionsShouldShowAHomeGroupAfterTheProjects', () => {
+    const running = { kind: 'connected', daemon: { kind: 'running' } } as const;
+    const localHome = makeProject('/home/me', { machineId: null });
+    const studioHome = makeProject('/home/studio', { machineId: 'studio' });
+    const here = { ...makeMachine('Windows', { state: running }), id: 'local', isLocal: true };
+    const studio = makeMachine('studio', { state: running, home: studioHome });
+    const project = makeProject('/tmp/p');
+    const claude = adoptingWorkspace('home-claude', PROJECT_ROOT);
+    const terminal = adoptingWorkspace('studio-terminal', PROJECT_ROOT);
+
+    // Nothing running and this computer has no Home to start one in: no group.
+    expect(buildSidebarTree([project], [here, studio], {}).map((node) => node.kind)).toEqual([
+      'projectGroup',
     ]);
-    expect(nodes[2]?.rowKey).toBe(machineKey(machine.id));
+
+    // This computer's Home: the group shows, empty, with its + (MESH-ONE).
+    const withHome = { ...here, home: localHome };
+    const empty = buildSidebarTree([project], [withHome, studio], {});
+    expect(empty.map((node) => node.kind)).toEqual(['projectGroup', 'homeGroup']);
+    const group = empty[1];
+    if (group?.kind !== 'homeGroup') throw new Error('no Home group');
+    expect(group.canStart).toBe(true);
+    expect(group.children).toEqual([]);
+    const row = sidebarRowPresentation(group, true);
+    expect(row).toMatchObject({
+      title: 'Home',
+      glyph: 'project',
+      nameSize: 13,
+      nameIsMedium: false,
+    });
+    expect(selectionFor(group)).toBeNull();
+
+    // Sessions on one computer: ordinary rows one level in, naming no computer.
+    const one = buildSidebarTree([project], [withHome, studio], {
+      [localHome.projectId]: [claude],
+    });
+    const oneGroup = one[1];
+    expect(oneGroup?.children.map((node) => node.id)).toEqual([claude.id]);
+    expect(oneGroup?.children[0]?.kind).toBe('workspace');
+    expect(
+      sidebarRowPresentation(oneGroup?.children[0] as SidebarNode, true).badge,
+    ).toBeUndefined();
+    expect(sidebarRowPresentation(oneGroup as SidebarNode, true).nameIsMedium).toBe(true);
+
+    // On two computers: this computer's first, each naming its computer.
+    const two = buildSidebarTree([project], [studio, withHome], {
+      [localHome.projectId]: [claude],
+      [studioHome.projectId]: [terminal],
+    });
+    const twoGroup = two[1];
+    expect(twoGroup?.children.map((node) => node.id)).toEqual([claude.id, terminal.id]);
+    expect(
+      twoGroup?.children.map((node) => sidebarRowPresentation(node, true).badge?.text),
+    ).toEqual(['Local', 'studio']);
+    expect(isSettled([twoGroup as SidebarNode])).toBe(true);
   });
 
   it('givenNoMachinesShouldShowNoComputersSection', () => {
@@ -99,22 +152,25 @@ describe('SidebarOutlineModelTests', () => {
     expect(isSettled(nodes({ ...project, hasLoadedWorktrees: true }))).toBe(true);
   });
 
+  it('givenAComputerThatHasNotReportedItsProjectsShouldNotCountAsSettled', () => {
+    // With no computer rows (MESH-ONE), the computers themselves gate pruning closed rows.
+    const running = { kind: 'connected', daemon: { kind: 'running' } } as const;
+    const loading = makeMachine('studio', { state: running, hasLoadedProjects: false });
+    expect(machinesSettled([loading])).toBe(false);
+    expect(machinesSettled([{ ...loading, hasLoadedProjects: true }])).toBe(true);
+    expect(machinesSettled([{ ...loading, state: { kind: 'disconnected' } }])).toBe(false);
+    expect(machinesSettled([{ ...loading, isLocal: true }])).toBe(true);
+  });
+
   it('givenARowShouldReportTheSelectionTheMacReports', () => {
     const project = makeProject('/tmp/select', { worktreeCount: 1 });
     const workspace = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const machine = makeMachine('m');
     const nodes = buildSidebarTree([project], [machine], { [project.projectId]: [workspace] });
-    const [groupRow, section, machineRow] = nodes;
+    const [groupRow] = nodes;
     const checkout = groupRow?.children[0];
     const worktree = groupRow?.children[1];
-    if (
-      groupRow === undefined ||
-      section === undefined ||
-      machineRow === undefined ||
-      checkout === undefined
-    ) {
-      throw new Error('missing rows');
-    }
+    if (groupRow === undefined || checkout === undefined) throw new Error('missing rows');
     if (worktree === undefined) throw new Error('no worktree row');
     const workspaceRow = worktree.children[0];
     if (workspaceRow === undefined) throw new Error('no workspace row');
@@ -125,10 +181,9 @@ describe('SidebarOutlineModelTests', () => {
     expect(selectionFor(checkout)).toEqual(selection.project(project.projectId));
     expect(selectionFor(worktree)).toEqual(selection.worktree('wt-0', project.projectId));
     expect(selectionFor(workspaceRow)).toEqual(selection.workspace(workspace.id));
-    expect(selectionFor(section)).toBeNull();
-    expect(selectionFor(machineRow)).toEqual(selection.environment(machine.id));
-    expect(isSelectable(section)).toBe(false);
-    expect(isSelectable(machineRow)).toBe(true);
+    expect(isSelectable(groupRow)).toBe(true);
+    // A computer's Home has no row to select (MESH-ONE).
+    expect(targetId(selection.environment(machine.id))).toBeNull();
     expect(targetId(selection.nav('agents'))).toBeNull();
     expect(targetId(selection.channel(project.projectId))).toBe(project.projectId);
     expect(targetId(selection.projectGroup(project.projectId, project.projectId))).toBe(

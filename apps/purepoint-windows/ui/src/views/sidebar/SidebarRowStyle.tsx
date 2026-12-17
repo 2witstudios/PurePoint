@@ -1,14 +1,12 @@
 // Port of SidebarRowStyle.swift and the glyph slot in SidebarOutlineViewController+MacCells.swift.
 import { useEffect, useRef, useState } from 'react';
-import { type SidebarNode } from '../../model/sidebarItem.ts';
-import { type SidebarGlyph, sidebarStatusColor } from '../../model/sidebarOutline.ts';
+import { type SidebarGlyph } from '../../model/sidebarOutline.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import type { SfSymbolName } from '../../theme/icons.ts';
 
 const symbols: Record<Exclude<SidebarGlyph, 'working'>, readonly [SfSymbolName, number]> = {
   project: ['folder', 12],
   worktree: ['arrow.triangle.branch', 12],
-  machine: ['desktopcomputer', 12],
   attention: ['circle.fill', 9],
   error: ['xmark', 9],
   finished: ['checkmark', 9],
@@ -72,27 +70,13 @@ function SidebarWorkingArc({ animate }: { animate: boolean }) {
   );
 }
 
-export function SidebarGlyphView({
-  glyph,
-  node,
-  animate,
-}: {
-  glyph: SidebarGlyph;
-  node: SidebarNode;
-  animate: boolean;
-}) {
+export function SidebarGlyphView({ glyph, animate }: { glyph: SidebarGlyph; animate: boolean }) {
   return (
     <span className="sidebar-row-glyph" data-glyph={glyph} aria-hidden="true">
       {glyph === 'working' ? (
         <SidebarWorkingArc animate={animate} />
       ) : (
         <Icon name={symbols[glyph][0]} size={symbols[glyph][1]} />
-      )}
-      {node.kind === 'machine' && (
-        <span
-          className="sidebar-machine-badge"
-          data-color={sidebarStatusColor(node.machine.state)}
-        />
       )}
     </span>
   );
