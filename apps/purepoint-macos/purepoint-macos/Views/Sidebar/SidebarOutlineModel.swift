@@ -12,6 +12,8 @@ import Foundation
 struct SidebarRenderState: Equatable {
     let projects: [ProjectRenderState]
     let localName: String?
+    /// This computer's Home project, whose sessions the Home group shows.
+    var localHome: ProjectRenderState? = nil
     let machines: [MachineRenderState]
     /// Project order by project ID, and the location filter: both reshape the tree.
     var order: [String] = []
@@ -24,6 +26,7 @@ struct SidebarRenderState: Equatable {
         let name: String
         let state: MachineConnectionState
         let projects: [ProjectRenderState]
+        let home: ProjectRenderState?
         let hasLoadedProjects: Bool
         let showsSnapshot: Bool
     }
@@ -79,8 +82,8 @@ struct SidebarRenderState: Equatable {
 extension SidebarRenderState {
     static func make(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        localName: String? = nil, order: [String] = [], filter: SidebarLocationFilter = .all,
-        localHealth: CheckoutLocation.Health = .online, now: Date = Date()
+        localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
+        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> SidebarRenderState {
         let render = { (project: ProjectState) in
             projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [], now: now)
@@ -88,11 +91,12 @@ extension SidebarRenderState {
         let machineStates = machines.map { machine in
             MachineRenderState(
                 id: machine.machine.id, name: machine.machine.name, state: machine.state,
-                projects: machine.projects.map(render),
+                projects: machine.projects.map(render), home: machine.homeWorkspace.map(render),
                 hasLoadedProjects: machine.hasLoadedProjects, showsSnapshot: machine.showsSnapshot)
         }
         return SidebarRenderState(
-            projects: projects.map(render), localName: localName, machines: machineStates,
+            projects: projects.map(render), localName: localName, localHome: localHome.map(render),
+            machines: machineStates,
             order: order, filter: filter, localHealth: localHealth)
     }
 
@@ -176,12 +180,13 @@ extension SidebarRenderState {
 enum SidebarTree {
     /// The project-first tree (D-H18, D-H19): one row per project, holding one row per
     /// checkout — each main checkout by its branch, each worktree by its branch — narrowed by
-    /// the location filter. Machines are not a level of the tree, and a row names its computer
-    /// only where the same branch is checked out on two computers (MESH-ONE).
+    /// the location filter, then the Home group. Machines are not a level of the tree, and a
+    /// row names its computer only where the same branch is checked out on two computers
+    /// (MESH-ONE).
     static func build(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        localName: String? = nil, order: [String] = [], filter: SidebarLocationFilter = .all,
-        localHealth: CheckoutLocation.Health = .online, now: Date = Date()
+        localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
+        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> [SidebarNode] {
         var local = CheckoutLocation.local(name: localName ?? "This computer")
         local.health = localHealth
@@ -203,7 +208,38 @@ enum SidebarTree {
         if allGroups.isEmpty {
             nodes.append(SidebarNode(kind: .addProjectPrompt, rowKey: SidebarNode.rowKey("prompt", "add-project")))
         }
+        let homes = [(localHome, local)] + machines.map { ($0.homeWorkspace, CheckoutLocation.machine($0)) }
+        if let home = homeGroupNode(
+            homes, canStartHere: localHome != nil, workspacesByProject: workspacesByProject, now: now)
+        {
+            nodes.append(home)
+        }
         return nodes
+    }
+
+    /// The Home group (MESH-ONE): every computer's running Home sessions, this computer's
+    /// first. Shown while any is running, and on a Mac whose daemon has its Home
+    /// (`canStartHere`), whose + starts one there; the iPad cannot start one. Sessions name
+    /// their computer when two computers have some running.
+    static func homeGroupNode(
+        _ homes: [(ProjectState?, CheckoutLocation)], canStartHere: Bool, workspacesByProject: [String: [Workspace]],
+        now: Date = Date()
+    ) -> SidebarNode? {
+        let key = SidebarNode.rowKey("home", "all")
+        let sessions = homes.compactMap { home, location -> [SidebarNode]? in
+            guard let home, let workspaces = workspacesByProject[home.projectId], !workspaces.isEmpty
+            else { return nil }
+            return workspaces.map { workspace in
+                SidebarNode(
+                    kind: .workspace(workspace), rowKey: SidebarNode.rowKey("workspace", workspace.id, under: key),
+                    workspaceState: SidebarRenderState.workspace(workspace, in: home, now: now), location: location)
+            }
+        }
+        let group = SidebarNode(
+            kind: .homeGroup(homes.compactMap(\.0)), rowKey: key, children: sessions.flatMap { $0 })
+        guard !group.children.isEmpty || (canStartHere && group.canAdd) else { return nil }
+        if sessions.count > 1 { for node in group.children { node.namesComputer = true } }
+        return group
     }
 
     /// Project rows' keys, old to new, for project IDs that changed (`carryOver`).
@@ -287,7 +323,7 @@ enum SidebarTree {
                 return false
             case .projectGroup, .project:
                 return isSettled(node.children)
-            case .worktree, .workspace, .addProjectPrompt:
+            case .worktree, .workspace, .addProjectPrompt, .homeGroup:
                 return true
             }
         }
@@ -342,6 +378,7 @@ enum SidebarTree {
             switch node.kind {
             case .projectGroup: return allProjects(in: node.children)
             case .project(let p): return [p]
+            case .homeGroup(let homes): return homes
             default: return []
             }
         }
@@ -360,7 +397,7 @@ enum SidebarTree {
     static func isSelectable(_ node: SidebarNode) -> Bool {
         switch node.kind {
         case .addProjectPrompt: return false
-        case .projectGroup, .project, .worktree, .workspace: return true
+        case .projectGroup, .project, .worktree, .workspace, .homeGroup: return true
         }
     }
 
@@ -374,7 +411,7 @@ enum SidebarTree {
         case .project(let p): return .project(p.projectId)
         case .worktree(let w): return .worktree(w.id, projectId: node.projectId)
         case .workspace(let w): return .workspace(w.id)
-        case .addProjectPrompt: return nil
+        case .addProjectPrompt, .homeGroup: return nil
         }
     }
 
@@ -723,8 +760,17 @@ extension SidebarNode {
                 row.tooltip = state.description + " (last session's status; waiting for the daemon)"
                 row.accessibilityLabel += ", waiting for daemon"
             }
+            if namesComputer, let location {
+                row.badge = .init(location)
+                row.accessibilityLabel += ", " + location.name
+            }
             row.applyHealth(location)
             return row
+        case .homeGroup:
+            row = SidebarRowPresentation(
+                title: "Home", glyph: .project, nameSize: 13,
+                nameIsMedium: SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: 0),
+                accessibilityLabel: "Home")
         case .addProjectPrompt:
             return SidebarRowPresentation(
                 title: "No projects yet", nameTone: .quiet,

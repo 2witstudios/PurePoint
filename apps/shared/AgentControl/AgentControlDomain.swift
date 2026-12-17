@@ -1104,6 +1104,34 @@ nonisolated struct PhoneProjectGroup: Identifiable {
     var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(PhoneProjectGrouping.localOnlyPrefix) }
 }
 
+/// The Home group after the projects (MESH-ONE): every computer's running Home sessions, and
+/// the computer its + starts one on. Nil when nothing is running and no computer can start one.
+nonisolated struct PhoneHomeGroup {
+    struct Session: Identifiable {
+        let machine: AgentMachine
+        let agent: ControlledAgent
+        /// Home sessions are running on two computers, so each names its own.
+        let namesComputer: Bool
+        var id: String { machine.id + "/" + agent.id }
+    }
+
+    let sessions: [Session]
+    /// The first reachable computer whose Home is available.
+    let launchMachine: AgentMachine?
+
+    static func make(_ machines: [AgentMachine], connected: Bool) -> PhoneHomeGroup? {
+        let running = machines.flatMap { machine in
+            machine.agents.filter { $0.projectRoot != nil && $0.projectRoot == machine.machineHome?.id }
+                .map { (machine, $0) }
+        }
+        let names = Set(running.map(\.0.id)).count > 1
+        let sessions = running.map { Session(machine: $0.0, agent: $0.1, namesComputer: names) }
+        let launch = connected ? machines.first { $0.online && $0.machineHome?.available == true } : nil
+        guard !sessions.isEmpty || launch != nil else { return nil }
+        return PhoneHomeGroup(sessions: sessions, launchMachine: launch)
+    }
+}
+
 nonisolated enum PhoneProjectGrouping {
     static let localOnlyPrefix = "l-"
 

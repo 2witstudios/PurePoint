@@ -52,6 +52,9 @@ class SidebarNode {
         case workspace(Workspace)
         /// The empty state: no projects yet, with Add Project.
         case addProjectPrompt
+        /// After the projects: every computer's running Home sessions, from these Home
+        /// projects (MESH-ONE). Its + starts a Home session.
+        case homeGroup([ProjectState])
     }
 
     /// Content, not identity: `adopt(_:)` refreshes it in place so the outline keeps the row.
@@ -80,7 +83,8 @@ class SidebarNode {
     /// project, so the row always shows its upstream state, "Up to date" included (C16).
     var sharesBranch = false
     /// For a checkout or worktree row: its branch is checked out on two computers, so the row
-    /// names its computer (MESH-ONE).
+    /// names its computer (MESH-ONE). For a Home session: Home sessions are running on two
+    /// computers.
     var namesComputer = false
 
     init(
@@ -126,12 +130,13 @@ class SidebarNode {
         case .worktree(let w): return w.id
         case .workspace(let w): return w.id
         case .addProjectPrompt: return "add-project"
+        case .homeGroup: return "home-group"
         }
     }
 
     var isExpandable: Bool {
         switch kind {
-        case .projectGroup, .project, .worktree: return true
+        case .projectGroup, .project, .worktree, .homeGroup: return true
         case .workspace, .addProjectPrompt: return false
         }
     }
@@ -146,9 +151,9 @@ class SidebarNode {
         case .projectGroup: return false
         case .workspace(let workspace): return !workspace.agentIds.isEmpty && isReachable
         #if os(macOS)
-        case .addProjectPrompt: return true
+        case .addProjectPrompt, .homeGroup: return true
         #else
-        case .addProjectPrompt: return false
+        case .addProjectPrompt, .homeGroup: return false
         #endif
         }
     }

@@ -579,6 +579,26 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertTrue(PhoneProjectGrouping.groups([zed, alpha], connected: true).isEmpty)
     }
 
+    func testGivenHomeSessionsShouldListThemInTheHomeGroupAndNameComputersOnlyWhenTwoRunSome() throws {
+        let zed = try machine("z", name: "Zed", projects: [], home: "/home", agents: #"[{"id":"claude","name":"claude","agentType":"claude","state":"waiting","projectRoot":"/home","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""},{"id":"other","name":"other","agentType":"claude","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""}]"#)
+        let alpha = try machine("a", name: "alpha", projects: [], home: "/ahome")
+        let one = try XCTUnwrap(PhoneHomeGroup.make([zed, alpha], connected: true))
+        XCTAssertEqual(one.sessions.map(\.agent.id), ["claude"])
+        XCTAssertEqual(one.sessions.map(\.namesComputer), [false])
+        XCTAssertEqual(one.launchMachine?.id, "z")
+        let busy = try machine("a", name: "alpha", projects: [], home: "/ahome", agents: #"[{"id":"term","name":"term","agentType":"claude","state":"waiting","projectRoot":"/ahome","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""}]"#)
+        let two = try XCTUnwrap(PhoneHomeGroup.make([zed, busy], connected: true))
+        XCTAssertEqual(two.sessions.map(\.id), ["z/claude", "a/term"])
+        XCTAssertEqual(two.sessions.map(\.namesComputer), [true, true])
+    }
+
+    func testGivenNoHomeSessionsAndNoComputerToStartOneShouldHideTheHomeGroup() throws {
+        let idle = try machine("z", name: "Zed", projects: [], home: "/home")
+        XCTAssertNil(PhoneHomeGroup.make([idle], connected: false))
+        XCTAssertNil(PhoneHomeGroup.make([try machine("n", name: "none", projects: [])], connected: true))
+        XCTAssertNotNil(PhoneHomeGroup.make([idle], connected: true))
+    }
+
     func testGivenTheSameBranchOnTwoComputersShouldNameOnlyThoseRowsComputers() throws {
         let p = { (root: String, branch: String) in self.project(root, name: "p", identity: self.identity("p-aaaaaaaaaaaaaaaa", key: "h/o/p", branch: branch)) }
         let worktree = { (root: String) in

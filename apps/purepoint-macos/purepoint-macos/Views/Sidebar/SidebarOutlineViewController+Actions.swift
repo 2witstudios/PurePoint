@@ -13,8 +13,9 @@ extension SidebarOutlineViewController {
         case .worktree, .workspace:
             guard let project = owningProject(for: node) else { return }
             onShowCommandPalette?(project, SidebarTree.selection(for: node), false)
-        case .addProjectPrompt:
-            // The launcher at this computer's Home, whose Add Project… registers a folder here.
+        case .addProjectPrompt, .homeGroup:
+            // The launcher at this computer's Home, which starts a Home session; its Add
+            // Project… registers a folder here.
             #if os(macOS)
             onShowMachinePalette?(nil)
             #endif

@@ -77,7 +77,7 @@ enum SidebarMenus {
         case .worktree(let worktree): entries = worktreeMenu(worktree)
         case .project(let project): entries = projectMenu(project)
         case .projectGroup(let group): return projectGroupMenu(group, shown: node.shownGroupIds)
-        case .addProjectPrompt: return []
+        case .addProjectPrompt, .homeGroup: return []
         }
         if let location = node.location, let reason = location.unreachableReason {
             let unreachableEntries = unreachable(entries, reason: reason)

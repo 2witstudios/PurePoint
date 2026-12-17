@@ -835,6 +835,7 @@ struct HomeView: View {
                         sectionHeader("PROJECTS")
                         ForEach(groups) { group in projectGroupTree(group) }
                     }
+                    if let home = PhoneHomeGroup.make(model.machines, connected: model.connected) { homeTree(home) }
                     if model.machines.isEmpty && !model.loading && model.connected {
                         Text("No projects yet.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
                     }
@@ -952,6 +953,37 @@ struct HomeView: View {
         }.buttonStyle(.plain).disabled(!model.canManage).accessibilityLabel(label)
     }
 
+    /// The Home group (MESH-ONE), drawn as a project row: every computer's running Home
+    /// sessions one level in. Its + starts a Home session.
+    @ViewBuilder private func homeTree(_ home: PhoneHomeGroup) -> some View {
+        let homeKey = key("home")
+        HStack(spacing: 8) {
+            disclosure(homeKey, label: "Home")
+            Image(systemName: "folder").font(.footnote).foregroundStyle(WorkspaceSidebarPalette.projectIcon)
+            Text("Home").font(.subheadline.weight(.semibold)).lineLimit(1)
+            Spacer()
+            if let machine = home.launchMachine, let project = machine.machineHome {
+                plusButton("New in Home on \(machine.name)") {
+                    launchTarget = WorkspaceTarget(
+                        host: model.bridgeIdentity, machine: machine.id, machineName: machine.name,
+                        project: project.id, projectName: "Home", isMachineHome: true)
+                }
+            }
+        }.padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(homeKey) }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+        if !collapsed.contains(homeKey) {
+            ForEach(home.sessions) { session in
+                agentRow(session.machine, session.agent, indent: 50,
+                         computer: session.namesComputer ? session.machine.name : nil)
+            }
+            ForEach(model.machines) { machine in
+                if let project = machine.machineHome {
+                    startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 50)
+                }
+            }
+        }
+    }
+
     /// One project: every checkout of it, each main checkout by its branch, then each
     /// checkout's worktrees (D-H19).
     @ViewBuilder private func projectGroupTree(_ group: PhoneProjectGroup) -> some View {
@@ -991,12 +1023,14 @@ struct HomeView: View {
     }
 
     /// The computer's name, only on a row whose branch is checked out on two computers.
-    private func locationBadge(_ location: PhoneCheckoutLocation) -> some View {
-        Text(location.badge).font(.caption2.weight(.medium)).lineLimit(1)
+    private func locationBadge(_ location: PhoneCheckoutLocation) -> some View { locationBadge(location.badge) }
+
+    private func locationBadge(_ name: String) -> some View {
+        Text(name).font(.caption2.weight(.medium)).lineLimit(1)
             .foregroundStyle(WorkspaceSidebarPalette.secondaryText)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(Color.white.opacity(0.08), in: Capsule())
-            .accessibilityLabel("on \(location.badge)")
+            .accessibilityLabel("on \(name)")
     }
 
     /// A checkout's main row (its branch, or its name from a daemon below 23) and its root agents.
@@ -1117,8 +1151,8 @@ struct HomeView: View {
         }
     }
 
-    private func agentRow(_ machine: AgentMachine, _ agent: ControlledAgent, indent: CGFloat) -> some View {
-        agentRow(machine, WorkspaceSidebarRow(id: agent.id, agents: [agent], panes: 1, tabs: 1), indent: indent)
+    private func agentRow(_ machine: AgentMachine, _ agent: ControlledAgent, indent: CGFloat, computer: String? = nil) -> some View {
+        agentRow(machine, WorkspaceSidebarRow(id: agent.id, agents: [agent], panes: 1, tabs: 1), indent: indent, computer: computer)
     }
 
     @ViewBuilder private func sidebarRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
@@ -1149,7 +1183,8 @@ struct HomeView: View {
         .accessibilityLabel((["Browser", machine.name] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
     }
 
-    private func agentRow(_ machine: AgentMachine, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
+    /// `computer` names the row's computer: a Home session while two computers run some.
+    private func agentRow(_ machine: AgentMachine, _ row: WorkspaceSidebarRow, indent: CGFloat, computer: String? = nil) -> some View {
         let agent = row.primary
         let available = model.connected && machine.online && machine.metadataStatus != "error"
         let entry = AgentShortcut(scope: AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
@@ -1160,6 +1195,7 @@ struct HomeView: View {
                 HStack(spacing: 9) {
                     WorkspaceAgentStatus(agent: row.statusAgent(available: available), available: available)
                     Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                    if let computer { locationBadge(computer) }
                     WorkspaceCounts(panes: row.panes, tabs: row.tabs)
                     if available {
                         AgentStatePill(agent: row.statusAgent(available: available), available: available)
