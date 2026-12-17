@@ -192,6 +192,18 @@ fn grant(ops: &[&str]) -> Grant {
 fn grants_with(grants: Vec<Grant>) -> Grants {
     let mut policy = Policy::initial("x-test", "home", entry(ME, true), 100);
     policy.members.push(entry(PEER, false));
+    // These tests check what grants allow, from the reads alone (a new mesh
+    // grants full use between computers; an admin may narrow it to this).
+    policy.grants = vec![Grant {
+        from: pu_core::mesh::policy::ALL_COMPUTERS.into(),
+        to: pu_core::mesh::policy::ALL_COMPUTERS.into(),
+        ops: pu_core::mesh::policy::DEFAULT_READS
+            .iter()
+            .map(|op| op.to_string())
+            .collect(),
+        projects: None,
+        expires_at: None,
+    }];
     policy.grants.extend(grants);
     Grants {
         policy,
@@ -423,7 +435,7 @@ async fn given_a_peer_principal_should_reach_no_admin_request() {
 /// nothing (fail closed).
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_peer_should_reach_an_operation_only_through_the_signed_policy() {
-    let mesh = crate::test_helpers::TestMesh::new();
+    let mesh = crate::test_helpers::TestMesh::read_only();
     let engine = Engine::new();
     let granted = mesh.peer("granted", &["pulse"]);
     let bare = mesh.peer("bare", &[]);
@@ -814,7 +826,7 @@ fn given_a_project_deny_and_an_unidentified_project_should_refuse() {
 /// peer's answer lists no project roots; a local one still does.
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_peer_health_should_list_no_project_roots() {
-    let mesh = crate::test_helpers::TestMesh::new();
+    let mesh = crate::test_helpers::TestMesh::read_only();
     let engine = Engine::new();
     let project = tempfile::tempdir().unwrap();
     let root = project.path().to_string_lossy().to_string();
@@ -840,7 +852,7 @@ async fn given_a_peer_health_should_list_no_project_roots() {
 /// caller may see it; a local deny naming it keeps it out.
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_project_the_caller_may_not_see_should_leave_it_out_of_the_refusal() {
-    let mesh = crate::test_helpers::TestMesh::new();
+    let mesh = crate::test_helpers::TestMesh::read_only();
     let engine = Engine::new();
     let Principal::Peer(mut peer) = mesh.peer("bare", &[]) else {
         unreachable!()

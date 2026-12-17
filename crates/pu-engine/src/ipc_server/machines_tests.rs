@@ -143,7 +143,7 @@ fn refusal(response: &Response) -> (&str, ErrorDetail) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_mesh_should_serve_each_other_computer_and_relay_requests_one_by_one() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
     let _a_listens = listen(&a, &b).await;
     let _sockets = serve_sockets(&b);

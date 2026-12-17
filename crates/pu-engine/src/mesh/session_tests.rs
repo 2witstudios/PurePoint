@@ -114,7 +114,7 @@ fn error_code(response: &Response) -> Option<&str> {
 
 #[tokio::test]
 async fn given_a_hello_should_serve_default_reads_and_refuse_the_rest() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
     let (session, _served) =
         over_memory(&a, &b, cert_of(&b), hello_of(&b), Default::default()).await;

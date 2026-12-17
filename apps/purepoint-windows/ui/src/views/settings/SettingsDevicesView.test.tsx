@@ -977,7 +977,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       expect(tablet).toHaveTextContent('via studio');
     });
 
-    it('given Approve…, should show the compare text and send View on every computer by default', async () => {
+    it('given Approve…, should show the compare text and send Manage on every computer by default', async () => {
       const mesh = joinsFollower(true);
       await withJoins(mesh);
       fireEvent.click(screen.getByRole('button', { name: "Approve… Jo's iPhone" }));
@@ -985,14 +985,14 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       expect(sheet).toHaveTextContent(
         `Check that the phone shows d-abcdef before you approve. Invite used at ${localTime(USED)}.`,
       );
-      expect(within(sheet).getByRole('radio', { name: /^View:/ })).toBeChecked();
+      expect(within(sheet).getByRole('radio', { name: /^Manage:/ })).toBeChecked();
       expect(within(sheet).getByRole('combobox', { name: 'On' })).toHaveValue('*computers');
       fireEvent.click(within(sheet).getByRole('button', { name: 'Approve' }));
       await waitFor(() => {
         expect(mesh.request).toHaveBeenCalled();
       });
       expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
-        approveRequest(PHONE.member_id, 'view', '*computers'),
+        approveRequest(PHONE.member_id, 'manage', '*computers'),
       ]);
       expect(screen.queryByRole('dialog', { name: "Add Jo's iPhone to the mesh?" })).toBeNull();
     });

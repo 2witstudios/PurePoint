@@ -371,16 +371,9 @@ async fn given_two_daemons_should_meet_c27() {
     assert_eq!(sessions[0]["member_id"], b_id, "{sessions}");
     assert_eq!(sessions[0]["direction"], "inbound", "{sessions}");
 
-    // 4. Input needs a grant; with it, it is delivered exactly once.
+    // 4. Input is allowed by the new mesh's default (full use between
+    //    computers) and delivered exactly once.
     let input = |marker: &str| json!({"type": "input", "agent_id": agent, "data": hex(&format!("{marker}\r")), "submit": false});
-    let refused = b.call(&a_id, input("peer-before-grant")).await;
-    assert_eq!(code(&refused), Some("not_granted"), "{refused}");
-    let granted = a
-        .send_json(json!({"type": "mesh_grant", "grant": {
-            "from": b_id, "to": a_id, "ops": ["input", "attach"],
-        }}))
-        .await;
-    assert!(!matches!(granted, Response::Error { .. }), "{granted:?}");
     let local_marker = "local-once-marker";
     let sent = a.send_json(input(local_marker)).await;
     assert!(!matches!(sent, Response::Error { .. }), "{sent:?}");
@@ -392,7 +385,6 @@ async fn given_two_daemons_should_meet_c27() {
         once,
         "the peer's input arrived as often as one local input"
     );
-    assert_eq!(occurrences(&a, &agent, "peer-before-grant").await, 0);
 
     // 8 (A4 load): with 32 peer requests in flight from B (the member's
     // in-flight limit), A's local status stays within C15's 50 ms p99.

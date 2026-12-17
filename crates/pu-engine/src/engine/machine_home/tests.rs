@@ -184,7 +184,7 @@ async fn given_a_selected_folder_should_prepare_its_first_worktree_without_stagi
 }
 
 #[tokio::test]
-async fn given_home_replaced_and_retried_should_keep_its_scope_and_refuse_a_new_launch() {
+async fn given_home_recreated_at_the_same_path_should_stay_available_with_its_scope() {
     let sandbox = TempDir::new().unwrap();
     let home = sandbox.path().join("home");
     std::fs::create_dir(&home).unwrap();
@@ -197,18 +197,34 @@ async fn given_home_replaced_and_retried_should_keep_its_scope_and_refuse_a_new_
     let refreshed =
         serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
     assert_eq!(refreshed["scope"], *scope);
-    assert_eq!(refreshed["available"], false);
+    assert_eq!(refreshed["available"], true);
+}
 
-    let launch = request(
-        &engine,
-        json!({
-            "type":"spawn_machine_home", "scope":scope, "request_id":"home-launch",
-            "launch":{"type":"spawn","project_root":"","prompt":"","agent":"terminal"}
-        }),
-    )
-    .await;
-    assert!(matches!(launch, Response::Error { code, .. } if code == "HOME_UNAVAILABLE"));
-    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+#[tokio::test]
+async fn given_a_recorded_identity_from_another_volume_number_should_stay_available() {
+    let sandbox = TempDir::new().unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let engine = engine_for(sandbox.path(), &home);
+    let info =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    let scope = info["scope"].clone();
+    // What a macOS restart or update does: the volume's device number changes.
+    let state = std::path::Path::new(scope.as_str().unwrap())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let owner_path = state.join("owner.json");
+    let mut owner: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&owner_path).unwrap()).unwrap();
+    owner["directory"][0] = json!(owner["directory"][0].as_u64().unwrap() + 3);
+    std::fs::write(&owner_path, serde_json::to_vec(&owner).unwrap()).unwrap();
+    let restarted = engine_for(sandbox.path(), &home);
+    let reopened =
+        serde_json::to_value(request(&restarted, json!({"type":"open_machine_home"})).await)
+            .unwrap();
+    assert_eq!(reopened["scope"], scope);
+    assert_eq!(reopened["available"], true);
 }
 
 #[tokio::test]

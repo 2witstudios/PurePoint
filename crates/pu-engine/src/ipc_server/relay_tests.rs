@@ -66,7 +66,7 @@ fn code(response: &Response) -> Option<&str> {
 
 #[tokio::test]
 async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_back() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
     let listener = Listener::start(
         a.engine.clone(),
@@ -131,7 +131,7 @@ async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_b
 /// member's refusal with the grant that would allow it.
 #[tokio::test]
 async fn given_an_admin_relaying_a_refusal_should_add_its_grant_hint() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
     // B becomes an admin with the paper key (MESH-ISSUE.23); A hasn't
     // heard yet, so its policy grants B nothing: A refuses, B may sign the
@@ -185,7 +185,7 @@ async fn given_an_admin_relaying_a_refusal_should_add_its_grant_hint() {
 
 #[tokio::test]
 async fn given_no_address_for_a_member_should_answer_peer_unreachable() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
 
     let response = call(&b.engine, &a.member_id, Request::Health).await;
@@ -198,7 +198,7 @@ async fn given_no_address_for_a_member_should_answer_peer_unreachable() {
 /// `not_granted`, not `PEER_UNREACHABLE`).
 #[tokio::test]
 async fn given_an_admin_or_nested_call_should_refuse_it_locally_before_dialling() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
 
     let shutdown = call(&b.engine, &a.member_id, Request::Shutdown).await;
@@ -241,7 +241,7 @@ async fn given_an_admin_or_nested_call_should_refuse_it_locally_before_dialling(
 /// ends the attach on the member.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_local_hang_up_should_end_the_relayed_attach_on_the_member() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
     a.grant(&b, &["attach"]);
     let listener = Listener::start(
@@ -370,7 +370,7 @@ async fn given_a_peer_should_never_relay_a_call_onward() {
 /// closing that long after a clean end rightly isn't the stream's end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its_code() {
-    let a = MeshComputer::create();
+    let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
     a.grant(&b, &["attach"]);
     let listener = Listener::start(

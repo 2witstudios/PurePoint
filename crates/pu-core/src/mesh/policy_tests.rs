@@ -166,7 +166,7 @@ fn given_a_signed_policy_should_verify_it_and_refuse_tampering_rollback_or_unkno
 }
 
 #[test]
-fn given_the_initial_policy_should_allow_only_default_reads_between_computers() {
+fn given_the_initial_policy_should_allow_full_use_between_computers() {
     let policy = policy();
     let local = LocalRestrictions::default();
     let two = peer("m-two", MemberKind::Computer, "02");
@@ -183,6 +183,19 @@ fn given_the_initial_policy_should_allow_only_default_reads_between_computers() 
             &two,
             "m-admin",
             "spawn",
+            ProjectScope::None,
+            0
+        ),
+        Decision::Allowed
+    );
+    // Restarting or updating another computer stays an explicit grant.
+    assert_eq!(
+        authorize(
+            &policy,
+            &local,
+            &two,
+            "m-admin",
+            "daemon_restart",
             ProjectScope::None,
             0
         ),
@@ -565,6 +578,8 @@ fn given_a_signed_group_operation_limited_to_projects_should_allow_nothing() {
     assert!(GROUP_OPS.contains(&OP_POINT_GUARD));
     for group in GROUP_OPS {
         let mut policy = policy();
+        // Only the limited grant: full use between computers is the default.
+        policy.grants.clear();
         policy.grants.push(Grant {
             from: "m-two".into(),
             to: "m-admin".into(),

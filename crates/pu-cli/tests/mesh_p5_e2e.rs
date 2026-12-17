@@ -380,6 +380,15 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
     let mut a = Daemon::start("alpha").await;
     let mut b = Daemon::start("bravo").await;
     let (a_id, ids) = mesh(&a, &[&b]).await;
+    // These checks start from the reads only: a new mesh grants full use
+    // between computers, so the admin narrows it first.
+    a.send(json!({"type": "mesh_ungrant", "from": "*computers", "to": "*computers"}))
+        .await;
+    a.send(json!({"type": "mesh_grant", "grant": {
+        "from": "*computers", "to": "*computers",
+        "ops": ["status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health"],
+    }}))
+    .await;
     let b_id = ids[0].clone();
     let to_a = b.machine_socket(&a_id);
     until("B serves A's virtual socket", || to_a.exists()).await;

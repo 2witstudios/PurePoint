@@ -67,7 +67,7 @@ async fn given_a_local_shutdown_should_still_shut_down() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_peer_operation_should_be_dispatched() {
-    let mesh = crate::test_helpers::TestMesh::new();
+    let mesh = crate::test_helpers::TestMesh::read_only();
     let engine = Arc::new(Engine::new());
     mesh.install(&engine);
     let granted = mesh.peer("peer", &["health"]);
@@ -124,7 +124,7 @@ async fn given_a_revoked_peer_should_answer_revoked_and_clone_nothing() {
 /// grant hint (only the caller's admin daemon may add one, ruling 7).
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_peer_outside_its_grants_should_name_the_operation_and_this_computer() {
-    let mesh = crate::test_helpers::TestMesh::new();
+    let mesh = crate::test_helpers::TestMesh::read_only();
     let engine = Arc::new(Engine::new());
     mesh.install(&engine);
     let granted = mesh.peer("peer", &["health"]);
