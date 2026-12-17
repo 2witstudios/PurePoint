@@ -44,7 +44,11 @@ import UserNotifications
     @Published var error: String?
     @Published var rawTyping = false
     @Published var rawText = ""
-    @Published private(set) var navigation = AgentNavigationPreferences()
+    /// Pins and recents, shared with every agent model on the same store.
+    private(set) var navigation: AgentNavigationPreferences {
+        get { store.navigation }
+        set { objectWillChange.send(); store.navigation = newValue }
+    }
     private var host = ""
     private var request: Request?
     private var generation = 0
@@ -65,8 +69,10 @@ import UserNotifications
     private var pushScope: AgentScope?
     /// Bumped whenever a tapped push opens its agent, so the screen shows it.
     @Published private(set) var pushOpenRevision = 0
-    private var workspaceSelection: WorkspaceAgentDestination?
-    private static let workspaceSelectionKey = "pi.workspaceAgentSelection.v1"
+    private var workspaceSelection: WorkspaceAgentDestination? {
+        get { store.workspaceSelection }
+        set { store.workspaceSelection = newValue }
+    }
     private var refreshTask: Task<Void, Never>?
     private var discovering = false
     private var inventoryInFlight = false
@@ -81,26 +87,31 @@ import UserNotifications
     private var terminalBytes = 0
     // Last size this phone claimed for the open stream; the bridge re-asserts it on reattach.
     private var claimedSize: (cols: Int, rows: Int, stream: String)?
-    private var savedRecoveries: [String: [AgentPromptRecovery]] = [:]
+    private var savedRecoveries: [String: [AgentPromptRecovery]] {
+        get { store.savedRecoveries }
+        set { store.savedRecoveries = newValue }
+    }
     private var recoveryUnavailable = false
-    private var drafts: [String: String]
+    private var drafts: [String: String] {
+        get { store.drafts }
+        set { store.drafts = newValue }
+    }
     private var composers: [AgentScope: AgentComposer] = [:]
     private let defaults: UserDefaults
+    private let store: AgentControlStore
+    /// The attention count the app badge shows; a mesh of several computers sums every model's.
+    var badgeTotal: (() -> Int)?
 
-    init(defaults: UserDefaults = .standard, inventoryRefreshNanoseconds: UInt64 = 5_000_000_000) {
+    /// `store` is shared by models that keep their drafts, recoveries and navigation in the same
+    /// defaults (one per computer of a mesh); nil gives the model its own.
+    init(defaults: UserDefaults = .standard, store: AgentControlStore? = nil, inventoryRefreshNanoseconds: UInt64 = 5_000_000_000) {
         self.inventoryRefreshNanoseconds = inventoryRefreshNanoseconds
-        self.defaults = defaults
-        if let data = defaults.data(forKey: Self.workspaceSelectionKey) {
-            workspaceSelection = try? JSONDecoder().decode(WorkspaceAgentDestination.self, from: data)
-        }
-        if let data = defaults.data(forKey: "pi.agentNavigation.v1"), let saved = try? JSONDecoder().decode(AgentNavigationPreferences.self, from: data) { navigation = saved }
-        drafts = defaults.dictionary(forKey: "pi.agentDrafts.v1") as? [String: String] ?? [:]
-        if let data = defaults.data(forKey: "pi.agentRecovery.v1") {
-            do { savedRecoveries = try JSONDecoder().decode([String: [AgentPromptRecovery]].self, from: data) } catch {
-                recoveryUnavailable = true;
-                self.error =
-                    "Saved agent prompt recovery could not be read. Keep this phone's local data and resolve storage before sending."
-            }
+        let store = store ?? AgentControlStore(defaults: defaults)
+        self.store = store
+        self.defaults = store.defaults
+        if store.recoveryUnreadable {
+            recoveryUnavailable = true
+            error = "Saved agent prompt recovery could not be read. Keep this phone's local data and resolve storage before sending."
         }
     }
 
@@ -117,7 +128,7 @@ import UserNotifications
     }
     private var lastSignalBadge: Int?
     func updateSignalBadge() {
-        let count = signalAttentionCount
+        let count = badgeTotal?() ?? signalAttentionCount
         guard lastSignalBadge != count else { return }
         lastSignalBadge = count
         #if os(iOS)
@@ -126,7 +137,7 @@ import UserNotifications
             if count > 0 {
                 guard (try? await center.requestAuthorization(options: [.badge])) == true else { return }
             }
-            guard let self, self.signalAttentionCount == count else { return }
+            guard let self, (self.badgeTotal?() ?? self.signalAttentionCount) == count else { return }
             try? await center.setBadgeCount(count)
         }
         #endif
@@ -183,9 +194,7 @@ import UserNotifications
     }
     func hideShortcut(_ scope: AgentScope) { navigation.hide(scope); saveNavigation() }
     private func recordInteraction(_ scope: AgentScope) { navigation.interact(scope); saveNavigation() }
-    private func saveNavigation() {
-        if let data = try? JSONEncoder().encode(navigation) { defaults.set(data, forKey: "pi.agentNavigation.v1") }
-    }
+    private func saveNavigation() { store.saveNavigation() }
     var controlEnabled: Bool { connected && permission == .control && streamId != nil && agent != nil && machines.contains { $0.id == selected?.machine && $0.online && $0.metadataStatus != "error" } }
     var sendExplanation: String? {
         if recoveryUnavailable {
@@ -559,13 +568,24 @@ import UserNotifications
             // An open begun under a different permission is never adopted.
             closeScreen()
         }
-        if previous == .off && value != .off && machines.isEmpty,
-           let data = defaults.data(forKey: inventoryCacheKey), let cached = try? JSONDecoder().decode(AgentInventory.self, from: data) {
-            machines = cached.normalized.machines.map { machine in
-                AgentMachine(id: machine.id, name: machine.name, online: false, protocolVersion: machine.protocolVersion, screenMayBeInexact: machine.screenMayBeInexact, error: "Cached context; refreshing availability", complete: false, agents: machine.agents, registeredProjects: machine.registeredProjects, worktrees: machine.worktrees, metadataStatus: "offline", metadataError: "Cached context; refresh required")
-            }
-        }
+        if previous == .off && value != .off && machines.isEmpty, let cached = cachedMachines() { machines = cached }
         if previous == .off && value != .off && !discovering { Task { [weak self] in await self?.refresh() } }
+    }
+
+    /// The host's last-known inventory, every machine offline until a refresh answers.
+    private func cachedMachines() -> [AgentMachine]? {
+        guard let data = defaults.data(forKey: inventoryCacheKey),
+              let cached = try? JSONDecoder().decode(AgentInventory.self, from: data) else { return nil }
+        return cached.normalized.machines.map { machine in
+            AgentMachine(id: machine.id, name: machine.name, online: false, protocolVersion: machine.protocolVersion, screenMayBeInexact: machine.screenMayBeInexact, error: "Cached context; refreshing availability", complete: false, agents: machine.agents, registeredProjects: machine.registeredProjects, worktrees: machine.worktrees, metadataStatus: "offline", metadataError: "Cached context; refresh required")
+        }
+    }
+
+    /// Takes `host` before its session opens and shows its last-known inventory, offline.
+    func restoreCachedInventory(host: String) {
+        guard !connected else { return }
+        self.host = host
+        if machines.isEmpty, let cached = cachedMachines() { machines = cached }
     }
 
     @discardableResult func refresh() async -> Bool {
@@ -759,12 +779,7 @@ import UserNotifications
     }
 
     private func rememberWorkspaceSelection(_ destination: WorkspaceAgentDestination?) {
-        workspaceSelection = destination
-        if let destination, let data = try? JSONEncoder().encode(destination) {
-            defaults.set(data, forKey: Self.workspaceSelectionKey)
-        } else {
-            defaults.removeObject(forKey: Self.workspaceSelectionKey)
-        }
+        store.rememberWorkspaceSelection(destination)
     }
 
     func cancelPendingAgentRestore() {
@@ -799,7 +814,7 @@ import UserNotifications
 
     private func saveConversationDraft(_ text: String, scope: AgentScope) {
         drafts[scope.storageKey] = text
-        defaults.set(drafts, forKey: "pi.agentDrafts.v1")
+        store.saveDrafts()
     }
 
     private func saveComposer() {
@@ -807,12 +822,12 @@ import UserNotifications
         guard let selected, conversation == nil else { return }
         composers[selected] = composer
         drafts[selected.storageKey] = composer.text
-        defaults.set(drafts, forKey: "pi.agentDrafts.v1")
+        store.saveDrafts()
     }
 
     private func persistRecovery() {
         guard !recoveryUnavailable else { return }
-        do { defaults.set(try JSONEncoder().encode(savedRecoveries), forKey: "pi.agentRecovery.v1") } catch {
+        do { try store.saveRecoveries() } catch {
             recoveryUnavailable = true;
             self.error = "Could not save prompt recovery. Text remains on this phone; resolve storage before sending."
         }
@@ -889,7 +904,7 @@ import UserNotifications
             }
             origin.finish(submission, outcome: outcome.outcome, reason: outcome.reason, uncertain: deliveryUncertain || !valid)
             self.composers[scope] = origin; self.drafts[scope.storageKey] = origin.text
-            self.defaults.set(self.drafts, forKey: "pi.agentDrafts.v1")
+            self.store.saveDrafts()
             if visible == self.screen && self.selected == scope {
                 self.composer = origin
                 if valid { await self.refresh() }
@@ -944,7 +959,7 @@ import UserNotifications
                     var origin = self.composers[scope] ?? AgentComposer(text: self.drafts[scope.storageKey] ?? "")
                     origin.text = AgentAttachment.draft(origin.text, adding: paths)
                     self.composers[scope] = origin; self.drafts[scope.storageKey] = origin.text
-                    self.defaults.set(self.drafts, forKey: "pi.agentDrafts.v1")
+                    self.store.saveDrafts()
                 }
             }
             guard self.attachUpload == upload else { return }
@@ -1051,5 +1066,47 @@ import UserNotifications
     }
     func drainTerminal() -> [AgentTerminalUpdate] {
         let chunks = terminalChunks; terminalChunks = []; terminalBytes = 0; return chunks
+    }
+}
+
+/// What agent models keep on the device beyond one computer's inventory: drafts, prompt
+/// recoveries, navigation and the workspace to reopen, each one dictionary under a fixed key.
+/// Models on the same defaults share one store, so one model's save never drops another's entries.
+@MainActor final class AgentControlStore {
+    let defaults: UserDefaults
+    var drafts: [String: String]
+    var savedRecoveries: [String: [AgentPromptRecovery]] = [:]
+    /// The saved recoveries could not be read; nothing is saved over them.
+    let recoveryUnreadable: Bool
+    var navigation = AgentNavigationPreferences()
+    var workspaceSelection: WorkspaceAgentDestination?
+    private static let workspaceSelectionKey = "pi.workspaceAgentSelection.v1"
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.workspaceSelectionKey) {
+            workspaceSelection = try? JSONDecoder().decode(WorkspaceAgentDestination.self, from: data)
+        }
+        if let data = defaults.data(forKey: "pi.agentNavigation.v1"), let saved = try? JSONDecoder().decode(AgentNavigationPreferences.self, from: data) { navigation = saved }
+        drafts = defaults.dictionary(forKey: "pi.agentDrafts.v1") as? [String: String] ?? [:]
+        var unreadable = false
+        if let data = defaults.data(forKey: "pi.agentRecovery.v1") {
+            do { savedRecoveries = try JSONDecoder().decode([String: [AgentPromptRecovery]].self, from: data) } catch { unreadable = true }
+        }
+        recoveryUnreadable = unreadable
+    }
+
+    func saveDrafts() { defaults.set(drafts, forKey: "pi.agentDrafts.v1") }
+    func saveRecoveries() throws { defaults.set(try JSONEncoder().encode(savedRecoveries), forKey: "pi.agentRecovery.v1") }
+    func saveNavigation() {
+        if let data = try? JSONEncoder().encode(navigation) { defaults.set(data, forKey: "pi.agentNavigation.v1") }
+    }
+    func rememberWorkspaceSelection(_ destination: WorkspaceAgentDestination?) {
+        workspaceSelection = destination
+        if let destination, let data = try? JSONEncoder().encode(destination) {
+            defaults.set(data, forKey: Self.workspaceSelectionKey)
+        } else {
+            defaults.removeObject(forKey: Self.workspaceSelectionKey)
+        }
     }
 }

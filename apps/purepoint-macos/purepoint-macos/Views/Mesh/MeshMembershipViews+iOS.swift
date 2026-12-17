@@ -142,41 +142,35 @@ struct MeshJoinView: View {
 struct MeshMembershipSections: View {
     @ObservedObject var model: MeshMembershipModel
     let membership: MeshMembership
-    /// The computer whose session is open or opening, and a line about it.
-    var activeComputer: String?
-    var activeStatus: String?
-    let open: (MeshComputer) -> Void
+    /// A line about each computer's session: connecting, connected, or why it isn't reachable.
+    var status: (MeshComputer) -> String? = { _ in nil }
     /// Home on a computer's row (MESH-ONE): its action, or nil where it has none.
     var home: (MeshComputer) -> (() -> Void)? = { _ in nil }
     @State private var confirmLeave = false
 
     var body: some View {
         Section {
+            // Every computer's session opens on its own (MESH-ONE): the rows say how each is doing.
             ForEach(membership.computers) { computer in
                 HStack(spacing: 8) {
-                    Button { open(computer) } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(computer.name).foregroundStyle(.primary).lineLimit(1)
-                                if computer.id == activeComputer, let activeStatus {
-                                    Text(activeStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                } else if membership.routes(to: computer.id).isEmpty {
-                                    Text("Offline").font(.caption).foregroundStyle(.secondary)
-                                }
+                    HStack(spacing: 12) {
+                        Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(computer.name).foregroundStyle(.primary).lineLimit(1)
+                            if let line = status(computer) {
+                                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            } else if membership.routes(to: computer.id).isEmpty {
+                                Text("Offline").font(.caption).foregroundStyle(.secondary)
                             }
-                            Spacer()
-                        }.contentShape(Rectangle()).frame(minHeight: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(membership.routes(to: computer.id).isEmpty)
+                        }
+                        Spacer()
+                    }.frame(minHeight: 44)
+                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("mesh-computer-\(computer.id)")
                     if let openHome = home(computer) {
                         Button("Home", action: openHome).buttonStyle(.borderless)
                             .accessibilityIdentifier("mesh-computer-home-\(computer.id)")
                     }
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
                 }
             }
             if membership.computers.isEmpty {

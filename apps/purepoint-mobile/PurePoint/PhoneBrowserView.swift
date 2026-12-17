@@ -464,6 +464,8 @@ struct PhoneBrowserView: View {
 
 /// A saved workspace that holds browser tabs and no agent, opened from its sidebar row (PHBR-12).
 struct PhoneBrowserRoute: Hashable {
+    /// The session of the computer the workspace is on.
+    let host: String
     let machine: String
     let project: String
     let workspaceId: String

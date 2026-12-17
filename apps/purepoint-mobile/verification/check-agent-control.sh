@@ -18,11 +18,14 @@ import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 agents = (root/'PurePoint/AgentsView.swift').read_text()
 chat = (root/'PurePoint/ChatView.swift').read_text()
+mesh = (root/'../shared/AgentControl/MeshAgentControl.swift').read_text()
 assert 'AgentControlView(model: model, screen: model.screenToken)' in agents
 assert 'if let mountedScreen { model.closeScreen(screen: mountedScreen) }' in agents
 assert '.onChange(of: model.selected) { _, selected in if selected == nil && visible { dismiss() } }' in agents
-assert 'control.open(machine: machine, agent: agent, context: control.contextToken)' in chat
-assert 'mesh.agentControl.cancelPendingAgentRestore()' in chat
-assert '.onReceive(mesh.agentControl.$selected)' in chat
+# An agent opens on the session of the computer that owns its row (MESH-ONE).
+assert 'guard let control = mesh.open(machine, agent),' in chat
+assert 'model.open(machine: machine, agent: agent, context: model.contextToken)' in mesh
+assert 'mesh.cancelPendingAgentRestore()' in chat
+assert '.onReceive(mesh.$selection)' in chat
 print('Agent navigation lifecycle wiring checks passed')
 PYCODE

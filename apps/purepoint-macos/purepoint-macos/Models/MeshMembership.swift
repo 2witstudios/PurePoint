@@ -81,6 +81,9 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
         }
     }
 
+    /// The computer the signed policy names as the hub, when it names one.
+    var hubComputer: String? { (signedPolicy["hub"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+
     /// The hub addresses the signed policy names (C33), then the invite's, without repeats.
     var hubAddresses: [String] {
         var seen = Set<String>()

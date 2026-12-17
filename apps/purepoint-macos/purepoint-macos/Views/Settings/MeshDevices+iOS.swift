@@ -5,9 +5,9 @@ import SwiftUI
 import UIKit
 import VisionKit
 
-// The iPad's mesh (C45, C46; MESH-PHONE): joining from Add computer, the membership in Settings ›
-// Devices, and each mesh computer's agents and terminals over this iPad's own
-// `pu-device/1` session, on the same `DeviceMesh` and agent screens as the iPhone.
+// The iPad's mesh (C45, C46; MESH-PHONE, MESH-ONE): joining from Add computer, the membership in
+// Settings › Devices, and every mesh computer's agents and terminals over this iPad's own
+// `pu-device/1` sessions, one per computer, on the same `DeviceMesh` and agent screens as the iPhone.
 
 /// Settings › Devices' mesh box on the iPad.
 struct MeshDevicesBox: View {
@@ -58,64 +58,72 @@ struct MeshDevicesBox: View {
     }
 }
 
-/// The mesh on the iPad: its computers, the open session, and that computer's agents.
+/// The mesh on the iPad: how each of its computers is connected, and every computer's agents
+/// (MESH-ONE: the iPad is connected to all of them at once).
 private struct IPadMeshScreen: View {
     @ObservedObject var mesh: DeviceMesh
     @ObservedObject var membership: MeshMembershipModel
-    @ObservedObject private var agents: AgentControlModel
     @State private var showAgent = false
     @Environment(\.dismiss) private var dismiss
-
-    init(mesh: DeviceMesh, membership: MeshMembershipModel) {
-        self.mesh = mesh
-        self.membership = membership
-        agents = mesh.agentControl
-    }
 
     var body: some View {
         Form {
             if let current = membership.membership {
-                if mesh.connection.computer != nil { sessionSections }
+                ForEach(mesh.connections) { connection in
+                    if let agents = mesh.model(for: MeshDeviceConnection.host(mesh: current.meshID, computer: connection.id)) {
+                        IPadComputerSections(connection: connection, agents: agents) { machine, agent in
+                            mesh.open(machine.on(agents.bridgeIdentity), agent)
+                            showAgent = true
+                        }
+                    }
+                }
                 MeshMembershipSections(model: membership, membership: current,
-                                       activeComputer: mesh.connection.computer?.id, activeStatus: statusText,
-                                       open: { mesh.connection.open($0) })
+                                       status: { mesh.connection(for: MeshDeviceConnection.host(mesh: current.meshID, computer: $0.id))?.statusLine })
             } else {
                 Text("This iPad isn't in a mesh.").foregroundStyle(.secondary)
             }
         }
         .navigationTitle(membership.membership?.meshName ?? "Mesh")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $showAgent) { IPadMeshAgentScreen(model: agents) }
+        .navigationDestination(isPresented: $showAgent) {
+            if let active = mesh.active { IPadMeshAgentScreen(model: active) }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Done") { mesh.connection.close(); dismiss() }.fontWeight(.semibold)
+                Button("Done") { dismiss() }.fontWeight(.semibold)
             }
         }
-        .onAppear { agents.setInventoryVisible(true) }
-        .onDisappear { agents.setInventoryVisible(false) }
+        .onAppear { mesh.setInventoryVisible(true) }
+        .onDisappear { mesh.setInventoryVisible(false) }
         .onChange(of: membership.membership == nil) { _, left in if left { dismiss() } }
     }
+}
 
-    @ViewBuilder private var sessionSections: some View {
+/// One computer's session and its agents.
+private struct IPadComputerSections: View {
+    @ObservedObject var connection: MeshDeviceConnection
+    @ObservedObject var agents: AgentControlModel
+    let open: (AgentMachine, ControlledAgent) -> Void
+
+    var body: some View {
         Section {
             HStack {
                 Text(statusText ?? "Not connected").foregroundStyle(.secondary)
                 Spacer()
                 if agents.loading { ProgressView() }
-                switch mesh.connection.status {
+                switch connection.status {
                 case .connected: Button("Refresh") { Task { await agents.refresh() } }
-                case .failed, .idle: Button("Try again") { mesh.connection.retry() }
+                case .failed, .idle: Button("Try again") { connection.retry() }
                 case .connecting: EmptyView()
                 }
-                Button("Close", role: .destructive) { mesh.connection.close() }
             }
-            if let notice = mesh.connection.policyNotice { MeshPolicyNoticeView(notice: notice) }
+            if let notice = connection.policyNotice { MeshPolicyNoticeView(notice: notice) }
             if agents.connected {
                 LabeledContent("Agents and terminals", value: agents.permission.rawValue.capitalized)
             }
             if let error = agents.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
         } header: {
-            Text(mesh.connection.computer?.name ?? "Computer")
+            Text(connection.computer.name)
         }
         ForEach(agents.machines) { machine in
             Section {
@@ -130,10 +138,9 @@ private struct IPadMeshScreen: View {
     }
 
     private func agentRow(_ agent: ControlledAgent, on machine: AgentMachine) -> some View {
-        let opens = machine.online && agents.permission != .off && !agent.isChat
+        let opens = agents.connected && machine.online && agents.permission != .off && !agent.isChat
         return Button {
-            agents.open(machine: machine, agent: agent, context: agents.contextToken)
-            showAgent = true
+            open(machine, agent)
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -153,10 +160,10 @@ private struct IPadMeshScreen: View {
     }
 
     private var statusText: String? {
-        switch mesh.connection.status {
+        switch connection.status {
         case .idle: nil
         case .connecting: "Connecting over the mesh…"
-        case .connected: mesh.connection.route.map { "Connected via \($0)" } ?? "Connected"
+        case .connected: connection.route.map { "Connected via \($0)" } ?? "Connected"
         case let .failed(message): message
         }
     }

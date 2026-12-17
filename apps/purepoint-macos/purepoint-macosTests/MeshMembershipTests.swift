@@ -13,10 +13,11 @@ private nonisolated enum Fixture {
     static let inviteEndpoint = "192.168.1.20:7443"
 
     static func policy(members: [[String: Any]], revoked: [[String: Any]] = [], hubAddresses: [String] = [hub],
-                       name: String? = "home") -> Data {
+                       name: String? = "home", hub hubComputer: String? = nil) -> Data {
         var policy: [String: Any] = ["mesh_id": F.meshId, "version": 7, "members": members, "revoked": revoked,
                                      "hub_addresses": hubAddresses]
         if let name { policy["name"] = name }
+        if let hubComputer { policy["hub"] = hubComputer }
         return try! JSONSerialization.data(withJSONObject: ["format": 2, "alg": "ES256", "policy": policy, "sig": "x"])
     }
 
@@ -510,9 +511,12 @@ final class MeshDeviceConnectionTests: XCTestCase {
                                                          certificateLabel: "test.mesh.device"))
     }
 
+    /// A connection to `computer` that never reopens on its own unless `reconnect` says when.
     private func connection(_ membership: MeshMembershipModel, features: [String] = ["terminals"],
-                            notice: MeshPolicyNotice? = nil, failure: Error? = nil) -> MeshDeviceConnection {
-        let connection = MeshDeviceConnection(membership: membership)
+                            notice: MeshPolicyNotice? = nil, failure: Error? = nil,
+                            reconnect: Duration? = nil) -> MeshDeviceConnection {
+        let connection = MeshDeviceConnection(membership: membership, computer: computer)
+        connection.reconnectDelay = { _ in reconnect }
         connection.dial = { [unowned self] _ in
             dials += 1
             if let failure { throw failure }
@@ -531,13 +535,14 @@ final class MeshDeviceConnectionTests: XCTestCase {
         var opened: [String] = []
         var served: Set<String> = []
         connection.onOpen = { _, host, features in opened.append(host); served = features }
-        connection.open(computer)
+        connection.start()
         XCTAssertEqual(connection.status, .connecting)
         try await waitUntil { connection.status == .connected }
         XCTAssertEqual(opened, ["mesh:\(F.meshId)/\(F.computer)"])
         XCTAssertEqual(served, ["terminals"], "the hello's features are handed on with the session")
         XCTAssertEqual(connection.features, ["terminals"])
         XCTAssertEqual(connection.route, Fixture.hub)
+        XCTAssertEqual(connection.statusLine, "Connected")
         XCTAssertEqual(connection.policyNotice, .newer(ours: MeshPolicyRank(adminEpoch: 1, version: 7), theirs: MeshPolicyRank(adminEpoch: 1, version: 9)), "the deferred policy nit is surfaced")
         XCTAssertTrue(connection.isOpen)
     }
@@ -547,7 +552,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
         let connection = connection(model(), features: ["point_guard"])
         var served: Set<String>?
         connection.onOpen = { _, _, features in served = features }
-        connection.open(computer)
+        connection.start()
         try await waitUntil { connection.status != .connecting }
         XCTAssertEqual(connection.status, .connected)
         XCTAssertEqual(served, ["point_guard"])
@@ -557,23 +562,55 @@ final class MeshDeviceConnectionTests: XCTestCase {
 
     func testGivenADialFailureItShouldSayWhy() async throws {
         let connection = connection(model(), failure: MeshDeviceDialer.Failure.busy)
-        connection.open(computer)
+        connection.start()
         try await waitUntil { connection.status != .connecting }
         XCTAssertEqual(connection.status, .failed(MeshDeviceCopy.message(.busy)))
+        XCTAssertEqual(connection.statusLine, MeshDeviceCopy.message(.busy), "Devices' row says why the computer isn't reachable")
         connection.retry()
         try await waitUntil { dials == 2 }
+    }
+
+    /// Each computer reconnects on its own (MESH-ONE): a failed dial is tried again after a wait.
+    func testGivenAFailureItShouldReopenOnItsOwn() async throws {
+        let membership = model()
+        let connection = MeshDeviceConnection(membership: membership, computer: computer)
+        var waits: [Int] = []
+        connection.reconnectDelay = { failures in waits.append(failures); return .milliseconds(5) }
+        connection.dial = { [unowned self] _ in
+            dials += 1
+            if dials < 3 { throw MeshDeviceDialer.Failure.busy }
+            let stream = ScriptedStream()
+            streams.append(stream)
+            return MeshDeviceSession(bytes: stream, route: Fixture.hub,
+                                     hello: MeshDeviceHello(features: ["terminals"], policy: MeshPolicyRank(adminEpoch: 1, version: 7)))
+        }
+        connection.start()
+        try await waitUntil { connection.status == .connected }
+        XCTAssertEqual(dials, 3)
+        XCTAssertEqual(waits, [1, 2], "each failure in a row waits longer")
+
+        // An end the device didn't ask for reopens too, the wait starting over.
+        streams[0].finish()
+        try await waitUntil { dials == 4 && connection.status == .connected }
+        XCTAssertEqual(waits, [1, 2, 1])
+    }
+
+    func testGivenTheDefaultBackoffItShouldGrowAndCapAtAMinute() {
+        let connection = MeshDeviceConnection(membership: model(), computer: computer)
+        XCTAssertEqual((1...8).map { connection.reconnectDelay($0) },
+                       [.seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(32), .seconds(60), .seconds(60), .seconds(60)])
     }
 
     func testGivenTheBridgeEndsTheSessionTheEndShouldBeReportedAndRetryReopen() async throws {
         let connection = connection(model())
         var ended: [String] = []
         connection.onEnd = { ended.append($0) }
-        connection.open(computer)
+        connection.start()
         try await waitUntil { connection.status == .connected }
         streams[0].finish()
         try await waitUntil { !ended.isEmpty }
         guard case .failed = connection.status else { return XCTFail("\(connection.status)") }
-        XCTAssertEqual(connection.computer, computer, "the computer stays chosen")
+        XCTAssertEqual(connection.computer, computer)
         XCTAssertNil(connection.route)
         connection.retry()
         try await waitUntil { connection.status == .connected }
@@ -581,17 +618,18 @@ final class MeshDeviceConnectionTests: XCTestCase {
     }
 
     func testGivenTheBackgroundTheSessionShouldEndAndReopenInTheForeground() async throws {
-        let connection = connection(model())
+        let connection = connection(model(), reconnect: .milliseconds(1))
         var ended = 0
         connection.onEnd = { _ in ended += 1 }
-        connection.open(computer)
+        connection.start()
         try await waitUntil { connection.status == .connected }
         connection.setForeground(false)
         XCTAssertEqual(ended, 1)
         XCTAssertEqual(connection.status, .idle)
         XCTAssertTrue(streams[0].cancelled)
         connection.retry()
-        XCTAssertEqual(dials, 1, "nothing opens in the background")
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(dials, 1, "nothing opens in the background, by hand or on its own")
         connection.setForeground(true)
         try await waitUntil { connection.status == .connected }
         XCTAssertEqual(dials, 2)
@@ -599,7 +637,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
 
     func testGivenACloseDuringTheDialTheLateSessionShouldBeDropped() async throws {
         let membership = model()
-        let connection = MeshDeviceConnection(membership: membership)
+        let connection = MeshDeviceConnection(membership: membership, computer: computer)
         let stream = ScriptedStream()
         let gate = AsyncStream<Void>.makeStream()
         connection.dial = { _ in
@@ -608,42 +646,36 @@ final class MeshDeviceConnectionTests: XCTestCase {
         }
         var opened = 0
         connection.onOpen = { _, _, _ in opened += 1 }
-        connection.open(computer)
+        connection.start()
         connection.close()
         gate.continuation.yield()
         try await waitUntil { stream.cancelled }
         XCTAssertEqual(opened, 0)
         XCTAssertEqual(connection.status, .idle)
-        XCTAssertNil(connection.computer)
+        connection.retry()
+        XCTAssertEqual(connection.status, .idle, "a closed connection stays closed")
     }
 
-    func testGivenLeavingTheMeshTheSessionShouldClose() async throws {
-        let membership = model()
-        let connection = connection(membership)
-        var ended = 0
-        connection.onEnd = { _ in ended += 1 }
-        connection.open(computer)
+    func testGivenARenameTheSessionShouldStayUnderTheNewName() async throws {
+        let connection = connection(model())
+        connection.start()
         try await waitUntil { connection.status == .connected }
-        membership.leave()
-        try await waitUntil { connection.computer == nil }
-        XCTAssertEqual(ended, 1)
-        XCTAssertNil(membership.membership)
+        connection.rename(MeshComputer(id: F.computer, name: "studio-2"))
+        XCTAssertEqual(connection.computer.name, "studio-2")
+        connection.rename(MeshComputer(id: "m-alpha", name: "alpha"))
+        XCTAssertEqual(connection.computer.id, F.computer, "a connection is one computer's")
+        XCTAssertTrue(connection.isOpen)
     }
 
-    func testGivenARenameTheOpenComputerShouldBeFollowedByIDNotClosed() {
-        var roster = Fixture.roster
-        roster[1]["name"] = "studio-2"
-        let renamed = Fixture.membership(policy: Fixture.policy(members: roster))
-        XCTAssertEqual(MeshDeviceConnection.follow(computer, in: renamed), MeshComputer(id: F.computer, name: "studio-2"),
-                       "a policy rename keeps the session and shows the new name")
-        let removed = Fixture.membership(policy: Fixture.policy(members: roster.filter { $0["id"] as? String != F.computer }))
-        XCTAssertNil(MeshDeviceConnection.follow(computer, in: removed), "a computer that left the roster closes its session")
-        XCTAssertNil(MeshDeviceConnection.follow(computer, in: nil), "leaving the mesh closes it")
+    func testGivenAHostItsComputerShouldBeRead() {
+        XCTAssertEqual(MeshDeviceConnection.computer(ofHost: MeshDeviceConnection.host(mesh: F.meshId, computer: F.computer)), F.computer)
+        XCTAssertNil(MeshDeviceConnection.computer(ofHost: "bridge:192.168.1.2"))
+        XCTAssertNil(MeshDeviceConnection.computer(ofHost: "mesh:x/"))
     }
 
     func testGivenNoMembershipNothingShouldDial() {
         let connection = connection(model(nil))
-        connection.open(computer)
+        connection.start()
         XCTAssertEqual(dials, 0)
     }
 }
@@ -829,74 +861,316 @@ private nonisolated final class MemoryEnrollStore: MeshEnrollStateStore, @unchec
 #if os(iOS)
 // MARK: - The device's mesh (apps/shared/AgentControl, the iPhone and iPad targets)
 
+/// Every computer's session the mesh dialled, by computer ID, in order.
 private nonisolated final class DialedStreams: @unchecked Sendable {
     private let lock = NSLock()
-    private var streams: [ScriptedStream] = []
-    func append(_ stream: ScriptedStream) { lock.withLock { streams.append(stream) } }
-    var all: [ScriptedStream] { lock.withLock { streams } }
+    private var streams: [(computer: String, stream: ScriptedStream)] = []
+    func append(_ computer: String, _ stream: ScriptedStream) { lock.withLock { streams.append((computer, stream)) } }
+    var all: [ScriptedStream] { lock.withLock { streams.map(\.stream) } }
+    func of(_ computer: String) -> [ScriptedStream] { lock.withLock { streams.filter { $0.computer == computer }.map(\.stream) } }
+    var computers: [String] { lock.withLock { streams.map(\.computer) } }
 }
 
+/// Records the Point Guard client's view of the sessions.
+@MainActor private final class RecordingClient: DeviceSessionClient {
+    var opened: [String] = []
+    var ended: [String] = []
+    func sessionOpened(_ link: DeviceSessionLink) { opened.append(link.computer) }
+    func sessionEnded(host: String) { ended.append(MeshDeviceConnection.computer(ofHost: host) ?? host) }
+    func sessionEvent(_ bytes: Data) {}
+}
+
+/// Every computer is connected at once (MESH-ONE): a session and an agent model per computer in the
+/// membership, merged for the screens, each row's action going to its own computer.
 @MainActor
 final class DeviceMeshTests: XCTestCase {
+    private static let studio = F.computer
+    private static let alpha = "m-alpha"
+    private static let zeta = "m-zeta"
+    private var suite = ""
+
+    override func setUp() {
+        super.setUp()
+        suite = "test.mesh.agents.\(UUID().uuidString)"
+    }
+
+    override func tearDown() {
+        UserDefaults().removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
     private func ops(_ stream: ScriptedStream?) -> [String] { stream?.sent.compactMap { object($0)["op"] as? String } ?? [] }
 
-    func testGivenASwitchToAnotherComputerTheFirstSessionsFailureShouldNotShowUnderTheSecond() async throws {
-        let suite = "test.mesh.agents.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let membership = MeshMembershipModel(
-            store: MemoryMembershipStore(Fixture.membership()), enrollStore: EmptyEnrollStore(),
+    private func membershipModel(_ membership: MeshMembership = Fixture.membership()) -> MeshMembershipModel {
+        MeshMembershipModel(
+            store: MemoryMembershipStore(membership), enrollStore: EmptyEnrollStore(),
             keychain: MeshDeviceKeychain(enclaveTag: "test.mesh.enclave", tlsTag: "test.mesh.tls", certificateLabel: "test.mesh.device"))
-        let mesh = DeviceMesh(membership: membership, agentControl: AgentControlModel(defaults: defaults))
-        let dialed = DialedStreams()
-        mesh.connection.dial = { computer in
-            let stream = ScriptedStream()
-            if computer.id == "m-alpha" {
-                answering(stream) { op, id in
-                    switch op {
-                    case "permissions": #"{"type":"receipt","id":"\#(id)","ok":true,"data":{"terminals":"control"}}"#
-                    case "agents": #"{"type":"receipt","id":"\#(id)","ok":true,"data":{"machines":[]}}"#
-                    default: nil
-                    }
-                }
+    }
+
+    /// A computer's bridge: Full access, and one machine (`local`, as every bridge names its own)
+    /// named after the computer, with a checkout of the same project and one agent.
+    private nonisolated static func bridge(_ stream: ScriptedStream, name: String) {
+        let inventory = #"{"machines":[{"id":"local","name":"\#(name)","online":true,"protocolVersion":23,"screenMayBeInexact":false,"error":null,"complete":true,"metadataStatus":"complete","agents":[{"id":"ag-\#(name)","name":"\#(name) agent","agentType":"claude","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""}],"projects":[{"id":"/repo","name":"repo","available":true,"error":null,"identity":{"projectId":"p-aaaaaaaaaaaaaaaa","remoteKey":"h/o/repo","currentBranch":"main"}}],"worktrees":[]}]}"#
+        answering(stream) { op, id in
+            switch op {
+            case "permissions":
+                #"{"type":"receipt","id":"\#(id)","ok":true,"data":{"terminals":"control","workspaceManagement":true,"workspace":{"management":true}}}"#
+            case "agents": #"{"type":"receipt","id":"\#(id)","ok":true,"data":\#(inventory)}"#
+            default: nil
             }
-            dialed.append(stream)
-            return MeshDeviceSession(bytes: stream, route: Fixture.hub,
-                                     hello: MeshDeviceHello(features: ["terminals"], policy: MeshPolicyRank(adminEpoch: 1, version: 7)))
         }
+    }
 
-        // The first computer never answers `permissions`.
-        mesh.connection.open(MeshComputer(id: F.computer, name: "studio"))
-        try await waitUntil { self.ops(dialed.all.first).contains("permissions") }
-        mesh.connection.open(MeshComputer(id: "m-alpha", name: "alpha"))
-        try await waitUntil { mesh.agentControl.permission == .control && !mesh.agentControl.loading }
+    /// A mesh whose computers answer as `bridge` does, except those in `failing`, whose dial fails.
+    private func mesh(_ membership: MeshMembershipModel? = nil, failing: Set<String> = [], dialed: DialedStreams,
+                      reconnect: Duration? = nil) -> DeviceMesh {
+        let names = [Self.studio: "studio", Self.alpha: "alpha", Self.zeta: "zeta"]
+        return DeviceMesh(
+            membership: membership ?? membershipModel(), defaults: UserDefaults(suiteName: suite)!,
+            dial: { computer in
+                if failing.contains(computer.id) { throw MeshDeviceDialer.Failure.busy }
+                let stream = ScriptedStream()
+                Self.bridge(stream, name: names[computer.id] ?? computer.id)
+                dialed.append(computer.id, stream)
+                return MeshDeviceSession(bytes: stream, route: Fixture.hub,
+                                         hello: MeshDeviceHello(features: ["terminals", "workspaces", "point_guard"],
+                                                                policy: MeshPolicyRank(adminEpoch: 1, version: 7)))
+            },
+            reconnectDelay: { _ in reconnect })
+    }
 
-        XCTAssertNil(mesh.agentControl.error, "the abandoned session's failure isn't shown under the newly opened computer")
-        XCTAssertEqual(mesh.agentControl.bridgeIdentity, "mesh:\(F.meshId)/m-alpha")
-        XCTAssertTrue(dialed.all.first?.cancelled == true, "the first session closed")
+    private func host(_ computer: String) -> String { MeshDeviceConnection.host(mesh: F.meshId, computer: computer) }
+
+    private func ready(_ mesh: DeviceMesh, _ computers: [String]) async throws {
+        try await waitUntil {
+            computers.allSatisfy { id in
+                guard let model = mesh.model(for: self.host(id)) else { return false }
+                return model.connected && model.permission == .control && !model.machines.isEmpty && !model.loading
+            }
+        }
+    }
+
+    func testGivenAMembershipEveryComputerShouldOpenAtOnceAndShowOneTree() async throws {
+        let dialed = DialedStreams()
+        let mesh = mesh(dialed: dialed)
+        XCTAssertEqual(mesh.connections.map(\.id), [Self.studio, Self.alpha, Self.zeta], "one session per computer, in the membership's order")
+        try await ready(mesh, [Self.studio, Self.alpha, Self.zeta])
+        XCTAssertEqual(Set(dialed.computers), [Self.studio, Self.alpha, Self.zeta])
+        XCTAssertTrue(mesh.connections.allSatisfy { $0.status == .connected })
+
+        // Every bridge calls its own machine `local`; the merged tree tells them apart by host.
+        let machines = mesh.machines
+        XCTAssertEqual(machines.map(\.id), ["local", "local", "local"])
+        XCTAssertEqual(machines.map(\.host), [host(Self.studio), host(Self.alpha), host(Self.zeta)])
+        XCTAssertEqual(Set(machines.map(\.key)).count, 3)
+        let groups = PhoneProjectGrouping.groups(machines, connected: mesh.connected)
+        XCTAssertEqual(groups.count, 1, "one project, whatever computer it is checked out on")
+        XCTAssertEqual(groups[0].checkouts.map(\.location.badge), ["alpha", "studio", "zeta"])
+        XCTAssertEqual(groups[0].branchesOnSeveralComputers, ["main"], "main is checked out on all three, so its rows name their computer")
+    }
+
+    func testGivenOneComputerFailingTheOthersShouldStayOpen() async throws {
+        let dialed = DialedStreams()
+        let mesh = mesh(failing: [Self.zeta], dialed: dialed)
+        try await ready(mesh, [Self.studio, Self.alpha])
+        try await waitUntil { mesh.connection(for: self.host(Self.zeta))?.status == .failed(MeshDeviceCopy.message(.busy)) }
+        XCTAssertEqual(mesh.connection(for: host(Self.zeta))?.statusLine, MeshDeviceCopy.message(.busy))
+        XCTAssertEqual(mesh.connection(for: host(Self.studio))?.status, .connected)
+        XCTAssertEqual(mesh.connection(for: host(Self.alpha))?.status, .connected)
+        XCTAssertTrue(mesh.anyConnected)
+        XCTAssertEqual(Set(mesh.machines.map(\.name)), ["studio", "alpha"])
+
+        // A computer that later drops greys its own rows; the others stay reachable.
+        dialed.of(Self.alpha).first?.finish()
+        try await waitUntil { mesh.model(for: self.host(Self.alpha))?.connected == false }
+        let checkouts = PhoneProjectGrouping.groups(mesh.machines, connected: mesh.connected)[0].checkouts
+        XCTAssertEqual(checkouts.map(\.location.badge), ["alpha", "studio"], "its last-known rows stay")
+        XCTAssertEqual(checkouts.map(\.isReachable), [false, true])
+        XCTAssertEqual(mesh.connection(for: host(Self.studio))?.status, .connected)
+    }
+
+    func testGivenMembershipChangesSessionsShouldBeAddedAndClosed() async throws {
+        let now = try XCTUnwrap(X509(der: F.deviceCert)).notBefore
+        let revoked: [[String: Any]] = [["id": "m-gone"], ["cert_serial": "0e"]]
+        let membership = membershipModel(Fixture.membership(policy: try signedPolicy(version: 7, revoked: revoked + [["id": Self.zeta]])))
+        let dialed = DialedStreams()
+        let mesh = mesh(membership, dialed: dialed)
+        XCTAssertEqual(mesh.connections.map(\.id), [Self.studio, Self.alpha])
+        try await ready(mesh, [Self.studio, Self.alpha])
+
+        // A newer policy adds a computer: its session opens beside the others.
+        XCTAssertNil(membership.adoptPolicy(try signedPolicy(version: 8, revoked: revoked + [["id": Self.zeta], ["id": Self.alpha]],
+                                                             extra: [["id": "m-new", "kind": "computer", "name": "new", "cert_serial": "10"]]),
+                                            now: now))
+        try await waitUntil { mesh.connections.map(\.id) == [Self.studio, "m-new"] }
+        try await waitUntil { mesh.model(for: self.host("m-new"))?.connected == true }
+        // …and one that drops a computer closes its session and takes its rows away.
+        XCTAssertTrue(dialed.of(Self.alpha).first?.cancelled == true, "the dropped computer's session closed")
+        XCTAssertNil(mesh.model(for: host(Self.alpha)))
+        XCTAssertFalse(mesh.machines.contains { $0.host == host(Self.alpha) })
+        XCTAssertEqual(mesh.connection(for: host(Self.studio))?.status, .connected, "the others are untouched")
+        XCTAssertEqual(dialed.of(Self.studio).count, 1)
+
+        // Leaving the mesh closes every session.
+        let open = dialed.all
+        membership.leave()
+        try await waitUntil { mesh.connections.isEmpty }
+        XCTAssertTrue(open.allSatisfy(\.cancelled))
+        XCTAssertTrue(mesh.machines.isEmpty)
+    }
+
+    func testGivenTheBackgroundEverySessionShouldCloseAndTheForegroundReopenThemAll() async throws {
+        let dialed = DialedStreams()
+        let mesh = mesh(dialed: dialed, reconnect: .milliseconds(1))
+        try await ready(mesh, [Self.studio, Self.alpha, Self.zeta])
+        mesh.setForeground(false)
+        XCTAssertTrue(dialed.all.allSatisfy(\.cancelled))
+        XCTAssertTrue(mesh.connections.allSatisfy { $0.status == .idle })
+        XCTAssertFalse(mesh.anyConnected)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(dialed.all.count, 3, "nothing reopens in the background")
+        XCTAssertEqual(mesh.machines.count, 3, "the rows stay, greyed")
+
+        mesh.setForeground(true)
+        try await waitUntil { dialed.all.count == 6 }
+        try await ready(mesh, [Self.studio, Self.alpha, Self.zeta])
+        XCTAssertEqual(Set(dialed.computers.suffix(3)), [Self.studio, Self.alpha, Self.zeta])
+    }
+
+    func testGivenARowItsActionShouldGoToTheComputerThatOwnsIt() async throws {
+        let dialed = DialedStreams()
+        let mesh = mesh(dialed: dialed)
+        try await ready(mesh, [Self.studio, Self.alpha, Self.zeta])
+        let alphaMachine = try XCTUnwrap(mesh.machines.first { $0.host == host(Self.alpha) })
+        let agent = try XCTUnwrap(alphaMachine.agents.first)
+
+        let opened = mesh.open(alphaMachine, agent)
+        XCTAssertTrue(opened === mesh.model(for: host(Self.alpha)))
+        XCTAssertTrue(mesh.active === opened)
+        XCTAssertEqual(opened?.selected, AgentScope(host: host(Self.alpha), machine: "local", agent: "ag-alpha"))
+        try await waitUntil { self.ops(dialed.of(Self.alpha).first).contains("terminal.open") }
+        XCTAssertFalse(ops(dialed.of(Self.studio).first).contains("terminal.open"))
+        XCTAssertFalse(ops(dialed.of(Self.zeta).first).contains("terminal.open"))
+
+        // Another computer's agent: its own session opens it, and the first screen closes.
+        let studioMachine = try XCTUnwrap(mesh.machines.first { $0.host == host(Self.studio) })
+        mesh.open(studioMachine, try XCTUnwrap(studioMachine.agents.first))
+        XCTAssertNil(mesh.model(for: host(Self.alpha))?.selected)
+        XCTAssertTrue(mesh.active === mesh.model(for: host(Self.studio)))
+        try await waitUntil { self.ops(dialed.of(Self.studio).first).contains("terminal.open") }
+
+        // A workspace request made for a row goes over that row's computer's session.
+        let target = try XCTUnwrap(mesh.model(for: host(Self.zeta)))
+        XCTAssertTrue(target.canManage)
+        let request = Task { _ = try? await target.workspaceRequest("workspace.stop", fields: ["machine": "local", "projectId": "/repo", "agentId": "ag-zeta"]) }
+        defer { request.cancel() }
+        try await waitUntil { self.ops(dialed.of(Self.zeta).first).contains("workspace.stop") }
+        XCTAssertFalse(ops(dialed.of(Self.studio).first).contains("workspace.stop"))
+        XCTAssertFalse(ops(dialed.of(Self.alpha).first).contains("workspace.stop"))
+    }
+
+    /// With no computer named, a new session starts on the computer of the agent on screen, else
+    /// the hub, else the first connected.
+    func testGivenNoComputerContextASpawnShouldGoToTheSelectedThenTheHubThenTheFirstConnected() async throws {
+        let dialed = DialedStreams()
+        let membership = membershipModel(Fixture.membership(policy: Fixture.policy(members: Fixture.roster, hub: Self.zeta)))
+        let mesh = mesh(membership, dialed: dialed)
+        try await ready(mesh, [Self.studio, Self.alpha, Self.zeta])
+        XCTAssertEqual(mesh.spawnHost, host(Self.zeta), "the hub")
+
+        let alphaMachine = try XCTUnwrap(mesh.machines.first { $0.host == host(Self.alpha) })
+        mesh.open(alphaMachine, try XCTUnwrap(alphaMachine.agents.first))
+        XCTAssertEqual(mesh.spawnHost, host(Self.alpha), "the computer of the agent on screen")
+        mesh.active?.closeScreen()
+        XCTAssertEqual(mesh.spawnHost, host(Self.zeta))
+
+        dialed.of(Self.zeta).first?.finish()
+        try await waitUntil { mesh.model(for: self.host(Self.zeta))?.connected == false }
+        XCTAssertEqual(mesh.spawnHost, host(Self.studio), "the first connected while the hub is down")
+
+        // The Home group's + starts on that computer.
+        let home = #"{"id":"/home","name":"Home","available":true,"error":null}"#
+        let machines = try [Self.studio, Self.alpha].map { id in
+            try JSONDecoder().decode(AgentMachine.self, from: Data(#"{"id":"local","name":"\#(id)","online":true,"protocolVersion":23,"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"machineHome":\#(home)}"#.utf8)).on(host(id))
+        }
+        XCTAssertEqual(PhoneHomeGroup.make(machines, connected: { _ in true }, preferred: host(Self.alpha))?.launchMachine?.host, host(Self.alpha))
+        XCTAssertEqual(PhoneHomeGroup.make(machines, connected: { _ in true }, preferred: nil)?.launchMachine?.host, host(Self.studio))
+        XCTAssertEqual(PhoneHomeGroup.make(machines, connected: { $0.host != self.host(Self.studio) }, preferred: nil)?.launchMachine?.host,
+                       host(Self.alpha), "only a connected computer can start one")
+    }
+
+    /// Point Guard and push ride one session: the hub's, else the first connected.
+    func testGivenSeveralSessionsPointGuardShouldRideTheHubsElseTheFirstConnected() async throws {
+        let dialed = DialedStreams()
+        let membership = membershipModel(Fixture.membership(policy: Fixture.policy(members: Fixture.roster, hub: Self.zeta)))
+        let mesh = mesh(membership, dialed: dialed, reconnect: .milliseconds(5))
+        let client = RecordingClient()
+        mesh.client = client
+        try await ready(mesh, [Self.studio, Self.alpha, Self.zeta])
+        try await waitUntil { mesh.session?.computer == Self.zeta }
+        XCTAssertEqual(client.opened.last, Self.zeta)
+
+        // The hub drops: the chat moves to the first connected, then back once the hub reopens.
+        dialed.of(Self.zeta).first?.finish()
+        try await waitUntil { mesh.session?.computer == Self.studio }
+        XCTAssertEqual(client.ended.last, Self.zeta)
+        try await waitUntil { mesh.session?.computer == Self.zeta }
+        XCTAssertEqual(client.ended.last, Self.studio)
+
+        // With no hub named, the first connected keeps it.
+        let plain = self.mesh(dialed: DialedStreams())
+        try await ready(plain, [Self.studio, Self.alpha, Self.zeta])
+        XCTAssertNotNil(plain.session)
+        XCTAssertTrue([Self.studio, Self.alpha, Self.zeta].contains(plain.session?.computer ?? ""))
+    }
+
+    /// Each computer's model keeps its drafts in the same store: one computer's save never drops
+    /// another's.
+    func testGivenTwoComputersDraftsTheirSavesShouldNotDropEachOther() async throws {
+        let dialed = DialedStreams()
+        let mesh = mesh(dialed: dialed)
+        try await ready(mesh, [Self.studio, Self.alpha])
+        for id in [Self.studio, Self.alpha] {
+            let machine = try XCTUnwrap(mesh.machines.first { $0.host == host(id) })
+            let model = try XCTUnwrap(mesh.open(machine, try XCTUnwrap(machine.agents.first)))
+            model.editDraft("draft on \(id)", screen: model.screenToken)
+            model.closeScreen()
+        }
+        let saved = UserDefaults(suiteName: suite)?.dictionary(forKey: "pi.agentDrafts.v1") as? [String: String] ?? [:]
+        XCTAssertEqual(Set(saved.values), ["draft on \(Self.studio)", "draft on \(Self.alpha)"])
     }
 
     /// The late failure itself: a request on the first computer's session fails only after the
-    /// second computer's session is open (#597 review item 3).
-    func testGivenTheFirstComputersRequestFailingAfterTheSwitchItShouldNotShow() async throws {
-        let suite = "test.mesh.agents.\(UUID().uuidString)"
+    /// model moved to another session (#597 review item 3).
+    func testGivenAnEarlierSessionsRequestFailingLateItShouldNotShow() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
         let model = AgentControlModel(defaults: defaults)
         var release: CheckedContinuation<Void, Never>?
         model.transport(host: "mesh:\(F.meshId)/\(F.computer)", connected: true) { _, _ in
             await withCheckedContinuation { release = $0 }
-            throw AgentControlFailure(message: "the first computer's late failure")
+            throw AgentControlFailure(message: "the first session's late failure")
         }
         try await waitUntil { release != nil }
         model.transport(host: "mesh:\(F.meshId)/\(F.computer)", connected: false)
-        model.transport(host: "mesh:\(F.meshId)/m-alpha", connected: true) { op, _ in
+        model.transport(host: "mesh:\(F.meshId)/\(F.computer)", connected: true) { op, _ in
             op == "permissions" ? .object(["terminals": .string("control")]) : .object(["machines": .array([])])
         }
         try await waitUntil { model.permission == .control && !model.loading }
         release?.resume()
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertNil(model.error, "a failure from the earlier computer's session isn't shown under the open one")
+        XCTAssertNil(model.error, "a failure from the earlier session isn't shown under the reopened one")
+    }
+
+    /// A format 2 policy signed under admin set 1, its roster plus `extra`.
+    private func signedPolicy(version: Int64, revoked: [[String: Any]], extra: [[String: Any]] = []) throws -> Data {
+        let serial = try XCTUnwrap(X509(der: F.deviceCert)).serialHex
+        let roster = Fixture.roster.filter { $0["id"] as? String != F.device }.map { entry -> [String: Any] in
+            var entry = entry
+            if entry["id"] as? String == F.computer { entry["admin"] = true }
+            return entry
+        } + extra + [["id": F.device, "kind": "device", "name": "phone", "cert_serial": serial]]
+        return try F.envelope(policy: ["mesh_id": F.meshId, "version": version, "admin_epoch": 1, "members": roster,
+                                       "revoked": revoked, "hub_addresses": [Fixture.hub]])
     }
 }
 #endif

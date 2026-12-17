@@ -7,15 +7,13 @@ import UniformTypeIdentifiers
 /// Screens pushed over the sidebar home.
 enum MobileRoute: Hashable { case pointGuard, history, agent, browser(PhoneBrowserRoute) }
 
-/// App root: the open mesh computer's sidebar is the home screen; its Point Guard, history and agents
-/// push over it. Devices opens a computer (C47).
+/// App root: one sidebar of every mesh computer's projects is the home screen; Point Guard, history
+/// and agents push over it (C47, MESH-ONE).
 struct ChatView: View {
     @StateObject private var model: ChatModel
     @StateObject private var actions = WorkspaceActions()
     @StateObject private var mesh = DeviceMesh()
     @MainActor init(model: ChatModel? = nil) { _model = StateObject(wrappedValue: model ?? ChatModel()) }
-    /// The computer last opened, reopened at launch.
-    @AppStorage("mesh.lastComputer") private var lastComputer = ""
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [MobileRoute] = []
     @State private var showConnection = false
@@ -31,23 +29,23 @@ struct ChatView: View {
     var body: some View {
         NavigationStack(path: $path) {
             HomeView(
-                model: mesh.agentControl, actions: actions,
+                mesh: mesh, actions: actions,
                 pointGuardStatus: model.statusLabel, pointGuardTone: model.statusTone,
                 openPointGuard: {
-                    mesh.agentControl.cancelPendingAgentRestore()
+                    mesh.cancelPendingAgentRestore()
                     path = [.pointGuard]
                 },
                 openAgent: openAgent,
                 openBrowser: { route in
-                    mesh.agentControl.cancelPendingAgentRestore()
+                    mesh.cancelPendingAgentRestore()
                     path = [.browser(route)]
                 },
                 openConnections: {
-                    mesh.agentControl.cancelPendingAgentRestore()
+                    mesh.cancelPendingAgentRestore()
                     showConnection = true
                 },
                 showsPointGuard: model.demo || model.served,
-                connectionNotice: model.demo ? nil : AnyView(MeshConnectionNotice(connection: mesh.connection)),
+                connectionNotice: model.demo ? nil : AnyView(MeshConnectionNotice(mesh: mesh)),
                 homeLaunch: $homeLaunch)
             .navigationDestination(for: MobileRoute.self) { route in
                 switch route {
@@ -57,9 +55,9 @@ struct ChatView: View {
                 case .history:
                     ConversationView(model: model, selection: model.selectionToken, closeOverlay: { if path.last == .history { path.removeLast() } })
                 case .agent:
-                    AgentScreen(model: mesh.agentControl, actions: actions, open: openAgent)
+                    if let active = mesh.active { AgentScreen(model: active, actions: actions, open: openAgent) }
                 case .browser(let route):
-                    PhoneBrowserWorkspaceScreen(model: mesh.agentControl, route: route)
+                    if let owner = mesh.model(for: route.host) { PhoneBrowserWorkspaceScreen(model: owner, route: route) }
                 }
             }
         }
@@ -70,7 +68,11 @@ struct ChatView: View {
             ConnectionView(mesh: mesh, openHome: { machine in pendingHome = machine; showConnection = false })
         }
         .sheet(item: dialogBinding) { dialog in ExtensionDialogView(model: model, dialog: dialog, selection: dialogSelection) }
-        .sheet(item: $actions.review, onDismiss: presentPendingDialog) { launch in LaunchStatusSheet(model: mesh.agentControl, actions: actions, launch: launch) }
+        .sheet(item: $actions.review, onDismiss: presentPendingDialog) { launch in
+            if let owner = mesh.model(for: launch.host) ?? mesh.agentModels.first {
+                LaunchStatusSheet(model: owner, actions: actions, launch: launch)
+            }
+        }
         .onChange(of: model.snapshot?.dialogs.first?.id) { _, _ in
             if model.snapshot?.dialogs.first != nil && (showPhotos || showFiles) {
                 showPhotos = false; showFiles = false
@@ -85,16 +87,16 @@ struct ChatView: View {
         .onChange(of: model.selectionToken) { _, _ in
             presentedDialog = nil; showPhotos = false; showFiles = false; path = []
         }
-        .onReceive(mesh.agentControl.$pushOpenRevision.dropFirst()) { _ in
+        .onReceive(mesh.$opened.dropFirst()) { _ in
             showConnection = false
             if path.last != .agent { path = [.agent] }
         }
-        .onReceive(mesh.agentControl.$selected) { selected in
-            if selected != nil && path.isEmpty && !showConnection { path = [.agent] }
+        .onReceive(mesh.$selection) { selection in
+            if selection != nil && path.isEmpty && !showConnection { path = [.agent] }
         }
         .onChange(of: path) { previous, next in
-            if previous.last == .agent && next.last != .agent && mesh.agentControl.selected != nil {
-                mesh.agentControl.closeScreen()
+            if previous.last == .agent && next.last != .agent, let active = mesh.active, active.selected != nil {
+                active.closeScreen()
             }
             updateInventoryVisibility()
         }
@@ -102,15 +104,13 @@ struct ChatView: View {
         .onChange(of: scenePhase) { _, phase in guard phase != .inactive else { return }; setForeground(phase == .active) }
         .task {
             while !Task.isCancelled {
-                mesh.agentControl.updateSignalBadge()
+                mesh.updateSignalBadge()
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
-        .onReceive(mesh.connection.$status.combineLatest(mesh.connection.$computer)) { status, computer in
-            model.show(status, computer: computer)
+        .onChange(of: MeshSessionState(mesh), initial: true) { _, state in
+            if !model.demo { model.show(state.status, computer: state.computer) }
         }
-        // Closing a computer, or its leaving the mesh, forgets it; the background keeps it.
-        .onReceive(mesh.connection.$computer.dropFirst()) { computer in lastComputer = computer?.id ?? "" }
         .onReceive(mesh.$session) { session in if !model.demo { PhonePush.shared.connected(session) } }
         .onAppear {
             LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility()
@@ -122,11 +122,9 @@ struct ChatView: View {
             }
         }
         .task {
-            guard !model.demo, mesh.connection.computer == nil else { return }
-            // Reopen the computer last open; with none, Devices is where one is chosen or a mesh joined.
-            if let computer = mesh.membership.membership?.computers.first(where: { $0.id == lastComputer }) {
-                mesh.connection.open(computer)
-            } else { showConnection = true }
+            // Every computer in the mesh opens on its own; with no mesh, Devices is where one is joined.
+            guard !model.demo, mesh.membership.membership == nil else { return }
+            showConnection = true
         }
     }
 
@@ -134,11 +132,12 @@ struct ChatView: View {
         model.setForeground(active); mesh.setForeground(active)
     }
     // Inventory polls while the sidebar or an agent is on screen, not under Point Guard.
-    private func updateInventoryVisibility() { mesh.agentControl.setInventoryVisible(path.last == nil || path.last == .agent) }
+    private func updateInventoryVisibility() { mesh.setInventoryVisible(path.last == nil || path.last == .agent) }
+    /// Opens an agent on the computer that reported it; an agent screen names only its own machines.
     private func openAgent(_ machine: AgentMachine, _ agent: ControlledAgent) {
-        let control = mesh.agentControl
-        control.open(machine: machine, agent: agent, context: control.contextToken)
-        guard control.selected?.machine == machine.id && control.selected?.agent == agent.id else { return }
+        let machine = machine.host.isEmpty ? mesh.active.map { machine.on($0.bridgeIdentity) } ?? machine : machine
+        guard let control = mesh.open(machine, agent),
+              control.selected?.machine == machine.id && control.selected?.agent == agent.id else { return }
         if path.last != .agent { path = [.agent] }
     }
     private func openHistory() {
