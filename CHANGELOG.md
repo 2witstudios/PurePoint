@@ -42,6 +42,19 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.16.2] — 2026-12-17
+
+### Added
+
+- **Convert…** in a project's context menu, on Mac, iPad, iPhone and Windows, for a project that still needs the one-time worktree manifest conversion (the warning triangle). It previews what will change, asks you to confirm, then converts the project on its own computer, including another computer of your mesh. It needs the same permission as reopening a project there. From a terminal, `pu --machine NAME --project PATH migrate-worktrees` does the same.
+
+### Changed
+
+- The sidebar is one workspace tree on every device. Branch rows no longer carry a computer badge; a row names its computer only when the same branch is checked out on two or more computers. The All Locations filter still narrows the tree to one computer.
+- The sidebar's Computers section is gone. Each computer's controls (Home, Connect/Disconnect, Start Daemon, Show Hidden Projects, Connection Log…, and its last error) are on its row in Settings › Devices.
+- Running Home sessions from every computer are listed in a **Home** group after the projects. Its + starts a Home session on this computer. When two computers have Home sessions running, each session names its computer.
+- On iPhone, the connection header (with "Key A"), the location pills and the Computers section are gone; the Devices footer stays. Mesh screens use shorter text.
+
 ### Fixed
 
 - On Windows, `pu` run from an SSH login as an administrator (an elevated session) reaches your own daemon again, which also makes `pu mesh join --ssh` work for Windows machines. Every command failed with "daemon did not start within 3 seconds", and the daemon logged "rejecting connection from another user". Other users are still refused.
