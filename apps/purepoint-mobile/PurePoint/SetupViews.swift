@@ -42,19 +42,18 @@ enum AttachmentImport {
     }
 }
 
-/// Devices: this iPhone's mesh, its computers, and joining one from an invite (C47). The computer
-/// opened here is the one whose Point Guard and agents the app shows.
+/// Devices: this iPhone's mesh, how each of its computers is connected, and joining one from an
+/// invite (C47). The app is connected to every computer at once (MESH-ONE).
 struct ConnectionView: View {
     @ObservedObject var mesh: DeviceMesh
     @ObservedObject var membership: MeshMembershipModel
-    @ObservedObject var connection: MeshDeviceConnection
     @State private var joining: MeshJoinTarget?
     /// The join the scanner read; its sheet opens once the scanner's sheet has closed.
     @State private var afterScanner: MeshJoinTarget?
     /// Opens the launch sheet in a computer's Home (MESH-ONE); Devices closes first.
     let openHome: (AgentMachine) -> Void
     init(mesh: DeviceMesh, openHome: @escaping (AgentMachine) -> Void = { _ in }) {
-        self.mesh = mesh; membership = mesh.membership; connection = mesh.connection; self.openHome = openHome
+        self.mesh = mesh; membership = mesh.membership; self.openHome = openHome
     }
     @Environment(\.dismiss) private var dismiss
     @State private var invite = ""
@@ -67,22 +66,8 @@ struct ConnectionView: View {
                 Section {
                     VStack(spacing: 10) {
                         LogoRing(size: 64).padding(.top, 4)
-                        Text(connection.computer?.name ?? "PurePoint").font(.title3.weight(.bold)).lineLimit(1)
-                        HStack(spacing: 6) {
-                            StatusDot(color: MeshSessionCopy.tone(connection.status))
-                            Text(MeshSessionCopy.status(connection)).lineLimit(2).multilineTextAlignment(.center)
-                        }.font(.footnote).foregroundStyle(Theme.muted)
-                        if connection.computer != nil {
-                            HStack(spacing: 8) {
-                                if case .failed = connection.status {
-                                    Button { connection.retry() } label: { Label("Try again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity, minHeight: 44) }
-                                        .foregroundStyle(Theme.ink).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                                }
-                                Button(role: .destructive) { connection.close() } label: { Label("Close", systemImage: "bolt.horizontal.circle").frame(maxWidth: .infinity, minHeight: 44) }
-                                    .foregroundStyle(Theme.danger).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                            }.font(.subheadline.weight(.semibold)).buttonStyle(.plain).padding(.top, 4)
-                        }
-                        if let notice = connection.policyNotice {
+                        Text("PurePoint").font(.title3.weight(.bold)).lineLimit(1)
+                        ForEach(policyNotices, id: \.message) { notice in
                             MeshPolicyNoticeView(notice: notice)
                                 .padding(10).background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
                         }
@@ -121,8 +106,12 @@ struct ConnectionView: View {
                 NavigationStack { MeshJoinView(model: membership, invite: target.invite, done: { joining = nil }) }
             }
             .onAppear { membership.resumePendingJoin() }
-            .onReceive(connection.$computer.dropFirst()) { computer in if computer != nil { dismiss() } }
         }
+    }
+    /// Each newer-policy notice a computer's session gave, once.
+    private var policyNotices: [MeshPolicyNotice] {
+        var seen = Set<String>()
+        return mesh.connections.compactMap(\.policyNotice).filter { seen.insert($0.message).inserted }
     }
     /// Paste and manual entry share the scanner's validation through `PhoneScan.read`.
     @MainActor private func readPasted(_ text: String) {

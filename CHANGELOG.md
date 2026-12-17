@@ -42,6 +42,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- The iPhone and iPad connect to every computer in your mesh at once, not to one you pick. The iPhone's home shows one tree of every computer's projects, checkouts, agents and Home sessions, and anything you do on a row (open, send, start, stop) goes to the computer that row belongs to. A computer that can't be reached keeps its last-known rows, greyed, and reconnects on its own; the others keep working. Devices no longer has a computer to open: its list shows whether each computer is connected. Point Guard chat and push notifications use one computer: the mesh's hub, or the first one connected when the hub isn't.
+
 ## [0.16.2] — 2026-12-17
 
 ### Added

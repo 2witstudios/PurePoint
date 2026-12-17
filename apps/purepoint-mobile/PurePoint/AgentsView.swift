@@ -356,8 +356,8 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     func blocking(_ target: WorkspaceTarget) -> QuickLaunch? {
         launches.first { $0.createsWork && !$0.clearable && $0.host == target.host && $0.machine == target.machine && $0.project == target.project && $0.worktree == target.worktree }
     }
-    func starting(machine: String, project: String, worktree: String?) -> [QuickLaunch] {
-        launches.filter { $0.state == "pending" && $0.opensAgent && $0.machine == machine && $0.project == project && $0.worktree == worktree }
+    func starting(host: String, machine: String, project: String, worktree: String?) -> [QuickLaunch] {
+        launches.filter { $0.state == "pending" && $0.opensAgent && $0.host == host && $0.machine == machine && $0.project == project && $0.worktree == worktree }
     }
 
     private func save() -> Bool {
@@ -409,7 +409,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
                     }
                     if launch.opensAgent, let agentId = receipt.detail?.agentId, model.contextToken == context,
                        let machine = model.machines.first(where: { $0.id == launch.machine }),
-                       let agent = machine.agents.first(where: { $0.id == agentId }) { open(machine, agent) }
+                       let agent = machine.agents.first(where: { $0.id == agentId }) { open(machine.on(model.bridgeIdentity), agent) }
                     return
                 }
                 if receipt.state == "failed" {
@@ -476,9 +476,21 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     }
 }
 
+/// The agent models a screen's rows act through, one per computer: each row's action goes to the
+/// model of the computer that owns it (MESH-ONE).
+@MainActor struct AgentModels {
+    let all: [AgentControlModel]
+    init(_ all: [AgentControlModel]) { self.all = all }
+
+    func model(for host: String) -> AgentControlModel? { all.first { $0.bridgeIdentity == host } }
+    /// Every model's machines, each tagged with its host.
+    var machines: [AgentMachine] { all.flatMap { model in model.machines.map { $0.on(model.bridgeIdentity) } } }
+    func connected(_ machine: AgentMachine) -> Bool { model(for: machine.host)?.connected ?? false }
+}
+
 /// Text-field alerts and the stop confirmation shared by the sidebar and the agent screen.
 struct AgentManagement: ViewModifier {
-    @ObservedObject var model: AgentControlModel
+    let models: AgentModels
     @ObservedObject var actions: WorkspaceActions
     @Binding var renaming: AgentShortcut?
     @Binding var stopping: AgentShortcut?
@@ -492,19 +504,23 @@ struct AgentManagement: ViewModifier {
                 TextField("Agent name", text: $name)
                 Button("Cancel", role: .cancel) { renaming = nil }
                 Button("Rename") {
-                    if let entry = renaming, let launch = Self.request("rename", entry, model: model, name: name) { actions.run(launch, model: model, open: open) }
+                    if let entry = renaming, let model = models.model(for: entry.scope.host),
+                       let launch = Self.request("rename", entry, model: model, name: name) { actions.run(launch, model: model, open: open) }
                     renaming = nil
                 }.disabled(!Self.validName(name))
             } message: { Text(renaming.map { "\($0.agent.displayName) on \($0.machine.name)" } ?? "") }
             .sheet(item: $creatingWorktree) { target in
-                NewWorktreeSheet(model: model, actions: actions, target: target, open: open) { creatingWorktree = nil }
+                if let model = models.model(for: target.host) {
+                    NewWorktreeSheet(model: model, models: models, actions: actions, target: target, open: open) { creatingWorktree = nil }
+                }
             }
             .confirmationDialog(
                 actions.fetchRetry.map { "Couldn't fetch \($0.failure.base) on \($0.launch.machineName)" } ?? "",
                 isPresented: Binding(get: { actions.fetchRetry != nil }, set: { if !$0 { actions.fetchRetry = nil } }),
                 titleVisibility: .visible
             ) {
-                if let retry = actions.fetchRetry, let title = PhoneWorktreeLocations.useLocalTitle(retry.failure) {
+                if let retry = actions.fetchRetry, let title = PhoneWorktreeLocations.useLocalTitle(retry.failure),
+                   let model = models.model(for: retry.launch.host) {
                     Button(title) { actions.useLocalBase(retry, model: model, open: open) }
                 }
                 Button("Cancel", role: .cancel) { actions.fetchRetry = nil }
@@ -513,7 +529,8 @@ struct AgentManagement: ViewModifier {
             }
             .confirmationDialog(stopping.map { "Stop \($0.agent.displayName)?" } ?? "", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
                 Button("Stop agent", role: .destructive) {
-                    if let entry = stopping, let launch = Self.request("stop", entry, model: model) { actions.run(launch, model: model, open: open) }
+                    if let entry = stopping, let model = models.model(for: entry.scope.host),
+                       let launch = Self.request("stop", entry, model: model) { actions.run(launch, model: model, open: open) }
                     stopping = nil
                 }
             } message: {
@@ -543,7 +560,10 @@ struct AgentManagement: ViewModifier {
 /// Names a new worktree and picks where it runs (MESH-PROJ.5): any computer with a checkout of
 /// the project, defaulting to the last one chosen for it. A child worktree runs beside its parent.
 struct NewWorktreeSheet: View {
+    /// The model of the row that opened the sheet.
     @ObservedObject var model: AgentControlModel
+    /// Every computer's: the worktree is created through the model of the computer chosen.
+    let models: AgentModels
     @ObservedObject var actions: WorkspaceActions
     let target: WorkspaceTarget
     let open: (AgentMachine, ControlledAgent) -> Void
@@ -554,14 +574,15 @@ struct NewWorktreeSheet: View {
 
     private var group: PhoneProjectGroup? {
         PhoneWorktreeLocations.group(
-            machine: target.machine, project: target.project,
-            in: PhoneProjectGrouping.groups(model.machines, connected: model.connected))
+            machine: target.machine, project: target.project, host: target.host,
+            in: PhoneProjectGrouping.groups(models.machines, connected: models.connected))
     }
     /// A child worktree stays at its parent's computer; otherwise the person picks.
     private var picksLocation: Bool { target.worktree == nil && group != nil }
     private var chosen: PhoneProjectCheckout? {
         guard let group else { return nil }
-        return group.checkouts.first { $0.machine.id == machine } ?? group.checkouts.first { $0.machine.id == target.machine }
+        return group.checkouts.first { $0.machine.key == machine }
+            ?? group.checkouts.first { $0.machine.id == target.machine && $0.machine.host == target.host }
     }
 
     var body: some View {
@@ -573,7 +594,7 @@ struct NewWorktreeSheet: View {
                         Picker("Location", selection: $machine) {
                             ForEach(PhoneWorktreeLocations.choices(group)) { checkout in
                                 Text(checkout.isReachable ? checkout.location.badge : "\(checkout.location.badge) (offline)")
-                                    .tag(checkout.machine.id)
+                                    .tag(checkout.machine.key)
                                     .selectionDisabled(!checkout.isReachable)
                             }
                         }
@@ -592,12 +613,12 @@ struct NewWorktreeSheet: View {
         .onAppear {
             // The row that opened the sheet is the starting choice; the project row opens at the
             // remembered location (HomeView resolves it before presenting).
-            machine = target.machine
+            machine = AgentMachine.key(host: target.host, id: target.machine)
         }
     }
 
     private var canCreate: Bool {
-        AgentManagement.validName(name) && model.canManage && (!picksLocation || chosen?.isReachable == true)
+        AgentManagement.validName(name) && (chosenModel?.canManage ?? model.canManage) && (!picksLocation || chosen?.isReachable == true)
     }
 
     private var baseNote: String {
@@ -611,15 +632,18 @@ struct NewWorktreeSheet: View {
         return "\(checkout.location.badge) can't fetch first until its PurePoint is updated, so the worktree starts from its local base branch."
     }
 
+    /// The chosen computer's model, which the request goes through.
+    private var chosenModel: AgentControlModel? { chosen.flatMap { models.model(for: $0.machine.host) } }
+
     private func create() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if picksLocation, let group, let checkout = chosen {
+        if picksLocation, let group, let checkout = chosen, let owner = chosenModel {
             PhoneWorktreeLocations.remember(checkout, in: group, defaults: defaults)
             actions.run(QuickLaunch(
-                id: UUID().uuidString, host: target.host, machine: checkout.machine.id, machineName: checkout.machine.name,
+                id: UUID().uuidString, host: checkout.machine.host, machine: checkout.machine.id, machineName: checkout.machine.name,
                 project: checkout.project.id, projectName: checkout.project.name, worktree: nil, branch: nil,
                 kind: "createWorktree", label: "Worktree", name: trimmed,
-                fetchBase: PhoneWorktreeLocations.fetchesBase(checkout) ? true : nil), model: model, open: open)
+                fetchBase: PhoneWorktreeLocations.fetchesBase(checkout) ? true : nil), model: owner, open: open)
         } else {
             actions.run(QuickLaunch(
                 id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName,
@@ -844,8 +868,10 @@ struct ProjectOrderSheet: View {
 
 // MARK: - Home (the desktop sidebar)
 
+/// Every mesh computer's projects in one tree (MESH-ONE). Each row acts through the agent model of
+/// the computer that owns it.
 struct HomeView: View {
-    @ObservedObject var model: AgentControlModel
+    @ObservedObject var mesh: DeviceMesh
     @ObservedObject var actions: WorkspaceActions
     let pointGuardStatus: String
     let pointGuardTone: Color
@@ -853,9 +879,9 @@ struct HomeView: View {
     let openAgent: (AgentMachine, ControlledAgent) -> Void
     var openBrowser: (PhoneBrowserRoute) -> Void = { _ in }
     let openConnections: () -> Void
-    /// Whether the open computer serves Point Guard (`DeviceFeature.pointGuard`).
+    /// Whether the Point Guard session's computer serves it (`DeviceFeature.pointGuard`).
     var showsPointGuard = true
-    /// A connection problem with the device session, shown with the other notices.
+    /// A connection problem with the device sessions, shown with the other notices.
     var connectionNotice: AnyView? = nil
     /// A computer whose Home to launch in, set from Devices' Home (MESH-ONE).
     var homeLaunch: Binding<AgentMachine?> = .constant(nil)
@@ -875,40 +901,44 @@ struct HomeView: View {
                 if showsPointGuard { pointGuardRow }
                 if let connectionNotice { connectionNotice }
                 notices
-                if model.permission != .off {
-                    // Project-first (MESH-TREE.3): project → checkout (branch) → agents. A computer's
-                    // name shows only where the same branch is checked out on two computers.
-                    let groups = PhoneProjectGrouping.groups(model.machines, connected: model.connected)
-                    if !groups.isEmpty {
-                        sectionHeader("PROJECTS")
-                        ForEach(groups) { group in projectGroupTree(group) }
-                    }
-                    if let home = PhoneHomeGroup.make(model.machines, connected: model.connected) { homeTree(home) }
-                    if model.machines.isEmpty && !model.loading && model.connected {
-                        Text("No projects yet.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
-                    }
-                    if model.loading && model.machines.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
+                // Project-first (MESH-TREE.3) over every computer (MESH-ONE): project → checkout
+                // (branch) → agents. A computer's name shows only where the same branch is checked
+                // out on two computers; an unreachable computer's rows stay, greyed.
+                let machines = mesh.machines
+                let groups = PhoneProjectGrouping.groups(machines, connected: mesh.connected)
+                if !groups.isEmpty {
+                    sectionHeader("PROJECTS")
+                    ForEach(groups) { group in projectGroupTree(group) }
                 }
-                ForEach(actions.unresolved.filter { $0.host == model.bridgeIdentity }) { launch in
+                if let home = PhoneHomeGroup.make(machines, connected: mesh.connected, preferred: mesh.spawnHost) { homeTree(home, machines: machines) }
+                if machines.isEmpty && !loading && mesh.agentModels.contains(where: { $0.connected && $0.permission != .off }) {
+                    Text("No projects yet.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
+                }
+                if loading && machines.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
+                ForEach(actions.unresolved.filter { mesh.model(for: $0.host) != nil }) { launch in
                     NoticeBanner(text: "\(launch.title) couldn't be confirmed.", systemImage: "questionmark.circle.fill", actionTitle: "Review") { actions.review = launch }.padding(.horizontal, 4).padding(.top, 8)
                 }
             }.padding(.horizontal, 8).padding(.bottom, 16)
         }
         .background(WorkspaceSidebarPalette.background)
         .foregroundStyle(WorkspaceSidebarPalette.text)
-        .refreshable { await model.refresh() }
+        .refreshable { await mesh.refresh() }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $launchTarget) { target in
-            LaunchDialog(model: model, actions: actions, target: target, open: openAgent,
-                         newWorktree: target.isMachineHome ? nil : { creatingWorktree = target })
+            if let owner = owner(target.host) {
+                LaunchDialog(model: owner, actions: actions, target: target, open: openAgent,
+                             newWorktree: target.isMachineHome ? nil : { creatingWorktree = target })
+            }
         }
-        .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: openAgent))
-        .sheet(item: $reordering) { machine in ProjectOrderSheet(model: model, actions: actions, machine: machine) }
+        .modifier(AgentManagement(models: AgentModels(mesh.agentModels), actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: openAgent))
+        .sheet(item: $reordering) { machine in
+            if let owner = owner(machine.host) { ProjectOrderSheet(model: owner, actions: actions, machine: machine) }
+        }
         .confirmationDialog(removing.map { "Remove \($0.projectName) from \($0.machineName)?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("Remove from \(removing?.machineName ?? "machine")", role: .destructive) {
-                if let target = removing {
-                    actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "removeProject", label: target.projectName), model: model, open: openAgent)
+                if let target = removing, let owner = owner(target.host) {
+                    actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "removeProject", label: target.projectName), model: owner, open: openAgent)
                 }
                 removing = nil
             }
@@ -921,13 +951,13 @@ struct HomeView: View {
             titleVisibility: .visible
         ) {
             Button("Remove locally only", role: .destructive) {
-                guard let target = removingWorktree, let worktree = target.worktree else { return }
+                guard let target = removingWorktree, let worktree = target.worktree, let owner = owner(target.host) else { return }
                 actions.run(
                     QuickLaunch(
                         id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName,
                         project: target.project, projectName: target.projectName, worktree: worktree, branch: target.branch,
                         kind: "removeWorktreeLocal", label: target.branch ?? "worktree"),
-                    model: model, open: openAgent)
+                    model: owner, open: openAgent)
                 removingWorktree = nil
             }
             Button("Cancel", role: .cancel) { removingWorktree = nil }
@@ -940,7 +970,9 @@ struct HomeView: View {
             titleVisibility: .visible
         ) {
             Button("Convert") {
-                if let conversion = actions.conversion { actions.convert(conversion, model: model, open: openAgent) }
+                if let conversion = actions.conversion, let owner = owner(conversion.launch.host) {
+                    actions.convert(conversion, model: owner, open: openAgent)
+                }
             }
             Button("Cancel", role: .cancel) { actions.conversion = nil }
         } message: {
@@ -958,16 +990,12 @@ struct HomeView: View {
             guard id != nil, let machine = homeLaunch.wrappedValue, let home = machine.machineHome else { return }
             homeLaunch.wrappedValue = nil
             launchTarget = WorkspaceTarget(
-                host: model.bridgeIdentity, machine: machine.id, machineName: machine.name,
+                host: machine.host, machine: machine.id, machineName: machine.name,
                 project: home.id, projectName: "Home", isMachineHome: true)
         }
         .onAppear { collapsed = (try? JSONDecoder().decode(Set<String>.self, from: collapsedRows)) ?? [] }
         .onChange(of: collapsed) { _, rows in
             if let data = try? JSONEncoder().encode(rows) { collapsedRows = data }
-        }
-        .onChange(of: model.bridgeIdentity) { _, _ in
-            launchTarget = nil; creatingWorktree = nil; renaming = nil; stopping = nil; removing = nil; removingWorktree = nil; reordering = nil
-            actions.conversion = nil; actions.convertedNeedingRelaunch = nil
         }
     }
 
@@ -985,13 +1013,19 @@ struct HomeView: View {
             }.padding(.horizontal, 10).frame(minHeight: 46).contentShape(Rectangle())
         }.buttonStyle(WorkspaceSidebarButtonStyle()).accessibilityHint("Open Point Guard chat")
     }
+    /// The computer that owns a row: its agent model.
+    private func owner(_ host: String) -> AgentControlModel? { mesh.model(for: host) }
+    private func canManage(_ host: String) -> Bool { owner(host)?.canManage ?? false }
+    private var loading: Bool { mesh.agentModels.contains(where: \.loading) }
+
     @ViewBuilder private var notices: some View {
-        if !model.connected {
+        let connected = mesh.agentModels.filter(\.connected)
+        if connected.isEmpty {
             NoticeBanner(text: "Not connected to a computer. Agents below are cached and can't be opened.", systemImage: "wifi.slash").padding(.horizontal, 4).padding(.top, 6)
-        } else if !model.served(DeviceFeature.terminals) {
+        } else if connected.contains(where: { !$0.served(DeviceFeature.terminals) }) {
             NoticeBanner(text: "This computer's PurePoint doesn't serve agents to devices yet. Update it.", systemImage: "arrow.down.circle").padding(.horizontal, 4).padding(.top, 6)
         }
-        if model.permission == .off && (!model.connected || model.served(DeviceFeature.terminals)) {
+        if !connected.isEmpty, connected.allSatisfy({ $0.permission == .off }), connected.contains(where: { $0.served(DeviceFeature.terminals) }) {
             VStack(spacing: 10) {
                 Image(systemName: "lock").font(.title2).foregroundStyle(Theme.muted)
                     .frame(width: 56, height: 56).background(Color(hex: 0x1F1F23), in: Circle())
@@ -999,16 +1033,21 @@ struct HomeView: View {
                     .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity).padding(.horizontal, 32).padding(.top, 48).accessibilityElement(children: .combine)
         }
-        if let error = model.error { NoticeBanner(text: error).padding(.horizontal, 4).padding(.top, 6) }
+        ForEach(errors, id: \.self) { error in NoticeBanner(text: error).padding(.horizontal, 4).padding(.top, 6) }
         if let failure = actions.failure {
             NoticeBanner(text: failure, actionTitle: "OK") { actions.failure = nil }.padding(.horizontal, 4).padding(.top, 6)
         }
+    }
+    /// Each computer's error, once.
+    private var errors: [String] {
+        var seen = Set<String>()
+        return mesh.agentModels.compactMap(\.error).filter { seen.insert($0).inserted }
     }
     private func sectionHeader(_ title: String) -> some View {
         Text(title).font(.system(size: 11, weight: .semibold)).tracking(0.4).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
             .padding(.horizontal, 12).padding(.top, 16).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
     }
-    private func key(_ parts: String...) -> String { WorkspaceLocation.key([model.bridgeIdentity] + parts) }
+    private func key(_ parts: String...) -> String { WorkspaceLocation.key(parts) }
     private func toggle(_ key: String) { withAnimation(.easeOut(duration: 0.15)) { if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) } } }
     private func disclosure(_ key: String, label: String) -> some View {
         Button { toggle(key) } label: {
@@ -1016,15 +1055,15 @@ struct HomeView: View {
                 .rotationEffect(.degrees(collapsed.contains(key) ? -90 : 0)).frame(width: 26, height: 40).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label).accessibilityValue(collapsed.contains(key) ? "Collapsed" : "Expanded")
     }
-    private func plusButton(_ label: String, action: @escaping () -> Void) -> some View {
+    private func plusButton(_ label: String, host: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: "plus").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted).frame(width: 40, height: 40).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!model.canManage).accessibilityLabel(label)
+        }.buttonStyle(.plain).disabled(!canManage(host)).accessibilityLabel(label)
     }
 
     /// The Home group (MESH-ONE), drawn as a project row: every computer's running Home
     /// sessions one level in. Its + starts a Home session.
-    @ViewBuilder private func homeTree(_ home: PhoneHomeGroup) -> some View {
+    @ViewBuilder private func homeTree(_ home: PhoneHomeGroup, machines: [AgentMachine]) -> some View {
         let homeKey = key("home")
         HStack(spacing: 8) {
             disclosure(homeKey, label: "Home")
@@ -1032,9 +1071,9 @@ struct HomeView: View {
             Text("Home").font(.subheadline.weight(.semibold)).lineLimit(1)
             Spacer()
             if let machine = home.launchMachine, let project = machine.machineHome {
-                plusButton("New in Home on \(machine.name)") {
+                plusButton("New in Home on \(machine.name)", host: machine.host) {
                     launchTarget = WorkspaceTarget(
-                        host: model.bridgeIdentity, machine: machine.id, machineName: machine.name,
+                        host: machine.host, machine: machine.id, machineName: machine.name,
                         project: project.id, projectName: "Home", isMachineHome: true)
                 }
             }
@@ -1045,9 +1084,9 @@ struct HomeView: View {
                 agentRow(session.machine, session.agent, indent: 50,
                          computer: session.namesComputer ? session.machine.name : nil)
             }
-            ForEach(model.machines) { machine in
+            ForEach(machines, id: \.key) { machine in
                 if let project = machine.machineHome {
-                    startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 50)
+                    startingRows(machine, project: project.id, worktree: nil, indent: 50)
                 }
             }
         }
@@ -1067,12 +1106,12 @@ struct HomeView: View {
             Text(group.name).font(.subheadline.weight(.semibold)).lineLimit(1)
             if group.isLocalOnly { Text("No remote").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
-            if let target { plusButton("New in \(group.name)") { launchTarget = target }.disabled(!available || !model.canManage) }
+            if let target { plusButton("New in \(group.name)", host: target.host) { launchTarget = target }.disabled(!available || !canManage(target.host)) }
         }.padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(groupKey) }
         .contextMenu {
             if let target {
-                Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !model.canManage)
-                Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !model.canManage)
+                Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !canManage(target.host))
+                Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !canManage(target.host))
             }
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
@@ -1087,7 +1126,7 @@ struct HomeView: View {
     }
 
     private func checkoutTarget(_ checkout: PhoneProjectCheckout) -> WorkspaceTarget {
-        WorkspaceTarget(host: model.bridgeIdentity, machine: checkout.machine.id, machineName: checkout.machine.name,
+        WorkspaceTarget(host: checkout.machine.host, machine: checkout.machine.id, machineName: checkout.machine.name,
                         project: checkout.project.id, projectName: checkout.project.name)
     }
 
@@ -1106,7 +1145,9 @@ struct HomeView: View {
     /// An unreachable computer's checkouts stay, greyed, with its last-known state (D-H23).
     @ViewBuilder private func checkoutTree(_ checkout: PhoneProjectCheckout, upstream: (note: String, status: PhoneUpstreamStatus)?, namesComputer: Bool) -> some View {
         let machine = checkout.machine, project = checkout.project
-        let checkoutKey = key(machine.id, project.id)
+        let checkoutKey = key(machine.key, project.id)
+        let owner = owner(machine.host)
+        let manages = owner?.canManage ?? false
         let available = checkout.isReachable
         let online = checkout.location.isReachable
         let target = checkoutTarget(checkout)
@@ -1124,25 +1165,26 @@ struct HomeView: View {
             }
             if !available { Text(online ? "Unavailable" : "Offline").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
-            plusButton("New in \(checkout.title) on \(machine.name)") { launchTarget = target }.disabled(!available || !model.canManage)
+            plusButton("New in \(checkout.title) on \(machine.name)", host: machine.host) { launchTarget = target }.disabled(!available || !manages)
         }.padding(.leading, 16).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(checkoutKey) }
         .opacity(online ? 1 : 0.55)
         .contextMenu {
-            Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !model.canManage)
-            Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !model.canManage)
+            Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !manages)
+            Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !manages)
             Button("Reorder Projects…", systemImage: "arrow.up.arrow.down") { reordering = machine }
-                .disabled(!online || !model.canReorderProjects || (machine.protocolVersion ?? 0) < 14
+                .disabled(!online || !(owner?.canReorderProjects ?? false) || (machine.protocolVersion ?? 0) < 14
                     || (machine.registeredProjects?.count ?? 0) < 2)
             Divider()
             // An old worktree manifest makes the project unavailable until it is converted.
             if project.needsWorktreeMigration {
                 Button("Convert…", systemImage: "arrow.triangle.2.circlepath") {
-                    actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "migrateWorktrees", label: target.projectName), model: model, open: openAgent)
-                }.disabled(!online || !model.canManage)
+                    guard let owner else { return }
+                    actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "migrateWorktrees", label: target.projectName), model: owner, open: openAgent)
+                }.disabled(!online || !manages)
             }
             // Removes it on the machine for every device; older daemons cannot.
             Button("Remove from \(machine.name)…", systemImage: "trash", role: .destructive) { removing = target }
-                .disabled(!online || !model.canManage || (machine.protocolVersion ?? 0) < 13)
+                .disabled(!online || !manages || (machine.protocolVersion ?? 0) < 13)
         }
         if let reason = checkout.location.unreachableReason {
             Text(reason).font(.caption).foregroundStyle(Theme.muted).padding(.leading, 58).padding(.trailing, 12).padding(.bottom, 4)
@@ -1154,7 +1196,7 @@ struct HomeView: View {
             let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
             Group {
                 ForEach(rows[nil] ?? []) { row in sidebarRow(machine, project, row, indent: 58) }
-                startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 58)
+                startingRows(machine, project: project.id, worktree: nil, indent: 58)
                 let orphans = rows.filter { key, _ in key != nil && !checkout.worktrees.contains { $0.id == key } }
                     .sorted { ($0.key ?? "") < ($1.key ?? "") }.flatMap(\.value)
                 if !orphans.isEmpty {
@@ -1171,7 +1213,7 @@ struct HomeView: View {
         let machine = checkout.machine, project = checkout.project
         let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
         ForEach(WorkspaceWorktreeRow.hierarchy(checkout.worktrees)) { row in
-            if !row.ancestors.contains(where: { collapsed.contains(key(machine.id, project.id, $0)) }) {
+            if !row.ancestors.contains(where: { collapsed.contains(key(machine.key, project.id, $0)) }) {
                 worktreeTree(machine, project, row.worktree, rows: rows[row.worktree.id] ?? [], available: checkout.isReachable,
                              location: checkout.location, namesComputer: named.contains(row.worktree.branch),
                              indent: 16 + CGFloat(row.ancestors.count) * 16)
@@ -1180,10 +1222,12 @@ struct HomeView: View {
     }
 
     @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, rows: [WorkspaceSidebarRow], available: Bool, location: PhoneCheckoutLocation, namesComputer: Bool, indent: CGFloat) -> some View {
-        let worktreeKey = key(machine.id, project.id, worktree.id)
+        let worktreeKey = key(machine.key, project.id, worktree.id)
+        let owner = owner(machine.host)
+        let manages = owner?.canManage ?? false
         let agents = machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == worktree.id }
         let active = worktree.status.isEmpty || worktree.status.lowercased() == "active"
-        let target = WorkspaceTarget(host: model.bridgeIdentity, machine: machine.id, machineName: machine.name, project: project.id, projectName: project.name, worktree: worktree.id, branch: worktree.branch)
+        let target = WorkspaceTarget(host: machine.host, machine: machine.id, machineName: machine.name, project: project.id, projectName: project.name, worktree: worktree.id, branch: worktree.branch)
         HStack(spacing: 8) {
             disclosure(worktreeKey, label: worktree.branch)
             Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon)
@@ -1196,28 +1240,28 @@ struct HomeView: View {
                     .frame(minWidth: 18, minHeight: 18).padding(.horizontal, 3).background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityLabel("\(agents.count) agents")
             }
-            plusButton("New in \(worktree.branch) on \(machine.name)") { launchTarget = target }.disabled(!available || !active || !model.canManage)
+            plusButton("New in \(worktree.branch) on \(machine.name)", host: machine.host) { launchTarget = target }.disabled(!available || !active || !manages)
         }.padding(.leading, indent).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(worktreeKey) }
         .opacity(location.isReachable ? 1 : 0.55)
         .contextMenu {
-            Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !active || !model.canManage)
-            Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !active || !model.canManage)
-            if model.localWorktreeRemovalSupported {
+            Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !active || !manages)
+            Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !active || !manages)
+            if owner?.localWorktreeRemovalSupported == true {
                 Button("Remove locally only…", systemImage: "trash", role: .destructive) { removingWorktree = target }
-                    .disabled(!available || !model.canManage
-                        || (!model.scopedWorkspaceInventorySupported && machine.metadataStatus != "complete"))
+                    .disabled(!available || !manages
+                        || (owner?.scopedWorkspaceInventorySupported != true && machine.metadataStatus != "complete"))
             }
         }
         if !collapsed.contains(worktreeKey) {
             Group {
                 ForEach(rows) { row in sidebarRow(machine, project, row, indent: indent + 42) }
-                startingRows(machine: machine.id, project: project.id, worktree: worktree.id, indent: indent + 42)
+                startingRows(machine, project: project.id, worktree: worktree.id, indent: indent + 42)
             }.opacity(location.isReachable ? 1 : 0.55)
         }
     }
 
-    private func startingRows(machine: String, project: String, worktree: String?, indent: CGFloat) -> some View {
-        ForEach(actions.starting(machine: machine, project: project, worktree: worktree)) { launch in
+    private func startingRows(_ machine: AgentMachine, project: String, worktree: String?, indent: CGFloat) -> some View {
+        ForEach(actions.starting(host: machine.host, machine: machine.id, project: project, worktree: worktree)) { launch in
             HStack(spacing: 9) {
                 ProgressView().controlSize(.mini).tint(Theme.accentText)
                 Text("Starting \(launch.label)…").font(.subheadline).foregroundStyle(Theme.muted)
@@ -1240,16 +1284,18 @@ struct HomeView: View {
 
     /// A saved workspace showing only browser tabs: opens the browser, not an agent (PHBR-12).
     private func browserRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
-        let available = model.connected && machine.online && machine.metadataStatus != "error"
-            && model.browserSupported && model.permission != .off
-        let route = PhoneBrowserRoute(machine: machine.id, project: project.id, workspaceId: row.id, browserTabs: row.browserTabs)
+        let owner = owner(machine.host)
+        let browserSupported = owner?.browserSupported ?? false
+        let available = (owner?.connected ?? false) && machine.online && machine.metadataStatus != "error"
+            && browserSupported && owner?.permission != .off
+        let route = PhoneBrowserRoute(host: machine.host, machine: machine.id, project: project.id, workspaceId: row.id, browserTabs: row.browserTabs)
         return Button { if available { openBrowser(route) } } label: {
             HStack(spacing: 9) {
                 Image(systemName: "globe").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon).frame(width: 14)
                 Text("Browser").font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
                 WorkspaceCounts(panes: row.panes, tabs: row.tabs)
                 if !available {
-                    Text(model.browserSupported ? "Unavailable" : "Update needed").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+                    Text(browserSupported ? "Unavailable" : "Update needed").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
                 }
                 Spacer()
             }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
@@ -1261,10 +1307,12 @@ struct HomeView: View {
     /// `computer` names the row's computer: a Home session while two computers run some.
     private func agentRow(_ machine: AgentMachine, _ row: WorkspaceSidebarRow, indent: CGFloat, computer: String? = nil) -> some View {
         let agent = row.primary
-        let available = model.connected && machine.online && machine.metadataStatus != "error"
-        let entry = AgentShortcut(scope: AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
-        let selected = available && model.selected == entry.scope
-        let target = WorkspaceTarget.forAgent(agent, machine: machine, host: model.bridgeIdentity)
+        let owner = owner(machine.host)
+        let manages = owner?.canManage ?? false
+        let available = (owner?.connected ?? false) && machine.online && machine.metadataStatus != "error"
+        let entry = AgentShortcut(scope: AgentScope(host: machine.host, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
+        let selected = available && owner?.selected == entry.scope
+        let target = WorkspaceTarget.forAgent(agent, machine: machine, host: machine.host)
         return HStack(spacing: 0) {
             Button { if available { openAgent(machine, agent) } } label: {
                 HStack(spacing: 9) {
@@ -1284,12 +1332,12 @@ struct HomeView: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityLabel(([agent.displayName, machine.name, agent.agentType, row.statusAgent(available: available).sidebarStatus(available: available).accessibilityDescription] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
             .contextMenu {
-                Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage || agent.projectRoot == nil)
-                Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage || agent.projectRoot == nil)
+                Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!manages || agent.projectRoot == nil)
+                Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!manages || agent.projectRoot == nil)
             }
             if let target {
-                plusButton("New in \(target.branch ?? target.projectName)") { launchTarget = target }
-                    .disabled(!available || !model.canManage)
+                plusButton("New in \(target.branch ?? target.projectName)", host: target.host) { launchTarget = target }
+                    .disabled(!available || !manages)
             }
         }
     }
@@ -1300,9 +1348,9 @@ struct HomeView: View {
                 Label("Devices", systemImage: "point.3.connected.trianglepath.dotted").font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).frame(minHeight: 44)
             }.buttonStyle(.plain).accessibilityIdentifier("open-devices")
             Spacer()
-            Button { Task { await model.refresh() } } label: {
-                Group { if model.loading { ProgressView() } else { Image(systemName: "arrow.clockwise") } }.foregroundStyle(Theme.muted).frame(width: 44, height: 44)
-            }.buttonStyle(.plain).disabled(!model.connected || model.permission == .off).accessibilityLabel("Refresh")
+            Button { Task { await mesh.refresh() } } label: {
+                Group { if loading { ProgressView() } else { Image(systemName: "arrow.clockwise") } }.foregroundStyle(Theme.muted).frame(width: 44, height: 44)
+            }.buttonStyle(.plain).disabled(!mesh.agentModels.contains { $0.connected && $0.permission != .off }).accessibilityLabel("Refresh")
         }
         .padding(.horizontal, 16).padding(.top, 2)
         // Fill down through the home-indicator area so rows don't scroll visibly beneath the footer.
@@ -1473,7 +1521,7 @@ struct AgentScreen: View {
                     .modifier(AgentChatSheetChrome(dismiss: { planPresented = false }))
             }
         }
-        .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: open))
+        .modifier(AgentManagement(models: AgentModels([model]), actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: open))
         .task(id: layoutLoad) {
             guard let load = layoutLoad else { return }
             while !Task.isCancelled {
@@ -1544,7 +1592,7 @@ struct AgentScreen: View {
             $0.id == surface.agentId && $0.projectRoot == target?.project && $0.worktreeId == target?.worktree
         }), model.selected?.agent != agent.id {
             layoutAnchor = AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id)
-            open(machine, agent)
+            open(machine.on(model.bridgeIdentity), agent)
         }
     }
 
@@ -1861,7 +1909,7 @@ struct AgentScreen: View {
             for _ in 0..<5 {
                 if let machine = model.machines.first(where: { $0.id == machineId }),
                    let agent = machine.agents.first(where: { $0.id == agentId }) {
-                    open(machine, agent)
+                    open(machine.on(model.bridgeIdentity), agent)
                     return
                 }
                 await model.refresh()
@@ -1924,7 +1972,7 @@ struct AgentScreen: View {
                 ForEach(siblings) { agent in
                     let selected = agent.id == model.selected?.agent
                     Button {
-                        if !selected, let machine { open(machine, agent) }
+                        if !selected, let machine { open(machine.on(model.bridgeIdentity), agent) }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: agent.agentType == "terminal" ? "terminal" : "sparkle").font(.caption2)

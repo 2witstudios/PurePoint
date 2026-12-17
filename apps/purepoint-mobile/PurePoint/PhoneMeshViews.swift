@@ -1,67 +1,72 @@
 import SwiftUI
 
-// The iPhone's mesh (C45, C47): connection problems on Home, and Devices' membership, computers
-// and join.
+// The iPhone's mesh (C45, C47; MESH-ONE): connection problems on Home, and Devices' membership,
+// computers and join.
 
-/// A connection problem on Home, through the notices: why the session failed, with Try again,
-/// and the policy notice when there is one. Nothing while the session is fine.
+/// A connection problem on Home, through the notices: why no computer could be reached, with Try
+/// again, and each newer-policy notice. A computer that is down while others answer shows only as
+/// its greyed rows. Nothing while the sessions are fine.
 struct MeshConnectionNotice: View {
-    @ObservedObject var connection: MeshDeviceConnection
+    @ObservedObject var mesh: DeviceMesh
 
     var body: some View {
-        if case let .failed(message) = connection.status {
-            NoticeBanner(text: message, systemImage: "wifi.slash", actionTitle: "Try again") { connection.retry() }
-                .padding(.horizontal, 4).padding(.top, 6)
+        if !mesh.connections.isEmpty, !mesh.connections.contains(where: { $0.status == .connected || $0.status == .connecting }),
+           let failed = mesh.connections.first(where: { if case .failed = $0.status { true } else { false } }),
+           case let .failed(message) = failed.status {
+            NoticeBanner(text: message, systemImage: "wifi.slash", actionTitle: "Try again") {
+                for connection in mesh.connections { connection.retry() }
+            }
+            .padding(.horizontal, 4).padding(.top, 6)
         }
-        if let notice = connection.policyNotice {
+        ForEach(policyNotices, id: \.message) { notice in
             NoticeBanner(text: notice.message).padding(.horizontal, 4).padding(.top, 6)
                 .accessibilityIdentifier("mesh-policy-notice")
         }
     }
-}
 
-/// How the device session reads on the iPhone's screens.
-enum MeshSessionCopy {
-    @MainActor static func status(_ connection: MeshDeviceConnection) -> String {
-        switch connection.status {
-        case .idle: connection.computer == nil ? "Open a computer in Devices" : "Not connected"
-        case .connecting: "Connecting over the mesh…"
-        case .connected: connection.route.map { "Connected via \($0)" } ?? "Connected"
-        case let .failed(message): message
-        }
-    }
-
-    static func tone(_ status: MeshDeviceConnection.Status) -> Color {
-        switch status {
-        case .connected: Theme.online
-        case .connecting: Color(hex: 0xFF9F0A)
-        case .idle, .failed: Color(uiColor: .tertiaryLabel)
-        }
+    private var policyNotices: [MeshPolicyNotice] {
+        var seen = Set<String>()
+        return mesh.connections.compactMap(\.policyNotice).filter { seen.insert($0.message).inserted }
     }
 }
 
-/// Devices' mesh part on the iPhone: join from an invite, the wait, the membership and its computers.
+/// The Point Guard session's state as the chat shows it: its computer's, or before one opens, the
+/// furthest any computer got.
+struct MeshSessionState: Equatable {
+    let status: MeshDeviceConnection.Status
+    let computer: MeshComputer?
+
+    @MainActor init(_ mesh: DeviceMesh) {
+        let connections = mesh.connections
+        let chosen = mesh.session.flatMap { mesh.connection(for: $0.host) }
+            ?? connections.first { $0.status == .connecting }
+            ?? connections.first { if case .failed = $0.status { true } else { false } }
+        status = chosen?.status ?? .idle
+        computer = chosen?.computer
+    }
+}
+
+/// Devices' mesh part on the iPhone: join from an invite, the wait, the membership and how each of
+/// its computers is connected.
 struct PhoneMeshSections: View {
-    @ObservedObject var connection: MeshDeviceConnection
+    @ObservedObject var mesh: DeviceMesh
     @ObservedObject var membership: MeshMembershipModel
-    @ObservedObject var agents: AgentControlModel
     let showJoin: () -> Void
     /// Opens the launch sheet in a computer's Home (MESH-ONE).
     let openHome: (AgentMachine) -> Void
 
     init(mesh: DeviceMesh, showJoin: @escaping () -> Void, openHome: @escaping (AgentMachine) -> Void = { _ in }) {
-        connection = mesh.connection
+        self.mesh = mesh
         membership = mesh.membership
-        agents = mesh.agentControl
         self.showJoin = showJoin
         self.openHome = openHome
     }
 
     var body: some View {
         if let current = membership.membership {
-            MeshMembershipSections(model: membership, membership: current, activeComputer: connection.computer?.id,
-                                   activeStatus: activeStatus, open: { connection.open($0) },
-                                   home: { computer in homeMachine(computer).map { machine in { openHome(machine) } } })
+            MeshMembershipSections(model: membership, membership: current,
+                                   status: { mesh.connection(for: MeshDeviceConnection.host(mesh: current.meshID, computer: $0.id))?.statusLine },
+                                   home: { computer in homeMachine(computer, mesh: current).map { machine in { openHome(machine) } } })
                 .listRowBackground(Theme.surface)
         } else if membership.isJoining || membership.phase != .idle {
             Section {
@@ -79,10 +84,11 @@ struct PhoneMeshSections: View {
         }
     }
 
-    /// The open computer's machine with a Home it can launch in: Home needs the session.
-    private func homeMachine(_ computer: MeshComputer) -> AgentMachine? {
-        guard computer.id == connection.computer?.id, agents.connected, agents.canManage else { return nil }
-        let homes = agents.machines.filter { $0.online && $0.machineHome?.available == true }
+    /// The computer's machine with a Home it can launch in: Home needs its session.
+    private func homeMachine(_ computer: MeshComputer, mesh current: MeshMembership) -> AgentMachine? {
+        let host = MeshDeviceConnection.host(mesh: current.meshID, computer: computer.id)
+        guard let agents = mesh.model(for: host), agents.connected, agents.canManage else { return nil }
+        let homes = agents.machines.filter { $0.online && $0.machineHome?.available == true }.map { $0.on(host) }
         return homes.first { $0.name == computer.name } ?? (homes.count == 1 ? homes.first : nil)
     }
 
@@ -95,15 +101,6 @@ struct PhoneMeshSections: View {
         case .idle: "Joining a mesh"
         }
     }
-
-    private var activeStatus: String? {
-        switch connection.status {
-        case .idle: nil
-        case .connecting: "Connecting…"
-        case .connected: "Connected"
-        case let .failed(message): message
-        }
-    }
 }
 
 /// A join sheet: a scanned invite to confirm, or nil to show the join under way.
@@ -112,7 +109,7 @@ struct MeshJoinTarget: Identifiable {
     let invite: MeshInvite?
 }
 
-/// The device session drives the Point Guard chat beside the agent model (C47).
+/// The Point Guard session drives the chat beside the agent models (C47).
 extension ChatModel: DeviceSessionClient {
     func sessionOpened(_ link: DeviceSessionLink) {
         open(host: link.host, clientId: link.memberID, pointGuard: link.features.contains(DeviceFeature.pointGuard), request: link.request)
@@ -120,7 +117,7 @@ extension ChatModel: DeviceSessionClient {
     func sessionEnded(host: String) { end(host: host) }
     func sessionEvent(_ bytes: Data) { receive(event: bytes) }
 
-    /// The connection's state as the chat shows it.
+    /// The Point Guard session's state as the chat shows it.
     func show(_ status: MeshDeviceConnection.Status, computer: MeshComputer?) {
         switch status {
         case .idle: show(.none, computer: computer?.name)

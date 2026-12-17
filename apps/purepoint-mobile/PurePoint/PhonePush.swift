@@ -3,7 +3,8 @@ import UIKit
 import UserNotifications
 
 /// Remote push on iPhone (PUSH-4.2). The phone cannot reach a machine's daemon, so it hands
-/// its relay ticket and preview key to the open mesh computer's bridge over the device session,
+/// its relay ticket and preview key to one mesh computer's bridge over its device session (the
+/// Point Guard session: the hub's, else the first connected; `DeviceMesh.session`),
 /// which registers them with every machine there (`push.register`), where the computer serves
 /// push (`DeviceFeature.push`, C47). Push is off until the build names a relay
 /// (`PPPushRelayURL` in Info.plist). It also presents pushes while the app is open, except for
@@ -15,7 +16,7 @@ import UserNotifications
     private let defaults: UserDefaults
     private let config: PushConfig?
     private var token: Data?
-    /// The open session, when its computer serves push: for registering once a token arrives.
+    /// The Point Guard session, when its computer serves push: for registering once a token arrives.
     private var connection: (computerID: String, request: AgentControlModel.Request)?
     private static let ticketKey = "PP_push_ticket"
     private static let ticketTokenKey = "PP_push_ticket_token"
@@ -105,14 +106,13 @@ import UserNotifications
         guard let mesh, let membership = mesh.membership.membership, let destination = Self.destination(route),
             let computer = membership.computers.first(where: { $0.id == destination.computer })
         else { return }
-        if mesh.connection.computer?.id != computer.id { mesh.connection.open(computer) }
-        mesh.agentControl.openFromPush(host: MeshDeviceConnection.host(mesh: membership.meshID, computer: computer.id),
-                                       machine: destination.machine, agent: route.agentID)
+        mesh.openFromPush(computer: computer.id, machine: destination.machine, agent: route.agentID)
     }
 
     private func isOnScreen(_ route: PushRoute) -> Bool {
         guard let mesh, let destination = Self.destination(route),
-            mesh.connection.computer?.id == destination.computer, let selected = mesh.agentControl.selected
+            let active = mesh.active, MeshDeviceConnection.computer(ofHost: active.bridgeIdentity) == destination.computer,
+            let selected = active.selected
         else { return false }
         return selected.machine == destination.machine && selected.agent == route.agentID
     }

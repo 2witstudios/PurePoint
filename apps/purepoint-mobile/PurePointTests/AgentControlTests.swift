@@ -523,6 +523,27 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertEqual(groups[0].checkouts.map(\.project.id), ["/home/me/pp", "/Users/me/purepoint"])
     }
 
+    /// MESH-ONE: every computer's bridge calls its own machine `local`; merged, each checkout keeps
+    /// its computer by host, and only the disconnected computer's rows grey.
+    func testGivenTwoComputersBothCallingTheirMachineLocalShouldKeepEachCheckoutApart() throws {
+        let p = project("/repo", name: "repo", identity: identity("p-aaaaaaaaaaaaaaaa", key: "h/o/repo", branch: "main"))
+        let studio = try machine("local", name: "Studio", projects: [p]).on("mesh:x/m-studio")
+        let mini = try machine("local", name: "Mini", projects: [p]).on("mesh:x/m-mini")
+        let group = try XCTUnwrap(PhoneProjectGrouping.groups([studio, mini], connected: { $0.host == "mesh:x/m-studio" }).first)
+        XCTAssertEqual(group.checkouts.map(\.location.badge), ["Mini", "Studio"])
+        XCTAssertEqual(group.checkouts.map(\.machine.host), ["mesh:x/m-mini", "mesh:x/m-studio"])
+        XCTAssertEqual(group.checkouts.map(\.isReachable), [false, true])
+        XCTAssertEqual(Set(group.checkouts.map(\.id)).count, 2)
+        XCTAssertEqual(group.branchesOnSeveralComputers, ["main"], "the same machine ID on two computers is still two computers")
+
+        // The remembered location is the computer, not the shared machine ID.
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test.locations.\(UUID().uuidString)"))
+        PhoneWorktreeLocations.remember(group.checkouts[1], in: group, defaults: defaults)
+        XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(group, remembered: PhoneWorktreeLocations.remembered(group, defaults: defaults))?.machine.host,
+                       "mesh:x/m-studio")
+        XCTAssertNil(PhoneWorktreeLocations.group(machine: "local", project: "/repo", host: "mesh:x/m-other", in: [group]))
+    }
+
     func testGivenEveryBadgeShouldNameItsComputerBecauseAPhoneHasNoLocal() throws {
         let local = try machine("local", name: "MacBook", projects: [project("/a", name: "a", identity: identity("p-aaaaaaaaaaaaaaaa", key: "h/o/a"))])
         let groups = PhoneProjectGrouping.groups([local], connected: true)

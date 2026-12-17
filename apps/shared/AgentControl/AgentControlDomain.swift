@@ -47,10 +47,24 @@ nonisolated struct AgentMachine: Codable, Identifiable, Sendable {
     var metadataStatus: String?
     var metadataError: String?
     var projectListAuthoritative: Bool? = nil
+    /// The session the machine was reported over (`mesh:<mesh>/<computer>`), set where several
+    /// computers' inventories are shown together; machine IDs are only unique within one.
+    var host = ""
 
     enum CodingKeys: String, CodingKey {
         case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative, machineHome
         case registeredProjects = "projects"
+    }
+
+    /// The machine apart from every other in a merged tree: its host and ID.
+    var key: String { Self.key(host: host, id: id) }
+    static func key(host: String, id: String) -> String { host.isEmpty ? id : WorkspaceLocation.key([host, id]) }
+
+    /// The machine as `host` reported it.
+    func on(_ host: String) -> AgentMachine {
+        var machine = self
+        machine.host = host
+        return machine
     }
 
     var projects: [AgentProject] {
@@ -1048,7 +1062,7 @@ nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
         else if !machine.online { health = .offline(machine.error ?? "\(machine.name) is offline") }
         else if machine.metadataStatus == "error" { health = .offline(machine.metadataError ?? "Inventory unavailable") }
         else { health = .online }
-        return Self(machineId: machine.id, name: machine.name, health: health)
+        return Self(machineId: machine.key, name: machine.name, health: health)
     }
 
     /// By computer name, then by machine ID (D-H19, with no Local on a phone).
@@ -1063,7 +1077,7 @@ nonisolated struct PhoneProjectCheckout: Identifiable {
     let machine: AgentMachine
     let project: WorkspaceProject
     let location: PhoneCheckoutLocation
-    var id: String { WorkspaceLocation.key([machine.id, project.id]) }
+    var id: String { WorkspaceLocation.key([machine.key, project.id]) }
     /// The main checkout's row title: its branch, else (an older daemon) the project's name.
     var title: String { project.identity?.branchTitle ?? project.name }
     var isReachable: Bool { location.isReachable && project.available }
@@ -1124,7 +1138,7 @@ nonisolated struct PhoneHomeGroup {
         let agent: ControlledAgent
         /// Home sessions are running on two computers, so each names its own.
         let namesComputer: Bool
-        var id: String { machine.id + "/" + agent.id }
+        var id: String { machine.key + "/" + agent.id }
     }
 
     let sessions: [Session]
@@ -1132,13 +1146,20 @@ nonisolated struct PhoneHomeGroup {
     let launchMachine: AgentMachine?
 
     static func make(_ machines: [AgentMachine], connected: Bool) -> PhoneHomeGroup? {
+        make(machines, connected: { _ in connected })
+    }
+
+    /// `connected` says whether a machine's session is open; `preferred` is the computer a new
+    /// Home session starts on when it can (`DeviceMesh.spawnHost`), else the first that can.
+    static func make(_ machines: [AgentMachine], connected: (AgentMachine) -> Bool, preferred: String? = nil) -> PhoneHomeGroup? {
         let running = machines.flatMap { machine in
             machine.agents.filter { $0.projectRoot != nil && $0.projectRoot == machine.machineHome?.id }
                 .map { (machine, $0) }
         }
-        let names = Set(running.map(\.0.id)).count > 1
+        let names = Set(running.map(\.0.key)).count > 1
         let sessions = running.map { Session(machine: $0.0, agent: $0.1, namesComputer: names) }
-        let launch = connected ? machines.first { $0.online && $0.machineHome?.available == true } : nil
+        let launchable = machines.filter { connected($0) && $0.online && $0.machineHome?.available == true }
+        let launch = launchable.first { $0.host == preferred && preferred != nil } ?? launchable.first
         guard !sessions.isEmpty || launch != nil else { return nil }
         return PhoneHomeGroup(sessions: sessions, launchMachine: launch)
     }
@@ -1158,6 +1179,11 @@ nonisolated enum PhoneProjectGrouping {
     /// first checkout appears, reading computers by name and each computer's projects in its
     /// saved order; checkouts within a group are by computer name. Home is not a project.
     static func groups(_ machines: [AgentMachine], connected: Bool) -> [PhoneProjectGroup] {
+        groups(machines, connected: { _ in connected })
+    }
+
+    /// The same over several computers' machines, each connected or not on its own.
+    static func groups(_ machines: [AgentMachine], connected: (AgentMachine) -> Bool) -> [PhoneProjectGroup] {
         let ordered = machines.enumerated().sorted { a, b in
             let order = a.element.name.localizedStandardCompare(b.element.name)
             return order != .orderedSame ? order == .orderedAscending : a.offset < b.offset
@@ -1165,9 +1191,9 @@ nonisolated enum PhoneProjectGrouping {
         var keys: [String] = []
         var byKey: [String: [PhoneProjectCheckout]] = [:]
         for machine in ordered {
-            let location = PhoneCheckoutLocation.machine(machine, connected: connected)
+            let location = PhoneCheckoutLocation.machine(machine, connected: connected(machine))
             for project in machine.registeredProjects ?? [] where project.id != machine.machineHome?.id {
-                let key = groupKey(identity: project.identity, machine: machine.id, root: project.id)
+                let key = groupKey(identity: project.identity, machine: machine.key, root: project.id)
                 if byKey[key] == nil { keys.append(key) }
                 byKey[key, default: []].append(PhoneProjectCheckout(machine: machine, project: project, location: location))
             }
@@ -1208,7 +1234,7 @@ nonisolated enum PhoneWorktreeLocations {
     /// The remembered computer when it still has a reachable checkout, else the first reachable.
     static func defaultChoice(_ group: PhoneProjectGroup, remembered: String?) -> PhoneProjectCheckout? {
         let reachable = group.checkouts.filter(\.isReachable)
-        return reachable.first { $0.machine.id == remembered } ?? reachable.first
+        return reachable.first { $0.machine.key == remembered } ?? reachable.first
     }
 
     static func remembered(_ group: PhoneProjectGroup, defaults: UserDefaults) -> String? {
@@ -1216,7 +1242,7 @@ nonisolated enum PhoneWorktreeLocations {
     }
 
     static func remember(_ checkout: PhoneProjectCheckout, in group: PhoneProjectGroup, defaults: UserDefaults) {
-        defaults.set(checkout.machine.id, forKey: storageKey(projectId: group.id))
+        defaults.set(checkout.machine.key, forKey: storageKey(projectId: group.id))
     }
 
     /// Whether to ask that computer's daemon to fetch the base from the remote first: only for a
@@ -1226,8 +1252,8 @@ nonisolated enum PhoneWorktreeLocations {
     }
 
     /// The group a checkout row or target belongs to.
-    static func group(machine: String, project: String, in groups: [PhoneProjectGroup]) -> PhoneProjectGroup? {
-        groups.first { $0.checkouts.contains { $0.machine.id == machine && $0.project.id == project } }
+    static func group(machine: String, project: String, host: String = "", in groups: [PhoneProjectGroup]) -> PhoneProjectGroup? {
+        groups.first { $0.checkouts.contains { $0.machine.id == machine && $0.machine.host == host && $0.project.id == project } }
     }
 
     /// "Use local main at 0123456": the explicit choice offered when the fetch failed.
