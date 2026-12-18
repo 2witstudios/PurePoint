@@ -31,7 +31,8 @@ pub(super) fn bind(engine: &Engine, session: &str) -> Result<Bound, Box<Response
 /// The device a peer computer's `AsDevice` names (MESH-AGG), as this
 /// computer's signed roster has it: a device of this mesh, with its
 /// certificate's serial and expiry, so the policy decides for it exactly as
-/// for its own session here. `not_granted` for a computer that isn't
+/// for its own session here, with the relaying computer beside it, whose
+/// grants every request and frame must meet too. `not_granted` for a computer that isn't
 /// relaying as a computer, or a device the roster doesn't list.
 pub(super) fn relayed_device(
     engine: &Engine,
@@ -67,6 +68,7 @@ pub(super) fn relayed_device(
         expires_at,
     });
     peer.session = relay.session;
+    peer.relay = Some(Box::new(relay.cert.clone()));
     Ok(peer)
 }
 

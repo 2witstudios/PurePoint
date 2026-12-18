@@ -109,6 +109,10 @@ pub struct PeerContext {
     /// The mesh session the call came over, for the audit (0 when there is
     /// none).
     pub session: u64,
+    /// The computer relaying for this device (MESH-AGG, `AsDevice`): every
+    /// request and stream frame must be allowed for it too, so neither the
+    /// device nor the computer gets more than its own grants here.
+    pub relay: Option<Box<MemberCert>>,
 }
 
 impl PeerContext {
@@ -117,6 +121,7 @@ impl PeerContext {
             cert,
             project: None,
             session: 0,
+            relay: None,
         }
     }
 }
@@ -524,25 +529,26 @@ impl Principal {
         let Some(grants) = grants else {
             return Err(Denied::PolicyUnavailable);
         };
-        let cert = &peer.cert;
-        if cert.mesh_id != grants.policy.mesh_id {
-            return Err(Denied::NotGranted);
-        }
-        if grants.now >= cert.expires_at {
-            return Err(Denied::CertExpired);
-        }
-        match policy::authorize(
-            &grants.policy,
-            &grants.local,
-            cert,
-            &grants.me,
-            &operation_name(request),
-            project,
-            grants.now,
-        ) {
-            Decision::Allowed => {}
-            Decision::Revoked => return Err(Denied::Revoked),
-            Decision::NotGranted => return Err(Denied::NotGranted),
+        for cert in std::iter::once(&peer.cert).chain(peer.relay.as_deref()) {
+            if cert.mesh_id != grants.policy.mesh_id {
+                return Err(Denied::NotGranted);
+            }
+            if grants.now >= cert.expires_at {
+                return Err(Denied::CertExpired);
+            }
+            match policy::authorize(
+                &grants.policy,
+                &grants.local,
+                cert,
+                &grants.me,
+                &operation_name(request),
+                project,
+                grants.now,
+            ) {
+                Decision::Allowed => {}
+                Decision::Revoked => return Err(Denied::Revoked),
+                Decision::NotGranted => return Err(Denied::NotGranted),
+            }
         }
         match request {
             Request::NestedWorktree { request, .. } => {

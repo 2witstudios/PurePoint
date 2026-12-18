@@ -443,6 +443,7 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
         },
         project: None,
         session: 0,
+        relay: None,
     })
 }
 

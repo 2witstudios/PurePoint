@@ -736,3 +736,38 @@ async fn given_as_device_from_a_local_client_or_device_should_refuse() {
     assert_eq!(code(&local), Some(NOT_GRANTED), "{local:?}");
     assert_eq!(code(&from_device), Some(NOT_GRANTED), "{from_device:?}");
 }
+
+/// MESH-AGG: the relaying computer rides with the device on every check, a
+/// stream's frames included (they are checked the same way): a computer
+/// that may only watch can't type by naming a device that may.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_relay_that_may_only_watch_should_refuse_typing_for_a_device_that_may() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let phone = mesh.member(MemberKind::Device, "phone", &["attach", "input"]);
+    let studio = mesh.peer("studio", &["attach"]);
+    let Principal::Peer(relay) = &studio else {
+        unreachable!()
+    };
+    let device = super::device::relayed_device(&engine, relay, &member_id(&phone)).unwrap();
+    let typing = Request::Input {
+        agent_id: "ag-x".into(),
+        data: b"ls".to_vec(),
+        submit: false,
+        cancel_on_disconnect: false,
+    };
+
+    let refused = engine
+        .authorize_request(&Principal::Peer(device.clone()), &typing)
+        .await;
+    let alone = engine
+        .authorize_request(
+            &Principal::Peer(crate::principal::PeerContext::new(device.cert)),
+            &typing,
+        )
+        .await;
+
+    assert_eq!(refused.err().as_deref().and_then(code), Some(NOT_GRANTED));
+    assert!(alone.is_ok(), "the phone alone may type");
+}

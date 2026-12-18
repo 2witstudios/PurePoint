@@ -400,7 +400,7 @@ impl IpcServer {
                     let Ok(inner_line) = serde_json::to_string(inner) else {
                         return PeerExchange::default();
                     };
-                    relayed = Some((relay.clone(), device));
+                    relayed = Some(device);
                     line = inner_line;
                     request = Some((**inner).clone());
                 }
@@ -441,37 +441,22 @@ impl IpcServer {
         };
         let device_id = relayed
             .as_ref()
-            .map(|(_, device)| device.member_id().to_string());
+            .map(|device| device.member_id().to_string());
         let principal = match relayed {
             None => principal,
-            Some((mut relay, mut device)) => {
-                relay.project = Some(resolved.clone());
+            Some(mut device) => {
                 device.project = Some(resolved);
                 let device = Principal::Peer(device);
-                // The relaying computer may make the request too, or it is
-                // refused: a device's session gives it no more than it has.
-                // A grant check only reads the device's grants.
-                let refusal = match &request {
-                    Some(Request::CheckGrant { .. }) | None => None,
-                    Some(inner) => engine
-                        .authorize_request(&Principal::Peer(relay), inner)
-                        .await
-                        .err(),
-                };
-                // A grant check is the device's own (ruling 25).
-                let answer = match (&refusal, &request) {
-                    (Some(refusal), _) => Some((**refusal).clone()),
-                    (
-                        None,
-                        Some(Request::CheckGrant {
-                            op,
-                            project_id,
-                            any_project,
-                        }),
-                    ) => Some(engine.check_grant(&device, op, project_id.as_deref(), *any_project)),
-                    _ => None,
-                };
-                if let Some(answer) = answer {
+                // A grant check is the device's own (ruling 25); anything else
+                // runs as the device, checked for the relaying computer too.
+                if let Some(Request::CheckGrant {
+                    op,
+                    project_id,
+                    any_project,
+                }) = &request
+                {
+                    let answer =
+                        engine.check_grant(&device, op, project_id.as_deref(), *any_project);
                     let _ = write_response(&mut writer, &answer).await;
                     let _ = writer.shutdown().await;
                     return PeerExchange {
