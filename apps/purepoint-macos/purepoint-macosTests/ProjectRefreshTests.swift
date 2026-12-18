@@ -127,11 +127,11 @@ struct ProjectRefreshTests {
         service.releaseAll(throwing: DaemonWorkspaceError.manifestMigrationRequired("version 1"))
         await waitUntil { !project.isRefreshing }
         #expect(project.worktreeMigrationMessage == "version 1")
-        let row = SidebarNode(kind: .project(project), rowKey: project.projectId)
+        let row = SidebarTree.projectRow(project)
         #expect(row.presentation(isExpanded: false).warning == "Worktree migration required")
         // Convert… heads the project's menu only while the migration is required.
         let menu = SidebarMenus.contextMenu(for: row)
-        guard case .action("Convert\u{2026}", .convertProject, true, _)? = menu.first else {
+        guard case .action("Convert\u{2026}", .convertProject(checkout: _), true, _)? = menu.first else {
             Issue.record("expected Convert… first in the project's menu")
             return
         }
@@ -145,7 +145,7 @@ struct ProjectRefreshTests {
         #expect(row.presentation(isExpanded: false).warning == nil)
         #expect(
             !SidebarMenus.contextMenu(for: row).contains {
-                if case .action(_, .convertProject, _, _) = $0 { true } else { false }
+                if case .action(_, .convertProject(checkout: _), _, _) = $0 { true } else { false }
             })
     }
 

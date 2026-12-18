@@ -302,32 +302,37 @@ interface NodeBase {
   readonly rowKey: string;
   readonly children: readonly SidebarNode[];
   /**
-   * Where a checkout row, and every row under it, lives: its health, and its menu's computer.
-   * Absent for project rows.
+   * Where a row lives: its health, and its menu's computer. Absent for project rows, which are
+   * universal.
    */
   readonly location?: CheckoutLocation | null;
   /**
-   * A checkout row whose branch is also checked out on another computer: it keeps its computer's
-   * name badge so the two rows can be told apart (MESH-ONE). No other row shows a location.
+   * Every row under a project names its computer (MESH-FOUNDATION): a session in a main
+   * checkout and a top-level worktree. A computer's own sessions and nested worktrees don't.
    */
-  readonly showsLocation?: boolean;
+  readonly namesComputer?: boolean;
   /** The keys this row was saved under in the machine-first tree, for the expansion migration. */
   readonly legacyRowKeys?: readonly string[];
 }
 
 export type SidebarNode =
-  /** A project: every checkout of one repository, wherever it is (RF-6). */
-  | (NodeBase & { readonly kind: 'projectGroup'; readonly group: ProjectGroup })
-  /** A main checkout, titled by its current branch (D-H19). */
+  /**
+   * A computer, by its name, above the projects (MESH-FOUNDATION): the sessions running at its
+   * root, from its root workspace `home` (null until its daemon reports one). Its + starts one
+   * there.
+   */
   | (NodeBase & {
-      readonly kind: 'project';
-      readonly project: ProjectSnapshot;
-      /**
-       * Its branch is also checked out at another location of its project, so the row always
-       * shows its upstream state, "Up to date" included (C16).
-       */
-      readonly sharesBranch?: boolean;
+      readonly kind: 'computer';
+      readonly home: ProjectSnapshot | null;
+      readonly location: CheckoutLocation;
+      /** Whether this PC can start a session there: its daemon answers. */
+      readonly canStart: boolean;
     })
+  /**
+   * A project: every checkout of one repository, wherever it is (RF-6). Its rows are the sessions
+   * in each main checkout and each checkout's worktrees, each naming its computer.
+   */
+  | (NodeBase & { readonly kind: 'projectGroup'; readonly group: ProjectGroup })
   | (NodeBase & {
       readonly kind: 'worktree';
       readonly worktree: WorktreeModel;
@@ -341,24 +346,10 @@ export type SidebarNode =
       readonly projectId: string;
     })
   /** The empty state: no projects yet, with Add Project. */
-  | (NodeBase & { readonly kind: 'addProjectPrompt' })
-  /**
-   * After the projects: every computer's running Home sessions, from these Home projects
-   * (MESH-ONE). Its + starts a Home session on this computer, when `canStart`.
-   */
-  | (NodeBase & {
-      readonly kind: 'homeGroup';
-      readonly homes: readonly ProjectSnapshot[];
-      readonly canStart: boolean;
-    });
+  | (NodeBase & { readonly kind: 'addProjectPrompt' });
 
 export function isExpandable(node: SidebarNode): boolean {
-  return (
-    node.kind === 'projectGroup' ||
-    node.kind === 'project' ||
-    node.kind === 'worktree' ||
-    node.kind === 'homeGroup'
-  );
+  return node.kind === 'computer' || node.kind === 'projectGroup' || node.kind === 'worktree';
 }
 
 /**
@@ -379,9 +370,16 @@ export function machineKey(machineId: string): string {
   return rowKey('machine', machineId.toLowerCase());
 }
 
-/** A main checkout row's key: its `ProjectKey`, whichever project it belongs to. */
+/**
+ * The key a main checkout's rows sit under: its `ProjectKey`, whichever project it belongs to.
+ */
 export function checkoutRowKey(projectId: string): string {
   return rowKey('checkout', projectId);
+}
+
+/** A computer row's ID: its machine ID, or `local` for this computer. */
+export function computerNodeId(machineId: string | null): string {
+  return 'computer:' + (machineId?.toLowerCase() ?? 'local');
 }
 
 /** A project row's key, by project ID. */
@@ -399,12 +397,13 @@ export function legacyMachineKey(location: CheckoutLocation | null | undefined):
   return machineId === null ? rowKey('machine', 'local') : machineKey(machineId);
 }
 
-function workspaceNode(
+export function workspaceNode(
   workspace: Workspace,
   parentKey: string,
   project: ProjectSnapshot,
   now: number,
   location: CheckoutLocation | null,
+  namesComputer = false,
 ): SidebarNode {
   return {
     kind: 'workspace',
@@ -415,27 +414,29 @@ function workspaceNode(
     rowKey: rowKey('workspace', workspace.id, parentKey),
     children: [],
     location,
+    ...(namesComputer ? { namesComputer } : {}),
   };
 }
 
 /**
- * A checkout's rows (D-H19): its main checkout, titled by its current branch and holding the
- * project-root workspaces, then its top-level worktrees, each holding its workspaces and nested
- * worktrees. Every row carries the checkout's location, for its badge and health. Checkout rows are
- * keyed by their `ProjectKey`, not their project, so a checkout whose `origin` changes keeps its
- * rows' state as it moves (D-H17). Nothing here assumes where a worktree lives on disk (WTLOC).
+ * A checkout's rows (MESH-FOUNDATION): the sessions in its main checkout, then its top-level
+ * worktrees, each holding its workspaces and nested worktrees. The main checkout has no row of its
+ * own: the project row is it. Every row carries the checkout's location, for its health, and names
+ * it. Rows are keyed by the checkout's `ProjectKey`, not its project, so a checkout whose `origin`
+ * changes keeps its rows' state as it moves (D-H17). Nothing here assumes where a worktree lives
+ * on disk (WTLOC).
  */
 export function checkoutNodes(
   project: ProjectSnapshot,
   workspaces: readonly Workspace[],
   location: CheckoutLocation | null = null,
   now = Date.now(),
-): { main: SidebarNode; worktrees: SidebarNode[] } {
+): { sessions: SidebarNode[]; worktrees: SidebarNode[] } {
   const checkoutKey = checkoutRowKey(project.projectId);
   const legacyProjectKey = rowKey('project', project.projectId, legacyMachineKey(location));
-  const rootWorkspaces: SidebarNode[] = workspaces
+  const sessions: SidebarNode[] = workspaces
     .filter((workspace) => workspace.container.kind === 'projectRoot' && !isPointGuard(workspace))
-    .map((workspace) => workspaceNode(workspace, checkoutKey, project, now, location));
+    .map((workspace) => workspaceNode(workspace, checkoutKey, project, now, location, true));
   const knownIds = new Set(project.worktrees.map((worktree) => worktree.id));
   const childrenByParent = new Map<string | null, WorktreeModel[]>();
   for (const worktree of project.worktrees) {
@@ -461,6 +462,9 @@ export function checkoutNodes(
           id: worktree.id,
           rowKey: worktreeKey,
           location,
+          ...(worktree.parentWorktreeId === null || !knownIds.has(worktree.parentWorktreeId)
+            ? { namesComputer: true }
+            : {}),
           legacyRowKeys: [rowKey('worktree', worktree.id, legacyProjectKey)],
           children: [
             ...workspaces
@@ -474,15 +478,5 @@ export function checkoutNodes(
   const worktrees = worktreeNodes(childrenByParent.get(null) ?? []);
   // A partial or malformed snapshot must still leave every checkout reachable.
   worktrees.push(...worktreeNodes(project.worktrees));
-  return {
-    main: {
-      kind: 'project',
-      project,
-      id: project.projectId,
-      rowKey: checkoutKey,
-      children: rootWorkspaces,
-      location,
-    },
-    worktrees,
-  };
+  return { sessions, worktrees };
 }

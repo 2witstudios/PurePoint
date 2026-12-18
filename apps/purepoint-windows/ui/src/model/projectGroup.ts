@@ -7,7 +7,7 @@
 // project-level state (order, the project row's expansion) moves to the project ID.
 
 import type { ProjectGitIdentity } from '../protocol';
-import { type UpstreamStatus, upstreamFromWire } from './checkoutDivergence.ts';
+import { type UpstreamStatus, upstreamFromWire } from './upstreamStatus.ts';
 import { isMachineId, lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
 

@@ -83,20 +83,31 @@ struct SidebarOutlineViewControllerTests {
         return keys
     }
 
-    @Test func givenEmptyProjectShouldShowOnlyItsMainCheckout() throws {
+    @Test func givenEmptyProjectShouldShowNoRowsUnderIt() throws {
         let (controller, _) = try makeSidebarController()
         controller.rebuildNodes(projects: [makeSidebarProject(root: "/tmp/empty", worktreeCount: 0)])
 
         #expect(controller.projectNodes.count == 1)
-        #expect(controller.projectNodes[0].children.map(\.id) == ["/tmp/empty"])
-        #expect(controller.projectNodes[0].children[0].children.isEmpty)
+        #expect(controller.projectNodes[0].children.isEmpty)
     }
 
-    @Test func givenProjectWithWorktreesShouldShowTheMainCheckoutThenEachWorktree() throws {
+    @Test func givenProjectWithWorktreesShouldShowEachWorktreeWithNoMainRow() throws {
         let (controller, _) = try makeSidebarController()
         controller.rebuildNodes(projects: [makeSidebarProject(root: "/tmp/project", worktreeCount: 2)])
 
-        #expect(controller.projectNodes[0].children.map(\.id) == ["/tmp/project", "wt-0", "wt-1"])
+        #expect(controller.projectNodes[0].children.map(\.id) == ["wt-0", "wt-1"])
+    }
+
+    @Test func givenThisComputerShouldListItByNameAboveTheProjects() throws {
+        let (controller, _) = try makeSidebarController()
+        let project = makeSidebarProject(root: "/tmp/computer-row", worktreeCount: 0)
+        controller.rebuildNodes(projects: [project], localName: "Mac Studio")
+
+        #expect(controller.projectNodes.map(\.id) == [
+            SidebarNode.computerID(nil), SidebarNode.projectGroupID(project.groupKey),
+        ])
+        #expect(controller.projectNodes[0].presentation(isExpanded: true).title == "Mac Studio")
+        #expect(controller.projectNodes[0].canAdd)
     }
 
     @Test func givenWorktreeAddShouldOpenThePaletteForTheClickedRow() throws {
@@ -105,7 +116,7 @@ struct SidebarOutlineViewControllerTests {
         let secondProject = makeSidebarProject(root: "/tmp/sidebar-second", worktreeCount: 2)
         secondProject.worktrees[1].parentWorktreeId = "wt-0"
         controller.rebuildNodes(projects: [firstProject, secondProject])
-        let node = try #require(controller.projectNodes[1].children.dropFirst().first?.children.first)
+        let node = try #require(controller.projectNodes[1].children.first?.children.first)
         let cell = try #require(
             controller.outlineView(controller.outlineView, viewFor: nil, item: node) as? SidebarMacCell)
         var opens: [(ProjectState, SidebarSelection?, Bool)] = []
@@ -130,7 +141,7 @@ struct SidebarOutlineViewControllerTests {
         let workspace = makeSidebarWorkspace(agentId: "agent-wt-0", in: .worktree("wt-0"))
         controller.workspacesByProject = [project.projectId: [workspace]]
         controller.rebuildNodes(projects: [project])
-        let node = try #require(controller.projectNodes[0].children.dropFirst().first?.children.first)
+        let node = try #require(controller.projectNodes[0].children.first?.children.first)
         let cell = try #require(
             controller.outlineView(controller.outlineView, viewFor: nil, item: node) as? SidebarMacCell)
         var opens: [SidebarSelection?] = []
@@ -168,13 +179,13 @@ struct SidebarOutlineViewControllerTests {
         let project = ProjectState(
             projectRoot: root, service: SidebarTestWorkspaceService(), registry: nil, channel: channel)
         controller.rebuildNodes(projects: [project])
-        // The badge sits on the checkout row inside the project row.
-        let initialNode = try #require(controller.projectNodes.first?.children.first)
+        // The badge sits on the project row, which is its main checkout.
+        let initialNode = try #require(controller.projectNodes.first)
 
         await channel.refresh()
         #expect(channel.unreadCount == 1)
         controller.rebuildNodes(projects: [project])
-        let unreadNode = try #require(controller.projectNodes.first?.children.first)
+        let unreadNode = try #require(controller.projectNodes.first)
         // Only the row's content changed, so the row keeps its node (and its place on screen).
         #expect(unreadNode === initialNode)
         #expect(unreadNode.children.isEmpty)
@@ -186,7 +197,7 @@ struct SidebarOutlineViewControllerTests {
 
         channel.markRead()
         controller.rebuildNodes(projects: [project])
-        let readNode = try #require(controller.projectNodes.first?.children.first)
+        let readNode = try #require(controller.projectNodes.first)
         #expect(readNode === unreadNode)
         let readCell = try #require(controller.outlineView(controller.outlineView, viewFor: nil, item: readNode))
         #expect(!readCell.subviews.flatMap { $0.subviews }.contains { $0.identifier?.rawValue == "channelUnreadCount" })
@@ -241,7 +252,7 @@ struct SidebarOutlineViewControllerTests {
         controller.rebuildNodes(projects: [project])
         controller.outlineView.layoutSubtreeIfNeeded()
 
-        let closedWorktree = controller.projectNodes[0].children[1]
+        let closedWorktree = controller.projectNodes[0].children[0]
         controller.outlineView.collapseItem(closedWorktree)
         controller.outlineView.collapseItem(controller.projectNodes[0])
 
@@ -256,8 +267,8 @@ struct SidebarOutlineViewControllerTests {
         controller.outlineView.expandItem(controller.projectNodes[0])
         controller.outlineView.layoutSubtreeIfNeeded()
 
-        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
-        #expect(controller.outlineView.isItemExpanded(controller.projectNodes[0].children[2]))
+        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[0]))
+        #expect(controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
     }
 
     @Test func givenANewRowShouldAppearExpandedBesideTheRowsTheUserLeftAlone() throws {
@@ -265,14 +276,14 @@ struct SidebarOutlineViewControllerTests {
         let project = makeSidebarProject(root: "/tmp/sidebar-new-row-\(UUID().uuidString)", worktreeCount: 1)
         controller.rebuildNodes(projects: [project])
         controller.outlineView.layoutSubtreeIfNeeded()
-        controller.outlineView.collapseItem(controller.projectNodes[0].children[1])
+        controller.outlineView.collapseItem(controller.projectNodes[0].children[0])
 
         project.worktrees.append(makeSidebarWorktree("wt-added"))
         controller.rebuildNodes(projects: [project])
         controller.outlineView.layoutSubtreeIfNeeded()
 
-        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
-        #expect(controller.outlineView.isItemExpanded(controller.projectNodes[0].children[2]))
+        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[0]))
+        #expect(controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
     }
 
     @Test func givenASelectionInsideAClosedRowShouldOpenItsAncestorsAndSelectTheRow() throws {
@@ -288,7 +299,7 @@ struct SidebarOutlineViewControllerTests {
         controller.outlineView.layoutSubtreeIfNeeded()
 
         let workspaceRow = controller.outlineView.row(
-            forItem: try #require(controller.projectNodes[0].children[1].children.first))
+            forItem: try #require(controller.projectNodes[0].children[0].children.first))
         #expect(workspaceRow >= 0)
         #expect(controller.outlineView.selectedRow == workspaceRow)
     }
@@ -317,7 +328,7 @@ struct SidebarOutlineViewControllerTests {
         controller.rebuildNodes(projects: [loaded])
 
         #expect(store.closedRowKeys == [worktreeKey])
-        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
+        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[0]))
     }
 
     @Test func givenAProjectThatFinishedLoadingItsRowsUnchangedShouldStillPrune() throws {
@@ -384,9 +395,8 @@ struct SidebarOutlineViewControllerTests {
         // A folder literally named after a worktree row under another project: without an
         // escape both rows would answer to the same key, so closing one would close both.
         let worktreeRow = SidebarNode.rowKey("worktree", "wt-abc12345", under: SidebarNode.rowKey("checkout", "/repo"))
-        let lookalike = SidebarNode.checkoutNodes(
-            makeSidebarProject(root: "/repo/worktree:wt-abc12345", worktreeCount: 0), workspaces: []
-        ).main.rowKey
+        let lookalike = SidebarNode.checkoutRowKey(
+            makeSidebarProject(root: "/repo/worktree:wt-abc12345", worktreeCount: 0))
         #expect(lookalike != worktreeRow)
     }
 
@@ -398,13 +408,13 @@ struct SidebarOutlineViewControllerTests {
                 endpoint: .machine(UUID()), host: UnavailableProjectHost())
             project.worktrees = [makeSidebarWorktree("wt-0")]
             let rows = SidebarNode.checkoutNodes(project, workspaces: [])
-            return SidebarNode(kind: .addProjectPrompt, rowKey: "scope", children: [rows.main] + rows.worktrees)
+            return SidebarNode(kind: .addProjectPrompt, rowKey: "scope", children: rows.sessions + rows.worktrees)
         }
         let first = checkout()
         let second = checkout()
 
         #expect(rowKeys(first).subtracting(["scope"]).isDisjoint(with: rowKeys(second).subtracting(["scope"])))
-        #expect(rowKeys(first).count == 3)
+        #expect(rowKeys(first).count == 2)
     }
 }
 
@@ -430,8 +440,9 @@ extension SidebarOutlineViewControllerTests {
         ]
         updateSignal("question")
         let outline = controller.outlineView
-        // The machine's checkout sits under its project, not under the machine (D-H18).
-        let projectNode = try #require(controller.projectNodes.first)
+        // The machine's worktree sits under its project, not under the machine (D-H18), below
+        // the machine's own row.
+        let projectNode = try #require(controller.projectNodes.last)
         let worktreeNode = try #require(projectNode.children.last)
         func cell(_ node: SidebarNode) throws -> NSView {
             let row = outline.row(forItem: node)
@@ -441,20 +452,21 @@ extension SidebarOutlineViewControllerTests {
         let projectCell = try cell(projectNode)
         let worktreeCell = try cell(worktreeNode)
         #expect(projectCell.accessibilityLabel()?.contains("Needs you") == false)
-        // Its branch is on one computer only, so the row doesn't name it (MESH-ONE).
-        #expect(worktreeCell.accessibilityLabel()?.contains("Lab") == false)
+        // Every worktree names its computer.
+        #expect(worktreeCell.accessibilityLabel()?.contains("Lab") == true)
         #expect(NSAccessibility.unignoredChildren(from: [projectCell]).first as? NSView === projectCell)
-        #expect(projectCell.accessibilityCustomActions()?.map(\.name) == ["Collapse"])
+        // The project row is its main checkout: + opens the palette there.
+        #expect(projectCell.accessibilityCustomActions()?.map(\.name) == ["Collapse", "Add"])
         #expect(worktreeCell.accessibilityCustomActions()?.map(\.name) == ["Collapse", "Add"])
         outline.collapseItem(worktreeNode)
         #expect(worktreeCell.accessibilityLabel()?.contains("Needs you") == true)
         outline.collapseItem(projectNode)
         #expect(projectCell.accessibilityLabel()?.contains("Needs you") == true)
         #expect(outline.row(forItem: worktreeNode) == -1)
-        #expect(controller.projectNodes.first === projectNode)
+        #expect(controller.projectNodes.last === projectNode)
 
         updateSignal("working")
-        let updatedProject = try #require(controller.projectNodes.first)
+        let updatedProject = try #require(controller.projectNodes.last)
         #expect(!outline.isItemExpanded(updatedProject))
         #expect(try cell(updatedProject).accessibilityLabel()?.contains("Needs you") == false)
         outline.expandItem(updatedProject)
@@ -516,7 +528,7 @@ extension SidebarOutlineViewControllerTests {
         outline.layoutSubtreeIfNeeded()
         let offset = controller.scrollView.contentView.bounds.origin.y
         #expect(offset > 0)
-        let closed = controller.projectNodes[0].children[30]
+        let closed = controller.projectNodes[0].children[29]
         outline.collapseItem(closed)
 
         let visible = outline.rows(in: outline.visibleRect)
@@ -556,7 +568,7 @@ extension SidebarOutlineViewControllerTests {
         let (controller, suite) = try makeSidebarController()
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let (project, workspaces) = signalSidebar(controller, count: 2, now: Date())
-        controller.outlineView.collapseItem(controller.projectNodes[0].children[1])
+        controller.outlineView.collapseItem(controller.projectNodes[0].children[0])
         let reloads = controller.outlineView.fullReloadCount
 
         project.worktrees.append(makeSidebarWorktree("wt-added"))
@@ -564,7 +576,7 @@ extension SidebarOutlineViewControllerTests {
         controller.rebuildNodes(projects: [project])
 
         #expect(controller.outlineView.fullReloadCount == reloads + 1)
-        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
-        #expect(controller.outlineView.isItemExpanded(controller.projectNodes[0].children[2]))
+        #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[0]))
+        #expect(controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
     }
 }

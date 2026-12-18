@@ -5,6 +5,7 @@ import { Icon } from '../../theme/Icon.tsx';
 import type { SfSymbolName } from '../../theme/icons.ts';
 
 const symbols: Record<Exclude<SidebarGlyph, 'working'>, readonly [SfSymbolName, number]> = {
+  computer: ['desktopcomputer', 12],
   project: ['folder', 12],
   worktree: ['arrow.triangle.branch', 12],
   attention: ['circle.fill', 9],

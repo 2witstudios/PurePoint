@@ -97,7 +97,7 @@ struct ProjectGroupTests {
         #expect(identity.repositoryName == "PurePoint")
         let nodes = SidebarTree.build(
             projects: [checkout("/src/pp", identity: identity)], machines: [], workspacesByProject: [:])
-        #expect(try #require(nodes.first).presentation(isExpanded: true).title == "PurePoint")
+        #expect(try #require(nodes.projectRows.first).presentation(isExpanded: true).title == "PurePoint")
         // An older daemon sends no repo_name: the remote key's tail, as before.
         #expect(ProjectIdentity(remoteKey: "github.com/2witstudios/purepoint").repositoryName == "purepoint")
         #expect(ProjectIdentity(remoteKey: "github.com/o/r", repoName: "").repositoryName == "r")
@@ -177,17 +177,17 @@ struct ProjectGroupTests {
         let nodes = SidebarTree.build(
             projects: [checkout("/Users/me/pp")], machines: [studio], workspacesByProject: [:], localName: "Mac")
 
-        let project = try #require(nodes.first)
-        #expect(project.children.map(\.id) == ["/Users/me/pp", remote.projectId, "wt-1"])
-        let offline = project.children[1].presentation(isExpanded: true)
+        let project = try #require(nodes.projectRows.first)
+        #expect(project.children.map(\.id) == ["wt-1"])
+        let offline = project.children[0].presentation(isExpanded: true)
         #expect(offline.isDimmed)
         #expect(offline.badge?.text == "studio")
         #expect(offline.accessibilityLabel.contains("studio is offline: Connection refused"))
-        #expect(project.children[2].presentation(isExpanded: true).isDimmed)
-        #expect(!project.children[0].presentation(isExpanded: true).isDimmed)
-        #expect(!project.children[1].canAdd)
+        #expect(!project.children[0].canAdd)
+        #expect(!project.presentation(isExpanded: true).isDimmed)
+        #expect(project.canAdd)
         // The project row speaks for the reachable checkout.
-        #expect(nodes.first.flatMap { node -> ProjectState? in
+        #expect(nodes.projectRows.first.flatMap { node -> ProjectState? in
             if case .projectGroup(let group) = node.kind { group.primary } else { nil }
         }?.projectRoot == "/Users/me/pp")
     }
@@ -196,10 +196,14 @@ struct ProjectGroupTests {
         let remote = checkout("/srv/pp", machine: UUID())
         let studio = machine("studio", state: .offline("Connection refused"), projects: [remote])
         let nodes = SidebarTree.build(projects: [], machines: [studio], workspacesByProject: [:], localName: "Mac")
-        let row = try #require(nodes.first).presentation(isExpanded: true)
+        let row = try #require(nodes.last).presentation(isExpanded: true)
         #expect(row.isDimmed)
         #expect(row.tooltip?.contains("studio is offline: Connection refused") == true)
         #expect(row.accessibilityLabel.contains("studio is offline"))
+        // Its computer's row is greyed with the reason too.
+        let computer = nodes[1].presentation(isExpanded: true)
+        #expect(computer.title == "studio" && computer.isDimmed)
+        #expect(computer.accessibilityLabel.contains("studio is offline"))
     }
 
     @Test func givenADaemonReportingNoIdentityShouldNotClaimTheProjectHasNoRemote() throws {
@@ -287,10 +291,13 @@ struct ProjectGroupTests {
             #expect(remote.isUnavailable)
             let nodes = SidebarTree.build(
                 projects: [checkout("/Users/me/pp")], machines: [studio], workspacesByProject: [:], localName: "Mac")
-            let row = try #require(nodes.first?.children.dropFirst().first)
-            let shown = row.presentation(isExpanded: true)
-            #expect(shown.isDimmed)
-            #expect(shown.accessibilityLabel.contains("studio: \(reason)"))
+            // The project stays, reachable on this Mac, and says why studio's checkout is not.
+            let project = try #require(nodes.last).presentation(isExpanded: true)
+            #expect(!project.isDimmed)
+            #expect(project.accessibilityLabel.contains("studio: \(reason)"))
+            let computer = nodes[1].presentation(isExpanded: true)
+            #expect(computer.isDimmed)
+            #expect(computer.accessibilityLabel.contains("studio: \(reason)"))
         }
     }
 
@@ -300,13 +307,14 @@ struct ProjectGroupTests {
         studio.applyForTesting(.disconnected)
         #expect(studio.projects.map(\.projectRoot) == ["/srv/pp"])
         let nodes = SidebarTree.build(projects: [], machines: [studio], workspacesByProject: [:], localName: "Mac")
-        let row = try #require(nodes.first?.children.first)
+        let row = try #require(nodes.last)
         let shown = row.presentation(isExpanded: true)
         #expect(shown.isDimmed)
         #expect(shown.accessibilityLabel.contains("studio: Disconnected"))
+        // The project's actions there say why they are off; its computer's row connects it again.
         let menu = SidebarMenus.contextMenu(for: row)
-        #expect(menu.first == .action("Connect studio", .connectMachine))
-        #expect(menu.dropFirst().first == .action("studio: Disconnected", .showConnectionLog, isEnabled: false))
+        #expect(menu.first == .action("studio: Disconnected", .showConnectionLog, isEnabled: false))
+        #expect(SidebarMenus.contextMenu(for: nodes[1]) == [.action("Connect studio", .connectMachine)])
     }
 
     @Test func givenAComputerUnreachableAtLaunchShouldSeedItsLastSnapshotGreyed() throws {
@@ -330,10 +338,10 @@ struct ProjectGroupTests {
         // It joins the local checkout's project, greyed, with its worktree; no agents are kept.
         let nodes = SidebarTree.build(
             projects: [checkout("/Users/me/pp")], machines: [studio], workspacesByProject: [:], localName: "Mac")
-        #expect(nodes.filter { if case .projectGroup = $0.kind { true } else { false } }.count == 1)
-        let project = try #require(nodes.first)
-        #expect(project.children.map(\.id).suffix(2) == [studio.projects[0].projectId, "wt-1"])
-        let row = project.children[1].presentation(isExpanded: true)
+        #expect(nodes.projectRows.count == 1)
+        let project = try #require(nodes.projectRows.first)
+        #expect(project.children.map(\.id) == ["wt-1"])
+        let row = project.children[0].presentation(isExpanded: true)
         #expect(row.isDimmed)
         #expect(row.accessibilityLabel.contains("studio: Not connected yet"))
     }
@@ -423,7 +431,7 @@ struct ProjectGroupTests {
         app.machines = [alpha, zeta]
 
         let nodes = SidebarTree.build(projects: [], machines: app.machines, workspacesByProject: [:])
-        let first = try #require(nodes.first)
+        let first = try #require(nodes.projectRows.first)
         let selection = try #require(SidebarTree.selection(for: first))
         #expect(selection == .projectGroup(repo.projectId!, checkout: alphaCheckout.projectId))
         app.updateActiveProject(for: selection)
@@ -457,11 +465,12 @@ struct ProjectGroupTests {
         defer { try? FileManager.default.removeItem(atPath: made) }
         let root = AppState.canonicalPath(made)
         let local = checkout(root)
+        // This Mac's computer row, and the project row whose one checkout is here.
         func localRow() throws -> SidebarRowPresentation {
             let nodes = SidebarTree.build(
                 projects: [local], machines: [], workspacesByProject: [:], localName: "Mac",
                 localHealth: app.localDaemonHealth)
-            return try #require(nodes.first?.children.first).presentation(isExpanded: true)
+            return try #require(nodes.projectRows.first).presentation(isExpanded: true)
         }
         app.applyLocalProjects([local.projectId])
         app.noteLocalDaemonConnection(true)
@@ -543,47 +552,57 @@ struct ProjectGroupTests {
 
     // MARK: - Tree (MESH-TREE.1)
 
-    @Test func givenTheMockShouldShowProjectThenBranchRowsNamingTheComputerOnlyForASharedBranch() throws {
+    @Test func givenTheMockShouldShowComputersThenProjectsWithEveryRowNamingItsComputer() throws {
         let studioId = UUID()
         let local = checkout("/Users/me/pp", worktrees: [("wt-acp", "feature/acp")])
         let remote = checkout("/srv/pp", machine: studioId, worktrees: [("wt-ios", "feature/ios")])
-        remote.applyIdentity(ProjectIdentity(
-            projectId: repo.projectId, remoteKey: repo.remoteKey, currentBranch: "main"))
+        let localAgent = Workspace.adopting(agentId: "here", container: .projectRoot)
+        let remoteAgent = Workspace.adopting(agentId: "there", container: .projectRoot)
         let studio = MachineState(machine: Machine(id: studioId, name: "Remote Mac", sshHost: "rm"), appState: nil, registry: nil)
         studio.replaceProjectsForTesting([remote])
         studio.setStateForTesting(.connected(.running))
         let nodes = SidebarTree.build(
-            projects: [local], machines: [studio], workspacesByProject: [:], localName: "Mac")
+            projects: [local], machines: [studio],
+            workspacesByProject: [local.projectId: [localAgent], remote.projectId: [remoteAgent]], localName: "Mac")
 
-        let project = try #require(nodes.first)
-        #expect(project.presentation(isExpanded: true).title == "purepoint")
-        #expect(project.presentation(isExpanded: true).glyph == .project)
+        // Computers by name, then the project: no main row, no Computers section.
+        #expect(nodes.map(\.id) == [
+            SidebarNode.computerID(nil), SidebarNode.computerID(studioId), SidebarNode.projectGroupID(repo.projectId!),
+        ])
+        #expect(nodes.computerRows.map { $0.presentation(isExpanded: true).title } == ["Mac", "Remote Mac"])
+        let project = try #require(nodes.projectRows.first)
+        let shown = project.presentation(isExpanded: true)
+        #expect(shown.title == "purepoint")
+        #expect(shown.glyph == .project)
+        // The project is universal: its row names no computer.
+        #expect(shown.badge == nil)
+        // The main checkouts' sessions, then the worktrees, each naming its computer.
+        #expect(project.children.map(\.id) == [localAgent.id, remoteAgent.id, "wt-acp", "wt-ios"])
         let rows = project.children.map { $0.presentation(isExpanded: true) }
-        #expect(rows.map(\.title) == ["main", "main", "feature/acp", "feature/ios"])
-        // main is checked out on both computers, so only those two rows name theirs (MESH-ONE).
-        #expect(rows.map { $0.badge?.text } == ["Mac", "Remote Mac", nil, nil])
-        #expect(rows.allSatisfy { $0.glyph == .worktree })
-        // Machines are not a level of the project tree, and there is no Computers section.
-        #expect(nodes.map(\.id) == [SidebarNode.projectGroupID(repo.projectId!)])
+        #expect(rows.map { $0.badge?.text } == ["Mac", "Remote Mac", "Mac", "Remote Mac"])
+        #expect(rows.suffix(2).map(\.title) == ["feature/acp", "feature/ios"])
     }
 
     @Test func givenNestedWorktreesShouldKeepThemNestedUnderTheirParent() throws {
         let project = checkout("/src/pp", worktrees: [("wt-a", "a"), ("wt-b", "b")])
         project.worktrees[1].parentWorktreeId = "wt-a"
         let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:])
-        let group = try #require(nodes.first)
-        #expect(group.children.map(\.id) == ["/src/pp", "wt-a"])
-        #expect(group.children[1].children.map(\.id) == ["wt-b"])
+        let group = try #require(nodes.projectRows.first)
+        #expect(group.children.map(\.id) == ["wt-a"])
+        #expect(group.children[0].children.map(\.id) == ["wt-b"])
+        // Only a top-level worktree names its computer: a nested one is on its parent's.
+        #expect(group.children[0].presentation(isExpanded: true).badge != nil)
+        #expect(group.children[0].children[0].presentation(isExpanded: true).badge == nil)
     }
 
-    @Test func givenRootAgentsShouldSitUnderTheMainCheckoutRow() throws {
+    @Test func givenRootAgentsShouldSitDirectlyUnderTheProjectBeforeItsWorktrees() throws {
         let project = checkout("/src/pp", worktrees: [("wt-a", "a")])
         let root = Workspace.adopting(agentId: "root-agent", container: .projectRoot)
         let nodes = SidebarTree.build(
             projects: [project], machines: [], workspacesByProject: [project.projectId: [root]])
-        let group = try #require(nodes.first)
-        #expect(group.children[0].children.map(\.id) == [root.id])
-        #expect(SidebarTree.selection(for: group.children[0]) == .project(project.projectId))
+        let group = try #require(nodes.projectRows.first)
+        #expect(group.children.map(\.id) == [root.id, "wt-a"])
+        #expect(SidebarTree.selection(for: group.children[0]) == .workspace(root.id))
     }
 
     @Test func givenTheExpansionKeysOfTheMachineFirstTreeShouldCarryThemToTheNewRows() throws {
@@ -642,45 +661,50 @@ struct ProjectGroupTests {
             machine("alpha", projects: [onAlpha]),
         ]
         let nodes = SidebarTree.build(projects: [local], machines: machines, workspacesByProject: [:], localName: "Mac")
-        let rows = try #require(nodes.first).children.map { $0.presentation(isExpanded: true) }
-        #expect(rows.map(\.title) == ["main", "main", "main", "feature/x", "feature/x", "feature/x"])
-        #expect(rows.map { $0.badge?.text } == ["Mac", "alpha", "zeta", "Mac", "alpha", "zeta"])
+        #expect(nodes.computerRows.map { $0.presentation(isExpanded: true).title } == ["Mac", "alpha", "zeta"])
+        let rows = try #require(nodes.projectRows.first).children.map { $0.presentation(isExpanded: true) }
+        #expect(rows.map(\.title) == ["feature/x", "feature/x", "feature/x"])
+        #expect(rows.map { $0.badge?.text } == ["Mac", "alpha", "zeta"])
     }
 
     // MARK: - No Computers section (MESH-ONE); the location filter (MESH-TREE.2)
 
-    @Test func givenComputersShouldNotListThemInTheTree() {
+    @Test func givenComputersShouldListEachAboveTheProjectsEvenWithNothingOnThem() {
         let machines = [machine("zeta", projects: []), machine("alpha", state: .disconnected, projects: [])]
         let nodes = SidebarTree.build(
             projects: [checkout("/src/pp")], machines: machines, workspacesByProject: [:], localName: "Mac")
-        #expect(nodes.map(\.id) == [SidebarNode.projectGroupID(repo.projectId!)])
+        #expect(nodes.map(\.id) == [
+            SidebarNode.computerID(nil), SidebarNode.computerID(machines[1].id), SidebarNode.computerID(machines[0].id),
+            SidebarNode.projectGroupID(repo.projectId!),
+        ])
+        // A disconnected computer stays, greyed, and connects from its menu.
+        #expect(nodes[1].presentation(isExpanded: true).isDimmed)
+        #expect(SidebarMenus.contextMenu(for: nodes[1]) == [.action("Connect alpha", .connectMachine)])
     }
 
-    @Test func givenNoProjectsShouldShowOnlyAddProject() {
+    @Test func givenNoProjectsShouldShowTheComputerAndAddProject() {
         let nodes = SidebarTree.build(projects: [], machines: [], workspacesByProject: [:], localName: "Mac")
-        #expect(nodes.map(\.id) == ["add-project"])
+        #expect(nodes.map(\.id) == [SidebarNode.computerID(nil), "add-project"])
     }
 
-    @Test func givenABranchOnOneComputerShouldNotNameItEvenWithOtherCheckouts() throws {
+    @Test func givenAnOfflineComputerShouldKeepItsWorktreesGreyedNamingIt() throws {
         let studioId = UUID()
         let local = checkout("/Users/me/pp", worktrees: [("wt-1", "feature/x")])
         let remote = checkout("/srv/pp", machine: studioId, worktrees: [("wt-2", "feature/y")])
-        remote.applyIdentity(ProjectIdentity(projectId: repo.projectId, remoteKey: repo.remoteKey, currentBranch: "dev"))
         let studio = MachineState(machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil)
         studio.replaceProjectsForTesting([remote])
         studio.setStateForTesting(.offline(""))
         let nodes = SidebarTree.build(projects: [local], machines: [studio], workspacesByProject: [:], localName: "Mac")
-        let rows = try #require(nodes.first).children.map { $0.presentation(isExpanded: true) }
-        #expect(rows.map(\.title) == ["main", "dev", "feature/x", "feature/y"])
-        #expect(rows.allSatisfy { $0.badge == nil })
-        // Offline, its rows stay, greyed.
-        #expect(rows[1].isDimmed)
+        let rows = try #require(nodes.projectRows.first).children.map { $0.presentation(isExpanded: true) }
+        #expect(rows.map(\.title) == ["feature/x", "feature/y"])
+        #expect(rows.map { $0.badge?.text } == ["Mac", "studio"])
+        #expect(!rows[0].isDimmed && rows[1].isDimmed)
     }
 
     @Test func givenALocationFilterShouldShowOnlyCheckoutsThereAndHideEmptyProjects() throws {
         let studioId = UUID()
-        let shared = checkout("/Users/me/pp")
-        let sharedRemote = checkout("/srv/pp", machine: studioId)
+        let shared = checkout("/Users/me/pp", worktrees: [("wt-here", "a")])
+        let sharedRemote = checkout("/srv/pp", machine: studioId, worktrees: [("wt-there", "b")])
         let localOnly = checkout("/Users/me/notes", identity: ProjectIdentity(projectId: "p-notes", remoteKey: "h/notes"))
         let studio = MachineState(machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil)
         studio.replaceProjectsForTesting([sharedRemote])
@@ -692,19 +716,21 @@ struct ProjectGroupTests {
         }
 
         let onStudio = build(.machine(studioId))
-        #expect(onStudio.first?.children.map(\.id) == [sharedRemote.projectId])
-        // Offline inside the filter: kept, greyed.
-        #expect(onStudio.first?.children.first?.presentation(isExpanded: true).isDimmed == true)
+        #expect(onStudio.computerRows.map(\.id) == [SidebarNode.computerID(studioId)])
+        #expect(onStudio.projectRows.first?.children.map(\.id) == ["wt-there"])
+        // Offline inside the filter: kept, greyed, naming studio.
+        #expect(onStudio.projectRows.first?.children.first?.presentation(isExpanded: true).isDimmed == true)
+        #expect(onStudio.projectRows.first?.children.first?.presentation(isExpanded: true).badge?.text == "studio")
         #expect(!onStudio.contains { $0.id == SidebarNode.projectGroupID("p-notes") })
-        // main is also checked out on this Mac, hidden by the filter: the row still names studio.
-        #expect(onStudio.first?.children.first?.presentation(isExpanded: true).badge?.text == "studio")
 
         let local = build(.local)
-        #expect(local.map(\.id) == [SidebarNode.projectGroupID(repo.projectId!), SidebarNode.projectGroupID("p-notes")])
-        #expect(local.first?.children.map(\.id) == [shared.projectId])
+        #expect(local.map(\.id) == [
+            SidebarNode.computerID(nil), SidebarNode.projectGroupID(repo.projectId!), SidebarNode.projectGroupID("p-notes"),
+        ])
+        #expect(local.projectRows.first?.children.map(\.id) == ["wt-here"])
 
         // A filter naming a computer that was removed shows everything.
-        #expect(build(.machine(UUID())).first?.children.count == 2)
+        #expect(build(.machine(UUID())).projectRows.first?.children.count == 2)
         #expect(SidebarLocationFilter(rawValue: SidebarLocationFilter.machine(studioId).rawValue) == .machine(studioId))
         #expect(SidebarLocationFilter(rawValue: "garbage") == .all)
     }

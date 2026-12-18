@@ -14,16 +14,17 @@ enum SidebarMenuAction: Equatable {
     case killWorkspace
     case killWorktreeAgents
     case deleteWorktree(localOnly: Bool)
-    case killAllProjectAgents
-    case retryLayout
-    case hideProject
-    case removeProject
-    /// Run the one-time worktree manifest migration of a project that needs it, on its computer.
-    case convertProject
+    /// The project row's actions on one of its checkouts, by its `ProjectState.projectId`.
+    case killAllProjectAgents(checkout: String)
+    case retryLayout(checkout: String)
+    case hideProject(checkout: String)
+    case removeProject(checkout: String)
+    /// Run the one-time worktree manifest migration of a checkout that needs it, on its computer.
+    case convertProject(checkout: String)
     case moveProjectUp
     case moveProjectDown
     /// Add a remote to a checkout that has none, and push it (MESH-PROJ.3).
-    case publishProject
+    case publishProject(checkout: String)
     /// Clone the project onto a computer that has no checkout of it (MESH-PROJ.4): nil is Local.
     case openAt(machineId: UUID?)
 }
@@ -79,9 +80,12 @@ enum SidebarMenus {
         switch node.kind {
         case .workspace(let workspace): entries = workspaceMenu(workspace)
         case .worktree(let worktree): entries = worktreeMenu(worktree)
-        case .project(let project): entries = projectMenu(project)
         case .projectGroup(let group): return projectGroupMenu(group, shown: node.shownGroupIds)
-        case .addProjectPrompt, .homeGroup: return []
+        case .computer(_, let location):
+            // A computer the user disconnected is one click from back (MESH-TREE.1).
+            guard location.health == .disconnected else { return [] }
+            return [.action("Connect \(location.name)", .connectMachine)]
+        case .addProjectPrompt: return []
         }
         if let location = node.location, let reason = location.unreachableReason {
             let unreachableEntries = unreachable(entries, reason: reason)
@@ -114,19 +118,27 @@ enum SidebarMenus {
         [.action(reason, .showConnectionLog, isEnabled: false), .separator] + awaitingDaemon(entries)
     }
 
-    /// A project row's menu: Publish… for a project with no remote (MESH-PROJ.3), Open at
-    /// <computer>… for each reachable computer without a checkout of it (MESH-PROJ.4), then
-    /// moving the whole project among the others (by project ID). Moves step among the
-    /// projects `shown` (the location filter may hide others).
+    /// A project row's menu: each checkout's own actions (the project row is its main checkout),
+    /// under its computer's name when there are several; Open at <computer>… for each reachable
+    /// computer without a checkout of it (MESH-PROJ.4); then moving the whole project among the
+    /// others (by project ID). Moves step among the projects `shown` (the location filter may
+    /// hide others).
     private static func projectGroupMenu(_ group: ProjectGroup, shown: [String]) -> [SidebarMenuEntry] {
         var entries: [SidebarMenuEntry] = []
-        if let checkout = group.publishableCheckout {
-            let publish = meshGated([publishEntry], project: checkout.project)
+        for checkout in group.checkouts {
+            var own = checkoutMenu(checkout.project)
             if let reason = checkout.location.unreachableReason {
-                entries = unreachable(publish, reason: reason)
+                own = unreachable(own, reason: reason)
             } else {
-                entries = checkout.project.isProvisional ? awaitingDaemon(publish) : publish
+                let gated = meshGated(own, project: checkout.project)
+                own = checkout.project.isProvisional ? awaitingDaemon(gated) : gated
             }
+            // Which computer's checkout these act on: the reason it can't be reached names it too.
+            if group.checkouts.count > 1, checkout.location.isReachable {
+                own.insert(.action(checkout.location.name, .showConnectionLog, isEnabled: false), at: 0)
+            }
+            if !entries.isEmpty { entries.append(.separator) }
+            entries += own
         }
         let openAt = openAtEntries(group)
         if !openAt.isEmpty {
@@ -143,8 +155,6 @@ enum SidebarMenus {
             .action("Move Down", .moveProjectDown, isEnabled: index < groups.count - 1),
         ]
     }
-
-    private static let publishEntry = SidebarMenuEntry.action("Publish\u{2026}", .publishProject)
 
     /// "Open at <computer>…" for each computer the project can be cloned onto (MESH-PROJ.4).
     static func openAtEntries(_ group: ProjectGroup) -> [SidebarMenuEntry] {
@@ -194,32 +204,34 @@ enum SidebarMenus {
         return entries
     }
 
-    private static func projectMenu(_ project: ProjectState) -> [SidebarMenuEntry] {
+    /// One checkout's actions on its project's row.
+    private static func checkoutMenu(_ project: ProjectState) -> [SidebarMenuEntry] {
+        let id = project.projectId
         var entries: [SidebarMenuEntry] = []
         // Only while its manifest needs the one-time worktree migration.
         if project.worktreeMigrationMessage != nil {
-            entries.append(.action("Convert\u{2026}", .convertProject))
+            entries.append(.action("Convert\u{2026}", .convertProject(checkout: id)))
             entries.append(.separator)
         }
-        // A checkout with no remote can be published from its own row (MESH-PROJ.3).
+        // A checkout with no remote can be published (MESH-PROJ.3).
         if project.identity?.isUnpublished == true {
-            entries.append(publishEntry)
+            entries.append(.action("Publish\u{2026}", .publishProject(checkout: id)))
             entries.append(.separator)
         }
         let aliveCount = project.allAgents.filter { $0.status.isAlive }.count
         if aliveCount > 0 {
-            entries.append(.action("Kill All Agents (\(aliveCount))", .killAllProjectAgents))
+            entries.append(.action("Kill All Agents (\(aliveCount))", .killAllProjectAgents(checkout: id)))
             entries.append(.separator)
         }
         if project.isRemote, project.registry?.layoutErrorsByProject[project.projectId] != nil {
-            entries.append(.action("Retry Layout", .retryLayout))
+            entries.append(.action("Retry Layout", .retryLayout(checkout: id)))
         }
         if project.isRemote {
             // Hiding is this device's choice; removing changes the machine for every device.
-            entries.append(.action("Hide on This \(sidebarDevice)\u{2026}", .hideProject))
-            entries.append(.action("Remove from \(machineName(of: project))\u{2026}", .removeProject))
+            entries.append(.action("Hide on This \(sidebarDevice)\u{2026}", .hideProject(checkout: id)))
+            entries.append(.action("Remove from \(machineName(of: project))\u{2026}", .removeProject(checkout: id)))
         } else {
-            entries.append(.action("Remove Project\u{2026}", .removeProject))
+            entries.append(.action("Remove Project\u{2026}", .removeProject(checkout: id)))
         }
         return entries
     }

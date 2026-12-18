@@ -15,7 +15,7 @@ import {
   projectIsRemote,
   projectName,
 } from './sidebarItem.ts';
-import { type ProjectGroup, isReachable, unreachableReason } from './projectGroup.ts';
+import { type ProjectGroup, unreachableReason } from './projectGroup.ts';
 import { isUnpublished } from './publishProject.ts';
 import type { OpenAtTarget } from './openAtComputer.ts';
 import { type MeshActionGate, type MeshActionId } from './meshGrants.ts';
@@ -185,8 +185,6 @@ function nodeProjectKey(node: SidebarNode): string | null {
     case 'workspace':
     case 'worktree':
       return node.projectId;
-    case 'project':
-      return node.project.projectId;
     default:
       return null;
   }
@@ -205,13 +203,15 @@ export function contextMenu(
     case 'worktree':
       entries = worktreeMenu(node.worktree, node.projectId);
       break;
-    case 'project':
-      entries = projectMenu(node.project, context);
-      break;
     case 'projectGroup':
       return meshGated(projectGroupMenu(node.group, context), null, null, context);
+    case 'computer': {
+      // A computer the user disconnected is one click from back (MESH-TREE.1).
+      const machineId = node.location.machineId;
+      if (machineId === null || node.location.health.kind !== 'disconnected') return [];
+      return [item(`Connect ${node.location.name}`, { kind: 'connectMachine', machineId })];
+    }
     case 'addProjectPrompt':
-    case 'homeGroup':
       return [];
   }
   const location = node.location ?? null;
@@ -249,40 +249,46 @@ export function unreachable(
 }
 
 /**
- * A project row's menu: Open at <computer>… for each connected computer without a checkout of it,
- * Publish… for a project with no remote (its one checkout's), then moving the whole project among
- * the others (by project ID).
+ * A project row's menu: each checkout's own actions (the project row is its main checkout), under
+ * its computer's name when there are several; Open at <computer>… for each connected computer
+ * without a checkout of it; then moving the whole project among the others (by project ID).
  */
 function projectGroupMenu(group: ProjectGroup, context: SidebarMenuContext): SidebarMenuEntry[] {
   const entries: SidebarMenuEntry[] = [];
-  for (const target of context.openAtTargets?.(group) ?? []) {
-    entries.push(
-      item(`Open at ${target.name}…`, {
-        kind: 'openAtComputer',
-        groupId: group.id,
-        machineId: target.machineId,
-      }),
+  for (const checkout of group.checkouts) {
+    const { project, location } = checkout;
+    let own = meshGated(
+      projectMenu(project, context),
+      location.machineId,
+      project.projectId,
+      context,
     );
-  }
-  const only = group.checkouts.length === 1 ? group.checkouts[0] : undefined;
-  if (group.remoteKey === null && only !== undefined && isUnpublished(only.project)) {
+    // Which computer's checkout these act on: the reason it can't be reached names it too.
+    const reason = unreachableReason(location);
+    if (reason !== null) {
+      own = unreachable(own, reason, location.machineId ?? '');
+    } else if (group.checkouts.length > 1) {
+      own.unshift(
+        item(
+          location.name,
+          { kind: 'showConnectionLog', machineId: location.machineId ?? '' },
+          false,
+        ),
+      );
+    }
     if (entries.length > 0) entries.push(SEPARATOR);
-    // Disabled, like every daemon action, while its computer cannot be reached, and on a mesh
-    // computer whose grants don't allow it (C43).
-    entries.push(
-      ...meshGated(
-        [
-          item(
-            'Publish…',
-            { kind: 'publishProject', projectId: only.project.projectId },
-            isReachable(only.location),
-          ),
-        ],
-        only.location.machineId,
-        only.project.projectId,
-        context,
-      ),
-    );
+    entries.push(...own);
+  }
+  const openAt = (context.openAtTargets?.(group) ?? []).map((target) =>
+    item(`Open at ${target.name}…`, {
+      kind: 'openAtComputer',
+      groupId: group.id,
+      machineId: target.machineId,
+    }),
+  );
+  if (openAt.length > 0) {
+    if (entries.length > 0) entries.push(SEPARATOR);
+    entries.push(...openAt);
   }
   const ids = context.projectGroupIds?.() ?? [];
   const index = ids.indexOf(group.id);

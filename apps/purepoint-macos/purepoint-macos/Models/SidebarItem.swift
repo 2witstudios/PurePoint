@@ -44,17 +44,17 @@ enum SidebarSelection: Hashable {
 
 class SidebarNode {
     enum Kind {
-        /// A project: every checkout of one repository, wherever it is (RF-6).
+        /// A computer, by its name, above the projects (MESH-FOUNDATION): the sessions running at
+        /// its root, from its root workspace `home` (nil until its daemon reports one). Its +
+        /// starts one there.
+        case computer(home: ProjectState?, location: CheckoutLocation)
+        /// A project: every checkout of one repository, wherever it is (RF-6). Its rows are the
+        /// sessions in each main checkout and each checkout's worktrees, each naming its computer.
         case projectGroup(ProjectGroup)
-        /// A main checkout, titled by its current branch (D-H19).
-        case project(ProjectState)
         case worktree(WorktreeModel)
         case workspace(Workspace)
         /// The empty state: no projects yet, with Add Project.
         case addProjectPrompt
-        /// After the projects: every computer's running Home sessions, from these Home
-        /// projects (MESH-ONE). Its + starts a Home session.
-        case homeGroup([ProjectState])
     }
 
     /// Content, not identity: `adopt(_:)` refreshes it in place so the outline keeps the row.
@@ -74,17 +74,13 @@ class SidebarNode {
     /// The keys this row was saved under in the machine-first tree, for the one-time
     /// expansion migration.
     let legacyRowKeys: [String]
-    /// Where a checkout row, and every row under it, lives. Nil for project rows.
+    /// Where a row under a project or a computer lives. Nil for project rows.
     private(set) var location: CheckoutLocation?
     /// For a project row: the project rows shown beside it, in order, so Move Up and Move
     /// Down step past the projects the location filter shows rather than hidden ones.
     var shownGroupIds: [String] = []
-    /// For a main checkout row: its branch is also checked out at another location of its
-    /// project, so the row always shows its upstream state, "Up to date" included (C16).
-    var sharesBranch = false
-    /// For a checkout or worktree row: its branch is checked out on two computers, so the row
-    /// names its computer (MESH-ONE). For a Home session: Home sessions are running on two
-    /// computers.
+    /// Every row under a project names its computer (MESH-FOUNDATION): the badge. A computer's
+    /// own sessions don't.
     var namesComputer = false
 
     init(
@@ -114,7 +110,6 @@ class SidebarNode {
         owner = newer.owner
         location = newer.location
         shownGroupIds = newer.shownGroupIds
-        sharesBranch = newer.sharesBranch
         namesComputer = newer.namesComputer
         for (child, newerChild) in zip(children, newer.children) {
             child.adopt(newerChild)
@@ -125,18 +120,17 @@ class SidebarNode {
     /// the app knows the row by.
     var id: String {
         switch kind {
+        case .computer(_, let location): return Self.computerID(location.machineId)
         case .projectGroup(let group): return Self.projectGroupID(group.id)
-        case .project(let p): return p.projectId
         case .worktree(let w): return w.id
         case .workspace(let w): return w.id
         case .addProjectPrompt: return "add-project"
-        case .homeGroup: return "home-group"
         }
     }
 
     var isExpandable: Bool {
         switch kind {
-        case .projectGroup, .project, .worktree, .homeGroup: return true
+        case .computer, .projectGroup, .worktree: return true
         case .workspace, .addProjectPrompt: return false
         }
     }
@@ -147,13 +141,16 @@ class SidebarNode {
 
     var canAdd: Bool {
         switch kind {
-        case .project, .worktree: return isReachable
-        case .projectGroup: return false
+        case .worktree: return isReachable
+        // The project row is its main checkout: + opens the palette there.
+        case .projectGroup(let group): return group.checkouts.contains { $0.location.isReachable }
         case .workspace(let workspace): return !workspace.agentIds.isEmpty && isReachable
         #if os(macOS)
-        case .addProjectPrompt, .homeGroup: return true
+        // The launcher at that computer's root (its Home), while it can be reached.
+        case .computer: return isReachable
+        case .addProjectPrompt: return true
         #else
-        case .addProjectPrompt, .homeGroup: return false
+        case .addProjectPrompt, .computer: return false
         #endif
         }
     }
@@ -162,15 +159,13 @@ class SidebarNode {
 // MARK: - Tree building
 
 extension SidebarNode {
-    /// A checkout's rows (D-H19): its main checkout, titled by its current branch and holding
-    /// the project-root workspaces, then its top-level worktrees, each holding its workspaces
-    /// and nested worktrees. Every row carries the checkout's location, for its health, and
-    /// names it where its branch is one of `namedBranches` (checked out on two computers).
-    /// Nothing here assumes where a worktree lives on disk (WTLOC).
+    /// A checkout's rows (MESH-FOUNDATION): the sessions in its main checkout, then its top-level
+    /// worktrees, each holding its workspaces and nested worktrees. The main checkout has no row
+    /// of its own: the project row is it. Every row carries the checkout's location, for its
+    /// health, and names it. Nothing here assumes where a worktree lives on disk (WTLOC).
     static func checkoutNodes(
-        _ project: ProjectState, workspaces: [Workspace], location: CheckoutLocation? = nil,
-        namedBranches: Set<String> = [], now: Date = Date()
-    ) -> (main: SidebarNode, worktrees: [SidebarNode]) {
+        _ project: ProjectState, workspaces: [Workspace], location: CheckoutLocation? = nil, now: Date = Date()
+    ) -> (sessions: [SidebarNode], worktrees: [SidebarNode]) {
         let checkoutKey = checkoutRowKey(project)
         let legacyProjectKey = rowKey("project", project.projectId, under: legacyMachineKey(location))
         let workspacesByContainer = Dictionary(grouping: workspaces, by: \.container)
@@ -192,21 +187,19 @@ extension SidebarNode {
                 kind: .worktree(worktree), rowKey: worktreeKey, children: worktreeWorkspaces + childWorktrees,
                 projectId: project.projectId, owner: project, location: location,
                 legacyRowKeys: [rowKey("worktree", worktree.id, under: legacyProjectKey)])
-            node.namesComputer = namedBranches.contains(worktree.branch)
+            node.namesComputer = worktree.parentWorktreeId == nil
             return node
         }
 
-        let rootWorkspaces = (workspacesByContainer[.projectRoot] ?? [])
+        let sessions = (workspacesByContainer[.projectRoot] ?? [])
             .filter { !$0.isPointGuard }
             .map { workspaceNode($0, under: checkoutKey) }
-        let main = SidebarNode(
-            kind: .project(project), rowKey: checkoutKey, children: rootWorkspaces,
-            projectId: project.projectId, owner: project, location: location)
-        main.namesComputer = project.identity?.currentBranch.map(namedBranches.contains) ?? false
-        return (main, (worktreesByParent[nil] ?? []).map(worktreeNode))
+        for session in sessions { session.namesComputer = true }
+        return (sessions, (worktreesByParent[nil] ?? []).map(worktreeNode))
     }
 
-    /// A main checkout row's key: its `ProjectKey`, whichever project it belongs to.
+    /// The key the rows of a main checkout sit under: its `ProjectKey`, whichever project it
+    /// belongs to.
     static func checkoutRowKey(_ project: ProjectState) -> String {
         rowKey("checkout", project.projectId)
     }
@@ -218,6 +211,11 @@ extension SidebarNode {
 
     static func projectGroupID(_ groupId: String) -> String {
         "project-group:" + groupId
+    }
+
+    /// A computer row's ID: its machine ID, or `local` for this computer.
+    static func computerID(_ machineId: UUID?) -> String {
+        "computer:" + (machineId?.uuidString.lowercased() ?? "local")
     }
 
     /// The machine row a checkout's project sat under in the machine-first tree.

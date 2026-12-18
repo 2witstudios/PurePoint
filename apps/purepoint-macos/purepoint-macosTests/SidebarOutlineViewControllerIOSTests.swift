@@ -79,8 +79,8 @@ struct SidebarOutlineViewControllerIOSTests {
         #expect(
             visibleIds(controller)
                 == [
-                    key(nodes[0]), key(nodes[0].children[0]), key(nodes[0].children[1]),
-                    key(nodes[0].children[1].children[0]), key(nodes[0].children[2]),
+                    key(nodes[0]), key(nodes[0].children[0]), key(nodes[0].children[0].children[0]),
+                    key(nodes[0].children[1]),
                 ])
     }
 
@@ -99,9 +99,9 @@ struct SidebarOutlineViewControllerIOSTests {
             return try #require(controller.outlineView.cellForItem(at: IndexPath(item: index, section: 0)) as? SidebarRowCell)
         }
         let nodes = controller.projectNodes[0]
-        let open = try cell(nodes.children[1])
-        let empty = try cell(nodes.children[2])
-        let leaf = try cell(nodes.children[1].children[0])
+        let open = try cell(nodes.children[0])
+        let empty = try cell(nodes.children[1])
+        let leaf = try cell(nodes.children[0].children[0])
 
         // Down when open, hidden when there are no children.
         #expect(open.accessibilityValue == "Expanded")
@@ -112,9 +112,9 @@ struct SidebarOutlineViewControllerIOSTests {
         #expect(leaf.disclosureButton.isHidden)
 
         // Closing the open row turns its chevron right.
-        controller.setExpanded(key(nodes.children[1]), false, animated: false)
+        controller.setExpanded(key(nodes.children[0]), false, animated: false)
         controller.outlineView.layoutIfNeeded()
-        #expect(try cell(nodes.children[1]).chevron.transform == .identity)
+        #expect(try cell(nodes.children[0]).chevron.transform == .identity)
     }
 
     @Test func givenAttentionShouldUpdateCollapsedProjectAndWorktreeRowsThroughDisclosureAndSignals() throws {
@@ -132,8 +132,8 @@ struct SidebarOutlineViewControllerIOSTests {
             controller.rebuildNodes(projects: [], machines: [machine])
         }
         updateSignal("permission")
-        // The machine's checkout sits under its project, not under the machine (D-H18).
-        let node = try #require(controller.projectNodes.first)
+        // The machine's worktree sits under its project, not under the machine (D-H18).
+        let node = try #require(controller.projectNodes.projectRows.first)
         let worktree = try #require(node.children.last)
 
         func cell(_ node: SidebarNode) throws -> SidebarRowCell {
@@ -148,10 +148,10 @@ struct SidebarOutlineViewControllerIOSTests {
             #expect(current.accessibilityLabel?.contains("Needs you") == true)
         }
         #expect(controller.dataSource.indexPath(for: worktree.rowKey) == nil)
-        #expect(controller.projectNodes.first === node)
+        #expect(controller.projectNodes.projectRows.first === node)
 
         updateSignal("working")
-        let updatedProject = try #require(controller.projectNodes.first)
+        let updatedProject = try #require(controller.projectNodes.projectRows.first)
         let updatedWorktree = try #require(updatedProject.children.last)
         for row in [updatedProject, updatedWorktree] {
             let current = try cell(row)
@@ -162,12 +162,14 @@ struct SidebarOutlineViewControllerIOSTests {
         }
     }
 
-    @Test func givenMachinesShouldShowNoComputersSection() throws {
+    @Test func givenAMachineShouldListItByNameAboveTheProjects() throws {
         let (controller, _) = try makeController()
         let machine = MachineState(machine: Machine(name: "studio", sshHost: "me@studio"), appState: nil, registry: nil)
         controller.rebuildNodes(projects: [], machines: [machine])
 
-        #expect(visibleIds(controller) == [SidebarNode.rowKey("prompt", "add-project")])
+        #expect(visibleIds(controller) == [
+            SidebarNode.rowKey("computer", machine.id.uuidString.lowercased()), SidebarNode.rowKey("prompt", "add-project"),
+        ])
     }
 
     @Test func givenARowTheUserClosedShouldStayClosedWhenAnUnrelatedRefreshRebuildsTheTree() throws {
@@ -195,8 +197,8 @@ struct SidebarOutlineViewControllerIOSTests {
         controller.workspacesByProject = [project.projectId: workspaces]
         controller.rebuildNodes(projects: [project])
         let projectKey = key(controller.projectNodes[0])
-        let closedWorktree = key(controller.projectNodes[0].children[1])
-        let openWorktree = key(controller.projectNodes[0].children[2])
+        let closedWorktree = key(controller.projectNodes[0].children[0])
+        let openWorktree = key(controller.projectNodes[0].children[1])
 
         controller.setExpanded(closedWorktree, false, animated: false)
         controller.setExpanded(projectKey, false, animated: false)
@@ -204,8 +206,8 @@ struct SidebarOutlineViewControllerIOSTests {
 
         #expect(!controller.isExpanded(closedWorktree))
         #expect(controller.isExpanded(openWorktree))
-        #expect(visibleIds(controller).contains(key(controller.projectNodes[0].children[2].children[0])))
-        #expect(!visibleIds(controller).contains(key(controller.projectNodes[0].children[1].children[0])))
+        #expect(visibleIds(controller).contains(key(controller.projectNodes[0].children[1].children[0])))
+        #expect(!visibleIds(controller).contains(key(controller.projectNodes[0].children[0].children[0])))
     }
 
     @Test func givenARowClosedBeforeALaunchShouldStayClosedOnTheFirstBuild() throws {
@@ -256,7 +258,7 @@ struct SidebarOutlineViewControllerIOSTests {
         controller.selectNode(for: .workspace(workspace.id))
 
         let selected = try #require(controller.outlineView.indexPathsForSelectedItems?.first)
-        #expect(visibleIds(controller)[selected.item] == key(controller.projectNodes[0].children[1].children[0]))
+        #expect(visibleIds(controller)[selected.item] == key(controller.projectNodes[0].children[0].children[0]))
         // A programmatic selection is not reported back.
         #expect(reported.isEmpty)
 
@@ -271,8 +273,8 @@ struct SidebarOutlineViewControllerIOSTests {
         var reported: [SidebarSelection?] = []
         controller.onSelectionChanged = { reported.append($0) }
 
-        // Rows: the project, its main checkout, then the worktree.
-        let indexPath = IndexPath(item: 2, section: 0)
+        // Rows: the project (its main checkout), then the worktree.
+        let indexPath = IndexPath(item: 1, section: 0)
         let view = controller.outlineView
         #expect(controller.collectionView(view, shouldSelectItemAt: indexPath))
         view.selectItem(at: indexPath, animated: false, scrollPosition: [])
@@ -290,29 +292,25 @@ struct SidebarOutlineViewControllerIOSTests {
         controller.rebuildNodes(projects: [project], machines: [machine])
         var reported: [SidebarSelection?] = []
         controller.onSelectionChanged = { reported.append($0) }
-        let projectKey = key(controller.projectNodes[0])
+        let projectKey = key(try #require(controller.projectNodes.projectRows.first))
 
+        // The computer row leads.
         #expect(controller.handleArrowKey(.down))
-        #expect(reported == [.projectGroup(project.groupKey, checkout: project.projectId)])
+        #expect(reported == [.environment(machine.id)])
+        #expect(controller.handleArrowKey(.down))
+        #expect(reported.last == .projectGroup(project.groupKey, checkout: project.projectId))
 
         #expect(controller.handleArrowKey(.left))
         #expect(!controller.isExpanded(projectKey))
         #expect(controller.handleArrowKey(.right))
         #expect(controller.isExpanded(projectKey))
 
-        #expect(controller.handleArrowKey(.down))
-        #expect(reported.last == .project(project.projectId))
-        // The main checkout has no rows under it, so it reads closed, as its chevron does: Left
-        // climbs straight to its parent.
-        #expect(controller.projectNodes[0].children[0].children.isEmpty)
-        #expect(controller.handleArrowKey(.left))
-        #expect(reported.last == .projectGroup(project.groupKey, checkout: project.projectId))
-
-        // Down passes the main checkout to the worktree, the last row: there is no Computers
-        // section below it.
-        #expect(controller.handleArrowKey(.down))
+        // Down reaches the worktree, the last row.
         #expect(controller.handleArrowKey(.down))
         #expect(reported.last == .worktree("0", projectId: project.projectId))
+        #expect(controller.handleArrowKey(.left))
+        #expect(reported.last == .projectGroup(project.groupKey, checkout: project.projectId))
+        #expect(controller.handleArrowKey(.down))
         #expect(controller.handleArrowKey(.down))
         #expect(reported.last == .worktree("0", projectId: project.projectId))
     }

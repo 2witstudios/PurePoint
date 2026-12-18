@@ -21,11 +21,12 @@ import {
   type WorkspaceRenderState,
   projectIsRemote,
   checkoutNodes,
+  computerNodeId,
   legacyMachineKey,
   projectGroupNodeId,
   projectGroupRowKey,
+  workspaceNode,
 } from './sidebarItem.ts';
-import { divergenceNote, divergenceSummary, sharedBranches } from './checkoutDivergence.ts';
 import {
   ALL_LOCATIONS,
   type CheckoutHealth,
@@ -35,13 +36,13 @@ import {
   type ProjectGroup,
   type ProjectIdentity,
   type SidebarLocationFilter,
-  branchTitle,
+  compareLocations,
+  filterIncludes,
   filteredGroups,
   groupPrimary,
   groupProjects,
   isReachable,
   localLocation,
-  locationBadge,
   machineLocation,
   resolvedLocationFilter,
   unreachableReason,
@@ -222,68 +223,18 @@ export function sidebarProjectGroups(
   return groupProjects(projectCheckouts(projects, machines, localHealth), order);
 }
 
-/** Where a checkout row lives, as one key per computer. */
-function locationKey(location: CheckoutLocation | null | undefined): string {
-  return location?.machineId?.toLowerCase() ?? 'local';
-}
-
-/** The branch a checkout row is on: a main checkout's current branch, or a worktree's. */
-function rowBranch(node: SidebarNode): string | null {
-  if (node.kind === 'project') return node.project.identity?.currentBranch ?? null;
-  if (node.kind === 'worktree') return node.worktree.branch;
-  return null;
-}
-
-/** Every main checkout and worktree row, nested ones included. */
-function checkoutRows(nodes: readonly SidebarNode[]): SidebarNode[] {
-  return nodes.flatMap((node) =>
-    node.kind === 'project' || node.kind === 'worktree'
-      ? [node, ...checkoutRows(node.children)]
-      : [],
-  );
-}
-
-/** The branches checked out on more than one computer among `rows` (MESH-ONE). */
-export function branchesOnSeveralComputers(rows: readonly SidebarNode[]): Set<string> {
-  const computers = new Map<string, Set<string>>();
-  for (const row of checkoutRows(rows)) {
-    const branch = rowBranch(row);
-    if (branch === null) continue;
-    const seen = computers.get(branch) ?? new Set<string>();
-    seen.add(locationKey(row.location));
-    computers.set(branch, seen);
-  }
-  return new Set([...computers].flatMap(([branch, seen]) => (seen.size > 1 ? [branch] : [])));
-}
-
-/** `nodes` with the rows on one of `branches` marked to show their computer's name. */
-function markingLocations(
-  nodes: readonly SidebarNode[],
-  branches: ReadonlySet<string>,
-): SidebarNode[] {
-  return nodes.map((node) => {
-    if (node.kind !== 'project' && node.kind !== 'worktree') return node;
-    const branch = rowBranch(node);
-    const children = markingLocations(node.children, branches);
-    return branch !== null && branches.has(branch)
-      ? { ...node, children, showsLocation: true }
-      : { ...node, children };
-  });
-}
-
 /**
- * A project row: its main checkouts (Local first, then by computer name), then each checkout's
- * worktrees in the same location order, so the same branch at two locations is two rows with Local
- * first (D-H19). Only those rows name their computer (MESH-ONE).
+ * A project row (MESH-FOUNDATION): the sessions in its main checkouts, then each checkout's
+ * worktrees, both in location order (Local first, then by computer name), each naming its
+ * computer. The project row is the main checkout: there is no row for it.
  */
 export function projectGroupNode(
   group: ProjectGroup,
   workspacesByProject: WorkspacesByProject,
   now = Date.now(),
 ): SidebarNode {
-  const mains: SidebarNode[] = [];
+  const sessions: SidebarNode[] = [];
   const worktrees: SidebarNode[] = [];
-  const shared = sharedBranches(group.checkouts.map((checkout) => checkout.project.identity));
   for (const checkout of group.checkouts) {
     const rows = checkoutNodes(
       checkout.project,
@@ -291,21 +242,15 @@ export function projectGroupNode(
       checkout.location,
       now,
     );
-    const branch = checkout.project.identity?.currentBranch ?? null;
-    mains.push(
-      branch !== null && shared.has(branch) && rows.main.kind === 'project'
-        ? { ...rows.main, sharesBranch: true }
-        : rows.main,
-    );
+    sessions.push(...rows.sessions);
     worktrees.push(...rows.worktrees);
   }
-  const children = [...mains, ...worktrees];
   return {
     kind: 'projectGroup',
     group,
     id: projectGroupNodeId(group.id),
     rowKey: projectGroupRowKey(group.id),
-    children: markingLocations(children, branchesOnSeveralComputers(children)),
+    children: [...sessions, ...worktrees],
     // The machine-first tree's project row for each checkout: closing it closed the project.
     legacyRowKeys: group.checkouts.map((checkout) =>
       rowKey('project', checkout.project.projectId, legacyMachineKey(checkout.location)),
@@ -314,10 +259,38 @@ export function projectGroupNode(
 }
 
 /**
- * The project-first tree (D-H18, D-H19): one row per project, holding one row per checkout — each
- * main checkout by its branch, each worktree by its branch. Machines are not a level of the tree,
- * and the tree has no Computers section: a computer's Home is opened from Settings › Devices
- * (MESH-ONE).
+ * A computer's row (MESH-FOUNDATION): its name, holding the sessions running at its root (its
+ * `home`, the root workspace; null until its daemon reports one).
+ */
+export function computerNode(
+  machine: MachineSnapshot,
+  workspacesByProject: WorkspacesByProject,
+  now = Date.now(),
+): SidebarNode {
+  const location = machineLocation(machine);
+  const key = rowKey('computer', machine.isLocal === true ? 'local' : machine.id.toLowerCase());
+  const home = machine.home ?? null;
+  const sessions =
+    home === null
+      ? []
+      : (workspacesByProject[home.projectId] ?? [])
+          .filter((workspace) => !isPointGuard(workspace))
+          .map((workspace) => workspaceNode(workspace, key, home, now, location));
+  return {
+    kind: 'computer',
+    home,
+    location,
+    canStart: home !== null && isReachable(location),
+    id: computerNodeId(location.machineId),
+    rowKey: key,
+    children: sessions,
+  };
+}
+
+/**
+ * The tree (MESH-FOUNDATION): each computer by its name, this one first, holding the sessions at
+ * its root; then one row per project, holding the sessions in its main checkouts and its worktrees,
+ * each naming its computer.
  */
 export function buildSidebarTree(
   projects: readonly ProjectSnapshot[],
@@ -329,7 +302,12 @@ export function buildSidebarTree(
 ): SidebarNode[] {
   const allGroups = sidebarProjectGroups(projects, machines, order);
   const remoteIds = machines.filter((machine) => machine.isLocal !== true).map((m) => m.id);
-  const shown = filteredGroups(allGroups, resolvedLocationFilter(filter, remoteIds));
+  const resolved = resolvedLocationFilter(filter, remoteIds);
+  const shown = filteredGroups(allGroups, resolved);
+  const computers = [...machines]
+    .sort((a, b) => compareLocations(machineLocation(a), machineLocation(b)))
+    .filter((machine) => filterIncludes(resolved, machineLocation(machine)))
+    .map((machine) => computerNode(machine, workspacesByProject, now));
   const nodes = shown.map((group) => projectGroupNode(group, workspacesByProject, now));
   if (allGroups.length === 0) {
     nodes.push({
@@ -339,51 +317,7 @@ export function buildSidebarTree(
       children: [],
     });
   }
-  const home = homeGroupNode(machines, workspacesByProject, now);
-  if (home !== null) nodes.push(home);
-  return nodes;
-}
-
-/**
- * The Home group (MESH-ONE): every computer's running Home sessions, this computer's first, as
- * ordinary agent and terminal rows. Shown while any is running, and while this computer has its
- * Home, whose + starts one there. Sessions name their computer when two computers run some.
- */
-export function homeGroupNode(
-  machines: readonly MachineSnapshot[],
-  workspacesByProject: WorkspacesByProject,
-  now = Date.now(),
-): SidebarNode | null {
-  const key = rowKey('home', 'all');
-  const ordered = [
-    ...machines.filter((machine) => machine.isLocal === true),
-    ...machines.filter((machine) => machine.isLocal !== true),
-  ];
-  const homes: ProjectSnapshot[] = [];
-  const sessions: SidebarNode[][] = [];
-  for (const machine of ordered) {
-    const home = machine.home;
-    if (home == null) continue;
-    homes.push(home);
-    const rows = checkoutNodes(
-      home,
-      workspacesByProject[home.projectId] ?? [],
-      machineLocation(machine),
-      now,
-    ).main.children.map((child) => ({ ...child, rowKey: rowKey('workspace', child.id, key) }));
-    if (rows.length > 0) sessions.push(rows);
-  }
-  const canStart = machines.some((machine) => machine.isLocal === true && machine.home != null);
-  if (sessions.length === 0 && !canStart) return null;
-  const namesComputer = sessions.length > 1;
-  return {
-    kind: 'homeGroup',
-    homes,
-    canStart,
-    id: 'home-group',
-    rowKey: key,
-    children: sessions.flat().map((row) => (namesComputer ? { ...row, showsLocation: true } : row)),
-  };
+  return [...computers, ...nodes];
 }
 
 /** Where a dropped project lands: the project ID it then sits before (null: the end). */
@@ -404,10 +338,15 @@ export function projectDrop(
   roots: readonly SidebarNode[],
 ): ProjectDrop | null {
   if (parent !== null) return null;
-  const end = roots.findIndex((node) => node.kind !== 'projectGroup');
-  const groups = (end === -1 ? roots : roots.slice(0, end)).flatMap((node) =>
+  // The computer rows sit above the projects.
+  const computers = roots.findIndex((node) => node.kind !== 'computer');
+  const offset = computers === -1 ? roots.length : computers;
+  const rest = roots.slice(offset);
+  const end = rest.findIndex((node) => node.kind !== 'projectGroup');
+  const groups = (end === -1 ? rest : rest.slice(0, end)).flatMap((node) =>
     node.kind === 'projectGroup' ? [node.group] : [],
   );
+  childIndex -= offset;
   const from = groups.findIndex((group) => group.id === groupId);
   if (childIndex < 0 || childIndex > groups.length || from === -1) return null;
   // `childIndex` counts the dragged row, which leaves its old place first.
@@ -434,13 +373,14 @@ export function isSettled(nodes: readonly SidebarNode[]): boolean {
   return nodes.every((node) => {
     switch (node.kind) {
       case 'projectGroup':
-        return isSettled(node.children);
-      case 'project':
-        return node.project.hasLoadedWorktrees && isSettled(node.children);
+        return (
+          node.group.checkouts.every((checkout) => checkout.project.hasLoadedWorktrees) &&
+          isSettled(node.children)
+        );
+      case 'computer':
       case 'worktree':
       case 'workspace':
       case 'addProjectPrompt':
-      case 'homeGroup':
         return true;
     }
   });
@@ -512,11 +452,9 @@ export function allSidebarProjects(nodes: readonly SidebarNode[]): ProjectSnapsh
   return nodes.flatMap((node) => {
     switch (node.kind) {
       case 'projectGroup':
-        return allSidebarProjects(node.children);
-      case 'project':
-        return [node.project];
-      case 'homeGroup':
-        return [...node.homes];
+        return node.group.checkouts.map((checkout) => checkout.project);
+      case 'computer':
+        return node.home === null ? [] : [node.home];
       default:
         return [];
     }
@@ -546,14 +484,13 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
       const checkout = groupPrimary(node.group)?.projectId;
       return checkout === undefined ? null : { kind: 'projectGroup', id: node.group.id, checkout };
     }
-    case 'project':
-      return { kind: 'project', id: node.project.projectId };
+    case 'computer':
+      return { kind: 'environment', id: node.location.machineId ?? 'local' };
     case 'worktree':
       return { kind: 'worktree', id: node.worktree.id, projectId: node.projectId };
     case 'workspace':
       return { kind: 'workspace', id: node.workspace.id };
     case 'addProjectPrompt':
-    case 'homeGroup':
       return null;
   }
 }
@@ -561,10 +498,31 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
 /** The row id a selection addresses; null means no row should be selected. */
 export function targetId(selection: SidebarSelection | null): string | null {
   if (selection === null || selection.kind === 'nav') return null;
-  // A computer's Home has no row in the tree (MESH-ONE).
-  if (selection.kind === 'environment') return null;
+  if (selection.kind === 'environment') {
+    return computerNodeId(selection.id === 'local' ? null : selection.id);
+  }
   if (selection.kind === 'projectGroup') return projectGroupNodeId(selection.id);
+  // A checkout (`project`, `channel`) is its project's row: `selectionMatches` finds it.
   return selection.id;
+}
+
+/** Whether `node` is the row `selection` addresses. */
+export function selectionMatches(node: SidebarNode, selection: SidebarSelection): boolean {
+  if (
+    (selection.kind === 'project' || selection.kind === 'channel') &&
+    node.kind === 'projectGroup'
+  ) {
+    return node.group.checkouts.some((checkout) => checkout.project.projectId === selection.id);
+  }
+  if (targetId(selection) !== node.id) return false;
+  if (
+    selection.kind === 'worktree' &&
+    selection.projectId !== undefined &&
+    node.kind === 'worktree'
+  ) {
+    return node.projectId === selection.projectId;
+  }
+  return true;
 }
 
 // MARK: - Active project routing (AppState.updateActiveProject)
@@ -649,6 +607,7 @@ export function initializeActiveProjectIfNeeded(
 // MARK: - Row presentation
 
 export type SidebarGlyph =
+  | 'computer'
   | 'project'
   | 'worktree'
   | 'working'
@@ -670,8 +629,8 @@ type SidebarNote = {
 type SidebarCount = { readonly label: 'panes' | 'tabs'; readonly value: number };
 
 /**
- * A checkout's trailing location badge: `Local`, or the computer's name (D-H12). Shown only on a
- * row whose branch is also checked out on another computer (MESH-ONE).
+ * A row's trailing computer badge: its computer's name (MESH-FOUNDATION). Every row under a
+ * project names its computer; the project row itself, universal, names none.
  */
 export type SidebarBadge = {
   /** Every computer is a desktop or server today; providers (Sprite) bring a cloud icon. */
@@ -792,17 +751,56 @@ export function workspacePresentation(state: WorkspaceRenderState): SidebarRowPr
   });
 }
 
-function presentProjectGroup(
-  group: ProjectGroup,
-  hasChildren: boolean,
-  isExpanded: boolean,
-): SidebarRowPresentation {
+/** What a checkout's state adds to its project's row: a quiet note, or a warning. */
+type CheckoutIssue =
+  | { readonly kind: 'note'; readonly text: string; readonly tooltip: string }
+  | { readonly kind: 'warning'; readonly text: string; readonly tooltip: string };
+
+/** Why `project` (a checkout) needs saying on its project's row; null when nothing does. */
+export function checkoutIssue(project: ProjectSnapshot): CheckoutIssue | null {
+  if (project.isUnavailable) {
+    return {
+      kind: 'note',
+      text: 'Unavailable',
+      tooltip: "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back.",
+    };
+  }
+  if (project.worktreeMigrationRequired === true) {
+    const text = 'Worktree migration required';
+    return {
+      kind: 'warning',
+      text,
+      tooltip: text + '. Select this project for upgrade instructions.',
+    };
+  }
+  const layoutError = projectIsRemote(project) ? project.layoutError : null;
+  if (layoutError !== null) {
+    return {
+      kind: 'warning',
+      text: 'Layout error',
+      tooltip: layoutError + ' Retrying; choose Retry Layout to try now.',
+    };
+  }
+  const identityError = project.identity?.gitIdentityError ?? null;
+  if (identityError !== null) {
+    return {
+      kind: 'note',
+      text: 'Git identity unavailable',
+      tooltip: project.projectRoot + '\n' + identityError,
+    };
+  }
+  return null;
+}
+
+function joinedTooltip(tooltip: string | undefined, line: string): string {
+  return tooltip === undefined ? line : tooltip + '\n' + line;
+}
+
+function presentProjectGroup(group: ProjectGroup, hasChildren: boolean): SidebarRowPresentation {
   const unreadCount = group.checkouts.reduce(
     (sum, checkout) => sum + checkout.project.channelUnread,
     0,
   );
-  // Closed, the project row stands in for its checkouts' channel badges; open, each shows its own.
-  const badgeCount = isExpanded ? 0 : unreadCount;
   const prominent = projectIsProminent(hasChildren, unreadCount);
   // A repository with no identifying remote (D-H16); its menu offers Publish… (MESH-PROJ.3).
   const noRemote =
@@ -811,8 +809,9 @@ function presentProjectGroup(
   const count = group.checkouts.length;
   // "No remote" only when a daemon reported the identity; an older one reports none.
   const tooltip = group.remoteKey ?? (noRemote ? 'No remote' : null);
-  const row = rowPresentation(group.name, 'project', {
-    unreadCount: badgeCount,
+  let row = rowPresentation(group.name, 'project', {
+    // The project row is its main checkouts: their channels' unread messages, open or closed.
+    unreadCount,
     nameSize: 13,
     nameIsMedium: prominent,
     notes: noRemote ? [{ text: 'No remote', tone: 'quiet' }] : [],
@@ -821,91 +820,60 @@ function presentProjectGroup(
       group.name +
       ', project' +
       (noRemote ? ', no remote' : '') +
-      (count > 1 ? `, ${String(count)} checkouts` : '') +
+      (count > 1 ? `, on ${String(count)} computers` : '') +
       (unreadCount > 0 ? `, ${String(unreadCount)} unread channel messages` : ''),
   });
   // No checkout can be reached: the project is greyed like its rows, and says why.
   const reachable = group.checkouts.some((checkout) => isReachable(checkout.location));
-  return reachable ? row : withHealth(row, group.checkouts[0]?.location ?? null);
+  if (!reachable) return withHealth(row, group.checkouts[0]?.location ?? null);
+  // What a checkout's own row used to say, now that the project row is its main checkout.
+  for (const { project, location } of group.checkouts) {
+    const reason = unreachableReason(location);
+    if (reason !== null) {
+      // Its computer's row and its own greyed rows show it; the project row says why on hover.
+      row = {
+        ...row,
+        tooltip: joinedTooltip(row.tooltip, reason),
+        accessibilityLabel: row.accessibilityLabel + ', ' + reason,
+      };
+      continue;
+    }
+    const issue = checkoutIssue(project);
+    if (issue === null) continue;
+    const on = count > 1 ? ' on ' + location.name : '';
+    row = {
+      ...row,
+      ...(issue.kind === 'note'
+        ? { notes: [...row.notes, { text: issue.text + on, tone: 'quiet' as const }] }
+        : { warning: row.warning ?? issue.text + on }),
+      tooltip: joinedTooltip(row.tooltip, issue.tooltip),
+      accessibilityLabel: row.accessibilityLabel + ', ' + issue.text.toLowerCase() + on,
+    };
+  }
+  return row;
 }
 
-function presentProject(
-  project: ProjectSnapshot,
-  badge: CheckoutLocation | null,
-  sharesBranch = false,
-): SidebarRowPresentation {
-  const title = branchTitle(project.identity) ?? projectName(project);
-  const unreadCount = project.channelUnread;
-  const layoutError = projectIsRemote(project) ? project.layoutError : null;
-  const migration = 'Worktree migration required';
-  const unread = unreadCount > 0 ? `, ${String(unreadCount)} unread channel messages` : '';
-  const details = project.isUnavailable
-    ? 'unavailable'
-    : project.worktreeMigrationRequired === true
-      ? migration
-      : layoutError;
-  const identityError = project.identity?.gitIdentityError ?? null;
-  const rootTooltip =
-    project.projectRoot +
-    (identityError === null ? '' : '\nGit identity unavailable: ' + identityError);
-  const status = project.isUnavailable
-    ? {
-        notes: [{ text: 'Unavailable', tone: 'quiet' }] as const,
-        tooltip:
-          "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back.",
-      }
-    : project.worktreeMigrationRequired === true
-      ? {
-          warning: migration,
-          tooltip: migration + '. Select this project for upgrade instructions.',
-        }
-      : layoutError === null
-        ? { tooltip: rootTooltip }
-        : {
-            warning: 'Layout error',
-            tooltip: layoutError + ' Retrying; choose Retry Layout to try now.',
-          };
-  const row = rowPresentation(title, 'worktree', {
-    unreadCount,
-    accessibilityLabel: title + (details === null ? '' : ', ' + details) + unread,
-    ...(badge === null ? {} : { badge: locationBadgeOf(badge) }),
-    ...status,
-  });
-  // Ahead/behind its upstream (C16): shown when either is non-zero, and always when the same
-  // branch is checked out at another location of the project.
-  const upstream = project.identity?.upstream;
-  const note = divergenceNote(upstream, sharesBranch);
-  if (upstream === undefined || note === null) return row;
-  const summary = divergenceSummary(upstream);
-  return {
-    ...row,
-    notes: [...row.notes, { text: note, tone: 'quiet' }],
-    tooltip: (row.tooltip === undefined ? '' : row.tooltip + '\n') + summary,
-    accessibilityLabel: title + (details === null ? '' : ', ' + details) + ', ' + summary + unread,
-  };
-}
-
-/** The badge of a row that names its computer. */
+/** The badge of a row that names its computer: the computer's name. */
 function locationBadgeOf(location: CheckoutLocation): SidebarBadge {
-  return { symbol: 'desktopcomputer', text: locationBadge(location) };
+  return { symbol: 'desktopcomputer', text: location.name };
 }
 
-/** Where a checkout row says it lives: only when it shows its location (MESH-ONE). */
+/** Where a row says it lives: the rows under a project name their computer. */
 function shownLocation(node: SidebarNode): CheckoutLocation | null {
-  return node.showsLocation === true ? (node.location ?? null) : null;
+  return node.namesComputer === true ? (node.location ?? null) : null;
 }
 
 function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresentation {
   switch (node.kind) {
+    case 'computer':
+      return rowPresentation(node.location.name, 'computer', {
+        nameSize: 13,
+        nameIsMedium: projectIsProminent(node.children.length > 0, 0),
+        ...(node.home === null ? {} : { tooltip: node.home.projectRoot }),
+        accessibilityLabel: node.location.name + ', computer',
+      });
     case 'projectGroup':
-      // Every project holds its main checkouts; it is prominent once anything else is in it.
-      return presentProjectGroup(
-        node.group,
-        node.children.some((child) => child.kind !== 'project' || child.children.length > 0),
-        isExpanded,
-      );
-    case 'project':
-      return presentProject(node.project, shownLocation(node), node.sharesBranch === true);
+      return presentProjectGroup(node.group, node.children.length > 0);
     case 'worktree': {
       const { branch, agents } = node.worktree;
       const count = !isExpanded ? agents.length : 0;
@@ -925,23 +893,9 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
       });
     case 'workspace': {
       const row = workspacePresentation(node.workspaceState);
-      // A Home session names its computer while two computers run some (MESH-ONE).
       const location = shownLocation(node);
-      return location === null
-        ? row
-        : {
-            ...row,
-            badge: locationBadgeOf(location),
-            accessibilityLabel: row.accessibilityLabel + ', ' + location.name,
-          };
+      return location === null ? row : { ...row, badge: locationBadgeOf(location) };
     }
-    case 'homeGroup':
-      // Drawn as a project row (MESH-ONE).
-      return rowPresentation('Home', 'project', {
-        nameSize: 13,
-        nameIsMedium: projectIsProminent(node.children.length > 0, 0),
-        accessibilityLabel: 'Home',
-      });
   }
 }
 

@@ -258,15 +258,6 @@ struct ProjectGroup {
         remoteKey == nil && checkouts.contains { $0.project.identity?.projectId != nil }
     }
 
-    /// The checkout Publish… acts on from the project row: a no-remote project is one
-    /// checkout (its `l-` ID names that one repository), so it is that checkout.
-    var publishableCheckout: ProjectCheckout? {
-        guard hasNoRemote, checkouts.count == 1, let checkout = checkouts.first,
-            checkout.project.identity?.isUnpublished == true
-        else { return nil }
-        return checkout
-    }
-
     /// The URL Open at <computer>… clones (MESH-PROJ.4): the identifying remote's URL, as any
     /// checkout's daemon reported it (credentials already stripped). Nil for a project with no
     /// remote, or from a daemon that reports no identity: there is nothing to clone.
@@ -283,21 +274,6 @@ struct ProjectGroup {
         let held = Set(checkouts.map(\.location.machineId))
         return computers.filter { $0.isReachable && !held.contains($0.machineId) }
             .sorted(by: CheckoutLocation.precedes)
-    }
-
-    /// The branches checked out on two or more computers, main checkouts and worktrees alike:
-    /// only their rows name the computer, so the two can be told apart (MESH-ONE). Mirrors the
-    /// phone's `PhoneProjectGroup.branchesOnSeveralComputers`.
-    var branchesOnSeveralComputers: Set<String> {
-        var computers: [String: Set<UUID?>] = [:]
-        for checkout in checkouts {
-            let branches = [checkout.project.identity?.currentBranch].compactMap { $0 }
-                + checkout.project.worktrees.map(\.branch)
-            for branch in branches where !branch.isEmpty {
-                computers[branch, default: []].insert(checkout.location.machineId)
-            }
-        }
-        return Set(computers.filter { $0.value.count > 1 }.keys)
     }
 
     /// The keys this project's rows and order were saved under before projects had IDs.

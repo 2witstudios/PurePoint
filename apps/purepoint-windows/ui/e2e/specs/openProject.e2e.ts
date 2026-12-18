@@ -59,11 +59,11 @@ describe('Open Project', () => {
   });
 
   it('given Cancel, should open nothing', async () => {
-    const before = await $$('[data-kind="project"]').length;
+    const before = await $$('[data-kind="projectGroup"]').length;
     await queuePick(null);
     await $('button[aria-label="Open"]').click();
     await browser.waitUntil(async () => (await remainingPicks()) === 0, { timeout: 10_000 });
-    expect(await $$('[data-kind="project"]').length).toBe(before);
+    expect(await $$('[data-kind="projectGroup"]').length).toBe(before);
   });
 
   it("given the home folder, should show the daemon's refusal in a dismissible toast", async () => {

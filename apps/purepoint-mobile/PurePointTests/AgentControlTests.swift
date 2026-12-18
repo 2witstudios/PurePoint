@@ -787,7 +787,7 @@ final class PhoneWorktreeLocationTests: XCTestCase {
 
 // MARK: - MESH-DIVERGE: ahead/behind per checkout (C16)
 
-final class PhoneUpstreamBadgeTests: XCTestCase {
+final class PhoneUpstreamDecodingTests: XCTestCase {
     private func group(_ specs: [(id: String, branch: String?, upstream: String?)]) throws -> PhoneProjectGroup {
         let machines = try specs.map { spec -> AgentMachine in
             var fields = [#""projectId":"p-abcdefghijklmnop""#, #""remoteKey":"github.com/o/repo""#]
@@ -798,47 +798,12 @@ final class PhoneUpstreamBadgeTests: XCTestCase {
         }
         return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
     }
-    private let upToDate = #"{"upstreamRef":"origin/main","ahead":0,"behind":0,"fetchedAtMs":1765300000000}"#
-    private let diverged = #"{"upstreamRef":"origin/main","ahead":2,"behind":5,"fetchedAtMs":1765300000000}"#
-
-    func testGivenADivergedCheckoutShouldShowAheadAndBehind() throws {
-        let g = try group([("a", "main", diverged)])
-        XCTAssertEqual(g.upstreamNote(for: g.checkouts[0])?.note, "↑2 ↓5")
-        XCTAssertEqual(PhoneUpstreamStatus(upstreamRef: "origin/x", ahead: 3, behind: 0).note(showsUpToDate: false), "↑3 ↓0")
-    }
-
-    func testGivenALoneUpToDateCheckoutShouldShowNothing() throws {
-        let g = try group([("a", "main", upToDate), ("b", "pu/other", upToDate)])
-        XCTAssertNil(g.upstreamNote(for: g.checkouts[0]))
-        XCTAssertNil(g.upstreamNote(for: g.checkouts[1]))
-    }
-
-    func testGivenTheSameBranchAtTwoLocationsShouldAlwaysShowEachState() throws {
-        let g = try group([("a", "main", upToDate), ("b", "main", diverged)])
-        XCTAssertEqual(g.upstreamNote(for: g.checkouts[0])?.note, "Up to date")
-        XCTAssertEqual(g.upstreamNote(for: g.checkouts[1])?.note, "↑2 ↓5")
-    }
-
-    func testGivenNoUpstreamOrAnOldDaemonShouldShowNothing() throws {
-        let g = try group([("a", "main", nil), ("b", "main", nil)])
-        XCTAssertNil(g.upstreamNote(for: g.checkouts[0]))
-        XCTAssertEqual(g.sharedBranches, ["main"])
-        let detached = try group([("a", nil, upToDate), ("b", nil, upToDate)])
-        XCTAssertTrue(detached.sharedBranches.isEmpty)
-    }
 
     func testGivenAMalformedUpstreamShouldDropOnlyItAndKeepTheIdentity() throws {
         let g = try group([("a", "main", #"{"upstreamRef":"origin/main","ahead":"two"}"#)])
         XCTAssertNil(g.checkouts[0].project.identity?.upstream)
         XCTAssertEqual(g.checkouts[0].project.identity?.currentBranch, "main")
         XCTAssertEqual(g.id, "p-abcdefghijklmnop")
-    }
-
-    func testGivenTheAccessibilityLabelShouldNameTheUpstreamAndHowFreshItIs() throws {
-        let status = PhoneUpstreamStatus(upstreamRef: "origin/main", ahead: 2, behind: 5, fetchedAtMs: 1_765_300_000_000)
-        XCTAssertEqual(status.summary(formatDate: { _ in "Dec 9" }), "2 ahead, 5 behind origin/main, as of Dec 9")
-        XCTAssertEqual(PhoneUpstreamStatus(upstreamRef: "origin/main", ahead: 0, behind: 0).summary(),
-                       "Up to date with origin/main, not fetched yet")
     }
 }
 
@@ -948,7 +913,7 @@ final class PhoneProjectGroupingFixtureTests: XCTestCase {
     }
 }
 
-/// C16 (Rev 2.3.1): the shared fixture's `upstream` table, as the iPhone decodes and words it.
+/// C16 (Rev 2.3.1): the shared fixture's `upstream` table, as the iPhone decodes it.
 /// Each wire value reaches the decoder in camelCase as is (not filtered by the bridge first), so
 /// the phone's own decoder must reject what the desktops reject.
 final class PhoneUpstreamFixtureTests: XCTestCase {
@@ -981,37 +946,23 @@ final class PhoneUpstreamFixtureTests: XCTestCase {
         return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
     }
 
-    func testGivenTheSharedUpstreamCasesShouldDecodeAndWordThemLikeEveryClient() throws {
+    func testGivenTheSharedUpstreamCasesShouldDecodeThemLikeEveryClient() throws {
         try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
                           "the shared fixture is only readable from the source tree (simulator)")
         let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
         let cases = try XCTUnwrap(fixture["upstream"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
-        let fixedDate: (Date) -> String = { String(Int64(($0.timeIntervalSince1970 * 1000).rounded())) }
         for upstreamCase in cases {
             let name = upstreamCase["name"] as? String ?? "?"
-            let branch = upstreamCase["branch"] as? String
-            let others = (upstreamCase["otherBranches"] as? [Any] ?? []).map { $0 as? String }
-            let g = try group(branch: branch, upstream: upstreamCase["wire"], others: others)
+            let g = try group(branch: "main", upstream: upstreamCase["wire"], others: [])
             let checkout = try XCTUnwrap(g.checkouts.first { $0.machine.id == "a" }, name)
             let status = checkout.project.identity?.upstream
-            let sharesBranch = branch.map { g.sharedBranches.contains($0) } ?? false
             let decoded: Any = status.map { s -> [String: Any] in
                 ["upstreamRef": s.upstreamRef, "ahead": s.ahead, "behind": s.behind,
                  "fetchedAtMs": s.fetchedAtMs.map { $0 as Any } ?? NSNull(), "gone": s.gone]
             } ?? NSNull()
-            let actual: [String: Any] = [
-                "decoded": decoded,
-                "sharesBranch": sharesBranch,
-                "note": g.upstreamNote(for: checkout)?.note ?? NSNull() as Any,
-                "summary": status.map { $0.summary(formatDate: fixedDate) } ?? NSNull() as Any,
-            ]
-            let expected: [String: Any] = [
-                "decoded": upstreamCase["decoded"] ?? NSNull(),
-                "sharesBranch": upstreamCase["sharesBranch"] ?? false,
-                "note": upstreamCase["note"] ?? NSNull(),
-                "summary": upstreamCase["summary"] ?? NSNull(),
-            ]
+            let actual: [String: Any] = ["decoded": decoded]
+            let expected: [String: Any] = ["decoded": upstreamCase["decoded"] ?? NSNull()]
             XCTAssertEqual(NSDictionary(dictionary: actual), NSDictionary(dictionary: expected), name)
         }
     }

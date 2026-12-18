@@ -58,29 +58,33 @@ struct SidebarMenuModelTests {
 
     // MARK: - Menus
 
-    @Test func givenEachRowTypeShouldOfferTheMacContextMenu() {
+    @Test func givenEachRowTypeShouldOfferTheMacContextMenu() throws {
         let project = makeProject(root: "/tmp/menus", worktreeCount: 1)
         let single = Workspace.adopting(agentId: "agent-0", container: .worktree("wt-0"))
         let machine = MachineState(machine: Machine(name: "m", sshHost: "m"), appState: nil, registry: nil)
+        machine.setStateForTesting(.connected(.running))
         let nodes = SidebarTree.build(
             projects: [project], machines: [machine], workspacesByProject: [project.projectId: [single]])
 
-        // A lone project has nowhere to move; its checkout row holds the checkout's actions.
-        #expect(SidebarMenus.contextMenu(for: nodes[0]).isEmpty)
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0])) == ["Kill All Agents (1)", "-"] + remoteProjectActions)
+        // The project row is its main checkout: it holds the checkout's actions, and a lone
+        // project has nowhere to move.
+        let group = try #require(nodes.projectRows.first)
+        #expect(titles(SidebarMenus.contextMenu(for: group)) == ["Kill All Agents (1)", "-"] + remoteProjectActions)
+        #expect(SidebarMenus.contextMenu(for: group).contains(
+            .action("Kill All Agents (1)", .killAllProjectAgents(checkout: project.projectId))))
         #expect(
-            titles(SidebarMenus.contextMenu(for: nodes[0].children[1]))
+            titles(SidebarMenus.contextMenu(for: group.children[0]))
                 == ["Kill All Agents (1)", "-", "Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[1].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
-        // No Computers section: a computer's own actions live in Settings › Devices (MESH-ONE).
-        #expect(nodes.count == 1)
+        #expect(titles(SidebarMenus.contextMenu(for: group.children[0].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
+        // A connected computer's row has no menu: its own actions live in Settings › Devices.
+        #expect(SidebarMenus.contextMenu(for: try #require(nodes.computerRows.first)).isEmpty)
     }
 
     @Test func givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions() {
         let project = makeProject(root: "/tmp/dead", worktreeCount: 1, status: .broken)
         let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:])
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0])) == remoteProjectActions)
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[1])) == ["Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
+        #expect(titles(SidebarMenus.contextMenu(for: nodes[0])) == remoteProjectActions)
+        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0])) == ["Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
     }
 
     @Test func givenAnOfflineComputerShouldDisableItsCheckoutsDaemonActionsAndSayWhy() throws {
@@ -89,7 +93,7 @@ struct SidebarMenuModelTests {
         machine.replaceProjectsForTesting([project])
         machine.setStateForTesting(.offline("Connection refused"))
         let nodes = SidebarTree.build(projects: [], machines: [machine], workspacesByProject: [:])
-        let worktree = try #require(nodes.first?.children.last)
+        let worktree = try #require(nodes.projectRows.first?.children.last)
 
         let entries = SidebarMenus.contextMenu(for: worktree)
         #expect(entries.first == .action("studio is offline: Connection refused", .showConnectionLog, isEnabled: false))
@@ -108,14 +112,16 @@ struct SidebarMenuModelTests {
                 .map { "\($0.groupId)<\($0.before ?? "end")" }
         }
 
-        // Dropping before the first row moves to the top; past the last project moves to the end.
-        #expect(drop(c.groupKey, nil, 0) == "\(c.groupKey)<\(a.groupKey)")
-        #expect(drop(a.groupKey, nil, 3) == "\(a.groupKey)<end")
-        #expect(drop(a.groupKey, nil, 2) == "\(a.groupKey)<\(c.groupKey)")
-        // Its own place, past the end, or inside a project row: no move.
-        #expect(drop(a.groupKey, nil, 0) == nil)
+        // The computer row leads; dropping before the first project moves to the top, past the
+        // last moves to the end.
+        #expect(drop(c.groupKey, nil, 1) == "\(c.groupKey)<\(a.groupKey)")
+        #expect(drop(a.groupKey, nil, 4) == "\(a.groupKey)<end")
+        #expect(drop(a.groupKey, nil, 3) == "\(a.groupKey)<\(c.groupKey)")
+        // Among the computers, its own place, past the end, or inside a project row: no move.
+        #expect(drop(c.groupKey, nil, 0) == nil)
         #expect(drop(a.groupKey, nil, 1) == nil)
-        #expect(drop(a.groupKey, nil, 4) == nil)
+        #expect(drop(a.groupKey, nil, 2) == nil)
+        #expect(drop(a.groupKey, nil, 5) == nil)
         #expect(drop(a.groupKey, roots[1], 0) == nil)
     }
 

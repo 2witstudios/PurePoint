@@ -8,19 +8,24 @@ import Foundation
 extension SidebarOutlineViewController {
     func showCommandPalette(for node: SidebarNode) {
         switch node.kind {
-        case .project(let project):
+        case .projectGroup(let group):
+            // The project row is its main checkout: the palette starts at the first reachable
+            // one, and its Location offers the others.
+            guard let project = group.primary else { return }
             onShowCommandPalette?(project, nil, true)
         case .worktree, .workspace:
             guard let project = owningProject(for: node) else { return }
             onShowCommandPalette?(project, SidebarTree.selection(for: node), false)
-        case .addProjectPrompt, .homeGroup:
-            // The launcher at this computer's Home, which starts a Home session; its Add
-            // Project… registers a folder here.
+        case .computer(_, let location):
+            // The launcher at that computer's root, which starts a session there; its Add
+            // Project… registers a folder there.
+            #if os(macOS)
+            onShowMachinePalette?(machine(location.machineId, for: node))
+            #endif
+        case .addProjectPrompt:
             #if os(macOS)
             onShowMachinePalette?(nil)
             #endif
-        case .projectGroup:
-            break
         }
     }
 
@@ -29,9 +34,7 @@ extension SidebarOutlineViewController {
         switch (action, node.kind) {
         case (.connectMachine, _), (.showConnectionLog, _):
             // From an unreachable computer's checkout, agent or terminal row.
-            guard let id = node.location?.machineId,
-                let machine = node.owner?.appState?.machines.first(where: { $0.machine.id == id })
-            else { return }
+            guard let machine = machine(node.location?.machineId, for: node) else { return }
             if action == .connectMachine { machine.connect() } else { showConnectionLog(machine) }
         case (.renameWorkspace, .workspace):
             beginRename(node)
@@ -47,26 +50,28 @@ extension SidebarOutlineViewController {
             showConfirmation(.deleteWorktree(worktree, localOnly: localOnly)) {
                 self.onDeleteWorktree?(project, worktree.id, localOnly)
             }
-        case (.killAllProjectAgents, .project(let project)):
+        case (.killAllProjectAgents(let id), _):
+            guard let project = findProject(byRoot: id) else { return }
             showConfirmation(.killAllProjectAgents(project)) {
                 self.onKillAllProjectAgents?(project)
             }
-        case (.retryLayout, .project(let project)):
-            project.retryRemoteLayout()
-        case (.hideProject, .project(let project)):
+        case (.retryLayout(let id), _):
+            findProject(byRoot: id)?.retryRemoteLayout()
+        case (.hideProject(let id), _):
+            guard let project = findProject(byRoot: id) else { return }
             showConfirmation(.hideProject(project)) {
                 self.onHideProject?(project)
             }
-        case (.removeProject, .project(let project)):
+        case (.removeProject(let id), _):
+            guard let project = findProject(byRoot: id) else { return }
             showConfirmation(.removeProject(project)) {
                 self.onRemoveProject?(project)
             }
-        case (.convertProject, .project(let project)):
+        case (.convertProject(let id), _):
+            guard let project = findProject(byRoot: id) else { return }
             convert(project)
-        case (.publishProject, .project(let project)):
-            project.appState?.beginPublish(project)
-        case (.publishProject, .projectGroup(let group)):
-            guard let project = group.publishableCheckout?.project else { return }
+        case (.publishProject(let id), _):
+            guard let project = findProject(byRoot: id) else { return }
             project.appState?.beginPublish(project)
         case (.openAt(let machineId), .projectGroup(let group)):
             group.checkouts.lazy.compactMap(\.project.appState).first?.beginOpenAt(group, machineId: machineId)
@@ -119,6 +124,13 @@ extension SidebarOutlineViewController {
     }
 
     // MARK: - Project Lookup
+
+    /// The computer `machineId` names (nil: this one) among the machines of `node`'s app.
+    func machine(_ machineId: UUID?, for node: SidebarNode) -> MachineState? {
+        guard let machineId else { return nil }
+        let appState = node.owner?.appState ?? allProjects.lazy.compactMap(\.appState).first
+        return appState?.machines.first { $0.machine.id == machineId }
+    }
 
     /// Local projects and every machine's projects, in sidebar order.
     var allProjects: [ProjectState] { SidebarTree.allProjects(in: projectNodes) }

@@ -122,19 +122,26 @@ describe('sidebar context menus', () => {
       return node;
     };
 
-    // The project row orders projects; its checkout carries the project's own actions.
+    // The project row is its main checkout: its own actions, then ordering among projects.
     const projectKey = projectRowKey(first);
     expect(openMenu(projectKey)).toEqual(modelTitles(find(projectKey), { projectGroupIds }));
-    expect(openMenu(projectKey)).toEqual(['Move Up (off)', 'Move Down']);
-    const checkout = checkoutKey(first);
-    expect(openMenu(checkout)).toEqual(modelTitles(find(checkout)));
-    expect(openMenu(checkout)).toEqual(['Kill All Agents (1)', '---', 'Remove Project…']);
+    expect(openMenu(projectKey)).toEqual([
+      'Kill All Agents (1)',
+      '---',
+      'Remove Project…',
+      '---',
+      'Move Up (off)',
+      'Move Down',
+    ]);
     const worktreeKey = worktreeRowKey(first, 'wt-0');
     expect(openMenu(worktreeKey)).toEqual(modelTitles(find(worktreeKey)));
     const workspaceKey = row(worktreeKey).nextElementSibling?.getAttribute('data-row-key') ?? '';
     expect(openMenu(workspaceKey)).toEqual(['Rename…', '---', 'Kill Agent']);
-    // No computer rows: the tree holds only projects (MESH-ONE).
-    expect(nodes.every((node) => node.kind === 'projectGroup')).toBe(true);
+    // The computer leads by name; connected, its menu has nothing to fix.
+    expect(nodes.map((node) => node.kind)).toEqual(['computer', 'projectGroup', 'projectGroup']);
+    const computer = nodes[0];
+    if (computer === undefined) throw new Error('computer');
+    expect(modelTitles(computer)).toEqual([]);
   });
 
   it('given a workspace row, should rename and kill from its menu', () => {
@@ -201,7 +208,7 @@ describe('sidebar context menus', () => {
     confirmDialog('Remove branch-0 locally and from GitHub?', 'Remove Locally and From GitHub');
     expect(callbacks.onDeleteWorktree).toHaveBeenCalledWith(first.projectId, 'wt-0', false);
 
-    openMenu(checkoutKey(first));
+    openMenu(projectRowKey(first));
     choose('Kill All Agents (1)');
     confirmDialog(`Kill All Agents in ${first.projectRoot.split('/').pop() ?? ''}?`, 'Kill All');
     expect(callbacks.onKillAllProjectAgents).toHaveBeenCalledWith(first.projectId);
@@ -215,7 +222,7 @@ describe('sidebar context menus', () => {
     choose('Move Up');
     expect(callbacks.onStepProjectGroup).toHaveBeenLastCalledWith(second.projectId, -1, shown);
 
-    openMenu(checkoutKey(first));
+    openMenu(projectRowKey(first));
     choose('Remove Project…');
     confirmDialog(`Remove ${first.projectRoot.split('/').pop() ?? ''}?`, 'Remove');
     expect(callbacks.onRemoveProject).toHaveBeenCalledWith(first.projectId);
@@ -234,7 +241,7 @@ describe('sidebar context menus', () => {
       onConvertWorktrees,
     });
 
-    openMenu(checkoutKey(project));
+    openMenu(projectRowKey(project));
     choose('Convert…');
     expect(onPreviewWorktreeMigration).toHaveBeenCalledWith(project.projectId);
     const dialog = await screen.findByRole('alertdialog', {
@@ -250,7 +257,7 @@ describe('sidebar context menus', () => {
 
     // Nothing to confirm (already current, or the preview failed): no dialog.
     onPreviewWorktreeMigration.mockResolvedValueOnce(null);
-    openMenu(checkoutKey(project));
+    openMenu(projectRowKey(project));
     choose('Convert…');
     await Promise.resolve();
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -262,7 +269,7 @@ describe('sidebar context menus', () => {
         projects={[{ ...project, worktreeMigrationRequired: false }]}
       />,
     );
-    expect(openMenu(checkoutKey(project))).not.toContain('Convert…');
+    expect(openMenu(projectRowKey(project))).not.toContain('Convert…');
   });
 
   it('given a remote project, should hide and retry; disconnected, connect its computer', () => {
@@ -291,7 +298,7 @@ describe('sidebar context menus', () => {
       },
       ...callbacks,
     });
-    const remoteKey = checkoutKey(remote);
+    const remoteKey = projectRowKey(remote);
 
     expect(openMenu(remoteKey)).toEqual([
       'Retry Layout',
@@ -313,7 +320,13 @@ describe('sidebar context menus', () => {
         {...callbacks}
       />,
     );
-    openMenu(remoteKey);
+    // Its project says why it can't act; the computer's own row connects it.
+    expect(openMenu(remoteKey)[0]).toBe('studio: Disconnected (off)');
+    fireEvent.pointerDown(document.body);
+    const computerKey =
+      screen.getAllByRole('treeitem').find((element) => element.dataset.kind === 'computer')
+        ?.dataset.rowKey ?? '';
+    openMenu(computerKey);
     choose('Connect studio');
     expect(callbacks.onConnectMachine).toHaveBeenCalledWith(machine.id);
   });
@@ -384,9 +397,11 @@ describe('project drag', () => {
     const remote = makeProject('/srv/x', { worktreeCount: 0 });
     const machine = makeMachine('m', { projects: [remote] });
     const roots = buildSidebarTree([a, b], [machine], {});
-    const [nodeA, nodeB, nodeRemote] = roots;
-    if (!nodeA || !nodeB || !nodeRemote) throw new Error('tree');
-    expect(roots).toHaveLength(3);
+    // The computer row leads; the projects follow.
+    const [computer, nodeA, nodeB, nodeRemote] = roots;
+    if (!computer || !nodeA || !nodeB || !nodeRemote) throw new Error('tree');
+    expect(roots).toHaveLength(4);
+    expect(computer.kind).toBe('computer');
     // A remote checkout is a project like any other: projects are not split by computer.
     expect(projectDropTarget(a.projectId, nodeB, 'after', roots)?.drop).toEqual({
       groupId: a.projectId,
@@ -397,7 +412,7 @@ describe('project drag', () => {
       before: a.projectId,
     });
     // A row inside a project stands for "before that project".
-    const worktree = nodeA.children[1];
+    const worktree = nodeA.children[0];
     if (!worktree) throw new Error('worktree');
     expect(projectDropTarget(b.projectId, worktree, 'after', roots)).toMatchObject({
       rowKey: nodeA.rowKey,
@@ -417,7 +432,10 @@ describe('project drag', () => {
     const project = { ...local('drag'), rootAgents: [makeAgent('root')] };
     renderOutline({ projects: [project] });
     expect(row(projectRowKey(project))).toHaveAttribute('draggable', 'true');
-    expect(row(checkoutKey(project))).not.toHaveAttribute('draggable');
-    expect(row(worktreeRowKey(project, 'wt-0'))).not.toHaveAttribute('draggable');
+    const others = screen
+      .getAllByRole('treeitem')
+      .filter((element) => element.dataset.rowKey !== projectRowKey(project));
+    expect(others.map((element) => element.dataset.kind)).toContain('worktree');
+    for (const element of others) expect(element).not.toHaveAttribute('draggable');
   });
 });

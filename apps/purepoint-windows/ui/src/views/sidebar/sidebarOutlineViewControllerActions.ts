@@ -47,7 +47,13 @@ export function findProject(
 ): ProjectSnapshot | null {
   let found: ProjectSnapshot | null = null;
   walk(nodes, (node) => {
-    if (node.kind === 'project' && node.project.projectId === projectId) found = node.project;
+    if (node.kind === 'projectGroup') {
+      found =
+        node.group.checkouts.find((checkout) => checkout.project.projectId === projectId)
+          ?.project ?? null;
+    } else if (node.kind === 'computer' && node.home?.projectId === projectId) {
+      found = node.home;
+    }
     return found !== null;
   });
   return found;
@@ -94,11 +100,15 @@ export function destructiveAction(node: SidebarNode): SidebarMenuAction | null {
         worktreeId: node.worktree.id,
         localOnly: true,
       };
-    case 'project':
-      return { kind: 'removeProject', projectId: node.project.projectId };
-    case 'projectGroup':
+    case 'projectGroup': {
+      // Delete removes the project's checkout; with checkouts on several computers, which one is
+      // the menu's to say.
+      const [only, ...others] = node.group.checkouts;
+      if (only === undefined || others.length > 0) return null;
+      return { kind: 'removeProject', projectId: only.project.projectId };
+    }
+    case 'computer':
     case 'addProjectPrompt':
-    case 'homeGroup':
       return null;
   }
 }

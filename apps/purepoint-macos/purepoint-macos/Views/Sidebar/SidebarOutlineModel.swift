@@ -178,11 +178,10 @@ extension SidebarRenderState {
 
 @MainActor
 enum SidebarTree {
-    /// The project-first tree (D-H18, D-H19): one row per project, holding one row per
-    /// checkout — each main checkout by its branch, each worktree by its branch — narrowed by
-    /// the location filter, then the Home group. Machines are not a level of the tree, and a
-    /// row names its computer only where the same branch is checked out on two computers
-    /// (MESH-ONE).
+    /// The tree (MESH-FOUNDATION): each computer by its name, this one first, holding the
+    /// sessions running at its root; then one row per project, narrowed by the location filter,
+    /// holding the sessions in each of its main checkouts and each checkout's worktrees, every
+    /// one naming its computer.
     static func build(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
         localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
@@ -196,50 +195,48 @@ enum SidebarTree {
                 return machine.projects.map { ProjectCheckout(project: $0, location: location) }
             }
         let allGroups = ProjectGrouping.groups(checkouts, order: order)
-        let shown = ProjectGrouping.filtered(allGroups, by: filter.resolved(machineIds: machines.map(\.machine.id)))
-        // A branch is named by its computer whether or not the filter shows its twin.
-        let named = Dictionary(uniqueKeysWithValues: allGroups.map { ($0.id, $0.branchesOnSeveralComputers) })
+        let resolved = filter.resolved(machineIds: machines.map(\.machine.id))
+        let shown = ProjectGrouping.filtered(allGroups, by: resolved)
 
-        var nodes = shown.map {
-            projectGroupNode($0, workspacesByProject: workspacesByProject, namedBranches: named[$0.id] ?? [], now: now)
+        // This computer by its name, then the others; a client with no daemon of its own (the
+        // iPad) names none here.
+        let here = localName.map { _ in
+            computerNode(home: localHome, location: local, workspacesByProject: workspacesByProject, now: now)
         }
+        let computers = ([here].compactMap { $0 }
+            + machines.sorted { CheckoutLocation.precedes(.machine($0), .machine($1)) }.map { machine in
+                computerNode(
+                    home: machine.homeWorkspace, location: .machine(machine), workspacesByProject: workspacesByProject,
+                    now: now)
+            })
+            .filter { $0.location.map(resolved.includes) ?? true }
+        var nodes = shown.map { projectGroupNode($0, workspacesByProject: workspacesByProject, now: now) }
         let shownIds = shown.map(\.id)
         for node in nodes { node.shownGroupIds = shownIds }
         if allGroups.isEmpty {
             nodes.append(SidebarNode(kind: .addProjectPrompt, rowKey: SidebarNode.rowKey("prompt", "add-project")))
         }
-        let homes = [(localHome, local)] + machines.map { ($0.homeWorkspace, CheckoutLocation.machine($0)) }
-        if let home = homeGroupNode(
-            homes, canStartHere: localHome != nil, workspacesByProject: workspacesByProject, now: now)
-        {
-            nodes.append(home)
-        }
-        return nodes
+        return computers + nodes
     }
 
-    /// The Home group (MESH-ONE): every computer's running Home sessions, this computer's
-    /// first. Shown while any is running, and on a Mac whose daemon has its Home
-    /// (`canStartHere`), whose + starts one there; the iPad cannot start one. Sessions name
-    /// their computer when two computers have some running.
-    static func homeGroupNode(
-        _ homes: [(ProjectState?, CheckoutLocation)], canStartHere: Bool, workspacesByProject: [String: [Workspace]],
+    /// A computer's row (MESH-FOUNDATION): its name, holding the sessions running at its root
+    /// (`home`, its root workspace; nil until its daemon reports one).
+    static func computerNode(
+        home: ProjectState?, location: CheckoutLocation, workspacesByProject: [String: [Workspace]],
         now: Date = Date()
-    ) -> SidebarNode? {
-        let key = SidebarNode.rowKey("home", "all")
-        let sessions = homes.compactMap { home, location -> [SidebarNode]? in
-            guard let home, let workspaces = workspacesByProject[home.projectId], !workspaces.isEmpty
-            else { return nil }
-            return workspaces.map { workspace in
+    ) -> SidebarNode {
+        let key = SidebarNode.rowKey("computer", location.machineId?.uuidString.lowercased() ?? "local")
+        let sessions = home.map { home in
+            (workspacesByProject[home.projectId] ?? []).map { workspace in
                 SidebarNode(
                     kind: .workspace(workspace), rowKey: SidebarNode.rowKey("workspace", workspace.id, under: key),
-                    workspaceState: SidebarRenderState.workspace(workspace, in: home, now: now), location: location)
+                    workspaceState: SidebarRenderState.workspace(workspace, in: home, now: now),
+                    projectId: home.projectId, owner: home, location: location)
             }
-        }
-        let group = SidebarNode(
-            kind: .homeGroup(homes.compactMap(\.0)), rowKey: key, children: sessions.flatMap { $0 })
-        guard !group.children.isEmpty || (canStartHere && group.canAdd) else { return nil }
-        if sessions.count > 1 { for node in group.children { node.namesComputer = true } }
-        return group
+        } ?? []
+        return SidebarNode(
+            kind: .computer(home: home, location: location), rowKey: key, children: sessions, owner: home,
+            location: location)
     }
 
     /// Project rows' keys, old to new, for project IDs that changed (`carryOver`).
@@ -249,23 +246,19 @@ enum SidebarTree {
             uniquingKeysWith: { first, _ in first })
     }
 
-    /// A project row: its main checkouts (Local first, then by computer name), then each
-    /// checkout's worktrees in the same location order, so the same branch at two locations
-    /// is two rows with Local first (D-H19), each naming its computer (`namedBranches`).
+    /// A project row (MESH-FOUNDATION): the sessions in its main checkouts, then each checkout's
+    /// worktrees, both in location order (Local first, then by computer name), each naming its
+    /// computer. The project row is the main checkout: there is no row for it.
     static func projectGroupNode(
-        _ group: ProjectGroup, workspacesByProject: [String: [Workspace]], namedBranches: Set<String>? = nil,
-        now: Date = Date()
+        _ group: ProjectGroup, workspacesByProject: [String: [Workspace]], now: Date = Date()
     ) -> SidebarNode {
-        var mains: [SidebarNode] = []
+        var sessions: [SidebarNode] = []
         var worktrees: [SidebarNode] = []
-        let shared = CheckoutDivergence.sharedBranches(group.checkouts.map(\.project.identity))
-        let named = namedBranches ?? group.branchesOnSeveralComputers
         for checkout in group.checkouts {
             let rows = SidebarNode.checkoutNodes(
                 checkout.project, workspaces: workspacesByProject[checkout.project.projectId] ?? [],
-                location: checkout.location, namedBranches: named, now: now)
-            rows.main.sharesBranch = checkout.project.identity?.currentBranch.map(shared.contains) ?? false
-            mains.append(rows.main)
+                location: checkout.location, now: now)
+            sessions += rows.sessions
             worktrees += rows.worktrees
         }
         // The machine-first tree's project row for each checkout: closing it closed the project.
@@ -273,8 +266,8 @@ enum SidebarTree {
             SidebarNode.rowKey("project", $0.project.projectId, under: SidebarNode.legacyMachineKey($0.location))
         }
         return SidebarNode(
-            kind: .projectGroup(group), rowKey: SidebarNode.projectGroupRowKey(group.id), children: mains + worktrees,
-            legacyRowKeys: legacy)
+            kind: .projectGroup(group), rowKey: SidebarNode.projectGroupRowKey(group.id),
+            children: sessions + worktrees, legacyRowKeys: legacy)
     }
 
     /// Where a dragged project lands when dropped at `childIndex` among the top-level rows:
@@ -285,7 +278,11 @@ enum SidebarTree {
         groupId: String, parent: SidebarNode?, childIndex: Int, roots: [SidebarNode]
     ) -> (groupId: String, before: String?)? {
         guard parent == nil else { return nil }
-        let groups = roots.prefix { if case .projectGroup = $0.kind { true } else { false } }
+        // The computer rows sit above the projects.
+        let computers = roots.prefix { if case .computer = $0.kind { true } else { false } }.count
+        let childIndex = childIndex - computers
+        let groups = roots.dropFirst(computers)
+            .prefix { if case .projectGroup = $0.kind { true } else { false } }
             .compactMap { node -> ProjectGroup? in
                 if case .projectGroup(let group) = node.kind { group } else { nil }
             }
@@ -319,11 +316,9 @@ enum SidebarTree {
     static func isSettled(_ nodes: [SidebarNode]) -> Bool {
         nodes.allSatisfy { node in
             switch node.kind {
-            case .project(let project) where !project.hasLoadedWorktrees:
-                return false
-            case .projectGroup, .project:
-                return isSettled(node.children)
-            case .worktree, .workspace, .addProjectPrompt, .homeGroup:
+            case .projectGroup(let group):
+                return group.checkouts.allSatisfy(\.project.hasLoadedWorktrees) && isSettled(node.children)
+            case .computer, .worktree, .workspace, .addProjectPrompt:
                 return true
             }
         }
@@ -376,9 +371,8 @@ enum SidebarTree {
     static func allProjects(in nodes: [SidebarNode]) -> [ProjectState] {
         nodes.flatMap { node -> [ProjectState] in
             switch node.kind {
-            case .projectGroup: return allProjects(in: node.children)
-            case .project(let p): return [p]
-            case .homeGroup(let homes): return homes
+            case .projectGroup(let group): return group.checkouts.map(\.project)
+            case .computer(let home, _): return home.map { [$0] } ?? []
             default: return []
             }
         }
@@ -397,7 +391,7 @@ enum SidebarTree {
     static func isSelectable(_ node: SidebarNode) -> Bool {
         switch node.kind {
         case .addProjectPrompt: return false
-        case .projectGroup, .project, .worktree, .workspace, .homeGroup: return true
+        case .computer, .projectGroup, .worktree, .workspace: return true
         }
     }
 
@@ -408,23 +402,31 @@ enum SidebarTree {
             // Pinned now: the row acts on this checkout until it is selected again.
             guard let checkout = group.primary?.projectId else { return nil }
             return .projectGroup(group.id, checkout: checkout)
-        case .project(let p): return .project(p.projectId)
+        case .computer(_, let location): return .environment(location.machineId)
         case .worktree(let w): return .worktree(w.id, projectId: node.projectId)
         case .workspace(let w): return .workspace(w.id)
-        case .addProjectPrompt, .homeGroup: return nil
+        case .addProjectPrompt: return nil
         }
     }
 
     /// The row id a selection addresses; `nil` means no row should be selected.
     static func targetId(for selection: SidebarSelection?) -> String? {
         switch selection {
+        // A checkout (`.project`, `.channel`) is its project's row: `matches` finds it.
         case .workspace(let id), .worktree(let id, _), .channel(let id), .project(let id): return id
         case .projectGroup(let id, _): return SidebarNode.projectGroupID(id)
-        case .environment, .nav, nil: return nil
+        case .environment(let machineId): return SidebarNode.computerID(machineId)
+        case .nav, nil: return nil
         }
     }
 
     static func matches(_ node: SidebarNode, selection: SidebarSelection) -> Bool {
+        switch (selection, node.kind) {
+        case (.project(let checkout), .projectGroup(let group)), (.channel(let checkout), .projectGroup(let group)):
+            return group.checkouts.contains { $0.project.projectId == checkout }
+        default:
+            break
+        }
         guard targetId(for: selection) == node.id else { return false }
         if case .worktree(_, let projectId?) = selection {
             return node.projectId == projectId
@@ -496,10 +498,12 @@ enum SidebarTone {
 }
 
 enum SidebarGlyph: Equatable {
-    case project, worktree, working, attention, error, finished, idle, suspended, stopped, running, unresolved, document
+    case computer, project, worktree, working, attention, error, finished, idle, suspended, stopped, running,
+        unresolved, document
 
     var symbol: String? {
         switch self {
+        case .computer: "desktopcomputer"
         case .project: "folder"
         case .worktree: "arrow.triangle.branch"
         case .working: nil
@@ -516,7 +520,7 @@ enum SidebarGlyph: Equatable {
 
     var tone: SidebarTone {
         switch self {
-        case .project: .project
+        case .computer, .project: .project
         case .working, .attention: .accent
         case .error: .error
         case .running, .finished: .success
@@ -658,23 +662,59 @@ extension SidebarRenderState.WorkspaceRenderState {
 extension SidebarNode {
     var hasDisclosure: Bool { isExpandable && !children.isEmpty }
 
+    /// What a checkout's state adds to its project's row: a quiet note, or a warning.
+    enum CheckoutIssue: Equatable {
+        case note(String, tooltip: String)
+        case warning(String, tooltip: String)
+    }
+
+    /// Why `project` (a checkout) needs saying on its project's row; nil when nothing does.
+    static func checkoutIssue(_ project: ProjectState) -> CheckoutIssue? {
+        if project.isUnavailable {
+            return .note(
+                "Unavailable",
+                tooltip: "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back.")
+        }
+        if project.isProvisional {
+            if let failure = project.daemonWaitFailure {
+                return .warning("Not connected", tooltip: failure + " Shown as the last session left it.")
+            }
+            return .note(
+                "Waiting for daemon\u{2026}",
+                tooltip: "Shown as the last session left it until the daemon confirms it. "
+                    + "Actions that need the daemon are unavailable until then.")
+        }
+        if let message = project.worktreeMigrationMessage {
+            return .warning(
+                "Worktree migration required",
+                tooltip: message + " Choose Convert\u{2026} from this project's menu to migrate it.")
+        }
+        if project.isRemote, let error = project.registry?.layoutErrorsByProject[project.projectId] {
+            return .warning("Layout error", tooltip: error + " Retrying; choose Retry Layout to try now.")
+        }
+        if let error = project.identity?.gitIdentityError {
+            return .note("Git identity unavailable", tooltip: project.projectRoot + "\n" + error)
+        }
+        return nil
+    }
+
     func presentation(isExpanded: Bool) -> SidebarRowPresentation {
         var row: SidebarRowPresentation
         switch kind {
+        case .computer(let home, let location):
+            row = SidebarRowPresentation(
+                title: location.name, glyph: .computer, nameSize: 13,
+                nameIsMedium: SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: 0),
+                tooltip: home?.projectRoot, accessibilityLabel: location.name + ", computer")
+            row.applyHealth(location)
         case .projectGroup(let group):
             let unread = group.checkouts.reduce(0) { $0 + $1.project.channel.unreadCount }
-            // Every project holds its main checkouts; it is prominent once anything else is in it.
-            let hasContent = children.contains { node in
-                if case .project = node.kind { !node.children.isEmpty } else { true }
-            }
-            let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: hasContent, unread: unread)
+            let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: unread)
             // "No remote" only when a daemon reported the identity; an older one reports none.
             let hasNoRemote = group.hasNoRemote
             row = SidebarRowPresentation(
                 title: group.name, glyph: .project, nameSize: 13, nameIsMedium: prominent,
-                // Open, each checkout row shows its own count; collapsed, the project row sums them.
-                unreadCount: isExpanded ? 0 : unread,
-                tooltip: group.remoteKey ?? (hasNoRemote ? "No remote" : nil),
+                unreadCount: unread, tooltip: group.remoteKey ?? (hasNoRemote ? "No remote" : nil),
                 accessibilityLabel: group.name + ", project")
             if !group.checkouts.contains(where: \.location.isReachable),
                 let reason = group.checkouts.first?.location.unreachableReason
@@ -690,60 +730,42 @@ extension SidebarNode {
                 row.notes.append(.init(text: "No remote", tone: .quiet))
                 row.accessibilityLabel += ", no remote"
             }
-            let count = group.checkouts.count
-            if count > 1 { row.accessibilityLabel += ", \(count) checkouts" }
-            if unread > 0 { row.accessibilityLabel += ", \(unread) unread channel messages" }
-        case .project(let project):
-            let unread = project.channel.unreadCount
-            let branch = project.identity?.branchTitle ?? project.projectName
-            row = SidebarRowPresentation(
-                title: branch, glyph: .worktree, unreadCount: unread, tooltip: project.projectRoot,
-                accessibilityLabel: branch)
-            if namesComputer, let location { row.badge = .init(location) }
-            if let error = project.identity?.gitIdentityError {
-                row.tooltip = project.projectRoot + "\n" + "Git identity unavailable: " + error
-            }
-            if project.isUnavailable {
-                row.notes.append(.init(text: "Unavailable", tone: .quiet))
-                row.tooltip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
-                row.accessibilityLabel += ", unavailable"
-            } else if project.isProvisional {
-                if let failure = project.daemonWaitFailure {
-                    row.warning = "Not connected"
-                    row.tooltip = failure + " Shown as the last session left it."
-                    row.accessibilityLabel += ", not connected"
-                } else {
-                    row.notes.append(.init(text: "Waiting for daemon…", tone: .quiet))
-                    row.tooltip = "Shown as the last session left it until the daemon confirms it. "
-                        + "Actions that need the daemon are unavailable until then."
-                    row.accessibilityLabel += ", waiting for daemon"
+            // What a checkout's own row used to say, now that the project row is its main checkout.
+            let reachable = group.checkouts.contains(where: \.location.isReachable)
+            for checkout in group.checkouts {
+                // An unreachable computer's checkout: its computer's row and its own greyed rows
+                // show it; the project row says why on hover. When none can be reached the row
+                // is greyed with the reason already.
+                if let reason = checkout.location.unreachableReason {
+                    guard reachable else { continue }
+                    row.tooltip = [row.tooltip, reason].compactMap { $0 }.joined(separator: "\n")
+                    row.accessibilityLabel += ", " + reason
+                    continue
                 }
-            } else if let message = project.worktreeMigrationMessage {
-                let warning = "Worktree migration required"
-                row.warning = warning
-                row.tooltip = message + " Choose Convert\u{2026} from this project's menu to migrate it."
-                row.accessibilityLabel += ", \(warning)"
-            } else if project.isRemote, let error = project.registry?.layoutErrorsByProject[project.projectId] {
-                row.warning = "Layout error"
-                row.tooltip = error + " Retrying; choose Retry Layout to try now."
-                row.accessibilityLabel += ", " + error
+                guard let issue = Self.checkoutIssue(checkout.project) else { continue }
+                let on = group.checkouts.count > 1 ? " on " + checkout.location.name : ""
+                switch issue {
+                case .note(let text, let tooltip):
+                    row.notes.append(.init(text: text + on, tone: .quiet))
+                    row.tooltip = [row.tooltip, tooltip].compactMap { $0 }.joined(separator: "\n")
+                    row.accessibilityLabel += ", " + text.lowercased() + on
+                case .warning(let text, let tooltip):
+                    row.warning = row.warning ?? text + on
+                    row.tooltip = [row.tooltip, tooltip].compactMap { $0 }.joined(separator: "\n")
+                    row.accessibilityLabel += ", " + text + on
+                }
             }
-            // Ahead/behind its upstream (C16): shown when either is non-zero, and always when the
-            // same branch is checked out at another location of the project.
-            if let upstream = project.identity?.upstream,
-                let note = CheckoutDivergence.note(upstream, showsUpToDate: sharesBranch)
-            {
-                let summary = CheckoutDivergence.summary(upstream)
-                row.notes.append(.init(text: note, tone: .quiet))
-                row.tooltip = (row.tooltip.map { $0 + "\n" } ?? "") + summary
-                row.accessibilityLabel += ", " + summary
-            }
+            let count = group.checkouts.count
+            if count > 1 { row.accessibilityLabel += ", on \(count) computers" }
             if unread > 0 { row.accessibilityLabel += ", \(unread) unread channel messages" }
         case .worktree(let worktree):
             row = SidebarRowPresentation(
                 title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree,
                 tooltip: worktree.branch, accessibilityLabel: worktree.branch)
-            if namesComputer, let location { row.badge = .init(location) }
+            if namesComputer, let location {
+                row.badge = .init(location)
+                row.accessibilityLabel += ", " + location.name
+            }
             if !isExpanded, !worktree.agents.isEmpty {
                 row.notes.append(.init(text: String(worktree.agents.count), tone: .quiet))
                 row.accessibilityLabel += ", \(worktree.agents.count) agents"
@@ -766,11 +788,6 @@ extension SidebarNode {
             }
             row.applyHealth(location)
             return row
-        case .homeGroup:
-            row = SidebarRowPresentation(
-                title: "Home", glyph: .project, nameSize: 13,
-                nameIsMedium: SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: 0),
-                accessibilityLabel: "Home")
         case .addProjectPrompt:
             return SidebarRowPresentation(
                 title: "No projects yet", nameTone: .quiet,

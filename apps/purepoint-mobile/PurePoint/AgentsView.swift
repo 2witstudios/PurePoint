@@ -1079,8 +1079,7 @@ struct HomeView: View {
         if !collapsed.contains(groupKey) {
             let named = group.branchesOnSeveralComputers
             ForEach(group.checkouts) { checkout in
-                checkoutTree(checkout, upstream: group.upstreamNote(for: checkout),
-                             namesComputer: checkout.project.identity?.currentBranch.map(named.contains) ?? false)
+                checkoutTree(checkout, namesComputer: checkout.project.identity?.currentBranch.map(named.contains) ?? false)
             }
             ForEach(group.checkouts) { checkout in checkoutWorktrees(checkout, named: named) }
         }
@@ -1104,7 +1103,7 @@ struct HomeView: View {
 
     /// A checkout's main row (its branch, or its name from a daemon below 23) and its root agents.
     /// An unreachable computer's checkouts stay, greyed, with its last-known state (D-H23).
-    @ViewBuilder private func checkoutTree(_ checkout: PhoneProjectCheckout, upstream: (note: String, status: PhoneUpstreamStatus)?, namesComputer: Bool) -> some View {
+    @ViewBuilder private func checkoutTree(_ checkout: PhoneProjectCheckout, namesComputer: Bool) -> some View {
         let machine = checkout.machine, project = checkout.project
         let checkoutKey = key(machine.id, project.id)
         let available = checkout.isReachable
@@ -1115,13 +1114,6 @@ struct HomeView: View {
             Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon)
             Text(checkout.title).font(.subheadline).lineLimit(1).truncationMode(.middle)
             if namesComputer { locationBadge(checkout.location) }
-            if let upstream {
-                // C16: ahead/behind against the upstream, as of the computer's last fetch, in the
-                // quiet tone on every client (Rev 2.3.1).
-                Text(upstream.note).font(.caption2.monospacedDigit()).lineLimit(1)
-                    .foregroundStyle(WorkspaceSidebarPalette.secondaryText)
-                    .accessibilityLabel(upstream.status.summary())
-            }
             if !available { Text(online ? "Unavailable" : "Offline").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
             plusButton("New in \(checkout.title) on \(machine.name)") { launchTarget = target }.disabled(!available || !model.canManage)
