@@ -61,6 +61,32 @@ const REFUSED = new Set([
 ]);
 /** This computer's machine ID on a device session (`deviceDaemons`). */
 const LOCAL = "local";
+/** How often the other computers' Home grants are asked again (ms). */
+const HOME_REFRESH = 30000;
+
+/**
+ * Each other computer's Home scope the device may use there (MESH-AGG):
+ * its grant asked of that computer, then its Home probed, all at once. A
+ * computer that can't answer gives none.
+ */
+export async function remoteHomes(daemons) {
+  const machines = (await daemons.machines()).filter((m) => m.id !== LOCAL);
+  const scopes = await Promise.all(
+    machines.map(async (machine) => {
+      try {
+        const reply = await daemonRequest(machine.socket, {
+          type: "check_grant",
+          op: "machine_home",
+        });
+        if (reply.type !== "ok") return null;
+        return [machine.id, (await probeHome(machine)).scope];
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return Object.fromEntries(scopes.filter((entry) => entry !== null));
+}
 
 /** The daemon's `device_session` line, checked; `null` when it isn't one. */
 export function parseSessionLine(line) {
@@ -344,6 +370,38 @@ export async function serveDevice({
     };
     send(deviceHello(session, { chat: Boolean(controller) }));
     const bound = { path: daemonSocket, bind: session.session };
+    // This computer, then every other one in the mesh through it (MESH-AGG),
+    // each socket bound to the session (`connectDaemon`).
+    const daemons = deviceDaemons({
+      socket: daemonSocket,
+      session: session.session,
+      name: hostName,
+      meshDir: policyDir,
+      computer: session.computer,
+      roster: async () => (await devicePolicy(bound)).envelope?.policy ?? null,
+    });
+    // The other computers' Homes the device may use, asked of each (its
+    // own grants there), at most every `HOME_REFRESH` ms: a request waits
+    // for none of them.
+    let others = {};
+    let othersAt = 0;
+    let othersAsking = false;
+    const askOthers = () => {
+      if (othersAsking || Date.now() - othersAt < HOME_REFRESH) return;
+      othersAsking = true;
+      remoteHomes(daemons)
+        .then((homes) => {
+          othersAt = Date.now();
+          if (JSON.stringify(homes) === JSON.stringify(others)) return;
+          others = homes;
+          allowed = { ...allowed, homes: { ...allowed.homes, ...others } };
+          terminal.changed();
+        })
+        .catch(() => {})
+        .finally(() => {
+          othersAsking = false;
+        });
+    };
     // The device's grants, as last asked; nothing until the first answer.
     let allowed = {
       permission: "off",
@@ -365,14 +423,7 @@ export async function serveDevice({
       chat: () => allowed.chat,
       push: () => allowed.push,
       send,
-      // Its machine's socket is bound to the session (`connectDaemon`).
-      daemons: /** @type {any} */ (
-        deviceDaemons({
-          socket: daemonSocket,
-          session: session.session,
-          name: hostName,
-        })
-      ),
+      daemons: /** @type {any} */ (daemons),
     });
     // Asked again before each request, so a grant changed since applies.
     // Refreshes overlap (each request's, and the policy watcher's), so each
@@ -382,9 +433,11 @@ export async function serveDevice({
     let applied = 0;
     const refresh = async () => {
       const n = ++asked;
-      const now = await grants(bound);
+      const local = await grants(bound);
       if (n < applied) return;
       applied = n;
+      const now = { ...local, homes: { ...others, ...local.homes } };
+      askOthers();
       const changed =
         now.permission !== allowed.permission ||
         now.management !== allowed.management ||

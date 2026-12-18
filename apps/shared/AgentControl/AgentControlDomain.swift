@@ -1013,9 +1013,10 @@ nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
     let machineId: String
     let name: String
     var health: Health = .online
+    /// The computer's color: its name's place among every computer's, case ignored, as the
+    /// desktops color it (`hues(names:)`).
+    var hue = 0
 
-    /// The badge on a row whose branch is checked out on two computers: the computer's name.
-    var badge: String { name }
     var isReachable: Bool { health == .online }
     var unreachableReason: String? {
         if case .offline(let reason) = health { return reason }
@@ -1031,6 +1032,19 @@ nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
         else if machine.metadataStatus == "error" { health = .offline(machine.metadataError ?? "Inventory unavailable") }
         else { health = .online }
         return Self(machineId: machine.id, name: machine.name, health: health)
+    }
+
+    /// Each computer's hue by its lowercased name: its place among the names, case ignored.
+    static func hues(names: [String]) -> [String: Int] {
+        let sorted = Set(names.map { $0.lowercased() }).sorted()
+        return Dictionary(uniqueKeysWithValues: sorted.enumerated().map { ($1, $0) })
+    }
+
+    /// The location of `machine`, in its color among `machines`.
+    static func machine(_ machine: AgentMachine, among machines: [AgentMachine], connected: Bool) -> Self {
+        var location = Self.machine(machine, connected: connected)
+        location.hue = hues(names: machines.map(\.name))[machine.name.lowercased()] ?? 0
+        return location
     }
 
     /// By computer name, then by machine ID (D-H19, with no Local on a phone).
@@ -1065,45 +1079,28 @@ nonisolated struct PhoneProjectGroup: Identifiable {
     /// The checkout that acts for the project row: the first reachable one.
     var primary: PhoneProjectCheckout? { checkouts.first { $0.isReachable } ?? checkouts.first }
 
-    /// The branches checked out on two or more computers, main checkouts and worktrees alike:
-    /// only their rows name the computer, so the two can be told apart (MESH-ONE).
-    var branchesOnSeveralComputers: Set<String> {
-        var computers: [String: Set<String>] = [:]
-        for checkout in checkouts {
-            let branches = [checkout.project.identity?.currentBranch].compactMap { $0 } + checkout.worktrees.map(\.branch)
-            for branch in branches where !branch.isEmpty { computers[branch, default: []].insert(checkout.location.machineId) }
-        }
-        return Set(computers.filter { $0.value.count > 1 }.keys)
-    }
-
     var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(PhoneProjectGrouping.localOnlyPrefix) }
 }
 
-/// The Home group after the projects (MESH-ONE): every computer's running Home sessions, and
-/// the computer its + starts one on. Nil when nothing is running and no computer can start one.
-nonisolated struct PhoneHomeGroup {
-    struct Session: Identifiable {
-        let machine: AgentMachine
-        let agent: ControlledAgent
-        /// Home sessions are running on two computers, so each names its own.
-        let namesComputer: Bool
-        var id: String { machine.id + "/" + agent.id }
-    }
+/// A computer's row above the projects (MESH-FOUNDATION): its name, in its color, holding the
+/// sessions running at its root (its Home). Its + starts one there.
+nonisolated struct PhoneComputer: Identifiable {
+    let machine: AgentMachine
+    let location: PhoneCheckoutLocation
+    /// The sessions running at its root.
+    let sessions: [ControlledAgent]
+    var id: String { machine.id }
+    /// Whether a session can be started at its root now.
+    var canStart: Bool { location.isReachable && machine.machineHome?.available == true }
 
-    let sessions: [Session]
-    /// The first reachable computer whose Home is available.
-    let launchMachine: AgentMachine?
-
-    static func make(_ machines: [AgentMachine], connected: Bool) -> PhoneHomeGroup? {
-        let running = machines.flatMap { machine in
-            machine.agents.filter { $0.projectRoot != nil && $0.projectRoot == machine.machineHome?.id }
-                .map { (machine, $0) }
-        }
-        let names = Set(running.map(\.0.id)).count > 1
-        let sessions = running.map { Session(machine: $0.0, agent: $0.1, namesComputer: names) }
-        let launch = connected ? machines.first { $0.online && $0.machineHome?.available == true } : nil
-        guard !sessions.isEmpty || launch != nil else { return nil }
-        return PhoneHomeGroup(sessions: sessions, launchMachine: launch)
+    /// Every computer, by name.
+    static func all(_ machines: [AgentMachine], connected: Bool) -> [PhoneComputer] {
+        machines.map { machine in
+            PhoneComputer(
+                machine: machine,
+                location: .machine(machine, among: machines, connected: connected),
+                sessions: machine.agents.filter { $0.projectRoot != nil && $0.projectRoot == machine.machineHome?.id })
+        }.sorted { PhoneCheckoutLocation.precedes($0.location, $1.location) }
     }
 }
 
@@ -1128,7 +1125,7 @@ nonisolated enum PhoneProjectGrouping {
         var keys: [String] = []
         var byKey: [String: [PhoneProjectCheckout]] = [:]
         for machine in ordered {
-            let location = PhoneCheckoutLocation.machine(machine, connected: connected)
+            let location = PhoneCheckoutLocation.machine(machine, among: machines, connected: connected)
             for project in machine.registeredProjects ?? [] where project.id != machine.machineHome?.id {
                 let key = groupKey(identity: project.identity, machine: machine.id, root: project.id)
                 if byKey[key] == nil { keys.append(key) }

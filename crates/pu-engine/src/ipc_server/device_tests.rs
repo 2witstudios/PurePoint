@@ -583,3 +583,191 @@ fn given_a_browser_stream_frame_should_check_all_but_an_ack_as_driving() {
         assert!(super::streams::drives_tab(&op), "{op:?}");
     }
 }
+
+/// One `AsDevice` request from `relay` on a peer channel (MESH-AGG): the
+/// first line it answers.
+async fn as_device(
+    engine: &Arc<Engine>,
+    relay: Principal,
+    device: &str,
+    request: Request,
+) -> Response {
+    let (ours, theirs) = tokio::io::duplex(64 * 1024);
+    let served = tokio::spawn(IpcServer::serve_peer_channel(ours, engine.clone(), relay));
+    let (read, mut write) = tokio::io::split(theirs);
+    let mut line = serde_json::to_vec(&Request::AsDevice {
+        device: device.into(),
+        request: Box::new(request),
+    })
+    .unwrap();
+    line.push(b'\n');
+    write.write_all(&line).await.unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        BufReader::new(read).read_line(&mut reply),
+    )
+    .await
+    .expect("an answer")
+    .unwrap();
+    drop(write);
+    let _ = served.await;
+    serde_json::from_str(&reply).unwrap()
+}
+
+fn kill() -> Request {
+    Request::Kill {
+        project_root: "/nonexistent".into(),
+        target: pu_core::protocol::KillTarget::All,
+        exclude: Vec::new(),
+    }
+}
+
+fn member_id(principal: &Principal) -> String {
+    principal.peer_member_id().unwrap().to_string()
+}
+
+/// MESH-AGG: a computer relaying for a device runs the request when the
+/// device and the computer may both make it.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_device_and_its_relay_both_granted_should_run_the_request() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let phone = mesh.member(MemberKind::Device, "phone", &["kill"]);
+    let studio = mesh.peer("studio", &["kill"]);
+
+    let response = as_device(&engine, studio, &member_id(&phone), kill()).await;
+
+    assert_ne!(code(&response), Some(NOT_GRANTED), "{response:?}");
+}
+
+/// MESH-AGG: the device gets no more through a computer than the computer
+/// has here.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_relay_without_the_grant_should_refuse_the_device() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let phone = mesh.member(MemberKind::Device, "phone", &["kill"]);
+    let studio = mesh.peer("studio", &["health"]);
+
+    let response = as_device(&engine, studio, &member_id(&phone), kill()).await;
+
+    assert_eq!(code(&response), Some(NOT_GRANTED), "{response:?}");
+}
+
+/// MESH-AGG: the computer gets no more by naming a device than the device
+/// has here.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_device_without_the_grant_should_refuse_its_relay() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let phone = mesh.member(MemberKind::Device, "phone", &["health"]);
+    let studio = mesh.peer("studio", &["kill"]);
+
+    let response = as_device(&engine, studio, &member_id(&phone), kill()).await;
+
+    assert_eq!(code(&response), Some(NOT_GRANTED), "{response:?}");
+}
+
+/// MESH-AGG: only a device in the signed roster can be named; a computer
+/// can't be passed off as one.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_member_that_is_not_a_device_should_refuse() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let other = mesh.peer("mini", &["kill"]);
+    let studio = mesh.peer("studio", &["kill"]);
+
+    let unknown = as_device(&engine, studio.clone(), "d-nosuchdevice", kill()).await;
+    let computer = as_device(&engine, studio, &member_id(&other), kill()).await;
+
+    assert_eq!(code(&unknown), Some(NOT_GRANTED), "{unknown:?}");
+    assert_eq!(code(&computer), Some(NOT_GRANTED), "{computer:?}");
+}
+
+/// MESH-AGG: a grant check a computer relays answers for the device.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_relayed_grant_check_should_answer_for_the_device() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let phone = mesh.member(MemberKind::Device, "phone", &["push_register"]);
+    let studio = mesh.peer("studio", &[]);
+    let check = |op: &str| Request::CheckGrant {
+        op: op.into(),
+        project_id: None,
+        any_project: false,
+    };
+
+    let granted = as_device(
+        &engine,
+        studio.clone(),
+        &member_id(&phone),
+        check("push_register"),
+    )
+    .await;
+    let refused = as_device(&engine, studio, &member_id(&phone), check("kill")).await;
+
+    assert!(matches!(granted, Response::Ok), "{granted:?}");
+    assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+}
+
+/// MESH-AGG: `AsDevice` is only a relaying computer's: a local client and
+/// a device itself are refused.
+#[tokio::test(flavor = "current_thread")]
+async fn given_as_device_from_a_local_client_or_device_should_refuse() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let phone = mesh.member(MemberKind::Device, "phone", &["kill"]);
+    let wrapped = Request::AsDevice {
+        device: member_id(&phone),
+        request: Box::new(kill()),
+    };
+
+    let (_, local, _) =
+        super::principal_tests::dispatch_on(engine.clone(), Principal::Local, &wrapped).await;
+    let from_device = as_device(&engine, phone.clone(), &member_id(&phone), kill()).await;
+
+    assert_eq!(code(&local), Some(NOT_GRANTED), "{local:?}");
+    assert_eq!(code(&from_device), Some(NOT_GRANTED), "{from_device:?}");
+}
+
+/// MESH-AGG: the relaying computer rides with the device on every check, a
+/// stream's frames included (they are checked the same way): a computer
+/// that may only watch can't type by naming a device that may.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_relay_that_may_only_watch_should_refuse_typing_for_a_device_that_may() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let phone = mesh.member(MemberKind::Device, "phone", &["attach", "input"]);
+    let studio = mesh.peer("studio", &["attach"]);
+    let Principal::Peer(relay) = &studio else {
+        unreachable!()
+    };
+    let device = super::device::relayed_device(&engine, relay, &member_id(&phone)).unwrap();
+    let typing = Request::Input {
+        agent_id: "ag-x".into(),
+        data: b"ls".to_vec(),
+        submit: false,
+        cancel_on_disconnect: false,
+    };
+
+    let refused = engine
+        .authorize_request(&Principal::Peer(device.clone()), &typing)
+        .await;
+    let alone = engine
+        .authorize_request(
+            &Principal::Peer(crate::principal::PeerContext::new(device.cert)),
+            &typing,
+        )
+        .await;
+
+    assert_eq!(refused.err().as_deref().and_then(code), Some(NOT_GRANTED));
+    assert!(alone.is_ok(), "the phone alone may type");
+}

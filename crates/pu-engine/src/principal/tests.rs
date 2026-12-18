@@ -136,6 +136,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_device_refuse", "member": "d-x"}),
         json!({"type": "bind_device_session", "session": "00"}),
         json!({"type": "check_grant", "op": "point_guard"}),
+        json!({"type": "as_device", "device": "d-x", "request": {"type": "health"}}),
         // MESH-PROJ.6: a client's change to the hub-side project settings.
         json!({"type": "project_settings_update", "change": {"kind": "order", "order": []}}),
         json!({"type": "mesh_effective_grants", "member": "m-x"}),

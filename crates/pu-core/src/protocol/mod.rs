@@ -1147,6 +1147,18 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         any_project: bool,
     },
+    /// Between computers only (MESH-AGG): run `request` for the device
+    /// `device` (its member ID), whose session this computer holds. The
+    /// member answering checks the device in its signed roster and
+    /// authorizes `request` for both the device and this computer, so a
+    /// device reaches every computer through the one it is connected to
+    /// with no more than its own grants, and the relaying computer with no
+    /// more than its own. `CheckGrant` inside answers for the device. A
+    /// local client, a device and a nested `AsDevice` are refused.
+    AsDevice {
+        device: String,
+        request: Box<Request>,
+    },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
     /// ruling 8): a `MeshFrame::Snapshot`, then a `MeshFrame::Event` each
     /// time one computer's entry changes. While a subscriber is open the

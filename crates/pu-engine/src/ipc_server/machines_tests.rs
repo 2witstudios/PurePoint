@@ -517,3 +517,121 @@ async fn given_a_subscriber_that_stops_reading_should_be_dropped() {
         "the stalled stream ends: {ended:?}"
     );
 }
+
+/// A device joined to `admin`'s mesh, granted `ops` on `admin`: its
+/// certificate as a session presents it.
+fn device_on(admin: &MeshComputer, name: &str, ops: &[&str]) -> pu_core::mesh::root::MemberCert {
+    use pu_core::identity::MachineIdentity as _;
+    use pu_core::mesh::join::MeshJoinRequest;
+    use pu_core::mesh::root::{MemberKind, from_pem, mesh_id_of_root, verify_member};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let key = crate::test_helpers::TestKey::generate();
+    let request = MeshJoinRequest::new(MemberKind::Device, name, key.public_key_spki(), now)
+        .unwrap()
+        .sign(|bytes| key.sign(bytes))
+        .unwrap();
+    let (bundle, entry) = admin.store.sign_join(&request, now).unwrap();
+    if !ops.is_empty() {
+        admin
+            .store
+            .grant(
+                pu_core::mesh::policy::Grant {
+                    from: entry.id.clone(),
+                    to: admin.member_id.clone(),
+                    ops: ops.iter().map(|op| op.to_string()).collect(),
+                    projects: None,
+                    expires_at: None,
+                },
+                now,
+            )
+            .unwrap();
+    }
+    let root = from_pem("CERTIFICATE", &bundle.root_cert_pem).unwrap();
+    let cert = from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
+    verify_member(&root, &cert, &mesh_id_of_root(&root).unwrap(), now).unwrap()
+}
+
+fn kill() -> Request {
+    Request::Kill {
+        project_root: "/nonexistent".into(),
+        target: pu_core::protocol::KillTarget::All,
+        exclude: Vec::new(),
+    }
+}
+
+/// MESH-AGG: a connection on B's socket for A, bound to a device session B
+/// holds, reaches A as the device: A runs what the device and B may both
+/// do there, refuses the rest, and the connection ends with the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_bound_device_session_should_reach_another_computer_as_the_device() {
+    let a = MeshComputer::create_read_only();
+    let b = MeshComputer::join(&a, "b");
+    let phone = device_on(&a, "phone", &["kill"]);
+    let tablet = device_on(&a, "tablet", &["health"]);
+    // B is granted kill on A, and takes A's policy (which lists the devices).
+    a.grant(&b, &["kill"]);
+    let _a_listens = listen(&a, &b).await;
+    let _sockets = serve_sockets(&b);
+    let to_a = path(&b, &a.member_id);
+    until_served("A's socket on B", &to_a, true).await;
+    let here = crate::mesh::device::Where {
+        since: 0,
+        address: "127.0.0.1:1".into(),
+        via_hub: None,
+    };
+    let (close_phone, closed) = tokio::sync::watch::channel(None);
+    let phone_session = b
+        .engine
+        .mesh_device_sessions()
+        .open_now(phone, closed, 1, here.clone());
+    let (_close_tablet, closed) = tokio::sync::watch::channel(None);
+    let tablet_session = b
+        .engine
+        .mesh_device_sessions()
+        .open_now(tablet, closed, 2, here);
+
+    let mut as_phone = Client::connect(&to_a).await;
+    let bound = as_phone
+        .send(&Request::BindDeviceSession {
+            session: phone_session.id.clone(),
+        })
+        .await;
+    assert!(matches!(bound, Response::Ok), "{bound:?}");
+    let allowed = as_phone.send(&kill()).await;
+    assert!(
+        !matches!(&allowed, Response::Error { code, .. } if code == NOT_GRANTED),
+        "the phone and B may both kill on A: {allowed:?}"
+    );
+    let check = as_phone
+        .send(&Request::CheckGrant {
+            op: "kill".into(),
+            project_id: None,
+            any_project: false,
+        })
+        .await;
+    assert!(
+        matches!(check, Response::Ok),
+        "A answers for the phone: {check:?}"
+    );
+
+    let mut as_tablet = Client::connect(&to_a).await;
+    as_tablet
+        .send(&Request::BindDeviceSession {
+            session: tablet_session.id.clone(),
+        })
+        .await;
+    let refused = as_tablet.send(&kill()).await;
+    assert_eq!(
+        refusal(&refused).0,
+        NOT_GRANTED,
+        "the tablet may not kill on A"
+    );
+
+    close_phone.send(Some("REVOKED".into())).unwrap();
+    let ended = as_phone.line().await.expect("a last line");
+    assert_eq!(refusal(&ended).0, crate::engine_state::codes::REVOKED);
+    assert!(as_phone.line().await.is_none(), "closed");
+}

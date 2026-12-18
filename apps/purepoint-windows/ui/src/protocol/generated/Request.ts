@@ -563,6 +563,7 @@ export type Request =
   | { type: 'mirror_publish'; project_root: string; commit: string }
   | { type: 'bind_device_session'; session: string }
   | { type: 'check_grant'; op: string; project_id?: string | null; any_project?: boolean }
+  | { type: 'as_device'; device: string; request: Request }
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'mesh_join_ssh'; machine: string }

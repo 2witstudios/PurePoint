@@ -1086,6 +1086,12 @@ impl Engine {
                 "INVALID_ARGUMENT",
                 "BindDeviceSession is the first request on a daemon connection",
             ),
+            // Served on a peer channel (ipc_server): from anyone else, or
+            // nested, it is refused.
+            Request::AsDevice { .. } => Response::error(
+                crate::principal::NOT_GRANTED,
+                "AsDevice is sent only by a computer relaying for a device",
+            ),
             // Streams the connection that sent them serves (ipc_server).
             Request::MirrorFetch { .. } | Request::MirrorPush { .. } => Response::error(
                 "INVALID_ARGUMENT",

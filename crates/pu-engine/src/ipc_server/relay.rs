@@ -65,8 +65,11 @@ pub(super) enum Carry {
     Socket,
 }
 
-/// Relay `request` to `member`. Returns whether the connection may carry
-/// another request.
+/// Relay `request` to `member`, for the device `device` when the
+/// connection is bound to one's session (MESH-AGG: sent as `AsDevice`, so
+/// the member authorizes it for the device and for this computer). Returns
+/// whether the connection may carry another request.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn relay(
     reader: &mut IpcReader,
     pending: &mut Vec<u8>,
@@ -75,10 +78,11 @@ pub(super) async fn relay(
     member: &str,
     request: &Request,
     carry: Carry,
+    device: Option<&str>,
 ) -> bool {
     // Built only for a refusal: a relayed answer reads no mesh state.
     let detail = || Detail::of(engine, member, request);
-    if let Some(refusal) = refuse_locally(request) {
+    if let Some(refusal) = refuse_locally(request, device.is_some()) {
         return write_response(writer, &detail().fill(refusal))
             .await
             .is_ok();
@@ -116,7 +120,14 @@ pub(super) async fn relay(
     // On a socket a plain request sends its line alone: what the client
     // sends next is its next request.
     let upload_after = carry == Carry::Call || streamed;
-    let Ok(mut line) = serde_json::to_vec(request) else {
+    let sent = match device {
+        Some(device) => Request::AsDevice {
+            device: device.to_string(),
+            request: Box::new(request.clone()),
+        },
+        None => request.clone(),
+    };
+    let Ok(mut line) = serde_json::to_vec(&sent) else {
         return false;
     };
     line.push(b'\n');
@@ -281,6 +292,7 @@ pub(super) async fn handle_peer_call(
         member,
         request,
         Carry::Call,
+        None,
     )
     .await
 }
@@ -503,10 +515,13 @@ fn grant_hint(me: &str, member_id: &str, detail: &ErrorDetail) -> Option<String>
 
 /// Why `request` is not relayed at all: it is not an operation, or it is a
 /// call onward to another member.
-fn refuse_locally(request: &Request) -> Option<Response> {
+fn refuse_locally(request: &Request, for_device: bool) -> Option<Response> {
     use crate::principal::{NOT_GRANTED, RequestClass, classify};
     let message = if matches!(request, Request::MeshPeerCall { .. }) {
         "a call is relayed one hop only: a nested MeshPeerCall is refused"
+    } else if for_device && matches!(request, Request::CheckGrant { .. }) {
+        // The device's grant there, which the member answers (MESH-AGG).
+        return None;
     } else if classify(request) != RequestClass::Operation {
         "only operations are relayed to a member"
     } else {

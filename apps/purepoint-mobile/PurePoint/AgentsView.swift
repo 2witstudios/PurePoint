@@ -38,6 +38,12 @@ enum WorkspaceSidebarPalette {
     static let hover = Color.white.opacity(0.045)
     static let success = Color(hex: 0x74BD8F)
     static let error = Color(hex: 0xF0837B)
+    /// Each computer's color, by `PhoneCheckoutLocation.hue`, as the desktops draw it
+    /// (`Theme.computerBlue`…`computerMagenta`). Never orange or red.
+    static func computer(_ hue: Int) -> Color {
+        let colors: [UInt32] = [0x5A9CF0, 0x4FC2AE, 0xB67EEB, 0xEB7A9A, 0xE0BE5A, 0x7CC65A, 0x7D86EE, 0xCC7AD6]
+        return Color(hex: colors[hue % colors.count])
+    }
 }
 
 /// Colors for one agent signal: the row dot and the pill beside the name.
@@ -572,7 +578,7 @@ struct NewWorktreeSheet: View {
                     Section {
                         Picker("Location", selection: $machine) {
                             ForEach(PhoneWorktreeLocations.choices(group)) { checkout in
-                                Text(checkout.isReachable ? checkout.location.badge : "\(checkout.location.badge) (offline)")
+                                Text(checkout.isReachable ? checkout.location.name : "\(checkout.location.name) (offline)")
                                     .tag(checkout.machine.id)
                                     .selectionDisabled(!checkout.isReachable)
                             }
@@ -603,12 +609,12 @@ struct NewWorktreeSheet: View {
     private var baseNote: String {
         guard let checkout = chosen else { return "" }
         if checkout.project.identity?.remoteKey == nil {
-            return "No remote: the worktree starts from \(checkout.location.badge)'s local base branch."
+            return "No remote: the worktree starts from \(checkout.location.name)'s local base branch."
         }
         if PhoneWorktreeLocations.fetchesBase(checkout) {
-            return "\(checkout.location.badge) fetches the base branch from the remote first."
+            return "\(checkout.location.name) fetches the base branch from the remote first."
         }
-        return "\(checkout.location.badge) can't fetch first until its PurePoint is updated, so the worktree starts from its local base branch."
+        return "\(checkout.location.name) can't fetch first until its PurePoint is updated, so the worktree starts from its local base branch."
     }
 
     private func create() {
@@ -876,14 +882,15 @@ struct HomeView: View {
                 if let connectionNotice { connectionNotice }
                 notices
                 if model.permission != .off {
-                    // Project-first (MESH-TREE.3): project → checkout (branch) → agents. A computer's
-                    // name shows only where the same branch is checked out on two computers.
-                    let groups = PhoneProjectGrouping.groups(model.machines, connected: model.connected)
-                    if !groups.isEmpty {
-                        sectionHeader("PROJECTS")
-                        ForEach(groups) { group in projectGroupTree(group) }
+                    // MESH-FOUNDATION: each computer by name, holding its root sessions, then one row
+                    // per project holding every checkout's sessions and worktrees, each ending in its
+                    // computer's icon in its color.
+                    ForEach(PhoneComputer.all(model.machines, connected: model.connected)) { computer in
+                        computerTree(computer)
                     }
-                    if let home = PhoneHomeGroup.make(model.machines, connected: model.connected) { homeTree(home) }
+                    ForEach(PhoneProjectGrouping.groups(model.machines, connected: model.connected)) { group in
+                        projectGroupTree(group)
+                    }
                     if model.machines.isEmpty && !model.loading && model.connected {
                         Text("No projects yet.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
                     }
@@ -1004,10 +1011,6 @@ struct HomeView: View {
             NoticeBanner(text: failure, actionTitle: "OK") { actions.failure = nil }.padding(.horizontal, 4).padding(.top, 6)
         }
     }
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title).font(.system(size: 11, weight: .semibold)).tracking(0.4).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
-            .padding(.horizontal, 12).padding(.top, 16).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
-    }
     private func key(_ parts: String...) -> String { WorkspaceLocation.key([model.bridgeIdentity] + parts) }
     private func toggle(_ key: String) { withAnimation(.easeOut(duration: 0.15)) { if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) } } }
     private func disclosure(_ key: String, label: String) -> some View {
@@ -1022,34 +1025,35 @@ struct HomeView: View {
         }.buttonStyle(.plain).disabled(!model.canManage).accessibilityLabel(label)
     }
 
-    /// The Home group (MESH-ONE), drawn as a project row: every computer's running Home
-    /// sessions one level in. Its + starts a Home session.
-    @ViewBuilder private func homeTree(_ home: PhoneHomeGroup) -> some View {
-        let homeKey = key("home")
+    /// A computer (MESH-FOUNDATION): its name and icon, in its color, holding the sessions running
+    /// at its root. Its + starts one there.
+    @ViewBuilder private func computerTree(_ computer: PhoneComputer) -> some View {
+        let machine = computer.machine
+        let computerKey = key("computer", machine.id)
         HStack(spacing: 8) {
-            disclosure(homeKey, label: "Home")
-            Image(systemName: "folder").font(.footnote).foregroundStyle(WorkspaceSidebarPalette.projectIcon)
-            Text("Home").font(.subheadline.weight(.semibold)).lineLimit(1)
+            disclosure(computerKey, label: machine.name)
+            Image(systemName: "desktopcomputer").font(.footnote).foregroundStyle(WorkspaceSidebarPalette.computer(computer.location.hue))
+            Text(machine.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+            if !computer.location.isReachable { Text("Offline").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
-            if let machine = home.launchMachine, let project = machine.machineHome {
-                plusButton("New in Home on \(machine.name)") {
+            if let home = machine.machineHome {
+                plusButton("New on \(machine.name)") {
                     launchTarget = WorkspaceTarget(
                         host: model.bridgeIdentity, machine: machine.id, machineName: machine.name,
-                        project: project.id, projectName: "Home", isMachineHome: true)
-                }
+                        project: home.id, projectName: "Home", isMachineHome: true)
+                }.disabled(!computer.canStart || !model.canManage)
             }
-        }.frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(homeKey) }
+        }.frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(computerKey) }
+        .opacity(computer.location.isReachable ? 1 : 0.55)
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-        if !collapsed.contains(homeKey) {
-            ForEach(home.sessions) { session in
-                agentRow(session.machine, session.agent, indent: 50,
-                         computer: session.namesComputer ? session.machine.name : nil)
-            }
-            ForEach(model.machines) { machine in
-                if let project = machine.machineHome {
-                    startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 50)
+        .accessibilityLabel("\(machine.name), computer")
+        if !collapsed.contains(computerKey) {
+            Group {
+                ForEach(computer.sessions) { agent in agentRow(machine, agent, indent: 50) }
+                if let home = machine.machineHome {
+                    startingRows(machine: machine.id, project: home.id, worktree: nil, indent: 50)
                 }
-            }
+            }.opacity(computer.location.isReachable ? 1 : 0.55)
         }
     }
 
@@ -1074,14 +1078,29 @@ struct HomeView: View {
                 Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !model.canManage)
                 Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !model.canManage)
             }
+            // Each checkout's own actions, under its computer's name when there are several.
+            ForEach(group.checkouts) { checkout in
+                if group.checkouts.count > 1 {
+                    Section(checkout.machine.name) { checkoutActions(checkout) }
+                } else {
+                    Divider()
+                    checkoutActions(checkout)
+                }
+            }
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-        if !collapsed.contains(groupKey) {
-            let named = group.branchesOnSeveralComputers
-            ForEach(group.checkouts) { checkout in
-                checkoutTree(checkout, namesComputer: checkout.project.identity?.currentBranch.map(named.contains) ?? false)
+        // What keeps a checkout from answering, or its project from being read, said once.
+        ForEach(group.checkouts) { checkout in
+            if let reason = checkout.location.unreachableReason {
+                Text("\(checkout.machine.name): \(reason)").font(.caption).foregroundStyle(Theme.muted).padding(.leading, 50).padding(.trailing, 12).padding(.bottom, 4)
             }
-            ForEach(group.checkouts) { checkout in checkoutWorktrees(checkout, named: named) }
+            if let error = checkout.project.error ?? checkout.project.identity?.gitIdentityError {
+                Text(error).font(.caption).foregroundStyle(Theme.warning).padding(.leading, 50).padding(.bottom, 4)
+            }
+        }
+        if !collapsed.contains(groupKey) {
+            ForEach(group.checkouts) { checkout in checkoutSessions(checkout) }
+            ForEach(group.checkouts) { checkout in checkoutWorktrees(checkout) }
         }
     }
 
@@ -1090,88 +1109,63 @@ struct HomeView: View {
                         project: checkout.project.id, projectName: checkout.project.name)
     }
 
-    /// The computer's name, only on a row whose branch is checked out on two computers.
-    private func locationBadge(_ location: PhoneCheckoutLocation) -> some View { locationBadge(location.badge) }
-
-    private func locationBadge(_ name: String) -> some View {
-        Text(name).font(.caption2.weight(.medium)).lineLimit(1)
-            .foregroundStyle(WorkspaceSidebarPalette.secondaryText)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Color.white.opacity(0.08), in: Capsule())
-            .accessibilityLabel("on \(name)")
+    /// The row's computer: its icon in its color, named for VoiceOver (MESH-FOUNDATION).
+    private func computerIcon(_ location: PhoneCheckoutLocation) -> some View {
+        Image(systemName: "desktopcomputer").font(.system(size: 10))
+            .foregroundStyle(WorkspaceSidebarPalette.computer(location.hue))
+            .accessibilityLabel("on \(location.name)")
     }
 
-    /// A checkout's main row (its branch, or its name from a daemon below 23) and its root agents.
-    /// An unreachable computer's checkouts stay, greyed, with its last-known state (D-H23).
-    @ViewBuilder private func checkoutTree(_ checkout: PhoneProjectCheckout, namesComputer: Bool) -> some View {
+    /// A checkout's actions in its project's menu.
+    @ViewBuilder private func checkoutActions(_ checkout: PhoneProjectCheckout) -> some View {
         let machine = checkout.machine, project = checkout.project
-        let checkoutKey = key(machine.id, project.id)
-        let available = checkout.isReachable
         let online = checkout.location.isReachable
         let target = checkoutTarget(checkout)
-        HStack(spacing: 8) {
-            disclosure(checkoutKey, label: "\(checkout.title) on \(checkout.location.badge)")
-            Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon)
-            Text(checkout.title).font(.subheadline).lineLimit(1).truncationMode(.middle)
-            if namesComputer { locationBadge(checkout.location) }
-            if !available { Text(online ? "Unavailable" : "Offline").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
-            Spacer()
-            plusButton("New in \(checkout.title) on \(machine.name)") { launchTarget = target }.disabled(!available || !model.canManage)
-        }.padding(.leading, 16).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(checkoutKey) }
-        .opacity(online ? 1 : 0.55)
-        .contextMenu {
-            Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !model.canManage)
-            Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !model.canManage)
-            Button("Reorder Projects…", systemImage: "arrow.up.arrow.down") { reordering = machine }
-                .disabled(!online || !model.canReorderProjects || (machine.protocolVersion ?? 0) < 14
-                    || (machine.registeredProjects?.count ?? 0) < 2)
-            Divider()
-            // An old worktree manifest makes the project unavailable until it is converted.
-            if project.needsWorktreeMigration {
-                Button("Convert…", systemImage: "arrow.triangle.2.circlepath") {
-                    actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "migrateWorktrees", label: target.projectName), model: model, open: openAgent)
-                }.disabled(!online || !model.canManage)
-            }
-            // Removes it on the machine for every device; older daemons cannot.
-            Button("Remove from \(machine.name)…", systemImage: "trash", role: .destructive) { removing = target }
-                .disabled(!online || !model.canManage || (machine.protocolVersion ?? 0) < 13)
+        Button("Reorder Projects…", systemImage: "arrow.up.arrow.down") { reordering = machine }
+            .disabled(!online || !model.canReorderProjects || (machine.protocolVersion ?? 0) < 14
+                || (machine.registeredProjects?.count ?? 0) < 2)
+        // An old worktree manifest makes the project unavailable until it is converted.
+        if project.needsWorktreeMigration {
+            Button("Convert…", systemImage: "arrow.triangle.2.circlepath") {
+                actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "migrateWorktrees", label: target.projectName), model: model, open: openAgent)
+            }.disabled(!online || !model.canManage)
         }
-        if let reason = checkout.location.unreachableReason {
-            Text(reason).font(.caption).foregroundStyle(Theme.muted).padding(.leading, 58).padding(.trailing, 12).padding(.bottom, 4)
-        }
-        if let error = project.error ?? project.identity?.gitIdentityError {
-            Text(error).font(.caption).foregroundStyle(Theme.warning).padding(.leading, 58).padding(.bottom, 4)
-        }
-        if !collapsed.contains(checkoutKey) {
-            let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
-            Group {
-                ForEach(rows[nil] ?? []) { row in sidebarRow(machine, project, row, indent: 58) }
-                startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 58)
-                let orphans = rows.filter { key, _ in key != nil && !checkout.worktrees.contains { $0.id == key } }
-                    .sorted { ($0.key ?? "") < ($1.key ?? "") }.flatMap(\.value)
-                if !orphans.isEmpty {
-                    Label("Worktree unavailable", systemImage: "questionmark.folder").font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 58).frame(minHeight: 32)
-                    ForEach(orphans) { row in sidebarRow(machine, project, row, indent: 74) }
-                }
-            }.opacity(online ? 1 : 0.55)
-        }
+        // Removes it on the machine for every device; older daemons cannot.
+        Button("Remove from \(machine.name)…", systemImage: "trash", role: .destructive) { removing = target }
+            .disabled(!online || !model.canManage || (machine.protocolVersion ?? 0) < 13)
     }
 
-    /// A checkout's worktrees, nested under their parents; `named` are the branches checked out
-    /// on two computers, whose rows show the computer's name.
-    @ViewBuilder private func checkoutWorktrees(_ checkout: PhoneProjectCheckout, named: Set<String>) -> some View {
+    /// The sessions in a checkout's main folder, one level under the project (there is no row for
+    /// the main checkout). An unreachable computer's stay, greyed, with their last-known state.
+    @ViewBuilder private func checkoutSessions(_ checkout: PhoneProjectCheckout) -> some View {
+        let machine = checkout.machine, project = checkout.project
+        let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
+        Group {
+            ForEach(rows[nil] ?? []) { row in sidebarRow(machine, project, row, indent: 50, location: checkout.location) }
+            startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 50)
+            let orphans = rows.filter { key, _ in key != nil && !checkout.worktrees.contains { $0.id == key } }
+                .sorted { ($0.key ?? "") < ($1.key ?? "") }.flatMap(\.value)
+            if !orphans.isEmpty {
+                Label("Worktree unavailable", systemImage: "questionmark.folder").font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 50).frame(minHeight: 32)
+                ForEach(orphans) { row in sidebarRow(machine, project, row, indent: 66, location: checkout.location) }
+            }
+        }.opacity(checkout.location.isReachable ? 1 : 0.55)
+    }
+
+    /// A checkout's worktrees, nested under their parents.
+    @ViewBuilder private func checkoutWorktrees(_ checkout: PhoneProjectCheckout) -> some View {
         let machine = checkout.machine, project = checkout.project
         let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
         ForEach(WorkspaceWorktreeRow.hierarchy(checkout.worktrees)) { row in
             if !row.ancestors.contains(where: { collapsed.contains(key(machine.id, project.id, $0)) }) {
                 worktreeTree(machine, project, row.worktree, rows: rows[row.worktree.id] ?? [], available: checkout.isReachable,
-                             location: checkout.location, namesComputer: named.contains(row.worktree.branch),
+                             location: checkout.location, nested: !row.ancestors.isEmpty,
                              indent: 16 + CGFloat(row.ancestors.count) * 16)
             }
         }
     }
 
-    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, rows: [WorkspaceSidebarRow], available: Bool, location: PhoneCheckoutLocation, namesComputer: Bool, indent: CGFloat) -> some View {
+    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, rows: [WorkspaceSidebarRow], available: Bool, location: PhoneCheckoutLocation, nested: Bool, indent: CGFloat) -> some View {
         let worktreeKey = key(machine.id, project.id, worktree.id)
         let agents = machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == worktree.id }
         let active = worktree.status.isEmpty || worktree.status.lowercased() == "active"
@@ -1180,7 +1174,6 @@ struct HomeView: View {
             disclosure(worktreeKey, label: worktree.branch)
             Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon)
             Text(worktree.branch.isEmpty ? worktree.name : worktree.branch).font(.subheadline).lineLimit(1).truncationMode(.middle)
-            if namesComputer { locationBadge(location) }
             if !active { Text(worktree.status.capitalized).font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer(minLength: 4)
             if !agents.isEmpty {
@@ -1188,6 +1181,8 @@ struct HomeView: View {
                     .frame(minWidth: 18, minHeight: 18).padding(.horizontal, 3).background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityLabel("\(agents.count) agents")
             }
+            // A top-level worktree names its computer; a nested one is on its parent's.
+            if !nested { computerIcon(location) }
             plusButton("New in \(worktree.branch) on \(machine.name)") { launchTarget = target }.disabled(!available || !active || !model.canManage)
         }.padding(.leading, indent).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(worktreeKey) }
         .opacity(location.isReachable ? 1 : 0.55)
@@ -1218,15 +1213,16 @@ struct HomeView: View {
         }
     }
 
-    private func agentRow(_ machine: AgentMachine, _ agent: ControlledAgent, indent: CGFloat, computer: String? = nil) -> some View {
-        agentRow(machine, WorkspaceSidebarRow(id: agent.id, agents: [agent], panes: 1, tabs: 1), indent: indent, computer: computer)
+    private func agentRow(_ machine: AgentMachine, _ agent: ControlledAgent, indent: CGFloat) -> some View {
+        agentRow(machine, WorkspaceSidebarRow(id: agent.id, agents: [agent], panes: 1, tabs: 1), indent: indent)
     }
 
-    @ViewBuilder private func sidebarRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
+    /// `location`: the computer a project's root session names (MESH-FOUNDATION).
+    @ViewBuilder private func sidebarRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat, location: PhoneCheckoutLocation? = nil) -> some View {
         if row.isBrowserOnly {
             browserRow(machine, project, row, indent: indent)
         } else {
-            agentRow(machine, row, indent: indent)
+            agentRow(machine, row, indent: indent, location: location)
         }
     }
 
@@ -1250,8 +1246,8 @@ struct HomeView: View {
         .accessibilityLabel((["Browser", machine.name] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
     }
 
-    /// `computer` names the row's computer: a Home session while two computers run some.
-    private func agentRow(_ machine: AgentMachine, _ row: WorkspaceSidebarRow, indent: CGFloat, computer: String? = nil) -> some View {
+    /// `location` names the row's computer with its icon: a project's root session.
+    private func agentRow(_ machine: AgentMachine, _ row: WorkspaceSidebarRow, indent: CGFloat, location: PhoneCheckoutLocation? = nil) -> some View {
         let agent = row.primary
         let available = model.connected && machine.online && machine.metadataStatus != "error"
         let entry = AgentShortcut(scope: AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
@@ -1262,7 +1258,6 @@ struct HomeView: View {
                 HStack(spacing: 9) {
                     WorkspaceAgentStatus(agent: row.statusAgent(available: available), available: available)
                     Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
-                    if let computer { locationBadge(computer) }
                     WorkspaceCounts(panes: row.panes, tabs: row.tabs)
                     if available {
                         AgentStatePill(agent: row.statusAgent(available: available), available: available)
@@ -1270,6 +1265,7 @@ struct HomeView: View {
                         Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
                     }
                     Spacer()
+                    if let location { computerIcon(location) }
                 }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
             }
             .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
