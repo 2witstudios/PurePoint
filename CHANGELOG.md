@@ -42,6 +42,8 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.16.4] — 2026-12-18
+
 ### Added
 
 - Start an agent or a worktree on any of your computers from the palette. Its naming and prompt step now says "on <computer>": pick another computer from that menu, or press Ctrl+Tab (⌃Tab on a Mac) to step through them. It starts on the computer of the row you opened it from. A computer that doesn't have the project yet is offered as "(clones first)": choosing it clones the project there, into the folder that computer suggests, and then starts. On the Mac, iPad and Windows.
