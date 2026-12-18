@@ -2,7 +2,7 @@
 // purepoint-macosTests/ProjectGroupTests.swift and the project-first cases of
 // SidebarOutlineModelTests.swift.
 import { describe, expect, it } from 'vitest';
-import { makeMachine, makeProject } from './sidebarFixtures.ts';
+import { computerRows, makeMachine, makeProject } from './sidebarFixtures.ts';
 import { makeWorktreeModel } from './workspaceModel.ts';
 import {
   ALL_LOCATIONS,
@@ -182,36 +182,19 @@ describe('ProjectGroupTests', () => {
     ]);
   });
 
-  it('given the same branch at two locations, should show two rows with Local first', () => {
+  it('given one repo on two computers, should show one project row and no main rows', () => {
     const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))]);
     const nodes = buildSidebarTree([local('/repo', identity('p-repo'))], [studio], {});
     const [group] = groupRows(nodes);
-    const mains = group?.children.filter((child) => child.kind === 'project') ?? [];
-    expect(mains.map((row) => sidebarRowPresentation(row, true).title)).toEqual(['main', 'main']);
-    expect(mains.map((row) => badge(row))).toEqual(['Local', 'studio']);
+    if (group === undefined) throw new Error('missing project');
+    // The project folder is its main checkout: no row of its own on either computer.
+    expect(group.children).toEqual([]);
+    // Projects are universal: the row names no computer.
+    expect(badge(group)).toBeUndefined();
+    expect(sidebarRowPresentation(group, true).accessibilityLabel).toContain('on 2 computers');
   });
 
-  it('given branches on one computer each, should show no location badge (MESH-ONE)', () => {
-    const studio = computer('studio', [
-      remote('x', '/srv/repo', identity('p-repo', { currentBranch: 'dev' })),
-    ]);
-    // Two checkouts of main on this computer are not told apart by a computer name.
-    const nodes = buildSidebarTree(
-      [local('/repo', identity('p-repo')), local('/repo2', identity('p-repo'))],
-      [studio],
-      {},
-    );
-    const [group] = groupRows(nodes);
-    const mains = group?.children.filter((child) => child.kind === 'project') ?? [];
-    expect(mains.map((row) => sidebarRowPresentation(row, true).title)).toEqual([
-      'main',
-      'main',
-      'dev',
-    ]);
-    expect(mains.map((row) => badge(row))).toEqual([undefined, undefined, undefined]);
-  });
-
-  it('given a worktree branch on two computers, should badge only those two rows', () => {
+  it('given worktrees on two computers, should badge each with its computer', () => {
     const worktree = (id: string, branch: string) =>
       makeWorktreeModel({ id, name: id, path: `/w/${id}`, branch, status: 'active', agents: [] });
     const here = {
@@ -226,41 +209,39 @@ describe('ProjectGroupTests', () => {
     const [group] = groupRows(nodes);
     const rows = group?.children ?? [];
     expect(rows.map((row) => sidebarRowPresentation(row, true).title)).toEqual([
-      'main',
-      'dev',
       'shared',
       'mine',
       'shared',
     ]);
-    expect(rows.map((row) => badge(row))).toEqual([
-      undefined,
-      undefined,
-      'Local',
-      undefined,
-      'studio',
-    ]);
+    const localName = rows[0]?.location?.name;
+    expect(localName).toBeTruthy();
+    expect(rows.map((row) => badge(row))).toEqual([localName, localName, 'studio']);
   });
 
-  it('given an offline computer, should keep its checkout greyed with the reason', () => {
+  it('given an offline computer, should grey its computer row and say why on the project', () => {
     const offline = computer('laptop', [remote('x', '/l/repo', identity('p-repo'))], {
       state: { kind: 'offline', reason: 'timed out' },
       statusText: 'Offline',
     });
     const nodes = buildSidebarTree([local('/repo', identity('p-repo'))], [offline], {});
+    const laptop = computerRows(nodes).find((row) => row.location?.name === 'laptop');
+    if (laptop === undefined) throw new Error('missing computer row');
+    expect(sidebarRowPresentation(laptop, true).isDimmed).toBe(true);
     const [group] = groupRows(nodes);
-    const row = group?.children[1];
-    if (row === undefined) throw new Error('missing offline checkout');
-    const presentation = sidebarRowPresentation(row, true);
-    expect(presentation.isDimmed).toBe(true);
+    if (group === undefined) throw new Error('missing project');
+    const presentation = sidebarRowPresentation(group, true);
+    // Another checkout is reachable: the project stays bright and says why on hover.
+    expect(presentation.isDimmed === true).toBe(false);
     expect(presentation.tooltip).toContain('laptop is offline: timed out');
     expect(presentation.accessibilityLabel).toContain('laptop is offline');
-    // Actions that need its daemon are disabled under a first line that says why.
-    const menu = contextMenu(row, {});
-    const [first] = menu;
-    expect(first).toMatchObject({ type: 'action', isEnabled: false });
-    expect(first?.type === 'action' ? first.title : '').toContain('laptop is offline');
+    // The laptop checkout's actions are disabled under a first line that says why.
+    const menu = contextMenu(group, {});
+    const reason = menu.find(
+      (entry) => entry.type === 'action' && entry.title.includes('laptop is offline'),
+    );
+    expect(reason).toMatchObject({ type: 'action', isEnabled: false });
     // The local checkout stays the project's primary.
-    expect(group === undefined ? null : groupPrimary(group.group)?.projectRoot).toBe('/repo');
+    expect(groupPrimary(group.group)?.projectRoot).toBe('/repo');
   });
 
   it('given nested worktrees, should keep each child under its parent', () => {
@@ -276,8 +257,8 @@ describe('ProjectGroupTests', () => {
     const child = { ...parent, id: 'wt-child', name: 'child', parentWorktreeId: 'wt-parent' };
     const nodes = buildSidebarTree([{ ...base, worktrees: [parent, child] }], [], {});
     const [group] = groupRows(nodes);
-    expect(group?.children.map((row) => row.id)).toEqual([base.projectId, 'wt-parent']);
-    const parentRow = group?.children[1];
+    expect(group?.children.map((row) => row.id)).toEqual(['wt-parent']);
+    const parentRow = group?.children[0];
     expect(parentRow?.children.map((row) => row.id)).toEqual(['wt-child']);
     expect(parentRow?.children[0]?.rowKey).toBe(
       rowKey('worktree', 'wt-child', checkoutRowKey(base.projectId)),
@@ -292,19 +273,17 @@ describe('ProjectGroupTests', () => {
     ]);
   });
 
-  it('given a checkout whose origin changes, should split it out and keep its row key', () => {
+  it('given a checkout whose origin changes, should split it out and keep its worktree keys', () => {
     const a = local('/a', identity('p-repo'));
-    const b = local('/b', identity('p-repo'));
+    const b = { ...local('/b', identity('p-repo'), 1) };
     const before = groupRows(buildSidebarTree([a, b], [], {}));
     expect(before).toHaveLength(1);
     const after = groupRows(buildSidebarTree([a, { ...b, identity: identity('p-fork') }], [], {}));
     expect(after.map((row) => row.group.id)).toEqual(['p-repo', 'p-fork']);
-    const keyOf = (rows: typeof before, root: string) =>
-      rows
-        .flatMap((row) => row.children)
-        .find((row) => row.kind === 'project' && row.project.projectRoot === root)?.rowKey;
-    expect(keyOf(after, '/b')).toBe(keyOf(before, '/b'));
-    expect(keyOf(after, '/b')).toBe(checkoutRowKey(b.projectId));
+    const keyOf = (rows: typeof before) =>
+      rows.flatMap((row) => row.children).find((row) => row.kind === 'worktree')?.rowKey;
+    expect(keyOf(after)).toBeDefined();
+    expect(keyOf(after)).toBe(keyOf(before));
   });
 
   it('given a saved order, should rank projects by ID or by a legacy key', () => {
@@ -379,7 +358,7 @@ describe('ProjectGroupTests', () => {
     expect(parseLocationFilter('m-')).toEqual(ALL_LOCATIONS);
   });
 
-  it('given computers, should show no Computers section and no computer rows (MESH-ONE)', () => {
+  it('given computers, should list them by name above the projects', () => {
     const here: MachineSnapshot = {
       ...makeMachine('Windows', { state: RUNNING }),
       id: 'local',
@@ -388,8 +367,18 @@ describe('ProjectGroupTests', () => {
     const zed = computer('zed', [remote('x', '/z/repo', identity('p-repo'))]);
     const alpha = computer('alpha');
     const nodes = buildSidebarTree([], [zed, here, alpha], {});
-    // Only projects: a computer's Home is opened from Settings › Devices.
-    expect(nodes.map((node) => node.kind)).toEqual(['projectGroup']);
+    expect(nodes.map((node) => node.kind)).toEqual([
+      'computer',
+      'computer',
+      'computer',
+      'projectGroup',
+    ]);
+    // This computer first, then the others by name; no "Home".
+    expect(computerRows(nodes).map((row) => sidebarRowPresentation(row, true).title)).toEqual([
+      'Windows',
+      'alpha',
+      'zed',
+    ]);
     expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-repo']);
   });
 
@@ -454,9 +443,10 @@ describe('Move Up and Down among the shown projects', () => {
     if (first === undefined || second === undefined) throw new Error('missing rows');
     const context = { projectGroupIds: () => ['p-a', 'p-b'] };
     const state = (node: SidebarNode) =>
-      contextMenu(node, context).map((entry) =>
-        entry.type === 'action' ? `${entry.title}:${String(entry.isEnabled)}` : '-',
-      );
+      contextMenu(node, context)
+        .flatMap((entry) => (entry.type === 'action' ? [entry] : []))
+        .filter((entry) => entry.title.startsWith('Move '))
+        .map((entry) => `${entry.title}:${String(entry.isEnabled)}`);
     // p-a is first among the shown projects even though a hidden one precedes it in the order.
     expect(state(first)).toEqual(['Move Up:false', 'Move Down:true']);
     expect(state(second)).toEqual(['Move Up:true', 'Move Down:false']);
@@ -464,7 +454,7 @@ describe('Move Up and Down among the shown projects', () => {
 });
 
 describe('Project row unread channel count', () => {
-  it('given a closed project row, should show the sum of its checkouts; open, none', () => {
+  it('given a project row, open or closed, should show the sum of its checkouts', () => {
     const studio = computer('studio', [
       { ...remote('x', '/s/repo', identity('p-repo')), channelUnread: 2 },
     ]);
@@ -476,9 +466,7 @@ describe('Project row unread channel count', () => {
     const [group] = groupRows(nodes);
     if (group === undefined) throw new Error('missing project');
     expect(sidebarRowPresentation(group, false).unreadCount).toBe(5);
-    expect(sidebarRowPresentation(group, true).unreadCount).toBe(0);
-    const checkouts = group.children.filter((row) => row.kind === 'project');
-    expect(checkouts.map((row) => sidebarRowPresentation(row, true).unreadCount)).toEqual([3, 2]);
+    expect(sidebarRowPresentation(group, true).unreadCount).toBe(5);
   });
 });
 
@@ -573,15 +561,13 @@ describe('Review fixes (#449)', () => {
 
 describe('Offline is never hidden (#449 ruling)', () => {
   function remoteRow(machine: MachineSnapshot) {
-    const [group] = groupRows(
-      buildSidebarTree([local('/repo', identity('p-repo'))], [machine], {}),
-    );
-    const row = group?.children[1];
-    if (row === undefined) throw new Error('missing remote checkout');
+    const nodes = buildSidebarTree([local('/repo', identity('p-repo'))], [machine], {});
+    const row = computerRows(nodes).find((node) => node.location?.name === machine.name);
+    if (row === undefined) throw new Error('missing computer row');
     return row;
   }
 
-  it('given a stopped or outdated daemon, should keep its checkouts greyed with the reason', () => {
+  it('given a stopped or outdated daemon, should grey its computer row with the reason', () => {
     for (const [daemon, reason] of [
       [{ kind: 'stopped' }, 'Daemon stopped'],
       [{ kind: 'incompatible', version: 1 }, 'Needs update'],
@@ -595,7 +581,7 @@ describe('Offline is never hidden (#449 ruling)', () => {
     }
   });
 
-  it('given a computer the user disconnected, should keep its checkouts greyed with a Connect action', () => {
+  it('given a computer the user disconnected, should grey its computer row with a Connect action', () => {
     const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))], {
       state: { kind: 'disconnected' },
       statusText: 'Disconnected',
@@ -604,17 +590,13 @@ describe('Offline is never hidden (#449 ruling)', () => {
     const shown = sidebarRowPresentation(row, true);
     expect(shown.isDimmed).toBe(true);
     expect(shown.accessibilityLabel).toContain('studio: Disconnected');
-    const [connect, reason] = contextMenu(row, {});
-    expect(connect).toMatchObject({
-      type: 'action',
-      title: 'Connect studio',
-      action: { kind: 'connectMachine', machineId: studio.id },
-    });
-    expect(reason).toMatchObject({
-      type: 'action',
-      title: 'studio: Disconnected',
-      isEnabled: false,
-    });
+    expect(contextMenu(row, {})).toContainEqual(
+      expect.objectContaining({
+        type: 'action',
+        title: 'Connect studio',
+        action: { kind: 'connectMachine', machineId: studio.id },
+      }),
+    );
   });
 
   it('given a computer seeded from its snapshot at launch, should show it greyed as not connected yet', () => {

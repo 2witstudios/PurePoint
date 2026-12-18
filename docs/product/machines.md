@@ -260,7 +260,7 @@ Findings name the exact change: `MaxStartups` below 30 → `MaxStartups 30:<rate
 
 ## Home sessions
 
-The desktop sidebar is project-first ([desktop-app.md](desktop-app.md) APP-020): machines are not a level of the project tree, and it has no Computers section (MESH-ONE). Running Home sessions sit in the sidebar's **Home** group after the projects, whose **+** opens this computer's launcher. Each computer's row in Settings › Devices (this computer, SSH machines, mesh computers) has **Home**, which opens that computer's newest Home session, else the terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
+The desktop sidebar ([desktop-app.md](desktop-app.md) APP-020) lists each computer by name above the projects; machines are not a level of the project tree. A computer's row holds the sessions running at its root, and its **+** opens that computer's launcher. Each computer's row in Settings › Devices (this computer, SSH machines, mesh computers) has **Home**, which opens that computer's newest Home session, else the terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
 
 **Add Project…** in the machine launcher asks for a folder on that machine. An existing repository keeps its current history. A newly initialized Git repository gets an empty first commit so its first worktree can open without automatically staging files from the chosen folder. The registered folder appears as a checkout under its project (or as a new project) after Git and PurePoint initialization succeed.
 

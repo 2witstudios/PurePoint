@@ -2,7 +2,7 @@
 // the Mac's PublishProjectTests, the form's rules and wording, and where the menu offers it.
 import { describe, expect, it } from 'vitest';
 import { decodePublishProjectResult } from '../services/daemonConnection.ts';
-import { makeMachine, makeProject } from './sidebarFixtures.ts';
+import { makeMachine, makeProject, projectRows } from './sidebarFixtures.ts';
 import type { ProjectIdentity } from './projectGroup.ts';
 import type { MachineSnapshot, ProjectSnapshot, SidebarNode } from './sidebarItem.ts';
 import { contextMenu, needsLiveDaemon, type SidebarMenuEntry } from './sidebarMenu.ts';
@@ -166,11 +166,11 @@ describe('Publish… in the sidebar menus', () => {
     expect(isUnpublished({ identity: null })).toBe(false);
   });
 
-  it('given a project with no remote, should offer Publish… on its row and its checkout row', () => {
+  it('given a project with no remote, should offer Publish… on its row', () => {
     const notes = checkout('/Users/me/notes', unpublished);
     const [group] = buildSidebarTree([notes], [], {});
     const groupRow = row(group);
-    expect(titles(contextMenu(groupRow))).toEqual(['Publish…']);
+    expect(titles(contextMenu(groupRow))).toEqual(['Publish…', '-', 'Remove Project…']);
     expect(publishEntry(contextMenu(groupRow))).toEqual({
       type: 'action',
       title: 'Publish…',
@@ -179,19 +179,13 @@ describe('Publish… in the sidebar menus', () => {
     });
     expect(
       titles(contextMenu(groupRow, { projectGroupIds: () => ['l-notesnotesnotesno', 'p-x'] })),
-    ).toEqual(['Publish…', '-', 'Move Up', 'Move Down']);
-    expect(titles(contextMenu(row(groupRow.children[0])))).toEqual([
-      'Publish…',
-      '-',
-      'Remove Project…',
-    ]);
+    ).toEqual(['Publish…', '-', 'Remove Project…', '-', 'Move Up', 'Move Down']);
   });
 
   it('given a published project or an older daemon, should not offer Publish…', () => {
     for (const identity of [published, null]) {
       const [group] = buildSidebarTree([checkout('/Users/me/notes', identity)], [], {});
       expect(publishEntry(contextMenu(row(group)))).toBeUndefined();
-      expect(publishEntry(contextMenu(row(row(group).children[0])))).toBeUndefined();
     }
   });
 
@@ -201,11 +195,8 @@ describe('Publish… in the sidebar menus', () => {
       hasLoadedProjects: true,
     });
     const notes = checkout('/srv/notes', unpublished, studio.id);
-    const [group] = buildSidebarTree([], [{ ...studio, projects: [notes] }], {});
+    const [group] = projectRows(buildSidebarTree([], [{ ...studio, projects: [notes] }], {}));
     expect(publishEntry(contextMenu(row(group)))).toMatchObject({ isEnabled: false });
-    expect(publishEntry(contextMenu(row(row(group).children[0])))).toMatchObject({
-      isEnabled: false,
-    });
     expect(needsLiveDaemon({ kind: 'publishProject', projectId: notes.projectId })).toBe(true);
   });
 });

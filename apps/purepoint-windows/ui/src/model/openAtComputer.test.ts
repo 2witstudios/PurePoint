@@ -211,13 +211,15 @@ describe('Open at in the sidebar menus', () => {
     });
     // The tree's projects are this PC's checkouts, so this PC is not offered.
     expect(titles(entries)).toEqual([
+      'Remove Project…',
+      '-',
       'Open at studio…',
       'Open at build…',
       '-',
       'Move Up',
       'Move Down',
     ]);
-    expect(entries[1]).toEqual({
+    expect(entries[3]).toEqual({
       type: 'action',
       title: 'Open at build…',
       action: { kind: 'openAtComputer', groupId: published.projectId, machineId: 'build-id' },
@@ -225,10 +227,12 @@ describe('Open at in the sidebar menus', () => {
     });
   });
 
-  it('should offer nothing when the context names no computer', () => {
+  it('should offer no Open at when the context names no computer', () => {
     const notes = { ...makeProject('/srv/notes', { machineId: 'studio-id' }), identity: published };
     const [row] = buildSidebarTree([notes], [], {});
-    expect(titles(contextMenu(row as SidebarNode, { openAtTargets: () => [] }))).toEqual([]);
+    expect(titles(contextMenu(row as SidebarNode, { openAtTargets: () => [] }))).toEqual([
+      'Remove Project…',
+    ]);
   });
 });
 

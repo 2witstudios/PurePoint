@@ -42,6 +42,13 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- The sidebar on Mac, iPad and Windows lists your computers by name at the top, above the projects. Each computer's row holds the sessions running at its root, and its + starts one there. A disconnected computer offers Connect on its row's menu. The **Home** group is gone.
+- A project row is the project itself: there is no separate row for its main checkout, and it names no computer. Right-click it for each checkout's actions (named by computer when the project is on several), Open at…, and Move Up/Down. Its unread channel count shows whether the row is open or closed.
+- Every worktree and session under a project names the computer it runs on.
+- Checkouts no longer show `↑n ↓m` against their upstream.
+
 ## [0.16.3] — 2026-12-17
 
 ### Changed

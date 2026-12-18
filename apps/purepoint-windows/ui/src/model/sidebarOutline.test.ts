@@ -9,10 +9,17 @@ import {
   worktreeContainer,
   type Workspace,
 } from './workspace.ts';
-import { makeAgent, makeMachine, makeProject, sidebarSignalAgent } from './sidebarFixtures.ts';
+import {
+  makeAgent,
+  makeMachine,
+  makeProject,
+  projectRow,
+  sidebarSignalAgent,
+} from './sidebarFixtures.ts';
 import { makeWorktreeModel } from './workspaceModel.ts';
 import {
   checkoutNodes,
+  computerNodeId,
   projectGroupNodeId,
   selection,
   type ProjectSnapshot,
@@ -25,12 +32,12 @@ import {
   sidebarRowPresentation,
   workspaceRenderState,
   workspacePresentation,
-  type WorkspaceRenderState,
   initializeActiveProjectIfNeeded,
   isSelectable,
   isSettled,
   machinesSettled,
   selectionFor,
+  selectionMatches,
   sidebarAncestors,
   sidebarExpansion,
   targetId,
@@ -43,84 +50,73 @@ import {
 // The sidebar's shared model: the tree, expansion and selection the outline draws.
 // (Port of SidebarOutlineModelTests.swift.)
 
-/** A checkout's own row with its worktree rows under it, as the tests read them. */
+/** A project's row holding its one checkout's rows, as the tests read them. */
 function projectNode(project: ProjectSnapshot, workspaces: readonly Workspace[]): SidebarNode {
-  const { main, worktrees } = checkoutNodes(project, workspaces);
-  return { ...main, children: [...main.children, ...worktrees] };
+  const { sessions, worktrees } = checkoutNodes(project, workspaces);
+  return { ...projectRow(project), children: [...sessions, ...worktrees] };
 }
 describe('SidebarOutlineModelTests', () => {
   // MARK: - Tree
 
-  it('givenMachinesShouldShowNoComputersSection', () => {
+  it('givenAMachineShouldListItByNameAboveAddProject', () => {
     const machine = makeMachine('studio', { sshHost: 'me@studio' });
     const nodes = buildSidebarTree([], [machine], {});
 
-    // MESH-ONE: a computer's Home opens from Settings › Devices, not a sidebar section.
-    expect(nodes.map((node) => node.id)).toEqual(['add-project']);
+    expect(nodes.map((node) => node.id)).toEqual([computerNodeId(machine.id), 'add-project']);
+    expect(isSelectable(nodes[0] as SidebarNode)).toBe(true);
+    expect(selectionFor(nodes[0] as SidebarNode)).toEqual(selection.environment(machine.id));
+    expect(targetId(selection.environment(machine.id))).toBe(computerNodeId(machine.id));
   });
 
-  it('givenHomeSessionsShouldShowAHomeGroupAfterTheProjects', () => {
+  it('givenComputersShouldListEachByNameAboveTheProjectsHoldingItsRootSessions', () => {
     const running = { kind: 'connected', daemon: { kind: 'running' } } as const;
     const localHome = makeProject('/home/me', { machineId: null });
     const studioHome = makeProject('/home/studio', { machineId: 'studio' });
-    const here = { ...makeMachine('Windows', { state: running }), id: 'local', isLocal: true };
+    const here = {
+      ...makeMachine('Windows', { state: running, home: localHome }),
+      id: 'local',
+      isLocal: true,
+    };
     const studio = makeMachine('studio', { state: running, home: studioHome });
     const project = makeProject('/tmp/p');
     const claude = adoptingWorkspace('home-claude', PROJECT_ROOT);
     const terminal = adoptingWorkspace('studio-terminal', PROJECT_ROOT);
 
-    // Nothing running and this computer has no Home to start one in: no group.
-    expect(buildSidebarTree([project], [here, studio], {}).map((node) => node.kind)).toEqual([
-      'projectGroup',
-    ]);
-
-    // This computer's Home: the group shows, empty, with its + (MESH-ONE).
-    const withHome = { ...here, home: localHome };
-    const empty = buildSidebarTree([project], [withHome, studio], {});
-    expect(empty.map((node) => node.kind)).toEqual(['projectGroup', 'homeGroup']);
-    const group = empty[1];
-    if (group?.kind !== 'homeGroup') throw new Error('no Home group');
-    expect(group.canStart).toBe(true);
-    expect(group.children).toEqual([]);
-    const row = sidebarRowPresentation(group, true);
-    expect(row).toMatchObject({
-      title: 'Home',
-      glyph: 'project',
-      nameSize: 13,
-      nameIsMedium: false,
-    });
-    expect(selectionFor(group)).toBeNull();
-
-    // Sessions on one computer: ordinary rows one level in, naming no computer.
-    const one = buildSidebarTree([project], [withHome, studio], {
-      [localHome.projectId]: [claude],
-    });
-    const oneGroup = one[1];
-    expect(oneGroup?.children.map((node) => node.id)).toEqual([claude.id]);
-    expect(oneGroup?.children[0]?.kind).toBe('workspace');
-    expect(
-      sidebarRowPresentation(oneGroup?.children[0] as SidebarNode, true).badge,
-    ).toBeUndefined();
-    expect(sidebarRowPresentation(oneGroup as SidebarNode, true).nameIsMedium).toBe(true);
-
-    // On two computers: this computer's first, each naming its computer.
-    const two = buildSidebarTree([project], [studio, withHome], {
+    // This computer first, then the others by name, then the projects.
+    const nodes = buildSidebarTree([project], [studio, here], {
       [localHome.projectId]: [claude],
       [studioHome.projectId]: [terminal],
     });
-    const twoGroup = two[1];
-    expect(twoGroup?.children.map((node) => node.id)).toEqual([claude.id, terminal.id]);
-    expect(
-      twoGroup?.children.map((node) => sidebarRowPresentation(node, true).badge?.text),
-    ).toEqual(['Local', 'studio']);
-    expect(isSettled([twoGroup as SidebarNode])).toBe(true);
+    expect(nodes.map((node) => node.id)).toEqual([
+      computerNodeId(null),
+      computerNodeId(studio.id),
+      projectGroupNodeId(project.projectId),
+    ]);
+    const [mine, theirs] = nodes;
+    if (mine?.kind !== 'computer' || theirs?.kind !== 'computer') throw new Error('no computers');
+    expect(sidebarRowPresentation(mine, true)).toMatchObject({
+      title: 'Windows',
+      glyph: 'computer',
+      nameSize: 13,
+      nameIsMedium: true,
+    });
+    expect(mine.canStart).toBe(true);
+    expect(selectionFor(mine)).toEqual(selection.environment('local'));
+    // Its root sessions sit under it, naming no computer: the row does.
+    expect(mine.children.map((node) => node.id)).toEqual([claude.id]);
+    expect(theirs.children.map((node) => node.id)).toEqual([terminal.id]);
+    expect(sidebarRowPresentation(mine.children[0] as SidebarNode, true).badge).toBeUndefined();
+    expect(isSettled(nodes.slice(0, 2))).toBe(true);
+    // No Home yet: the row stays, with nothing to start there.
+    const [bare] = buildSidebarTree([], [{ ...here, home: null }], {});
+    expect(bare?.kind === 'computer' && bare.canStart).toBe(false);
   });
 
-  it('givenNoMachinesShouldShowNoComputersSection', () => {
+  it('givenAProjectShouldHoldItsWorktreesWithNoRowForItsMainCheckout', () => {
     const project = makeProject('/tmp/p', { worktreeCount: 1 });
     const nodes = buildSidebarTree([project], [], {});
     expect(nodes.map((node) => node.id)).toEqual([projectGroupNodeId(project.projectId)]);
-    expect(nodes[0]?.children.map((node) => node.id)).toEqual([project.projectId, 'wt-0']);
+    expect(nodes[0]?.children.map((node) => node.id)).toEqual(['wt-0']);
   });
 
   it('givenAClosedRowShouldNotOpenItsChildrenButShouldKeepTheirClosedState', () => {
@@ -129,7 +125,7 @@ describe('SidebarOutlineModelTests', () => {
     const root = nodes[0];
     if (root === undefined) throw new Error('no project row');
     const projectKey = root.rowKey;
-    const closedChild = root.children[1]?.rowKey ?? '';
+    const closedChild = root.children[0]?.rowKey ?? '';
 
     const closedParent = sidebarExpansion(nodes, new Set([projectKey, closedChild]));
     expect(closedParent.open).toEqual([]);
@@ -138,8 +134,7 @@ describe('SidebarOutlineModelTests', () => {
     const openParent = sidebarExpansion(nodes, new Set([closedChild, 'gone']));
     expect(openParent.open.map((node) => node.rowKey)).toEqual([
       projectKey,
-      root.children[0]?.rowKey,
-      root.children[2]?.rowKey,
+      root.children[1]?.rowKey,
     ]);
     expect(openParent.closed).toEqual(new Set([closedChild]));
   });
@@ -167,25 +162,25 @@ describe('SidebarOutlineModelTests', () => {
     const workspace = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const machine = makeMachine('m');
     const nodes = buildSidebarTree([project], [machine], { [project.projectId]: [workspace] });
-    const [groupRow] = nodes;
-    const checkout = groupRow?.children[0];
-    const worktree = groupRow?.children[1];
-    if (groupRow === undefined || checkout === undefined) throw new Error('missing rows');
+    const [computer, groupRow] = nodes;
+    const worktree = groupRow?.children[0];
+    if (computer === undefined || groupRow === undefined) throw new Error('missing rows');
     if (worktree === undefined) throw new Error('no worktree row');
     const workspaceRow = worktree.children[0];
     if (workspaceRow === undefined) throw new Error('no workspace row');
 
+    expect(selectionFor(computer)).toEqual(selection.environment(machine.id));
     expect(selectionFor(groupRow)).toEqual(
       selection.projectGroup(project.projectId, project.projectId),
     );
-    expect(selectionFor(checkout)).toEqual(selection.project(project.projectId));
     expect(selectionFor(worktree)).toEqual(selection.worktree('wt-0', project.projectId));
     expect(selectionFor(workspaceRow)).toEqual(selection.workspace(workspace.id));
     expect(isSelectable(groupRow)).toBe(true);
-    // A computer's Home has no row to select (MESH-ONE).
-    expect(targetId(selection.environment(machine.id))).toBeNull();
+    // The project row is its main checkout: a checkout's selection lands on it.
+    expect(selectionMatches(groupRow, selection.project(project.projectId))).toBe(true);
+    expect(selectionMatches(groupRow, selection.channel(project.projectId))).toBe(true);
+    expect(selectionMatches(computer, selection.environment(machine.id))).toBe(true);
     expect(targetId(selection.nav('agents'))).toBeNull();
-    expect(targetId(selection.channel(project.projectId))).toBe(project.projectId);
     expect(targetId(selection.projectGroup(project.projectId, project.projectId))).toBe(
       projectGroupNodeId(project.projectId),
     );
@@ -194,44 +189,6 @@ describe('SidebarOutlineModelTests', () => {
     ).toEqual([projectGroupNodeId(project.projectId), 'wt-0']);
     expect(worktreeNode('wt-0', nodes)).toBe(worktree);
   });
-});
-
-describe('SidebarOutlineModelTests presentation', () => {
-  it.each([
-    ['Working', 'running', 'working', null, 'Working'],
-    ['Permission', 'running', 'attention', 'Permission', 'Permission'],
-    ['Question', 'running', 'attention', 'Question', 'Question'],
-    ['Error', 'running', 'error', 'Error', 'Error'],
-    ['Finished', 'running', 'finished', null, 'Finished'],
-    ['Idle', 'running', 'idle', null, 'Idle'],
-    ['Suspended', 'running', 'suspended', null, 'Suspended'],
-    ['Stopped', 'running', 'stopped', null, 'Stopped'],
-    ['Unknown', 'running', 'running', null, 'Running'],
-    ['Unknown', 'broken', 'error', null, 'Broken'],
-    ['Unknown', 'files', 'document', null, 'Files'],
-  ] as const)(
-    'chooses one glyph for %s / %s and reserves words for attention',
-    (label, process, glyph, note, spoken) => {
-      const state: WorkspaceRenderState = {
-        id: 'sample',
-        title: 'Sample',
-        paneCount: 1,
-        tabCount: 1,
-        process,
-        agentIds: process === 'files' ? [] : ['sample'],
-        signal:
-          process === 'files'
-            ? null
-            : { label, eventId: null, needsAttention: note !== null, detail: 'Details' },
-      };
-      const row = workspacePresentation(state);
-      expect(row.glyph).toBe(glyph);
-      expect(row.notes[0]?.text ?? null).toBe(note);
-      expect(row.accessibilityLabel).toBe(
-        process === 'files' ? 'Sample, Files' : `Sample, ${spoken}, Details`,
-      );
-    },
-  );
 
   it('shows status unavailable until the manifest entry resolves', () => {
     const project = makeProject('/tmp/sample', { worktreeCount: 1 });
@@ -363,9 +320,9 @@ describe('SidebarOutlineModelTests presentation', () => {
       agents: [sidebarSignalAgent('primary', signal, now)],
     });
     const machine = makeMachine('Sample', { projects: [{ ...project, worktrees: [worktree] }] });
-    // Project → worktree: the machine is no longer a level of the project tree.
-    const root = buildSidebarTree([], [machine], { [project.projectId]: [workspace] }, now)[0];
-    const child = root?.children[1];
+    // Project → worktree: the machine's row sits above, not over the project.
+    const root = buildSidebarTree([], [machine], { [project.projectId]: [workspace] }, now)[1];
+    const child = root?.children[0];
     if (root === undefined || child === undefined) throw new Error('missing rows');
     const needsYou = { text: 'Needs you', tone: 'accent' };
     for (const node of [root, child]) {

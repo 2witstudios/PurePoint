@@ -13,15 +13,14 @@ import {
   makeMachine,
   makeProject,
   MemoryStorage,
+  projectRow,
   sidebarSignalAgent,
 } from '../../model/sidebarFixtures.ts';
 import {
   type ProjectSnapshot,
   type SidebarNode,
   type SidebarSelection,
-  checkoutNodes,
   checkoutRowKey,
-  machineKey,
   rowKey,
   selection as sidebarSelection,
 } from '../../model/sidebarItem.ts';
@@ -95,7 +94,7 @@ function projectKey(project: ProjectSnapshot): string {
   return rowKey('project', project.projectId);
 }
 
-/** The project's main checkout row. */
+/** The key its worktree rows hang under: the project's checkout. */
 function checkoutKey(project: ProjectSnapshot): string {
   return checkoutRowKey(project.projectId);
 }
@@ -104,10 +103,9 @@ function worktreeKey(project: ProjectSnapshot, worktreeId: string): string {
   return rowKey('worktree', worktreeId, checkoutKey(project));
 }
 
-/** A checkout's own rows, as the model builds them under the project row. */
+/** A project's row with its rows under it, as the model builds them. */
 function projectNode(project: ProjectSnapshot) {
-  const { main, worktrees } = checkoutNodes(project, []);
-  return { ...main, children: [...main.children, ...worktrees] };
+  return projectRow(project);
 }
 
 function rows(): HTMLElement[] {
@@ -161,10 +159,10 @@ describe('SidebarOutlineViewControllerTests', () => {
     const project = makeSidebarProject('/tmp/empty', 0);
     renderOutline({ projects: [project], expansionStore: store });
 
-    // The project row holds only its main checkout, which has nothing under it.
-    expect(rows().map((row) => row.getAttribute('data-kind'))).toEqual(['projectGroup', 'project']);
+    // The project row is its main checkout: nothing under it, nothing to open.
+    expect(rows().map((row) => row.getAttribute('data-kind'))).toEqual(['projectGroup']);
     expect(
-      within(requireRow(checkoutKey(project))).queryByRole('button', { name: 'Collapse' }),
+      within(requireRow(projectKey(project))).queryByRole('button', { name: 'Collapse' }),
     ).toBeNull();
   });
 
@@ -175,15 +173,10 @@ describe('SidebarOutlineViewControllerTests', () => {
 
     const children = rows().filter((row) => row.getAttribute('aria-level') === '2');
     expect(children.map((row) => row.getAttribute('data-row-key'))).toEqual([
-      checkoutKey(project),
       worktreeKey(project, 'wt-0'),
       worktreeKey(project, 'wt-1'),
     ]);
-    expect(children.map((row) => row.getAttribute('data-kind'))).toEqual([
-      'project',
-      'worktree',
-      'worktree',
-    ]);
+    expect(children.map((row) => row.getAttribute('data-kind'))).toEqual(['worktree', 'worktree']);
   });
 
   it('givenUnreadChannelChangesShouldRefreshProjectBadgeWithoutChildRows', () => {
@@ -193,7 +186,7 @@ describe('SidebarOutlineViewControllerTests', () => {
     expect(screen.queryByTestId('channelUnreadCount')).toBeNull();
 
     view.update({ projects: [{ ...project, channelUnread: 1 }] });
-    expect(rows()).toHaveLength(2);
+    expect(rows()).toHaveLength(1);
     const badge = screen.getByTestId('channelUnreadCount');
     expect(badge).toHaveTextContent('1');
     expect(badge).toHaveAttribute('aria-label', '1 unread channel messages');
@@ -425,7 +418,7 @@ describe('SidebarOutlineViewController', () => {
     return { project: withRootAgent, rootWorkspace, worktreeWorkspace, workspacesByProject };
   }
 
-  it('draws one workspace glyph and a neutral unread badge, and no location or computer rows', () => {
+  it('draws one workspace glyph, a neutral unread badge, computer badges and computer rows', () => {
     const { store } = memoryStore();
     const { project, rootWorkspace, workspacesByProject } = fixture();
     const machine = makeMachine('studio', {
@@ -442,12 +435,11 @@ describe('SidebarOutlineViewController', () => {
     const projectRow = requireRow(projectKey(project));
     expect(projectRow.style.height).toBe(`${String(SIDEBAR_ROW_HEIGHT)}px`);
     expect(projectRow.querySelector('[data-symbol="folder"]')).not.toBeNull();
-    // The main checkout carries the channel badge and the + control; on one computer only, no
-    // location badge (MESH-ONE).
-    const checkoutRow = requireRow(checkoutKey(project));
-    expect(within(checkoutRow).getByLabelText('3 unread channel messages')).toHaveTextContent('3');
-    expect(within(checkoutRow).queryByTestId('sidebar-location-badge')).toBeNull();
-    expect(within(checkoutRow).getByRole('button', { name: 'Add' })).toHaveAttribute(
+    // The project row is its main checkout: the channel badge and the + control. Projects are
+    // universal, so it names no computer.
+    expect(within(projectRow).getByLabelText('3 unread channel messages')).toHaveTextContent('3');
+    expect(within(projectRow).queryByTestId('sidebar-location-badge')).toBeNull();
+    expect(within(projectRow).getByRole('button', { name: 'Add' })).toHaveAttribute(
       'tabindex',
       '0',
     );
@@ -456,19 +448,22 @@ describe('SidebarOutlineViewController', () => {
     expect(worktreeRow.querySelector('[data-symbol="arrow.triangle.branch"]')).not.toBeNull();
     expect(within(worktreeRow).getByText('branch-0')).toBeInTheDocument();
     expect(worktreeRow).toHaveAttribute('title', expect.stringMatching(/ › pu\/branch-0$/));
-    expect(worktreeRow).toHaveAccessibleName('pu/branch-0');
+    expect(worktreeRow).toHaveAccessibleName('pu/branch-0, This computer');
     toggle(worktreeKey(project, 'wt-0'));
-    expect(worktreeRow).toHaveAccessibleName('pu/branch-0, 1 agent');
+    expect(worktreeRow.getAttribute('aria-label')).toContain('1 agent');
 
     const workspaceRow = requireRow(rowKey('workspace', rootWorkspace.id, checkoutKey(project)));
-    expect(workspaceRow).toHaveAccessibleName('root-agent, Running');
+    expect(workspaceRow).toHaveAccessibleName('root-agent, Running, This computer');
     expect(workspaceRow.querySelectorAll('[data-glyph]')).toHaveLength(1);
     expect(workspaceRow.querySelector('[data-glyph="running"]')).not.toBeNull();
     expect(within(workspaceRow).queryByText('Running')).not.toBeInTheDocument();
 
-    // No Computers section (MESH-ONE).
-    expect(screen.queryByText('Computers')).not.toBeInTheDocument();
-    expect(rowFor(machineKey(machine.id))).toBeNull();
+    // The worktree and the session name their computer.
+    expect(within(worktreeRow).getByTestId('sidebar-location-badge')).toBeInTheDocument();
+    expect(within(workspaceRow).getByTestId('sidebar-location-badge')).toBeInTheDocument();
+    // The computers lead, by name.
+    expect(rows()[0]).toHaveAttribute('data-kind', 'computer');
+    expect(screen.getByTestId('sidebar-row-computer-studio')).toBeInTheDocument();
   });
 
   it('moves Needs you to the visible collapsed ancestor and clears it when the signal expires', () => {
@@ -522,7 +517,7 @@ describe('SidebarOutlineViewController', () => {
   it('flags the project that needs worktree migration until it refreshes', () => {
     const project = makeSidebarProject('/tmp/legacy', 0, { worktreeMigrationRequired: true });
     const view = renderOutline({ projects: [project] });
-    const row = requireRow(checkoutKey(project));
+    const row = requireRow(projectKey(project));
     expect(within(row).getByLabelText('Worktree migration required')).toBeInTheDocument();
     expect(row).toHaveAttribute('title', expect.stringContaining('upgrade instructions'));
 
@@ -542,18 +537,14 @@ describe('SidebarOutlineViewController', () => {
       machines: [machine],
       expansionStore: memoryStore().store,
     });
-    const row = requireRow(checkoutKey(project));
+    const row = requireRow(projectKey(project));
     expect(within(row).getByLabelText('Layout error')).toBeInTheDocument();
     expect(row).toHaveAttribute('title', expect.stringContaining(layoutError));
     view.update({ machines: [{ ...machine, projects: [{ ...project, isUnavailable: true }] }] });
     expect(within(row).getByText('Unavailable')).toBeInTheDocument();
     expect(within(row).queryByLabelText('Layout error')).not.toBeInTheDocument();
-    expect(row).toHaveAccessibleName('remote-project, unavailable');
-    // The path names the project, then the checkout.
-    expect(row).toHaveAttribute(
-      'title',
-      expect.stringContaining('remote-project › remote-project'),
-    );
+    expect(row).toHaveAccessibleName('remote-project, project, unavailable');
+    expect(row).toHaveAttribute('title', expect.stringContaining('unreachable'));
   });
 
   it('counts panes and tabs on a workspace row', () => {
@@ -587,10 +578,6 @@ describe('SidebarOutlineViewController', () => {
     expect(onSelectionChanged).toHaveBeenLastCalledWith(
       sidebarSelection.projectGroup(project.projectId, project.projectId),
     );
-    fireEvent.mouseDown(requireRow(checkoutKey(project)), { button: 0 });
-    expect(onSelectionChanged).toHaveBeenLastCalledWith(
-      sidebarSelection.project(project.projectId),
-    );
     fireEvent.mouseDown(requireRow(worktreeKey(project, 'wt-0')), { button: 0 });
     expect(onSelectionChanged).toHaveBeenLastCalledWith(
       sidebarSelection.worktree('wt-0', project.projectId),
@@ -601,9 +588,12 @@ describe('SidebarOutlineViewController', () => {
       sidebarSelection.workspace(worktreeWorkspace.id),
     );
 
-    // A computer's Home has no row: its selection selects none.
+    // A computer's selection is its row.
     view.update({ selection: sidebarSelection.environment(machine.id) });
-    expect(rows().some((row) => row.getAttribute('aria-selected') === 'true')).toBe(false);
+    expect(screen.getByTestId('sidebar-row-computer-studio')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
 
     // A nav selection clears the outline's.
     view.update({ selection: sidebarSelection.nav('agents') });
@@ -623,9 +613,6 @@ describe('SidebarOutlineViewController', () => {
 
     const name = project.projectRoot.split('/').pop() ?? '';
     expect(screen.getByTestId(`sidebar-row-project-${name}`)).toBe(requireRow(projectKey(project)));
-    expect(screen.getByTestId(`sidebar-row-checkout-${name}`)).toBe(
-      requireRow(checkoutKey(project)),
-    );
     expect(screen.getByTestId('sidebar-row-worktree-wt-0')).toBe(
       requireRow(worktreeKey(project, 'wt-0')),
     );
@@ -656,8 +643,7 @@ describe('SidebarOutlineViewController', () => {
 
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
     expect(selection).toEqual(sidebarSelection.projectGroup(project.projectId, project.projectId));
-    fireEvent.keyDown(tree(), { key: 'ArrowDown' });
-    expect(selection).toEqual(sidebarSelection.project(project.projectId));
+    // Then the project's session, then its first worktree.
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
     expect(selection).toEqual(sidebarSelection.worktree('wt-0', project.projectId));
@@ -671,13 +657,12 @@ describe('SidebarOutlineViewController', () => {
     // Right opens a closed row.
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
-    fireEvent.keyDown(tree(), { key: 'ArrowDown' });
     fireEvent.keyDown(tree(), { key: 'ArrowRight' });
     expect(isExpanded(worktreeKey(project, 'wt-0'))).toBe(true);
 
     fireEvent.keyDown(tree(), { key: 'ArrowUp' });
     fireEvent.keyDown(tree(), { key: 'ArrowUp' });
-    expect(selection).toEqual(sidebarSelection.project(project.projectId));
+    expect(selection).toEqual(sidebarSelection.projectGroup(project.projectId, project.projectId));
   });
 
   it('selects a closed row when a row that held the selection closes', () => {
@@ -728,8 +713,11 @@ describe('SidebarOutlineViewController', () => {
       expansionStore: store,
       onSelectionChanged,
     });
+    // A checkout's selection is its project's row, which Enter runs.
     fireEvent.keyDown(tree(), { key: 'Enter' });
-    expect(onSelectionChanged).toHaveBeenCalledWith(sidebarSelection.project(project.projectId));
+    expect(onSelectionChanged).toHaveBeenCalledWith(
+      sidebarSelection.projectGroup(project.projectId, project.projectId),
+    );
   });
 
   it('renames a workspace inline with F2, renaming its agent', () => {
@@ -893,8 +881,8 @@ describe('SidebarOutlineViewController', () => {
       onShowCommandPalette,
     });
 
-    // The project's own + lives on its main checkout.
-    fireEvent.click(within(requireRow(checkoutKey(project))).getByRole('button', { name: 'Add' }));
+    // The project's own + lives on its row.
+    fireEvent.click(within(requireRow(projectKey(project))).getByRole('button', { name: 'Add' }));
     expect(onShowCommandPalette).toHaveBeenLastCalledWith(project.projectId, null, true);
 
     const child = requireRow(worktreeKey(project, 'wt-2'));
@@ -923,8 +911,8 @@ describe('SidebarOutlineViewController', () => {
     const project = makeSidebarProject('/tmp/big', 500);
     renderOutline({ projects: [project], expansionStore: store });
 
-    // The project row, its main checkout and the 500 worktrees.
-    expect(tree()).toHaveAttribute('data-row-count', '502');
+    // The project row and the 500 worktrees.
+    expect(tree()).toHaveAttribute('data-row-count', '501');
     expect(rows().length).toBeLessThan(100);
     expect(rowFor(worktreeKey(project, 'wt-400'))).toBeNull();
 
@@ -944,7 +932,7 @@ describe('SidebarOutlineViewController', () => {
 
     view.update({ selection: sidebarSelection.worktree('wt-300') });
 
-    expect(tree().scrollTop).toBe(303 * SIDEBAR_ROW_HEIGHT - 240);
+    expect(tree().scrollTop).toBe(302 * SIDEBAR_ROW_HEIGHT - 240);
   });
 });
 
@@ -961,7 +949,7 @@ describe('SidebarOutlineViewController project-first tree', () => {
     gitIdentityError: null,
   });
 
-  it('greys an offline computer’s checkout, says why, and offers no daemon actions', () => {
+  it('greys an offline computer, and its project says why its checkout there can’t act', () => {
     const remote = {
       ...makeProject('/l/repo', { worktreeCount: 0 }),
       identity: identity('p-repo'),
@@ -974,21 +962,23 @@ describe('SidebarOutlineViewController project-first tree', () => {
     const here = { ...makeSidebarProject('/repo', 0), identity: identity('p-repo') };
     renderOutline({ projects: [here], machines: [laptop], expansionStore: memoryStore().store });
 
-    const row = requireRow(checkoutKey(remote));
-    expect(row).toHaveAttribute('data-dimmed', 'true');
+    // The laptop's own row is greyed.
+    const computer = screen.getByTestId('sidebar-row-computer-laptop');
+    expect(computer).toHaveAttribute('data-dimmed', 'true');
+    expect(computer).toHaveAttribute('aria-level', '1');
+    // The project stays live through its local checkout, and says why the laptop's can't act.
+    const row = requireRow(rowKey('project', 'p-repo'));
+    expect(row).not.toHaveAttribute('data-dimmed');
     expect(row).toHaveAttribute('title', expect.stringContaining('laptop is offline: timed out'));
     expect(row.getAttribute('aria-label')).toContain('laptop is offline');
-    expect(within(row).getByTestId('sidebar-location-badge')).toHaveTextContent('laptop');
-    expect(within(row).queryByRole('button', { name: 'Add' })).toBeNull();
-    // The local checkout of the same project is live.
-    const live = requireRow(checkoutKey(here));
-    expect(live).not.toHaveAttribute('data-dimmed');
-    expect(within(live).getByRole('button', { name: 'Add' })).toBeInTheDocument();
+    expect(within(row).queryByTestId('sidebar-location-badge')).toBeNull();
+    expect(within(row).getByRole('button', { name: 'Add' })).toBeInTheDocument();
 
     fireEvent.contextMenu(row, { clientX: 1, clientY: 1 });
-    const [first] = within(screen.getByRole('menu')).getAllByRole('menuitem');
-    expect(first).toBeDisabled();
-    expect(first).toHaveTextContent('laptop is offline');
+    const reason = within(screen.getByRole('menu'))
+      .getAllByRole('menuitem')
+      .find((item) => item.textContent.includes('laptop is offline'));
+    expect(reason).toBeDisabled();
   });
 
   it('keeps the closed state of rows the location filter hides', () => {
@@ -1017,7 +1007,7 @@ describe('SidebarOutlineViewController project-first tree', () => {
     expect(isExpanded(hiddenKey)).toBe(false);
   });
 
-  it('shows running Home sessions in a Home group after the projects, whose + starts one', () => {
+  it('lists this computer by name above the projects, with its sessions; + starts one', () => {
     const onShowMachinePalette = vi.fn();
     const home = makeProject('/home/me', { machineId: null });
     const session = adoptingWorkspace('home-agent', PROJECT_ROOT);
@@ -1034,17 +1024,17 @@ describe('SidebarOutlineViewController project-first tree', () => {
       expansionStore: memoryStore().store,
       onShowMachinePalette,
     });
-    const group = screen.getByTestId('sidebar-row-home');
-    expect(group).toHaveAttribute('aria-level', '1');
-    expect(group).toHaveAccessibleName('Home');
-    expect(group.querySelector('[data-symbol="folder"]')).not.toBeNull();
-    // Its sessions are ordinary agent rows, one level in, after every project.
+    const computer = screen.getByTestId('sidebar-row-computer-Windows');
+    expect(computer).toHaveAttribute('aria-level', '1');
+    expect(computer.querySelector('[data-symbol="desktopcomputer"]')).not.toBeNull();
+    // No "Home": the computer's name, first in the tree, its sessions one level in.
+    expect(screen.queryByText('Home')).not.toBeInTheDocument();
     const rowsNow = rows();
-    expect(rowsNow.indexOf(group)).toBeGreaterThan(0);
-    const sessionRow = rowsNow[rowsNow.indexOf(group) + 1];
+    expect(rowsNow.indexOf(computer)).toBe(0);
+    const sessionRow = rowsNow[1];
     expect(sessionRow).toHaveAttribute('data-kind', 'workspace');
     expect(sessionRow).toHaveAttribute('aria-level', '2');
-    fireEvent.click(within(group).getByRole('button', { name: 'New Home Session' }));
+    fireEvent.click(within(computer).getByRole('button', { name: 'New Session on Windows' }));
     expect(onShowMachinePalette).toHaveBeenCalledWith('local');
   });
 
@@ -1166,7 +1156,7 @@ describe('SidebarView', () => {
     expect(within(button).queryByRole('img')).not.toBeInTheDocument();
   });
 
-  it('shows no Computers section, and the project at the top level', () => {
+  it('shows no Computers section, and the project at the top level with no main row', () => {
     const app = renderShell();
     expect(screen.queryByText('Computers')).not.toBeInTheDocument();
     // With no project yet, the tree offers to add one.
@@ -1174,12 +1164,12 @@ describe('SidebarView', () => {
     act(() => {
       app.openProject('C:\\work\\purepoint');
     });
-    // Projects lead the tree; the computer is not a level above them.
+    // The project is a top-level row, and its folder is the project row itself.
     expect(screen.getByRole('treeitem', { name: 'purepoint, project' })).toHaveAttribute(
       'aria-level',
       '1',
     );
-    expect(screen.getByRole('treeitem', { name: 'purepoint' })).toHaveAttribute('aria-level', '2');
+    expect(screen.queryByRole('treeitem', { name: 'purepoint' })).not.toBeInTheDocument();
   });
 
   it('changes the detail as a project is selected, and back to a nav screen', () => {
@@ -1319,7 +1309,7 @@ describe('SidebarView', () => {
     const app = makeTestApp(storage);
     const { first, second } = openProjectsWithDuplicateWorktreeIds(app);
     renderShell(app);
-    fireEvent.mouseDown(screen.getByRole('treeitem', { name: 'first' }), { button: 0 });
+    fireEvent.mouseDown(screen.getByRole('treeitem', { name: 'first, project' }), { button: 0 });
     expect(app.activeProjectRoot).toBe(first.projectId);
     act(() => {
       second.markWorktreesLoadedForTesting();

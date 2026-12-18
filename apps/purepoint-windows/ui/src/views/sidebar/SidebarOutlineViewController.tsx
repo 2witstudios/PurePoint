@@ -56,6 +56,7 @@ import {
 import {
   ALL_LOCATIONS,
   type SidebarLocationFilter,
+  groupPrimary,
   isReachable,
   resolvedLocationFilter,
 } from '../../model/projectGroup.ts';
@@ -69,6 +70,7 @@ import {
   makeSidebarRenderState,
   migrationRows,
   selectionFor,
+  selectionMatches,
   sidebarAncestors,
   sidebarExpansion,
   sidebarRowPresentation,
@@ -353,10 +355,8 @@ function rowTestId(node: SidebarNode, title: string): string {
       return `sidebar-row-agent-${title}`;
     case 'projectGroup':
       return `sidebar-row-project-${title}`;
-    case 'homeGroup':
-      return 'sidebar-row-home';
-    case 'project':
-      return `sidebar-row-checkout-${title}`;
+    case 'computer':
+      return `sidebar-row-computer-${title}`;
     default:
       return `sidebar-row-${node.kind}-${title}`;
   }
@@ -401,18 +401,20 @@ type CellActionsProps = {
 
 function CellActions({ node, tabIndex, onAdd }: CellActionsProps) {
   if (
-    ((node.kind === 'project' || node.kind === 'worktree' || node.kind === 'workspace') &&
-      isReachable(node.location)) ||
+    ((node.kind === 'worktree' || node.kind === 'workspace') && isReachable(node.location)) ||
+    // The project row is its main checkout: + opens the palette there.
+    (node.kind === 'projectGroup' &&
+      node.group.checkouts.some((checkout) => isReachable(checkout.location))) ||
     node.kind === 'addProjectPrompt' ||
-    (node.kind === 'homeGroup' && node.canStart)
+    (node.kind === 'computer' && node.canStart)
   ) {
     return (
       <AddButton
         label={
           node.kind === 'addProjectPrompt'
             ? 'Add Project'
-            : node.kind === 'homeGroup'
-              ? 'New Home Session'
+            : node.kind === 'computer'
+              ? `New Session on ${node.location.name}`
               : 'Add'
         }
         tabIndex={tabIndex}
@@ -629,11 +631,7 @@ export function SidebarOutlineViewController({
   // the first row the selection names (Swift `selectNode(for:)`).
   const target = targetId(selection);
   const matchesSelection = (node: SidebarNode) =>
-    selection?.kind === 'worktree' && selection.projectId !== undefined
-      ? node.kind === 'worktree' &&
-        node.id === selection.id &&
-        node.projectId === selection.projectId
-      : node.id === target;
+    selection !== null && selectionMatches(node, selection);
   let selectedNode: SidebarNode | null = null;
   if (pick !== null) {
     const picked = findNode(nodes, (node) => node.rowKey === pick.rowKey);
@@ -782,13 +780,17 @@ export function SidebarOutlineViewController({
 
   /** Open the palette for the clicked row, even if another project is selected. */
   const add = (node: SidebarNode) => {
-    if (node.kind === 'addProjectPrompt' || node.kind === 'homeGroup') {
-      // The launcher at this computer's Home, which starts a Home session; its Add Project…
-      // registers a folder here.
+    if (node.kind === 'addProjectPrompt') {
+      // The launcher at this computer's root; its Add Project… registers a folder here.
       callbacks.onShowMachinePalette?.('local');
-    } else if (node.kind === 'project') {
-      callbacks.onShowCommandPalette?.(node.project.projectId, null, true);
-    } else if (node.kind === 'worktree' || node.kind === 'workspace') {
+    } else if (node.kind === 'computer') {
+      // The launcher at that computer's root, which starts a session there.
+      callbacks.onShowMachinePalette?.(node.location.machineId ?? 'local');
+    } else if (node.kind === 'projectGroup') {
+      // The palette starts at the first reachable checkout; its Location offers the others.
+      const primary = groupPrimary(node.group);
+      if (primary !== null) callbacks.onShowCommandPalette?.(primary.projectId, null, true);
+    } else {
       callbacks.onShowCommandPalette?.(node.projectId, selectionFor(node), true);
     }
   };

@@ -1234,7 +1234,9 @@ describe('AppState pinned project rows and Local health (#449)', () => {
     });
     app.store.setState({ machines: [alpha.state, zeta.state] });
 
-    const [row] = buildSidebarTree([], app.machineSnapshots(), {});
+    const row = buildSidebarTree([], app.machineSnapshots(), {}).find(
+      (node) => node.kind === 'projectGroup',
+    );
     if (row === undefined) throw new Error('missing project row');
     const selection = selectionFor(row);
     expect(selection).toEqual({
@@ -1289,8 +1291,10 @@ describe('AppState pinned project rows and Local health (#449)', () => {
         hasLoadedProjects: true,
         projects: app.projectSnapshots(),
       };
-      const [group] = buildSidebarTree([], [machine], {});
-      const row: SidebarNode | undefined = group?.children[0];
+      // The project row is its one checkout, on this computer.
+      const row: SidebarNode | undefined = buildSidebarTree([], [machine], {}).find(
+        (node) => node.kind === 'projectGroup',
+      );
       if (row === undefined) throw new Error('missing Local checkout');
       return sidebarRowPresentation(row, true);
     };

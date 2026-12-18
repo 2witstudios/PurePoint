@@ -4,7 +4,9 @@
 import type { AgentStatus } from '../protocol';
 import { makeAgentModel, makeWorktreeModel, type AgentModel } from './workspaceModel.ts';
 import { projectKey, projectKeyId } from './projectKey.ts';
-import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
+import type { MachineSnapshot, ProjectSnapshot, SidebarNode } from './sidebarItem.ts';
+import { type CheckoutLocation, groupProjects, localLocation } from './projectGroup.ts';
+import { projectGroupNode } from './sidebarOutline.ts';
 
 export function makeAgent(id: string, status: AgentStatus = 'running'): AgentModel {
   return makeAgentModel({ id, name: id, agentType: 'claude', status, prompt: '', startedAt: '' });
@@ -145,4 +147,24 @@ export function sidebarSignalAgent(
       evidence: null,
     },
   };
+}
+
+/** The project rows among the top-level rows, below the computers. */
+export function projectRows(nodes: readonly SidebarNode[]): SidebarNode[] {
+  return nodes.filter((node) => node.kind === 'projectGroup');
+}
+
+/** The computer rows among the top-level rows. */
+export function computerRows(nodes: readonly SidebarNode[]): SidebarNode[] {
+  return nodes.filter((node) => node.kind === 'computer');
+}
+
+/** `project`'s row as the sidebar draws it: its project row, of which it is the one checkout. */
+export function projectRow(
+  project: ProjectSnapshot,
+  location: CheckoutLocation = localLocation('Windows'),
+): SidebarNode {
+  const [group] = groupProjects([{ project, location }]);
+  if (group === undefined) throw new Error('no project');
+  return projectGroupNode(group, {});
 }

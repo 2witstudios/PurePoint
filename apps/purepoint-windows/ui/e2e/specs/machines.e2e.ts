@@ -165,9 +165,9 @@ describe('Machines', () => {
       },
       { timeout: 30_000, timeoutMsg: 'remote Home session did not appear' },
     );
-    // A running Home session sits in the Home group after the projects (MESH-ONE).
+    // A running session at a computer's root sits under that computer's row, above the projects.
     await expect(agentRow(homeAgentId)).toBeExisting({ wait: 30_000 });
-    await expect($('[data-testid="sidebar-row-home"]')).toBeExisting();
+    await expect($('[data-testid^="sidebar-row-computer-"]')).toBeExisting();
     await expect(
       $(`[data-testid="terminal-pane"][data-agent-id="${homeAgentId}"] .xterm`),
     ).toBeDisplayed({ wait: 30_000 });

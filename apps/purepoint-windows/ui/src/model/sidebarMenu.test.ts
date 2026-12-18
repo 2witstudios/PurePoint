@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { adoptingWorkspace, worktreeContainer } from './workspace.ts';
-import { makeMachine, makeProject } from './sidebarFixtures.ts';
+import {
+  computerRows,
+  makeMachine,
+  makeProject,
+  projectRow,
+  projectRows,
+} from './sidebarFixtures.ts';
 import { ONLINE } from './projectGroup.ts';
 import type { SidebarNode } from './sidebarItem.ts';
 import { buildSidebarTree, projectDrop } from './sidebarOutline.ts';
@@ -36,20 +42,18 @@ describe('SidebarMenuModelTests', () => {
     const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const machine = makeMachine('m');
     const nodes = buildSidebarTree([project], [machine], { [project.projectId]: [single] });
-    const groupRow = row(nodes[0]);
-    const checkoutRow = row(groupRow.children[0]);
-    const worktreeRow = row(groupRow.children[1]);
+    const groupRow = row(projectRows(nodes)[0]);
+    const worktreeRow = row(groupRow.children[0]);
 
-    // The project row only orders projects, and only when there is more than one.
-    expect(titles(contextMenu(groupRow))).toEqual([]);
-    expect(
-      titles(contextMenu(groupRow, { projectGroupIds: () => [project.projectId, 'other'] })),
-    ).toEqual(['Move Up', 'Move Down']);
-    expect(titles(contextMenu(checkoutRow))).toEqual([
+    // The project row is its main checkout, and orders projects when there is more than one.
+    expect(titles(contextMenu(groupRow))).toEqual([
       'Kill All Agents (1)',
       '-',
       ...remoteProjectActions,
     ]);
+    expect(
+      titles(contextMenu(groupRow, { projectGroupIds: () => [project.projectId, 'other'] })),
+    ).toEqual(['Kill All Agents (1)', '-', ...remoteProjectActions, '-', 'Move Up', 'Move Down']);
     expect(titles(contextMenu(worktreeRow))).toEqual([
       'Kill All Agents (1)',
       '-',
@@ -61,15 +65,16 @@ describe('SidebarMenuModelTests', () => {
       '-',
       'Kill Agent',
     ]);
-    // No Computers section: the tree is the project alone (MESH-ONE).
-    expect(nodes).toHaveLength(1);
+    // The computer leads, by name; disconnected, it offers to connect.
+    expect(nodes.map((node) => node.kind)).toEqual(['computer', 'projectGroup']);
+    expect(titles(contextMenu(row(computerRows(nodes)[0])))).toEqual(['Connect m']);
   });
 
   it('givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions', () => {
     const project = makeProject('/tmp/dead', { worktreeCount: 1, status: 'broken' });
     const nodes = buildSidebarTree([project], [], {});
-    expect(titles(contextMenu(row(nodes[0]?.children[0])))).toEqual(remoteProjectActions);
-    expect(titles(contextMenu(row(nodes[0]?.children[1])))).toEqual([
+    expect(titles(contextMenu(row(nodes[0])))).toEqual(remoteProjectActions);
+    expect(titles(contextMenu(row(nodes[0]?.children[0])))).toEqual([
       'Remove Locally Only…',
       'Remove Locally and From GitHub…',
     ]);
@@ -87,14 +92,16 @@ describe('SidebarMenuModelTests', () => {
       return result === null ? null : `${result.groupId}>${result.before ?? 'end'}`;
     };
 
-    // Dropping before the first row moves to the top; past the last project moves to the end.
-    expect(drop(c.projectId, null, 0)).toBe(`${c.projectId}>${a.projectId}`);
-    expect(drop(a.projectId, null, 3)).toBe(`${a.projectId}>end`);
-    expect(drop(a.projectId, null, 2)).toBe(`${a.projectId}>${c.projectId}`);
-    // Its own place, below the projects, or inside any row: no move.
-    expect(drop(a.projectId, null, 0)).toBeNull();
+    // The computer row leads; dropping before the first project moves to the top, past the last
+    // to the end.
+    expect(drop(c.projectId, null, 1)).toBe(`${c.projectId}>${a.projectId}`);
+    expect(drop(a.projectId, null, 4)).toBe(`${a.projectId}>end`);
+    expect(drop(a.projectId, null, 3)).toBe(`${a.projectId}>${c.projectId}`);
+    // Among the computers, its own place, below the projects, or inside any row: no move.
+    expect(drop(c.projectId, null, 0)).toBeNull();
     expect(drop(a.projectId, null, 1)).toBeNull();
-    expect(drop(a.projectId, null, 4)).toBeNull();
+    expect(drop(a.projectId, null, 2)).toBeNull();
+    expect(drop(a.projectId, null, 5)).toBeNull();
     expect(drop(a.projectId, row(roots[2]), 0)).toBeNull();
     expect(drop(a.projectId, row(roots[1]), 0)).toBeNull();
   });
@@ -104,7 +111,7 @@ describe('SidebarMenuModelTests', () => {
     const project = makeProject('/tmp/targets', { worktreeCount: 1 });
     const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const nodes = buildSidebarTree([project], [], { [project.projectId]: [single] });
-    const worktreeRow = row(nodes[0]?.children[1]);
+    const worktreeRow = row(nodes[0]?.children[0]);
 
     expect(contextMenu(row(worktreeRow.children[0]))[2]).toEqual({
       type: 'action',
@@ -173,14 +180,8 @@ describe('mesh grant greying in the menus (C43 "Before acting")', () => {
 
   it('given a mesh computer whose grants lack an op, should disable its entries and say why', () => {
     const project = makeProject('/tmp/menus-mesh', { worktreeCount: 1 });
-    const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
-    const machine = makeMachine('m');
-    const nodes = buildSidebarTree([project], [machine], { [project.projectId]: [single] });
     const machineId = 'm-studio';
-    const checkoutRow = {
-      ...row(row(nodes[0]).children[0]),
-      location: { machineId, name: 'studio', health: ONLINE },
-    };
+    const checkoutRow = projectRow(project, { machineId, name: 'studio', health: ONLINE });
     const asked: [string, string, string | null][] = [];
     const entries = contextMenu(checkoutRow, {
       meshActionGate: (id, action, projectKey) => {
@@ -210,7 +211,7 @@ describe('mesh grant greying in the menus (C43 "Before acting")', () => {
     const nodes = buildSidebarTree([project], [makeMachine('m')], {
       [project.projectId]: [single],
     });
-    const checkoutRow = row(row(nodes[0]).children[0]);
+    const checkoutRow = row(projectRows(nodes)[0]);
     expect(contextMenu(checkoutRow, { meshActionGate: () => null })).toEqual(
       contextMenu(checkoutRow),
     );
@@ -232,7 +233,9 @@ describe('mesh grant greying in the menus (C43 "Before acting")', () => {
       },
     });
     expect(asked).toEqual([['m-studio', 'cloneProject', null]]);
-    expect(entries[0]).toMatchObject({ title: 'Open at studio…', isEnabled: false });
+    expect(
+      entries.find((entry) => entry.type === 'action' && entry.title.startsWith('Open at')),
+    ).toMatchObject({ title: 'Open at studio…', isEnabled: false });
   });
 });
 
@@ -240,8 +243,7 @@ describe('Convert… for a project whose worktree manifest predates the current 
   const studio = { machineName: () => 'studio' };
 
   function checkout(project: ReturnType<typeof makeProject>): SidebarNode {
-    const nodes = buildSidebarTree([project], [], {});
-    return row(row(nodes[0]).children[0]);
+    return row(buildSidebarTree([project], [], {})[0]);
   }
 
   it('given a project needing migration, should offer Convert… first, and only then', () => {
@@ -253,10 +255,7 @@ describe('Convert… for a project whose worktree manifest predates the current 
 
   it('given a mesh computer, should gate Convert… on the projects grant', () => {
     const project = { ...makeProject('/srv/convert'), worktreeMigrationRequired: true };
-    const remote = {
-      ...checkout(project),
-      location: { machineId: 'm-studio', name: 'studio', health: ONLINE },
-    };
+    const remote = projectRow(project, { machineId: 'm-studio', name: 'studio', health: ONLINE });
     const entries = contextMenu(remote, {
       meshActionGate: (_id, action) =>
         action === 'addProject' ? { title: 'Not allowed on studio', message: 'No.' } : null,

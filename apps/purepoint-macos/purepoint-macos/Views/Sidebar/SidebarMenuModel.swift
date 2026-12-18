@@ -133,7 +133,8 @@ enum SidebarMenus {
                 let gated = meshGated(own, project: checkout.project)
                 own = checkout.project.isProvisional ? awaitingDaemon(gated) : gated
             }
-            if group.checkouts.count > 1 {
+            // Which computer's checkout these act on: the reason it can't be reached names it too.
+            if group.checkouts.count > 1, checkout.location.isReachable {
                 own.insert(.action(checkout.location.name, .showConnectionLog, isEnabled: false), at: 0)
             }
             if !entries.isEmpty { entries.append(.separator) }
