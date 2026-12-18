@@ -1,6 +1,7 @@
-// New worktree at a location (MESH-PROJ.5, contract C6): the picker for a project with checkouts
-// at several locations, its default, the request each location's daemon gets, and a failed fetch
-// that creates nothing until the person retries or chooses the local tip.
+// The palette's Location (MESH-FOUNDATION) and fetch-first (MESH-PROJ.5, contract C6): the
+// computers it offers, its default, the request each computer's daemon gets, cloning first where
+// the project isn't, and a failed fetch that creates nothing until the person retries or chooses
+// the local tip.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: () => Promise.resolve(true) }));
@@ -9,14 +10,15 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => un
 const { AppState } = await import('./appState');
 const { ProjectState } = await import('./projectState');
 const { MeshFollower, detachedMeshBackend } = await import('../services/meshStream');
-const { selection } = await import('../model/sidebarItem');
 const { spawnMode } = await import('../model/conversation');
 const { PROJECT_PLACEMENT_PROTOCOL } = await import('../model/openAtComputer');
 type Request = import('../protocol').Request;
 type Response = import('../protocol').Response;
 type MachineState = import('./appState').MachineState;
 type NewWorktreeDialogTarget = import('./newWorktreeDialog').NewWorktreeDialogTarget;
-type LocationOption = import('../model/locationPicker').LocationOption;
+type CommandPaletteResult = import('../model/commandPalette').CommandPaletteResult;
+type ProjectStateT = InstanceType<typeof ProjectState>;
+type AppStateT = InstanceType<typeof AppState>;
 
 const PROJECT_ID = 'p-abcdefghijklmnop';
 const LOCAL_HEAD = '1111111111111111111111111111111111111111';
@@ -98,11 +100,15 @@ function setup(
     studioProtocol?: number | null;
     locations?: (projectRoot: string) => Promise<Response | null>;
     studioKind?: 'ssh' | 'mesh';
+    cloneStreams?: ConstructorParameters<typeof AppState>[0] extends infer O
+      ? O extends { cloneStreams?: infer C }
+        ? C
+        : never
+      : never;
   } = {},
 ) {
   const local = daemon(options.localAnswers);
   const dialogs: (NewWorktreeDialogTarget | null)[] = [];
-  const updates: { target: NewWorktreeDialogTarget; options: readonly LocationOption[] }[] = [];
   // The hub-side project settings (MESH-PROJ.6) come from this follower's stream.
   const mesh = new MeshFollower(detachedMeshBackend);
   const app = new AppState({
@@ -114,10 +120,8 @@ function setup(
     showNewWorktreeDialog: (target) => {
       dialogs.push(target);
     },
-    updateNewWorktreeDialog: (target, next) => {
-      updates.push({ target, options: next });
-    },
     projectLocations: options.locations ?? (() => Promise.resolve(null)),
+    ...(options.cloneStreams === undefined ? {} : { cloneStreams: options.cloneStreams }),
   });
   app.handleProjectsChanged({
     projects: [ROOT],
@@ -125,7 +129,9 @@ function setup(
       {
         project_root: ROOT,
         project_id: PROJECT_ID,
-        ...(options.remote === false ? {} : { remote_key: 'github.com/me/notes' }),
+        ...(options.remote === false
+          ? {}
+          : { remote_key: 'github.com/me/notes', remote_url: 'git@github.com:me/notes.git' }),
         current_branch: 'main',
         head: LOCAL_HEAD,
       },
@@ -144,7 +150,7 @@ function setup(
   if (project === null) throw new Error('missing checkout');
   /** The last location stored for the project. */
   const stored = () => mesh.store.getState().projectSettings.projects[PROJECT_ID]?.last_location;
-  return { app, local, remote, project, dialogs, mesh, stored, updates };
+  return { app, local, remote, project, dialogs, mesh, stored };
 }
 
 const lastDialog = (dialogs: readonly (NewWorktreeDialogTarget | null)[]) => {
@@ -157,25 +163,55 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const NEW_WORKTREE = { kind: 'createWorktree', name: 'feature', nested: false } as const;
 
+/** `state` holding just `projects`, in its live list and its snapshot alike. */
+function holding(state: MachineState, projects: ProjectStateT[]): MachineState {
+  return {
+    ...state,
+    projects,
+    snapshot: () => ({ ...state.snapshot(), projects: projects.map((p) => p.snapshot()) }),
+  };
+}
+
+/** The palette's answer from `from`, started on the computer `locationId` names (null: default). */
+function startAt(
+  app: AppStateT,
+  from: ProjectStateT,
+  result: CommandPaletteResult,
+  locationId?: string | null,
+  parent: string | null = null,
+) {
+  const choice = app.spawnLocationChoice(from.projectId);
+  app.startAtLocation(
+    from,
+    result,
+    choice,
+    locationId === undefined ? (choice?.selectedId ?? null) : locationId,
+    (target, here) => {
+      target.handlePaletteResult(result, null, undefined, here ? parent : null);
+    },
+  );
+  return choice;
+}
+
 beforeEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () => {
-  it('should offer the picker with every location, starting on the checkout it was asked from', () => {
-    const { project, dialogs, local } = setup();
-    project.handlePaletteResult(NEW_WORKTREE, null);
-    const target = lastDialog(dialogs);
-    expect(target.showsPicker).toBe(true);
-    expect(target.options.map((option) => option.locationKey)).toEqual(['local', 's1']);
-    expect(target.options[1]?.label).toBe('studio');
-    expect(target.initialKey).toBe(ROOT);
-    expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
+describe("The palette's Location (MESH-FOUNDATION)", () => {
+  it('should offer every computer, starting on the checkout it opened from', () => {
+    const { app, project, remote } = setup();
+    const choice = app.spawnLocationChoice(project.projectId);
+    expect(choice?.options.map((option) => [option.id, option.name])).toEqual([
+      ['local', 'This computer'],
+      ['s1', 'studio'],
+    ]);
+    expect(choice?.selectedId).toBe('local');
+    expect(app.spawnLocationChoice(remote.project.projectId)?.selectedId).toBe('s1');
   });
 
-  it("should lay this computer's ProjectLocations report over the open picker (MESH-PLACE)", async () => {
+  it("should lay this computer's ProjectLocations report over the options (MESH-PLACE)", async () => {
     const asked: string[] = [];
-    const { project, dialogs, updates } = setup({
+    const { app, project } = setup({
       locations: (projectRoot) => {
         asked.push(projectRoot);
         return Promise.resolve({
@@ -204,62 +240,70 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
         } as Response);
       },
     });
-    project.handlePaletteResult(NEW_WORKTREE, null);
-    await settle();
+    const choice = app.spawnLocationChoice(project.projectId);
+    if (choice === null) throw new Error('no choice');
+    const refined = await app.refinedSpawnLocations(choice);
     expect(asked).toEqual([ROOT]);
-    expect(updates).toHaveLength(1);
-    expect(updates[0]?.target).toBe(lastDialog(dialogs));
-    expect(updates[0]?.options.map((option) => [option.label, option.reason])).toEqual([
-      [expect.any(String), null],
+    expect(refined?.map((option) => [option.name, option.reason])).toEqual([
+      ['This computer', null],
       ['studio', "studio didn't answer in time"],
     ]);
   });
 
-  it('should start on the location last chosen in the project, then the pinned checkout', () => {
-    const { app, project, dialogs, mesh, remote } = setup();
-    app.store.setState({
-      activeSidebarSelection: selection.projectGroup(PROJECT_ID, remote.project.projectId),
-    });
-    project.handlePaletteResult(NEW_WORKTREE, null);
-    expect(lastDialog(dialogs).initialKey).toBe(
-      lastDialog(dialogs).options.find((option) => option.label === 'studio')?.key,
-    );
+  it('should start on the location last chosen in the project when opened from none there', () => {
+    const { app, project, mesh } = setup();
     mesh.handle({
       type: 'project_settings',
-      settings: { version: 1, order: [], projects: { [PROJECT_ID]: { last_location: 'local' } } },
+      settings: { version: 1, order: [], projects: { [PROJECT_ID]: { last_location: 's1' } } },
     });
-    project.handlePaletteResult(NEW_WORKTREE, null);
-    expect(lastDialog(dialogs).initialKey).toBe(ROOT);
+    // Opened from this computer's checkout: it starts there whatever was stored.
+    expect(app.spawnLocationChoice(project.projectId)?.selectedId).toBe('local');
   });
 
-  it("should create at the chosen location with fetch_base, through that computer's daemon, and remember it", async () => {
-    const { project, dialogs, remote, local, stored } = setup({ studioAnswers: [CREATED] });
-    project.handlePaletteResult(NEW_WORKTREE, null);
-    const target = lastDialog(dialogs);
-    const studioOption = target.options.find((option) => option.label === 'studio');
-    if (studioOption === undefined) throw new Error('no studio option');
-    const outcome = await target.submit(studioOption, false);
-    expect(outcome).toEqual({ kind: 'created', worktreeId: 'wt-feature' });
+  it('should create on the chosen computer with fetch_base, through its daemon, and remember it', async () => {
+    const { app, project, remote, local, stored } = setup({ studioAnswers: [CREATED] });
+    startAt(app, project, NEW_WORKTREE, 's1');
+    await settle();
     expect(remote.sent).toEqual([
       { type: 'create_worktree', project_root: '/srv/notes', name: 'feature', fetch_base: true },
     ]);
     expect(local.sent.filter((request) => request.type === 'create_worktree')).toEqual([]);
-    expect(stored()).toBe(studioOption.locationKey);
+    expect(stored()).toBe('s1');
+  });
+
+  it('should spawn an agent on the chosen computer, at its root, fetch-first', async () => {
+    const spawned = {
+      type: 'spawn_result',
+      worktree_id: 'wt-2',
+      agent_id: 'ag-2',
+      status: 'streaming',
+    } as unknown as Response;
+    const { app, project, local, remote } = setup({ studioAnswers: [spawned] });
+    const variant = {
+      id: 'claude',
+      displayName: 'Claude',
+      icon: 'cpu',
+      subtitle: '',
+      promptPlaceholder: '',
+      kind: 'worktree',
+    } as const;
+    startAt(
+      app,
+      project,
+      { kind: 'spawnBuiltIn', variant: { ...variant, kind: 'agent' }, prompt: 'hi', name: null },
+      's1',
+    );
+    await settle();
+    expect(
+      remote.sent.map((request) => [request.type, request.project_root, request.root]),
+    ).toEqual([['spawn', '/srv/notes', true]]);
+    expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
   });
 
   it("should pin a mesh computer's new worktree to this computer's HEAD, with no C6 flags (MESH-BRIDGE R2)", async () => {
-    const { project, dialogs, remote, app, local } = setup({
-      studioAnswers: [CREATED, { type: 'spawn_result', agent_id: 'ag-1', worktree_id: 'wt-2' }],
-      studioKind: 'mesh',
-    });
-    project.handlePaletteResult(NEW_WORKTREE, null);
-    const target = lastDialog(dialogs);
-    const studioOption = target.options.find((option) => option.label === 'studio');
-    if (studioOption === undefined) throw new Error('no studio option');
-    expect(await target.submit(studioOption, false)).toEqual({
-      kind: 'created',
-      worktreeId: 'wt-feature',
-    });
+    const { app, project, remote, local } = setup({ studioAnswers: [CREATED], studioKind: 'mesh' });
+    startAt(app, project, NEW_WORKTREE, 's1');
+    await settle();
     expect(remote.sent[0]).toEqual({
       type: 'create_worktree',
       project_root: '/srv/notes',
@@ -277,10 +321,7 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
   });
 
   it('should not publish a pinned commit whose branch is on its upstream', async () => {
-    const { project, dialogs, local, app } = setup({
-      studioAnswers: [CREATED],
-      studioKind: 'mesh',
-    });
+    const { app, project, local } = setup({ studioAnswers: [CREATED], studioKind: 'mesh' });
     app.handleProjectsChanged({
       projects: [ROOT],
       identities: [
@@ -294,26 +335,16 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
         },
       ],
     });
-    project.handlePaletteResult(NEW_WORKTREE, null);
-    const target = lastDialog(dialogs);
-    const studioOption = target.options.find((option) => option.label === 'studio');
-    if (studioOption === undefined) throw new Error('no studio option');
-    await target.submit(studioOption, false);
+    startAt(app, project, NEW_WORKTREE, 's1');
+    await settle();
     expect(local.sent.filter((request) => request.type === 'mirror_publish')).toEqual([]);
   });
 
-  it('should create from the local base, with no C6 flags, on a daemon below protocol 24, and label it', async () => {
+  it('should create from the local base, with no C6 flags, on a daemon below protocol 24', async () => {
     for (const studioProtocol of [PROJECT_PLACEMENT_PROTOCOL - 1, null]) {
-      const { project, dialogs, remote } = setup({ studioAnswers: [CREATED], studioProtocol });
-      project.handlePaletteResult(NEW_WORKTREE, null);
-      const target = lastDialog(dialogs);
-      expect(target.options.map((option) => [option.label, option.baseIsLocal])).toEqual([
-        ['This computer', false],
-        ['studio', true],
-      ]);
-      const studioOption = target.options.find((option) => option.label === 'studio');
-      if (studioOption === undefined) throw new Error('no studio option');
-      await target.submit(studioOption, false);
+      const { app, project, remote } = setup({ studioAnswers: [CREATED], studioProtocol });
+      startAt(app, project, NEW_WORKTREE, 's1');
+      await settle();
       // A v23 daemon would parse fetch_base and ignore it: none is sent.
       expect(remote.sent).toEqual([
         { type: 'create_worktree', project_root: '/srv/notes', name: 'feature' },
@@ -325,14 +356,13 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     const { app, project, dialogs, remote } = setup({
       studioAnswers: [JSON.parse(FAILED_FIXTURE), CREATED],
     });
-    project.handlePaletteResult(NEW_WORKTREE, null);
+    startAt(app, project, NEW_WORKTREE, 's1');
+    await settle();
     const target = lastDialog(dialogs);
-    const studioOption = target.options.find((option) => option.label === 'studio');
-    if (studioOption === undefined) throw new Error('no studio option');
-    const failed = await target.submit(studioOption, false);
-    expect(failed.kind).toBe('fetchFailed');
+    expect(target.option.label).toBe('studio');
+    expect(target.initialFailure.local_tip).toBe('0123456789abcdef0123456789abcdef01234567');
     expect(app.store.getState().pendingWorktreeDestination).toBeNull();
-    await target.submit(studioOption, true);
+    await target.submit(true);
     expect(remote.sent[1]).toEqual({
       type: 'create_worktree',
       project_root: '/srv/notes',
@@ -341,11 +371,13 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
     });
   });
 
-  it('should keep Child Worktree under the selected worktree, without the picker or the C6 flags', async () => {
-    const { project, dialogs, local } = setup();
-    project.handlePaletteResult({ ...NEW_WORKTREE, nested: true }, null, undefined, 'wt-parent');
+  it('should keep Child Worktree under the selected worktree, whatever the Location says', async () => {
+    const { app, project, dialogs, local, remote, stored } = setup();
+    startAt(app, project, { ...NEW_WORKTREE, nested: true }, 's1', 'wt-parent');
     await settle();
     expect(dialogs).toEqual([]);
+    expect(remote.sent).toEqual([]);
+    expect(stored()).toBeUndefined();
     // Rev 2.1: nested worktrees never fetch, so neither flag is sent.
     expect(local.sent.filter((request) => request.type === 'nested_worktree')).toEqual([
       {
@@ -356,10 +388,65 @@ describe('New worktree in a project with several checkouts (MESH-PROJ.5)', () =>
       },
     ]);
   });
+
+  it('should offer a computer without the project, and clone it there before starting', async () => {
+    const cloned: Record<string, unknown>[] = [];
+    let state: MachineState | null = null;
+    let app: AppStateT | null = null;
+    const clone = studio([CREATED]);
+    const {
+      app: created,
+      project,
+      remote,
+    } = setup({
+      studioAnswers: [{ type: 'suggested_clone_dir', path: '/srv/notes-2' }],
+      cloneStreams: () => ({
+        stream: (request, onFrame) => {
+          cloned.push(request as Record<string, unknown>);
+          const { request_id: requestId } = request as { request_id: string };
+          // The daemon registered the clone: studio now lists it.
+          const checkout = new ProjectState({
+            projectRoot: '/srv/notes-2',
+            machineId: 's1',
+            client: clone.state.client,
+          });
+          checkout.owner = app;
+          if (state !== null) app?.store.setState({ machines: [holding(state, [checkout])] });
+          onFrame(
+            JSON.parse(
+              `{"type":"clone_project_result","request_id":"${requestId}","project_root":"/srv/notes-2","identity":{"project_id":"${PROJECT_ID}","remote_key":"github.com/me/notes","remote_url":"git@github.com:me/notes.git","default_branch":"main","current_branch":"main","head":"${LOCAL_HEAD}"}}`,
+            ),
+          );
+          return Promise.resolve();
+        },
+      }),
+    });
+    app = created;
+    // studio holds no checkout of notes yet.
+    state = holding(remote.state, []);
+    created.store.setState({ machines: [state] });
+    const choice = created.spawnLocationChoice(project.projectId);
+    expect(choice?.options.map((option) => [option.id, option.checkoutId])).toEqual([
+      ['local', ROOT],
+      ['s1', null],
+    ]);
+
+    startAt(created, project, NEW_WORKTREE, 's1');
+    for (let i = 0; i < 20 && clone.sent.length === 0; i += 1) await settle();
+    expect(remote.sent).toEqual([
+      { type: 'suggest_clone_dir', remote_url: 'git@github.com:me/notes.git' },
+    ]);
+    expect(cloned.map((request) => [request.type, request.dest_dir])).toEqual([
+      ['clone_project', '/srv/notes-2'],
+    ]);
+    expect(clone.sent.map((request) => [request.type, request.project_root])).toEqual([
+      ['create_worktree', '/srv/notes-2'],
+    ]);
+  });
 });
 
 describe('New worktree in a project with one checkout', () => {
-  it('should create at once with fetch_base, and show no picker', async () => {
+  it('should create at once with fetch_base', async () => {
     const { project, dialogs, local } = setup({ withStudio: false, localAnswers: [CREATED] });
     project.handlePaletteResult(NEW_WORKTREE, null);
     await settle();
@@ -369,7 +456,7 @@ describe('New worktree in a project with one checkout', () => {
     ]);
   });
 
-  it('should open the dialog on a failed fetch, without the picker', async () => {
+  it('should open the dialog on a failed fetch', async () => {
     const { project, dialogs } = setup({
       withStudio: false,
       localAnswers: [JSON.parse(FAILED_NO_TIP_FIXTURE)],
@@ -377,9 +464,8 @@ describe('New worktree in a project with one checkout', () => {
     project.handlePaletteResult(NEW_WORKTREE, null);
     await settle();
     const target = lastDialog(dialogs);
-    expect(target.showsPicker).toBe(false);
-    expect(target.initialFailure?.failure.local_tip).toBeNull();
-    expect(target.initialFailure?.key).toBe(ROOT);
+    expect(target.initialFailure.local_tip).toBeNull();
+    expect(target.option.key).toBe(ROOT);
   });
 
   it('should not fetch for a project with no remote', async () => {
@@ -421,52 +507,11 @@ describe('A spawn into a new worktree', () => {
       { ...spawn, fetch_base: true },
     ]);
     const target = lastDialog(dialogs);
-    expect(target.initialFailure?.failure.base).toBe('main');
-    const option = target.options[0];
-    if (option === undefined) throw new Error('no option');
-    expect(await target.submit(option, true)).toEqual({ kind: 'created', worktreeId: 'wt-1' });
+    expect(target.initialFailure.base).toBe('main');
+    expect(await target.submit(true)).toEqual({ kind: 'created', worktreeId: 'wt-1' });
     expect(local.sent.filter((request) => request.type === 'spawn')[1]).toEqual({
       ...spawn,
       allow_local_base: true,
     });
-  });
-
-  it('should ask where first in a project at several locations, then spawn at the chosen one (APP-023)', async () => {
-    const spawned: Response = {
-      type: 'spawn_result',
-      worktree_id: 'wt-2',
-      agent_id: 'ag-2',
-      status: 'streaming',
-    } as unknown as Response;
-    const { project, dialogs, local, remote, stored } = setup({ studioAnswers: [spawned] });
-    project.createAgent({ agent: 'claude', prompt: 'hi', isWorktree: true, selection: null });
-    await settle();
-    expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
-    const target = lastDialog(dialogs);
-    expect(target.showsPicker).toBe(true);
-    expect(target.options.map((option) => option.locationKey)).toEqual(['local', 's1']);
-    expect(target.initialKey).toBe(ROOT);
-    const studioOption = target.options.find((option) => option.label === 'studio');
-    if (studioOption === undefined) throw new Error('no studio option');
-    expect(await target.submit(studioOption, false)).toEqual({
-      kind: 'created',
-      worktreeId: 'wt-2',
-    });
-    expect(remote.sent).toEqual([
-      {
-        type: 'spawn',
-        project_root: '/srv/notes',
-        prompt: 'hi',
-        agent: 'claude',
-        name: null,
-        root: false,
-        worktree: null,
-        command: null,
-        mode: spawnMode(),
-        fetch_base: true,
-      },
-    ]);
-    expect(local.sent.filter((request) => request.type === 'spawn')).toEqual([]);
-    expect(stored()).toBe(studioOption.locationKey);
   });
 });

@@ -30,6 +30,8 @@ final class OpenAtComputerModel: Identifiable {
     /// The computer to clone onto: nil is Local.
     let machineId: UUID?
     let computerName: String
+    /// What runs on the new checkout once it is in: the spawn the palette sent to this computer.
+    @ObservationIgnored var then: ((ProjectState) -> Void)?
 
     var destination = ""
     /// A clone in flight: its request ID, while it runs.

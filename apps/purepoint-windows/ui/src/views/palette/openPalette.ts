@@ -36,7 +36,7 @@ import type { AppState } from '../../state/appState.ts';
 import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import { type SettingsFields, settingsStore } from '../../state/settingsState.ts';
 import type { ProjectState } from '../../state/projectState.ts';
-import { requestPaletteOpen, showPalette } from './paletteStore.ts';
+import { refineLocation, requestPaletteOpen, shownPaletteId, showPalette } from './paletteStore.ts';
 
 /**
  * What the command palette opens for (Swift `onShowCommandPalette`'s project, selection and
@@ -235,19 +235,30 @@ function showForProject(
   };
   void requestPaletteOpen(async () => {
     await loadHub(hub, app.libraryProjectRoots);
+    const location = app.spawnLocationChoice(project.projectId);
     showPalette({
       items: projectItems(app, hub, includeWorktree, includeSwarms, destination),
       usePointGuardNames: palettePreferences().usePointGuardNames,
-      onSelect: (result) => {
-        project.handlePaletteResult(
-          result,
-          selection,
-          async (root, name) => {
-            await hub.runSwarm(root, name);
-          },
-          parent,
-        );
+      location,
+      onSelect: (result, locationId) => {
+        // On the computer the Location chose (MESH-FOUNDATION): here with the selection, else at
+        // that computer's checkout's root.
+        app.startAtLocation(project, result, location, locationId, (target, here) => {
+          target.handlePaletteResult(
+            result,
+            here ? selection : null,
+            async (root, name) => {
+              await hub.runSwarm(root, name);
+            },
+            here ? parent : null,
+          );
+        });
       },
+    });
+    const shown = shownPaletteId();
+    if (location === null || shown === null) return;
+    void app.refinedSpawnLocations(location).then((options) => {
+      if (options !== null) refineLocation(shown, options);
     });
   });
 }

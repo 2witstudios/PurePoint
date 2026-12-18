@@ -1,16 +1,17 @@
-// The location picker and fetch-first worktrees (MESH-PROJ.5, contract C6): the shared wire
-// fixtures, which locations are offered and which one the picker starts on, the flags, and what a
-// failed fetch says. Port of apps/purepoint-macos/purepoint-macosTests/LocationPickerTests.swift.
+// The palette's Location (MESH-FOUNDATION) and fetch-first worktrees (MESH-PROJ.5, contract C6):
+// the shared wire fixtures, which computers are offered and which one it starts on, the flags, and
+// what a failed fetch says. Port of apps/purepoint-macos/purepoint-macosTests/LocationPickerTests.swift.
 import { describe, expect, it } from 'vitest';
 import {
-  defaultLocation,
+  cycleSpawnLocation,
+  defaultSpawnLocation,
   fetchFailureMessage,
   fetchFirstFlags,
   newWorktreeFlags,
   launchErrorMessage,
-  locationOptions,
-  showsLocationPicker,
   localBaseChoiceLabel,
+  spawnLocations,
+  spawnLocationTitle,
   withFetchFirstFlags,
   withProjectLocations,
 } from './locationPicker.ts';
@@ -104,94 +105,69 @@ describe('C6 wire fixtures', () => {
   });
 });
 
-const SPEAKS_24 = () => true;
-
-describe('location options', () => {
-  it('should offer one location per checkout, Local first, then computers by name', () => {
-    const options = locationOptions(group([STUDIO, ATTIC, LOCAL]), SPEAKS_24);
-    expect(options.map((option) => option.label)).toEqual(['Windows', 'attic', 'studio']);
-    expect(options.map((option) => option.locationKey)).toEqual(['local', 'a1', 's1']);
-    expect(options.map((option) => option.key)).toEqual(options.map((option) => option.checkoutId));
-  });
-
-  it('should show an unreachable location disabled, with its reason', () => {
-    const attic = locationOptions(group([LOCAL, ATTIC]), SPEAKS_24).find(
-      (option) => option.locationKey === 'a1',
-    );
-    expect(attic).toMatchObject({
-      isEnabled: false,
-      reason: 'attic is offline: Connection refused',
-    });
-  });
-
-  it('should label a location below protocol 24 with a remote as base is local', () => {
-    const withRemote = (at: ProjectCheckout): ProjectCheckout => ({
-      ...at,
-      project: { ...at.project, identity: { remoteKey: 'github.com/me/notes' } } as ProjectSnapshot,
-    });
-    const speaks = (machineId: string | null) => machineId === null;
-    const options = locationOptions(group([withRemote(LOCAL), withRemote(STUDIO)]), speaks);
-    expect(options.map((option) => [option.locationKey, option.baseIsLocal])).toEqual([
-      ['local', false],
-      ['s1', true],
-    ]);
-    // Without a remote nothing would be fetched anyway, so the label stays off.
-    expect(locationOptions(group([LOCAL, STUDIO]), speaks).some((o) => o.baseIsLocal)).toBe(false);
-  });
-
-  it('should show the picker only when the project has more than one checkout', () => {
-    expect(showsLocationPicker(group([LOCAL]))).toBe(false);
-    expect(showsLocationPicker(group([LOCAL, STUDIO]))).toBe(true);
-  });
-});
-
-describe('two clones on one computer', () => {
-  const FIRST = checkout('/Users/me/notes', location(null, 'Windows'));
-  const SECOND = checkout('/Users/me/notes-2', location(null, 'Windows'));
-
-  it('should offer each by its checkout, with its folder, so the second can be chosen', () => {
-    const options = locationOptions(group([FIRST, SECOND, STUDIO]), SPEAKS_24);
-    expect(options.map((option) => option.key)).toEqual([
+describe('spawn locations', () => {
+  it('should offer one location per computer, this one first, then by name', () => {
+    const options = spawnLocations(group([STUDIO, ATTIC, LOCAL]), []);
+    expect(options.map((option) => option.name)).toEqual(['Windows', 'attic', 'studio']);
+    expect(options.map((option) => option.id)).toEqual(['local', 'a1', 's1']);
+    expect(options.map((option) => option.checkoutId)).toEqual([
       '/Users/me/notes',
-      '/Users/me/notes-2',
+      'a1|/srv/notes',
       's1|/srv/notes',
     ]);
-    expect(options.map((option) => option.root)).toEqual([
-      '/Users/me/notes',
-      '/Users/me/notes-2',
-      null,
-    ]);
-    expect(options.map((option) => option.locationKey)).toEqual(['local', 'local', 's1']);
   });
 
-  it("should start on the pinned clone at the stored location, else that location's first", () => {
-    const options = locationOptions(group([FIRST, SECOND]), SPEAKS_24);
-    expect(defaultLocation(options, 'local', SECOND.project.projectId)?.key).toBe(
-      '/Users/me/notes-2',
+  it('should show an unreachable computer disabled, with its reason', () => {
+    const attic = spawnLocations(group([LOCAL, ATTIC]), []).find((option) => option.id === 'a1');
+    expect(attic?.reason).toBe('attic is offline: Connection refused');
+    expect(attic === undefined ? '' : spawnLocationTitle(attic)).toBe(
+      'attic — attic is offline: Connection refused',
     );
-    expect(defaultLocation(options, 'local', null)?.key).toBe('/Users/me/notes');
+  });
+
+  it('should offer a computer that can clone the project, marked as cloning first', () => {
+    const options = spawnLocations(group([LOCAL]), [{ machineId: 'l1', name: 'lab' }]);
+    expect(options.map((option) => [option.id, option.checkoutId])).toEqual([
+      ['local', '/Users/me/notes'],
+      ['l1', null],
+    ]);
+    const lab = options[1];
+    expect(lab === undefined ? '' : spawnLocationTitle(lab)).toBe('lab (clones first)');
+  });
+
+  it('should offer the clone the palette opened from when one computer holds two', () => {
+    const FIRST = checkout('/Users/me/notes', location(null, 'Windows'));
+    const SECOND = checkout('/Users/me/notes-2', location(null, 'Windows'));
+    expect(spawnLocations(group([FIRST, SECOND]), []).map((o) => o.checkoutId)).toEqual([
+      '/Users/me/notes',
+    ]);
+    expect(
+      spawnLocations(group([FIRST, SECOND]), [], SECOND.project.projectId).map((o) => o.checkoutId),
+    ).toEqual(['/Users/me/notes-2']);
   });
 });
 
-describe('the picker default', () => {
-  const options = locationOptions(group([LOCAL, STUDIO, ATTIC]), SPEAKS_24);
+describe('the Location default', () => {
+  const options = spawnLocations(group([LOCAL, STUDIO, ATTIC]), []);
 
-  it('should start on the location last chosen in the project', () => {
-    expect(defaultLocation(options, 's1', LOCAL.project.projectId)?.locationKey).toBe('s1');
+  it('should start on the computer of the checkout it opened from', () => {
+    expect(defaultSpawnLocation(options, STUDIO.project.projectId, 'local')).toBe('s1');
   });
 
-  it('should fall back to the pinned checkout when the stored location is gone or unreachable', () => {
-    expect(defaultLocation(options, 'gone', STUDIO.project.projectId)?.locationKey).toBe('s1');
-    expect(defaultLocation(options, 'a1', STUDIO.project.projectId)?.locationKey).toBe('s1');
+  it('should fall back to the stored computer, then the first that can be used', () => {
+    expect(defaultSpawnLocation(options, null, 's1')).toBe('s1');
+    expect(defaultSpawnLocation(options, null, 'a1')).toBe('local');
+    expect(defaultSpawnLocation(options, ATTIC.project.projectId, null)).toBe('local');
   });
 
-  it('should fall back to the first reachable location without a stored or pinned one', () => {
-    expect(defaultLocation(options, null, null)?.locationKey).toBe('local');
-    expect(defaultLocation(options, null, ATTIC.project.projectId)?.locationKey).toBe('local');
+  it('should have no default when no computer can be used', () => {
+    expect(defaultSpawnLocation(spawnLocations(group([ATTIC]), []), null, null)).toBeNull();
   });
 
-  it('should have no default when no location is reachable', () => {
-    expect(defaultLocation(locationOptions(group([ATTIC]), SPEAKS_24), null, null)).toBeNull();
+  it('should step through the computers that can be used with Ctrl+Tab, wrapping', () => {
+    expect(cycleSpawnLocation(options, 'local', 1)).toBe('s1');
+    expect(cycleSpawnLocation(options, 's1', 1)).toBe('local');
+    expect(cycleSpawnLocation(options, 'local', -1)).toBe('s1');
   });
 });
 
@@ -217,7 +193,7 @@ describe('the ProjectLocations report (MESH-PLACE)', () => {
   const ATTIC_MESH = checkout('m-attic|/srv/notes', location('m-attic', 'attic'));
   const LAB = checkout('m-lab|/srv/notes', location('m-lab', 'lab'));
   const MAC = checkout('m-mac|/Users/me/Desktop/notes', location('m-mac', 'mac'));
-  const options = locationOptions(group([LOCAL, STUDIO, ATTIC_MESH, LAB, MAC]), SPEAKS_24);
+  const options = spawnLocations(group([LOCAL, STUDIO, ATTIC_MESH, LAB, MAC]), []);
   const row = (key: string, state: string, canSpawn: boolean, tcc = false) => ({
     key,
     name: key,
@@ -238,29 +214,23 @@ describe('the ProjectLocations report (MESH-PLACE)', () => {
     ],
   };
 
-  it("should disable a location by its C31 state, leaving one the report doesn't name as it was", () => {
-    const applied = withProjectLocations(options, report, false);
-    expect(applied.map((option) => [option.label, option.isEnabled, option.reason])).toEqual([
-      ['Windows', true, null],
-      ['attic', false, "Can't reach attic"],
-      ['lab', true, null],
-      ['mac', true, null],
-      ['studio', true, null],
+  it("should disable a computer by its C31 state or spawn grant, leaving one the report doesn't name", () => {
+    const applied = withProjectLocations(options, report);
+    expect(applied.map((option) => [option.name, option.reason])).toEqual([
+      ['Windows', null],
+      ['attic', "Can't reach attic"],
+      ['lab', "This computer isn't allowed to start agents on lab"],
+      ['mac', null],
+      ['studio', null],
     ]);
   });
 
-  it("should disable, for an agent only, a computer whose policy doesn't grant spawn", () => {
-    const lab = withProjectLocations(options, report, true).find((o) => o.label === 'lab');
-    expect(lab?.isEnabled).toBe(false);
-    expect(lab?.reason).toBe("This computer isn't allowed to start agents on lab");
-  });
-
   it('should warn, and still offer, a checkout in a folder macOS protects', () => {
-    const applied = withProjectLocations(options, report, true);
-    const mac = applied.find((o) => o.label === 'mac');
-    expect(mac?.isEnabled).toBe(true);
+    const applied = withProjectLocations(options, report);
+    const mac = applied.find((o) => o.name === 'mac');
+    expect(mac?.reason).toBeNull();
     expect(mac?.warning).toContain('a folder macOS protects');
-    expect(applied.filter((o) => o.warning !== null).map((o) => o.label)).toEqual(['mac']);
+    expect(applied.filter((o) => o.warning !== null).map((o) => o.name)).toEqual(['mac']);
   });
 });
 

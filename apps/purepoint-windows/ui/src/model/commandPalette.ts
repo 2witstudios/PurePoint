@@ -48,6 +48,28 @@ export type CommandPaletteResult =
   | { readonly kind: 'openBrowserPane' }
   | { readonly kind: 'addProject' };
 
+/**
+ * Whether the palette's Location (MESH-FOUNDATION) says where `item` starts: a new agent or a
+ * project-level worktree. A Child Worktree grows where its parent is.
+ */
+export function itemStartsAtLocation(item: CommandPaletteItem): boolean {
+  if (item.kind === 'builtIn') return item.variant.kind !== 'childWorktree';
+  return item.kind === 'agentDef';
+}
+
+/** Whether `result` starts where the palette's Location says (see {@link itemStartsAtLocation}). */
+export function startsAtLocation(result: CommandPaletteResult): boolean {
+  switch (result.kind) {
+    case 'spawnBuiltIn':
+    case 'spawnAgentDef':
+      return true;
+    case 'createWorktree':
+      return !result.nested;
+    default:
+      return false;
+  }
+}
+
 export const builtInItem = (variant: AgentVariant): CommandPaletteItem => ({
   kind: 'builtIn',
   variant,

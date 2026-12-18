@@ -4,6 +4,8 @@ import SwiftUI
 struct CommandPalettePresentation {
     let items: [CommandPaletteItem]
     let usePointGuardNames: Bool
+    /// Which computer a new agent or worktree starts on (MESH-FOUNDATION); nil for no choice.
+    var location: SpawnLocationChoice? = nil
     let onSelect: (CommandPaletteResult) -> Void
 }
 

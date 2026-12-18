@@ -10,6 +10,8 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
 
     var onSelect: ((CommandPaletteResult) -> Void)?
     var onDismiss: (() -> Void)?
+    /// Which computer a new agent or worktree starts on; nil where there is no choice.
+    var location: SpawnLocationChoice?
 
     private enum Phase {
         case selection
@@ -36,6 +38,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
     private let promptHeader = UIStackView()
     private let promptHeaderIcon = UIImageView()
     private let promptHeaderLabel = UILabel()
+    private let locationButton = UIButton(type: .system)
     private let nameLabel = UILabel()
     private let nameField = UITextField()
     private let slugPreview = UILabel()
@@ -209,8 +212,60 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         promptHeader.alignment = .center
         promptHeader.addArrangedSubview(promptHeaderIcon)
         promptHeader.addArrangedSubview(promptHeaderLabel)
+        promptHeaderLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        promptHeaderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        promptHeader.addArrangedSubview(spacer)
+        locationButton.showsMenuAsPrimaryAction = true
+        locationButton.changesSelectionAsPrimaryAction = true
+        locationButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        locationButton.accessibilityIdentifier = "command-palette-location"
+        locationButton.setContentHuggingPriority(.required, for: .horizontal)
+        locationButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        locationButton.isHidden = true
+        promptHeader.addArrangedSubview(locationButton)
         promptHeader.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(promptHeader)
+    }
+
+    /// "on <computer>": the Location (MESH-FOUNDATION), a menu of every computer, which ⌃Tab
+    /// steps through from a keyboard.
+    private func showLocation(for item: CommandPaletteItem) {
+        guard let location, item.startsAtLocation else {
+            locationButton.isHidden = true
+            return
+        }
+        locationButton.menu = UIMenu(children: location.options.map { option in
+            let action = UIAction(
+                title: "on " + option.title, state: option.id == location.selectedId ? .on : .off
+            ) { [weak self] _ in
+                self?.location?.select(option.id)
+                self?.updateLocationTitle()
+            }
+            if !option.isEnabled { action.attributes = .disabled }
+            return action
+        })
+        updateLocationTitle()
+        locationButton.isHidden = false
+    }
+
+    private func updateLocationTitle() {
+        guard let location else { return }
+        let name = location.options.first { $0.id == location.selectedId }?.name ?? ""
+        locationButton.setTitle("on \(name) \u{2303}\u{21E5}", for: .normal)
+    }
+
+    @objc private func nextLocationPressed() {
+        location?.cycle(by: 1)
+        if case .prompt(let item) = phase { showLocation(for: item) }
+        if case .naming(let item) = phase { showLocation(for: item) }
+    }
+
+    @objc private func previousLocationPressed() {
+        location?.cycle(by: -1)
+        if case .prompt(let item) = phase { showLocation(for: item) }
+        if case .naming(let item) = phase { showLocation(for: item) }
     }
 
     private func setupNameField() {
@@ -387,6 +442,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         promptHeaderIcon.tintColor = .labelColor
         promptHeaderLabel.text = item.displayName
         promptHeader.isHidden = false
+        showLocation(for: item)
 
         if draftItemID != item.id {
             promptTextView.text = ""
@@ -627,6 +683,16 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         }
         if nameField.isFirstResponder {
             commands.append(Self.command("\t", #selector(nameFieldTabPressed)))
+        }
+        if !locationButton.isHidden {
+            for (flags, action) in [
+                (UIKeyModifierFlags.control, #selector(nextLocationPressed)),
+                (UIKeyModifierFlags([.control, .shift]), #selector(previousLocationPressed)),
+            ] {
+                let command = UIKeyCommand(input: "\t", modifierFlags: flags, action: action)
+                command.wantsPriorityOverSystemBehavior = true
+                commands.append(command)
+            }
         }
         return commands
     }

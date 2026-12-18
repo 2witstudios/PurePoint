@@ -78,6 +78,7 @@ import {
   CloneProjectError,
   cancelCloneRequest,
   cloneProjectRequest,
+  cloneRemoteUrl,
   openAtTargets,
   speaksProjectPlacement,
   suggestCloneDirRequest,
@@ -120,12 +121,7 @@ import {
 import { onManifestChanged, type ManifestChanged } from '../services/watchers';
 import { DaemonWorkspaceService, type WorkspaceService } from '../services/workspaceService';
 import type { CachedWorkspacePersistence } from './cachedWorkspacePersistence';
-import {
-  ProjectState,
-  type NewWorktreeSpawnRequest,
-  type ProjectEnvironment,
-  type ProjectStateOwner,
-} from './projectState';
+import { ProjectState, type ProjectEnvironment, type ProjectStateOwner } from './projectState';
 import {
   resolvePendingWorkspaceSelection as resolvePending,
   type WorkspaceRegistry,
@@ -137,14 +133,17 @@ import { type SidebarExpansionState, useSidebarExpansionStore } from './sidebarE
 import {
   type LocationOption,
   type NewWorktreeOutcome,
-  defaultLocation,
+  type SpawnLocation,
+  type SpawnLocationChoice,
+  defaultSpawnLocation,
   isFullCommit,
+  isSpawnLocationEnabled,
   launchErrorMessage,
   locationKey,
-  locationOptions,
-  showsLocationPicker,
+  spawnLocations,
   withProjectLocations,
 } from '../model/locationPicker.ts';
+import { type CommandPaletteResult, startsAtLocation } from '../model/commandPalette.ts';
 import {
   type MeshFollower,
   detachedMeshBackend,
@@ -322,11 +321,6 @@ export interface AppStateOptions {
   readonly mesh?: MeshFollower;
   /** Shows the New worktree dialog (tests pass their own); defaults to the shell's. */
   readonly showNewWorktreeDialog?: (target: NewWorktreeDialogTarget | null) => void;
-  /** Replaces an open dialog's options; the shell's dialog store by default. */
-  readonly updateNewWorktreeDialog?: (
-    target: NewWorktreeDialogTarget,
-    options: readonly LocationOption[],
-  ) => void;
   /**
    * Asks this computer's daemon where a project's worktrees can go (`ProjectLocations`); null when
    * it can't say. The local daemon by default.
@@ -445,10 +439,6 @@ export class AppState implements ProjectStateOwner {
   private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester;
   private readonly mesh: MeshFollower;
   private readonly showNewWorktreeDialog: (target: NewWorktreeDialogTarget | null) => void;
-  private readonly updateNewWorktreeDialog: (
-    target: NewWorktreeDialogTarget,
-    options: readonly LocationOption[],
-  ) => void;
   private readonly projectLocations: (projectRoot: string) => Promise<Response | null>;
   private readonly sidebarExpansion: {
     getState(): Pick<SidebarExpansionState, 'closedRowKeys' | 'record'>;
@@ -485,11 +475,6 @@ export class AppState implements ProjectStateOwner {
       options.showNewWorktreeDialog ??
       ((target) => {
         useNewWorktreeDialog.getState().open(target);
-      });
-    this.updateNewWorktreeDialog =
-      options.updateNewWorktreeDialog ??
-      ((target, next) => {
-        useNewWorktreeDialog.getState().update(target, next);
       });
     this.projectLocations =
       options.projectLocations ??
@@ -622,55 +607,22 @@ export class AppState implements ProjectStateOwner {
     this.store.setState({ pendingSelectAgentId: agentId });
   }
 
-  // MARK: New worktree at a location (MESH-PROJ.5, contract C6)
+  // MARK: Spawn location (MESH-FOUNDATION) and fetch-first (MESH-PROJ.5, contract C6)
 
   /**
-   * New worktree at the project level. A project with checkouts at several locations offers the
-   * location picker, starting on the location last chosen in it (else the project row's pinned
-   * checkout, else the first reachable); one with a single checkout creates at once. Either way
-   * the base is fetched first, and a failed fetch opens the dialog on that failure.
+   * A new worktree at the project level of checkout `projectId`, its base fetched first; a failed
+   * fetch opens the dialog on that failure.
    */
   beginNewWorktree(projectId: string, name: string | null): boolean {
-    const group = this.groupContaining(projectId);
-    if (group === undefined) return false;
-    const options = locationOptions(group, (machineId) => this.speaksProjectPlacement(machineId));
-    const submit = (option: LocationOption, allowLocalBase: boolean) =>
-      this.createWorktreeAt(group.id, option, (project) =>
-        project.createWorktreeFetchFirst(name, allowLocalBase),
-      );
-    if (!showsLocationPicker(group)) {
-      const project = this.projectState(projectId);
-      const only = options.find((candidate) => candidate.checkoutId === projectId);
-      if (project === null || only === undefined) return false;
-      void project.createWorktreeFetchFirst(name).then((outcome) => {
-        this.presentOutcome(outcome, {
-          projectName: group.name,
-          options,
-          showsPicker: false,
-          key: only.key,
-          submit,
-        });
-      });
-      return true;
-    }
-    this.showLocationPicker(group, projectId, options, false, submit);
-    return true;
-  }
-
-  /**
-   * An agent into a new top-level worktree (desktop-app APP-023): a project with checkouts at
-   * several locations asks where first, then sends `spawn` to the chosen checkout, fetching the
-   * base first. False with a single checkout: the project spawns at once, as before.
-   */
-  beginNewWorktreeSpawn(projectId: string, spawn: NewWorktreeSpawnRequest): boolean {
-    const group = this.groupContaining(projectId);
-    if (group === undefined || !showsLocationPicker(group)) return false;
-    const options = locationOptions(group, (machineId) => this.speaksProjectPlacement(machineId));
-    this.showLocationPicker(group, projectId, options, true, (option, allowLocalBase) =>
-      this.createWorktreeAt(group.id, option, (project) =>
-        project.spawnNewWorktree(spawn, allowLocalBase),
-      ),
-    );
+    const project = this.projectState(projectId);
+    const option = this.locationOption(projectId);
+    if (project === null || option === null) return false;
+    const projectName = this.groupContaining(projectId)?.name ?? project.projectName;
+    const submit = (allowLocalBase: boolean) =>
+      project.createWorktreeFetchFirst(name, allowLocalBase);
+    void project.createWorktreeFetchFirst(name).then((outcome) => {
+      this.presentOutcome(outcome, projectName, option, submit);
+    });
     return true;
   }
 
@@ -680,40 +632,117 @@ export class AppState implements ProjectStateOwner {
     );
   }
 
-  /**
-   * The picker, starting on the last location chosen, else the pinned checkout, else the first.
-   * Once this computer's daemon reports the project's locations (MESH-PLACE), the options take its
-   * states, spawn grants (for an agent) and TCC warnings.
-   */
-  private showLocationPicker(
-    group: ProjectGroup,
-    projectId: string,
-    options: readonly LocationOption[],
-    forSpawn: boolean,
-    submit: (option: LocationOption, allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
-  ): void {
-    const selection = this.activeSidebarSelection;
-    const pinned =
-      selection?.kind === 'projectGroup' && selection.id === group.id
-        ? selection.checkout
-        : projectId;
-    const stored = storedLastLocation(this.mesh.store.getState().projectSettings, group.id);
-    const initial = defaultLocation(options, pickerLocation(stored, this.thisMember), pinned);
-    const target: NewWorktreeDialogTarget = {
-      projectName: group.name,
-      options,
-      showsPicker: true,
-      initialKey: initial?.key ?? null,
-      initialFailure: null,
-      submit,
+  /** Checkout `projectId` as the dialog names it; null when no project group holds it. */
+  private locationOption(projectId: string): LocationOption | null {
+    const checkout = this.projectGroups
+      .flatMap((group) => group.checkouts)
+      .find((candidate) => candidate.project.projectId === projectId);
+    if (checkout === undefined) return null;
+    return {
+      key: projectId,
+      locationKey: locationKey(checkout.location),
+      label: checkout.location.name,
+      checkoutId: projectId,
     };
-    this.showNewWorktreeDialog(target);
-    const local = group.checkouts.find((checkout) => isLocalLocation(checkout.location));
-    if (local === undefined) return;
-    void this.projectLocations(local.project.projectRoot).then((response) => {
-      if (response?.type !== 'project_locations') return;
-      this.updateNewWorktreeDialog(target, withProjectLocations(options, response, forSpawn));
+  }
+
+  /**
+   * The palette's Location for work started from checkout `projectId`: every computer holding the
+   * project, or able to clone it, starting on that checkout's own computer, else the last one
+   * chosen in the project. Null for a computer's own row, whose work runs there.
+   */
+  spawnLocationChoice(projectId: string): SpawnLocationChoice | null {
+    const project = this.projectState(projectId);
+    const group = this.groupContaining(projectId);
+    if (project === null || project.isMachineHome || group === undefined) return null;
+    const options = spawnLocations(group, this.openAtTargets(group), projectId);
+    if (options.length === 0) return null;
+    const stored = storedLastLocation(this.mesh.store.getState().projectSettings, group.id);
+    return {
+      projectId: group.id,
+      options,
+      selectedId: defaultSpawnLocation(options, projectId, pickerLocation(stored, this.thisMember)),
+    };
+  }
+
+  /**
+   * `choice`'s options with this computer's daemon's `ProjectLocations` report laid over them
+   * (MESH-PLACE): states, spawn grants and TCC warnings. Null when there is no report.
+   */
+  async refinedSpawnLocations(choice: SpawnLocationChoice): Promise<SpawnLocation[] | null> {
+    const group = this.projectGroups.find((candidate) => candidate.id === choice.projectId);
+    const local = group?.checkouts.find((checkout) => isLocalLocation(checkout.location));
+    if (local === undefined) return null;
+    const response = await this.projectLocations(local.project.projectRoot);
+    return response?.type === 'project_locations'
+      ? withProjectLocations(choice.options, response)
+      : null;
+  }
+
+  /**
+   * The palette's answer, started on the computer `locationId` names: on `from` itself (`start`
+   * is told `here`, so it keeps the palette's selection), on that computer's checkout of the
+   * project (at its root), or, when it has none, once the project has been cloned there. A Child
+   * Worktree, and anything else that is not a spawn, stays with `from`.
+   */
+  startAtLocation(
+    from: ProjectState,
+    result: CommandPaletteResult,
+    choice: SpawnLocationChoice | null,
+    locationId: string | null,
+    start: (target: ProjectState, here: boolean) => void,
+  ): void {
+    const chosen = choice?.options.find(
+      (option) => option.id === locationId && isSpawnLocationEnabled(option),
+    );
+    if (choice === null || chosen === undefined || !startsAtLocation(result)) {
+      start(from, true);
+      return;
+    }
+    this.updateProjectSettings({
+      kind: 'last_location',
+      project_id: choice.projectId,
+      location: storedLocation(chosen.id, this.thisMember),
     });
+    if (chosen.checkoutId === from.projectId) {
+      start(from, true);
+    } else if (chosen.checkoutId !== null) {
+      const target = this.projectState(chosen.checkoutId);
+      if (target !== null) start(target, false);
+    } else {
+      void this.cloneThenStart(choice.projectId, chosen, (target) => {
+        start(target, false);
+      });
+    }
+  }
+
+  /** Clones the project onto `at` into the folder its daemon suggests, then runs `start` there. */
+  private async cloneThenStart(
+    groupId: string,
+    at: SpawnLocation,
+    start: (target: ProjectState) => void,
+  ): Promise<void> {
+    const group = this.projectGroups.find((candidate) => candidate.id === groupId);
+    const remoteUrl = group === undefined ? null : cloneRemoteUrl(group);
+    if (group === undefined || remoteUrl === null) return;
+    const destDir = await this.suggestCloneDir(at.machineId, remoteUrl);
+    if (destDir === null) {
+      this.showError(
+        `${at.name} couldn't suggest a folder for ${group.name}. Open it there first.`,
+      );
+      return;
+    }
+    this.showError(`Cloning ${group.name} on ${at.name}…`);
+    try {
+      const result = await this.cloneProject(at.machineId, remoteUrl, destDir, crypto.randomUUID());
+      this.dismissToast();
+      const target = this.projectState(projectKeyId(projectKey(result.project_root, at.machineId)));
+      if (target !== null) start(target);
+    } catch (error) {
+      this.showError(
+        `${at.name} couldn't clone ${group.name}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /** A spawn into a new worktree whose base could not be fetched: the dialog, on that failure. */
@@ -723,79 +752,29 @@ export class AppState implements ProjectStateOwner {
     retry: (allowLocalBase: boolean) => Promise<NewWorktreeOutcome>,
   ): void {
     const project = this.projectState(projectId);
-    const checkout = this.projectGroups
-      .flatMap((group) => group.checkouts)
-      .find((candidate) => candidate.project.projectId === projectId);
-    if (project === null || checkout === undefined) return;
-    const option: LocationOption = {
-      key: projectId,
-      locationKey: locationKey(checkout.location),
-      label: checkout.location.name,
-      root: null,
-      checkoutId: projectId,
-      isEnabled: true,
-      reason: null,
-      // Only a protocol 24 daemon reports a failed fetch.
-      baseIsLocal: false,
-      warning: null,
-    };
+    const option = this.locationOption(projectId);
+    if (project === null || option === null) return;
     this.showNewWorktreeDialog({
       projectName: project.projectName,
-      options: [option],
-      showsPicker: false,
-      initialKey: option.key,
-      initialFailure: { failure, key: option.key },
-      submit: (_option, allowLocalBase) => retry(allowLocalBase),
+      option,
+      initialFailure: failure,
+      submit: retry,
     });
-  }
-
-  /** Creates the worktree in `option`'s checkout, remembering the location chosen in the project. */
-  private createWorktreeAt(
-    groupId: string,
-    option: LocationOption,
-    create: (project: ProjectState) => Promise<NewWorktreeOutcome>,
-  ): Promise<NewWorktreeOutcome> {
-    this.updateProjectSettings({
-      kind: 'last_location',
-      project_id: groupId,
-      location: storedLocation(option.locationKey, this.thisMember),
-    });
-    const project = this.projectState(option.checkoutId);
-    if (project === null) {
-      return Promise.resolve({
-        kind: 'error',
-        message: `${option.label} no longer has a checkout of this project.`,
-      });
-    }
-    return create(project);
   }
 
   private presentOutcome(
     outcome: NewWorktreeOutcome,
-    dialog: {
-      readonly projectName: string;
-      readonly options: readonly LocationOption[];
-      readonly showsPicker: boolean;
-      readonly key: string;
-      readonly submit: NewWorktreeDialogTarget['submit'];
-    },
+    projectName: string,
+    option: LocationOption,
+    submit: NewWorktreeDialogTarget['submit'],
   ): void {
     if (outcome.kind === 'error') {
-      const at =
-        dialog.options.find((option) => option.key === dialog.key)?.label ?? 'That computer';
-      const shown = launchErrorMessage(outcome.code, outcome.message, at);
+      const shown = launchErrorMessage(outcome.code, outcome.message, option.label);
       if (shown !== '') this.showError(shown);
       return;
     }
     if (outcome.kind !== 'fetchFailed') return;
-    this.showNewWorktreeDialog({
-      projectName: dialog.projectName,
-      options: dialog.options,
-      showsPicker: dialog.showsPicker,
-      initialKey: dialog.key,
-      initialFailure: { failure: outcome.failure, key: dialog.key },
-      submit: dialog.submit,
-    });
+    this.showNewWorktreeDialog({ projectName, option, initialFailure: outcome.failure, submit });
   }
 
   setPendingWorktreeDestination(destination: WorktreeDestination | null): void {
