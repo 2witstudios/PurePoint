@@ -1326,3 +1326,49 @@ async fn given_pong_in_a_blocking_read_when_the_deadline_wakes_should_keep_the_s
         client.close();
     }
 }
+
+/// A channel with a full window queued doesn't hold back a reply on another
+/// channel: the writer takes a frame from each channel in turn, and each
+/// channel's frames keep their order.
+#[tokio::test]
+async fn given_a_channel_with_a_window_queued_should_write_another_channels_reply_next() {
+    let (out, rx) = Outbox::new();
+    for n in 0..4u8 {
+        out.send(Frame::Data {
+            id: 1,
+            bytes: vec![n; frame::MAX_PAYLOAD],
+        });
+    }
+    out.send(Frame::Eof { id: 1 });
+    out.send(Frame::Data {
+        id: 2,
+        bytes: b"reply".to_vec(),
+    });
+    out.send(Frame::Close { id: 2 });
+    drop(out);
+    let mut written = Vec::new();
+    write_loop(rx, &mut written).await.unwrap();
+
+    let mut read = written.as_slice();
+    let mut frames = Vec::new();
+    while let Some(frame) = frame::read_frame(&mut read).await.unwrap() {
+        frames.push(match frame {
+            Frame::Data { id, bytes } => format!("data {id} {}", bytes[0]),
+            Frame::Eof { id } => format!("eof {id}"),
+            Frame::Close { id } => format!("close {id}"),
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(
+        frames,
+        [
+            "data 1 0",
+            "data 2 114",
+            "data 1 1",
+            "close 2",
+            "data 1 2",
+            "data 1 3",
+            "eof 1"
+        ]
+    );
+}

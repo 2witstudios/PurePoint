@@ -84,7 +84,8 @@ fn parse_hello(line: &str) -> Option<u32> {
 /// The sending side of a session's single writer. `ping`, `pong` and
 /// `window` jump the queue (they carry no channel data, so reordering them is
 /// safe), which keeps liveness and credit moving behind bulk data. Everything
-/// else is sent in order, so a channel's `eof` and `close` follow its data.
+/// else is sent in order within its channel, so a channel's `eof` and `close`
+/// follow its data, and channels take turns ([`Turns`]).
 #[derive(Clone)]
 struct Outbox {
     urgent: mpsc::UnboundedSender<Frame>,
@@ -124,16 +125,53 @@ impl Outbox {
     }
 }
 
+/// Frames waiting for the writer, one queue per channel, written a frame
+/// from each channel in turn. One channel's bulk data (an attach streaming
+/// a full window) can't hold back a small reply on another channel by more
+/// than a frame, where one queue for all held it behind the whole window.
+/// Each channel's own frames keep their order.
+#[derive(Default)]
+struct Turns {
+    queues: std::collections::HashMap<u32, std::collections::VecDeque<Frame>>,
+    /// The channels with a frame waiting, each once, next turn first.
+    order: std::collections::VecDeque<u32>,
+}
+
+impl Turns {
+    fn push(&mut self, frame: Frame) {
+        let id = frame.channel();
+        let queue = self.queues.entry(id).or_default();
+        if queue.is_empty() {
+            self.order.push_back(id);
+        }
+        queue.push_back(frame);
+    }
+
+    fn pop(&mut self) -> Option<Frame> {
+        let id = self.order.pop_front()?;
+        let queue = self.queues.get_mut(&id)?;
+        let frame = queue.pop_front();
+        if queue.is_empty() {
+            self.queues.remove(&id);
+        } else {
+            self.order.push_back(id);
+        }
+        frame
+    }
+}
+
 /// Write queued frames until every sender is gone or the output fails,
-/// flushing whenever the queues run dry.
+/// flushing whenever the queues run dry. Urgent frames go first; the rest
+/// take turns by channel ([`Turns`]).
 async fn write_loop<W: AsyncWrite + Unpin>(mut rx: OutboxRx, output: W) -> io::Result<()> {
     let mut output = BufWriter::with_capacity(frame::MAX_LEN as usize + 4, output);
     let mut buf = Vec::with_capacity(frame::MAX_LEN as usize + 4);
+    let mut turns = Turns::default();
     loop {
-        let next = match rx.urgent.try_recv() {
-            Ok(frame) => Some(frame),
-            Err(_) => rx.normal.try_recv().ok(),
-        };
+        while let Ok(frame) = rx.normal.try_recv() {
+            turns.push(frame);
+        }
+        let next = rx.urgent.try_recv().ok().or_else(|| turns.pop());
         let frame = match next {
             Some(frame) => frame,
             None => {
@@ -141,7 +179,10 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut rx: OutboxRx, output: W) -> io::R
                 tokio::select! {
                     biased;
                     Some(frame) = rx.urgent.recv() => frame,
-                    Some(frame) = rx.normal.recv() => frame,
+                    Some(frame) = rx.normal.recv() => {
+                        turns.push(frame);
+                        continue;
+                    }
                     else => return Ok(()),
                 }
             }
