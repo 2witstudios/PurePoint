@@ -973,8 +973,6 @@ nonisolated struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
     /// The configured upstream no longer exists (MESH-ISSUE.26): the counts are 0 and mean nothing.
     var gone = false
 
-    var isUpToDate: Bool { ahead == 0 && behind == 0 }
-    var fetchedAt: Date? { fetchedAtMs.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
     enum CodingKeys: String, CodingKey { case upstreamRef, ahead, behind, fetchedAtMs, gone }
 
@@ -1001,22 +999,6 @@ nonisolated struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
         let fetched = (try? c.decodeIfPresent(Double.self, forKey: .fetchedAtMs)) ?? nil
         let gone = ((try? c.decodeIfPresent(Bool.self, forKey: .gone)) ?? nil) ?? false
         self.init(upstreamRef: ref, ahead: ahead, behind: behind, fetchedAtMs: fetched.flatMap { $0 >= 0 ? $0 : nil }, gone: gone)
-    }
-
-    /// The row's note, as the desktop words it (CheckoutDivergence.note): "upstream gone" when the
-    /// upstream no longer exists; else `↑n ↓m` when either count is non-zero; "Up to date" only
-    /// when `showsUpToDate`.
-    func note(showsUpToDate: Bool) -> String? {
-        if gone { return "upstream gone" }
-        if !isUpToDate { return "↑\(ahead) ↓\(behind)" }
-        return showsUpToDate ? "Up to date" : nil
-    }
-
-    /// The accessibility phrase, as the desktop's tooltip words it (CheckoutDivergence.summary).
-    func summary(formatDate: (Date) -> String = { $0.formatted(date: .abbreviated, time: .shortened) }) -> String {
-        let state = gone ? "Upstream \(upstreamRef) is gone"
-            : isUpToDate ? "Up to date with \(upstreamRef)" : "\(ahead) ahead, \(behind) behind \(upstreamRef)"
-        return state + ", " + (fetchedAt.map { "as of " + formatDate($0) } ?? "not fetched yet")
     }
 }
 
@@ -1083,17 +1065,6 @@ nonisolated struct PhoneProjectGroup: Identifiable {
     /// The checkout that acts for the project row: the first reachable one.
     var primary: PhoneProjectCheckout? { checkouts.first { $0.isReachable } ?? checkouts.first }
 
-    /// The branches checked out at two or more of this project's checkouts: their rows always
-    /// show their upstream state (C16). A detached HEAD never counts. Mirrors the desktop's
-    /// CheckoutDivergence.sharedBranches.
-    var sharedBranches: Set<String> {
-        var seen: Set<String> = [], shared: Set<String> = []
-        for case let branch? in checkouts.map({ $0.project.identity?.currentBranch }) where !branch.isEmpty {
-            if !seen.insert(branch).inserted { shared.insert(branch) }
-        }
-        return shared
-    }
-
     /// The branches checked out on two or more computers, main checkouts and worktrees alike:
     /// only their rows name the computer, so the two can be told apart (MESH-ONE).
     var branchesOnSeveralComputers: Set<String> {
@@ -1103,14 +1074,6 @@ nonisolated struct PhoneProjectGroup: Identifiable {
             for branch in branches where !branch.isEmpty { computers[branch, default: []].insert(checkout.location.machineId) }
         }
         return Set(computers.filter { $0.value.count > 1 }.keys)
-    }
-
-    /// What a checkout row shows of its upstream (C16), or nil: its daemon reports no upstream,
-    /// or it is up to date and its branch is checked out nowhere else in the project.
-    func upstreamNote(for checkout: PhoneProjectCheckout) -> (note: String, status: PhoneUpstreamStatus)? {
-        guard let upstream = checkout.project.identity?.upstream else { return nil }
-        let shared = checkout.project.identity?.currentBranch.map { sharedBranches.contains($0) } ?? false
-        return upstream.note(showsUpToDate: shared).map { ($0, upstream) }
     }
 
     var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(PhoneProjectGrouping.localOnlyPrefix) }
