@@ -42,6 +42,8 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.16.6] — 2026-12-18
+
 ### Changed
 
 - Your phone or tablet now reaches every computer in your mesh through the one it's connected to. Before, it saw only that one computer. Each request reaches the other computer as the phone's, and that computer allows it only when the phone and the computer it came through may both make it, so the phone never gets more than you granted it. Update every computer: one still on an older version refuses requests that come this way.
