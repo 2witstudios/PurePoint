@@ -28,6 +28,48 @@ pub(super) fn bind(engine: &Engine, session: &str) -> Result<Bound, Box<Response
         .ok_or_else(|| Box::new(ended("this device session is not open")))
 }
 
+/// The device a peer computer's `AsDevice` names (MESH-AGG), as this
+/// computer's signed roster has it: a device of this mesh, with its
+/// certificate's serial and expiry, so the policy decides for it exactly as
+/// for its own session here. `not_granted` for a computer that isn't
+/// relaying as a computer, or a device the roster doesn't list.
+pub(super) fn relayed_device(
+    engine: &Engine,
+    relay: &PeerContext,
+    device: &str,
+) -> Result<PeerContext, Box<Response>> {
+    use pu_core::mesh::root::{MemberCert, MemberKind};
+    let refuse =
+        |message: String| Box::new(Response::error(crate::principal::NOT_GRANTED, message));
+    if relay.cert.kind != MemberKind::Computer {
+        return Err(refuse("only a computer relays for a device".into()));
+    }
+    let policy = engine
+        .mesh_policy()
+        .ok_or_else(|| refuse("this computer's mesh policy can't be read".into()))?;
+    let entry = policy
+        .members
+        .iter()
+        .find(|entry| entry.id == device && entry.kind == MemberKind::Device)
+        .ok_or_else(|| refuse(format!("{device} is not a device of this mesh")))?;
+    let expires_at = entry.cert_not_after.ok_or_else(|| {
+        refuse(format!(
+            "{device}'s certificate has no expiry in the policy"
+        ))
+    })?;
+    let mut peer = PeerContext::new(MemberCert {
+        member_id: entry.id.clone(),
+        kind: MemberKind::Device,
+        mesh_id: policy.mesh_id.clone(),
+        serial: entry.cert_serial.clone(),
+        spki: Vec::new(),
+        se_spki: None,
+        expires_at,
+    });
+    peer.session = relay.session;
+    Ok(peer)
+}
+
 fn ended(message: &str) -> Response {
     Response::Error {
         code: REVOKED.into(),

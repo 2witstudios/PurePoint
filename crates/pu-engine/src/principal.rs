@@ -328,6 +328,7 @@ request_classes! {
         // locally, and a grant check answered only on a bound connection.
         BindDeviceSession,
         CheckGrant,
+        AsDevice,
         // A client's change to the hub-side project settings (MESH-PROJ.6):
         // local only; its daemon forwards it to the hub.
         ProjectSettingsUpdate,

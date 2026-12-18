@@ -516,17 +516,17 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertEqual(groups[0].id, "p-abcdefghijklmnop")
         XCTAssertEqual(groups[0].name, "purepoint")
         XCTAssertEqual(groups[0].remoteKey, key)
-        XCTAssertEqual(groups[0].checkouts.map(\.location.badge), ["Mini", "Studio"])
+        XCTAssertEqual(groups[0].checkouts.map(\.location.name), ["Mini", "Studio"])
         XCTAssertEqual(groups[0].checkouts.map(\.title), ["pu/hub", "main"])
         // Actions keep the checkout's machine and root as their address.
         XCTAssertEqual(groups[0].checkouts.map(\.machine.id), ["mini", "studio"])
         XCTAssertEqual(groups[0].checkouts.map(\.project.id), ["/home/me/pp", "/Users/me/purepoint"])
     }
 
-    func testGivenEveryBadgeShouldNameItsComputerBecauseAPhoneHasNoLocal() throws {
+    func testGivenEveryCheckoutShouldNameItsComputerBecauseAPhoneHasNoLocal() throws {
         let local = try machine("local", name: "MacBook", projects: [project("/a", name: "a", identity: identity("p-aaaaaaaaaaaaaaaa", key: "h/o/a"))])
         let groups = PhoneProjectGrouping.groups([local], connected: true)
-        XCTAssertEqual(groups[0].checkouts[0].location.badge, "MacBook")
+        XCTAssertEqual(groups[0].checkouts[0].location.name, "MacBook")
     }
 
     func testGivenADaemonBelow23ShouldGroupEachRootOnItsOwnAsBefore() throws {
@@ -579,38 +579,29 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertTrue(PhoneProjectGrouping.groups([zed, alpha], connected: true).isEmpty)
     }
 
-    func testGivenHomeSessionsShouldListThemInTheHomeGroupAndNameComputersOnlyWhenTwoRunSome() throws {
+    func testGivenComputersShouldListEachByNameHoldingTheSessionsAtItsRoot() throws {
         let zed = try machine("z", name: "Zed", projects: [], home: "/home", agents: #"[{"id":"claude","name":"claude","agentType":"claude","state":"waiting","projectRoot":"/home","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""},{"id":"other","name":"other","agentType":"claude","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""}]"#)
         let alpha = try machine("a", name: "alpha", projects: [], home: "/ahome")
-        let one = try XCTUnwrap(PhoneHomeGroup.make([zed, alpha], connected: true))
-        XCTAssertEqual(one.sessions.map(\.agent.id), ["claude"])
-        XCTAssertEqual(one.sessions.map(\.namesComputer), [false])
-        XCTAssertEqual(one.launchMachine?.id, "z")
-        let busy = try machine("a", name: "alpha", projects: [], home: "/ahome", agents: #"[{"id":"term","name":"term","agentType":"claude","state":"waiting","projectRoot":"/ahome","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""}]"#)
-        let two = try XCTUnwrap(PhoneHomeGroup.make([zed, busy], connected: true))
-        XCTAssertEqual(two.sessions.map(\.id), ["z/claude", "a/term"])
-        XCTAssertEqual(two.sessions.map(\.namesComputer), [true, true])
+        let none = try machine("n", name: "Mini", projects: [])
+        let computers = PhoneComputer.all([zed, alpha, none], connected: true)
+        XCTAssertEqual(computers.map(\.machine.name), ["alpha", "Mini", "Zed"])
+        XCTAssertEqual(computers.map { $0.sessions.map(\.id) }, [[], [], ["claude"]])
+        // A computer starts a session at its root once its Home is reported and it answers.
+        XCTAssertEqual(computers.map(\.canStart), [true, false, true])
+        XCTAssertEqual(PhoneComputer.all([zed], connected: false).map(\.canStart), [false])
     }
 
-    func testGivenNoHomeSessionsAndNoComputerToStartOneShouldHideTheHomeGroup() throws {
-        let idle = try machine("z", name: "Zed", projects: [], home: "/home")
-        XCTAssertNil(PhoneHomeGroup.make([idle], connected: false))
-        XCTAssertNil(PhoneHomeGroup.make([try machine("n", name: "none", projects: [])], connected: true))
-        XCTAssertNotNil(PhoneHomeGroup.make([idle], connected: true))
-    }
-
-    func testGivenTheSameBranchOnTwoComputersShouldNameOnlyThoseRowsComputers() throws {
-        let p = { (root: String, branch: String) in self.project(root, name: "p", identity: self.identity("p-aaaaaaaaaaaaaaaa", key: "h/o/p", branch: branch)) }
-        let worktree = { (root: String) in
-            #"[{"projectId":"\#(root)","id":"wt-1","name":"one","path":"\#(root)/.pu/worktrees/wt-1","branch":"pu/one","status":"active","agentIds":[],"gitProjectId":"p-aaaaaaaaaaaaaaaa"}]"#
-        }
-        let a = try machine("a", name: "A", projects: [p("/a", "main")], worktrees: worktree("/a"))
-        let b = try machine("b", name: "B", projects: [p("/b", "dev")], worktrees: worktree("/b"))
-        let c = try machine("c", name: "C", projects: [p("/c", "main")])
-        let group = try XCTUnwrap(PhoneProjectGrouping.groups([a, b, c], connected: true).first)
-        XCTAssertEqual(group.branchesOnSeveralComputers, ["main", "pu/one"])
-        let alone = try XCTUnwrap(PhoneProjectGrouping.groups([a], connected: true).first)
-        XCTAssertEqual(alone.branchesOnSeveralComputers, [])
+    func testGivenComputersShouldColorEachByItsNamesPlaceTheSameOnItsRowsAndCheckouts() throws {
+        let p = project("/p", name: "p", identity: identity("p-aaaaaaaaaaaaaaaa", key: "h/o/p"))
+        let studio = try machine("s", name: "Studio", projects: [p])
+        let mini = try machine("m", name: "2014mini", projects: [p])
+        let pc = try machine("d", name: "desktop", projects: [])
+        let computers = PhoneComputer.all([studio, mini, pc], connected: true)
+        XCTAssertEqual(computers.map(\.location.hue), [0, 1, 2])
+        let checkouts = try XCTUnwrap(PhoneProjectGrouping.groups([studio, mini, pc], connected: true).first).checkouts
+        XCTAssertEqual(checkouts.map(\.location.name), ["2014mini", "Studio"])
+        XCTAssertEqual(checkouts.map(\.location.hue), [0, 2])
+        XCTAssertEqual(PhoneCheckoutLocation.hues(names: ["Studio", "2014mini", "studio"]), ["2014mini": 0, "studio": 1])
     }
 
     func testGivenADetachedHeadOrNoRemoteShouldTitleAndMarkTheCheckout() throws {
@@ -692,7 +683,7 @@ final class PhoneWorktreeLocationTests: XCTestCase {
     func testGivenARememberedReachableLocationShouldDefaultToIt() throws {
         let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 24, true)])
         XCTAssertEqual(PhoneWorktreeLocations.defaultChoice(g, remembered: "b")?.machine.id, "b")
-        XCTAssertEqual(PhoneWorktreeLocations.choices(g).map(\.location.badge), ["Alpha", "Beta"])
+        XCTAssertEqual(PhoneWorktreeLocations.choices(g).map(\.location.name), ["Alpha", "Beta"])
     }
 
     func testGivenNoHistoryOrAnOfflineRememberedLocationShouldDefaultToTheFirstReachable() throws {

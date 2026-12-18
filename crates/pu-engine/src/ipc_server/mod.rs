@@ -139,6 +139,8 @@ pub(crate) struct PeerExchange {
     /// The request's project ID as authorization resolves it, taken before
     /// the request runs (a killed agent no longer names its project).
     pub project: Option<String>,
+    /// The device a relaying computer made the request for (MESH-AGG).
+    pub device: Option<String>,
     pub response: Option<Vec<u8>>,
 }
 
@@ -380,7 +382,42 @@ impl IpcServer {
             }
             _ => return PeerExchange::default(),
         };
-        let request = serde_json::from_str::<Request>(line.trim()).ok();
+        let mut request = serde_json::from_str::<Request>(line.trim()).ok();
+        let mut line = line;
+        // A computer relaying for a device (MESH-AGG): the request runs as
+        // the device, once the relaying computer may make it too.
+        let mut relayed = None;
+        if let (
+            Some(Request::AsDevice {
+                device: id,
+                request: inner,
+            }),
+            Principal::Peer(relay),
+        ) = (&request, &principal)
+        {
+            match device::relayed_device(&engine, relay, id) {
+                Ok(device) => {
+                    let Ok(inner_line) = serde_json::to_string(inner) else {
+                        return PeerExchange::default();
+                    };
+                    relayed = Some((relay.clone(), device));
+                    line = inner_line;
+                    request = Some((**inner).clone());
+                }
+                Err(refusal) => {
+                    let device = Some(id.clone());
+                    let inner = Some((**inner).clone());
+                    let _ = write_response(&mut writer, &refusal).await;
+                    let _ = writer.shutdown().await;
+                    return PeerExchange {
+                        request: inner,
+                        device,
+                        response: writer.first_line().map(<[u8]>::to_vec),
+                        ..PeerExchange::default()
+                    };
+                }
+            }
+        }
         let agent_id = serde_json::from_str::<AgentField>(line.trim())
             .ok()
             .and_then(|field| field.agent_id);
@@ -397,10 +434,56 @@ impl IpcServer {
         };
         let principal = match principal {
             Principal::Peer(mut peer) => {
-                peer.project = Some(resolved);
+                peer.project = Some(resolved.clone());
                 Principal::Peer(peer)
             }
             other => other,
+        };
+        let device_id = relayed
+            .as_ref()
+            .map(|(_, device)| device.member_id().to_string());
+        let principal = match relayed {
+            None => principal,
+            Some((mut relay, mut device)) => {
+                relay.project = Some(resolved.clone());
+                device.project = Some(resolved);
+                let device = Principal::Peer(device);
+                // The relaying computer may make the request too, or it is
+                // refused: a device's session gives it no more than it has.
+                // A grant check only reads the device's grants.
+                let refusal = match &request {
+                    Some(Request::CheckGrant { .. }) | None => None,
+                    Some(inner) => engine
+                        .authorize_request(&Principal::Peer(relay), inner)
+                        .await
+                        .err(),
+                };
+                // A grant check is the device's own (ruling 25).
+                let answer = match (&refusal, &request) {
+                    (Some(refusal), _) => Some((**refusal).clone()),
+                    (
+                        None,
+                        Some(Request::CheckGrant {
+                            op,
+                            project_id,
+                            any_project,
+                        }),
+                    ) => Some(engine.check_grant(&device, op, project_id.as_deref(), *any_project)),
+                    _ => None,
+                };
+                if let Some(answer) = answer {
+                    let _ = write_response(&mut writer, &answer).await;
+                    let _ = writer.shutdown().await;
+                    return PeerExchange {
+                        request,
+                        agent_id,
+                        project,
+                        device: device_id,
+                        response: writer.first_line().map(<[u8]>::to_vec),
+                    };
+                }
+                device
+            }
         };
         Self::dispatch_request_as(
             &line,
@@ -417,6 +500,7 @@ impl IpcServer {
             request,
             agent_id,
             project,
+            device: device_id,
             response: writer.first_line().map(<[u8]>::to_vec),
         }
     }

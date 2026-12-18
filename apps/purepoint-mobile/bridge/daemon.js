@@ -251,21 +251,84 @@ export function createDaemons({
 }
 
 /**
- * The daemons a device session reaches (C45): this computer's daemon only,
- * every connection bound to `session`.
+ * The daemons a device session reaches (C45, MESH-AGG): this computer's,
+ * then every other computer in the mesh through this one's virtual socket
+ * for it (`<meshDir>/machines/<member>/daemon.sock`, C41), every connection
+ * bound to `session`. A request on another computer's socket reaches it as
+ * the device's, and that computer allows it only when the device and this
+ * computer may both make it. `roster()` is the signed policy's members and
+ * revocations, as this daemon has them; `computer` is this computer's
+ * member ID. With no mesh directory, this computer only.
  */
-export function deviceDaemons({ socket, session, name = os.hostname() }) {
-  const machine = {
+export function deviceDaemons({
+  socket,
+  session,
+  name = os.hostname(),
+  meshDir = null,
+  computer = null,
+  roster = async () => null,
+}) {
+  const local = {
     id: "local",
     name,
     socket: { path: socket, bind: session },
   };
-  const machines = async () => [machine];
+  const machines = async () => {
+    if (meshDir === null || computer === null) return [local];
+    let policy = null;
+    try {
+      policy = await roster();
+    } catch {
+      // The roster can't be read just now: this computer still answers.
+    }
+    // This computer by its roster name too, as the other devices see it.
+    const own = (Array.isArray(policy?.members) ? policy.members : []).find(
+      (m) => m?.id === computer,
+    );
+    const named =
+      typeof own?.name === "string" && own.name.trim()
+        ? { ...local, name: own.name.trim() }
+        : local;
+    return [named, ...meshComputers(policy, computer, meshDir, session)];
+  };
   const resolve = async (id) => {
-    if (id !== machine.id) throw new Error("Unknown machine");
+    const machine = (await machines()).find((m) => m.id === id);
+    if (!machine) throw new Error("Unknown machine");
     return machine;
   };
   return { machines, resolve, inspect };
+}
+
+/**
+ * The other computers of `policy`'s roster, unrevoked, by name, each
+ * reached through its virtual socket under `meshDir`, bound to `session`.
+ */
+export function meshComputers(policy, computer, meshDir, session) {
+  const members = Array.isArray(policy?.members) ? policy.members : [];
+  const revoked = Array.isArray(policy?.revoked) ? policy.revoked : [];
+  const isRevoked = (m) =>
+    revoked.some(
+      (r) => r && (r.id === m.id || r.cert_serial === m.cert_serial),
+    );
+  return members
+    .filter(
+      (m) =>
+        m &&
+        m.kind === "computer" &&
+        typeof m.id === "string" &&
+        /^m-[a-z0-9]+$/.test(m.id) &&
+        m.id !== computer &&
+        !isRevoked(m),
+    )
+    .map((m) => ({
+      id: m.id,
+      name: typeof m.name === "string" && m.name.trim() ? m.name.trim() : m.id,
+      socket: {
+        path: path.join(meshDir, "machines", m.id, "daemon.sock"),
+        bind: session,
+      },
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
 async function inspect(machine, options = {}) {

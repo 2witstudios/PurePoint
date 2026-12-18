@@ -91,6 +91,7 @@ impl Ingress {
                 Some(pu_core::protocol::Request::SpawnShell { cwd }) => Some(cwd.as_str()),
                 _ => None,
             },
+            device: exchange.device.as_deref(),
         });
         self.engine.mesh_audit(line);
     }
@@ -137,6 +138,7 @@ pub(crate) fn audit_request(
         outcome,
         ms,
         cwd: None,
+        device: None,
     });
     engine.mesh_audit(line);
 }
@@ -171,6 +173,9 @@ pub(crate) struct RequestAudit<'a> {
     pub ms: u128,
     /// A `SpawnShell`'s working directory.
     pub cwd: Option<&'a str>,
+    /// The device a relaying computer (`peer`) made the request for
+    /// (MESH-AGG).
+    pub device: Option<&'a str>,
 }
 
 /// `peer=<member> session=<id> op=<op> project=<p-…|-> agent=<ag-…|->
@@ -194,6 +199,10 @@ pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {
     if let Some(cwd) = audit.cwd {
         line.push_str(" cwd=");
         line.push_str(&field(cwd));
+    }
+    if let Some(device) = audit.device {
+        line.push_str(" device=");
+        line.push_str(&field(device));
     }
     line
 }
@@ -296,6 +305,7 @@ mod tests {
     fn given_control_characters_and_separators_should_keep_each_field_one_token() {
         let audit = RequestAudit {
             cwd: None,
+            device: None,
             peer: "m-b\nforged=1",
             session: 7,
             op: "status op=x",

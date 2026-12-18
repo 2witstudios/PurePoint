@@ -42,6 +42,11 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- Your phone or tablet now reaches every computer in your mesh through the one it's connected to. Before, it saw only that one computer. Each request reaches the other computer as the phone's, and that computer allows it only when the phone and the computer it came through may both make it, so the phone never gets more than you granted it. Update every computer: one still on an older version refuses requests that come this way.
+- The iPhone's list matches the Mac's: your computers by name at the top, each holding the sessions running at its root, with + to start one there; then your projects, with no row for the main checkout. Every session and worktree under a project ends in its computer's icon, in that computer's color. The Home group is gone.
+
 ## [0.16.5] — 2026-12-18
 
 ### Changed
