@@ -989,6 +989,7 @@ export function SidebarOutlineViewController({
           <span className="sidebar-glyph-slot" data-disclosure={disclosure}>
             <SidebarGlyphView
               glyph={cell.glyph}
+              hue={cell.hue}
               animate={motion && viewport.height > 0 && isVisible}
             />
             {disclosure && (
@@ -1061,14 +1062,15 @@ export function SidebarOutlineViewController({
           </span>
         )}
         {cell.badge !== undefined && (
-          // Read as part of the row's label, which names the location.
+          // On another computer: its icon in its color, named on hover; the row's label names it too.
           <span
             className="sidebar-location-badge"
             data-testid="sidebar-location-badge"
+            data-hue={cell.badge.hue}
+            title={cell.badge.name}
             aria-hidden="true"
           >
             <Icon name={cell.badge.symbol} size={9} />
-            {cell.badge.text}
           </span>
         )}
         <CellActions node={node} tabIndex={tabIndex} onAdd={add} />

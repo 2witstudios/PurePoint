@@ -37,6 +37,7 @@ import {
   type ProjectIdentity,
   type SidebarLocationFilter,
   compareLocations,
+  computerHues,
   filterIncludes,
   filteredGroups,
   groupPrimary,
@@ -317,7 +318,20 @@ export function buildSidebarTree(
       children: [],
     });
   }
-  return [...computers, ...nodes];
+  const hues = computerHues(machines.map((machine) => machineLocation(machine).name));
+  return [...computers, ...nodes].map((node) => colored(node, hues));
+}
+
+/** Gives every row's location its computer's hue (`CheckoutLocation.hue`). */
+function colored(node: SidebarNode, hues: ReadonlyMap<string, number>): SidebarNode {
+  const children = node.children.map((child) => colored(child, hues));
+  const location = node.location;
+  if (location === undefined || location === null) return { ...node, children };
+  return {
+    ...node,
+    location: { ...location, hue: hues.get(location.name.toLowerCase()) ?? 0 },
+    children,
+  };
 }
 
 /** Where a dropped project lands: the project ID it then sits before (null: the end). */
@@ -629,13 +643,16 @@ type SidebarNote = {
 type SidebarCount = { readonly label: 'panes' | 'tabs'; readonly value: number };
 
 /**
- * A row's trailing computer badge: its computer's name (MESH-FOUNDATION). Every row under a
- * project names its computer; the project row itself, universal, names none.
+ * A row's trailing computer icon (MESH-FOUNDATION): on a worktree or session row running on
+ * another computer, the icon alone, with the computer's name in its tooltip. Rows on this
+ * computer, and project rows (universal), carry none.
  */
 export type SidebarBadge = {
   /** Every computer is a desktop or server today; providers (Sprite) bring a cloud icon. */
   readonly symbol: 'desktopcomputer';
-  readonly text: string;
+  readonly name: string;
+  /** Its computer's color (`CheckoutLocation.hue`). */
+  readonly hue: number;
 };
 
 export type SidebarRowPresentation = {
@@ -647,6 +664,8 @@ export type SidebarRowPresentation = {
   readonly counts: readonly SidebarCount[];
   readonly unreadCount: number;
   readonly badge?: SidebarBadge;
+  /** A computer row's color (`CheckoutLocation.hue`), which its glyph takes. */
+  readonly hue?: number;
   /** The row's computer cannot be reached: drawn greyed with its last-known state. */
   readonly isDimmed?: boolean;
   readonly warning?: string;
@@ -853,9 +872,21 @@ function presentProjectGroup(group: ProjectGroup, hasChildren: boolean): Sidebar
   return row;
 }
 
-/** The badge of a row that names its computer: the computer's name. */
-function locationBadgeOf(location: CheckoutLocation): SidebarBadge {
-  return { symbol: 'desktopcomputer', text: location.name };
+/**
+ * Marks a row running on another computer: its icon, and its name in the tooltip and the
+ * accessibility label. A row on this computer is left as it is.
+ */
+function namingComputer(
+  row: SidebarRowPresentation,
+  location: CheckoutLocation | null,
+): SidebarRowPresentation {
+  if (location === null || location.machineId === null) return row;
+  return {
+    ...row,
+    badge: { symbol: 'desktopcomputer', name: location.name, hue: location.hue ?? 0 },
+    tooltip: joinedTooltip(row.tooltip, 'On ' + location.name),
+    accessibilityLabel: row.accessibilityLabel + ', on ' + location.name,
+  };
 }
 
 /** Where a row says it lives: the rows under a project name their computer. */
@@ -871,20 +902,22 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         nameIsMedium: projectIsProminent(node.children.length > 0, 0),
         ...(node.home === null ? {} : { tooltip: node.home.projectRoot }),
         accessibilityLabel: node.location.name + ', computer',
+        hue: node.location.hue ?? 0,
       });
     case 'projectGroup':
       return presentProjectGroup(node.group, node.children.length > 0);
     case 'worktree': {
       const { branch, agents } = node.worktree;
       const count = !isExpanded ? agents.length : 0;
-      const location = shownLocation(node);
-      return rowPresentation(displayBranch(branch), 'worktree', {
-        tooltip: branch,
-        notes: count > 0 ? [{ text: String(count), tone: 'quiet' }] : [],
-        accessibilityLabel:
-          count > 0 ? `${branch}, ${String(count)} ${count === 1 ? 'agent' : 'agents'}` : branch,
-        ...(location === null ? {} : { badge: locationBadgeOf(location) }),
-      });
+      return namingComputer(
+        rowPresentation(displayBranch(branch), 'worktree', {
+          tooltip: branch,
+          notes: count > 0 ? [{ text: String(count), tone: 'quiet' }] : [],
+          accessibilityLabel:
+            count > 0 ? `${branch}, ${String(count)} ${count === 1 ? 'agent' : 'agents'}` : branch,
+        }),
+        shownLocation(node),
+      );
     }
     case 'addProjectPrompt':
       return rowPresentation('No projects yet', null, {
@@ -892,9 +925,7 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         accessibilityLabel: 'No projects yet. Add Project',
       });
     case 'workspace': {
-      const row = workspacePresentation(node.workspaceState);
-      const location = shownLocation(node);
-      return location === null ? row : { ...row, badge: locationBadgeOf(location) };
+      return namingComputer(workspacePresentation(node.workspaceState), shownLocation(node));
     }
   }
 }
@@ -917,9 +948,6 @@ export function sidebarRowPresentation(
       notes: [...row.notes, { text: 'Needs you', tone: 'accent' }],
       accessibilityLabel: row.accessibilityLabel + ', Needs you',
     };
-  }
-  if (row.badge !== undefined) {
-    row = { ...row, accessibilityLabel: row.accessibilityLabel + ', ' + row.badge.text };
   }
   return withHealth(row, node.location ?? null);
 }

@@ -102,6 +102,14 @@
     0.14
   ); /* Theme.sidebarDestinationSelection */
   --pp-sidebar-project-icon: #90532d; /* Theme.sidebarProjectIcon */
+  --pp-computer-blue: #2f6fc4; /* Theme.computerBlue */
+  --pp-computer-teal: #23897a; /* Theme.computerTeal */
+  --pp-computer-purple: #8547c2; /* Theme.computerPurple */
+  --pp-computer-pink: #c04568; /* Theme.computerPink */
+  --pp-computer-yellow: #9c7a12; /* Theme.computerYellow */
+  --pp-computer-green: #4c8c2e; /* Theme.computerGreen */
+  --pp-computer-indigo: #4a52c9; /* Theme.computerIndigo */
+  --pp-computer-magenta: #9a47a6; /* Theme.computerMagenta */
   --pp-card-background: #ffffff; /* Theme.cardBackground */
   --pp-card-header-background: #edeceb; /* Theme.cardHeaderBackground */
   --pp-addition-background: #d1edd6; /* Theme.additionBackground */
@@ -348,6 +356,14 @@
   --pp-sidebar-error-text: #f0837b;
   --pp-sidebar-destination-selection: rgba(255, 122, 26, 0.18);
   --pp-sidebar-project-icon: #d68a47;
+  --pp-computer-blue: #5a9cf0;
+  --pp-computer-teal: #4fc2ae;
+  --pp-computer-purple: #b67eeb;
+  --pp-computer-pink: #eb7a9a;
+  --pp-computer-yellow: #e0be5a;
+  --pp-computer-green: #7cc65a;
+  --pp-computer-indigo: #7d86ee;
+  --pp-computer-magenta: #cc7ad6;
   --pp-card-background: #242426;
   --pp-card-header-background: #29292b;
   --pp-addition-background: #213826;
@@ -460,6 +476,14 @@
     --pp-sidebar-error-text: #f0837b;
     --pp-sidebar-destination-selection: rgba(255, 122, 26, 0.18);
     --pp-sidebar-project-icon: #d68a47;
+    --pp-computer-blue: #5a9cf0;
+    --pp-computer-teal: #4fc2ae;
+    --pp-computer-purple: #b67eeb;
+    --pp-computer-pink: #eb7a9a;
+    --pp-computer-yellow: #e0be5a;
+    --pp-computer-green: #7cc65a;
+    --pp-computer-indigo: #7d86ee;
+    --pp-computer-magenta: #cc7ad6;
     --pp-card-background: #242426;
     --pp-card-header-background: #29292b;
     --pp-addition-background: #213826;

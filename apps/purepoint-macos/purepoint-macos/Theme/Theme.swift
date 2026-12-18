@@ -46,6 +46,29 @@ nonisolated enum Theme {
     // A Point Guard orange wash for selected destinations and a quieter amber for project folders.
     static let sidebarDestinationSelection = adaptive(dark: (1.0, 0.478, 0.102, 0.18), light: (0.74, 0.31, 0, 0.14))
     static let sidebarProjectIcon = adaptive(dark: (0.839, 0.541, 0.278, 1), light: (0.565, 0.325, 0.176, 1))
+    // Each computer's color, by `CheckoutLocation.hue` (`computerColor(_:)`): its icon on its row and
+    // on the rows running on it. Never orange or red, which mean Point Guard and errors.
+    static let computerBlue = adaptive(dark: (0.353, 0.612, 0.941, 1), light: (0.184, 0.435, 0.769, 1))
+    static let computerTeal = adaptive(dark: (0.310, 0.761, 0.682, 1), light: (0.137, 0.537, 0.478, 1))
+    static let computerPurple = adaptive(dark: (0.714, 0.494, 0.922, 1), light: (0.522, 0.278, 0.761, 1))
+    static let computerPink = adaptive(dark: (0.922, 0.478, 0.604, 1), light: (0.753, 0.271, 0.408, 1))
+    static let computerYellow = adaptive(dark: (0.878, 0.745, 0.353, 1), light: (0.612, 0.478, 0.071, 1))
+    static let computerGreen = adaptive(dark: (0.486, 0.776, 0.353, 1), light: (0.298, 0.549, 0.180, 1))
+    static let computerIndigo = adaptive(dark: (0.490, 0.525, 0.933, 1), light: (0.290, 0.322, 0.788, 1))
+    static let computerMagenta = adaptive(dark: (0.800, 0.478, 0.839, 1), light: (0.604, 0.278, 0.651, 1))
+
+    static func computerColor(_ hue: Int) -> NSColor {
+        switch hue % 8 {
+        case 0: computerBlue
+        case 1: computerTeal
+        case 2: computerPurple
+        case 3: computerPink
+        case 4: computerYellow
+        case 5: computerGreen
+        case 6: computerIndigo
+        default: computerMagenta
+        }
+    }
 
     // MARK: - Cards
     static let cardBackground = adaptive(dark: (0.14, 0.14, 0.15, 1.0), light: (1.0, 1.0, 1.0, 1.0))

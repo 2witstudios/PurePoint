@@ -418,7 +418,7 @@ describe('SidebarOutlineViewController', () => {
     return { project: withRootAgent, rootWorkspace, worktreeWorkspace, workspacesByProject };
   }
 
-  it('draws one workspace glyph, a neutral unread badge, computer badges and computer rows', () => {
+  it('draws one workspace glyph, a neutral unread badge, no icon on local rows, and computer rows', () => {
     const { store } = memoryStore();
     const { project, rootWorkspace, workspacesByProject } = fixture();
     const machine = makeMachine('studio', {
@@ -448,19 +448,19 @@ describe('SidebarOutlineViewController', () => {
     expect(worktreeRow.querySelector('[data-symbol="arrow.triangle.branch"]')).not.toBeNull();
     expect(within(worktreeRow).getByText('branch-0')).toBeInTheDocument();
     expect(worktreeRow).toHaveAttribute('title', expect.stringMatching(/ › pu\/branch-0$/));
-    expect(worktreeRow).toHaveAccessibleName('pu/branch-0, This computer');
+    expect(worktreeRow).toHaveAccessibleName('pu/branch-0');
     toggle(worktreeKey(project, 'wt-0'));
     expect(worktreeRow.getAttribute('aria-label')).toContain('1 agent');
 
     const workspaceRow = requireRow(rowKey('workspace', rootWorkspace.id, checkoutKey(project)));
-    expect(workspaceRow).toHaveAccessibleName('root-agent, Running, This computer');
+    expect(workspaceRow).toHaveAccessibleName('root-agent, Running');
     expect(workspaceRow.querySelectorAll('[data-glyph]')).toHaveLength(1);
     expect(workspaceRow.querySelector('[data-glyph="running"]')).not.toBeNull();
     expect(within(workspaceRow).queryByText('Running')).not.toBeInTheDocument();
 
-    // The worktree and the session name their computer.
-    expect(within(worktreeRow).getByTestId('sidebar-location-badge')).toBeInTheDocument();
-    expect(within(workspaceRow).getByTestId('sidebar-location-badge')).toBeInTheDocument();
+    // On this computer, the worktree and the session carry no computer icon.
+    expect(within(worktreeRow).queryByTestId('sidebar-location-badge')).toBeNull();
+    expect(within(workspaceRow).queryByTestId('sidebar-location-badge')).toBeNull();
     // The computers lead, by name.
     expect(rows()[0]).toHaveAttribute('data-kind', 'computer');
     expect(screen.getByTestId('sidebar-row-computer-studio')).toBeInTheDocument();

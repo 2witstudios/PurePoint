@@ -181,7 +181,7 @@ struct ProjectGroupTests {
         #expect(project.children.map(\.id) == ["wt-1"])
         let offline = project.children[0].presentation(isExpanded: true)
         #expect(offline.isDimmed)
-        #expect(offline.badge?.text == "studio")
+        #expect(offline.badge?.name == "studio")
         #expect(offline.accessibilityLabel.contains("studio is offline: Connection refused"))
         #expect(!project.children[0].canAdd)
         #expect(!project.presentation(isExpanded: true).isDimmed)
@@ -576,10 +576,10 @@ struct ProjectGroupTests {
         #expect(shown.glyph == .project)
         // The project is universal: its row names no computer.
         #expect(shown.badge == nil)
-        // The main checkouts' sessions, then the worktrees, each naming its computer.
+        // The main checkouts' sessions, then the worktrees; those on another computer name it.
         #expect(project.children.map(\.id) == [localAgent.id, remoteAgent.id, "wt-acp", "wt-ios"])
         let rows = project.children.map { $0.presentation(isExpanded: true) }
-        #expect(rows.map { $0.badge?.text } == ["Mac", "Remote Mac", "Mac", "Remote Mac"])
+        #expect(rows.map { $0.badge?.name } == [nil, "Remote Mac", nil, "Remote Mac"])
         #expect(rows.suffix(2).map(\.title) == ["feature/acp", "feature/ios"])
     }
 
@@ -590,8 +590,8 @@ struct ProjectGroupTests {
         let group = try #require(nodes.projectRows.first)
         #expect(group.children.map(\.id) == ["wt-a"])
         #expect(group.children[0].children.map(\.id) == ["wt-b"])
-        // Only a top-level worktree names its computer: a nested one is on its parent's.
-        #expect(group.children[0].presentation(isExpanded: true).badge != nil)
+        // On this computer nothing is marked; elsewhere only a top-level worktree names its computer.
+        #expect(group.children[0].presentation(isExpanded: true).badge == nil)
         #expect(group.children[0].children[0].presentation(isExpanded: true).badge == nil)
     }
 
@@ -664,7 +664,7 @@ struct ProjectGroupTests {
         #expect(nodes.computerRows.map { $0.presentation(isExpanded: true).title } == ["Mac", "alpha", "zeta"])
         let rows = try #require(nodes.projectRows.first).children.map { $0.presentation(isExpanded: true) }
         #expect(rows.map(\.title) == ["feature/x", "feature/x", "feature/x"])
-        #expect(rows.map { $0.badge?.text } == ["Mac", "alpha", "zeta"])
+        #expect(rows.map { $0.badge?.name } == [nil, "alpha", "zeta"])
     }
 
     // MARK: - No Computers section (MESH-ONE); the location filter (MESH-TREE.2)
@@ -697,8 +697,21 @@ struct ProjectGroupTests {
         let nodes = SidebarTree.build(projects: [local], machines: [studio], workspacesByProject: [:], localName: "Mac")
         let rows = try #require(nodes.projectRows.first).children.map { $0.presentation(isExpanded: true) }
         #expect(rows.map(\.title) == ["feature/x", "feature/y"])
-        #expect(rows.map { $0.badge?.text } == ["Mac", "studio"])
+        #expect(rows.map { $0.badge?.name } == [nil, "studio"])
+        // The remote row's icon is named on hover and by VoiceOver; the local row says nothing.
+        #expect(rows[1].tooltip?.contains("On studio") == true)
+        #expect(rows[1].accessibilityLabel.contains("on studio"))
+        #expect(!rows[0].accessibilityLabel.contains("Mac"))
         #expect(!rows[0].isDimmed && rows[1].isDimmed)
+        // Its icon is in its computer's color, the same as the computer's own row: Mac, then studio.
+        #expect(rows[1].badge?.tone == .computer(1))
+        let glyphs = nodes.computerRows.map { $0.presentation(isExpanded: true).glyph }
+        #expect(glyphs == [.computer(hue: 0), .computer(hue: 1)])
+    }
+
+    @Test func givenComputerNamesShouldGiveEachItsPlaceAmongThemCaseIgnored() {
+        #expect(CheckoutLocation.hues(names: ["Studio", "2014mini", "desktop", "studio"])
+            == ["2014mini": 0, "desktop": 1, "studio": 2])
     }
 
     @Test func givenALocationFilterShouldShowOnlyCheckoutsThereAndHideEmptyProjects() throws {
@@ -720,7 +733,7 @@ struct ProjectGroupTests {
         #expect(onStudio.projectRows.first?.children.map(\.id) == ["wt-there"])
         // Offline inside the filter: kept, greyed, naming studio.
         #expect(onStudio.projectRows.first?.children.first?.presentation(isExpanded: true).isDimmed == true)
-        #expect(onStudio.projectRows.first?.children.first?.presentation(isExpanded: true).badge?.text == "studio")
+        #expect(onStudio.projectRows.first?.children.first?.presentation(isExpanded: true).badge?.name == "studio")
         #expect(!onStudio.contains { $0.id == SidebarNode.projectGroupID("p-notes") })
 
         let local = build(.local)

@@ -136,6 +136,9 @@ nonisolated struct CheckoutLocation: Hashable, Sendable {
     /// The computer's name; for this computer, its own name.
     let name: String
     var health: Health = .online
+    /// The computer's color, which `Theme.computerColor(_:)` draws: its name's place among every
+    /// computer's, so each device colors a computer the same (`hues(names:)`).
+    var hue = 0
 
     static func local(name: String) -> CheckoutLocation { CheckoutLocation(machineId: nil, name: name) }
 
@@ -153,6 +156,13 @@ nonisolated struct CheckoutLocation: Hashable, Sendable {
         case .disconnected: return "\(name): Disconnected"
         case .unavailable(let reason): return "\(name): " + reason
         }
+    }
+
+    /// Each computer's hue by its lowercased name: its place among the names, case ignored,
+    /// so up to eight computers never share a color.
+    static func hues(names: [String]) -> [String: Int] {
+        let sorted = Set(names.map { $0.lowercased() }).sorted()
+        return Dictionary(uniqueKeysWithValues: sorted.enumerated().map { ($1, $0) })
     }
 
     /// Local first, then by computer name (D-H19).

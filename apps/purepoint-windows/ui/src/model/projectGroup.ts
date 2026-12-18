@@ -155,6 +155,20 @@ export interface CheckoutLocation {
   /** The computer's name; for this computer, its own name (the badge still says "Local"). */
   readonly name: string;
   readonly health: CheckoutHealth;
+  /**
+   * The computer's color, an index into the `--pp-computer-N` tokens: its name's place among
+   * every computer's (`computerHues`), so each device colors a computer the same. Set by the tree.
+   */
+  readonly hue?: number;
+}
+
+/**
+ * Each computer's hue by its lowercased name: its place among the names, case ignored, so up to
+ * eight computers never share a color.
+ */
+export function computerHues(names: readonly string[]): ReadonlyMap<string, number> {
+  const sorted = [...new Set(names.map((name) => name.toLowerCase()))].sort();
+  return new Map(sorted.map((name, index) => [name, index]));
 }
 
 export const ONLINE: CheckoutHealth = { kind: 'online' };

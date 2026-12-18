@@ -42,6 +42,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- The sidebar no longer names a computer on every row. A worktree or session on this computer carries nothing; one on another computer ends in that computer's icon, with its name on hover. Each computer's icon has its own color, the same at the top of the sidebar and on its rows, and the same on every device. On the Mac, iPad and Windows.
+
 ## [0.16.4] — 2026-12-18
 
 ### Added

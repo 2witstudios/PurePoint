@@ -139,14 +139,12 @@ final class SidebarRowCell: UICollectionViewCell {
             stack.addArrangedSubview(SidebarRowContent.note(note))
         }
         if !compact && row.unreadCount > 0 { stack.addArrangedSubview(SidebarRowContent.badge(count: row.unreadCount)) }
-        if !compact, let location = row.badge {
-            // The same branch on two computers: read as part of the row's label, which names it.
-            let icon = SidebarRowContent.icon(location.symbol, size: 9, color: Theme.sidebarIcon)
-            let group = UIStackView(arrangedSubviews: [icon, SidebarRowContent.note(.init(text: location.text, tone: .quiet))])
-            group.alignment = .center
-            group.spacing = 3
-            group.isAccessibilityElement = false
-            stack.addArrangedSubview(group)
+        if !compact, let computer = row.badge {
+            // On another computer: the icon alone; the row's label names it.
+            let icon = SidebarRowContent.icon(computer.symbol, size: 9, color: computer.tone.color)
+            icon.isAccessibilityElement = false
+            icon.accessibilityIdentifier = "sidebarComputerIcon"
+            stack.addArrangedSubview(icon)
         }
         // An unreachable computer's rows stay, greyed, with their last-known state.
         stack.alpha = row.isDimmed ? 0.5 : 1
