@@ -1,15 +1,13 @@
 // Port of apps/purepoint-macos/purepoint-macos/Models/LocationPickerModel.swift (MESH-PROJ.5).
 //
-// New worktree in a project with checkouts at several locations: which locations the picker
-// offers, which it starts on, and what a fetch-first failure says (contract C6). The chosen
-// computer's daemon fetches the base branch from the remote before it creates the worktree, and
-// when that fetch fails nothing is created: the person retries or explicitly chooses the local tip.
+// The palette's Location (MESH-FOUNDATION): which computers a new agent or worktree can start on,
+// which it starts on, and what a fetch-first failure says (contract C6). The chosen computer's
+// daemon fetches the base branch from the remote before it creates the worktree, and when that
+// fetch fails nothing is created: the person retries or explicitly chooses the local tip.
 
 import {
   type CheckoutLocation,
-  type ProjectCheckout,
   type ProjectGroup,
-  compareLocations,
   isReachable,
   unreachableReason,
 } from './projectGroup.ts';
@@ -24,107 +22,125 @@ export function locationKey(location: CheckoutLocation): string {
   return location.machineId ?? LOCAL_LOCATION_KEY;
 }
 
-/**
- * One place the picker offers: a checkout of the project, and why it cannot be used now. Options
- * are keyed by checkout, not by location, so two clones on one computer are both offered.
- */
+/** The checkout a New worktree dialog (a fetch failure's Retry) creates in. */
 export interface LocationOption {
-  /** The checkout (`ProjectKey` id): what the picker selects. */
+  /** The checkout (`ProjectKey` id). */
   readonly key: string;
   /** Its location's stored value (a machine ID or `local`), what `lastLocation` keeps. */
   readonly locationKey: string;
   /** The location's name. */
   readonly label: string;
-  /** The checkout's folder, shown when its computer holds another checkout of the project. */
-  readonly root: string | null;
   /** The checkout (`ProjectKey` id) a worktree there is created in. */
   readonly checkoutId: string;
-  readonly isEnabled: boolean;
-  /** Why the location is disabled; null when it is enabled. */
+}
+
+/**
+ * One computer the palette can start work on (MESH-FOUNDATION): its checkout of the project, or
+ * none yet, and then choosing it clones the project there first.
+ */
+export interface SpawnLocation {
+  /** The stored value naming it: its machine ID, or `local` for this computer. */
+  readonly id: string;
+  /** The machine ID; null for this computer. */
+  readonly machineId: string | null;
+  readonly name: string;
+  /** The checkout there (`ProjectKey` id); null when the project isn't there yet. */
+  readonly checkoutId: string | null;
+  /** Why it cannot be chosen now; null when it can. */
   readonly reason: string | null;
-  /**
-   * The checkout has a remote but its daemon is older than protocol 24, so it cannot fetch first:
-   * the worktree starts from its local base, and the picker says so.
-   */
-  readonly baseIsLocal: boolean;
-  /** A caution that leaves the option enabled (a macOS-protected folder); null without one. */
+  /** A caution that leaves it enabled (a macOS-protected folder); null without one. */
   readonly warning: string | null;
 }
 
-/**
- * Whether the daemon at a location (its machine ID, or null for this computer) speaks protocol 24
- * or later (C7); an unknown protocol does not.
- */
-export type SpeaksProjectPlacement = (machineId: string | null) => boolean;
-
-function option(
-  checkout: ProjectCheckout,
-  speaks: SpeaksProjectPlacement,
-  sharesLocation: boolean,
-): LocationOption {
-  const reason = unreachableReason(checkout.location);
-  return {
-    key: checkout.project.projectId,
-    locationKey: locationKey(checkout.location),
-    label: checkout.location.name,
-    root: sharesLocation ? checkout.project.projectRoot : null,
-    checkoutId: checkout.project.projectId,
-    isEnabled: isReachable(checkout.location),
-    reason,
-    baseIsLocal:
-      (checkout.project.identity?.remoteKey ?? null) !== null &&
-      !speaks(checkout.location.machineId),
-    warning: null,
-  };
+/** The palette's Location for one project (`ProjectGroup.id`): its computers and the one chosen. */
+export interface SpawnLocationChoice {
+  readonly projectId: string;
+  readonly options: readonly SpawnLocation[];
+  readonly selectedId: string | null;
 }
 
-/** One option per checkout of `group`, Local first, then by computer name (D-H19). */
-export function locationOptions(
+export const isSpawnLocationEnabled = (location: SpawnLocation): boolean =>
+  location.reason === null;
+
+/** What the palette's Location menu shows for `location`. */
+export function spawnLocationTitle(location: SpawnLocation): string {
+  const place = location.checkoutId === null ? `${location.name} (clones first)` : location.name;
+  return location.reason === null ? place : `${place} — ${location.reason}`;
+}
+
+/**
+ * One location per computer, this computer first, then by name: each computer holding a checkout
+ * of the project (its first that can be used, or `preferred`, the checkout the palette opened
+ * from), then each of `cloneTargets` (the computers that can clone it, `openAtTargets`).
+ */
+export function spawnLocations(
   group: ProjectGroup,
-  speaksProjectPlacement: SpeaksProjectPlacement,
-): LocationOption[] {
-  const perLocation = new Map<string, number>();
+  cloneTargets: readonly { readonly machineId: string | null; readonly name: string }[],
+  preferred: string | null = null,
+): SpawnLocation[] {
+  const byLocation = new Map<string, SpawnLocation>();
   for (const checkout of group.checkouts) {
-    const key = locationKey(checkout.location);
-    perLocation.set(key, (perLocation.get(key) ?? 0) + 1);
+    const id = locationKey(checkout.location);
+    const reason = isReachable(checkout.location) ? null : unreachableReason(checkout.location);
+    const isPreferred = reason === null && checkout.project.projectId === preferred;
+    const held = byLocation.get(id);
+    if (held !== undefined && !isPreferred && (held.reason === null || reason !== null)) continue;
+    byLocation.set(id, {
+      id,
+      machineId: checkout.location.machineId,
+      name: checkout.location.name,
+      checkoutId: checkout.project.projectId,
+      reason,
+      warning: null,
+    });
   }
-  return [...group.checkouts]
-    .sort((a, b) => compareLocations(a.location, b.location))
-    .map((checkout) =>
-      option(
-        checkout,
-        speaksProjectPlacement,
-        (perLocation.get(locationKey(checkout.location)) ?? 0) > 1,
-      ),
-    );
-}
-
-/** The picker shows only when the project has more than one checkout to choose between. */
-export function showsLocationPicker(group: ProjectGroup): boolean {
-  return group.checkouts.length > 1;
+  const clones = cloneTargets
+    .filter((target) => !byLocation.has(target.machineId ?? LOCAL_LOCATION_KEY))
+    .map<SpawnLocation>((target) => ({
+      id: target.machineId ?? LOCAL_LOCATION_KEY,
+      machineId: target.machineId,
+      name: target.name,
+      checkoutId: null,
+      reason: null,
+      warning: null,
+    }));
+  // This computer first, then by name, across held and cloneable alike.
+  return [...byLocation.values(), ...clones].sort((a, b) =>
+    a.machineId === null ? -1 : b.machineId === null ? 1 : a.name.localeCompare(b.name),
+  );
 }
 
 /**
- * Where the picker starts: the location last chosen in this project while it still has a
- * reachable checkout (the pinned checkout when it is there, else that location's first), else the
- * checkout the project row was pinned to, else the first reachable one. Null when no location is
- * reachable.
+ * Where a spawn starts unless the person changes it: the computer of the checkout the palette
+ * opened from, else the last one chosen in the project, else the first that can be used.
  */
-export function defaultLocation(
-  options: readonly LocationOption[],
+export function defaultSpawnLocation(
+  options: readonly SpawnLocation[],
+  fromCheckout: string | null,
   stored: string | null,
-  pinnedCheckoutId: string | null,
-): LocationOption | null {
-  const enabled = options.filter((candidate) => candidate.isEnabled);
-  const pinned =
-    pinnedCheckoutId === null
-      ? undefined
-      : enabled.find((candidate) => candidate.checkoutId === pinnedCheckoutId);
-  // At the stored location, the pinned checkout when it is there, else that location's first.
-  const there = enabled.filter((candidate) => stored !== null && candidate.locationKey === stored);
+): string | null {
+  const enabled = options.filter(isSpawnLocationEnabled);
   return (
-    there.find((candidate) => candidate === pinned) ?? there[0] ?? pinned ?? enabled[0] ?? null
+    (
+      enabled.find((option) => option.checkoutId !== null && option.checkoutId === fromCheckout) ??
+      enabled.find((option) => option.id === stored) ??
+      enabled[0]
+    )?.id ?? null
   );
+}
+
+/** Ctrl+Tab: the next (or, with a negative `step`, previous) enabled computer, wrapping. */
+export function cycleSpawnLocation(
+  options: readonly SpawnLocation[],
+  selectedId: string | null,
+  step: number,
+): string | null {
+  const enabled = options.filter(isSpawnLocationEnabled);
+  if (enabled.length === 0) return selectedId;
+  const at = enabled.findIndex((option) => option.id === selectedId);
+  const index = at === -1 ? (step > 0 ? -1 : 0) : at;
+  const count = enabled.length;
+  return enabled[(((index + step) % count) + count) % count]?.id ?? selectedId;
 }
 
 /**
@@ -226,30 +242,31 @@ export function tccWarning(name: string): string {
 }
 
 /**
- * `options` with the local daemon's `ProjectLocations` report laid over them: a location whose C31
- * state is not `self`/`ok` is disabled with that reason; for an agent (`forSpawn`), one where the
- * policy doesn't grant `spawn` is too; a TCC-protected checkout keeps its option with a warning.
- * A location the report doesn't name (an SSH computer) is left as it was. Report keys are
- * `local` or a member ID, which is a mesh machine's ID lowercased.
+ * `options` with the local daemon's `ProjectLocations` report laid over them: a computer whose C31
+ * state is not `self`/`ok` is disabled with that reason, as is one whose policy doesn't grant
+ * `spawn`; a TCC-protected checkout keeps its option with a warning. A computer the report doesn't
+ * name (an SSH computer) is left as it was. Report keys are `local` or a member ID, which is a mesh
+ * machine's ID lowercased.
  */
 export function withProjectLocations(
-  options: readonly LocationOption[],
+  options: readonly SpawnLocation[],
   report: ProjectLocationsReport,
-  forSpawn: boolean,
-): LocationOption[] {
+): SpawnLocation[] {
   const rows = new Map(report.locations.map((row) => [row.key.toLowerCase(), row]));
   return options.map((candidate) => {
-    const row = rows.get(candidate.locationKey.toLowerCase());
+    const row = rows.get(candidate.id.toLowerCase());
     if (row === undefined) return candidate;
     const reason =
       candidate.reason ??
-      locationStateReason(row.state, candidate.label) ??
-      (forSpawn && !row.can_spawn ? spawnNotGrantedReason(candidate.label) : null);
+      locationStateReason(row.state, candidate.name) ??
+      (row.can_spawn ? null : spawnNotGrantedReason(candidate.name));
     return {
       ...candidate,
-      isEnabled: reason === null,
       reason,
-      warning: row.tcc_protected === true ? tccWarning(candidate.label) : null,
+      warning:
+        row.tcc_protected === true && candidate.checkoutId !== null
+          ? tccWarning(candidate.name)
+          : null,
     };
   });
 }

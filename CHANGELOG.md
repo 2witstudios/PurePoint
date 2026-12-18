@@ -42,12 +42,20 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- Start an agent or a worktree on any of your computers from the palette. Its naming and prompt step now says "on <computer>": pick another computer from that menu, or press Ctrl+Tab (⌃Tab on a Mac) to step through them. It starts on the computer of the row you opened it from. A computer that doesn't have the project yet is offered as "(clones first)": choosing it clones the project there, into the folder that computer suggests, and then starts. On the Mac, iPad and Windows.
+
 ### Changed
 
 - The sidebar on Mac, iPad and Windows lists your computers by name at the top, above the projects. Each computer's row holds the sessions running at its root, and its + starts one there. A disconnected computer offers Connect on its row's menu. The **Home** group is gone.
 - A project row is the project itself: there is no separate row for its main checkout, and it names no computer. Right-click it for each checkout's actions (named by computer when the project is on several), Open at…, and Move Up/Down. Its unread channel count shows whether the row is open or closed.
 - Every worktree and session under a project names the computer it runs on.
 - Checkouts no longer show `↑n ↓m` against their upstream.
+
+### Removed
+
+- The location picker in New Worktree, which appeared only for projects already checked out on more than one computer. The palette's computer choice replaces it.
 
 ## [0.16.3] — 2026-12-17
 

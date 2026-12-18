@@ -76,33 +76,78 @@ nonisolated struct ProjectLocationsReport: Decodable, Equatable, Sendable {
     let locations: [Location]
 }
 
-/// One place New worktree can create at: a checkout of the project. Options are keyed by
-/// checkout, not by location, so two clones on one computer are both offered.
+/// The computer a New worktree sheet creates at: since MESH-FOUNDATION only the sheet a fetch
+/// failure opens, on the checkout the palette chose.
 struct WorktreeLocationOption: Identifiable, Equatable {
     /// `local`, or the computer's machine ID: the value `lastLocation.<project_id>` stores.
     let locationId: String
     let name: String
-    /// The checkout's `ProjectState.projectId` (its `ProjectKey` ID): what the picker selects.
+    /// The checkout's `ProjectState.projectId` (its `ProjectKey` ID).
     let checkoutId: String
-    /// Why this location cannot be chosen now, or nil when it can.
-    var unavailableReason: String?
-    /// The checkout's folder, shown when its computer holds another checkout of the project.
-    var root: String?
-    /// The checkout has a remote but its daemon is older than protocol 24, so it cannot fetch
-    /// first: the worktree starts from its local base, and the picker says so.
-    var baseIsLocal = false
-    /// A caution that leaves the option enabled (a folder macOS protects); nil without one.
-    var warning: String?
 
     var id: String { checkoutId }
+}
+
+/// One computer the palette can start work on (MESH-FOUNDATION): its checkout of the project, or
+/// none yet, and then choosing it clones the project there first.
+struct SpawnLocation: Identifiable, Equatable {
+    /// `local`, or the computer's machine ID: the value `lastLocation.<project_id>` stores.
+    let id: String
+    let machineId: UUID?
+    let name: String
+    /// The checkout there (`ProjectState.projectId`); nil when the project isn't there yet.
+    let checkoutId: String?
+    /// Why this computer cannot be chosen now, or nil when it can.
+    var unavailableReason: String?
+    /// A caution that leaves it enabled (a folder macOS protects); nil without one.
+    var warning: String?
 
     var isEnabled: Bool { unavailableReason == nil }
+    var clonesFirst: Bool { checkoutId == nil }
 
-    /// The picker's row: the location, then "base is local" below protocol 24, then why it
-    /// cannot be chosen.
-    var label: String {
-        let place = name + (root.map { " (\($0))" } ?? "") + (baseIsLocal ? " (base is local)" : "")
+    /// What the palette's menu shows for it.
+    var title: String {
+        let place = clonesFirst ? "\(name) (clones first)" : name
         return ([place] + [unavailableReason].compactMap { $0 }).joined(separator: " — ")
+    }
+}
+
+/// The palette's Location (MESH-FOUNDATION): which computer a new agent or worktree starts on.
+/// The palette changes `selectedId`; its caller reads it once the palette answers.
+@MainActor @Observable
+final class SpawnLocationChoice {
+    /// The project (`ProjectGroup.id`) the choice is for.
+    let projectId: String
+    private(set) var options: [SpawnLocation]
+    private(set) var selectedId: String?
+
+    init(projectId: String, options: [SpawnLocation], selectedId: String?) {
+        self.projectId = projectId
+        self.options = options
+        self.selectedId = selectedId
+    }
+
+    var selected: SpawnLocation? { options.first { $0.id == selectedId && $0.isEnabled } }
+
+    func select(_ id: String) {
+        guard options.contains(where: { $0.id == id && $0.isEnabled }) else { return }
+        selectedId = id
+    }
+
+    /// The next (or, with a negative `step`, previous) enabled computer, wrapping around: ⌃Tab.
+    func cycle(by step: Int) {
+        let enabled = options.filter(\.isEnabled)
+        guard !enabled.isEmpty else { return }
+        let index = enabled.firstIndex { $0.id == selectedId } ?? (step > 0 ? -1 : 0)
+        let count = enabled.count
+        selectedId = enabled[((index + step) % count + count) % count].id
+    }
+
+    /// The local daemon's `ProjectLocations` arrived after the palette opened: the options take
+    /// it, and the person's choice stays while it can still be chosen.
+    func update(_ options: [SpawnLocation]) {
+        self.options = options
+        if selected == nil, let first = options.first(where: \.isEnabled) { selectedId = first.id }
     }
 }
 
@@ -112,43 +157,42 @@ enum WorktreeLocationPicker {
         location.machineId?.uuidString ?? ProjectSettings.localValue
     }
 
-    /// One option per checkout, in the project's location order (Local first, then by
-    /// computer name); a location that cannot be reached is shown, disabled, with its reason.
-    /// `speaksProjectPlacement` says whether a location's daemon (nil: Local) is protocol 24 or
-    /// later; below that a checkout with a remote is labelled "base is local".
-    static func options(
-        for group: ProjectGroup, speaksProjectPlacement: (UUID?) -> Bool
-    ) -> [WorktreeLocationOption] {
-        let perLocation = Dictionary(grouping: group.checkouts, by: { locationId($0.location) }).mapValues(\.count)
-        return group.checkouts.map { checkout in
+    /// One location per computer, Local first, then by name: each computer holding a checkout of
+    /// the project (its first one that can be used), then each of `computers` (the reachable ones
+    /// that can clone) that holds none, when the project has a remote to clone.
+    /// `preferring` is the checkout the palette was opened from: its computer offers it, not
+    /// another clone there.
+    static func spawnLocations(
+        for group: ProjectGroup, computers: [CheckoutLocation], preferring preferred: String? = nil
+    ) -> [SpawnLocation] {
+        var byLocation: [String: SpawnLocation] = [:]
+        var order: [CheckoutLocation] = []
+        for checkout in group.checkouts {
+            let id = locationId(checkout.location)
             let reason = checkout.location.unreachableReason
                 ?? (checkout.project.isProvisional ? "\(checkout.location.name) is still loading" : nil)
-            let location = locationId(checkout.location)
-            return WorktreeLocationOption(
-                locationId: location, name: checkout.location.name,
-                checkoutId: checkout.project.projectId, unavailableReason: reason,
-                root: (perLocation[location] ?? 0) > 1 ? checkout.project.projectRoot : nil,
-                baseIsLocal: checkout.project.identity?.remoteKey != nil
-                    && !speaksProjectPlacement(checkout.location.machineId))
+            let isPreferred = reason == nil && checkout.project.projectId == preferred
+            if let held = byLocation[id], !isPreferred, held.isEnabled || reason != nil { continue }
+            if byLocation[id] == nil { order.append(checkout.location) }
+            byLocation[id] = SpawnLocation(
+                id: id, machineId: checkout.location.machineId, name: checkout.location.name,
+                checkoutId: checkout.project.projectId, unavailableReason: reason)
         }
+        for computer in group.openAtLocations(among: computers) where byLocation[locationId(computer)] == nil {
+            let id = locationId(computer)
+            order.append(computer)
+            byLocation[id] = SpawnLocation(id: id, machineId: computer.machineId, name: computer.name, checkoutId: nil)
+        }
+        return order.sorted(by: CheckoutLocation.precedes).compactMap { byLocation[locationId($0)] }
     }
 
-    /// The picker appears only when the project has checkouts at more than one location.
-    static func showsPicker(for group: ProjectGroup) -> Bool { group.checkouts.count > 1 }
-
-    /// The stored location while it still has a reachable checkout (the pinned checkout when it
-    /// is there, else that location's first), else the pinned checkout of the project-row
-    /// selection, else the first reachable one.
-    static func defaultOption(
-        _ options: [WorktreeLocationOption], stored: String?, pinnedCheckout: String?
-    ) -> WorktreeLocationOption? {
+    /// Where a spawn starts unless the person changes it: the computer of the checkout it was
+    /// opened from, else the last one chosen in the project, else the first that can be used.
+    static func defaultLocation(_ options: [SpawnLocation], from checkoutId: String?, stored: String?) -> String? {
         let enabled = options.filter(\.isEnabled)
-        let pinned = pinnedCheckout.flatMap { id in enabled.first { $0.checkoutId == id } }
-        if let stored {
-            let there = enabled.filter { $0.locationId == stored }
-            if let option = there.first(where: { $0 == pinned }) ?? there.first { return option }
-        }
-        return pinned ?? enabled.first
+        return (enabled.first { $0.checkoutId != nil && $0.checkoutId == checkoutId }
+            ?? enabled.first { $0.id == stored }
+            ?? enabled.first)?.id
     }
 
     /// Why `ProjectLocations` says a location can't be used, by its C31 state; nil for `self`/`ok`.
@@ -175,24 +219,24 @@ enum WorktreeLocationPicker {
             + "Drive or a removable volume). Agents there may stop at a permission prompt no one can answer."
     }
 
-    /// `options` with the report laid over them: a location whose C31 state is not `self`/`ok` is
-    /// disabled with that reason; for an agent (`forSpawn`), one whose policy doesn't grant `spawn`
-    /// is too; a TCC-protected checkout keeps its option with a warning. `reportKey` maps an
-    /// option's `locationId` to its report key (`local`, or the computer's member ID); a location
-    /// with none, or one the report doesn't name (an SSH computer), is left as it was.
+    /// `options` with the report laid over them: a computer whose C31 state is not `self`/`ok` is
+    /// disabled with that reason, as is one whose policy doesn't grant `spawn` (`forSpawn`); a
+    /// TCC-protected checkout keeps its option with a warning. `reportKey` maps an option's `id`
+    /// to its report key (`local`, or the computer's member ID); a computer with none, or one the
+    /// report doesn't name (an SSH computer), is left as it was.
     static func applying(
-        _ report: ProjectLocationsReport, to options: [WorktreeLocationOption], forSpawn: Bool,
+        _ report: ProjectLocationsReport, to options: [SpawnLocation], forSpawn: Bool,
         reportKey: (String) -> String?
-    ) -> [WorktreeLocationOption] {
+    ) -> [SpawnLocation] {
         options.map { option in
-            guard let key = reportKey(option.locationId),
+            guard let key = reportKey(option.id),
                 let row = report.locations.first(where: { $0.key.lowercased() == key.lowercased() })
             else { return option }
             var applied = option
             applied.unavailableReason = option.unavailableReason
                 ?? stateReason(row.state, name: option.name)
                 ?? (forSpawn && !row.canSpawn ? spawnNotGrantedReason(option.name) : nil)
-            applied.warning = row.tccProtected ? tccWarning(option.name) : nil
+            applied.warning = row.tccProtected && !option.clonesFirst ? tccWarning(option.name) : nil
             return applied
         }
     }
@@ -237,47 +281,36 @@ enum NewWorktreeKind: Equatable {
     case agent(agent: String, prompt: String, name: String?, command: String?)
 }
 
-/// The New worktree sheet (MESH-PROJ.5): the location picker, then a fetch failure's message
-/// and its explicit "Use local <base>" choice. The same model on the Mac and the iPad.
+/// The New worktree sheet (MESH-PROJ.5): a fetch failure's message and its explicit "Use local
+/// <base>" choice, at the computer the palette chose. The same model on the Mac and the iPad.
 @MainActor @Observable
 final class NewWorktreeModel: Identifiable {
     let id = UUID()
     let projectId: String
     let projectName: String
     let kind: NewWorktreeKind
-    private(set) var options: [WorktreeLocationOption]
-    let showsPicker: Bool
-    var selectedId: String?
+    let selected: WorktreeLocationOption
     /// The last fetch failure, shown inline; the sheet stays open.
     private(set) var failure: WorktreeFetchFailure?
     /// The location the failure came from, by name.
     private(set) var failedAt: String?
     private(set) var isCreating = false
 
-    init(
-        projectId: String, projectName: String, kind: NewWorktreeKind,
-        options: [WorktreeLocationOption], showsPicker: Bool, selectedId: String?
-    ) {
+    init(projectId: String, projectName: String, kind: NewWorktreeKind, at selected: WorktreeLocationOption) {
         self.projectId = projectId
         self.projectName = projectName
         self.kind = kind
-        self.options = options
-        self.showsPicker = showsPicker
-        self.selectedId = selectedId
+        self.selected = selected
     }
 
     var title: String {
         switch kind {
-        case .worktree: "New Worktree in \(projectName)"
-        case .agent: "New Agent in \(projectName)"
+        case .worktree: "New Worktree in \(projectName) on \(selected.name)"
+        case .agent: "New Agent in \(projectName) on \(selected.name)"
         }
     }
 
-    var selected: WorktreeLocationOption? {
-        options.first { $0.id == selectedId && $0.isEnabled }
-    }
-
-    var canCreate: Bool { selected != nil && !isCreating }
+    var canCreate: Bool { !isCreating }
 
     var errorMessage: String? {
         guard let failure, let failedAt else { return nil }
@@ -286,23 +319,6 @@ final class NewWorktreeModel: Identifiable {
 
     /// "Use local <base> at <sha>", only after a failure that reported a local tip.
     var useLocalTitle: String? { failure?.useLocalTitle }
-
-    /// A new choice clears the last location's failure.
-    func choose(_ optionId: String) {
-        guard optionId != selectedId else { return }
-        selectedId = optionId
-        failure = nil
-        failedAt = nil
-    }
-
-    /// The `ProjectLocations` report arrived after the sheet opened: the options take it, and the
-    /// person's choice stays.
-    func update(_ options: [WorktreeLocationOption]) { self.options = options }
-
-    var forSpawn: Bool {
-        if case .agent = kind { return true }
-        return false
-    }
 
     func beginCreate() { isCreating = true }
 

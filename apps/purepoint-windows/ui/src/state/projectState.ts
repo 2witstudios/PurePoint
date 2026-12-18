@@ -122,9 +122,6 @@ export const DEFAULT_PROJECT_ENVIRONMENT: ProjectEnvironment = {
   },
 };
 
-/** A `spawn` into a new top-level worktree; {@link ProjectState.spawnNewWorktree} aims it at a checkout. */
-export type NewWorktreeSpawnRequest = Extract<Request, { type: 'spawn' }>;
-
 /** The AppState members a project reaches (Swift's `weak var appState`). */
 export interface ProjectStateOwner {
   showError(message: string): void;
@@ -134,16 +131,10 @@ export interface ProjectStateOwner {
   setPendingSelectAgentId(agentId: string | null): void;
   setPendingWorktreeDestination(destination: WorktreeDestination | null): void;
   /**
-   * New worktree at the project level (MESH-PROJ.5): the owner offers the location picker and
-   * fetches the base first. False when it does not take it, and the project creates it as before.
+   * New worktree at the project level (MESH-PROJ.5): the owner fetches the base first and shows a
+   * failure. False when it does not take it, and the project creates it as before.
    */
   beginNewWorktree?(projectId: string, name: string | null): boolean;
-  /**
-   * An agent into a new top-level worktree (desktop-app APP-023): the owner offers the location
-   * picker when the project has checkouts at several locations. False when it does not take it,
-   * and the project spawns here, fetching the base first.
-   */
-  beginNewWorktreeSpawn?(projectId: string, spawn: NewWorktreeSpawnRequest): boolean;
   /**
    * Whether the daemon at `machineId` (null: this computer) speaks protocol 24 (C7). Fetch-first
    * flags go only to one that does; without an owner none are sent.
@@ -791,9 +782,7 @@ export class ProjectState {
     } as const;
     const parent = options.isWorktree ? this.worktreeParentForSelection(options.selection) : null;
     if (options.isWorktree === true && parent === null && !this.isMachineHome) {
-      // A new worktree at the project level asks where when the project is at several
-      // locations (MESH-PROJ.5), and fetches its base first (C6).
-      if (this.owner?.beginNewWorktreeSpawn?.(this.projectId, request) === true) return;
+      // A new worktree at the project level fetches its base first (C6).
       void this.spawnFetchFirst(request, false).then((outcome) => {
         if (outcome.kind === 'error' && outcome.message !== '')
           this.owner?.showError(outcome.message);
@@ -818,14 +807,6 @@ export class ProjectState {
       this.owner.setActiveProjectRoot(this.projectId);
     }
     this.owner?.setPendingSelectAgentId(agentId);
-  }
-
-  /** Sends `spawn`, an agent into a new top-level worktree, to this checkout, fetch-first (C6). */
-  spawnNewWorktree(
-    spawn: NewWorktreeSpawnRequest,
-    allowLocalBase: boolean,
-  ): Promise<NewWorktreeOutcome> {
-    return this.spawnFetchFirst({ ...spawn, project_root: this.projectRoot }, allowLocalBase);
   }
 
   /** A spawn into a new worktree with fetch-first (C6); see {@link createWorktreeFetchFirst}. */

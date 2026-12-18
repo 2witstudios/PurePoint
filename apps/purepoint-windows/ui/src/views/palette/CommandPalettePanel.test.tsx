@@ -656,9 +656,59 @@ describe('CommandPaletteHost', () => {
     });
     key(search(), 'Enter');
     key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
-    expect(onSelect).toHaveBeenCalledWith({ kind: 'createWorktree', name: null, nested: false });
+    expect(onSelect).toHaveBeenCalledWith(
+      { kind: 'createWorktree', name: null, nested: false },
+      null,
+    );
     expect(isPaletteVisible()).toBe(false);
     expect(screen.queryByTestId('command-palette')).toBeNull();
+  });
+
+  it('shows the Location for a new worktree, steps it with Ctrl+Tab, and answers with the computer chosen', () => {
+    const onSelect = vi.fn();
+    const location = {
+      projectId: 'p-abcdefghijklmnop',
+      options: [
+        {
+          id: 'local',
+          machineId: null,
+          name: 'Windows',
+          checkoutId: '/r',
+          reason: null,
+          warning: null,
+        },
+        {
+          id: 'a1',
+          machineId: 'a1',
+          name: 'attic',
+          checkoutId: 'a1|/r',
+          reason: 'attic is offline',
+          warning: null,
+        },
+        { id: 'l1', machineId: 'l1', name: 'lab', checkoutId: null, reason: null, warning: null },
+      ],
+      selectedId: 'local',
+    };
+    render(<CommandPaletteHost />);
+    act(() => {
+      showPalette({ items: [builtInItem(WORKTREE)], usePointGuardNames: true, location, onSelect });
+    });
+    key(search(), 'Enter');
+    const menu = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Location' });
+    expect(menu.value).toBe('local');
+    expect([...menu.options].map((option) => [option.text, option.disabled])).toEqual([
+      ['Windows', false],
+      ['attic — attic is offline', true],
+      ['lab (clones first)', false],
+    ]);
+    // Ctrl+Tab skips the computer that can't be used.
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Name' }), { key: 'Tab', ctrlKey: true });
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Location' }).value).toBe('l1');
+    key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
+    expect(onSelect).toHaveBeenCalledWith(
+      { kind: 'createWorktree', name: null, nested: false },
+      'l1',
+    );
   });
 
   it('a second open request toggles a shown palette closed without loading', async () => {

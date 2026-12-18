@@ -1,6 +1,5 @@
-// The New worktree location dialog (MESH-PROJ.5): it offers each checkout's location with the
-// unreachable ones disabled, creates at the chosen one, and keeps a failed fetch inline with Retry
-// and, when the daemon knows the local tip, the explicit "Use local <base>".
+// The New worktree dialog (MESH-PROJ.5): a failed fetch at the computer the palette chose, with
+// Retry and, when the daemon knows the local tip, the explicit "Use local <base>".
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { LocationOption, NewWorktreeOutcome } from '../../model/locationPicker.ts';
@@ -8,38 +7,11 @@ import type { NewWorktreeDialogTarget } from '../../state/newWorktreeDialog.ts';
 import type { WorktreeFetchFailed } from '../../services/subscriptions.ts';
 import { NewWorktreeLocationDialog } from './NewWorktreeLocationDialog.tsx';
 
-const LOCAL: LocationOption = {
-  key: 'local',
-  locationKey: 'local',
-  root: null,
-  label: 'Windows',
-  checkoutId: '/Users/me/notes',
-  isEnabled: true,
-  reason: null,
-  baseIsLocal: false,
-  warning: null,
-};
 const STUDIO: LocationOption = {
   key: 's1',
   locationKey: 's1',
-  root: null,
   label: 'studio',
   checkoutId: 's1:/srv/notes',
-  isEnabled: true,
-  reason: null,
-  baseIsLocal: false,
-  warning: null,
-};
-const ATTIC: LocationOption = {
-  key: 'a1',
-  locationKey: 'a1',
-  root: null,
-  label: 'attic',
-  checkoutId: 'a1:/srv/notes',
-  isEnabled: false,
-  reason: 'attic is offline: Connection refused',
-  baseIsLocal: false,
-  warning: null,
 };
 
 const FAILURE: WorktreeFetchFailed = {
@@ -51,9 +23,9 @@ const FAILURE: WorktreeFetchFailed = {
 };
 
 function show(outcomes: NewWorktreeOutcome[], overrides: Partial<NewWorktreeDialogTarget> = {}) {
-  const calls: { key: string; allowLocalBase: boolean }[] = [];
-  const submit = vi.fn((option: LocationOption, allowLocalBase: boolean) => {
-    calls.push({ key: option.key, allowLocalBase });
+  const calls: boolean[] = [];
+  const submit = vi.fn((allowLocalBase: boolean) => {
+    calls.push(allowLocalBase);
     const created: NewWorktreeOutcome = { kind: 'created', worktreeId: 'wt' };
     return Promise.resolve(outcomes.shift() ?? created);
   });
@@ -62,11 +34,9 @@ function show(outcomes: NewWorktreeOutcome[], overrides: Partial<NewWorktreeDial
     <NewWorktreeLocationDialog
       target={{
         projectName: 'notes',
-        options: [LOCAL, ATTIC, STUDIO],
-        showsPicker: true,
-        initialKey: 's1',
-        initialFailure: null,
-        submit: (option, allowLocalBase) => submit(option, allowLocalBase),
+        option: STUDIO,
+        initialFailure: FAILURE,
+        submit: (allowLocalBase) => submit(allowLocalBase),
         ...overrides,
       }}
       onDismiss={onDismiss}
@@ -76,27 +46,19 @@ function show(outcomes: NewWorktreeOutcome[], overrides: Partial<NewWorktreeDial
 }
 
 describe('NewWorktreeLocationDialog', () => {
-  it('should offer every location, start on the default, and disable an unreachable one', () => {
+  it('should name the project and the computer, and say why the fetch failed', () => {
     show([]);
-    expect(screen.getByRole('radio', { name: 'studio' })).toBeChecked();
-    expect(screen.getByRole('radio', { name: 'Windows' })).not.toBeChecked();
-    expect(screen.getByRole('radio', { name: /attic/ })).toBeDisabled();
-    expect(screen.getByText(/attic is offline: Connection refused/)).toBeInTheDocument();
-  });
-
-  it("should show the chosen location's TCC warning, and none for another (MESH-PLACE)", () => {
-    show([], { options: [LOCAL, ATTIC, { ...STUDIO, warning: 'macOS protects this folder' }] });
-    expect(screen.getByTestId('new-worktree-location-warning').textContent).toBe(
-      'macOS protects this folder',
+    expect(screen.getByRole('heading').textContent).toBe('New worktree in notes on studio');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "Couldn't fetch main from the remote on studio. Could not resolve host: github.com",
     );
-    fireEvent.click(screen.getByDisplayValue('local'));
-    expect(screen.queryByTestId('new-worktree-location-warning')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
   });
 
-  it("should say a refused launch's code readably, naming the chosen computer", async () => {
+  it("should say a refused launch's code readably, naming the computer", async () => {
     show([{ kind: 'error', message: 'raw', code: 'SOURCE_UNAVAILABLE' }]);
     await act(async () => {
-      fireEvent.click(screen.getByText('Create'));
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
       await Promise.resolve();
     });
     expect(screen.getByRole('alert').textContent).toContain(
@@ -104,66 +66,27 @@ describe('NewWorktreeLocationDialog', () => {
     );
   });
 
-  it('should label a location below protocol 24 as base is local', () => {
-    show([], { options: [LOCAL, { ...STUDIO, baseIsLocal: true }] });
-    expect(screen.getByRole('radio', { name: /^studio ?\(base is local\)$/ })).toBeChecked();
-    expect(screen.getByRole('radio', { name: 'Windows' })).toBeInTheDocument();
-  });
-
-  it('should create at the chosen location and close', async () => {
-    const { calls, onDismiss } = show([{ kind: 'created', worktreeId: 'wt' }]);
-    fireEvent.click(screen.getByRole('radio', { name: 'Windows' }));
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-      await Promise.resolve();
-    });
-    expect(calls).toEqual([{ key: 'local', allowLocalBase: false }]);
-    expect(onDismiss).toHaveBeenCalled();
-  });
-
-  it('should keep a failed fetch inline, then use the local tip only when chosen', async () => {
+  it('should retry, keep a second failure inline, then use the local tip only when chosen', async () => {
     const { calls, onDismiss } = show([{ kind: 'fetchFailed', failure: FAILURE }]);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
       await Promise.resolve();
     });
     expect(onDismiss).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      "Couldn't fetch main from the remote on studio. Could not resolve host: github.com",
-    );
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't fetch main");
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Use local main at 0123456' }));
       await Promise.resolve();
     });
-    expect(calls).toEqual([
-      { key: 's1', allowLocalBase: false },
-      { key: 's1', allowLocalBase: true },
-    ]);
+    expect(calls).toEqual([false, true]);
     expect(onDismiss).toHaveBeenCalled();
   });
 
   it('should offer only Cancel and Retry when the daemon reported no local tip', () => {
-    show([], {
-      showsPicker: false,
-      options: [STUDIO],
-      initialFailure: { failure: { ...FAILURE, local_tip: null }, key: 's1' },
-    });
-    expect(screen.queryByRole('radio')).toBeNull();
+    show([], { initialFailure: { ...FAILURE, local_tip: null } });
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't fetch main");
     expect(screen.queryByRole('button', { name: /Use local/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
-  });
-
-  it('should drop a failure shown for another location when the choice changes', async () => {
-    show([{ kind: 'fetchFailed', failure: FAILURE }]);
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-      await Promise.resolve();
-    });
-    fireEvent.click(screen.getByRole('radio', { name: 'Windows' }));
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
   });
 });

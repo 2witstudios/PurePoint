@@ -654,13 +654,6 @@ final class ProjectState: Identifiable {
             selection: selection,
             worktreeIdForWorkspace: { self.registry?.workspace(id: $0)?.container.worktreeId }
         )
-        // A new top-level worktree of a project at several locations asks where (MESH-PROJ.5).
-        if isWorktree, target.parentWorktreeId == nil, fetch == nil, !isMachineHome,
-            appState?.beginNewWorktree(
-                from: self, kind: .agent(agent: agent, prompt: prompt, name: name, command: command)) == true
-        {
-            return
-        }
         let fetch = fetch ?? (isWorktree && target.parentWorktreeId == nil && !isMachineHome
             ? defaultWorktreeFetch(kind: .agent(agent: agent, prompt: prompt, name: name, command: command)) : nil)
 
@@ -932,12 +925,6 @@ final class ProjectState: Identifiable {
     }
 
     func createWorktree(name: String?, parentWorktreeId: String? = nil, fetch: WorktreeFetch? = nil) {
-        // A new top-level worktree of a project at several locations asks where (MESH-PROJ.5).
-        if parentWorktreeId == nil, fetch == nil,
-            appState?.beginNewWorktree(from: self, kind: .worktree(name: name)) == true
-        {
-            return
-        }
         // A child worktree grows from its parent, not from the remote's base.
         let fetch = fetch ?? (parentWorktreeId == nil ? defaultWorktreeFetch(kind: .worktree(name: name)) : nil)
         let create = DaemonRequest.createWorktree(
@@ -961,7 +948,7 @@ final class ProjectState: Identifiable {
         }
     }
 
-    /// A new worktree here with no picker: its base is fetched when the project has a remote and
+    /// A new worktree here: its base is fetched when the project has a remote and
     /// its daemon speaks protocol 24, and a fetch failure opens the New worktree sheet with its message (MESH-PROJ.5).
     private func defaultWorktreeFetch(kind: NewWorktreeKind) -> WorktreeFetch? {
         if let pinned = appState?.pinnedBaseCommit(at: self) {

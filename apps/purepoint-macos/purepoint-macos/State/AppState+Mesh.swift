@@ -372,10 +372,10 @@ extension AppState {
         }
     }
 
-    /// The value the picker's `option` is stored as in the hub-side settings, which every client
+    /// The value a location (`local`, or a machine ID) is stored as in the hub-side settings, which every client
     /// of the mesh reads (`ProjectSettings.storedLocation`).
-    func storedLocation(of option: WorktreeLocationOption) -> String {
-        let machine = machines.first { $0.id.uuidString == option.locationId }
+    func storedLocation(of locationId: String) -> String {
+        let machine = machines.first { $0.id.uuidString == locationId }
         let location = machine.map { CheckoutLocation.machine($0) } ?? .local(name: localMachineName)
         return ProjectSettings.storedLocation(location, thisMember: meshRoster.thisMember) { id in
             machines.first { $0.id == id }?.machine.meshMemberId

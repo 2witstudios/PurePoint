@@ -18,8 +18,14 @@ import {
   type CommandPaletteResult,
   displayName,
   itemId,
+  itemStartsAtLocation,
   promptPlaceholder,
 } from '../../model/commandPalette.ts';
+import {
+  type SpawnLocationChoice,
+  isSpawnLocationEnabled,
+  spawnLocationTitle,
+} from '../../model/locationPicker.ts';
 import {
   CommandPaletteFlow,
   type CommandPalettePhase,
@@ -29,7 +35,7 @@ import { normalizeWorktreeName } from '../../model/worktreeName.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { CommandPaletteRowView, paletteRowId } from './CommandPaletteRowView.tsx';
 import { filterPaletteItems, paletteIcon } from './paletteFilter.ts';
-import { dismissPalette, usePaletteStore } from './paletteStore.ts';
+import { chooseLocation, cycleLocation, dismissPalette, usePaletteStore } from './paletteStore.ts';
 import './palette.css';
 
 export const PROMPT_HINT = 'Enter to submit · Shift+Enter for newline';
@@ -41,6 +47,8 @@ export interface CommandPalettePanelProps {
   usePointGuardNames: boolean;
   scopeLabel?: string;
   initialItem?: CommandPaletteItem | null;
+  /** Which computer a new agent or worktree starts on (MESH-FOUNDATION); null for no choice. */
+  location?: SpawnLocationChoice | null;
   onSelect: (result: CommandPaletteResult) => void;
   onDismiss: () => void;
 }
@@ -55,6 +63,7 @@ export function CommandPaletteHost() {
       items={presentation.items}
       usePointGuardNames={presentation.usePointGuardNames}
       initialItem={presentation.initialItem}
+      location={presentation.location}
       {...(presentation.scopeLabel === undefined ? {} : { scopeLabel: presentation.scopeLabel })}
       onSelect={presentation.onSelect}
       onDismiss={dismissPalette}
@@ -67,6 +76,7 @@ export function CommandPalettePanel({
   usePointGuardNames,
   initialItem = null,
   scopeLabel,
+  location = null,
   onSelect,
   onDismiss,
 }: CommandPalettePanelProps) {
@@ -233,6 +243,31 @@ export function CommandPalettePanel({
         <span className="palette-item-title">
           {phase.kind === 'naming' ? `Name ${displayName(phase.item)}` : displayName(phase.item)}
         </span>
+        {location !== null && itemStartsAtLocation(phase.item) && (
+          <span className="palette-location" title="Where this starts. Ctrl+Tab to change">
+            on{' '}
+            <select
+              aria-label="Location"
+              data-testid="palette-location"
+              value={location.selectedId ?? ''}
+              onChange={(event) => {
+                chooseLocation(event.target.value);
+              }}
+            >
+              {location.options.map((option) => (
+                <option
+                  key={option.id}
+                  value={option.id}
+                  disabled={!isSpawnLocationEnabled(option)}
+                  title={option.warning ?? undefined}
+                >
+                  {spawnLocationTitle(option)}
+                </option>
+              ))}
+            </select>
+            <span className="palette-location-key">Ctrl+Tab</span>
+          </span>
+        )}
       </div>
     );
 
@@ -256,6 +291,14 @@ export function CommandPalettePanel({
         aria-label="Command Palette"
         data-testid="command-palette"
         data-phase={phase.kind}
+        onKeyDownCapture={(event) => {
+          // Ctrl+Tab and Ctrl+Shift+Tab step through the Location's computers from any field.
+          if (event.key !== 'Tab' || !event.ctrlKey || phase.kind === 'selection') return;
+          if (location === null || !itemStartsAtLocation(phase.item)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          cycleLocation(event.shiftKey ? -1 : 1);
+        }}
       >
         {scopeLabel !== undefined && <div className="palette-scope">{scopeLabel}</div>}
         {phase.kind === 'selection' ? (
