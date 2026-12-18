@@ -42,6 +42,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- A terminal printing fast on another computer no longer slows everything else you do on that computer, such as the sidebar's status. Its output and your other requests now take turns on the connection.
+
 ## [0.16.6] — 2026-12-18
 
 ### Changed
