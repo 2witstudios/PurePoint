@@ -108,12 +108,12 @@ describe('Sidebar menus', () => {
     await expect(disclosure).toHaveAttribute('aria-label', 'Collapse');
     await disclosure.click();
     await expect(row).toHaveAttribute('aria-expanded', 'false');
-    await expect(row).toHaveAttribute('aria-label', 'pu/menus, 1 agent');
+    await expect(row).toHaveAttribute('aria-label', expect.stringMatching(/^pu\/menus, 1 agent, /));
     await expect($(agentRowSelector(first))).not.toBeExisting();
     await row.moveTo();
     await disclosure.click();
     await expect(row).toHaveAttribute('aria-expanded', 'true');
-    await expect(row).toHaveAttribute('aria-label', 'pu/menus');
+    await expect(row).toHaveAttribute('aria-label', expect.not.stringContaining('agent'));
     await expect(agentRow(first)).toBeExisting();
   });
 
@@ -181,11 +181,12 @@ describe('Sidebar menus', () => {
     await expect(projectRow('second-project')).toBeDisplayed({ wait: 30_000 });
     expect(await projectOrder()).toEqual(['e2e-project', 'second-project']);
 
-    // The project row's menu offers the order entries: the top project cannot move up.
+    // The project row's menu ends with the order entries: the top project cannot move up.
     // The fixture repository has no remote, so Publish comes first (MESH-PROJ.3).
     await projectRow('e2e-project').click({ button: 'right' });
     const titles = await menuTitles();
-    expect(titles).toEqual(['Publish…', '---', 'Move Up (off)', 'Move Down']);
+    expect(titles[0]).toBe('Publish…');
+    expect(titles.slice(-2)).toEqual(['Move Up (off)', 'Move Down']);
     await browser.keys(['Escape']);
     await expect(menu()).not.toBeExisting({ wait: 5000 });
 

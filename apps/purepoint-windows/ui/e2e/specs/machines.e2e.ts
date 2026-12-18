@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { browser, $, expect } from '@wdio/globals';
+import { browser, $, $$, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { workspace } from '../fixtures/paths.ts';
 import { agentRow, agentRowSelector, projectRow } from '../fixtures/sidebar.ts';
@@ -167,7 +167,7 @@ describe('Machines', () => {
     );
     // A running session at a computer's root sits under that computer's row, above the projects.
     await expect(agentRow(homeAgentId)).toBeExisting({ wait: 30_000 });
-    await expect($('[data-testid^="sidebar-row-computer-"]')).toBeExisting();
+    expect(await $$('[data-testid^="sidebar-row-computer-"]').length).toBe(2);
     await expect(
       $(`[data-testid="terminal-pane"][data-agent-id="${homeAgentId}"] .xterm`),
     ).toBeDisplayed({ wait: 30_000 });

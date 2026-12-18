@@ -4,7 +4,7 @@
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { browser, $, expect } from '@wdio/globals';
-import { checkoutRow, projectRow } from '../fixtures/sidebar.ts';
+import { projectRow } from '../fixtures/sidebar.ts';
 
 function fixtureEnv(name: 'PU_E2E_HOME' | 'PU_E2E_PROJECT_ROOT'): string {
   const value = process.env[name];
@@ -38,10 +38,9 @@ describe('PurePoint smoke', () => {
       'aria-label',
       expect.stringContaining(`${basename(projectRoot)}, project`),
     );
-    // On one computer, the checkout names no location (MESH-ONE).
-    const checkout = checkoutRow(basename(projectRoot));
-    await expect(checkout).toBeDisplayed();
-    await expect(checkout.$('[data-testid="sidebar-location-badge"]')).not.toBeExisting();
+    // Projects are universal: the project row names no computer, and there is no main row.
+    await expect(item.$('[data-testid="sidebar-location-badge"]')).not.toBeExisting();
+    await expect($('[data-kind="project"]')).not.toBeExisting();
   });
 
   it('installs its CLI copy into the fixture HOME', async () => {

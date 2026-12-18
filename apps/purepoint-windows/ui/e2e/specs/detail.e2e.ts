@@ -110,9 +110,9 @@ describe('Project and worktree detail', () => {
     await row.click();
     await expect($('[data-view="WorktreeDetailView"]')).toBeDisplayed();
     // The label is shortened on screen and keeps the full branch for assistive technology.
-    // A branch on one computer names no computer (MESH-ONE); the project row is its only ancestor.
+    // A worktree names its computer; the project row is its only ancestor.
     const branch = `pu/${WORKTREE}`;
-    await expect(row).toHaveAttribute('aria-label', branch);
+    await expect(row).toHaveAttribute('aria-label', expect.stringMatching(`^${branch}, `));
     await expect(row).toHaveAttribute('title', `${projectName} › ${branch}`);
     await expect(row.$('.sidebar-row-name')).toHaveText(WORKTREE);
     await expectLabels([WORKTREE, branch, ...WORKTREE_LABELS]);
