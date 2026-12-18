@@ -165,6 +165,47 @@
   color: var(--pp-sidebar-project-icon);
 }
 
+/* Each computer in its own color (MESH-FOUNDATION): its row's glyph and its icon on the rows on it. */
+.sidebar-row-glyph[data-hue='0'],
+.sidebar-location-badge[data-hue='0'] {
+  color: var(--pp-computer-blue);
+}
+
+.sidebar-row-glyph[data-hue='1'],
+.sidebar-location-badge[data-hue='1'] {
+  color: var(--pp-computer-teal);
+}
+
+.sidebar-row-glyph[data-hue='2'],
+.sidebar-location-badge[data-hue='2'] {
+  color: var(--pp-computer-purple);
+}
+
+.sidebar-row-glyph[data-hue='3'],
+.sidebar-location-badge[data-hue='3'] {
+  color: var(--pp-computer-pink);
+}
+
+.sidebar-row-glyph[data-hue='4'],
+.sidebar-location-badge[data-hue='4'] {
+  color: var(--pp-computer-yellow);
+}
+
+.sidebar-row-glyph[data-hue='5'],
+.sidebar-location-badge[data-hue='5'] {
+  color: var(--pp-computer-green);
+}
+
+.sidebar-row-glyph[data-hue='6'],
+.sidebar-location-badge[data-hue='6'] {
+  color: var(--pp-computer-indigo);
+}
+
+.sidebar-row-glyph[data-hue='7'],
+.sidebar-location-badge[data-hue='7'] {
+  color: var(--pp-computer-magenta);
+}
+
 .sidebar-row-glyph[data-glyph='working'],
 .sidebar-row-glyph[data-glyph='attention'] {
   color: var(--pp-point-guard-accent);
@@ -504,6 +545,14 @@
     --pp-sidebar-error: CanvasText;
     --pp-sidebar-success: CanvasText;
     --pp-sidebar-project-icon: CanvasText;
+    --pp-computer-blue: CanvasText;
+    --pp-computer-teal: CanvasText;
+    --pp-computer-purple: CanvasText;
+    --pp-computer-pink: CanvasText;
+    --pp-computer-yellow: CanvasText;
+    --pp-computer-green: CanvasText;
+    --pp-computer-indigo: CanvasText;
+    --pp-computer-magenta: CanvasText;
     --pp-point-guard-accent: CanvasText;
   }
 
@@ -784,7 +833,7 @@
   bottom: -1px;
 }
 
-/* A checkout's location: Local, or the computer's name (D-H12). */
+/* A row on another computer: that computer's icon, in its color, named on hover. */
 .sidebar-location-badge {
   display: flex;
   align-items: center;

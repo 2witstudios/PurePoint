@@ -15,6 +15,7 @@ extension SidebarTone {
         case .accent: Theme.pointGuardAccent
         case .error: Theme.sidebarError
         case .success: Theme.sidebarSuccess
+        case .computer(let hue): Theme.computerColor(hue)
         }
     }
 

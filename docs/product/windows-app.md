@@ -222,7 +222,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 - REQ-WINAPP-055: Given `pu --machine <name>` on Windows, should use the same relay, with no forward socket, `forward.lock` or stale-forward sweep compiled in.
 - REQ-WINAPP-088: Given the sidebar, should show the project-first tree of desktop-app APP-020 (MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2) with Mac parity:
   - projects merge by `project_id` only when a daemon reported one; otherwise each checkout groups by its own `ProjectKey`;
-  - computer rows by name lead the tree, the project rows name no computer and have no main row, worktree and session rows carry their computer's badge, and a location filter narrows the tree;
+  - computer rows by name lead the tree, the project rows name no computer and have no main row, worktree and session rows on another computer end in its icon (its name on hover; `--pp-computer-*` colors, by `computerHues`), the computer rows' icons take the same colors, and a location filter narrows the tree;
   - a computer that is offline, stopped, outdated, disconnected or not yet connected keeps its checkouts greyed with the reason, never hidden;
   - each computer's last report is kept in localStorage (`purepoint.machineCheckouts`, versioned and bounded, without the remote URL) to seed those rows at launch;
   - a project-row selection is pinned to the checkout it acts on.

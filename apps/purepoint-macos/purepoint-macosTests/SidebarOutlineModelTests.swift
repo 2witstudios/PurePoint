@@ -114,7 +114,9 @@ struct SidebarOutlineModelTests {
         ])
         let computer = nodes[0].presentation(isExpanded: true)
         #expect(computer.title == "Mac Studio")
-        #expect(computer.glyph == .computer)
+        // Each computer in its own color, by its name's place among them: Mac Studio, then studio.
+        #expect(computer.glyph == .computer(hue: 0))
+        #expect(nodes[1].presentation(isExpanded: true).glyph == .computer(hue: 1))
         #expect(computer.badge == nil)
         // Its root sessions sit under it, without a badge: the row names the computer.
         #expect(nodes[0].children.map(\.id) == [here.id])

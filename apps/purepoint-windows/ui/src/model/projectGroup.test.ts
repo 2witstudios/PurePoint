@@ -7,6 +7,7 @@ import { makeWorktreeModel } from './workspaceModel.ts';
 import {
   ALL_LOCATIONS,
   branchTitle,
+  computerHues,
   filteredGroups,
   groupIndexBefore,
   groupKey,
@@ -104,7 +105,7 @@ function groupRows(nodes: readonly SidebarNode[]) {
 
 function badge(node: SidebarNode | undefined): string | undefined {
   if (node === undefined) throw new Error('missing row');
-  return sidebarRowPresentation(node, true).badge?.text;
+  return sidebarRowPresentation(node, true).badge?.name;
 }
 
 describe('ProjectIdentity', () => {
@@ -194,7 +195,7 @@ describe('ProjectGroupTests', () => {
     expect(sidebarRowPresentation(group, true).accessibilityLabel).toContain('on 2 computers');
   });
 
-  it('given worktrees on two computers, should badge each with its computer', () => {
+  it('given worktrees on two computers, should mark only those on the other computer', () => {
     const worktree = (id: string, branch: string) =>
       makeWorktreeModel({ id, name: id, path: `/w/${id}`, branch, status: 'active', agents: [] });
     const here = {
@@ -213,9 +214,25 @@ describe('ProjectGroupTests', () => {
       'mine',
       'shared',
     ]);
-    const localName = rows[0]?.location?.name;
-    expect(localName).toBeTruthy();
-    expect(rows.map((row) => badge(row))).toEqual([localName, localName, 'studio']);
+    // Nothing on this computer's rows; the icon, named on hover, on the other computer's.
+    expect(rows.map((row) => badge(row))).toEqual([undefined, undefined, 'studio']);
+    const there2 = rows[2];
+    if (there2 === undefined) throw new Error('missing remote row');
+    const shown = sidebarRowPresentation(there2, true);
+    expect(shown.tooltip).toContain('On studio');
+    expect(shown.accessibilityLabel).toContain(', on studio');
+    // Its icon takes its computer's color, the same as the computer's own row.
+    const studioRow = nodes.find((node) => node.kind === 'computer');
+    if (studioRow === undefined) throw new Error('missing computer row');
+    expect(shown.badge?.hue).toBe(sidebarRowPresentation(studioRow, true).hue);
+  });
+
+  it('given computer names, should give each its place among them, case ignored', () => {
+    expect([...computerHues(['Studio', '2014mini', 'desktop', 'studio'])]).toEqual([
+      ['2014mini', 0],
+      ['desktop', 1],
+      ['studio', 2],
+    ]);
   });
 
   it('given an offline computer, should grey its computer row and say why on the project', () => {

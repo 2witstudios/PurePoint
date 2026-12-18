@@ -187,11 +187,17 @@ enum SidebarTree {
         localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
         filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
     ) -> [SidebarNode] {
-        var local = CheckoutLocation.local(name: localName ?? "This computer")
+        let hues = CheckoutLocation.hues(names: [localName].compactMap { $0 } + machines.map(\.machine.name))
+        func colored(_ location: CheckoutLocation) -> CheckoutLocation {
+            var location = location
+            location.hue = hues[location.name.lowercased()] ?? 0
+            return location
+        }
+        var local = colored(.local(name: localName ?? "This computer"))
         local.health = localHealth
         let checkouts = projects.map { ProjectCheckout(project: $0, location: local) }
             + machines.flatMap { machine in
-                let location = CheckoutLocation.machine(machine)
+                let location = colored(.machine(machine))
                 return machine.projects.map { ProjectCheckout(project: $0, location: location) }
             }
         let allGroups = ProjectGrouping.groups(checkouts, order: order)
@@ -206,7 +212,7 @@ enum SidebarTree {
         let computers = ([here].compactMap { $0 }
             + machines.sorted { CheckoutLocation.precedes(.machine($0), .machine($1)) }.map { machine in
                 computerNode(
-                    home: machine.homeWorkspace, location: .machine(machine), workspacesByProject: workspacesByProject,
+                    home: machine.homeWorkspace, location: colored(.machine(machine)), workspacesByProject: workspacesByProject,
                     now: now)
             })
             .filter { $0.location.map(resolved.includes) ?? true }
@@ -493,12 +499,15 @@ extension SidebarTree {
 
 // MARK: - Row presentation
 
-enum SidebarTone {
+enum SidebarTone: Equatable {
     case primary, quiet, icon, project, accent, error, success
+    /// A computer's own color (`CheckoutLocation.hue`).
+    case computer(Int)
 }
 
 enum SidebarGlyph: Equatable {
-    case computer, project, worktree, working, attention, error, finished, idle, suspended, stopped, running,
+    case computer(hue: Int)
+    case project, worktree, working, attention, error, finished, idle, suspended, stopped, running,
         unresolved, document
 
     var symbol: String? {
@@ -520,7 +529,8 @@ enum SidebarGlyph: Equatable {
 
     var tone: SidebarTone {
         switch self {
-        case .computer, .project: .project
+        case .computer(let hue): .computer(hue)
+        case .project: .project
         case .working, .attention: .accent
         case .error: .error
         case .running, .finished: .success
@@ -553,16 +563,18 @@ struct SidebarRowPresentation: Equatable {
         let value: Int
     }
 
-    /// The trailing computer badge, on a checkout or worktree row whose branch is checked out
-    /// on two computers: the computer's name, so the two rows can be told apart (MESH-ONE).
+    /// The trailing computer icon, on a worktree or session row running on another computer: the
+    /// icon alone, with the computer's name in its tooltip. Rows on this computer carry none.
     struct Badge: Equatable {
         let symbol: String
-        let text: String
+        let name: String
+        let tone: SidebarTone
 
         init(_ location: CheckoutLocation) {
             // Every computer is a desktop or server today; providers (Sprite) bring a cloud icon.
             symbol = "desktopcomputer"
-            text = location.name
+            name = location.name
+            tone = .computer(location.hue)
         }
     }
 
@@ -591,6 +603,15 @@ struct SidebarRowPresentation: Equatable {
 
     static func projectIsProminent(hasChildren: Bool, unread: Int) -> Bool {
         hasChildren || unread > 0
+    }
+
+    /// Marks a row running on another computer: its icon, and its name in the tooltip and the
+    /// accessibility label. A row on this computer is left as it is.
+    mutating func nameComputer(_ location: CheckoutLocation) {
+        guard !location.isLocal else { return }
+        badge = .init(location)
+        tooltip = (tooltip.map { $0 + "\n" } ?? "") + "On " + location.name
+        accessibilityLabel += ", on " + location.name
     }
 
     /// Greys a row whose computer cannot be reached and says why; it is never hidden.
@@ -703,7 +724,7 @@ extension SidebarNode {
         switch kind {
         case .computer(let home, let location):
             row = SidebarRowPresentation(
-                title: location.name, glyph: .computer, nameSize: 13,
+                title: location.name, glyph: .computer(hue: location.hue), nameSize: 13,
                 nameIsMedium: SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: 0),
                 tooltip: home?.projectRoot, accessibilityLabel: location.name + ", computer")
             row.applyHealth(location)
@@ -762,10 +783,7 @@ extension SidebarNode {
             row = SidebarRowPresentation(
                 title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree,
                 tooltip: worktree.branch, accessibilityLabel: worktree.branch)
-            if namesComputer, let location {
-                row.badge = .init(location)
-                row.accessibilityLabel += ", " + location.name
-            }
+            if namesComputer, let location { row.nameComputer(location) }
             if !isExpanded, !worktree.agents.isEmpty {
                 row.notes.append(.init(text: String(worktree.agents.count), tone: .quiet))
                 row.accessibilityLabel += ", \(worktree.agents.count) agents"
@@ -782,10 +800,7 @@ extension SidebarNode {
                 row.tooltip = state.description + " (last session's status; waiting for the daemon)"
                 row.accessibilityLabel += ", waiting for daemon"
             }
-            if namesComputer, let location {
-                row.badge = .init(location)
-                row.accessibilityLabel += ", " + location.name
-            }
+            if namesComputer, let location { row.nameComputer(location) }
             row.applyHealth(location)
             return row
         case .addProjectPrompt:
@@ -798,7 +813,6 @@ extension SidebarNode {
             row.notes.append(.needsYou)
             row.accessibilityLabel += ", Needs you"
         }
-        if let badge = row.badge { row.accessibilityLabel += ", " + badge.text }
         row.applyHealth(location)
         return row
     }

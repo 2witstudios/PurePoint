@@ -156,13 +156,13 @@ final class SidebarMacCell: NSTableCellView {
             let badge = SidebarMacBadge(count: row.unreadCount)
             stack.addArrangedSubview(badge)
         }
-        if !compact, let location = row.badge {
-            // The same branch on two computers: read as part of the row's label, which names it.
-            let icon = makeIcon(location.symbol, description: nil, size: 9, color: Theme.sidebarIcon)
-            let group = NSStackView(views: [icon, makeNote(.init(text: location.text, tone: .quiet))])
-            group.spacing = 3
-            group.setAccessibilityElement(false)
-            stack.addArrangedSubview(group)
+        if !compact, let computer = row.badge {
+            // On another computer: its colored icon alone, named on hover; the row's label names it too.
+            let icon = makeIcon(computer.symbol, description: nil, size: 9, color: computer.tone.color)
+            icon.toolTip = computer.name
+            icon.setAccessibilityElement(false)
+            icon.setAccessibilityIdentifier("sidebarComputerIcon")
+            stack.addArrangedSubview(icon)
         }
         // An unreachable computer's rows stay, greyed, with their last-known state.
         stack.alphaValue = row.isDimmed ? 0.5 : 1

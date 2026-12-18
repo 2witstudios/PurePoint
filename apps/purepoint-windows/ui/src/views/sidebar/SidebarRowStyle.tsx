@@ -71,9 +71,18 @@ function SidebarWorkingArc({ animate }: { animate: boolean }) {
   );
 }
 
-export function SidebarGlyphView({ glyph, animate }: { glyph: SidebarGlyph; animate: boolean }) {
+export function SidebarGlyphView({
+  glyph,
+  animate,
+  hue,
+}: {
+  glyph: SidebarGlyph;
+  animate: boolean;
+  /** A computer row's color (`CheckoutLocation.hue`). */
+  hue?: number | undefined;
+}) {
   return (
-    <span className="sidebar-row-glyph" data-glyph={glyph} aria-hidden="true">
+    <span className="sidebar-row-glyph" data-glyph={glyph} data-hue={hue} aria-hidden="true">
       {glyph === 'working' ? (
         <SidebarWorkingArc animate={animate} />
       ) : (
