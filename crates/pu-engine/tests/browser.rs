@@ -77,6 +77,16 @@ async fn warm_up_browser() {
 }
 
 async fn browser_test_permit() -> Option<SemaphorePermit<'static>> {
+    // The daemon's warnings (a browser killed because it did not close in
+    // time, which can lose a sign-in) reach the CI log beside a failure.
+    static LOGS: std::sync::Once = std::sync::Once::new();
+    LOGS.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(std::io::stderr)
+            .try_init();
+    });
     let path = std::env::var_os("PATH");
     let explicit = std::env::var_os("PU_BROWSER");
     let found = pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
