@@ -54,7 +54,7 @@ enum Commands {
         /// Worktree name
         #[arg(short, long)]
         name: Option<String>,
-        /// Base branch; with `--at` a mesh computer, also a full commit ID to
+        /// Base branch; with `--at` a mesh machine, also a full commit ID to
         /// start at exactly (how a repeat with `--op-id` names its start)
         #[arg(short, long, conflicts_with = "home")]
         base: Option<String>,
@@ -78,9 +78,9 @@ enum Commands {
         /// (the explicit choice after a failed --fetch)
         #[arg(long, conflicts_with_all = ["root", "worktree", "home", "parent_worktree"])]
         allow_local_base: bool,
-        /// Where to run: `local`, a computer in the mesh (its name or ID), or
+        /// Where to run: `local`, a machine in the mesh (its name or ID), or
         /// a registered SSH machine. In the mesh the new worktree starts at
-        /// exactly the base's commit here, which that computer fetches from
+        /// exactly the base's commit here, which that machine fetches from
         /// its own sources
         #[arg(long = "at", value_name = "LOCATION", conflicts_with_all = ["machine"])]
         at: Option<String>,
@@ -89,8 +89,8 @@ enum Commands {
         /// connection drops)
         #[arg(long, value_name = "ID", requires = "at")]
         op_id: Option<String>,
-        /// With --at <computer>: don't put a base commit no remote branch
-        /// holds into the hub's project mirror first (that computer then has
+        /// With --at <machine>: don't put a base commit no remote branch
+        /// holds into the hub's project mirror first (that machine then has
         /// to reach the commit some other way)
         #[arg(long, requires = "at")]
         no_publish: bool,
@@ -139,7 +139,7 @@ enum Commands {
 \
         For all registered projects on this host, run `pu migrate-worktrees --all`, then `pu migrate-worktrees --all --apply`.
 \
-        For a project on another computer, run `pu migrate-worktrees --machine <computer> --project <root there>`, then add `--apply`: that computer's daemon migrates it."
+        For a project on another machine, run `pu migrate-worktrees --machine <machine> --project <root there>`, then add `--apply`: that machine's daemon migrates it."
     )]
     MigrateWorktrees {
         /// Use this host's default local registry to migrate all registered projects
@@ -174,13 +174,13 @@ enum Commands {
         /// Deprecated: machine scope is the default; use --project to narrow
         #[arg(long, hide = true, conflicts_with_all = ["agent", "project", "home"])]
         global: bool,
-        /// Show single agent status (`<computer>:<agent-id>` for another computer)
+        /// Show single agent status (`<machine>:<agent-id>` for another machine)
         #[arg(long)]
         agent: Option<String>,
-        /// Every computer in the mesh at once: its health and its agents
+        /// Every machine in the mesh at once: its health and its agents
         #[arg(long, conflicts_with_all = ["agent", "global", "project", "home"])]
         mesh: bool,
-        /// With --mesh: seconds to wait for each computer (1-30, default 3)
+        /// With --mesh: seconds to wait for each machine (1-30, default 3)
         #[arg(long, requires = "mesh", value_name = "SECS")]
         timeout: Option<u64>,
         /// Output as JSON
@@ -843,11 +843,11 @@ enum ProjectsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Show where this project's new worktrees can go (this computer and
-    /// each computer in the mesh, with its checkout there), or set the
-    /// default location to `local` or a computer
+    /// Show where this project's new worktrees can go (this machine and
+    /// each machine in the mesh, with its checkout there), or set the
+    /// default location to `local` or a machine
     Location {
-        /// `local`, or a mesh computer's name or ID
+        /// `local`, or a mesh machine's name or ID
         location: Option<String>,
         #[arg(long)]
         json: bool,
@@ -968,12 +968,12 @@ fn main() {
         .block_on(Box::pin(async_main()));
 }
 
-/// `pu status --mesh` runs on this computer only (C31): never with
+/// `pu status --mesh` runs on this machine only (C31): never with
 /// `--machine`, whichever side of the subcommand it is given on.
 fn check_mesh_status_target(cli: &Cli) -> Result<(), error::CliError> {
     if matches!(cli.command, Commands::Status { mesh: true, .. }) && cli.machine.is_some() {
         return Err(error::CliError::Other(
-            "`pu status --mesh` runs on this computer and asks every other one; it can't be used with --machine".into(),
+            "`pu status --mesh` runs on this machine and asks every other one; it can't be used with --machine".into(),
         ));
     }
     Ok(())
@@ -1035,8 +1035,8 @@ fn addressed_elsewhere(args: impl IntoIterator<Item = String>) -> Option<String>
     addressed.then(|| names.join(" "))
 }
 
-/// Resolve `machine` (C28's order, MESH-SSH): this computer, a roster
-/// computer, or a trusted SSH machine. Outside a mesh (no membership on
+/// Resolve `machine` (C28's order, MESH-SSH): this machine, a roster
+/// machine, or a trusted SSH machine. Outside a mesh (no membership on
 /// disk) only SSH names resolve, and the local daemon isn't started.
 async fn resolve_machine(
     socket_flag: Option<&std::path::PathBuf>,
@@ -1073,9 +1073,9 @@ async fn resolve_machine(
 }
 
 /// `--machine <name>` (MESH-SSH): resolved as an address's machine is. A
-/// mesh computer, an enrolled SSH machine included, is reached through the
+/// mesh machine, an enrolled SSH machine included, is reached through the
 /// local daemon's router; only a trusted SSH machine keeps `--machine` for
-/// its raw forward; this computer drops the flag.
+/// its raw forward; this machine drops the flag.
 async fn route_machine_flag(cli: &mut Cli) -> Result<(), error::CliError> {
     use address::Target;
     let Some(name) = cli.machine.clone() else {
@@ -1083,7 +1083,7 @@ async fn route_machine_flag(cli: &mut Cli) -> Result<(), error::CliError> {
     };
     if let Some(command) = local_only_command(&cli.command) {
         return Err(error::CliError::Other(format!(
-            "`pu {command}` works with files on this computer and cannot be used with --machine"
+            "`pu {command}` works with files on this machine and cannot be used with --machine"
         )));
     }
     let target = resolve_machine(cli.socket.as_ref(), &name).await?;
@@ -1093,7 +1093,7 @@ async fn route_machine_flag(cli: &mut Cli) -> Result<(), error::CliError> {
         Target::Mesh { member_id, .. } => {
             if cli.socket.is_some() {
                 return Err(error::CliError::Other(format!(
-                    "{name} is a mesh computer; --socket can't be used with --machine for it"
+                    "{name} is a mesh machine; --socket can't be used with --machine for it"
                 )));
             }
             if let Some(note) = target.note() {
@@ -1108,8 +1108,8 @@ async fn route_machine_flag(cli: &mut Cli) -> Result<(), error::CliError> {
 }
 
 /// Resolve a `<machine>:<id>` target and choose its route (C28, C29):
-/// this computer runs as usual; an SSH machine is `--machine <name>`; a
-/// mesh computer relays every request through the local daemon. The
+/// this machine runs as usual; an SSH machine is `--machine <name>`; a
+/// mesh machine relays every request through the local daemon. The
 /// argument is left as the bare ID.
 async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
     use error::CliError;
@@ -1141,7 +1141,7 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
     }
     let (machine, id) = (parsed.machine.to_string(), parsed.id.to_string());
     if let Some(flag) = cli.machine.as_deref() {
-        // Beside an address `--machine` must name the same computer; the
+        // Beside an address `--machine` must name the same machine; the
         // flag is then routed as the address would be.
         address::check_machine_flag(flag, &parsed).map_err(CliError::Other)?;
         *slot = id;
@@ -1153,7 +1153,7 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
 }
 
 /// Send this invocation to `target`: SSH through `--machine`, a mesh
-/// computer through the local daemon's router (C29).
+/// machine through the local daemon's router (C29).
 fn route_to(cli: &mut Cli, target: address::Target) -> Result<(), error::CliError> {
     use address::Target;
     use error::CliError;
@@ -1180,8 +1180,8 @@ fn route_to(cli: &mut Cli, target: address::Target) -> Result<(), error::CliErro
 
 async fn async_main() {
     let mut cli = Cli::parse();
-    // `pu spawn --at <location>` (MESH-PLACE): this computer, a mesh
-    // computer (through the router), or an SSH machine (`--machine`).
+    // `pu spawn --at <location>` (MESH-PLACE): this machine, a mesh
+    // machine (through the router), or an SSH machine (`--machine`).
     if let Commands::Spawn { at: Some(at), .. } = &cli.command {
         let at = at.clone();
         let routed = match resolve_machine(cli.socket.as_ref(), &at).await {
@@ -1196,7 +1196,7 @@ async fn async_main() {
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
     }
-    // `pu status --mesh` asks this computer's daemon about every other one.
+    // `pu status --mesh` asks this machine's daemon about every other one.
     if let Err(e) = check_mesh_status_target(&cli) {
         eprintln!("error: {e}");
         std::process::exit(1);
@@ -1207,7 +1207,7 @@ async fn async_main() {
         std::process::exit(1);
     }
     // On this host the CLI migrates in process (a pre-v0.14 daemon may still
-    // be running); `--machine` asks that computer's daemon to (below).
+    // be running); `--machine` asks that machine's daemon to (below).
     let migrates_here = cli.home
         || (cli.machine.is_none() && cli.socket.is_none())
         || matches!(&cli.command, Commands::MigrateWorktrees { all, parent, .. } if *all || !parent.is_empty());
@@ -1250,7 +1250,7 @@ async fn async_main() {
         }
         return;
     }
-    // `--machine <name>`: a mesh computer or a trusted SSH machine (MESH-SSH).
+    // `--machine <name>`: a mesh machine or a trusted SSH machine (MESH-SSH).
     if let Err(e) = route_machine_flag(&mut cli).await {
         eprintln!("error: {e}");
         std::process::exit(1);
@@ -1786,7 +1786,7 @@ async fn async_main() {
     drop(endpoint);
     if let Err(e) = result {
         if !matches!(e, error::CliError::Reported) {
-            // An error from the remote call names the computer it came from
+            // An error from the remote call names the machine it came from
             // (C29); one raised here doesn't (review nit).
             match (address::routed_member(), &e) {
                 (Some((_, name)), error::CliError::DaemonError { .. }) => {
@@ -1806,7 +1806,7 @@ async fn async_main() {
     }
 }
 
-/// Commands that read or write files on this computer cannot run on a machine.
+/// Commands that read or write files on this machine cannot run on a machine.
 fn local_only_command(command: &Commands) -> Option<&'static str> {
     match command {
         Commands::Init { .. } => Some("init"),
@@ -2051,7 +2051,7 @@ mod tests {
         let mut cli =
             Cli::try_parse_from(["pu", "--machine", "studio", "read", "mini:ag-1"]).unwrap();
         let error = route_address(&mut cli).await.unwrap_err().to_string();
-        assert!(error.contains("different computers"), "{error}");
+        assert!(error.contains("different machines"), "{error}");
         // The same name on both is the SSH machine, with the bare ID.
         let mut cli =
             Cli::try_parse_from(["pu", "--machine", "studio", "read", "studio:ag-1"]).unwrap();
@@ -2194,7 +2194,7 @@ mod tests {
         ));
         assert!(
             Cli::try_parse_from(["pu", "spawn", "--at", "a", "--machine", "b"]).is_err(),
-            "--at and --machine name one computer"
+            "--at and --machine name one machine"
         );
         let local =
             Cli::try_parse_from(["pu", "spawn", "--allow-local-base", "--name", "x"]).unwrap();

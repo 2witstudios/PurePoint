@@ -236,7 +236,7 @@ impl MeshStore {
     fn key(&self) -> Result<&dyn MachineIdentity, MeshError> {
         self.key
             .as_deref()
-            .ok_or_else(|| MeshError::Key("this computer has no machine key".into()))
+            .ok_or_else(|| MeshError::Key("this machine has no machine key".into()))
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -536,7 +536,7 @@ impl MeshStore {
     fn require_root(&self) -> Result<MeshRoot, MeshError> {
         self.root()?.ok_or_else(|| {
             MeshError::Key(
-                "this computer holds no mesh root key: `pu mesh recover` on it makes it an admin"
+                "this machine holds no mesh root key: `pu mesh recover` on it makes it an admin"
                     .into(),
             )
         })
@@ -546,7 +546,7 @@ impl MeshStore {
     fn admins(&self) -> Result<SignedAdminSet, MeshError> {
         self.envelope()?
             .map(|envelope| envelope.admins)
-            .ok_or_else(|| MeshError::Policy("this computer has no mesh policy".into()))
+            .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()))
     }
 
     pub fn summary(&self, member_spki: &[u8]) -> Result<Option<MeshSummary>, MeshError> {
@@ -576,7 +576,7 @@ impl MeshStore {
     fn refuse_if_member(&self) -> Result<(), MeshError> {
         if let Some(root) = self.pinned_root()? {
             return Err(MeshError::Key(format!(
-                "this computer is already in mesh {}: run `pu mesh leave` first",
+                "this machine is already in mesh {}: run `pu mesh leave` first",
                 mesh_id_of_root(&root)?
             )));
         }
@@ -787,7 +787,7 @@ impl MeshStore {
 
     fn current_policy(&self) -> Result<Policy, MeshError> {
         self.policy()?
-            .ok_or_else(|| MeshError::Policy("this computer has no mesh policy".into()))
+            .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()))
     }
 
     /// `policy` signed with this computer's machine key under the admin set
@@ -853,7 +853,7 @@ impl MeshStore {
         let _lock = self.lock()?;
         if self.read("root.key")?.is_some() && !forget_root {
             return Err(MeshError::Key(
-                "this computer holds the mesh root: keep the recovery key or add another admin, then leave with --forget-root".into(),
+                "this machine holds the mesh root: keep the recovery key or add another admin, then leave with --forget-root".into(),
             ));
         }
         for name in [
@@ -885,7 +885,7 @@ impl MeshStore {
         let _lock = self.lock()?;
         let root = self
             .pinned_root()?
-            .ok_or_else(|| MeshError::Policy("this computer is not in a mesh".into()))?;
+            .ok_or_else(|| MeshError::Policy("this machine is not in a mesh".into()))?;
         let mesh_id = mesh_id_of_root(&root)?;
         let signed = self.signed_policy()?;
         let before = self.policy()?.map(|p| p.revoked).unwrap_or_default();
@@ -951,7 +951,7 @@ impl MeshStore {
                     }
                 };
                 if entry.kind != MemberKind::Computer {
-                    return Err(MeshError::Policy("only a computer can be the hub".into()));
+                    return Err(MeshError::Policy("only a machine can be the hub".into()));
                 }
                 if policy.is_revoked(&entry.id, &entry.cert_serial) {
                     return Err(MeshError::Policy(
@@ -1044,7 +1044,7 @@ impl MeshStore {
         if grants == current.grants {
             return self
                 .envelope()?
-                .ok_or_else(|| MeshError::Policy("this computer has no mesh policy".into()));
+                .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()));
         }
         let mut policy = current.next(now);
         policy.grants = grants;
@@ -1112,7 +1112,7 @@ impl MeshStore {
             };
             if set.admins.is_empty() {
                 return Err(MeshError::Policy(format!(
-                    "{} is the mesh's only admin: make another computer an admin first                      (`pu mesh recover` on it)",
+                    "{} is the mesh's only admin: make another machine an admin first                      (`pu mesh recover` on it)",
                     entry.id
                 )));
             }
@@ -1146,7 +1146,7 @@ impl MeshStore {
     fn sign_admins(&self, paper_key: &str, set: &AdminSet) -> Result<SignedAdminSet, MeshError> {
         let pinned = self
             .pinned_root()?
-            .ok_or_else(|| MeshError::Key("this computer is not in a mesh".into()))?;
+            .ok_or_else(|| MeshError::Key("this machine is not in a mesh".into()))?;
         let root = MeshRoot::recover(paper_key, &pinned)?;
         let recovery = root
             .recovery()

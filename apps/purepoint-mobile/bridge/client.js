@@ -86,7 +86,7 @@ export function clientRequests({
     if (terminalOperation(r.op)) return terminalRequest(r, id);
     chatGate(chat(), r.op);
     if (!controller)
-      throw new Error("Point Guard isn't running on this computer.");
+      throw new Error("Point Guard isn't running on this machine.");
     const isPointGuard = pointGuardOperations.has(r.op);
     if (isPointGuard && (r.version !== 1 || !id || id.length > 128))
       throw new Error("Point Guard request version and ID required.");
@@ -95,7 +95,7 @@ export function clientRequests({
     const configuredAcp = pointGuard?.enabled() ?? false;
     if (isPointGuard && !pointGuard && r.op !== "point_guard_state")
       throw new Error(
-        "This host does not support ACP Point Guard. Update PurePoint on this computer.",
+        "This host does not support ACP Point Guard. Update PurePoint on this machine.",
       );
     if (!isPointGuard && configuredAcp && r.op !== "sync")
       throw new Error(

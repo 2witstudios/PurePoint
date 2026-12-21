@@ -2265,7 +2265,7 @@ describe('AgentChatView: composer', () => {
     expect(await screen.findByRole('group', { name: 'from m-studio' })).toHaveTextContent('hello');
   });
 
-  it('given no message from another computer should not ask for the mesh roster', async () => {
+  it('given no message from another machine should not ask for the mesh roster', async () => {
     const { client, sent } = daemon(() => ({
       ...idle(),
       items: [

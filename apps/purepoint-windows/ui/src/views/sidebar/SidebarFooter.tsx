@@ -113,8 +113,8 @@ export function SidebarFooter({
         type="button"
         className="sidebar-footer-button"
         data-action="machine"
-        aria-label="Add computer"
-        title="Add computer…"
+        aria-label="Add machine"
+        title="Add machine…"
         onClick={() => {
           useMachineSheets.getState().showAddMachine(true);
         }}

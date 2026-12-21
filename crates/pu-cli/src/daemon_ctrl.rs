@@ -389,7 +389,7 @@ pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), Cl
     }
 }
 
-/// Whether `socket` is one of this computer's virtual machine sockets
+/// Whether `socket` is one of this machine's virtual machine sockets
 /// (C41): `~/.pu/mesh/machines/<member-id>/daemon.sock`.
 pub fn is_virtual_machine_socket(socket: &Path) -> bool {
     pu_core::paths::global_pu_dir()
@@ -402,11 +402,11 @@ pub async fn ensure_daemon(socket: &Path) -> Result<(), CliError> {
         return ensure_remote_daemon(socket, machine).await;
     }
     // A virtual machine socket never starts a daemon (C41 ruling 6): this
-    // computer's daemon serves it, and its member answers through it.
+    // machine's daemon serves it, and its member answers through it.
     if is_virtual_machine_socket(socket) {
         return match probe_daemon_health_with_retries(socket).await {
             HealthProbe::NotAnswering => Err(CliError::Other(format!(
-                "nothing serves {}: this computer's daemon is not running (start it with `pu daemon start`)",
+                "nothing serves {}: this machine's daemon is not running (start it with `pu daemon start`)",
                 socket.display()
             ))),
             probe => health_verdict(probe, socket).map(|_| ()),

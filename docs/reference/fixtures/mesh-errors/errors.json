@@ -14,12 +14,12 @@
     {
       "code": "REVOKED",
       "title": "Removed from the mesh",
-      "message": "<name> no longer accepts this computer.",
+      "message": "<name> no longer accepts this machine.",
       "offline": true,
       "retry": "none",
       "action": {
         "kind": "ask_admin",
-        "label": "Ask an admin to re-add this computer"
+        "label": "Ask an admin to re-add this machine"
       }
     },
     {
@@ -36,7 +36,7 @@
     {
       "code": "PEER_IDENTITY",
       "title": "<name> answered with the wrong identity",
-      "message": "The computer that answered is not <name>.",
+      "message": "The machine that answered is not <name>.",
       "offline": true,
       "retry": "policy_apply",
       "action": null,
@@ -45,7 +45,7 @@
     {
       "code": "PEER_VERSION",
       "title": "<name> runs an older PurePoint",
-      "message": "<name> needs a newer PurePoint to work with this computer.",
+      "message": "<name> needs a newer PurePoint to work with this machine.",
       "offline": true,
       "retry": "none",
       "action": null
@@ -69,14 +69,14 @@
         "label": "Ask an admin to renew it"
       },
       "messageWhose": {
-        "self": "This computer's mesh certificate has expired.",
+        "self": "This machine's mesh certificate has expired.",
         "peer": "<name>'s mesh certificate has expired."
       }
     },
     {
       "code": "NOT_IN_MESH",
       "title": "Not in a mesh",
-      "message": "This computer left the mesh.",
+      "message": "This machine left the mesh.",
       "offline": true,
       "retry": "none",
       "action": null,
@@ -85,7 +85,7 @@
     {
       "code": "HUB_UNREACHABLE",
       "title": "Can't reach the hub",
-      "message": "This computer's hub link is down. Direct routes still work.",
+      "message": "This machine's hub link is down. Direct routes still work.",
       "offline": false,
       "retry": "reconnect",
       "action": null
@@ -241,14 +241,14 @@
       },
       "expect": {
         "title": "Removed from the mesh",
-        "message": "Studio no longer accepts this computer.",
+        "message": "Studio no longer accepts this machine.",
         "action": {
           "kind": "ask_admin",
-          "label": "Ask an admin to re-add this computer"
+          "label": "Ask an admin to re-add this machine"
         },
         "offline": true,
         "retry": "none",
-        "line": "Removed from the mesh. Studio no longer accepts this computer. Ask an admin to re-add this computer."
+        "line": "Removed from the mesh. Studio no longer accepts this machine. Ask an admin to re-add this machine."
       }
     },
     {
@@ -297,15 +297,15 @@
       "computerName": "",
       "detail": null,
       "expect": {
-        "title": "Can't reach the other computer",
-        "message": "No route to the other computer answered.",
+        "title": "Can't reach the other machine",
+        "message": "No route to the other machine answered.",
         "action": {
           "kind": "retry",
           "label": "Retry"
         },
         "offline": true,
         "retry": "reconnect",
-        "line": "Can't reach the other computer. No route to the other computer answered. Retry."
+        "line": "Can't reach the other machine. No route to the other machine answered. Retry."
       }
     },
     {
@@ -318,11 +318,11 @@
       },
       "expect": {
         "title": "Studio answered with the wrong identity",
-        "message": "The computer that answered is not Studio.",
+        "message": "The machine that answered is not Studio.",
         "action": null,
         "offline": true,
         "retry": "policy_apply",
-        "line": "Studio answered with the wrong identity. The computer that answered is not Studio."
+        "line": "Studio answered with the wrong identity. The machine that answered is not Studio."
       }
     },
     {
@@ -332,11 +332,11 @@
       "detail": null,
       "expect": {
         "title": "Studio runs an older PurePoint",
-        "message": "Studio needs a newer PurePoint to work with this computer.",
+        "message": "Studio needs a newer PurePoint to work with this machine.",
         "action": null,
         "offline": true,
         "retry": "none",
-        "line": "Studio runs an older PurePoint. Studio needs a newer PurePoint to work with this computer."
+        "line": "Studio runs an older PurePoint. Studio needs a newer PurePoint to work with this machine."
       }
     },
     {
@@ -387,14 +387,14 @@
       },
       "expect": {
         "title": "Certificate expired",
-        "message": "This computer's mesh certificate has expired.",
+        "message": "This machine's mesh certificate has expired.",
         "action": {
           "kind": "ask_admin",
           "label": "Ask an admin to renew it"
         },
         "offline": true,
         "retry": "none",
-        "line": "Certificate expired. This computer's mesh certificate has expired. Ask an admin to renew it."
+        "line": "Certificate expired. This machine's mesh certificate has expired. Ask an admin to renew it."
       }
     },
     {
@@ -444,11 +444,11 @@
       "detail": null,
       "expect": {
         "title": "Not in a mesh",
-        "message": "This computer left the mesh.",
+        "message": "This machine left the mesh.",
         "action": null,
         "offline": true,
         "retry": "none",
-        "line": "Not in a mesh. This computer left the mesh."
+        "line": "Not in a mesh. This machine left the mesh."
       }
     },
     {
@@ -458,11 +458,11 @@
       "detail": null,
       "expect": {
         "title": "Can't reach the hub",
-        "message": "This computer's hub link is down. Direct routes still work.",
+        "message": "This machine's hub link is down. Direct routes still work.",
         "action": null,
         "offline": false,
         "retry": "reconnect",
-        "line": "Can't reach the hub. This computer's hub link is down. Direct routes still work."
+        "line": "Can't reach the hub. This machine's hub link is down. Direct routes still work."
       }
     },
     {
@@ -512,8 +512,8 @@
     "about": "A mesh computer's health probe on its virtual socket (C41), and what the client does next. Loaded by the macOS Swift tests, the Windows vitest and the src-tauri tests (which check `expect.outcome`). `outcome` is what the probe got: `reply` (the JSON line) or `transport` (`connect_failed`, with whether this computer's own daemon answers `health`: `localDaemon` running or stopped; or `no_answer`: a deadline, a closed connection). `expect.outcome` normalizes it: `answered` (with its protocol), `refused` (with its code; a health_report naming a machine_id other than the member is `PEER_IDENTITY`), `local` (the socket could not be opened), or `no_answer` (anything else). Verdicts come from the `codes` table: a refused code in the table is `offline` with the presentation's title and message when its row is offline, and also when its row is online but the computer was not connected yet (`previous` connecting or offline: never Connecting… for good); an online row while connected is `keep` (the last state stays). A code not in the table, `no_answer` and `local` are a `strike`: the third in a row (`strikes` counts those before this probe) is `offline`, with no title and the message from `texts` (`noAnswer`; for `local`, `localDaemonDown` when this computer's daemon is stopped, else `noEndpoint`). Any verdict but a strike resets the count. `retry` is when to probe next: `probe` the normal interval (10 s), `strike` soon (2 s), `reconnect` and `backoff` MACH-016's reconnect backoff (reset by `connected`), `policy_apply` and `none` not by itself: only after a policy apply (a new roster or policy version) or the user's Connect. Running against incompatible for `answered` is the app's protocol check, outside this table.",
     "texts": {
       "noAnswer": "<name> did not answer through the mesh.",
-      "localDaemonDown": "This computer's PurePoint daemon isn't running, so <name> can't be reached through the mesh.",
-      "noEndpoint": "This computer's daemon has no mesh endpoint for <name> yet."
+      "localDaemonDown": "This machine's PurePoint daemon isn't running, so <name> can't be reached through the mesh.",
+      "noEndpoint": "This machine's daemon has no mesh endpoint for <name> yet."
     },
     "strikesBeforeOffline": 3,
     "cases": [
@@ -592,7 +592,7 @@
           },
           "verdict": "offline",
           "title": "studio answered with the wrong identity",
-          "message": "The computer that answered is not studio.",
+          "message": "The machine that answered is not studio.",
           "retry": "policy_apply"
         }
       },
@@ -620,7 +620,7 @@
           },
           "verdict": "offline",
           "title": "Removed from the mesh",
-          "message": "studio no longer accepts this computer.",
+          "message": "studio no longer accepts this machine.",
           "retry": "none"
         }
       },
@@ -672,7 +672,7 @@
           },
           "verdict": "offline",
           "title": "studio runs an older PurePoint",
-          "message": "studio needs a newer PurePoint to work with this computer.",
+          "message": "studio needs a newer PurePoint to work with this machine.",
           "retry": "none"
         }
       },
@@ -792,7 +792,7 @@
           },
           "verdict": "offline",
           "title": "Can't reach the hub",
-          "message": "This computer's hub link is down. Direct routes still work.",
+          "message": "This machine's hub link is down. Direct routes still work.",
           "retry": "reconnect"
         }
       },
@@ -921,7 +921,7 @@
           },
           "verdict": "offline",
           "title": null,
-          "message": "This computer's PurePoint daemon isn't running, so studio can't be reached through the mesh.",
+          "message": "This machine's PurePoint daemon isn't running, so studio can't be reached through the mesh.",
           "retry": "reconnect"
         }
       },
@@ -942,7 +942,7 @@
           },
           "verdict": "offline",
           "title": null,
-          "message": "This computer's daemon has no mesh endpoint for studio yet.",
+          "message": "This machine's daemon has no mesh endpoint for studio yet.",
           "retry": "reconnect"
         }
       },

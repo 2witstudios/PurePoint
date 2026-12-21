@@ -137,7 +137,7 @@
     "pendingHeader": "Waiting to join",
     "usedAt": "Invite used at <time>",
     "via": "via <computer>",
-    "pendingNotAdmin": "An admin approves it in Settings › Devices on their computer.",
+    "pendingNotAdmin": "An admin approves it in Settings › Devices on their machine.",
     "approve": "Approve…",
     "approveTitle": "Add <name> to the mesh?",
     "approveCompare": "Check that the phone shows <fingerprint> before you approve. Invite used at <time>.",
@@ -146,7 +146,7 @@
     "refuseTitle": "Refuse <name>?",
     "refuseMessage": "<name> won't join the mesh, and the phone is told its request was refused.",
     "refuseConfirm": "Refuse",
-    "accessNotOffered": "Phones and tablets can't connect to this computer: <reason>",
+    "accessNotOffered": "Phones and tablets can't connect to this machine: <reason>",
     "accessDefault": "the device bridge is missing",
     "sessionDirect": "Connected here since <time> from <address>",
     "sessionViaHub": "Connected here since <time> through the hub"
@@ -167,7 +167,7 @@
         "reason": "no device bridge for 0.9.0",
         "sessions": 0
       },
-      "expect": "Phones and tablets can't connect to this computer: no device bridge for 0.9.0"
+      "expect": "Phones and tablets can't connect to this machine: no device bridge for 0.9.0"
     },
     {
       "name": "not offered, no reason",
@@ -175,7 +175,7 @@
         "offered": false,
         "sessions": 0
       },
-      "expect": "Phones and tablets can't connect to this computer: the device bridge is missing"
+      "expect": "Phones and tablets can't connect to this machine: the device bridge is missing"
     },
     {
       "name": "an older daemon: nothing to say",

@@ -494,7 +494,7 @@ impl Policy {
         let signer = member_id_from_spki(MemberKind::Computer, key.public_key_spki());
         if !set.contains(&signer) {
             return Err(MeshError::Key(
-                "this computer is not a mesh admin: an admin with the recovery key can make it one"
+                "this machine is not a mesh admin: an admin with the recovery key can make it one"
                     .into(),
             ));
         }
@@ -706,7 +706,7 @@ impl Envelope {
         };
         if admins(&policy) != admins(cached) {
             return Err(MeshError::Policy(format!(
-                "admin set {} differs from the one this computer holds: pull the newest policy first",
+                "admin set {} differs from the one this machine holds: pull the newest policy first",
                 policy.admin_epoch
             )));
         }
@@ -971,7 +971,7 @@ pub fn check_grant(grant: &Grant) -> Result<(), MeshError> {
         return Ok(());
     }
     Err(MeshError::Policy(format!(
-        "`{}` acts on the whole computer, not inside a project, so it can't be limited \
+        "`{}` acts on the whole machine, not inside a project, so it can't be limited \
          to projects: grant it without --projects",
         groups.join("`, `")
     )))

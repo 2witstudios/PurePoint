@@ -137,9 +137,9 @@ final class MeshDeviceTrustTests: XCTestCase {
     func testGivenARevocationInTheCachedPolicyShouldRefuse() throws {
         let serial = try XCTUnwrap(X509(der: F.computerCert)).serialHex
         XCTAssertEqual(trust(revokedSerials: [serial]).verifyComputer(chain: [F.computerCert], computer: F.computer, now: fixtureNow)
-            .map(\.memberID), .failure(.policy("this computer is revoked")))
+            .map(\.memberID), .failure(.policy("this machine is revoked")))
         XCTAssertEqual(trust(revokedMembers: [F.computer]).verifyComputer(chain: [F.computerCert], computer: F.computer, now: fixtureNow)
-            .map(\.memberID), .failure(.policy("this computer is revoked")))
+            .map(\.memberID), .failure(.policy("this machine is revoked")))
     }
 
     func testGivenAnEnrolmentTrustShouldReadItsPolicysRevocations() throws {
@@ -961,7 +961,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         let port = try await server.start()
         defer { server.stop() }
         let result = await failure { try await open(port, trust: trust(revokedMembers: [F.computer])) }
-        XCTAssertEqual(result, .route(.refusedIdentity(.policy("this computer is revoked"))))
+        XCTAssertEqual(result, .route(.refusedIdentity(.policy("this machine is revoked"))))
     }
 
     /// Ruling 26: a computer that can't run the bridge answers `no_application_protocol` (alert

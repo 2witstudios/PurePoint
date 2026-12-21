@@ -48,8 +48,8 @@
       "sender": {
         "source": "mesh_peer"
       },
-      "label": "from another computer",
-      "queuedLabel": "from another computer"
+      "label": "from another machine",
+      "queuedLabel": "from another machine"
     },
     {
       "name": "a managed agent shows its name",

@@ -186,7 +186,7 @@ export function makeSidebarRenderState(
 // MARK: - Tree
 
 /** The name this computer goes by in the tree when no local machine snapshot names it. */
-const THIS_COMPUTER = 'This computer';
+const THIS_COMPUTER = 'This machine';
 
 /** The name this computer's machine row and Local checkouts go by on Windows. */
 export const LOCAL_COMPUTER_NAME = 'Windows';
@@ -844,7 +844,7 @@ function presentProjectGroup(group: ProjectGroup, hasChildren: boolean): Sidebar
       group.name +
       ', project' +
       (noRemote ? ', no remote' : '') +
-      (count > 1 ? `, on ${String(count)} computers` : ''),
+      (count > 1 ? `, on ${String(count)} machines` : ''),
   });
   // No checkout can be reached: the project is greyed like its rows, and says why.
   const reachable = group.checkouts.some((checkout) => isReachable(checkout.location));
@@ -905,7 +905,7 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         nameSize: 13,
         nameIsMedium: node.children.length > 0,
         ...(node.home === null ? {} : { tooltip: node.home.projectRoot }),
-        accessibilityLabel: node.location.name + ', computer',
+        accessibilityLabel: node.location.name + ', machine',
         hue: node.location.hue ?? 0,
       });
     case 'projectGroup':
@@ -931,7 +931,7 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
       });
     case 'addProjectPrompt':
       return rowPresentation('No projects yet', null, {
-        tooltip: 'Add Project… registers a folder on this computer.',
+        tooltip: 'Add Project… registers a folder on this machine.',
         accessibilityLabel: 'No projects yet. Add Project',
       });
     case 'workspace': {

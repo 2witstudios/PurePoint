@@ -478,7 +478,7 @@ fn remote_url_refusal(url: &str) -> Option<Response> {
     pu_core::git_identity::carries_credentials(url).then(|| {
         Engine::inventory_error(
             protocol::INVALID_REMOTE,
-            "remove the credentials from the URL; this computer's git credential helper is used"
+            "remove the credentials from the URL; this machine's git credential helper is used"
                 .into(),
         )
     })

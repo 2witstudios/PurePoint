@@ -238,11 +238,11 @@ nonisolated enum MeshPolicyNotice: Equatable, Sendable {
     var message: String {
         switch self {
         case let .newer(ours, theirs):
-            "This computer has mesh policy \(theirs); this device holds \(ours). Computers revoked since then "
+            "This machine has mesh policy \(theirs); this device holds \(ours). Machines revoked since then "
                 + "still pass this device's check until it gets the newer policy."
         case let .refused(ours, theirs, reason):
-            "This computer's mesh policy \(theirs) failed this device's check (\(reason)), so it keeps \(ours). "
-                + "Computers revoked since then still pass this device's check."
+            "This machine's mesh policy \(theirs) failed this device's check (\(reason)), so it keeps \(ours). "
+                + "Machines revoked since then still pass this device's check."
         }
     }
 }

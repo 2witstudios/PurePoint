@@ -402,7 +402,7 @@ async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Response, 
     )
     .await;
     match read {
-        Err(_) => return Err("the other computer stopped sending".into()),
+        Err(_) => return Err("the other machine stopped sending".into()),
         Ok(Err(error)) => return Err(error.to_string()),
         Ok(Ok(0)) => return Err("the connection closed".into()),
         Ok(Ok(_)) if line.len() as u64 > LINE_LIMIT => return Err("a line was too long".into()),
@@ -474,7 +474,7 @@ impl Engine {
     /// `hubMirror` setting is not off.
     fn keeps_mirrors(&self) -> Result<PathBuf, Box<Response>> {
         if !self.is_mesh_hub() {
-            return Err(Box::new(unavailable("this computer is not the mesh hub")));
+            return Err(Box::new(unavailable("this machine is not the mesh hub")));
         }
         let off = pu_core::config::load_global_agent_settings()
             .is_ok_and(|settings| settings.hub_mirror == Some(false));
@@ -812,7 +812,7 @@ impl Engine {
                 .await
                 .map_err(|refusal| refusal_text(&refusal))?
         } else {
-            let engine = self.mesh_arc().ok_or("this computer is not in a mesh")?;
+            let engine = self.mesh_arc().ok_or("this machine is not in a mesh")?;
             let route = engine.mesh_route(hub).await.map_err(|e| e.message)?;
             let (read, mut write, _in_use) = route.open().await.map_err(|e| e.message)?;
             let request = Request::MirrorFetch {
@@ -884,7 +884,7 @@ impl Engine {
             |message: String| unavailable(format!("the hub could not be reached: {message}"));
         let engine = self
             .mesh_arc()
-            .ok_or_else(|| unavailable("this computer is not in a mesh"))?;
+            .ok_or_else(|| unavailable("this machine is not in a mesh"))?;
         let route = engine
             .mesh_route(hub)
             .await

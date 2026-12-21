@@ -4221,7 +4221,7 @@ impl ChatSession {
                         && inner.process.as_ref().is_some_and(|process| !process.opened)
                     {
                         self.point_guard_start_failed(&mut inner, generation,
-                            "The Point Guard adapter did not finish opening an ACP session. Check its executable, arguments and sign-in on this computer.");
+                            "The Point Guard adapter did not finish opening an ACP session. Check its executable, arguments and sign-in on this machine.");
                         failed_open = true;
                         break;
                     }

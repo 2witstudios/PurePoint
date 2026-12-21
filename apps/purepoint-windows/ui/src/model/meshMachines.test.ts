@@ -153,17 +153,17 @@ describe('refusals (C43)', () => {
         {
           verdict: 'offline',
           title: 'studio answered with the wrong identity',
-          message: 'The computer that answered is not studio.',
+          message: 'The machine that answered is not studio.',
           retry: 'policy_apply',
         },
         { kind: 'refused', code: 'PEER_IDENTITY' },
       ),
     ).toEqual({
       kind: 'offline',
-      reason: 'The computer that answered is not studio.',
+      reason: 'The machine that answered is not studio.',
       meshCode: 'PEER_IDENTITY',
       label: 'studio answered with the wrong identity',
-      summary: 'The computer that answered is not studio.',
+      summary: 'The machine that answered is not studio.',
     });
   });
 

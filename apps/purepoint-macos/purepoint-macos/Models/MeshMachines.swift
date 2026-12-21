@@ -387,8 +387,8 @@ nonisolated enum MeshProbe {
     /// The fixture's `probe.texts`.
     enum Text {
         static let noAnswer = "<name> did not answer through the mesh."
-        static let localDaemonDown = "This computer's PurePoint daemon isn't running, so <name> can't be reached through the mesh."
-        static let noEndpoint = "This computer's daemon has no mesh endpoint for <name> yet."
+        static let localDaemonDown = "This machine's PurePoint daemon isn't running, so <name> can't be reached through the mesh."
+        static let noEndpoint = "This machine's daemon has no mesh endpoint for <name> yet."
     }
 
     /// A reply line: a health report from the member is `answered`, one naming another computer is

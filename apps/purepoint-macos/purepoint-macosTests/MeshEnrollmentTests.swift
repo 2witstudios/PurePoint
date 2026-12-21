@@ -933,7 +933,7 @@ final class MeshEnrollClientTests: XCTestCase {
         XCTAssertEqual(outcome, .notHeld)
         XCTAssertEqual(transport.hints.count, 2, "it ended at once, without another dial")
         XCTAssertNil(state.value)
-        XCTAssertEqual(MeshEnrollClient.Outcome.notHeldMessage, "This computer no longer has your request; ask for a new invite.")
+        XCTAssertEqual(MeshEnrollClient.Outcome.notHeldMessage, "This machine no longer has your request; ask for a new invite.")
         XCTAssertEqual(MeshJoinRefusal(reason: "token", onRedial: true).message, MeshEnrollClient.Outcome.notHeldMessage)
     }
 

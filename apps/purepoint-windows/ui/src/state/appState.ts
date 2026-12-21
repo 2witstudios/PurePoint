@@ -1311,7 +1311,7 @@ export class AppState implements ProjectStateOwner {
   ): Promise<PublishProjectResult> {
     const machine = this.machine(project);
     if (project.machineId !== null && machine === null) {
-      throw new PublishProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
+      throw new PublishProjectError('UNAVAILABLE', 'That machine is no longer in the sidebar.');
     }
     const client = machine?.client ?? this.daemon;
     const response = await client.send(request);
@@ -1466,9 +1466,9 @@ export class AppState implements ProjectStateOwner {
         ? null
         : (this.machines.find((candidate) => candidate.machine.id === machineId) ?? null);
     const name =
-      machineId === null ? LOCAL_COMPUTER_NAME : (machine?.machine.name ?? 'That computer');
+      machineId === null ? LOCAL_COMPUTER_NAME : (machine?.machine.name ?? 'That machine');
     if (machineId !== null && machine === null) {
-      throw new CloneProjectError('UNAVAILABLE', 'That computer is no longer in the sidebar.');
+      throw new CloneProjectError('UNAVAILABLE', 'That machine is no longer in the sidebar.');
     }
     if (!speaksProjectPlacement(this.computerProtocol(machineId))) {
       throw new CloneProjectError(

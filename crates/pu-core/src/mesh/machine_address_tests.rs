@@ -201,7 +201,7 @@ fn given_a_name_in_both_the_roster_and_ssh_should_go_mesh_first_with_a_note() {
         }
     );
     let note = target.note().unwrap();
-    assert!(note.contains("using the mesh computer"), "{note}");
+    assert!(note.contains("using the mesh machine"), "{note}");
     // No tie, no note.
     assert_eq!(resolve("mini", places).unwrap().note(), None);
 }
@@ -321,7 +321,7 @@ fn given_machine_flag_and_address_should_require_the_same_computer() {
     let address = parse("mini:ag-x").unwrap();
     assert!(check_machine_flag("mini", &address).is_ok());
     let error = check_machine_flag("studio", &address).unwrap_err();
-    assert!(error.contains("different computers"), "{error}");
+    assert!(error.contains("different machines"), "{error}");
 }
 
 // The shared table (docs/reference/fixtures/machine-address), which the

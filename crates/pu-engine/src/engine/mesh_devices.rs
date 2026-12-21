@@ -122,7 +122,7 @@ impl Engine {
     fn calling_admin(&self, principal: &Principal) -> Result<String, Refusal> {
         let caller = principal
             .peer_member_id()
-            .ok_or_else(|| refusal("INVALID_ARGUMENT", "decided by an admin computer only"))?;
+            .ok_or_else(|| refusal("INVALID_ARGUMENT", "decided by an admin machine only"))?;
         let admin = self
             .mesh_policy()
             .and_then(|policy| policy.member(caller).map(|entry| entry.admin))
@@ -234,15 +234,15 @@ impl Engine {
                     Principal::Peer(peer) if peer.cert.kind == MemberKind::Computer => {
                         peer.member_id()
                     }
-                    _ => return Err(refusal("INVALID_ARGUMENT", "announced by a computer only")),
+                    _ => return Err(refusal("INVALID_ARGUMENT", "announced by a machine only")),
                 };
                 if !self.mesh_is_admin() {
-                    return Err(mesh_refusal("this computer is not a mesh admin"));
+                    return Err(mesh_refusal("this machine is not a mesh admin"));
                 }
                 if !self.join_announced(&member_id, &name, at, expires_at, via) {
                     return Err(refusal(
                         crate::engine_state::codes::PEER_BUSY,
-                        "too many joins announced from this computer",
+                        "too many joins announced from this machine",
                     ));
                 }
                 Ok(Response::Ok)
@@ -275,12 +275,12 @@ impl Engine {
         let identity = self.mesh_identity()?;
         let policy = self
             .mesh_policy()
-            .ok_or_else(|| mesh_refusal("this computer has no mesh policy"))?;
+            .ok_or_else(|| mesh_refusal("this machine has no mesh policy"))?;
         let me = &identity.me.member_id;
         let name = policy
             .member(me)
             .map(|entry| entry.name.clone())
-            .ok_or_else(|| mesh_refusal("this computer is not in its own roster"))?;
+            .ok_or_else(|| mesh_refusal("this machine is not in its own roster"))?;
         let mut endpoints: Vec<String> = self
             .mesh_listening_addresses()
             .into_iter()
@@ -663,7 +663,7 @@ impl Engine {
     ) -> Result<pu_core::mesh::root::MemberCert, MeshError> {
         let pinned = store
             .pinned_root()?
-            .ok_or_else(|| MeshError::Policy("this computer is not in a mesh".into()))?;
+            .ok_or_else(|| MeshError::Policy("this machine is not in a mesh".into()))?;
         let root = pu_core::mesh::root::from_pem("CERTIFICATE", &bundle.root_cert_pem)?;
         if root != pinned {
             return Err(MeshError::Certificate(

@@ -44,7 +44,7 @@ pub async fn run(
     op_id: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
-    // `--at <computer>` in the mesh (MESH-PLACE): requests go through the
+    // `--at <machine>` in the mesh (MESH-PLACE): requests go through the
     // local daemon's router to it.
     let at_member = client::mesh_member().map(str::to_owned);
     daemon_ctrl::ensure_daemon(socket).await?;
@@ -71,7 +71,7 @@ pub async fn run(
         && at_member.is_none();
     let mesh = at_member.is_some();
     let (project_root, inferred_parent) = tokio::task::spawn_blocking(move || {
-        // At a mesh computer, `place()` maps this computer's checkout to
+        // At a mesh machine, `place()` maps this machine's checkout to
         // that one's.
         let root = if mesh {
             commands::worktrees::local_project()?
@@ -90,7 +90,7 @@ pub async fn run(
     if crate::commands::machine_view::root_is_cwd_fallback() && at_member.is_none() {
         crate::commands::machine_view::ensure_registered_project(socket, &project_root).await?;
     }
-    // At a mesh computer: its checkout of this project, and for a new
+    // At a mesh machine: its checkout of this project, and for a new
     // worktree the exact commit to start from (MESH-BRIDGE).
     let placed = match &at_member {
         Some(_) if !home => Some(
@@ -218,18 +218,18 @@ pub async fn run(
     Ok(())
 }
 
-/// Where a spawn at a mesh computer goes there.
+/// Where a spawn at a mesh machine goes there.
 struct Placed {
-    /// That computer's checkout of this project.
+    /// That machine's checkout of this project.
     root: String,
     base: Option<String>,
     /// The exact commit a new worktree starts at.
     commit: Option<String>,
 }
 
-/// Find the mesh computer's checkout of the project at `local_root` (by its
+/// Find the mesh machine's checkout of the project at `local_root` (by its
 /// project ID, C1), and for a new worktree resolve `base` here to the exact
-/// commit it starts at. With `--fetch` that computer fetches the base from
+/// commit it starts at. With `--fetch` that machine fetches the base from
 /// its remote instead and pins what it fetched.
 async fn place(
     socket: &Path,
@@ -257,10 +257,10 @@ async fn place(
         }
     }
     .unwrap_or_default();
-    let name = crate::address::routed_member().map_or("that computer", |(_, name)| name);
+    let name = crate::address::routed_member().map_or("that machine", |(_, name)| name);
     let Some(project_id) = identity.project_id.clone() else {
         return Err(CliError::Other(
-            "this project has no git remote, so it is only on this computer: publish it \
+            "this project has no git remote, so it is only on this machine: publish it \
              first (`pu projects publish <url> --push`)"
                 .into(),
         ));
@@ -301,7 +301,7 @@ async fn place(
             checkouts.join(", ")
         );
     }
-    // That computer says whether macOS guards the folder (it knows its OS).
+    // That machine says whether macOS guards the folder (it knows its OS).
     if tcc_protected {
         eprintln!(
             "{name} keeps this project in {root}, a folder macOS guards: an agent started \
@@ -316,8 +316,8 @@ async fn place(
             commit: None,
         });
     }
-    // R2: a worktree on another computer starts at an exact commit, never
-    // at a branch tip that computer fetches by name.
+    // R2: a worktree on another machine starts at an exact commit, never
+    // at a branch tip that machine fetches by name.
     if fetch_base.fetch || fetch_base.allow_local_base {
         return Err(CliError::Other(format!(
             "a worktree at {name} starts at the exact commit named here: drop --fetch and \
@@ -336,12 +336,12 @@ async fn place(
         }
     };
     eprintln!(
-        "starting at {name} from {rev} at {} (this computer's commit; {name} fetches it if it lacks it)",
+        "starting at {name} from {rev} at {} (this machine's commit; {name} fetches it if it lacks it)",
         &commit[..commit.len().min(12)]
     );
-    // A commit this computer doesn't have (a `--base <sha>` from
-    // elsewhere) is not this computer's to publish; `--no-publish` keeps
-    // it on this computer.
+    // A commit this machine doesn't have (a `--base <sha>` from
+    // elsewhere) is not this machine's to publish; `--no-publish` keeps
+    // it on this machine.
     if !fetch_base.no_publish && on_a_remote_branch(local_root, &commit).await == Some(false) {
         publish_to_mirror(socket, local_root, &commit).await;
     }

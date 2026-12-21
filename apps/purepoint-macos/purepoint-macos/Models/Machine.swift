@@ -90,7 +90,7 @@ nonisolated enum MachineRegistryError: LocalizedError, Equatable {
         case .invalidName:
             "Use 1–64 letters, digits, '.', '_' or '-', starting with a letter or digit."
         case .reservedName(let name):
-            "\"\(name)\" always means this computer; pick another name."
+            "\"\(name)\" always means this machine; pick another name."
         case .invalidHost:
             "Use an ~/.ssh/config alias or user@host[:port], without spaces."
         case .duplicateName(let name):

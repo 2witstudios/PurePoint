@@ -115,7 +115,7 @@ impl Connector for MeshConnector {
     }
 
     fn describe(&self) -> String {
-        format!("mesh computer {}", self.member)
+        format!("mesh machine {}", self.member)
     }
 
     fn gate(&self) -> Option<MachineGate> {

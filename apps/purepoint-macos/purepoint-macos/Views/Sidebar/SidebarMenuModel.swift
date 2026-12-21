@@ -276,7 +276,7 @@ extension SidebarConfirmation {
     /// Convert…'s confirmation, from the migration's preview.
     static func convertProject(_ project: ProjectState, preview: WorktreeMigration.Report) -> SidebarConfirmation {
         let count = preview.worktrees.count
-        let place = project.isRemote ? "on \(SidebarMenus.machineName(of: project))" : "on this computer"
+        let place = project.isRemote ? "on \(SidebarMenus.machineName(of: project))" : "on this machine"
         let what =
             count == 0
             ? "this project's manifest \(place)"

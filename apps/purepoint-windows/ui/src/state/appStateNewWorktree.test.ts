@@ -202,7 +202,7 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
     const { app, project, remote } = setup();
     const choice = app.spawnLocationChoice(project.projectId);
     expect(choice?.options.map((option) => [option.id, option.name])).toEqual([
-      ['local', 'This computer'],
+      ['local', 'This machine'],
       ['s1', 'studio'],
     ]);
     expect(choice?.selectedId).toBe('local');
@@ -245,7 +245,7 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
     const refined = await app.refinedSpawnLocations(choice);
     expect(asked).toEqual([ROOT]);
     expect(refined?.map((option) => [option.name, option.reason])).toEqual([
-      ['This computer', null],
+      ['This machine', null],
       ['studio', "studio didn't answer in time"],
     ]);
   });
@@ -315,7 +315,7 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
     expect(local.sent.filter((request) => request.type === 'mirror_publish')).toEqual([
       { type: 'mirror_publish', project_root: ROOT, commit: LOCAL_HEAD },
     ]);
-    // This computer's checkout is never pinned.
+    // This machine's checkout is never pinned.
     expect(app.pinnedBaseCommit(ROOT)).toBeNull();
     expect(app.pinnedBaseCommit(remote.project.projectId)).toBe(LOCAL_HEAD);
   });

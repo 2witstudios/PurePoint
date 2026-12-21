@@ -52,7 +52,7 @@ nonisolated struct MeshDeviceTrust: Equatable, Sendable {
             .flatMap { member in
                 guard member.kind == .computer, member.memberID == computer else { return .failure(.wrongComputer) }
                 guard !revokedMembers.contains(member.memberID), !revokedSerials.contains(member.serial) else {
-                    return .failure(.policy("this computer is revoked"))
+                    return .failure(.policy("this machine is revoked"))
                 }
                 return .success(member)
             }

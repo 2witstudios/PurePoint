@@ -1233,7 +1233,7 @@ describe('SidebarView', () => {
 
   it('opens Add Machine from the footer, with no LANP pairing (C47)', () => {
     renderShell();
-    fireEvent.click(screen.getByRole('button', { name: 'Add computer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add machine' }));
     const sheet = screen.getByTestId('add-machine-sheet');
     expect(sheet).toBeVisible();
     expect(screen.queryByRole('radio', { name: 'Phone or tablet' })).toBeNull();

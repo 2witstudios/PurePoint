@@ -21,7 +21,7 @@ export const MESH_DEVICE_JOIN_TEXTS = {
   pendingHeader: 'Waiting to join',
   usedAt: 'Invite used at <time>',
   via: 'via <computer>',
-  pendingNotAdmin: 'An admin approves it in Settings › Devices on their computer.',
+  pendingNotAdmin: 'An admin approves it in Settings › Devices on their machine.',
   approve: 'Approve…',
   approveTitle: 'Add <name> to the mesh?',
   approveCompare:
@@ -31,7 +31,7 @@ export const MESH_DEVICE_JOIN_TEXTS = {
   refuseTitle: 'Refuse <name>?',
   refuseMessage: "<name> won't join the mesh, and the phone is told its request was refused.",
   refuseConfirm: 'Refuse',
-  accessNotOffered: "Phones and tablets can't connect to this computer: <reason>",
+  accessNotOffered: "Phones and tablets can't connect to this machine: <reason>",
   accessDefault: 'the device bridge is missing',
   sessionDirect: 'Connected here since <time> from <address>',
   sessionViaHub: 'Connected here since <time> through the hub',

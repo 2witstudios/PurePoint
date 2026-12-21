@@ -64,7 +64,7 @@
         "text": [
           {
             "id": "this-computer",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -205,7 +205,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -432,7 +432,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -612,7 +612,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -627,7 +627,7 @@
           {
             "id": "m-studio",
             "state": "Removed from the mesh",
-            "problem": "studio no longer accepts this computer.",
+            "problem": "studio no longer accepts this machine.",
             "details": [],
             "tried": null
           }
@@ -821,7 +821,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -1019,7 +1019,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -1285,7 +1285,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -1405,7 +1405,7 @@
         "text": [
           {
             "id": "this-computer",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -1539,7 +1539,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -1762,7 +1762,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null
@@ -1784,7 +1784,7 @@
           {
             "id": "m-hubless",
             "state": "Can't reach the hub",
-            "problem": "This computer's hub link is down. Direct routes still work.",
+            "problem": "This machine's hub link is down. Direct routes still work.",
             "details": [],
             "tried": null
           },
@@ -1972,7 +1972,7 @@
         "text": [
           {
             "id": "m-this",
-            "state": "This computer",
+            "state": "This machine",
             "problem": null,
             "details": [],
             "tried": null

@@ -41,7 +41,7 @@ describe('MeshDeviceText (C44)', () => {
   });
 
   it('given each state, should say it in a few words', () => {
-    expect(meshRowState(row({ source: 'this', state: 'self' }))).toBe('This computer');
+    expect(meshRowState(row({ source: 'this', state: 'self' }))).toBe('This machine');
     expect(meshRowState(row({ state: null, checking: true }))).toBe('Checking…');
     expect(meshRowState(row({ source: 'ssh', state: null }))).toBeNull();
     expect(meshRowState(row())).toBe('Connected');

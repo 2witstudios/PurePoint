@@ -127,7 +127,7 @@ struct MeshMachinesTests {
         let third = MeshProbe.advance(&track, refused, computerName: "studio")
         #expect(third.kind == .offline)
         #expect(third.title == nil)
-        #expect(third.message == "This computer's daemon has no mesh endpoint for studio yet.")
+        #expect(third.message == "This machine's daemon has no mesh endpoint for studio yet.")
         #expect(track == MeshProbe.Track(previous: .offline))
         // An answer clears it.
         #expect(MeshProbe.advance(&track, .answered(protocolVersion: 14), computerName: "studio").kind == .connected)
@@ -136,7 +136,7 @@ struct MeshMachinesTests {
 
     @Test func givenTheLocalDaemonIsDownShouldSaySoOnTheThirdStrike() {
         let verdict = MeshProbe.verdict(.local(localDaemonRunning: false), computerName: "studio", previous: .connecting, strikes: 2)
-        #expect(verdict.message == "This computer's PurePoint daemon isn't running, so studio can't be reached through the mesh.")
+        #expect(verdict.message == "This machine's PurePoint daemon isn't running, so studio can't be reached through the mesh.")
     }
 
     @Test func givenARetryColumnShouldPaceTheNextProbe() {
@@ -189,7 +189,7 @@ struct MeshMachinesTests {
         #expect(roster.unboundSocketWarnings == [
             "Can't open the mesh endpoint for studio: path too long",
             "Can't open the mesh endpoint for m-z: busy",
-            "Phones and tablets can't connect to this computer: no bridge",
+            "Phones and tablets can't connect to this machine: no bridge",
         ])
         var applied = roster
         applied.policyVersion = 8

@@ -649,7 +649,7 @@ async fn mcp_authenticate(bound: &Bound, server: &str) -> Result<ActionReply, Ch
         .ok_or_else(|| ChatError::ActionFailed("OpenCode did not start the sign-in".into()))?;
     let mut note = format!("Signing in to {server}: {}", attempt.instructions);
     if attempt.mode == OAuthMode::Auto {
-        note.push_str(" The sign-in finishes on this computer's browser.");
+        note.push_str(" The sign-in finishes on this machine's browser.");
     }
     bound
         .session

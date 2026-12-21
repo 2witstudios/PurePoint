@@ -119,16 +119,16 @@ struct PiPointGuardChatView: View {
         #if os(iOS)
         guard !model.demo else { return nil }
         if model.served == nil {
-            return ("No computer open", "desktopcomputer",
-                    "Open a computer in your mesh from Devices to use its Point Guard on this iPad.")
+            return ("No machine open", "desktopcomputer",
+                    "Open a machine in your mesh from Devices to use its Point Guard on this iPad.")
         }
         if model.served == false {
             return ("Point Guard isn't served here", "exclamationmark.triangle",
-                    "This computer's PurePoint doesn't serve Point Guard to devices yet. Update it.")
+                    "This machine's PurePoint doesn't serve Point Guard to devices yet. Update it.")
         }
         if model.pointGuardChatGrant != nil && !model.canReadPointGuardChat {
             return ("Point Guard chat is locked", "lock.fill",
-                    "Change this device’s grants in Devices on a computer in your mesh.")
+                    "Change this device’s grants in Devices on a machine in your mesh.")
         }
         #endif
         return nil

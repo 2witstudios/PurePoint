@@ -392,11 +392,11 @@ export const MESH_ADMIN_TEXTS = {
   grant: 'Grant…',
   grantTitle: 'Grant <name> access',
   grantTarget: 'On',
-  everyComputer: 'Every computer',
+  everyComputer: 'Every machine',
   presets: {
     view: 'View: read everything, change nothing.',
     control: 'Control: View, plus driving agents and terminals.',
-    manage: "Manage: Control, plus the computer's projects, files, git and shells.",
+    manage: "Manage: Control, plus the machine's projects, files, git and shells.",
   },
   revokeGrant: 'Revoke…',
   revokeGrantTitle: 'Revoke <grant> from <name>?',
@@ -404,14 +404,13 @@ export const MESH_ADMIN_TEXTS = {
     '<name> can no longer do these on <target> once the new policy is signed. Its other grants stay.',
   revokeGrantConfirm: 'Revoke',
   draftTitle: 'Allow <op> on <name>?',
-  draftMessage:
-    'This signs a new mesh policy that lets this computer run <op> on <name><projects>.',
+  draftMessage: 'This signs a new mesh policy that lets this machine run <op> on <name><projects>.',
   draftProjects: ' in <projects>',
   draftConfirm: 'Grant',
   remove: 'Remove from Mesh…',
   removeTitle: 'Remove <name> from the mesh?',
   removeMessage:
-    '<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.',
+    '<name> is revoked at once: no machine in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.',
   removeConfirm: 'Remove',
   recoveryTitle: 'Enter the paper key to remove <name>',
   recoveryMessage:

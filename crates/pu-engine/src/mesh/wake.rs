@@ -136,7 +136,7 @@ pub fn send(targets: &[WakeTarget]) -> std::io::Result<usize> {
     if sends.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            "this computer is on none of its networks",
+            "this machine is on none of its networks",
         ));
     }
     let mut sent = 0;

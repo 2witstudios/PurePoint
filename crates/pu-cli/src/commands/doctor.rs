@@ -2,7 +2,7 @@
 //! that make connections drop, and name the exact fix for each. It changes
 //! nothing on either machine.
 //!
-//! Three ssh commands run: `ssh -G` (this computer's effective options; it
+//! Three ssh commands run: `ssh -G` (this machine's effective options; it
 //! never connects), a `BatchMode=yes … true` login that is timed, and one
 //! login that runs [`REMOTE_SCRIPT`] under `/bin/sh` on the machine. The
 //! script prints `key=value` lines; [`evaluate`] turns them into findings and
@@ -313,7 +313,7 @@ fn login_fix(cause: SshFailureCause, ssh_host: &str) -> String {
     match cause {
         SshFailureCause::ServerRefused => "Wait a minute and run this again: a fail2ban or sshguard ban, a `ufw limit` rule or sshd `MaxStartups` refused the login. If it keeps happening, check those on the machine from its console (docs/guide/reliable-machine-connections.md).".to_string(),
         SshFailureCause::Network => format!(
-            "Check that the machine is on and awake, and that `{ssh_host}` resolves to an address this computer can reach. A Tailscale or WireGuard address stays the same on every network."
+            "Check that the machine is on and awake, and that `{ssh_host}` resolves to an address this machine can reach. A Tailscale or WireGuard address stays the same on every network."
         ),
         SshFailureCause::Auth => format!(
             "Make sure `ssh {ssh_host} true` logs in without a prompt: load your key with `ssh-add`, or add its public key to ~/.ssh/authorized_keys on the machine."
@@ -439,7 +439,7 @@ fn machine_findings(machine: &str, facts: &RemoteFacts) -> Vec<Finding> {
     let addr = facts
         .get("client_addr")
         .filter(|a| !a.is_empty())
-        .unwrap_or("<this computer's address>");
+        .unwrap_or("<this machine's address>");
     findings.push(fail2ban(facts, addr));
     findings.push(sshguard(facts, addr));
     if os == "Linux" {
@@ -547,7 +547,7 @@ fn fail2ban(facts: &RemoteFacts, addr: &str) -> Finding {
             CHECK,
             "fail2ban is running: it bans an address after repeated failed or dropped logins, and a reconnect burst can trip it",
             format!(
-                "Add this computer's address ({addr}) to `ignoreip` under `[DEFAULT]` in /etc/fail2ban/jail.local, e.g. `ignoreip = 127.0.0.1/8 ::1 {addr}` (on Tailscale, add 100.64.0.0/10 instead), then run `sudo systemctl restart fail2ban`."
+                "Add this machine's address ({addr}) to `ignoreip` under `[DEFAULT]` in /etc/fail2ban/jail.local, e.g. `ignoreip = 127.0.0.1/8 ::1 {addr}` (on Tailscale, add 100.64.0.0/10 instead), then run `sudo systemctl restart fail2ban`."
             ),
         ),
         Some("inactive") => Finding::ok(CHECK, "not running"),

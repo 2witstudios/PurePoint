@@ -134,7 +134,7 @@ impl Engine {
         Err(Self::inventory_error(
             SOURCE_UNAVAILABLE,
             format!(
-                "commit {commit} is not on this computer and could not be fetched ({why}); \
+                "commit {commit} is not on this machine and could not be fetched ({why}); \
                  push it first. Nothing was created"
             ),
         ))

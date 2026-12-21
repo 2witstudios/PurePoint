@@ -351,7 +351,7 @@ final class MeshDeviceIncomingTests: XCTestCase {
         XCTAssertEqual(MeshDeviceIncoming.parse(#"{"type":"receipt","id":"r1","ok":false,"error":"Not granted","code":"not_granted"}"#),
                        .receipt(id: "r1", result: .failure(MeshDeviceRequestError(message: "Not granted", code: "not_granted"))))
         XCTAssertEqual(MeshDeviceIncoming.parse(#"{"type":"receipt","id":"r1","ok":false}"#),
-                       .receipt(id: "r1", result: .failure(MeshDeviceRequestError(message: "The computer refused this request.", code: nil))))
+                       .receipt(id: "r1", result: .failure(MeshDeviceRequestError(message: "The machine refused this request.", code: nil))))
     }
 
     func testGivenAnythingElseItShouldBeAnEventOrMalformed() {

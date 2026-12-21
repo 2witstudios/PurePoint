@@ -52,7 +52,7 @@ nonisolated struct MachineAddress: Equatable, Sendable {
     /// Returns the refusal, or nil when allowed.
     func machineFlagConflict(_ flag: String) -> String? {
         flag == machine ? nil
-            : "--machine \(flag) and the address \(machine):\(id) name different computers; use one of them"
+            : "--machine \(flag) and the address \(machine):\(id) name different machines; use one of them"
     }
 }
 
@@ -98,7 +98,7 @@ nonisolated enum MachineTarget: Equatable, Sendable {
     /// The one line a mesh-over-SSH tie gets.
     var note: String? {
         guard case let .mesh(memberID, name, true) = self else { return nil }
-        return "note: \(name) is both a mesh computer (\(memberID)) and an SSH machine that is another computer; using the mesh computer"
+        return "note: \(name) is both a mesh machine (\(memberID)) and an SSH machine that is another machine; using the mesh machine"
     }
 }
 
@@ -123,7 +123,7 @@ nonisolated extension MachineAddress {
                 let ids = byName.map(\.id).joined(separator: ", ")
                 return .failure(MachineUnresolved(
                     code: unknownMachine,
-                    message: "\(machine) names more than one computer in the mesh roster; use its member ID (\(ids))"))
+                    message: "\(machine) names more than one machine in the mesh roster; use its member ID (\(ids))"))
             } else {
                 entry = byName.first
             }
@@ -157,14 +157,14 @@ nonisolated extension MachineAddress {
         }
         return .failure(MachineUnresolved(
             code: notEnrolled,
-            message: "SSH machine \(name) was enrolled as \(memberID), which is not in this computer's mesh roster: \(choices)"))
+            message: "SSH machine \(name) was enrolled as \(memberID), which is not in this machine's mesh roster: \(choices)"))
     }
 
     private static func unknownMessage(_ machine: String, _ places: MachinePlaces) -> String {
         func list(_ names: [String]) -> String { names.isEmpty ? "none" : names.joined(separator: ", ") }
         let mesh = places.mesh.map { "the mesh roster (\(list($0.roster.filter { $0.kind == .computer }.map(\.name))))" }
-            ?? "no mesh (this computer is not in one)"
-        return "no computer is called \(quoted(machine)): looked in \(mesh) and the SSH machines (\(list(places.ssh.map(\.name)))); `\(local)` means this computer"
+            ?? "no mesh (this machine is not in one)"
+        return "no machine is called \(quoted(machine)): looked in \(mesh) and the SSH machines (\(list(places.ssh.map(\.name)))); `\(local)` means this machine"
     }
 
     /// `text` in double quotes with `"` and `\` escaped, as the CLI's message prints it.

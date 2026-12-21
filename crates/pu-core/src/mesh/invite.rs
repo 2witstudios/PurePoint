@@ -103,8 +103,8 @@ impl std::fmt::Display for Refusal {
             Self::Expired => f.write_str("the invite has expired: show a new one"),
             Self::RootHash => f.write_str("the invite's root fingerprint is malformed"),
             Self::MeshId => f.write_str("the invite's mesh ID is malformed"),
-            Self::Computer => f.write_str("the invite's computer ID is malformed"),
-            Self::Name => f.write_str("the invite's computer name is not a roster name"),
+            Self::Computer => f.write_str("the invite's machine ID is malformed"),
+            Self::Name => f.write_str("the invite's machine name is not a roster name"),
             Self::Token => f.write_str("the invite's token is malformed"),
             Self::NoRoute => f.write_str("the invite names no address"),
             Self::Endpoint(endpoint) => {

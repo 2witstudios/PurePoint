@@ -1,6 +1,6 @@
 # Run PurePoint on a Linux server
 
-The PurePoint daemon (`pu-engine`) can run on any Linux machine you can reach over SSH: a cloud VM, a home server, a build box. It owns that machine's projects, worktrees and agents, and keeps running when you disconnect. You drive it from another computer with `pu --machine` or the PurePoint app's Machines section (see [Machines over SSH](../product/machines.md)), or with `pu` in an SSH session on the server.
+The PurePoint daemon (`pu-engine`) can run on any Linux machine you can reach over SSH: a cloud VM, a home server, a build box. It owns that machine's projects, worktrees and agents, and keeps running when you disconnect. You drive it from another machine with `pu --machine` or the PurePoint app's Machines section (see [Machines over SSH](../product/machines.md)), or with `pu` in an SSH session on the server.
 
 ## 1. Install
 
@@ -53,7 +53,7 @@ cd ~/src/my-repo && pu init
 
 Each project is registered with the server's daemon, so every client of that daemon sees it.
 
-## 4. Connect from your computer
+## 4. Connect from your machine
 
 On your Mac (or any machine with `pu` and SSH access to the server):
 

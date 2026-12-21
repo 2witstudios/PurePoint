@@ -349,7 +349,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.key), let saved = try? JSONDecoder().decode([QuickLaunch].self, from: data) {
             // A launch still pending at relaunch was never confirmed.
-            launches = saved.map { var launch = $0; if launch.state == "pending" { launch.state = "uncertain"; launch.message = "PurePoint closed before the computer confirmed." }; return launch }
+            launches = saved.map { var launch = $0; if launch.state == "pending" { launch.state = "uncertain"; launch.message = "PurePoint closed before the machine confirmed." }; return launch }
         }
     }
 
@@ -383,7 +383,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
 
     func run(_ launch: QuickLaunch, model: AgentControlModel, open: @escaping (AgentMachine, ControlledAgent) -> Void) {
         guard model.canManage, model.bridgeIdentity == launch.host else {
-            failure = "Managing workspaces needs Full access for this phone, set in Devices on a computer in your mesh."; return
+            failure = "Managing workspaces needs Full access for this phone, set in Devices on a machine in your mesh."; return
         }
         if launch.createsWork, let blocker = blocking(WorkspaceTarget(host: launch.host, machine: launch.machine, machineName: launch.machineName, project: launch.project, projectName: launch.projectName, worktree: launch.worktree)) {
             if blocker.state == "pending" { failure = "\(blocker.title) is still in progress here." } else { presentReview(blocker) }
@@ -455,7 +455,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
 
     /// Refreshes the authoritative workspace; only a complete read of the project lets the person clear the request.
     /// Status and inventory come from the connected bridge, so they only describe a request made through it.
-    static let otherHostMessage = "This request was made through another computer. Open it in Devices to review it."
+    static let otherHostMessage = "This request was made through another machine. Open it in Devices to review it."
 
     func reviewWorkspace(_ launch: QuickLaunch, model: AgentControlModel) async {
         guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
@@ -673,7 +673,7 @@ struct LaunchDialog: View {
                         }.padding(.horizontal, 12).padding(.top, 10)
                     }
                     if !model.canManage {
-                        NoticeBanner(text: "Launching needs Full access for this phone, set in Devices on a computer in your mesh.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
+                        NoticeBanner(text: "Launching needs Full access for this phone, set in Devices on a machine in your mesh.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
                     }
                     if loading && catalog == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                     if let catalog {
@@ -790,7 +790,7 @@ struct LaunchStatusSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(launch.state.capitalized, systemImage: launch.state == "succeeded" ? "checkmark.circle" : "exclamationmark.circle")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(launch.state == "succeeded" ? Theme.online : Theme.warning)
-                        Text(launch.message ?? "The computer hasn't confirmed this yet. Check status and refresh the workspace before starting anything else.").font(.subheadline).textSelection(.enabled)
+                        Text(launch.message ?? "The machine hasn't confirmed this yet. Check status and refresh the workspace before starting anything else.").font(.subheadline).textSelection(.enabled)
                         Text("Operation \(launch.id)").font(Theme.mono).foregroundStyle(Theme.muted).textSelection(.enabled)
                     }.padding(.vertical, 4)
                     Button("Check operation status") { busy = true; Task { await actions.checkStatus(launch, model: model); busy = false } }.disabled(busy || model.bridgeIdentity != launch.host)
@@ -994,9 +994,9 @@ struct HomeView: View {
     }
     @ViewBuilder private var notices: some View {
         if !model.connected {
-            NoticeBanner(text: "Not connected to a computer. Agents below are cached and can't be opened.", systemImage: "wifi.slash").padding(.horizontal, 4).padding(.top, 6)
+            NoticeBanner(text: "Not connected to a machine. Agents below are cached and can't be opened.", systemImage: "wifi.slash").padding(.horizontal, 4).padding(.top, 6)
         } else if !model.served(DeviceFeature.terminals) {
-            NoticeBanner(text: "This computer's PurePoint doesn't serve agents to devices yet. Update it.", systemImage: "arrow.down.circle").padding(.horizontal, 4).padding(.top, 6)
+            NoticeBanner(text: "This machine's PurePoint doesn't serve agents to devices yet. Update it.", systemImage: "arrow.down.circle").padding(.horizontal, 4).padding(.top, 6)
         }
         if model.permission == .off && (!model.connected || model.served(DeviceFeature.terminals)) {
             VStack(spacing: 10) {
@@ -1046,7 +1046,7 @@ struct HomeView: View {
         }.frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(computerKey) }
         .opacity(computer.location.isReachable ? 1 : 0.55)
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-        .accessibilityLabel("\(machine.name), computer")
+        .accessibilityLabel("\(machine.name), machine")
         if !collapsed.contains(computerKey) {
             Group {
                 ForEach(computer.sessions) { agent in agentRow(machine, agent, indent: 50) }

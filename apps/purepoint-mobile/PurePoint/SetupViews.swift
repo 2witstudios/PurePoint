@@ -102,7 +102,7 @@ struct ConnectionView: View {
                         }.tint(Theme.muted).accessibilityIdentifier("devices-add-manual")
                         if let scanError { Text(scanError).foregroundStyle(Theme.danger).textSelection(.enabled) }
                     } header: { Text("Join a mesh") } footer: {
-                        Text("On a computer in your mesh, open Devices in PurePoint and show an invite, or run pu mesh device invite. Scan it here, or copy it and tap Paste invite.")
+                        Text("On a machine in your mesh, open Devices in PurePoint and show an invite, or run pu mesh device invite. Scan it here, or copy it and tap Paste invite.")
                     }.listRowBackground(Theme.surface)
                 }
             }
@@ -143,7 +143,7 @@ struct ConnectionView: View {
         if scanned { afterScanner = target } else { joining = target }
     }
     @MainActor private func pasteFromClipboard() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else { scanError = "The clipboard has no text. Copy the invite on the computer, then tap Paste invite."; return }
+        guard let text = UIPasteboard.general.string, !text.isEmpty else { scanError = "The clipboard has no text. Copy the invite on the machine, then tap Paste invite."; return }
         readPasted(text)
     }
     @MainActor private func openScanner() async {
@@ -174,7 +174,7 @@ private struct InviteScannerView: View {
                         Spacer()
                         Viewfinder().stroke(Theme.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round)).frame(width: 236, height: 236)
                         Spacer()
-                        Text("Point at the mesh invite QR on your computer").font(.subheadline).foregroundStyle(Theme.ink).padding(.bottom, 36)
+                        Text("Point at the mesh invite QR on your machine").font(.subheadline).foregroundStyle(Theme.ink).padding(.bottom, 36)
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
                 .safeAreaInset(edge: .bottom) {

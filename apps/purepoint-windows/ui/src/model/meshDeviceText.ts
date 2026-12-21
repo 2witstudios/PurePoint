@@ -17,7 +17,7 @@ export function meshLabel(name: string, memberId: string): string {
  * refusal names a listed code, else the C31 state. Null for an SSH-only row.
  */
 export function meshRowState(row: MeshComputerRow): string | null {
-  if (row.source === 'this') return 'This computer';
+  if (row.source === 'this') return 'This machine';
   if (row.checking) return 'Checking…';
   if (row.state === null) return null;
   if (row.error !== null) {
@@ -44,7 +44,7 @@ export function meshRowState(row: MeshComputerRow): string | null {
     case 'error':
       return 'Error';
     case 'self':
-      return 'This computer';
+      return 'This machine';
   }
 }
 

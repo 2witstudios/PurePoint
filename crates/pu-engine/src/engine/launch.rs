@@ -139,8 +139,8 @@ impl Engine {
         }
         Some(op_error(
             "INVALID_ARGUMENT",
-            "base_commit is missing: a worktree created for another computer starts at the exact \
-             commit it names (a full commit ID); fetch_base or this computer's branch can't stand \
+            "base_commit is missing: a worktree created for another machine starts at the exact \
+             commit it names (a full commit ID); fetch_base or this machine's branch can't stand \
              in for it"
                 .into(),
         ))
@@ -175,7 +175,7 @@ impl Engine {
         (!registered.iter().any(|known| known == root)).then(|| {
             op_error(
                 PROJECT_NOT_REGISTERED,
-                format!("{root} is not a project registered on this computer"),
+                format!("{root} is not a project registered on this machine"),
             )
         })
     }

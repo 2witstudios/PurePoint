@@ -196,7 +196,7 @@ enum SidebarTree {
             location.hue = hues[location.name.lowercased()] ?? 0
             return location
         }
-        var local = colored(.local(name: localName ?? "This computer"))
+        var local = colored(.local(name: localName ?? "This machine"))
         local.health = localHealth
         let checkouts = projects.map { ProjectCheckout(project: $0, location: local) }
             + machines.flatMap { machine in
@@ -736,7 +736,7 @@ extension SidebarNode {
             row = SidebarRowPresentation(
                 title: location.name, glyph: .computer(hue: location.hue), nameSize: 13,
                 nameIsMedium: !children.isEmpty,
-                tooltip: home?.projectRoot, accessibilityLabel: location.name + ", computer")
+                tooltip: home?.projectRoot, accessibilityLabel: location.name + ", machine")
             row.applyHealth(location)
         case .projectGroup(let group):
             // "No remote" only when a daemon reported the identity; an older one reports none.
@@ -785,7 +785,7 @@ extension SidebarNode {
                 }
             }
             let count = group.checkouts.count
-            if count > 1 { row.accessibilityLabel += ", on \(count) computers" }
+            if count > 1 { row.accessibilityLabel += ", on \(count) machines" }
         case .worktree(let worktree):
             row = SidebarRowPresentation(
                 title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree,
@@ -819,7 +819,7 @@ extension SidebarNode {
         case .addProjectPrompt:
             return SidebarRowPresentation(
                 title: "No projects yet", nameTone: .quiet,
-                tooltip: "Add Project\u{2026} registers a folder on this computer.",
+                tooltip: "Add Project\u{2026} registers a folder on this machine.",
                 accessibilityLabel: "No projects yet. Add Project")
         }
         if !isExpanded, subtreeNeedsAttention {

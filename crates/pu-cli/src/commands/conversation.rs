@@ -560,7 +560,7 @@ pub async fn doctor(socket: &Path, json: bool) -> Result<(), CliError> {
         json,
     )
     .await?;
-    // The lockfile check reads this computer's folders, so it is skipped when
+    // The lockfile check reads this machine's folders, so it is skipped when
     // the daemon is on another machine.
     let found = match &response {
         Response::AgentHealthReport { .. } if !crate::machine_target::is_remote() => {

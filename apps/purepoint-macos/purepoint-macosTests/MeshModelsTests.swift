@@ -124,7 +124,7 @@ final class MachineAddressTests: XCTestCase {
     func testGivenAMeshComputerThatShadowsAnSSHMachineShouldSaySoOnce() {
         let target = try? MachineAddress.resolve("studio", in: mesh).get()
         XCTAssertEqual(target?.note,
-                       "note: studio is both a mesh computer (m-studio) and an SSH machine that is another computer; using the mesh computer")
+                       "note: studio is both a mesh machine (m-studio) and an SSH machine that is another machine; using the mesh machine")
         XCTAssertNil(MachineTarget.local.note)
         XCTAssertNil(MachineTarget.ssh(name: "studio").note)
     }
@@ -132,12 +132,12 @@ final class MachineAddressTests: XCTestCase {
     func testGivenAnUnknownNameShouldNameEveryPlaceItLooked() {
         guard case let .failure(unresolved) = MachineAddress.resolve("nowhere", in: mesh) else { return XCTFail("resolved") }
         XCTAssertEqual(unresolved.message,
-                       "no computer is called \"nowhere\": looked in the mesh roster (laptop, studio) and the SSH machines (studio); `local` means this computer")
+                       "no machine is called \"nowhere\": looked in the mesh roster (laptop, studio) and the SSH machines (studio); `local` means this machine")
     }
 
     func testGivenAMachineFlagThatDisagreesShouldNameBoth() {
         XCTAssertEqual(MachineAddress.parse("mini:ag-x")?.machineFlagConflict("studio"),
-                       "--machine studio and the address mini:ag-x name different computers; use one of them")
+                       "--machine studio and the address mini:ag-x name different machines; use one of them")
     }
 
     func testGivenNonASCIIIDCharactersShouldNotBeAnAddress() {

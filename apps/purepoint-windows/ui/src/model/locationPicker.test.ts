@@ -219,7 +219,7 @@ describe('the ProjectLocations report (MESH-PLACE)', () => {
     expect(applied.map((option) => [option.name, option.reason])).toEqual([
       ['Windows', null],
       ['attic', "Can't reach attic"],
-      ['lab', "This computer isn't allowed to start agents on lab"],
+      ['lab', "This machine isn't allowed to start agents on lab"],
       ['mac', null],
       ['studio', null],
     ]);

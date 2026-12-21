@@ -540,7 +540,7 @@ test("a headless bridge (no Point Guard) says so to a device granted chat, and o
     assert.ok(!(await next()).features.includes("point_guard"));
     const reply = await request("sync");
     assert.equal(reply.ok, false);
-    assert.match(reply.error, /isn't running on this computer/);
+    assert.match(reply.error, /isn't running on this machine/);
     ws.close();
   } finally {
     await b.close();

@@ -551,7 +551,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     ) async throws -> JSONValue {
         #if os(iOS)
         // The session's channel numbers its own requests and answers them by receipt.
-        guard let request else { throw PiChatError("Open a computer in your mesh before sending.") }
+        guard let request else { throw PiChatError("Open a machine in your mesh before sending.") }
         if let expectedWriteScope { try checkWriteScope(expectedWriteScope) }
         return try await request(op, fields)
         #else
@@ -809,7 +809,7 @@ extension PiChatModel: DeviceSessionClient {
         clientId = link.memberID; request = link.request
         served = link.features.contains(DeviceFeature.pointGuard)
         guard served == true else {
-            connectionStatus = "This computer's PurePoint doesn't serve Point Guard to devices yet"; return
+            connectionStatus = "This machine's PurePoint doesn't serve Point Guard to devices yet"; return
         }
         connectionStatus = "Connecting to Point Guard…"
         let current = generation

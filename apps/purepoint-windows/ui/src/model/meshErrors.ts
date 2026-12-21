@@ -64,10 +64,10 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
   {
     code: 'REVOKED',
     title: 'Removed from the mesh',
-    message: '<name> no longer accepts this computer.',
+    message: '<name> no longer accepts this machine.',
     offline: true,
     retry: 'none',
-    action: { kind: 'ask_admin', label: 'Ask an admin to re-add this computer' },
+    action: { kind: 'ask_admin', label: 'Ask an admin to re-add this machine' },
   },
   {
     code: 'PEER_UNREACHABLE',
@@ -80,7 +80,7 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
   {
     code: 'PEER_IDENTITY',
     title: '<name> answered with the wrong identity',
-    message: 'The computer that answered is not <name>.',
+    message: 'The machine that answered is not <name>.',
     offline: true,
     retry: 'policy_apply',
     action: null,
@@ -89,7 +89,7 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
   {
     code: 'PEER_VERSION',
     title: '<name> runs an older PurePoint',
-    message: '<name> needs a newer PurePoint to work with this computer.',
+    message: '<name> needs a newer PurePoint to work with this machine.',
     offline: true,
     retry: 'none',
     action: null,
@@ -110,14 +110,14 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     retry: 'none',
     action: { kind: 'ask_admin', label: 'Ask an admin to renew it' },
     messageWhose: {
-      self: "This computer's mesh certificate has expired.",
+      self: "This machine's mesh certificate has expired.",
       peer: "<name>'s mesh certificate has expired.",
     },
   },
   {
     code: 'NOT_IN_MESH',
     title: 'Not in a mesh',
-    message: 'This computer left the mesh.',
+    message: 'This machine left the mesh.',
     offline: true,
     retry: 'none',
     action: null,
@@ -126,7 +126,7 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
   {
     code: 'HUB_UNREACHABLE',
     title: "Can't reach the hub",
-    message: "This computer's hub link is down. Direct routes still work.",
+    message: "This machine's hub link is down. Direct routes still work.",
     offline: false,
     retry: 'reconnect',
     action: null,
@@ -181,7 +181,7 @@ export function presentMeshError(
 ): MeshErrorPresentation | null {
   const row = meshErrorRow(code);
   if (row === undefined) return null;
-  const name = present(computerName) ?? present(detail?.member_id) ?? 'the other computer';
+  const name = present(computerName) ?? present(detail?.member_id) ?? 'the other machine';
   const op = present(detail?.op) ?? 'This action';
   const fill = (text: string) => text.replaceAll('<name>', name).replaceAll('<op>', op);
   let action = row.action;

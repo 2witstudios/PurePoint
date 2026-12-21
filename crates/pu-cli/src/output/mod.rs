@@ -82,7 +82,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
-    // A remote call (C30): the computer once, then its IDs as addresses.
+    // A remote call (C30): the machine once, then its IDs as addresses.
     static HEADER: std::sync::Once = std::sync::Once::new();
     if let Some(header) = crate::address::header() {
         HEADER.call_once(|| println!("{header}"));

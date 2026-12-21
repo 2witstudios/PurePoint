@@ -59,7 +59,7 @@ struct MeshJoinView: View {
 
     @ViewBuilder private func confirm(_ invite: MeshInvite) -> some View {
         Section {
-            LabeledContent("Computer", value: invite.name)
+            LabeledContent("Machine", value: invite.name)
             LabeledContent("Mesh", value: String(invite.meshID.prefix(12)))
                 .font(.system(.body, design: .monospaced))
         }
@@ -180,7 +180,7 @@ struct MeshMembershipSections: View {
                 }
             }
             if membership.computers.isEmpty {
-                Text("No computers yet.").foregroundStyle(.secondary)
+                Text("No machines yet.").foregroundStyle(.secondary)
             }
         } header: {
             Text(membership.meshName.map { "Mesh · \($0)" } ?? "Mesh")

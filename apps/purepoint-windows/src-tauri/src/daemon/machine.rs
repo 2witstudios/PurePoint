@@ -660,7 +660,7 @@ pub async fn machine_start_daemon(
         MachineLink::Ssh(connector) => Ok(start_daemon(&connector).await.err()),
         // MACH-003: a virtual socket never starts a daemon, and the app never offers to.
         MachineLink::Mesh(_) => Ok(Some(
-            "A mesh computer's daemon is started on that computer, not from here.".into(),
+            "A mesh machine's daemon is started on that machine, not from here.".into(),
         )),
     }
 }

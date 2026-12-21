@@ -50,7 +50,7 @@ enum PhoneConversationRules {
             let updates = try data.decode(Updates.self)
             return .updates(agentId: updates.agent_id, revision: updates.revision, events: updates.events)
         default:
-            throw AgentControlFailure(message: "The computer sent an unexpected conversation reply.")
+            throw AgentControlFailure(message: "The machine sent an unexpected conversation reply.")
         }
     }
 
@@ -337,7 +337,7 @@ final class PhoneConversation: AgentConversationControls {
             fields["expected_session_id"] = expectedSessionId
             let reply = try await relay("conversation_send", fields)
             guard reply["type"].text == "conversation_sent", reply["agent_id"].text == scope.agent else {
-                throw AgentControlFailure(message: "The computer sent an unexpected conversation reply.")
+                throw AgentControlFailure(message: "The machine sent an unexpected conversation reply.")
             }
             actionFailure = nil
             lastSteeringReceipt = nil
@@ -514,7 +514,7 @@ final class PhoneConversation: AgentConversationControls {
     }
 
     private var unexpectedSteeringReply: AgentControlFailure {
-        AgentControlFailure(message: "The computer sent an unexpected steering receipt.")
+        AgentControlFailure(message: "The machine sent an unexpected steering receipt.")
     }
 
     private func steeringReceipt(_ reply: JSONValue) throws -> ConversationDelivery {

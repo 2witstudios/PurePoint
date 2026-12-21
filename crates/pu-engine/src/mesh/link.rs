@@ -213,7 +213,7 @@ impl LinkState {
             }),
             None => Err(PeerError::new(
                 HUB_UNREACHABLE,
-                "this computer has no link to the hub",
+                "this machine has no link to the hub",
             )),
         }
     }

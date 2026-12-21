@@ -73,7 +73,7 @@ describe('ShellBanners Grant… on a refusal (ruling 17)', () => {
     expect(screen.queryByRole('status')).toBeNull();
     const asked = screen.getByRole('alertdialog', { name: 'Allow input on Studio?' });
     expect(asked).toHaveTextContent(
-      'This signs a new mesh policy that lets this computer run input on Studio in p-aaaaaaaaaaaaaaaa.',
+      'This signs a new mesh policy that lets this machine run input on Studio in p-aaaaaaaaaaaaaaaa.',
     );
     expect(adminRequests).not.toHaveBeenCalled();
     fireEvent.click(within(asked).getByRole('button', { name: 'Grant' }));

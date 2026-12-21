@@ -174,7 +174,7 @@ impl Engine {
         let Some(engine) = self.mesh_self.get().and_then(std::sync::Weak::upgrade) else {
             return error(
                 crate::engine_state::codes::NOT_IN_MESH,
-                "this computer is not in a mesh",
+                "this machine is not in a mesh",
             );
         };
         let asked = tokio::time::timeout(CALL_DEADLINE, async {
@@ -259,7 +259,7 @@ impl Engine {
                 None,
                 error(
                     NOT_ON_LAN,
-                    format!("no online computer is on {member_id}'s network: wake it from one that is, with `--via`"),
+                    format!("no online machine is on {member_id}'s network: wake it from one that is, with `--via`"),
                 ),
             );
         }
@@ -318,7 +318,7 @@ impl Engine {
         let Some(policy) = self.mesh_policy() else {
             return error(
                 crate::engine_state::codes::NOT_IN_MESH,
-                "this computer is not in a mesh",
+                "this machine is not in a mesh",
             );
         };
         let Some(entry) = policy.member(member) else {
@@ -333,7 +333,7 @@ impl Engine {
         let Some(published) = self.mesh_wake.get(&entry.id) else {
             return error(
                 NO_WAKE_ADDRESS,
-                format!("this computer has no wake address recorded for {member}"),
+                format!("this machine has no wake address recorded for {member}"),
             );
         };
         let targets = published.targets;
@@ -345,7 +345,7 @@ impl Engine {
             }
             Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => error(
                 NOT_ON_LAN,
-                format!("this computer is not on {member}'s network"),
+                format!("this machine is not on {member}'s network"),
             ),
             Ok(Err(e)) => error(WAKE_FAILED, e.to_string()),
             Err(e) => error(WAKE_FAILED, e.to_string()),

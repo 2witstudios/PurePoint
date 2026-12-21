@@ -79,8 +79,8 @@ describe('Machines', () => {
   });
 
   it('given Add Machine, should save it untrusted, then show it healthy once trusted SSH is on', async () => {
-    // The footer's Add computer opens the SSH form (LANP pairing is gone, C47).
-    await $('button[aria-label="Add computer"]').click();
+    // The footer's Add machine opens the SSH form (LANP pairing is gone, C47).
+    await $('button[aria-label="Add machine"]').click();
     const sheet = $('[data-testid="add-machine-sheet"]');
     await expect(sheet).toBeDisplayed();
     await sheet.$('input[placeholder="studio"]').setValue('local');

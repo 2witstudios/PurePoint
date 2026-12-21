@@ -244,7 +244,7 @@ impl Engine {
             }
         }
         Err(Box::new(mesh_error(MeshError::Policy(format!(
-            "the hub holds a newer policy ({hub}) than this computer ({}): \
+            "the hub holds a newer policy ({hub}) than this machine ({}): \
              wait for it to arrive, then try again",
             self.mesh_policy_rank()
         )))))
@@ -401,7 +401,7 @@ impl Engine {
             .ok_or_else(|| {
                 Box::new(Response::Error {
                     code: crate::engine_state::codes::NOT_IN_MESH.into(),
-                    message: "this computer is not in a mesh".into(),
+                    message: "this machine is not in a mesh".into(),
                     detail: None,
                 })
             })?;
@@ -714,7 +714,7 @@ impl Engine {
             _ => {
                 return Response::error(
                     crate::engine_state::codes::NOT_IN_MESH,
-                    "this computer is not in a mesh",
+                    "this machine is not in a mesh",
                 );
             }
         };
@@ -1029,7 +1029,7 @@ impl Engine {
         let not_in_mesh = || {
             Box::new(Response::Error {
                 code: crate::engine_state::codes::NOT_IN_MESH.into(),
-                message: "this computer is not in a mesh".into(),
+                message: "this machine is not in a mesh".into(),
                 detail: None,
             })
         };
@@ -1077,7 +1077,7 @@ impl Engine {
             .ok_or_else(|| {
                 Box::new(Response::Error {
                     code: crate::engine_state::codes::NOT_IN_MESH.into(),
-                    message: "this computer is not in a mesh".into(),
+                    message: "this machine is not in a mesh".into(),
                     detail: None,
                 })
             })?;
@@ -1102,7 +1102,7 @@ impl Engine {
         if !listed(&policy, cert) {
             return Err(Box::new(Response::Error {
                 code: crate::engine_state::codes::PEER_IDENTITY.into(),
-                message: format!("{} is not in this computer's roster", cert.member_id),
+                message: format!("{} is not in this machine's roster", cert.member_id),
                 detail: None,
             }));
         }
@@ -1337,7 +1337,7 @@ impl Engine {
             super::fs_ops::PeerPlacement::Elsewhere => (
                 crate::principal::operation_name(&home_op),
                 true,
-                "a project outside the folders of this computer's projects needs the \
+                "a project outside the folders of this machine's projects needs the \
                  machine_home grant",
             ),
             super::fs_ops::PeerPlacement::Never => (
@@ -1604,7 +1604,7 @@ impl Engine {
                 } else {
                     return Err(Box::new(Response::Error {
                         code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
-                        message: format!("this computer has no link to the hub {hub}"),
+                        message: format!("this machine has no link to the hub {hub}"),
                         detail: None,
                     }));
                 };
@@ -1636,7 +1636,7 @@ impl Engine {
                         return Err(Box::new(Response::Error {
                             code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
                             message: format!(
-                                "the new hub policy (version {}) is signed and applied here, but this computer has no link to the hub {} to hand it on; push it with `pu mesh policy push`",
+                                "the new hub policy (version {}) is signed and applied here, but this machine has no link to the hub {} to hand it on; push it with `pu mesh policy push`",
                                 policy_version_of(&envelope),
                                 old_hub.as_deref().unwrap_or("-")
                             ),
@@ -1797,7 +1797,7 @@ impl Engine {
                 };
                 let envelope = envelope.ok_or_else(|| {
                     Box::new(mesh_error(MeshError::Policy(
-                        "this computer has no mesh policy".into(),
+                        "this machine has no mesh policy".into(),
                     )))
                 })?;
                 policy_result(envelope, Vec::new())?

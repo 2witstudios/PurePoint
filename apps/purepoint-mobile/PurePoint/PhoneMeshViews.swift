@@ -24,7 +24,7 @@ struct MeshConnectionNotice: View {
 enum MeshSessionCopy {
     @MainActor static func status(_ connection: MeshDeviceConnection) -> String {
         switch connection.status {
-        case .idle: connection.computer == nil ? "Open a computer in Devices" : "Not connected"
+        case .idle: connection.computer == nil ? "Open a machine in Devices" : "Not connected"
         case .connecting: "Connecting over the mesh…"
         case .connected: connection.route.map { "Connected via \($0)" } ?? "Connected"
         case let .failed(message): message

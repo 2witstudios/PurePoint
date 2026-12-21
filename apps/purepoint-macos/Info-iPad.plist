@@ -23,9 +23,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan a mesh invite QR code on your computer to join without typing.</string>
+	<string>Scan a mesh invite QR code on your machine to join without typing.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connect to PurePoint on your computer over your Wi-Fi or Tailscale network.</string>
+	<string>Connect to PurePoint on your machine over your Wi-Fi or Tailscale network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

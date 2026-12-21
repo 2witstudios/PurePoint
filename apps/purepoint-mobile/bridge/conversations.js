@@ -441,7 +441,7 @@ export async function relayConversation(r, { daemons, signal, check }) {
   ) {
     throw Object.assign(
       new Error(
-        `Conversation protocol incompatible. Update the phone or computer (expected ${conversationProtocolVersion}, received ${health.protocol_version ?? "unknown"}).`,
+        `Conversation protocol incompatible. Update the phone or machine (expected ${conversationProtocolVersion}, received ${health.protocol_version ?? "unknown"}).`,
       ),
       { daemonCode: "PROTOCOL_MISMATCH" },
     );

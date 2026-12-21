@@ -107,8 +107,8 @@ struct SidebarFooter: View {
                 .frame(maxWidth: iconOnly ? .infinity : nil)
         }
         .buttonStyle(SidebarButtonStyle(navigation: false))
-        .help("Add computer…")
-        .accessibilityLabel("Add computer")
+        .help("Add machine…")
+        .accessibilityLabel("Add machine")
         #endif
     }
 

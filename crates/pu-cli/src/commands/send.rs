@@ -158,7 +158,7 @@ pub async fn run(
 /// A chat submission whose outcome is unknown (the connection or session
 /// dropped after it was sent): say how to reconcile it, never retry it (a
 /// retry with a new ID could deliver twice). The agent is printed as its
-/// address on another computer, so the hint works as printed (ruling 12.3).
+/// address on another machine, so the hint works as printed (ruling 12.3).
 fn reconciliation_error(agent_id: &str, request_id: &str, json: bool, error: &str) -> CliError {
     let agent = crate::address::label(agent_id);
     if json {
@@ -192,8 +192,8 @@ fn submit_request(
 }
 
 /// The agent a submission names as its sender: this agent (`PU_AGENT_ID`),
-/// but not to another computer, which drops it anyway and names the
-/// sender as this computer from the session certificate (P3 rulings 11 and
+/// but not to another machine, which drops it anyway and names the
+/// sender as this machine from the session certificate (P3 rulings 11 and
 /// 12.1).
 fn sender_agent_id(own: Option<String>, remote: bool) -> Option<String> {
     own.filter(|id| !id.is_empty() && !remote)
@@ -262,7 +262,7 @@ fn print_sent(agent_id: &str, json: bool) {
     }
 }
 
-/// `pu send <machine>:<agent>` to a mesh computer (C29, ruling 7): one
+/// `pu send <machine>:<agent>` to a mesh machine (C29, ruling 7): one
 /// read for the agent's mode, then exactly one write chosen from it. It
 /// never probes with a write, so a grant for `input` alone reaches a
 /// terminal agent, and a refusal ends the command with its code.
@@ -365,7 +365,7 @@ async fn mode_unknown(socket: &Path, agent_id: &str) -> Response {
         Response::Error {
             code: "PEER_VERSION".into(),
             message: format!(
-                "that computer's daemon is older and does not say whether {agent_id} is a chat or a terminal; update PurePoint there"
+                "that machine's daemon is older and does not say whether {agent_id} is a chat or a terminal; update PurePoint there"
             ),
             detail: None,
         }
@@ -373,7 +373,7 @@ async fn mode_unknown(socket: &Path, agent_id: &str) -> Response {
         Response::Error {
             code: "AGENT_MODE_UNKNOWN".into(),
             message: format!(
-                "that computer could not say whether {agent_id} is a chat or a terminal, so nothing was sent"
+                "that machine could not say whether {agent_id} is a chat or a terminal, so nothing was sent"
             ),
             detail: None,
         }

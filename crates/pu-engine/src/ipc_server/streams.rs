@@ -1140,7 +1140,7 @@ pub(super) async fn handle_mesh_relay(
     if engine.mesh_identity().is_err() {
         let refused = Response::error(
             crate::engine_state::codes::NOT_IN_MESH,
-            "this computer is not in a mesh",
+            "this machine is not in a mesh",
         );
         let _ = write_response(writer, &refused).await;
         return;

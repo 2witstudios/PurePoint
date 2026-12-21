@@ -35,7 +35,7 @@ export function senderLabel(
   switch (sender?.source) {
     case 'mesh_peer': {
       const machine = sender.machine;
-      if (machine === undefined || machine === '') return 'from another computer';
+      if (machine === undefined || machine === '') return 'from another machine';
       const name = meshMemberNames?.get(machine);
       return `from ${name === undefined || name === '' ? machine : name}`;
     }

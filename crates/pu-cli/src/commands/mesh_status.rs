@@ -1,16 +1,16 @@
-//! `pu status --mesh` (C31, MESH-ADDR, Rev 2.6): every computer in the
+//! `pu status --mesh` (C31, MESH-ADDR, Rev 2.6): every machine in the
 //! mesh roster at once, this one first.
 //!
-//! - The roster is the list, not discovery: a computer that can't be
+//! - The roster is the list, not discovery: a machine that can't be
 //!   reached is still a row.
-//! - Each other computer gets `Health` and `Inventory { agents }` through
+//! - Each other machine gets `Health` and `Inventory { agents }` through
 //!   the local daemon (two `MeshPeerCall`s, which share its one session to
-//!   that computer). At most [`DIALS`] computers are called at once.
-//! - Each computer has its own deadline (3 s, `--timeout` 1–30). A
-//!   computer past it is `timeout` and its calls are dropped, which closes
+//!   that machine). At most [`DIALS`] machines are called at once.
+//! - Each machine has its own deadline (3 s, `--timeout` 1–30). A
+//!   machine past it is `timeout` and its calls are dropped, which closes
 //!   their channels and cancels them there; it never delays the others.
-//! - This computer is read locally, never through the edge.
-//! - Remote states are data: the exit status is 0 when this computer
+//! - This machine is read locally, never through the edge.
+//! - Remote states are data: the exit status is 0 when this machine
 //!   answered.
 
 use std::path::Path;
@@ -26,14 +26,14 @@ use crate::client;
 use crate::daemon_ctrl;
 use crate::error::CliError;
 
-/// Computers called at once (ruling 4).
+/// Machines called at once (ruling 4).
 pub const DIALS: usize = 8;
-/// Per-computer deadline (ruling 4).
+/// Per-machine deadline (ruling 4).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub use pu_core::mesh::reach::State;
 
-/// One computer's row.
+/// One machine's row.
 #[derive(Debug, Clone)]
 pub struct Row {
     pub member_id: String,
@@ -44,7 +44,7 @@ pub struct Row {
     pub agents: Option<Response>,
     pub error: Option<(String, String)>,
     pub ms: u128,
-    /// How this computer's session to it runs: `direct` or `hub` (C38).
+    /// How this machine's session to it runs: `direct` or `hub` (C38).
     pub route: Option<String>,
 }
 
@@ -81,9 +81,9 @@ fn requests() -> (Request, Request) {
     )
 }
 
-/// Fill `row` from a computer's two answers. A refusal or failure of
+/// Fill `row` from a machine's two answers. A refusal or failure of
 /// either sets the state, but a good health answer is kept, so the row
-/// still shows the computer's protocol (review nit).
+/// still shows the machine's protocol (review nit).
 fn settle(
     mut row: Row,
     health: Result<Response, CliError>,
@@ -115,7 +115,7 @@ fn settle(
     row
 }
 
-/// A row for a computer that got no answer in time.
+/// A row for a machine that got no answer in time.
 fn timed_out(entry: &RosterEntry, deadline: Duration, ms: u128) -> Row {
     let mut row = Row::new(entry, false);
     row.state = State::Timeout;
@@ -127,7 +127,7 @@ fn timed_out(entry: &RosterEntry, deadline: Duration, ms: u128) -> Row {
     row
 }
 
-/// Call one other computer, answering by `until`. `call` is the transport
+/// Call one other machine, answering by `until`. `call` is the transport
 /// (the local daemon's relay in use; a stand-in in tests).
 async fn call_one<F, Fut>(
     entry: RosterEntry,
@@ -157,10 +157,10 @@ where
     row
 }
 
-/// Every other roster computer, called in parallel, [`DIALS`] at a time, in
+/// Every other roster machine, called in parallel, [`DIALS`] at a time, in
 /// roster order, all within one overall `deadline` (ruling 12.6): a
-/// computer still waiting for a slot when it passes is `timeout`, so the
-/// wall time doesn't grow with the number of computers. The roster is the
+/// machine still waiting for a slot when it passes is `timeout`, so the
+/// wall time doesn't grow with the number of machines. The roster is the
 /// list: a call that fails outright is an `error` row, never a missing one.
 pub async fn fan_out<F, Fut>(others: Vec<RosterEntry>, deadline: Duration, call: F) -> Vec<Row>
 where
@@ -225,7 +225,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         .unwrap_or_else(|| RosterEntry {
             id: mesh.member_id.clone(),
             kind: MemberKind::Computer,
-            name: "this computer".into(),
+            name: "this machine".into(),
             cert_serial: String::new(),
             admin: mesh.admin,
             cert_not_after: None,
@@ -244,7 +244,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
     });
     let (local, remote) = tokio::join!(local, remote);
     let mut rows: Vec<Row> = std::iter::once(local).chain(remote).collect();
-    // The route of this computer's session to each (C38), and the
+    // The route of this machine's session to each (C38), and the
     // virtual sockets this daemon could not bind (C41).
     let mut unbound = Vec::new();
     let mut devices = None;
@@ -299,7 +299,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         }) = &devices
         {
             println!(
-                "Phones and tablets can't connect to this computer: {}",
+                "Phones and tablets can't connect to this machine: {}",
                 reason.as_deref().unwrap_or("the device bridge is missing")
             );
         }
@@ -307,7 +307,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
     match rows.first() {
         Some(row) if row.state == State::SelfLocal => Ok(()),
         Some(row) => Err(CliError::Other(format!(
-            "this computer did not answer: {}",
+            "this machine did not answer: {}",
             row.error
                 .as_ref()
                 .map_or("", |(_, message)| message.as_str())
@@ -328,12 +328,12 @@ async fn local_row(socket: &Path, me: &RosterEntry) -> Row {
     row
 }
 
-/// Not in a mesh: say so, then show this computer alone (exit 0).
+/// Not in a mesh: say so, then show this machine alone (exit 0).
 async fn not_in_mesh(socket: &Path, json: bool) -> Result<(), CliError> {
     let me = RosterEntry {
         id: String::new(),
         kind: MemberKind::Computer,
-        name: "this computer".into(),
+        name: "this machine".into(),
         cert_serial: String::new(),
         admin: false,
         cert_not_after: None,
@@ -342,13 +342,13 @@ async fn not_in_mesh(socket: &Path, json: bool) -> Result<(), CliError> {
     if json {
         let value = json!({
             "mesh_id": null,
-            "error": {"code": "NOT_IN_MESH", "message": "this computer is not in a mesh"},
+            "error": {"code": "NOT_IN_MESH", "message": "this machine is not in a mesh"},
             "computers": [row_json(&row)],
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         println!(
-            "NOT_IN_MESH: this computer is not in a mesh (see `pu mesh create` or `pu mesh join`)"
+            "NOT_IN_MESH: this machine is not in a mesh (see `pu mesh create` or `pu mesh join`)"
         );
         print!("{}", table("", &[row]));
     }
@@ -399,7 +399,7 @@ pub fn row_json(row: &Row) -> Value {
     value
 }
 
-/// The text table, then each computer's agents as addresses (C30).
+/// The text table, then each machine's agents as addresses (C30).
 pub fn table(mesh_name: &str, rows: &[Row]) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -415,7 +415,7 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
     let _ = writeln!(
         out,
         "{:<width$}  {:<12} {:>6}  {:>8}  MEMBER",
-        "COMPUTER", "STATE", "AGENTS", "PROTOCOL"
+        "MACHINE", "STATE", "AGENTS", "PROTOCOL"
     );
     for row in rows {
         let agents = if row.agents.is_some() {
@@ -449,7 +449,7 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
     for row in rows.iter().filter(|row| !agents_of(row).is_empty()) {
         let _ = writeln!(out, "\n{}", row.name);
         for agent in agents_of(row) {
-            // This computer's agents are plain IDs; others' are addresses.
+            // This machine's agents are plain IDs; others' are addresses.
             let id = if row.local {
                 agent.id.clone()
             } else {

@@ -693,7 +693,7 @@ async fn rebind_loop(
             ignored_hub_addresses = false;
         } else if !configured.is_empty() && !ignored_hub_addresses {
             tracing::info!(
-                "hubAddresses is set, but the mesh policy doesn't name this computer the hub: ignored"
+                "hubAddresses is set, but the mesh policy doesn't name this machine the hub: ignored"
             );
             ignored_hub_addresses = true;
         }

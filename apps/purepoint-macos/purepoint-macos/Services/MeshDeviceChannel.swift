@@ -33,7 +33,7 @@ nonisolated enum MeshDeviceIncoming: Equatable, Sendable {
             let data = object["data"].flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed]) }
             return .receipt(id: id, result: .success(data ?? Data("null".utf8)))
         }
-        let message = (object["error"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "The computer refused this request."
+        let message = (object["error"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "The machine refused this request."
         return .receipt(id: id, result: .failure(MeshDeviceRequestError(message: message, code: object["code"] as? String)))
     }
 }
@@ -71,13 +71,13 @@ nonisolated enum MeshDeviceIncoming: Equatable, Sendable {
             } catch {
                 reason = Self.describe(error)
             }
-            await self?.finish(reason ?? "The computer closed the session.")
+            await self?.finish(reason ?? "The machine closed the session.")
         }
     }
 
     /// Sends `op` and waits for its receipt; the result is the receipt's `data` as JSON.
     func request(_ op: String, fields: [String: Any] = [:], timeout: Double = 35) async throws -> Data {
-        guard isOpen else { throw MeshDeviceRequestError(message: "The session to this computer has ended.", code: nil) }
+        guard isOpen else { throw MeshDeviceRequestError(message: "The session to this machine has ended.", code: nil) }
         let id = UUID().uuidString
         var record = fields
         record["version"] = 1
@@ -91,7 +91,7 @@ nonisolated enum MeshDeviceIncoming: Equatable, Sendable {
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
                 guard !Task.isCancelled else { return }
                 self?.resolve(id, .failure(MeshDeviceRequestError(
-                    message: "No answer from the computer. The request may or may not have run.", code: nil)))
+                    message: "No answer from the machine. The request may or may not have run.", code: nil)))
             }
             let session = session
             Task { [weak self] in
@@ -113,7 +113,7 @@ nonisolated enum MeshDeviceIncoming: Equatable, Sendable {
         case let .receipt(id, result): resolve(id, result.mapError { $0 as Error })
         case let .event(bytes): onEvent(bytes)
         case .malformed:
-            end("The computer sent something this app can't read. Update PurePoint on both.")
+            end("The machine sent something this app can't read. Update PurePoint on both.")
             session.close()
             return false
         }
@@ -134,7 +134,7 @@ nonisolated enum MeshDeviceIncoming: Equatable, Sendable {
         timeouts = [:]
         for continuation in waiting.values {
             continuation.resume(throwing: MeshDeviceRequestError(
-                message: "The session to this computer ended before it answered. The request may or may not have run.", code: nil))
+                message: "The session to this machine ended before it answered. The request may or may not have run.", code: nil))
         }
         onClose(reason)
     }
@@ -156,19 +156,19 @@ nonisolated enum MeshDeviceCopy {
         switch failure {
         case let .route(route):
             switch route {
-            case .noRoute: "This device knows no address for that computer. Join again from an invite it shows, or set up a hub."
-            case .notOffered: "That computer can't take device sessions right now. On it, `pu mesh status` says why."
-            case let .refusedIdentity(why): "That computer's certificate didn't pass this device's check (\(why))."
-            case .timedOut: "No route to that computer answered. Check that it's on and on the same network or Tailscale."
-            case .notHeld, .wrongProtocol, .failed: "Couldn't reach that computer: \(route.description)."
+            case .noRoute: "This device knows no address for that machine. Join again from an invite it shows, or set up a hub."
+            case .notOffered: "That machine can't take device sessions right now. On it, `pu mesh status` says why."
+            case let .refusedIdentity(why): "That machine's certificate didn't pass this device's check (\(why))."
+            case .timedOut: "No route to that machine answered. Check that it's on and on the same network or Tailscale."
+            case .notHeld, .wrongProtocol, .failed: "Couldn't reach that machine: \(route.description)."
             }
-        case .busy: "That computer is busy. Try again in a moment."
-        case let .refused(status): "That computer refused the session (HTTP \(status)). This device may have been removed from the mesh."
-        case .upgrade, .frames: "That computer answered in a way this app can't read. Update PurePoint on both."
-        case .hello: "That computer's hello didn't match this device or the computer dialled."
+        case .busy: "That machine is busy. Try again in a moment."
+        case let .refused(status): "That machine refused the session (HTTP \(status)). This device may have been removed from the mesh."
+        case .upgrade, .frames: "That machine answered in a way this app can't read. Update PurePoint on both."
+        case .hello: "That machine's hello didn't match this device or the machine dialled."
         case .exporter: "Couldn't prove this device's Secure Enclave key on the session."
-        case .closed: "That computer closed the session. This device may have been removed from the mesh."
-        case .timedOut: "That computer didn't finish opening the session in time."
+        case .closed: "That machine closed the session. This device may have been removed from the mesh."
+        case .timedOut: "That machine didn't finish opening the session in time."
         case let .connection(detail): "The session failed: \(detail)"
         }
     }

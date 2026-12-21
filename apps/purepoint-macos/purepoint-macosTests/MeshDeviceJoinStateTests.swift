@@ -75,7 +75,7 @@ struct MeshDeviceJoinStateTests {
         app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"NOT_IN_MESH","message":"not in a mesh"}"#.utf8) }
         if case .failure = await app.meshDeviceInvite() {} else { Issue.record("expected a failure") }
         app.meshAdminSendForTesting = { _ in nil }
-        #expect(await app.meshDeviceInvite() == .failure("This computer's PurePoint daemon didn't answer."))
+        #expect(await app.meshDeviceInvite() == .failure("This machine's PurePoint daemon didn't answer."))
     }
 
     @Test func givenNewCodeBeforeTheLastAnswerLandsShouldShowOnlyTheLatestInvite() async {
@@ -144,7 +144,7 @@ struct MeshDeviceJoinStateTests {
         #expect(app.meshPendingDevices.isEmpty)
 
         app.meshAdminSendForTesting = { _ in nil }
-        #expect(await app.meshRefuseDevice("d-abcdefgh23456712") == "This computer's PurePoint daemon didn't answer.")
+        #expect(await app.meshRefuseDevice("d-abcdefgh23456712") == "This machine's PurePoint daemon didn't answer.")
     }
 
     @Test func givenAPendingDeviceShouldOfferEveryComputerThenEachComputerStillInTheMesh() {

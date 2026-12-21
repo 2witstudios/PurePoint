@@ -70,7 +70,7 @@ async fn single_project(socket: &Path, json: bool) -> Result<(), CliError> {
         let mut value = status_json(&resp, project.as_ref())?;
         if let Some(object) = value.as_object_mut() {
             identity.add_json_fields(object);
-            // MESH-ROOT: this computer's mesh, when it is in one (an older
+            // MESH-ROOT: this machine's mesh, when it is in one (an older
             // daemon answers PARSE_ERROR and adds nothing).
             if let Some(mesh) = mesh_status(socket).await {
                 object.insert("mesh".into(), mesh);
@@ -445,7 +445,7 @@ fn status_json(
     Ok(value)
 }
 
-/// `{ mesh_id, admin, policy_version, cert_expires_at }`, if this computer is
+/// `{ mesh_id, admin, policy_version, cert_expires_at }`, if this machine is
 /// in a mesh.
 async fn mesh_status(socket: &Path) -> Option<serde_json::Value> {
     let reply = tokio::time::timeout(

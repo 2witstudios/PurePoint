@@ -117,8 +117,8 @@ impl Target {
                 name,
                 shadows_ssh: true,
             } => Some(format!(
-                "note: {name} is both a mesh computer ({member_id}) and an SSH machine that is \
-                 another computer; using the mesh computer"
+                "note: {name} is both a mesh machine ({member_id}) and an SSH machine that is \
+                 another machine; using the mesh machine"
             )),
             _ => None,
         }
@@ -155,7 +155,7 @@ pub fn resolve(machine: &str, places: Places<'_>) -> Result<Target, Unresolved> 
                 return Err(Unresolved {
                     code: UNKNOWN_MACHINE,
                     message: format!(
-                        "{machine} names more than one computer in the mesh roster; use its member ID ({})",
+                        "{machine} names more than one machine in the mesh roster; use its member ID ({})",
                         by_name
                             .iter()
                             .map(|e| e.id.as_str())
@@ -222,7 +222,7 @@ fn ssh_target(machine: &Machine, mesh: Option<MeshView<'_>>) -> Result<Target, U
     Err(Unresolved {
         code: NOT_ENROLLED,
         message: format!(
-            "SSH machine {name} was enrolled as {member_id}, which is not in this computer's mesh roster: {choices}"
+            "SSH machine {name} was enrolled as {member_id}, which is not in this machine's mesh roster: {choices}"
         ),
     })
 }
@@ -246,11 +246,11 @@ fn unknown_message(machine: &str, places: Places<'_>) -> String {
                     .collect()
             )
         ),
-        None => "no mesh (this computer is not in one)".to_string(),
+        None => "no mesh (this machine is not in one)".to_string(),
     };
     let ssh = list(places.ssh.iter().map(|m| m.name.as_str()).collect());
     format!(
-        "no computer is called {machine:?}: looked in {mesh} and the SSH machines ({ssh}); `{LOCAL}` means this computer"
+        "no machine is called {machine:?}: looked in {mesh} and the SSH machines ({ssh}); `{LOCAL}` means this machine"
     )
 }
 
@@ -261,7 +261,7 @@ pub fn check_machine_flag(flag: &str, address: &Address<'_>) -> Result<(), Strin
         Ok(())
     } else {
         Err(format!(
-            "--machine {flag} and the address {}:{} name different computers; use one of them",
+            "--machine {flag} and the address {}:{} name different machines; use one of them",
             address.machine, address.id
         ))
     }

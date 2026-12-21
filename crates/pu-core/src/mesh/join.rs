@@ -102,18 +102,18 @@ pub fn check_member_name(name: &str) -> Result<(), MeshError> {
     }
     if name.trim().eq_ignore_ascii_case(RESERVED_MEMBER_NAME) {
         return Err(MeshError::Request(format!(
-            "the name {name:?} is reserved: `{RESERVED_MEMBER_NAME}:<id>` always means this computer; rename the computer"
+            "the name {name:?} is reserved: `{RESERVED_MEMBER_NAME}:<id>` always means this machine; rename the machine"
         )));
     }
     if name.contains(':') {
         return Err(MeshError::Request(format!(
-            "the name {name:?} contains ':', which separates a machine from an ID in an address; rename the computer"
+            "the name {name:?} contains ':', which separates a machine from an ID in an address; rename the machine"
         )));
     }
     // `<name>:<id>` is one shell word (ruling 12.7).
     if name.chars().any(char::is_whitespace) {
         return Err(MeshError::Request(format!(
-            "the name {name:?} contains a space, so `<name>:<id>` would not be one word; rename the computer (PU_COMPUTER_NAME)"
+            "the name {name:?} contains a space, so `<name>:<id>` would not be one word; rename the machine (PU_COMPUTER_NAME)"
         )));
     }
     Ok(())
@@ -194,7 +194,7 @@ impl SignedJoinRequest {
         let verified = self.verify_key()?;
         if !within_skew(self.request.issued_at, now) {
             return Err(MeshError::Request(
-                "issued more than 10 minutes from this computer's clock".into(),
+                "issued more than 10 minutes from this machine's clock".into(),
             ));
         }
         Ok(verified)

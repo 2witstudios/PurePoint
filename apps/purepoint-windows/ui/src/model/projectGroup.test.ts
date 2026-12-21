@@ -192,7 +192,7 @@ describe('ProjectGroupTests', () => {
     expect(group.children).toEqual([]);
     // Projects are universal: the row names no computer.
     expect(badge(group)).toBeUndefined();
-    expect(sidebarRowPresentation(group, true).accessibilityLabel).toContain('on 2 computers');
+    expect(sidebarRowPresentation(group, true).accessibilityLabel).toContain('on 2 machines');
   });
 
   it('given worktrees on two computers, should mark only those on the other computer', () => {

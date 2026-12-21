@@ -1071,7 +1071,7 @@ async fn given_allow_local_base_with_a_reachable_newer_remote_should_use_the_sho
 // --- PF gate review fixes ---
 
 const NO_CREDENTIALS: &str =
-    "remove the credentials from the URL; this computer's git credential helper is used";
+    "remove the credentials from the URL; this machine's git credential helper is used";
 
 #[tokio::test]
 async fn given_a_url_with_a_password_or_token_publish_should_refuse_it_and_add_nothing() {

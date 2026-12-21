@@ -25,16 +25,16 @@ struct SettingsDevicesView: View {
             HStack {
                 Text("Devices").font(.system(size: 18, weight: .semibold))
                 Spacer()
-                Button("Add computer…") { showAdd = true }
+                Button("Add machine…") { showAdd = true }
                     .accessibilityIdentifier("devices-add")
             }
-            Text("Computers run agents; this iPad controls them. Join your mesh to open a computer, or add any computer over SSH.")
+            Text("Machines run agents; this iPad controls them. Join your mesh to open a machine, or add any machine over SSH.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
                     if catalog.computers.isEmpty {
-                        Text("No SSH computers yet. Choose Add computer to join a mesh or add one over SSH.")
+                        Text("No SSH machines yet. Choose Add machine to join a mesh or add one over SSH.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(Array(catalog.computers.enumerated()), id: \.element.id) { index, entry in
@@ -43,7 +43,7 @@ struct SettingsDevicesView: View {
                     }
                 }
             } label: {
-                Label("Computers", systemImage: "desktopcomputer")
+                Label("Machines", systemImage: "desktopcomputer")
             }
             .groupBoxStyle(SettingsGroupBoxStyle())
 

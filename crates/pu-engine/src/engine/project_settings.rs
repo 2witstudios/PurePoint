@@ -228,7 +228,7 @@ impl Engine {
                 Some(peer.member_id().to_owned())
             }
             Principal::Peer(_) => {
-                return refused("INVALID_ARGUMENT", "asked by a computer only");
+                return refused("INVALID_ARGUMENT", "asked by a machine only");
             }
             _ => None,
         };
@@ -260,17 +260,17 @@ impl Engine {
             Request::MeshProjectSettingsGet | Request::MeshProjectSettingsUpdate { .. }
                 if caller.is_none() =>
             {
-                refused("INVALID_ARGUMENT", "asked by a computer only")
+                refused("INVALID_ARGUMENT", "asked by a machine only")
             }
             Request::MeshProjectSettingsGet => {
                 if !self.is_mesh_hub() {
-                    return refused("MESH", "this computer is not the hub");
+                    return refused("MESH", "this machine is not the hub");
                 }
                 answer(self.project_settings_as_hub())
             }
             Request::MeshProjectSettingsUpdate { change } => {
                 if !self.is_mesh_hub() {
-                    return refused("MESH", "this computer is not the hub");
+                    return refused("MESH", "this machine is not the hub");
                 }
                 self.project_settings_apply(&change)
                     .map_or_else(|message| refused("INVALID_ARGUMENT", message), answer)
