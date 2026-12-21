@@ -11,6 +11,7 @@ import { AttachTap } from '../fixtures/attachTap.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { agentRow, agentRowSelector } from '../fixtures/sidebar.ts';
 import { workspace } from '../fixtures/paths.ts';
+import { quarantined } from '../../src/test/quarantine.ts';
 import { enableTerminalTestHooks } from '../fixtures/terminalTestHooks.ts';
 
 const echoScript = join(workspace.appDir, 'ui', 'e2e', 'fixtures', 'echo-bytes.mjs');
@@ -463,53 +464,60 @@ describe('Terminal throughput', () => {
 
   // Six panes: a workspace's grid holds at most six (2 rows x 3 columns, MAX_PANES), and the
   // terminals now live in the grid (WIN-7.4).
-  it('streams six panes at about 1 MB/s each with no long task over 50 ms', async function () {
-    this.timeout(300_000);
-    const ids: string[] = [];
-    for (let i = 0; i < 6; i++) {
-      ids.push(await fixture.spawnTerminal(`node ${echoScript} flood 1000000 40000000`));
-    }
-    for (const id of ids) await waitForAgentRow(id);
-    await showAgents(fixture, ids);
-    for (const id of ids) await waitForText(id, 'FLOOD READY');
-    // Observe from before the streams start until they have run for a while.
-    await browser.execute(() => {
-      const w = window as unknown as HookWindow;
-      w.__puLongTasks = [];
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) w.__puLongTasks?.push(entry.duration);
-      }).observe({ type: 'longtask' });
-    });
-    await startFlood(ids);
-    const before = new Map(
-      (await browser.execute(() => (window as unknown as HookWindow).__puTerminals.list())).map(
-        (row) => [row.agentId, row.bytesReceived],
-      ),
-    );
-    const seconds = 15;
-    await delay(seconds * 1000);
-    const longTasks = await browser.execute(() => (window as unknown as HookWindow).__puLongTasks);
-    const after = await browser.execute(() =>
-      (window as unknown as HookWindow).__puTerminals.list(),
-    );
-    const rates = ids.map((id) => {
-      const row = after.find((r) => r.agentId === id);
-      return ((row?.bytesReceived ?? 0) - (before.get(id) ?? 0)) / seconds / 1e6;
-    });
-    console.log(
-      `[terminal perf] MB/s per pane: ${rates.map((r) => r.toFixed(2)).join(', ')}; ` +
-        `long tasks: ${JSON.stringify(longTasks)}; renderers: ${after
-          .filter((r) => ids.includes(r.agentId))
-          .map((r) => r.renderer)
-          .join(',')}`,
-    );
-    for (const id of ids) await fixture.pu(['kill', '--agent', id]);
-    expect(longTasks).toEqual([]);
-    // Each program writes 1 MB/s, but ConPTY renders it into frames and the daemon (a debug
-    // build here) moves about 1.5-2 MB/s of PTY output in all, the same with no app attached
-    // (measured with the attach tap alone). The panes must keep up with what arrives.
-    expect(rates.reduce((sum, rate) => sum + rate, 0)).toBeGreaterThan(0.5);
-  });
+  // MESH-ISSUE.78: once on Windows CI all six panes got ~0.03 MB/s (0.16 in all, needs > 0.5)
+  // with no long task, while the 50 MB stream in the same job ran at 1.03 MB/s: runner throughput.
+  (quarantined('MESH-ISSUE.78: six-pane stream starved on a loaded Windows runner') ? it.skip : it)(
+    'streams six panes at about 1 MB/s each with no long task over 50 ms',
+    async function () {
+      this.timeout(300_000);
+      const ids: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        ids.push(await fixture.spawnTerminal(`node ${echoScript} flood 1000000 40000000`));
+      }
+      for (const id of ids) await waitForAgentRow(id);
+      await showAgents(fixture, ids);
+      for (const id of ids) await waitForText(id, 'FLOOD READY');
+      // Observe from before the streams start until they have run for a while.
+      await browser.execute(() => {
+        const w = window as unknown as HookWindow;
+        w.__puLongTasks = [];
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) w.__puLongTasks?.push(entry.duration);
+        }).observe({ type: 'longtask' });
+      });
+      await startFlood(ids);
+      const before = new Map(
+        (await browser.execute(() => (window as unknown as HookWindow).__puTerminals.list())).map(
+          (row) => [row.agentId, row.bytesReceived],
+        ),
+      );
+      const seconds = 15;
+      await delay(seconds * 1000);
+      const longTasks = await browser.execute(
+        () => (window as unknown as HookWindow).__puLongTasks,
+      );
+      const after = await browser.execute(() =>
+        (window as unknown as HookWindow).__puTerminals.list(),
+      );
+      const rates = ids.map((id) => {
+        const row = after.find((r) => r.agentId === id);
+        return ((row?.bytesReceived ?? 0) - (before.get(id) ?? 0)) / seconds / 1e6;
+      });
+      console.log(
+        `[terminal perf] MB/s per pane: ${rates.map((r) => r.toFixed(2)).join(', ')}; ` +
+          `long tasks: ${JSON.stringify(longTasks)}; renderers: ${after
+            .filter((r) => ids.includes(r.agentId))
+            .map((r) => r.renderer)
+            .join(',')}`,
+      );
+      for (const id of ids) await fixture.pu(['kill', '--agent', id]);
+      expect(longTasks).toEqual([]);
+      // Each program writes 1 MB/s, but ConPTY renders it into frames and the daemon (a debug
+      // build here) moves about 1.5-2 MB/s of PTY output in all, the same with no app attached
+      // (measured with the attach tap alone). The panes must keep up with what arrives.
+      expect(rates.reduce((sum, rate) => sum + rate, 0)).toBeGreaterThan(0.5);
+    },
+  );
 
   it('renders a 50 MB stream with the checksum of the bytes the daemon sent', async function () {
     this.timeout(600_000);
