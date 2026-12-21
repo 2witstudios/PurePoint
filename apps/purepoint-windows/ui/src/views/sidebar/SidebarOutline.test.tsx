@@ -108,8 +108,11 @@ function projectNode(project: ProjectSnapshot) {
   return projectRow(project);
 }
 
+/** The outline's rows, without its Machines and Projects headings. */
 function rows(): HTMLElement[] {
-  return screen.queryAllByRole('treeitem');
+  return screen
+    .queryAllByRole('treeitem')
+    .filter((row) => row.getAttribute('data-kind') !== 'section');
 }
 
 function rowFor(key: string): HTMLElement | null {
@@ -894,8 +897,8 @@ describe('SidebarOutlineViewController', () => {
     const project = makeSidebarProject('/tmp/big', 500);
     renderOutline({ projects: [project], expansionStore: store });
 
-    // The project row and the 500 worktrees.
-    expect(tree()).toHaveAttribute('data-row-count', '501');
+    // The Projects heading, the project row and the 500 worktrees.
+    expect(tree()).toHaveAttribute('data-row-count', '502');
     expect(rows().length).toBeLessThan(100);
     expect(rowFor(worktreeKey(project, 'wt-400'))).toBeNull();
 
@@ -915,7 +918,8 @@ describe('SidebarOutlineViewController', () => {
 
     view.update({ selection: sidebarSelection.worktree('wt-300') });
 
-    expect(tree().scrollTop).toBe(302 * SIDEBAR_ROW_HEIGHT - 240);
+    // Below the Projects heading, the project row and worktrees 0–299.
+    expect(tree().scrollTop).toBe(303 * SIDEBAR_ROW_HEIGHT - 240);
   });
 });
 
@@ -1019,6 +1023,53 @@ describe('SidebarOutlineViewController project-first tree', () => {
     expect(sessionRow).toHaveAttribute('aria-level', '2');
     fireEvent.click(within(computer).getByRole('button', { name: 'New Session on Windows' }));
     expect(onShowMachinePalette).toHaveBeenCalledWith('local');
+  });
+
+  it('heads the machines and the projects, even for one machine and no projects', () => {
+    const here = {
+      ...makeMachine('Windows', { state: { kind: 'connected', daemon: { kind: 'running' } } }),
+      id: 'local',
+      isLocal: true,
+    };
+    renderOutline({ projects: [], machines: [here], expansionStore: memoryStore().store });
+    const all = screen.getAllByRole('treeitem');
+    expect(all.map((row) => row.getAttribute('data-kind'))).toEqual([
+      'section',
+      'computer',
+      'section',
+      'addProjectPrompt',
+    ]);
+    const machines = screen.getByTestId('sidebar-section-machines');
+    expect(machines).toHaveTextContent('MACHINES');
+    expect(machines).toHaveAttribute('aria-label', 'Machines');
+    expect(machines).toHaveAttribute('aria-disabled', 'true');
+    expect(machines).not.toHaveAttribute('aria-selected');
+    expect(screen.getByTestId('sidebar-section-projects')).toHaveTextContent('PROJECTS');
+  });
+
+  it('never selects a heading, by click or by arrow key', () => {
+    const onSelectionChanged = vi.fn();
+    const here = {
+      ...makeMachine('Windows', { state: { kind: 'connected', daemon: { kind: 'running' } } }),
+      id: 'local',
+      isLocal: true,
+    };
+    const project = makeSidebarProject('/work/headed', 0);
+    const view = renderOutline({
+      projects: [project],
+      machines: [here],
+      expansionStore: memoryStore().store,
+      onSelectionChanged,
+    });
+    fireEvent.mouseDown(screen.getByTestId('sidebar-section-projects'), { button: 0 });
+    expect(onSelectionChanged).not.toHaveBeenCalled();
+    // Down from nothing selects the computer, stepping over the Machines heading.
+    fireEvent.keyDown(tree(), { key: 'ArrowDown' });
+    expect(onSelectionChanged).toHaveBeenLastCalledWith({ kind: 'environment', id: 'local' });
+    view.update({ selection: { kind: 'environment', id: 'local' } });
+    // Then over the Projects heading to the project.
+    fireEvent.keyDown(tree(), { key: 'ArrowDown' });
+    expect(onSelectionChanged.mock.lastCall?.[0]).toMatchObject({ kind: 'projectGroup' });
   });
 
   it('offers Add Project from the empty state', () => {

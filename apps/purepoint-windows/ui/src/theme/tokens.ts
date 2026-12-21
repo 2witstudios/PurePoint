@@ -196,6 +196,7 @@ export const TOKEN_NAMES = [
   'sidebar-background',
   'sidebar-text',
   'sidebar-secondary-text',
+  'sidebar-section-text',
   'sidebar-icon',
   'sidebar-hover',
   'sidebar-selection',

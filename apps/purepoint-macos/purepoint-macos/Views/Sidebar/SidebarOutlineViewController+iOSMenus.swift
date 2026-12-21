@@ -129,7 +129,8 @@ extension SidebarOutlineViewController {
         guard let deferred = deferredRebuild else { return }
         deferredRebuild = nil
         rebuildNodes(
-            projects: deferred.projects, machines: deferred.machines, order: deferred.order, filter: deferred.filter)
+            projects: deferred.projects, machines: deferred.machines, order: deferred.order, filter: deferred.filter,
+            showsHeadings: deferred.showsHeadings)
     }
 }
 

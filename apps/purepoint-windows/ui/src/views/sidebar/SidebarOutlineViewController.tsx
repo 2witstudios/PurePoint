@@ -357,6 +357,8 @@ function rowTestId(node: SidebarNode, title: string): string {
       return `sidebar-row-project-${title}`;
     case 'computer':
       return `sidebar-row-computer-${title}`;
+    case 'section':
+      return `sidebar-section-${node.section}`;
     default:
       return `sidebar-row-${node.kind}-${title}`;
   }
@@ -590,11 +592,11 @@ export function SidebarOutlineViewController({
   );
   const [tree, setTree] = useState<TreeCache>(() => ({
     renderState,
-    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order, filter),
+    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order, filter, true),
   }));
   let nodes = tree.nodes;
   if (!structurallyEqual(tree.renderState, renderState)) {
-    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order, filter);
+    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order, filter, true);
     setTree({ renderState, nodes });
   }
   // While the location filter hides rows, the tree is not the whole tree: their closed state is
@@ -790,7 +792,7 @@ export function SidebarOutlineViewController({
       // The palette starts at the first reachable checkout; its Location offers the others.
       const primary = groupPrimary(node.group);
       if (primary !== null) callbacks.onShowCommandPalette?.(primary.projectId, null, true);
-    } else {
+    } else if (node.kind !== 'section') {
       callbacks.onShowCommandPalette?.(node.projectId, selectionFor(node), true);
     }
   };
@@ -948,6 +950,7 @@ export function SidebarOutlineViewController({
         }
         aria-level={row.depth + 1}
         aria-selected={isSelectable(node) ? selected : undefined}
+        aria-disabled={cell.isHeading === true ? true : undefined}
         aria-expanded={disclosure ? row.isExpanded : undefined}
         aria-label={cell.accessibilityLabel}
         title={tooltip}

@@ -41,6 +41,10 @@ final class SidebarMacCell: NSTableCellView {
     private var addButton: NSButton?
     private var arc: SidebarMacArcView?
     private var isRowHovered = false
+    /// Rows center their content; a section heading sits its text at the bottom, nearer the
+    /// rows it heads.
+    private var stackCenter: NSLayoutConstraint!
+    private var stackBottom: NSLayoutConstraint!
     var isRowSelected = false { didSet { updateControls() } }
     var onToggle: (() -> Void)?
     var onAdd: (() -> Void)?
@@ -59,10 +63,12 @@ final class SidebarMacCell: NSTableCellView {
         guide.fillColor = .separatorColor
         guide.translatesAutoresizingMaskIntoConstraints = false
         addSubview(guide, positioned: .below, relativeTo: stack)
+        stackCenter = stack.centerYAnchor.constraint(equalTo: centerYAnchor)
+        stackBottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -SidebarRowLayout.headingBottom)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stackCenter,
             guide.widthAnchor.constraint(equalToConstant: 1),
             guide.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -3),
             guide.topAnchor.constraint(equalTo: topAnchor),
@@ -85,6 +91,9 @@ final class SidebarMacCell: NSTableCellView {
         isWorkspace: Bool, compact: Bool = false, showGuide: Bool = false
     ) {
         guide.isHidden = !showGuide
+        stackCenter.isActive = !row.isHeading
+        stackBottom.isActive = row.isHeading
+        setAccessibilityRole(row.isHeading ? .staticText : .cell)
         let oldChevronTransform = chevron?.layer?.affineTransform()
         // The stack retains Add even when it detaches the hidden button.
         if let addButton { stack.removeView(addButton) }
@@ -127,8 +136,18 @@ final class SidebarMacCell: NSTableCellView {
         }
 
         let name = NSTextField(labelWithString: row.title)
-        name.font = .systemFont(ofSize: row.nameSize, weight: row.nameIsMedium ? .medium : .regular)
+        let font = NSFont.systemFont(
+            ofSize: row.nameSize, weight: row.isHeading ? .semibold : row.nameIsMedium ? .medium : .regular)
+        name.font = font
         name.textColor = row.nameTone.color
+        if row.isHeading {
+            name.attributedStringValue = NSAttributedString(
+                string: row.title,
+                attributes: [.font: font, .foregroundColor: row.nameTone.color, .kern: SidebarRowLayout.headingKern])
+            stack.edgeInsets.left = SidebarRowLayout.headingLeading
+        } else {
+            stack.edgeInsets.left = 0
+        }
         name.lineBreakMode = .byTruncatingTail
         name.maximumNumberOfLines = 1
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

@@ -341,7 +341,19 @@ export type SidebarNode =
       readonly projectId: string;
     })
   /** The empty state: no projects yet, with Add Project. */
-  | (NodeBase & { readonly kind: 'addProjectPrompt' });
+  | (NodeBase & { readonly kind: 'addProjectPrompt' })
+  /**
+   * A heading over a run of top-level rows: Machines above the machine rows, Projects above the
+   * projects. Not a row to act on: it cannot be selected, opened or added to.
+   */
+  | (NodeBase & { readonly kind: 'section'; readonly section: SidebarSection });
+
+/** The sidebar's section headings, in the order they appear. */
+export type SidebarSection = 'machines' | 'projects';
+
+export function sidebarSectionTitle(section: SidebarSection): string {
+  return section === 'machines' ? 'Machines' : 'Projects';
+}
 
 export function isExpandable(node: SidebarNode): boolean {
   return node.kind === 'computer' || node.kind === 'projectGroup' || node.kind === 'worktree';

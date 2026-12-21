@@ -15,6 +15,7 @@ extension SidebarTone {
         case .accent: Theme.pointGuardAccent
         case .error: Theme.sidebarError
         case .success: Theme.sidebarSuccess
+        case .faint: Theme.sidebarSectionText
         case .computer(let hue): Theme.computerColor(hue)
         }
     }
@@ -34,6 +35,11 @@ enum SidebarRowLayout {
     static let slotWidth: CGFloat = 16
     static let spacing: CGFloat = 6
     static let indent = slotWidth + spacing
+    /// Section headings: their text lines up with the row glyphs, sits near the rows below
+    /// and is lightly tracked.
+    static let headingLeading: CGFloat = 2
+    static let headingBottom: CGFloat = 4
+    static let headingKern: CGFloat = 0.5
 }
 
 /// A partial ring with a shared phase. Reloaded and newly visible rows join the same

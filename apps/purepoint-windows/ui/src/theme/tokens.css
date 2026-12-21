@@ -83,6 +83,7 @@
   --pp-sidebar-background: #ececec; /* Theme.sidebarBackground */
   --pp-sidebar-text: #1a1a1f; /* Theme.sidebarText */
   --pp-sidebar-secondary-text: #5a5a62; /* Theme.sidebarSecondaryText */
+  --pp-sidebar-section-text: #808088; /* Theme.sidebarSectionText */
   --pp-sidebar-icon: #74747c; /* Theme.sidebarIcon */
   --pp-sidebar-hover: rgba(0, 0, 0, 0.04); /* Theme.sidebarHover */
   --pp-sidebar-selection: rgba(0, 0, 0, 0.085); /* Theme.sidebarSelection */
@@ -340,6 +341,7 @@
   --pp-sidebar-background: #1f1f21;
   --pp-sidebar-text: #dedee3;
   --pp-sidebar-secondary-text: #a6a6ae;
+  --pp-sidebar-section-text: #7c7c86;
   --pp-sidebar-icon: #8e8e97;
   --pp-sidebar-hover: rgba(255, 255, 255, 0.045);
   --pp-sidebar-selection: rgba(255, 255, 255, 0.095);
@@ -458,6 +460,7 @@
     --pp-sidebar-background: #1f1f21;
     --pp-sidebar-text: #dedee3;
     --pp-sidebar-secondary-text: #a6a6ae;
+    --pp-sidebar-section-text: #7c7c86;
     --pp-sidebar-icon: #8e8e97;
     --pp-sidebar-hover: rgba(255, 255, 255, 0.045);
     --pp-sidebar-selection: rgba(255, 255, 255, 0.095);

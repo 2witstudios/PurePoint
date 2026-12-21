@@ -20,6 +20,8 @@ struct SidebarRenderState: Equatable {
     var filter: SidebarLocationFilter = .all
     /// This computer's daemon, which greys the Local checkouts when it is stopped.
     var localHealth: CheckoutLocation.Health = .online
+    /// The Machines and Projects headings, which the rail does not show.
+    var showsHeadings = false
 
     struct MachineRenderState: Equatable {
         let id: UUID
@@ -82,7 +84,8 @@ extension SidebarRenderState {
     static func make(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
         localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
-        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
+        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online,
+        showsHeadings: Bool = false, now: Date = Date()
     ) -> SidebarRenderState {
         let render = { (project: ProjectState) in
             projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [], now: now)
@@ -96,7 +99,7 @@ extension SidebarRenderState {
         return SidebarRenderState(
             projects: projects.map(render), localName: localName, localHome: localHome.map(render),
             machines: machineStates,
-            order: order, filter: filter, localHealth: localHealth)
+            order: order, filter: filter, localHealth: localHealth, showsHeadings: showsHeadings)
     }
 
     /// How a workspace presents itself as one row: named after its first pane's agent,
@@ -176,14 +179,16 @@ extension SidebarRenderState {
 
 @MainActor
 enum SidebarTree {
-    /// The tree (MESH-FOUNDATION): each computer by its name, this one first, holding the
-    /// sessions running at its root; then one row per project, narrowed by the location filter,
-    /// holding the sessions in each of its main checkouts and each checkout's worktrees, every
-    /// one naming its computer.
+    /// The tree (MESH-FOUNDATION): under a Machines heading, each computer by its name, this one
+    /// first, holding the sessions running at its root; then under a Projects heading, one row
+    /// per project, narrowed by the location filter, holding the sessions in each of its main
+    /// checkouts and each checkout's worktrees, every one naming its computer. The headings are
+    /// the full sidebar's (`showsHeadings`); the rail shows none.
     static func build(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
         localName: String? = nil, localHome: ProjectState? = nil, order: [String] = [],
-        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online, now: Date = Date()
+        filter: SidebarLocationFilter = .all, localHealth: CheckoutLocation.Health = .online,
+        showsHeadings: Bool = false, now: Date = Date()
     ) -> [SidebarNode] {
         let hues = CheckoutLocation.hues(names: [localName].compactMap { $0 } + machines.map(\.machine.name))
         func colored(_ location: CheckoutLocation) -> CheckoutLocation {
@@ -220,7 +225,10 @@ enum SidebarTree {
         if allGroups.isEmpty {
             nodes.append(SidebarNode(kind: .addProjectPrompt, rowKey: SidebarNode.rowKey("prompt", "add-project")))
         }
-        return computers + nodes
+        func heading(_ section: SidebarSection) -> [SidebarNode] {
+            !showsHeadings ? [] : [SidebarNode(kind: .section(section), rowKey: SidebarNode.rowKey("section", section.rawValue))]
+        }
+        return (computers.isEmpty ? [] : heading(.machines) + computers) + heading(.projects) + nodes
     }
 
     /// A computer's row (MESH-FOUNDATION): its name, holding the sessions running at its root
@@ -282,8 +290,13 @@ enum SidebarTree {
         groupId: String, parent: SidebarNode?, childIndex: Int, roots: [SidebarNode]
     ) -> (groupId: String, before: String?)? {
         guard parent == nil else { return nil }
-        // The computer rows sit above the projects.
-        let computers = roots.prefix { if case .computer = $0.kind { true } else { false } }.count
+        // The headings and computer rows sit above the projects.
+        let computers = roots.prefix {
+            switch $0.kind {
+            case .computer, .section: true
+            default: false
+            }
+        }.count
         let childIndex = childIndex - computers
         let groups = roots.dropFirst(computers)
             .prefix { if case .projectGroup = $0.kind { true } else { false } }
@@ -322,7 +335,7 @@ enum SidebarTree {
             switch node.kind {
             case .projectGroup(let group):
                 return group.checkouts.allSatisfy(\.project.hasLoadedWorktrees) && isSettled(node.children)
-            case .computer, .worktree, .workspace, .addProjectPrompt:
+            case .computer, .worktree, .workspace, .addProjectPrompt, .section:
                 return true
             }
         }
@@ -391,10 +404,10 @@ enum SidebarTree {
         return nil
     }
 
-    /// The empty-state prompt cannot be selected; every other row can.
+    /// The empty-state prompt and the headings cannot be selected; every other row can.
     static func isSelectable(_ node: SidebarNode) -> Bool {
         switch node.kind {
-        case .addProjectPrompt: return false
+        case .addProjectPrompt, .section: return false
         case .computer, .projectGroup, .worktree, .workspace: return true
         }
     }
@@ -409,7 +422,7 @@ enum SidebarTree {
         case .computer(_, let location): return .environment(location.machineId)
         case .worktree(let w): return .worktree(w.id, projectId: node.projectId)
         case .workspace(let w): return .workspace(w.id)
-        case .addProjectPrompt: return nil
+        case .addProjectPrompt, .section: return nil
         }
     }
 
@@ -499,6 +512,8 @@ extension SidebarTree {
 
 enum SidebarTone: Equatable {
     case primary, quiet, icon, project, accent, error, success
+    /// A section heading's faint text.
+    case faint
     /// A computer's own color (`CheckoutLocation.hue`).
     case computer(Int)
 }
@@ -591,6 +606,8 @@ struct SidebarRowPresentation: Equatable {
     var accessibilityLabel: String
     /// The glyph shows a status that may be stale (a project awaiting the daemon).
     var glyphIsDimmed = false
+    /// A section heading: small uppercase faint text, not a row to act on.
+    var isHeading = false
 
     mutating func includePath(_ path: [String]) {
         var path = path
@@ -793,6 +810,12 @@ extension SidebarNode {
             if namesComputer, let location { row.nameComputer(location) }
             row.applyHealth(location)
             return row
+        case .section(let section):
+            var heading = SidebarRowPresentation(
+                title: section.title.uppercased(), nameTone: .faint, nameSize: 10, nameIsMedium: true,
+                accessibilityLabel: section.title)
+            heading.isHeading = true
+            return heading
         case .addProjectPrompt:
             return SidebarRowPresentation(
                 title: "No projects yet", nameTone: .quiet,

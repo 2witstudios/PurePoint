@@ -37,6 +37,18 @@ enum SidebarSelection: Hashable {
     case projectGroup(String, checkout: String)
 }
 
+/// The sidebar's section headings, in the order they appear.
+enum SidebarSection: String {
+    case machines, projects
+
+    var title: String {
+        switch self {
+        case .machines: "Machines"
+        case .projects: "Projects"
+        }
+    }
+}
+
 // MARK: - SidebarNode (NSOutlineView reference-type wrapper)
 
 class SidebarNode {
@@ -52,6 +64,9 @@ class SidebarNode {
         case workspace(Workspace)
         /// The empty state: no projects yet, with Add Project.
         case addProjectPrompt
+        /// A heading over a run of top-level rows: Machines above the machine rows, Projects
+        /// above the projects. Not a row to act on: it cannot be selected, opened or added to.
+        case section(SidebarSection)
     }
 
     /// Content, not identity: `adopt(_:)` refreshes it in place so the outline keeps the row.
@@ -122,13 +137,14 @@ class SidebarNode {
         case .worktree(let w): return w.id
         case .workspace(let w): return w.id
         case .addProjectPrompt: return "add-project"
+        case .section(let section): return "section:" + section.rawValue
         }
     }
 
     var isExpandable: Bool {
         switch kind {
         case .computer, .projectGroup, .worktree: return true
-        case .workspace, .addProjectPrompt: return false
+        case .workspace, .addProjectPrompt, .section: return false
         }
     }
 
@@ -149,7 +165,12 @@ class SidebarNode {
         #else
         case .addProjectPrompt, .computer: return false
         #endif
+        case .section: return false
         }
+    }
+
+    var isSection: Bool {
+        if case .section = kind { true } else { false }
     }
 }
 

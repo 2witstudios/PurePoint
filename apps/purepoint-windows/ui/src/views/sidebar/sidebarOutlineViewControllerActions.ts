@@ -109,6 +109,7 @@ export function destructiveAction(node: SidebarNode): SidebarMenuAction | null {
     }
     case 'computer':
     case 'addProjectPrompt':
+    case 'section':
       return null;
   }
 }

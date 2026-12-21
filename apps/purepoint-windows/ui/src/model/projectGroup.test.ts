@@ -318,6 +318,32 @@ describe('ProjectGroupTests', () => {
     ).toEqual([c.projectId, 'p-a', 'p-b']);
   });
 
+  it('given headings, should head the machines and the projects and drop only among the projects', () => {
+    const studio = computer('studio', []);
+    const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
+    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), [], undefined, true);
+    expect(nodes.map((node) => node.id)).toEqual([
+      'section:machines',
+      nodes[1]?.id,
+      'section:projects',
+      'project-group:p-a',
+      'project-group:p-b',
+    ]);
+    expect(nodes[1]?.kind).toBe('computer');
+    // Before a, past b; above the Projects heading is not among the projects.
+    expect(projectDrop('p-b', null, 3, nodes)).toEqual({ groupId: 'p-b', before: 'p-a' });
+    expect(projectDrop('p-a', null, 5, nodes)).toEqual({ groupId: 'p-a', before: null });
+    expect(projectDrop('p-b', null, 2, nodes)).toBeNull();
+    // Without headings (the default), none.
+    const bare = buildSidebarTree(projects, [studio], {});
+    expect(bare.some((node) => node.kind === 'section')).toBe(false);
+  });
+
+  it('given no computer rows, should show only the Projects heading', () => {
+    const nodes = buildSidebarTree([], [], {}, Date.now(), [], undefined, true);
+    expect(nodes.map((node) => node.kind)).toEqual(['section', 'addProjectPrompt']);
+  });
+
   it('given a move or drop while a filter hides some projects, should keep the hidden in place', () => {
     const studio = computer('studio', [remote('x', '/s/hidden', identity('p-hidden'))]);
     const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];

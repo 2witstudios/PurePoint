@@ -143,6 +143,63 @@ struct SidebarOutlineModelTests {
         #expect(!nodes.contains { $0.id == SidebarNode.computerID(nil) })
     }
 
+    @Test func givenHeadingsShouldHeadTheMachinesAndTheProjects() throws {
+        let studio = MachineState(machine: Machine(name: "studio", sshHost: "studio"), appState: nil, registry: nil)
+        let project = makeProject(root: "/tmp/headed", worktreeCount: 0)
+        let nodes = SidebarTree.build(
+            projects: [project], machines: [studio], workspacesByProject: [:], localName: "Mac", showsHeadings: true)
+
+        #expect(nodes.map(\.id) == [
+            "section:machines", SidebarNode.computerID(nil), SidebarNode.computerID(studio.id),
+            "section:projects", SidebarNode.projectGroupID(project.groupKey),
+        ])
+        let heading = nodes[0].presentation(isExpanded: true)
+        #expect(heading.title == "MACHINES")
+        #expect(heading.isHeading)
+        #expect(heading.glyph == nil)
+        #expect(heading.accessibilityLabel == "Machines")
+        // Nothing to select, open, add to or right-click.
+        for node in nodes where node.isSection {
+            #expect(!SidebarTree.isSelectable(node))
+            #expect(SidebarTree.selection(for: node) == nil)
+            #expect(!node.isExpandable)
+            #expect(!node.canAdd)
+            #expect(SidebarMenus.contextMenu(for: node).isEmpty)
+        }
+        #expect(SidebarTree.isSettled(nodes))
+    }
+
+    @Test func givenOneComputerAndNoProjectsShouldStillShowBothHeadings() {
+        // A new user: this computer alone, nothing added yet.
+        let nodes = SidebarTree.build(projects: [], machines: [], workspacesByProject: [:], localName: "Mac", showsHeadings: true)
+        #expect(nodes.map(\.id) == ["section:machines", SidebarNode.computerID(nil), "section:projects", "add-project"])
+    }
+
+    @Test func givenTheRailShouldShowNoHeadings() {
+        let nodes = SidebarTree.build(projects: [], machines: [], workspacesByProject: [:], localName: "Mac")
+        #expect(!nodes.contains(where: \.isSection))
+    }
+
+    @Test func givenNoComputerRowsShouldShowNoMachinesHeading() {
+        // The iPad names no computer of its own; with none connected there is nothing to head.
+        let project = makeProject(root: "/tmp/headless", worktreeCount: 0)
+        let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:], showsHeadings: true)
+        #expect(nodes.map(\.id) == ["section:projects", SidebarNode.projectGroupID(project.groupKey)])
+    }
+
+    @Test func givenHeadingsShouldDropProjectsOnlyAmongTheProjects() {
+        let a = makeProject(root: "/tmp/drop-a", worktreeCount: 0)
+        let b = makeProject(root: "/tmp/drop-b", worktreeCount: 0)
+        let roots = SidebarTree.build(
+            projects: [a, b], machines: [], workspacesByProject: [:], localName: "Mac", showsHeadings: true)
+        // Machines, Mac, Projects, a, b.
+        #expect(SidebarTree.projectDrop(groupId: b.groupKey, parent: nil, childIndex: 3, roots: roots)?.before == a.groupKey)
+        #expect(SidebarTree.projectDrop(groupId: a.groupKey, parent: nil, childIndex: 5, roots: roots).map { $0.before == nil } == true)
+        // Above the Projects heading is not among the projects.
+        #expect(SidebarTree.projectDrop(groupId: b.groupKey, parent: nil, childIndex: 2, roots: roots) == nil)
+        #expect(SidebarTree.projectDrop(groupId: b.groupKey, parent: nil, childIndex: 0, roots: roots) == nil)
+    }
+
     @Test func givenARowShouldReportTheSelectionTheMacReports() {
         let project = makeProject(root: "/tmp/select", worktreeCount: 1)
         let workspace = Workspace.adopting(agentId: "agent-0", container: .worktree("wt-0"))

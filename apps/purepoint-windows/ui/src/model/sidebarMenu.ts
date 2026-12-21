@@ -212,6 +212,7 @@ export function contextMenu(
       return [item(`Connect ${node.location.name}`, { kind: 'connectMachine', machineId })];
     }
     case 'addProjectPrompt':
+    case 'section':
       return [];
   }
   const location = node.location ?? null;

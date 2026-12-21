@@ -295,6 +295,20 @@
   font-weight: 500;
 }
 
+/* A section heading (Machines, Projects): small uppercase faint text near the rows it heads,
+   lined up with their glyphs. */
+.sidebar-row[data-kind='section'] {
+  align-items: flex-end;
+  padding-block-end: 4px;
+  padding-inline-start: 2px;
+}
+
+.sidebar-row[data-kind='section'] .sidebar-row-name {
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--pp-sidebar-section-text);
+}
+
 .sidebar-note,
 .sidebar-location-badge,
 .sidebar-count {
@@ -526,6 +540,7 @@
   .sidebar-outline {
     --pp-sidebar-text: CanvasText;
     --pp-sidebar-secondary-text: CanvasText;
+    --pp-sidebar-section-text: CanvasText;
     --pp-sidebar-icon: CanvasText;
     --pp-sidebar-accent-text: CanvasText;
     --pp-sidebar-error-text: CanvasText;

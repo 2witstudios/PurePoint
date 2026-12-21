@@ -26,6 +26,8 @@ extension SidebarOutlineViewController {
             #if os(macOS)
             onShowMachinePalette?(nil)
             #endif
+        case .section:
+            break
         }
     }
 

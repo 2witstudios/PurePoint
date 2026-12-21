@@ -85,7 +85,7 @@ enum SidebarMenus {
             // A computer the user disconnected is one click from back (MESH-TREE.1).
             guard location.health == .disconnected else { return [] }
             return [.action("Connect \(location.name)", .connectMachine)]
-        case .addProjectPrompt: return []
+        case .addProjectPrompt, .section: return []
         }
         if let location = node.location, let reason = location.unreachableReason {
             let unreachableEntries = unreachable(entries, reason: reason)
