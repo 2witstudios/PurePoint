@@ -8,12 +8,14 @@ use super::Engine;
 
 impl Engine {
     /// Start the per-project background work: managed Git hooks are refreshed
-    /// once, and idle triggers are evaluated every second.
-    pub fn start_project_upkeep(self: &Arc<Self>) {
+    /// once, and idle triggers are evaluated every second. `global_pu_dir`
+    /// (`~/.pu` for the daemon, `None` in tests) has its schedule definitions
+    /// removed too.
+    pub fn start_project_upkeep(self: &Arc<Self>, global_pu_dir: Option<std::path::PathBuf>) {
         let _ = self.chat_trigger_engine.set(Arc::downgrade(self));
         let migrator = Arc::clone(self);
         tokio::spawn(async move {
-            remove_schedule_definitions(paths::global_pu_dir().ok()).await;
+            remove_schedule_definitions(global_pu_dir).await;
             for root in migrator.registered_projects() {
                 remove_schedule_definitions(Some(paths::pu_dir(Path::new(&root)))).await;
                 migrator.refresh_git_hooks(&root).await;

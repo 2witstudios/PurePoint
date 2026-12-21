@@ -5201,7 +5201,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_project_upkeep();
+        engine.start_project_upkeep(None);
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -5235,7 +5235,7 @@ sequence:
         let (engine, pr, tmp) = project().await;
         std::fs::write(tmp.path().join("agent.sh"), crate::chat::FAKE_ACP_TURNS).unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_project_upkeep();
+        engine.start_project_upkeep(None);
         let trigger_dir = pu_core::paths::triggers_dir(Path::new(&pr));
         std::fs::create_dir_all(&trigger_dir).unwrap();
         std::fs::write(
@@ -5340,7 +5340,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_project_upkeep();
+        engine.start_project_upkeep(None);
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -5492,7 +5492,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_project_upkeep();
+        engine.start_project_upkeep(None);
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -5658,7 +5658,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_project_upkeep();
+        engine.start_project_upkeep(None);
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -5856,7 +5856,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_project_upkeep();
+        engine.start_project_upkeep(None);
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -6015,7 +6015,7 @@ sequence:
                 project_root: pr.clone(),
             })
             .await;
-        restarted.start_project_upkeep();
+        restarted.start_project_upkeep(None);
         restarted.start_chat_recovery();
         let settled = until(&restarted, &agent_id, |snapshot| {
             snapshot

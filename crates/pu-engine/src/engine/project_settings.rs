@@ -27,7 +27,7 @@
 //!   just named, or took over from another hub, adopts what it holds
 //!   (`ProjectSettings::adopted`) before it serves or pushes it, so the
 //!   computers that follow it take it.
-//! - Repository-tracked configuration (`.pu/` schedules, templates, agents)
+//! - Repository-tracked configuration (`.pu/` templates, agents, triggers, swarms)
 //!   stays in the repository (plan §3.8).
 
 use std::path::PathBuf;
