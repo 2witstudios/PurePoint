@@ -418,6 +418,7 @@
   inset: 0;
   z-index: 30;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   background: rgba(0, 0, 0, 0.3);
 }
@@ -441,6 +442,9 @@
   inset: 0;
   z-index: 40;
   display: grid;
+  /* One track the size of the window: with the implicit auto row, the row grows to fit the
+     dialog, so its max-height never binds and long release notes push the buttons off-screen. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   background: rgba(0, 0, 0, 0.3);
 }
@@ -477,7 +481,13 @@
   width: 100%;
 }
 
-.update-dialog-notes {
+.update-dialog > * {
+  flex-shrink: 0;
+}
+
+/* The notes are the one part that gives up height: they scroll and the buttons stay in view. */
+.update-dialog > .update-dialog-notes {
+  flex-shrink: 1;
   min-height: 0;
   overflow: auto;
 }
