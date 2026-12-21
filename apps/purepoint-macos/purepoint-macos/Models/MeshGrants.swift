@@ -260,12 +260,12 @@ nonisolated enum MeshGrants {
         static let grant = "Grant\u{2026}"
         static let grantTitle = "Grant <name> access"
         static let grantTarget = "On"
-        static let everyComputer = "Every computer"
+        static let everyComputer = "Every machine"
         static func preset(_ preset: Preset) -> String {
             switch preset {
             case .view: "View: read everything, change nothing."
             case .control: "Control: View, plus driving agents and terminals."
-            case .manage: "Manage: Control, plus the computer's projects, files, git and shells."
+            case .manage: "Manage: Control, plus the machine's projects, files, git and shells."
             }
         }
         static let revokeGrant = "Revoke\u{2026}"
@@ -274,13 +274,13 @@ nonisolated enum MeshGrants {
             "<name> can no longer do these on <target> once the new policy is signed. Its other grants stay."
         static let revokeGrantConfirm = "Revoke"
         static let draftTitle = "Allow <op> on <name>?"
-        static let draftMessage = "This signs a new mesh policy that lets this computer run <op> on <name><projects>."
+        static let draftMessage = "This signs a new mesh policy that lets this machine run <op> on <name><projects>."
         static let draftProjects = " in <projects>"
         static let draftConfirm = "Grant"
         static let remove = "Remove from Mesh\u{2026}"
         static let removeTitle = "Remove <name> from the mesh?"
         static let removeMessage =
-            "<name> is revoked at once: no computer in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite."
+            "<name> is revoked at once: no machine in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite."
         static let removeConfirm = "Remove"
         static let recoveryTitle = "Enter the paper key to remove <name>"
         static let recoveryMessage =

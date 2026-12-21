@@ -107,7 +107,7 @@ describe('what the table leaves to each client', () => {
   it('given a mesh computer that shadows an SSH machine, should say so once', () => {
     const target = resolveMachine('studio', mesh);
     expect('target' in target && machineTargetNote(target)).toBe(
-      'note: studio is both a mesh computer (m-studio) and an SSH machine that is another computer; using the mesh computer',
+      'note: studio is both a mesh machine (m-studio) and an SSH machine that is another machine; using the mesh machine',
     );
   });
 
@@ -115,7 +115,7 @@ describe('what the table leaves to each client', () => {
     expect(resolveMachine('nowhere', mesh)).toEqual({
       error: 'UNKNOWN_MACHINE',
       message:
-        'no computer is called "nowhere": looked in the mesh roster (laptop, studio) and the SSH machines (studio); `local` means this computer',
+        'no machine is called "nowhere": looked in the mesh roster (laptop, studio) and the SSH machines (studio); `local` means this machine',
     });
   });
 

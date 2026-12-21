@@ -9,7 +9,7 @@ Push is on by default in builds that support it. The first time the app connects
 - **iPad:** Settings › General › **Push notifications**.
 - **iPhone:** **Devices** › **Notifications**.
 
-Questions and permission requests are on by default. Finished turns and errors are off; turn them on there if you want them. The app registers itself with every machine it is connected to, and with any machine it connects to later. The iPhone registers through its paired computer.
+Questions and permission requests are on by default. Finished turns and errors are off; turn them on there if you want them. The app registers itself with every machine it is connected to, and with any machine it connects to later. The iPhone registers through its paired machine.
 
 **Show previews** puts the agent, project and question in the notification. Previews are encrypted on the machine for your device alone, so the PurePoint relay and Apple see only that an agent needs you. Turn previews off to get just "An agent has a question."
 
@@ -29,7 +29,7 @@ pu push remove <device-id>      # stop pushing to a device
 - `retry`: Apple or the relay was busy or unreachable.
 - `failed`: the push was rejected, with a reason.
 
-Turning push off in the app removes the device from every machine. Revoking an iPhone on its computer removes it too.
+Turning push off in the app removes the device from every machine. Revoking an iPhone on its machine removes it too.
 
 ## Send with your own APNs key
 

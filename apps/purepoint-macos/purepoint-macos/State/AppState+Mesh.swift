@@ -284,8 +284,8 @@ extension AppState {
         Self.meshAdminFailure(await meshAdminReply(request))
     }
 
-    nonisolated static let meshDaemonSilent = "This computer's PurePoint daemon didn't answer."
-    nonisolated static let meshNoComputer = "No computer in your mesh is connected."
+    nonisolated static let meshDaemonSilent = "This machine's PurePoint daemon didn't answer."
+    nonisolated static let meshNoComputer = "No machine in your mesh is connected."
 
     // MARK: - Phones and tablets (C46)
 

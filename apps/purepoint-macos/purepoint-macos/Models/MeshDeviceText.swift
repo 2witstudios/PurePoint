@@ -8,7 +8,7 @@ nonisolated enum MeshDeviceText {
     /// The row's state in a few words: "Checking…" before the first probe, the C43 table's
     /// title when a refusal names a listed code, else the C31 state.
     static func state(_ row: MeshDeviceCatalog.ComputerRow) -> String? {
-        if row.source == .this { return "This computer" }
+        if row.source == .this { return "This machine" }
         if row.checking { return "Checking…" }
         guard let state = row.state else { return nil }
         if let error = row.error,
@@ -26,7 +26,7 @@ nonisolated enum MeshDeviceText {
         case .version: "\(row.name) runs an older PurePoint"
         case .expired: "Certificate expired"
         case .error: "Error"
-        case .current: "This computer"
+        case .current: "This machine"
         }
     }
 

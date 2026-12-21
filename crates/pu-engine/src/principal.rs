@@ -642,7 +642,7 @@ impl Denied {
             ),
             Self::PolicyUnavailable => (
                 NOT_GRANTED,
-                "this computer's mesh policy cannot be read, so no peer operation is allowed",
+                "this machine's mesh policy cannot be read, so no peer operation is allowed",
             ),
             Self::CertExpired => (
                 crate::engine_state::codes::CERT_EXPIRED,

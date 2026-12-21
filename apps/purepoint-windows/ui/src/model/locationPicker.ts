@@ -233,7 +233,7 @@ export function locationStateReason(state: string, name: string): string | null 
 
 /** A location whose policy doesn't grant this computer `spawn` there. */
 export function spawnNotGrantedReason(name: string): string {
-  return `This computer isn't allowed to start agents on ${name}`;
+  return `This machine isn't allowed to start agents on ${name}`;
 }
 
 /** The checkout is under a folder macOS protects (TCC): agents there can stall on a prompt. */

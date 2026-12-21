@@ -362,7 +362,7 @@ export function browserConnection({
       closeStream(stream, error.message, false);
       if (/unknown variant|parse/i.test(error.message))
         throw new Error(
-          "Update PurePoint on that computer to view its browser",
+          "Update PurePoint on that machine to view its browser",
         );
       throw error;
     }

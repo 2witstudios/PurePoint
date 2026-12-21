@@ -20,7 +20,7 @@ final class ProjectState: Identifiable {
     /// A computer's root workspace is named for its computer; a project for its folder.
     var projectName: String {
         guard isMachineHome else { return ProjectKey.name(ofRoot: projectRoot) }
-        return appState?.machine(for: self)?.machine.name ?? appState?.localMachineName ?? "This computer"
+        return appState?.machine(for: self)?.machine.name ?? appState?.localMachineName ?? "This machine"
     }
     /// This checkout's git identity, once its daemon reports it (MESH-PROJ.1). Nil until then,
     /// and always from a daemon older than the identity fields.
@@ -1198,7 +1198,7 @@ final class ProjectState: Identifiable {
     /// The name of the computer this checkout is on, as the location picker shows it.
     var locationName: String {
         appState?.projectGroup(containing: self)?.checkouts.first { $0.project === self }?.location.name
-            ?? appState?.localMachineName ?? "This computer"
+            ?? appState?.localMachineName ?? "This machine"
     }
 
     /// How long `sendDaemonRequest` waits before its one retry; tests set it to zero.

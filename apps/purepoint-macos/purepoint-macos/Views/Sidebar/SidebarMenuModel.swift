@@ -85,7 +85,7 @@ enum SidebarMenus {
             // A computer the user disconnected is one click from back (MESH-TREE.1).
             guard location.health == .disconnected else { return [] }
             return [.action("Connect \(location.name)", .connectMachine)]
-        case .addProjectPrompt: return []
+        case .addProjectPrompt, .section: return []
         }
         if let location = node.location, let reason = location.unreachableReason {
             let unreachableEntries = unreachable(entries, reason: reason)
@@ -276,7 +276,7 @@ extension SidebarConfirmation {
     /// Convert…'s confirmation, from the migration's preview.
     static func convertProject(_ project: ProjectState, preview: WorktreeMigration.Report) -> SidebarConfirmation {
         let count = preview.worktrees.count
-        let place = project.isRemote ? "on \(SidebarMenus.machineName(of: project))" : "on this computer"
+        let place = project.isRemote ? "on \(SidebarMenus.machineName(of: project))" : "on this machine"
         let what =
             count == 0
             ? "this project's manifest \(place)"

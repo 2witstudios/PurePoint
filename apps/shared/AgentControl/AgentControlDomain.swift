@@ -824,7 +824,7 @@ nonisolated enum PhoneBrowserDriver {
         return mine ? "You are driving" : "A person is driving"
     }
     static let viewOnlyReason = "View only on this iPhone. Taking control needs Agents and terminals: Control."
-    static let updateNeeded = "Update PurePoint on that computer to view its browser from iPhone."
+    static let updateNeeded = "Update PurePoint on that machine to view its browser from iPhone."
 }
 
 /// Pasting into a page the phone drives: there is no edit menu on the canvas, so passwords

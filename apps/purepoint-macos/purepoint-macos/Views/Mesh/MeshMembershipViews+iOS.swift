@@ -59,7 +59,7 @@ struct MeshJoinView: View {
 
     @ViewBuilder private func confirm(_ invite: MeshInvite) -> some View {
         Section {
-            LabeledContent("Computer", value: invite.name)
+            LabeledContent("Machine", value: invite.name)
             LabeledContent("Mesh", value: String(invite.meshID.prefix(12)))
                 .font(.system(.body, design: .monospaced))
         }
@@ -85,8 +85,8 @@ struct MeshJoinView: View {
             Section {
                 HStack(spacing: 12) {
                     ProgressView()
-                    Text(redial ? "Reconnecting to \(model.joiningComputer ?? "the computer")…"
-                                : "Contacting \(model.joiningComputer ?? "the computer")…")
+                    Text(redial ? "Reconnecting to \(model.joiningComputer ?? "the machine")…"
+                                : "Contacting \(model.joiningComputer ?? "the machine")…")
                 }
             }
             cancelSection
@@ -121,7 +121,7 @@ struct MeshJoinView: View {
                     .textSelection(.enabled)
                     .accessibilityLabel("Fingerprint \(fingerprint.map(String.init).joined(separator: " "))")
                     .accessibilityIdentifier("mesh-join-fingerprint")
-                Text("Approve on \(model.joiningComputer ?? "the computer"). Check it shows this code.")
+                Text("Approve on \(model.joiningComputer ?? "the machine"). Check it shows this code.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let expiresAt {
                     Text("The request waits until \(Date(timeIntervalSince1970: TimeInterval(expiresAt)).formatted(date: .abbreviated, time: .shortened)).")
@@ -180,7 +180,7 @@ struct MeshMembershipSections: View {
                 }
             }
             if membership.computers.isEmpty {
-                Text("No computers yet.").foregroundStyle(.secondary)
+                Text("No machines yet.").foregroundStyle(.secondary)
             }
         } header: {
             Text(membership.meshName.map { "Mesh · \($0)" } ?? "Mesh")

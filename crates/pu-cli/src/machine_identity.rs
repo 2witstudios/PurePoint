@@ -1,4 +1,4 @@
-//! This computer's machine identity as the CLI shows it (MESH-ID, contract C9):
+//! This machine's machine identity as the CLI shows it (MESH-ID, contract C9):
 //! the daemon's `HealthReport.machine_id` / `machine_identity_error`, plus the
 //! key store from the local enrolment record when that record is the same
 //! identity (D-H25: a Mac on the file key says so).
@@ -23,7 +23,7 @@ pub struct IdentityView {
 
 impl IdentityView {
     /// From a daemon's health reply; `pu_dir` is that daemon's state directory
-    /// when it is on this computer (never for a remote daemon).
+    /// when it is on this machine (never for a remote daemon).
     pub fn from_health(response: &Response, pu_dir: Option<&Path>) -> Option<Self> {
         let Response::HealthReport {
             machine_id,

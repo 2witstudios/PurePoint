@@ -420,7 +420,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     expect(screen.queryByTestId('devices-mesh-waiting')).toBeNull();
     mesh.streamState('retrying');
     expect(screen.getByTestId('devices-mesh-waiting')).toHaveTextContent(
-      "Waiting for this computer's daemon…",
+      "Waiting for this machine's daemon…",
     );
     expect(screen.getByTestId('devices-mesh-computer-m-studio')).not.toHaveTextContent('Connected');
   });
@@ -517,7 +517,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
     } as unknown as Response);
     await renderDevices(READY, { mesh: mesh.follower, machines: [] });
     expect(await screen.findByTestId('devices-mesh-device-access')).toHaveTextContent(
-      "Phones and tablets can't connect to this computer: no device bridge for 0.9.0",
+      "Phones and tablets can't connect to this machine: no device bridge for 0.9.0",
     );
   });
 
@@ -608,13 +608,13 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
     fireEvent.click(within(studio).getByRole('button', { name: 'Grant…' }));
     const sheet = screen.getByRole('dialog', { name: 'Grant studio access' });
     expect(within(sheet).getByRole('radio', { name: /^View:/ })).toBeChecked();
-    // Every computer, then each computer but the member itself.
+    // Every machine, then each computer but the member itself.
     expect(
       Array.from(
         within(sheet).getByRole('combobox', { name: 'On' }).querySelectorAll('option'),
         (o) => o.textContent,
       ),
-    ).toEqual(['Every computer', 'laptop', 'attic']);
+    ).toEqual(['Every machine', 'laptop', 'attic']);
     fireEvent.click(within(sheet).getByRole('radio', { name: /^Control:/ }));
     fireEvent.change(within(sheet).getByRole('combobox', { name: 'On' }), {
       target: { value: 'm-attic' },
@@ -759,12 +759,12 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
     const mesh = meshFollower(rosterReply(true, [grant]));
     const studio = await studioRow(mesh);
     expect(within(studio).getByRole('list', { name: 'Grants of studio' })).toHaveTextContent(
-      'View on Every computer',
+      'View on Every machine',
     );
-    fireEvent.click(within(studio).getByRole('button', { name: 'Revoke… View on Every computer' }));
+    fireEvent.click(within(studio).getByRole('button', { name: 'Revoke… View on Every machine' }));
     const asked = screen.getByRole('alertdialog', { name: 'Revoke View from studio?' });
     expect(asked).toHaveTextContent(
-      'studio can no longer do these on Every computer once the new policy is signed.',
+      'studio can no longer do these on Every machine once the new policy is signed.',
     );
     expect(mesh.request).not.toHaveBeenCalled();
     fireEvent.click(within(asked).getByRole('button', { name: 'Revoke' }));
@@ -822,7 +822,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
     );
     const studio = await studioRow(mesh);
     const reads = mesh.status.mock.calls.length;
-    fireEvent.click(within(studio).getByRole('button', { name: 'Revoke… View on Every computer' }));
+    fireEvent.click(within(studio).getByRole('button', { name: 'Revoke… View on Every machine' }));
     fireEvent.click(
       within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Revoke' }),
     );
@@ -1007,7 +1007,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
           within(sheet).getByRole('combobox', { name: 'On' }).querySelectorAll('option'),
           (o) => o.textContent,
         ),
-      ).toEqual(['Every computer', 'laptop', 'studio', 'attic']);
+      ).toEqual(['Every machine', 'laptop', 'studio', 'attic']);
       fireEvent.click(within(sheet).getByRole('radio', { name: /^Control:/ }));
       fireEvent.change(within(sheet).getByRole('combobox', { name: 'On' }), {
         target: { value: 'm-studio' },
@@ -1087,7 +1087,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       expect(within(joins).getByTestId(`devices-mesh-pending-${PHONE.member_id}`)).toBeVisible();
       expect(within(joins).queryAllByRole('button')).toEqual([]);
       expect(screen.getByTestId('devices-mesh-pending-not-admin')).toHaveTextContent(
-        'An admin approves it in Settings › Devices on their computer.',
+        'An admin approves it in Settings › Devices on their machine.',
       );
     });
   });

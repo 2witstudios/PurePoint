@@ -43,11 +43,11 @@ pub(super) fn relayed_device(
     let refuse =
         |message: String| Box::new(Response::error(crate::principal::NOT_GRANTED, message));
     if relay.cert.kind != MemberKind::Computer {
-        return Err(refuse("only a computer relays for a device".into()));
+        return Err(refuse("only a machine relays for a device".into()));
     }
     let policy = engine
         .mesh_policy()
-        .ok_or_else(|| refuse("this computer's mesh policy can't be read".into()))?;
+        .ok_or_else(|| refuse("this machine's mesh policy can't be read".into()))?;
     let entry = policy
         .members
         .iter()

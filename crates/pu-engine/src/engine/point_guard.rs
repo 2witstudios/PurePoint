@@ -152,7 +152,7 @@ impl Engine {
         {
             return error(
                 "INVALID_ARGUMENT",
-                "Use the selected Point Guard conversation on this computer.",
+                "Use the selected Point Guard conversation on this machine.",
             );
         }
         if self.chat_shutdown.load(Ordering::Acquire) {

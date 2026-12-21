@@ -179,7 +179,7 @@ export function pointGuardAcp({
         });
       if (["ENOENT", "ECONNREFUSED"].includes(error.code))
         throw new Error(
-          "The local PurePoint daemon is unavailable. Open PurePoint on the paired computer.",
+          "The local PurePoint daemon is unavailable. Open PurePoint on the paired machine.",
           { cause: error },
         );
       throw error;
@@ -246,7 +246,7 @@ export function pointGuardAcp({
         if (["ENOENT", "EACCES"].includes(error.code))
           throw new AdminError(
             "backend",
-            "The ACP adapter is missing or cannot be started. Install it on this computer and choose its executable.",
+            "The ACP adapter is missing or cannot be started. Install it on this machine and choose its executable.",
           );
         throw new AdminError("backend", error.message);
       }

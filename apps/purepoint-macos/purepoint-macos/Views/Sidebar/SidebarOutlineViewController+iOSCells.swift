@@ -9,6 +9,11 @@ final class SidebarRowCell: UICollectionViewCell {
     private let stack = UIStackView()
     private let guide = UIView()
     private var indentConstraint: NSLayoutConstraint!
+    /// Rows center their content; a section heading sits its text at the bottom, nearer the
+    /// rows it heads.
+    private var stackCenter: NSLayoutConstraint!
+    private var stackBottom: NSLayoutConstraint!
+    private var isHeading = false
     private let toolTipInteraction = UIToolTipInteraction()
 
     /// The workspace row's name, the label inline rename edits.
@@ -55,6 +60,8 @@ final class SidebarRowCell: UICollectionViewCell {
         guide.translatesAutoresizingMaskIntoConstraints = false
         rowView.insertSubview(guide, belowSubview: stack)
         indentConstraint = stack.leadingAnchor.constraint(equalTo: rowView.leadingAnchor)
+        stackCenter = stack.centerYAnchor.constraint(equalTo: rowView.centerYAnchor)
+        stackBottom = stack.bottomAnchor.constraint(equalTo: rowView.bottomAnchor, constant: -SidebarRowLayout.headingBottom)
         NSLayoutConstraint.activate([
             rowView.topAnchor.constraint(equalTo: contentView.topAnchor),
             rowView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
@@ -62,7 +69,7 @@ final class SidebarRowCell: UICollectionViewCell {
             rowView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -SidebarRowLayout.inset),
             indentConstraint,
             stack.trailingAnchor.constraint(equalTo: rowView.trailingAnchor, constant: -6),
-            stack.centerYAnchor.constraint(equalTo: rowView.centerYAnchor),
+            stackCenter,
             guide.widthAnchor.constraint(equalToConstant: 1),
             guide.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: -4),
             guide.topAnchor.constraint(equalTo: rowView.topAnchor),
@@ -102,7 +109,12 @@ final class SidebarRowCell: UICollectionViewCell {
         self.expanded = expanded
         self.canDisclose = canDisclose
         guide.isHidden = !compact || level == 0
-        indentConstraint.constant = CGFloat(level) * (compact ? 7 : SidebarRowLayout.indent)
+        isHeading = row.isHeading
+        stackCenter.isActive = !row.isHeading
+        stackBottom.isActive = row.isHeading
+        if row.isHeading { accessibilityTraits.insert(.header) } else { accessibilityTraits.remove(.header) }
+        indentConstraint.constant = row.isHeading
+            ? SidebarRowLayout.headingLeading : CGFloat(level) * (compact ? 7 : SidebarRowLayout.indent)
         disclosureButton.isHidden = !canDisclose
         disclosureButton.accessibilityLabel = expanded ? "Collapse" : "Expand"
         accessibilityValue = canDisclose ? (expanded ? "Expanded" : "Collapsed") : nil
@@ -116,9 +128,14 @@ final class SidebarRowCell: UICollectionViewCell {
         if let glyph = row.glyph {
             stack.addArrangedSubview(makeSlot(glyph))
         }
-        let name = SidebarRowContent.label(
-            row.title, font: .systemFont(ofSize: row.nameSize, weight: row.nameIsMedium ? .medium : .regular),
-            color: row.nameTone.color)
+        let font = UIFont.systemFont(
+            ofSize: row.nameSize, weight: row.isHeading ? .semibold : row.nameIsMedium ? .medium : .regular)
+        let name = SidebarRowContent.label(row.title, font: font, color: row.nameTone.color)
+        if row.isHeading {
+            name.attributedText = NSAttributedString(
+                string: row.title,
+                attributes: [.font: font, .foregroundColor: row.nameTone.color, .kern: SidebarRowLayout.headingKern])
+        }
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLabel = isWorkspace ? name : nil
         stack.addArrangedSubview(name)
@@ -204,6 +221,11 @@ final class SidebarRowCell: UICollectionViewCell {
     }
 
     private func updateSelectionBackground() {
+        guard !isHeading else {
+            rowView.backgroundColor = .clear
+            rowView.layer.borderWidth = 0
+            return
+        }
         rowView.backgroundColor = isSelected ? Theme.sidebarDestinationSelection : (isHighlighted || isHovered ? Theme.sidebarHover : .clear)
         rowView.layer.borderWidth = isSelected && isEmphasized ? 1 : 0
         rowView.layer.borderColor = Theme.sidebarIcon.resolvedColor(with: traitCollection).cgColor

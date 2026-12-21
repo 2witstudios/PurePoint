@@ -74,7 +74,7 @@ export function SidebarOutlineView({
     isLocal: true,
     localHealth,
     state: { kind: 'connected', daemon: { kind: 'running' } },
-    statusText: 'This computer',
+    statusText: 'This machine',
     actionError: null,
     isStartingDaemon: false,
     hiddenProjectCount: 0,

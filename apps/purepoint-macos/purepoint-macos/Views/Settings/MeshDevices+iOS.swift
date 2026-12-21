@@ -30,7 +30,7 @@ struct MeshDevicesBox: View {
                         Spacer()
                         Button("Open mesh…") { showMesh = true }.accessibilityIdentifier("mesh-open")
                     }
-                    Text("\(current.computers.count) computer\(current.computers.count == 1 ? "" : "s") · fingerprint \(current.fingerprint)")
+                    Text("\(current.computers.count) machine\(current.computers.count == 1 ? "" : "s") · fingerprint \(current.fingerprint)")
                         .font(.caption.monospaced()).foregroundStyle(.secondary)
                 } else if membership.isJoining || membership.phase != .idle {
                     HStack {
@@ -39,7 +39,7 @@ struct MeshDevicesBox: View {
                         Button("Show…") { showJoin = true }.accessibilityIdentifier("mesh-join-status")
                     }
                 } else {
-                    Text("Not in a mesh. To join one, choose Add computer › Join a mesh and scan the code a mesh computer shows under Add a phone or tablet.")
+                    Text("Not in a mesh. To join one, choose Add machine › Join a mesh and scan the code a mesh machine shows under Add a phone or tablet.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if let error = membership.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
@@ -115,7 +115,7 @@ private struct IPadMeshScreen: View {
             }
             if let error = agents.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
         } header: {
-            Text(mesh.connection.computer?.name ?? "Computer")
+            Text(mesh.connection.computer?.name ?? "Machine")
         }
         ForEach(agents.machines) { machine in
             Section {
@@ -138,7 +138,7 @@ private struct IPadMeshScreen: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(agent.displayName).lineLimit(1)
-                    Text(agent.isChat ? "Chat agents open on the computer or iPhone" : agent.agentType)
+                    Text(agent.isChat ? "Chat agents open on the machine or iPhone" : agent.agentType)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -204,7 +204,7 @@ struct MeshInviteEntry: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("On a computer in the mesh, open Settings › Devices and choose Add a phone or tablet, then scan its code. This iPad joins with its own key, once an admin approves it.")
+            Text("On a machine in the mesh, open Settings › Devices and choose Add a phone or tablet, then scan its code. This iPad joins with its own key, once an admin approves it.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if membership.membership != nil {
                 Text("This iPad is already in a mesh. Leave it in Settings › Devices to join another.").foregroundStyle(.secondary)
@@ -258,7 +258,7 @@ struct MeshInviteEntry: View {
     private func paste() {
         guard let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
               text.utf8.count <= 4096
-        else { error = "The clipboard has no invite. Copy it on the computer, then choose Paste invite."; return }
+        else { error = "The clipboard has no invite. Copy it on the machine, then choose Paste invite."; return }
         switch MeshInvite.parse(text, now: Int64(Date().timeIntervalSince1970)) {
         case let .failure(refusal): error = refusal.message
         case let .success(invite): accept(invite)

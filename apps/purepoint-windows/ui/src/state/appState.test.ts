@@ -1283,7 +1283,7 @@ describe('AppState pinned project rows and Local health (#449)', () => {
         isLocal: true,
         localHealth: health,
         state: RUNNING,
-        statusText: 'This computer',
+        statusText: 'This machine',
         actionError: null,
         isStartingDaemon: false,
         hiddenProjectCount: 0,

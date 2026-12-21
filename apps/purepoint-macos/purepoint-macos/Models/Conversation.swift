@@ -225,7 +225,7 @@ nonisolated struct ConversationSender: Decodable, Equatable, Sendable {
     func label(meshMemberNames: [String: String]) -> String? {
         switch source {
         case "mesh_peer":
-            guard let machine, !machine.isEmpty else { return "from another computer" }
+            guard let machine, !machine.isEmpty else { return "from another machine" }
             let name = meshMemberNames[machine] ?? ""
             return "from " + (name.isEmpty ? machine : name)
         case "managed_agent": return name ?? id

@@ -13,7 +13,7 @@ pub(super) fn project() -> Result<String, CliError> {
     project_from(commands::project_root_string()?)
 }
 
-/// [`project`] here, even when the command is routed to a mesh computer.
+/// [`project`] here, even when the command is routed to a mesh machine.
 pub(super) fn local_project() -> Result<String, CliError> {
     project_from(commands::local_project_root_string()?)
 }
@@ -363,8 +363,8 @@ fn migration_applied() {
     );
 }
 
-/// `pu migrate-worktrees --machine <computer>`: the same migration of one of
-/// that computer's projects (`--project`), run by its daemon. The daemon
+/// `pu migrate-worktrees --machine <machine>`: the same migration of one of
+/// that machine's projects (`--project`), run by its daemon. The daemon
 /// says whether its startup recovery skipped any of the project's agents.
 pub async fn migrate_on_daemon(socket: &Path, apply: bool, json: bool) -> Result<(), CliError> {
     let project_root = match (
@@ -399,7 +399,7 @@ pub async fn migrate_on_daemon(socket: &Path, apply: bool, json: bool) -> Result
         eprintln!(
             "{}",
             if recovery_needed {
-                "Migration applied. Some of the project's agents were waiting for startup recovery: relaunch PurePoint and its daemon on that computer once to recover them."
+                "Migration applied. Some of the project's agents were waiting for startup recovery: relaunch PurePoint and its daemon on that machine once to recover them."
             } else {
                 "Migration applied. Refresh the project in PurePoint."
             }

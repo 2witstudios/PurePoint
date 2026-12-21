@@ -72,7 +72,8 @@ class SidebarOutlineViewController: UIViewController {
     var pendingRenameKey: String?
     /// The latest input that arrived mid-rename, applied when the rename ends.
     var deferredRebuild: (
-        projects: [ProjectState], machines: [MachineState], order: [String], filter: SidebarLocationFilter
+        projects: [ProjectState], machines: [MachineState], order: [String], filter: SidebarLocationFilter,
+        showsHeadings: Bool
     )?
     /// While the location filter hides rows, their closed state is kept rather than pruned.
     var isFiltered = false
@@ -136,21 +137,22 @@ class SidebarOutlineViewController: UIViewController {
     // MARK: - Data Rebuild
 
     /// Rebuild the node tree: one row per project (by project ID) with its checkouts (D-H18).
-    /// The iPad has no local checkout, so a badge always names a computer (D-H12).
+    /// The iPad has no local checkout, so a badge always names a computer (D-H12). The rail
+    /// passes `showsHeadings: false`.
     func rebuildNodes(
         projects: [ProjectState], machines: [MachineState] = [], order: [String] = [],
-        filter: SidebarLocationFilter = .all
+        filter: SidebarLocationFilter = .all, showsHeadings: Bool = false
     ) {
         // Reconfiguring mid-rename would rebuild the row holding the field. The input is kept
         // and applied once the rename ends.
         guard editingTextField == nil else {
-            deferredRebuild = (projects, machines, order, filter)
+            deferredRebuild = (projects, machines, order, filter, showsHeadings)
             return
         }
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject, order: order,
-            filter: filter, now: now)
+            filter: filter, showsHeadings: showsHeadings, now: now)
         guard nextRenderState != lastRenderState else { return }
         lastRenderState = nextRenderState
         isFiltered = filter.resolved(machineIds: machines.map(\.machine.id)) != .all
@@ -158,7 +160,7 @@ class SidebarOutlineViewController: UIViewController {
 
         let nextNodes = SidebarTree.build(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject, order: order,
-            filter: filter, now: now)
+            filter: filter, showsHeadings: showsHeadings, now: now)
         // A project whose ID changed (published) keeps its row's expansion.
         expansionStore.carryOver(SidebarTree.projectGroupRowKeys(renamed: projectGroupRenames))
         // Rows the machine-first tree saved closed stay closed under their new keys.

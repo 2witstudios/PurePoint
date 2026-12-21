@@ -1800,7 +1800,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
         chat["error"]
             .as_str()
             .unwrap_or_default()
-            .contains("isn't running on this computer"),
+            .contains("isn't running on this machine"),
         "{chat}"
     );
     // C49 step 6, browsers: View watches a tab (`browser_attach`), so the

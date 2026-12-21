@@ -38,7 +38,7 @@ nonisolated final class MeshEnrollClient: Sendable {
         case notHeld
 
         /// What the device says when it ends this way.
-        static let notHeldMessage = "This computer no longer has your request; ask for a new invite."
+        static let notHeldMessage = "This machine no longer has your request; ask for a new invite."
     }
 
     enum Event: Equatable, Sendable {
@@ -191,7 +191,7 @@ nonisolated final class MeshEnrollClient: Sendable {
                         return .expired
                     }
                 }
-                lastError = "the computer closed the session"
+                lastError = "the machine closed the session"
             } catch let failure as Failure {
                 throw failure
             } catch is CancellationError {
@@ -474,11 +474,11 @@ nonisolated enum MeshRouteFailure: Error, Equatable, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .notHeld: "the computer no longer holds this join"
-        case .notOffered: "the computer doesn't offer device sessions"
-        case .noRoute: "no route to the computer"
-        case let .refusedIdentity(failure): "the computer's certificate was refused: \(failure)"
-        case let .wrongProtocol(alpn): "the computer chose \(alpn ?? "no protocol")"
+        case .notHeld: "the machine no longer holds this join"
+        case .notOffered: "the machine doesn't offer device sessions"
+        case .noRoute: "no route to the machine"
+        case let .refusedIdentity(failure): "the machine's certificate was refused: \(failure)"
+        case let .wrongProtocol(alpn): "the machine chose \(alpn ?? "no protocol")"
         case let .failed(reason): reason
         case .timedOut: "timed out"
         }

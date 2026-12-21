@@ -13,7 +13,7 @@ pub async fn run(
     include_root: bool,
     json: bool,
 ) -> Result<(), CliError> {
-    // This agent's ID means nothing on another computer, where IDs can
+    // This agent's ID means nothing on another machine, where IDs can
     // repeat: no self-check and no exclude for a remote kill (review nit).
     let self_agent_id = std::env::var("PU_AGENT_ID")
         .ok()
@@ -51,7 +51,7 @@ pub async fn run(
 
     let project_root = match &target {
         KillTarget::Agent(_) => crate::commands::agent_project_root(),
-        // On another computer a local path means nothing: the worktree's
+        // On another machine a local path means nothing: the worktree's
         // own project, read there first (ruling 12.8).
         KillTarget::Worktree(id)
             if crate::address::routed_member().is_some()
@@ -75,7 +75,7 @@ pub async fn run(
     Ok(())
 }
 
-/// The project of worktree `id` on the computer this call is routed to,
+/// The project of worktree `id` on the machine this call is routed to,
 /// from its worktree inventory (a default read).
 async fn remote_worktree_project(socket: &Path, id: &str) -> Result<String, CliError> {
     use pu_core::protocol::{InventoryKind, Response};
@@ -102,7 +102,7 @@ async fn remote_worktree_project(socket: &Path, id: &str) -> Result<String, CliE
             code: "WORKTREE_NOT_FOUND".into(),
             message: format!(
                 "no worktree {id} on {}",
-                crate::address::routed_member().map_or("that computer", |(_, name)| name)
+                crate::address::routed_member().map_or("that machine", |(_, name)| name)
             ),
             detail: None,
         })

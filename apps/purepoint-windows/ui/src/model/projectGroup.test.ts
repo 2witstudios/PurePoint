@@ -136,7 +136,7 @@ describe('ProjectIdentity', () => {
     const decoded = identitiesByRoot(entry === undefined ? [] : [entry]).get('/src/pp') ?? null;
     expect(decoded?.repoName).toBe('PurePoint');
     expect(repositoryName(decoded)).toBe('PurePoint');
-    const [group] = buildSidebarTree([local('/src/pp', decoded)], [], {});
+    const [, group] = buildSidebarTree([local('/src/pp', decoded)], [], {});
     if (group === undefined) throw new Error('missing project');
     expect(sidebarRowPresentation(group, true).title).toBe('PurePoint');
     // An older daemon sends no repo_name: the remote key's tail, as before.
@@ -192,7 +192,7 @@ describe('ProjectGroupTests', () => {
     expect(group.children).toEqual([]);
     // Projects are universal: the row names no computer.
     expect(badge(group)).toBeUndefined();
-    expect(sidebarRowPresentation(group, true).accessibilityLabel).toContain('on 2 computers');
+    expect(sidebarRowPresentation(group, true).accessibilityLabel).toContain('on 2 machines');
   });
 
   it('given worktrees on two computers, should mark only those on the other computer', () => {
@@ -318,6 +318,29 @@ describe('ProjectGroupTests', () => {
     ).toEqual([c.projectId, 'p-a', 'p-b']);
   });
 
+  it('should head the machines and the projects and drop only among the projects', () => {
+    const studio = computer('studio', []);
+    const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
+    const nodes = buildSidebarTree(projects, [studio], {});
+    expect(nodes.map((node) => node.id)).toEqual([
+      'section:machines',
+      nodes[1]?.id,
+      'section:projects',
+      'project-group:p-a',
+      'project-group:p-b',
+    ]);
+    expect(nodes[1]?.kind).toBe('computer');
+    // Before a, past b; above the Projects heading is not among the projects.
+    expect(projectDrop('p-b', null, 3, nodes)).toEqual({ groupId: 'p-b', before: 'p-a' });
+    expect(projectDrop('p-a', null, 5, nodes)).toEqual({ groupId: 'p-a', before: null });
+    expect(projectDrop('p-b', null, 2, nodes)).toBeNull();
+  });
+
+  it('given no computer rows, should show only the Projects heading', () => {
+    const nodes = buildSidebarTree([], [], {});
+    expect(nodes.map((node) => node.kind)).toEqual(['section', 'addProjectPrompt']);
+  });
+
   it('given a move or drop while a filter hides some projects, should keep the hidden in place', () => {
     const studio = computer('studio', [remote('x', '/s/hidden', identity('p-hidden'))]);
     const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
@@ -329,7 +352,8 @@ describe('ProjectGroupTests', () => {
       kind: 'local',
     });
     expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-a', 'p-b']);
-    const drop = projectDrop('p-b', null, 0, nodes);
+    // No machine row is shown, so no Machines heading: Projects, a, b.
+    const drop = projectDrop('p-b', null, 1, nodes);
     expect(drop).toEqual({ groupId: 'p-b', before: 'p-a' });
     if (drop === null) throw new Error('no drop');
     const index = groupIndexBefore(all, drop.groupId, drop.before);
@@ -385,9 +409,11 @@ describe('ProjectGroupTests', () => {
     const alpha = computer('alpha');
     const nodes = buildSidebarTree([], [zed, here, alpha], {});
     expect(nodes.map((node) => node.kind)).toEqual([
+      'section',
       'computer',
       'computer',
       'computer',
+      'section',
       'projectGroup',
     ]);
     // This computer first, then the others by name; no "Home".
@@ -401,9 +427,9 @@ describe('ProjectGroupTests', () => {
 
   it('given no projects, should show the add-project prompt', () => {
     const nodes = buildSidebarTree([], [], {});
-    expect(nodes.map((node) => node.kind)).toEqual(['addProjectPrompt']);
+    expect(nodes.map((node) => node.kind)).toEqual(['section', 'addProjectPrompt']);
     expect(isSettled(nodes)).toBe(true);
-    const node = nodes[0];
+    const node = nodes[1];
     if (node === undefined) throw new Error('missing prompt');
     expect(sidebarRowPresentation(node, true).title).toBe('No projects yet');
     expect(contextMenu(node, {})).toEqual([]);

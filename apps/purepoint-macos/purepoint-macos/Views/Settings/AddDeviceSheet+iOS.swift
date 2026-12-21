@@ -12,7 +12,7 @@ struct AddDeviceSheet: View {
         var title: String {
             switch self {
             case .mesh: "Join a mesh"
-            case .ssh: "Computer over SSH"
+            case .ssh: "Machine over SSH"
             }
         }
     }
@@ -31,7 +31,7 @@ struct AddDeviceSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Add computer").font(.title3.weight(.semibold))
+                Text("Add machine").font(.title3.weight(.semibold))
                 Picker("Add", selection: $method) {
                     ForEach(Method.allCases) { Text($0.title).tag($0) }
                 }

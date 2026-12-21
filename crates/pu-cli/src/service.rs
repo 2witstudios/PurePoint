@@ -56,7 +56,7 @@ impl Manager {
         None
     }
 
-    /// The supervisor a headless computer runs its daemon under: one that
+    /// The supervisor a headless machine runs its daemon under: one that
     /// starts it at boot with nobody logged in and restarts it after a crash.
     pub fn headless() -> Option<Self> {
         if cfg!(target_os = "linux") {
@@ -531,7 +531,7 @@ fn unix_refusal(euid: u32, sudo: bool) -> Option<&'static str> {
     }
 }
 
-/// Install `manager` for a headless computer (MESH-HEADLESS): the daemon
+/// Install `manager` for a headless machine (MESH-HEADLESS): the daemon
 /// must start at boot with nobody logged in and restart after a crash.
 /// Linux turns lingering on (refusing when it can't: the unit would stop at
 /// logout and never start at boot); Windows registers the boot task and
@@ -612,7 +612,7 @@ fn user_name() -> String {
         .unwrap_or_else(|| "$USER".into())
 }
 
-/// The scheduled task XML for a headless Windows computer: at boot, as
+/// The scheduled task XML for a headless Windows machine: at boot, as
 /// `user` without a password (S4U), `pu daemon supervise` runs the engine
 /// and restarts it after a crash. No time limit, one instance, on battery
 /// too.

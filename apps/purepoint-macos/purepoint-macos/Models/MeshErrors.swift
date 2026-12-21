@@ -95,27 +95,27 @@ nonisolated enum MeshErrors {
         Row(code: "not_granted", title: "Not allowed on <name>", message: "<op> needs a grant from an admin.",
             offline: false, retry: .none, action: nil, grantable: true,
             messageUngrantable: "No grant allows <op> on <name>."),
-        Row(code: "REVOKED", title: "Removed from the mesh", message: "<name> no longer accepts this computer.",
-            offline: true, retry: .none, action: .askAdmin(label: "Ask an admin to re-add this computer")),
+        Row(code: "REVOKED", title: "Removed from the mesh", message: "<name> no longer accepts this machine.",
+            offline: true, retry: .none, action: .askAdmin(label: "Ask an admin to re-add this machine")),
         Row(code: "PEER_UNREACHABLE", title: "Can't reach <name>", message: "No route to <name> answered.",
             offline: true, retry: .reconnect, action: .retry(label: "Retry")),
         Row(code: "PEER_IDENTITY", title: "<name> answered with the wrong identity",
-            message: "The computer that answered is not <name>.", offline: true, retry: .policyApply, action: nil,
+            message: "The machine that answered is not <name>.", offline: true, retry: .policyApply, action: nil,
             securityEvent: true),
         Row(code: "PEER_VERSION", title: "<name> runs an older PurePoint",
-            message: "<name> needs a newer PurePoint to work with this computer.", offline: true, retry: .none,
+            message: "<name> needs a newer PurePoint to work with this machine.", offline: true, retry: .none,
             action: nil),
         Row(code: "PEER_BUSY", title: "<name> is busy", message: "<name> is at its limit. Trying again shortly.",
             offline: false, retry: .backoff, action: nil),
         Row(code: "CERT_EXPIRED", title: "Certificate expired", message: "A mesh certificate has expired.",
             offline: true, retry: .none, action: .askAdmin(label: "Ask an admin to renew it"),
             messageWhose: WhoseMessages(
-                current: "This computer's mesh certificate has expired.",
+                current: "This machine's mesh certificate has expired.",
                 peer: "<name>'s mesh certificate has expired.")),
-        Row(code: "NOT_IN_MESH", title: "Not in a mesh", message: "This computer left the mesh.",
+        Row(code: "NOT_IN_MESH", title: "Not in a mesh", message: "This machine left the mesh.",
             offline: true, retry: .none, action: nil, removesMeshRows: true),
         Row(code: "HUB_UNREACHABLE", title: "Can't reach the hub",
-            message: "This computer's hub link is down. Direct routes still work.", offline: false,
+            message: "This machine's hub link is down. Direct routes still work.", offline: false,
             retry: .reconnect, action: nil),
         Row(code: "NOT_THE_HUB", title: "<name> isn't the hub",
             message: "<name> has a stale hub address. The next policy apply fixes it.", offline: false,
@@ -141,7 +141,7 @@ nonisolated enum MeshErrors {
     static func present(code: String, computerName: String?, detail: Detail?) -> Presentation? {
         guard let row = row(code) else { return nil }
         func nonEmpty(_ value: String?) -> String? { value.flatMap { $0.isEmpty ? nil : $0 } }
-        let name = nonEmpty(computerName) ?? nonEmpty(detail?.memberId) ?? "the other computer"
+        let name = nonEmpty(computerName) ?? nonEmpty(detail?.memberId) ?? "the other machine"
         let op = nonEmpty(detail?.op) ?? "This action"
         func fill(_ text: String) -> String {
             text.replacingOccurrences(of: "<name>", with: name).replacingOccurrences(of: "<op>", with: op)

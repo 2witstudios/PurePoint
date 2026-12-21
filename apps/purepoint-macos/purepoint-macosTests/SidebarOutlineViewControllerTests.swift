@@ -110,6 +110,24 @@ struct SidebarOutlineViewControllerTests {
         #expect(controller.projectNodes[0].canAdd)
     }
 
+    @Test func givenHeadingsShouldDrawThemAsRowsThatCannotBeSelected() throws {
+        let (controller, _) = try makeSidebarController()
+        let project = makeSidebarProject(root: "/tmp/headed-rows", worktreeCount: 0)
+        controller.rebuildNodes(projects: [project], localName: "Mac Studio", showsHeadings: true)
+
+        let outline = controller.outlineView
+        let rows = (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? SidebarNode }
+        #expect(rows.map(\.id) == [
+            "section:machines", SidebarNode.computerID(nil), "section:projects", SidebarNode.projectGroupID(project.groupKey),
+        ])
+        #expect(!controller.outlineView(outline, shouldSelectItem: rows[0]))
+        #expect(controller.outlineView(outline, shouldSelectItem: rows[1]))
+
+        // The rail drops them.
+        controller.rebuildNodes(projects: [project], localName: "Mac Studio", showsHeadings: false)
+        #expect(!controller.projectNodes.contains { $0.isSection })
+    }
+
     @Test func givenWorktreeAddShouldOpenThePaletteForTheClickedRow() throws {
         let (controller, _) = try makeSidebarController()
         let firstProject = makeSidebarProject(root: "/tmp/sidebar-first", worktreeCount: 2)

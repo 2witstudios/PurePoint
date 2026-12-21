@@ -147,7 +147,7 @@ private struct AgentControlBar: View {
                 composerRow(token)
                 if model.rawTyping && model.controlEnabled { rawRow(token) }
             } else {
-                Label(model.sendExplanation ?? "Terminal access is view only. Change this device’s grants in Devices on a computer in your mesh.", systemImage: "eye")
+                Label(model.sendExplanation ?? "Terminal access is view only. Change this device’s grants in Devices on a machine in your mesh.", systemImage: "eye")
                     .font(.footnote).foregroundStyle(AgentControlTheme.muted).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                     .padding(.horizontal, 12).background(AgentControlTheme.surface, in: RoundedRectangle(cornerRadius: 12))
             }

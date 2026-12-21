@@ -414,7 +414,7 @@ final class AddressRuleTests: XCTestCase {
         XCTAssertEqual(ops, [], "nothing is asked of a computer that doesn't serve Point Guard")
         XCTAssertFalse(chat.served)
         XCTAssertFalse(chat.connected)
-        XCTAssertEqual(chat.statusLabel, "Not on this computer")
+        XCTAssertEqual(chat.statusLabel, "Not on this machine")
     }
 
     func testGivenPointGuardItShouldReadChatAccessBeforeSyncing() async throws {

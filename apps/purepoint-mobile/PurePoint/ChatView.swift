@@ -177,7 +177,7 @@ extension ChatModel {
         if connected { return demo ? "Preview" : busy ? "Working" : "Connected" }
         switch session {
         case .connecting: return "Connecting"
-        case .open: return served ? "Connecting" : "Not on this computer"
+        case .open: return served ? "Connecting" : "Not on this machine"
         case .failed: return "Offline"
         case .none: return "Not connected"
         }

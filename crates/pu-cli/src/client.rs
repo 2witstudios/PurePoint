@@ -22,7 +22,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 static MESH_MEMBER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Route this invocation's requests to `member_id` (a `<machine>:<id>`
-/// address that resolved to a roster computer).
+/// address that resolved to a roster machine).
 pub fn set_mesh_member(member_id: String) {
     let _ = MESH_MEMBER.set(member_id);
 }
@@ -101,9 +101,9 @@ pub async fn send_request(socket: &Path, request: &Request) -> Result<Response, 
     send_raw_request(socket, request).await
 }
 
-/// Send `request` to mesh computer `member` through the local daemon (one
+/// Send `request` to mesh machine `member` through the local daemon (one
 /// `MeshPeerCall`), whatever this invocation's own route is: `pu status
-/// --mesh` calls every computer this way (C31).
+/// --mesh` calls every machine this way (C31).
 pub async fn call_member(
     socket: &Path,
     member: &str,

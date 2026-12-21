@@ -202,7 +202,7 @@ async fn attempt(
     if cert.kind != pu_core::mesh::root::MemberKind::Computer {
         return Err(PeerError::new(
             PEER_IDENTITY,
-            format!("{address}: the server is not a computer"),
+            format!("{address}: the server is not a machine"),
         ));
     }
     Ok(Reached { tls, cert, address })

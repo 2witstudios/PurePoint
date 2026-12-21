@@ -241,8 +241,8 @@ import Foundation
     static func joinMessage(_ error: Error) -> String {
         guard let failure = error as? MeshEnrollClient.Failure else { return String(describing: error) }
         switch failure {
-        case let .unreachable(why): return "Couldn't reach the computer before the invite expired (\(why)). Ask for a new invite."
-        case let .protocolError(why): return "The computer answered in a way this app can't read (\(why)). Update PurePoint on both."
+        case let .unreachable(why): return "Couldn't reach the machine before the invite expired (\(why)). Ask for a new invite."
+        case let .protocolError(why): return "The machine answered in a way this app can't read (\(why)). Update PurePoint on both."
         case let .bundle(why): return "The approval didn't pass this device's check (\(why)). Ask for a new invite."
         case let .request(why): return "Couldn't sign this device's request (\(why))."
         case let .store(why): return "Approved, but couldn't save the membership (\(why)). Open Devices again to collect it."

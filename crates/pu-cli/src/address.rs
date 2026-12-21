@@ -13,14 +13,14 @@ pub fn not_addressable(command: &str) -> String {
     format!("`pu {command}` does not take a machine address")
 }
 
-/// The computer this invocation's address resolved to, for labels (C30).
+/// The machine this invocation's address resolved to, for labels (C30).
 static ROUTED: std::sync::OnceLock<Target> = std::sync::OnceLock::new();
 
 pub fn set_routed(target: Target) {
     let _ = ROUTED.set(target);
 }
 
-/// The mesh computer this invocation addresses, if any: `(member_id, name)`.
+/// The mesh machine this invocation addresses, if any: `(member_id, name)`.
 pub fn routed_member() -> Option<(&'static str, &'static str)> {
     match ROUTED.get()? {
         Target::Mesh {
@@ -30,7 +30,7 @@ pub fn routed_member() -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// The route a label is made for: `(member_id, name)` of a mesh computer.
+/// The route a label is made for: `(member_id, name)` of a mesh machine.
 type Route<'a> = Option<(&'a str, &'a str)>;
 
 /// `id` as a remote call prints it, `<name>:<id>`, so it can be pasted back
@@ -53,7 +53,7 @@ pub fn header() -> Option<String> {
 
 /// Add the `machine` object to a remote call's top-level JSON object
 /// (C30). It comes from the route, never from the target's answer, so a
-/// target can't label itself as another computer: any `machine` key the
+/// target can't label itself as another machine: any `machine` key the
 /// target sent is replaced.
 pub fn add_machine(value: &mut serde_json::Value) {
     add_machine_for(routed_member(), value);
@@ -120,7 +120,7 @@ pub fn has_membership(socket: &std::path::Path) -> bool {
     })
 }
 
-/// The mesh as the local daemon reports it (`MeshStatus`): this computer's
+/// The mesh as the local daemon reports it (`MeshStatus`): this machine's
 /// member ID and the roster, or `None` when it is in no mesh. Only that
 /// answer means "no mesh" (ruling 12.4): any other failure is an error, so
 /// a mesh name never falls back to SSH because the daemon hiccupped.
@@ -146,7 +146,7 @@ pub async fn local_mesh(
             detail,
         }),
         other => Err(CliError::Other(format!(
-            "this computer's daemon did not say which mesh it is in: {other:?}"
+            "this machine's daemon did not say which mesh it is in: {other:?}"
         ))),
     }
 }

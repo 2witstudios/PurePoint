@@ -53,7 +53,7 @@ Add a Mac, Windows PC or Linux box over SSH and its projects, worktrees, agents,
 
 - **Where you work:** Mac, Windows PC, iPad, iPhone and the `pu` command line.
 - **How they connect:** over the SSH access you already have, with no hosted relay. Phones pair with a one-time code.
-- **Where agents run:** this computer, your other Macs and Windows PCs, and Linux servers that keep going while your laptop sleeps.
+- **Where agents run:** this machine, your other Macs and Windows PCs, and Linux servers that keep going while your laptop sleeps.
 - **While you're away:** agents and swarms keep running on the machine that holds the code. Watch, approve and answer them from your phone.
 
 <p align="center">

@@ -11,6 +11,8 @@ import {
   type MachineSnapshot,
   type ProjectSnapshot,
   type SidebarNode,
+  type SidebarSection,
+  sidebarSectionTitle,
   type SidebarSelection,
   isExpandable,
   rowKey,
@@ -184,7 +186,7 @@ export function makeSidebarRenderState(
 // MARK: - Tree
 
 /** The name this computer goes by in the tree when no local machine snapshot names it. */
-const THIS_COMPUTER = 'This computer';
+const THIS_COMPUTER = 'This machine';
 
 /** The name this computer's machine row and Local checkouts go by on Windows. */
 export const LOCAL_COMPUTER_NAME = 'Windows';
@@ -287,9 +289,10 @@ export function computerNode(
 }
 
 /**
- * The tree (MESH-FOUNDATION): each computer by its name, this one first, holding the sessions at
- * its root; then one row per project, holding the sessions in its main checkouts and its worktrees,
- * each naming its computer.
+ * The tree (MESH-FOUNDATION): under a Machines heading, each computer by its name, this one first,
+ * holding the sessions at its root; then under a Projects heading, one row per project, holding
+ * the sessions in its main checkouts and its worktrees, each naming its computer. The rail shows
+ * no outline, so the headings are always built.
  */
 export function buildSidebarTree(
   projects: readonly ProjectSnapshot[],
@@ -317,7 +320,20 @@ export function buildSidebarTree(
     });
   }
   const hues = computerHues(machines.map((machine) => machineLocation(machine).name));
-  return [...computers, ...nodes].map((node) => colored(node, hues));
+  const heading = (section: SidebarSection): SidebarNode[] => [
+    {
+      kind: 'section',
+      section,
+      id: 'section:' + section,
+      rowKey: rowKey('section', section),
+      children: [],
+    },
+  ];
+  return [
+    ...(computers.length === 0 ? [] : [...heading('machines'), ...computers]),
+    ...heading('projects'),
+    ...nodes,
+  ].map((node) => colored(node, hues));
 }
 
 /** Gives every row's location its computer's hue (`CheckoutLocation.hue`). */
@@ -350,8 +366,8 @@ export function projectDrop(
   roots: readonly SidebarNode[],
 ): ProjectDrop | null {
   if (parent !== null) return null;
-  // The computer rows sit above the projects.
-  const computers = roots.findIndex((node) => node.kind !== 'computer');
+  // The headings and computer rows sit above the projects.
+  const computers = roots.findIndex((node) => node.kind !== 'computer' && node.kind !== 'section');
   const offset = computers === -1 ? roots.length : computers;
   const rest = roots.slice(offset);
   const end = rest.findIndex((node) => node.kind !== 'projectGroup');
@@ -393,6 +409,7 @@ export function isSettled(nodes: readonly SidebarNode[]): boolean {
       case 'worktree':
       case 'workspace':
       case 'addProjectPrompt':
+      case 'section':
         return true;
     }
   });
@@ -483,9 +500,9 @@ export function worktreeNode(id: string, nodes: readonly SidebarNode[]): Sidebar
   return null;
 }
 
-/** The empty-state prompt cannot be selected. */
+/** The empty-state prompt and the headings cannot be selected. */
 export function isSelectable(node: SidebarNode): boolean {
-  return node.kind !== 'addProjectPrompt';
+  return node.kind !== 'addProjectPrompt' && node.kind !== 'section';
 }
 
 /** What selecting a row tells the rest of the app; null for rows that report nothing. */
@@ -503,6 +520,7 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
     case 'workspace':
       return { kind: 'workspace', id: node.workspace.id };
     case 'addProjectPrompt':
+    case 'section':
       return null;
   }
 }
@@ -664,6 +682,8 @@ export type SidebarRowPresentation = {
   readonly warning?: string;
   readonly tooltip?: string;
   readonly accessibilityLabel: string;
+  /** A section heading: small uppercase faint text, not a row to act on. */
+  readonly isHeading?: boolean;
 };
 
 export function displayBranch(branch: string): string {
@@ -820,7 +840,7 @@ function presentProjectGroup(group: ProjectGroup, hasChildren: boolean): Sidebar
       group.name +
       ', project' +
       (noRemote ? ', no remote' : '') +
-      (count > 1 ? `, on ${String(count)} computers` : ''),
+      (count > 1 ? `, on ${String(count)} machines` : ''),
   });
   // No checkout can be reached: the project is greyed like its rows, and says why.
   const reachable = group.checkouts.some((checkout) => isReachable(checkout.location));
@@ -881,7 +901,7 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         nameSize: 13,
         nameIsMedium: node.children.length > 0,
         ...(node.home === null ? {} : { tooltip: node.home.projectRoot }),
-        accessibilityLabel: node.location.name + ', computer',
+        accessibilityLabel: node.location.name + ', machine',
         hue: node.location.hue ?? 0,
       });
     case 'projectGroup':
@@ -899,9 +919,15 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         shownLocation(node),
       );
     }
+    case 'section':
+      return rowPresentation(sidebarSectionTitle(node.section).toUpperCase(), null, {
+        nameSize: 10,
+        isHeading: true,
+        accessibilityLabel: sidebarSectionTitle(node.section),
+      });
     case 'addProjectPrompt':
       return rowPresentation('No projects yet', null, {
-        tooltip: 'Add Project… registers a folder on this computer.',
+        tooltip: 'Add Project… registers a folder on this machine.',
         accessibilityLabel: 'No projects yet. Add Project',
       });
     case 'workspace': {

@@ -1256,7 +1256,7 @@ describe('MachineConnection', () => {
     expect(c.states[2]).toMatchObject({
       kind: 'offline',
       summary:
-        "This computer's PurePoint daemon isn't running, so studio can't be reached through the mesh.",
+        "This machine's PurePoint daemon isn't running, so studio can't be reached through the mesh.",
     });
     c.subject.disconnect();
   });

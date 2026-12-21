@@ -268,8 +268,8 @@ enum ChatGrant: String, Sendable {
     var explanation: String? {
         switch self {
         case .send: return nil
-        case .read: return "Point Guard chat is read-only on this phone. Sending needs Agents and terminals: Control and Workspace management. Change this device’s grants on a computer in your mesh."
-        case .off: return "Point Guard chat needs Agents and terminals: View or Control. Change this device’s grants on a computer in your mesh."
+        case .read: return "Point Guard chat is read-only on this phone. Sending needs Agents and terminals: Control and Workspace management. Change this device’s grants on a machine in your mesh."
+        case .off: return "Point Guard chat needs Agents and terminals: View or Control. Change this device’s grants on a machine in your mesh."
         }
     }
 }

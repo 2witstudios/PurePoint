@@ -116,7 +116,7 @@ import Foundation
         let channel = MeshDeviceChannel(session: session, memberID: mesh.memberID)
         channel.onClose = { [weak self] reason in
             guard let self, token == attempt else { return }
-            end(reason: reason ?? "The computer closed the session.")
+            end(reason: reason ?? "The machine closed the session.")
         }
         let host = Self.host(mesh: mesh.meshID, computer: computer.id)
         self.channel = channel

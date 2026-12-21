@@ -463,7 +463,7 @@ struct LocationPickerTests {
         let worktree = WorktreeLocationPicker.applying(report, to: options, forSpawn: false, reportKey: key)
         #expect(worktree.map(\.unavailableReason) == [nil, "Can't reach attic", nil, nil, nil])
         let agent = WorktreeLocationPicker.applying(report, to: options, forSpawn: true, reportKey: key)
-        #expect(agent[2].unavailableReason == "This computer isn't allowed to start agents on lab")
+        #expect(agent[2].unavailableReason == "This machine isn't allowed to start agents on lab")
         #expect(agent[3].isEnabled)
         #expect(agent[3].warning?.contains("a folder macOS protects") == true)
         #expect(agent.filter { $0.warning != nil }.map(\.name) == ["mac"])

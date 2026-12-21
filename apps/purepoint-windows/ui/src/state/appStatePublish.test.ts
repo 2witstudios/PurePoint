@@ -164,7 +164,7 @@ describe('AppState publish (MESH-PROJ.3)', () => {
     const [group] = app.projectGroups;
     expect(app.projectGroups).toHaveLength(1);
     expect(group?.id).toBe(PUBLISHED_ID);
-    // Local first, then the other computer.
+    // Local first, then the other machine.
     expect(group?.checkouts.map((checkout) => checkout.location.machineId)).toEqual([null, 's1']);
     expect(app.store.getState().projectGroupOrder).toEqual([PUBLISHED_ID]);
     // The project already open from studio stays open.

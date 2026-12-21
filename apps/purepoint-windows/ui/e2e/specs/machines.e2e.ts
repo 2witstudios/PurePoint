@@ -1,7 +1,7 @@
 // Machines (WIN-8.14): add a machine, see it healthy in Settings › Devices, open a project on it
 // through its Home launcher's remote folder picker, and stream an agent's terminal from it. The
-// sidebar has no Computers section (MESH-ONE): a computer's Home opens from its Devices row, and
-// its running sessions sit in the sidebar's Home group. The "machine" is a second daemon in its
+// sidebar lists each machine under its Machines heading, holding its running Home sessions; a
+// machine's Home also opens from its Devices row. The "machine" is a second daemon in its
 // own temp HOME (wdio.conf.ts), reached through the app's ssh relay with a fake `ssh.cmd` as
 // `PU_SSH` (fixtures/fakeSsh.ts) that runs `pu daemon proxy` against that daemon.
 
@@ -79,8 +79,8 @@ describe('Machines', () => {
   });
 
   it('given Add Machine, should save it untrusted, then show it healthy once trusted SSH is on', async () => {
-    // The footer's Add computer opens the SSH form (LANP pairing is gone, C47).
-    await $('button[aria-label="Add computer"]').click();
+    // The footer's Add machine opens the SSH form (LANP pairing is gone, C47).
+    await $('button[aria-label="Add machine"]').click();
     const sheet = $('[data-testid="add-machine-sheet"]');
     await expect(sheet).toBeDisplayed();
     await sheet.$('input[placeholder="studio"]').setValue('local');

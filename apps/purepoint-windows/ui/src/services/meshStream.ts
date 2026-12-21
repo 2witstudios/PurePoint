@@ -252,7 +252,7 @@ export class MeshFollower {
     const refused = (refusal: DaemonRefusal) => ({ response: null, refusal });
     const send = this.backend.request?.bind(this.backend);
     if (send === undefined) {
-      return refused({ code: '', message: 'This computer cannot change the mesh.' });
+      return refused({ code: '', message: 'This machine cannot change the mesh.' });
     }
     try {
       const response = await send(request);
@@ -305,7 +305,7 @@ export class MeshFollower {
     const send = this.backend.request?.bind(this.backend);
     let refusal: DaemonRefusal | null = null;
     if (send === undefined) {
-      refusal = { code: '', message: 'This computer cannot change the mesh.' };
+      refusal = { code: '', message: 'This machine cannot change the mesh.' };
     } else {
       for (const request of requests) {
         try {

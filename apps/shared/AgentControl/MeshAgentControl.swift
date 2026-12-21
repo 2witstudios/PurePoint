@@ -43,7 +43,7 @@ extension MeshDeviceConnection {
             }
             let request: AgentControlModel.Request = { [weak channel] op, fields in
                 guard let channel, channel.isOpen else {
-                    throw AgentControlFailure(message: "The session to this computer ended. Open it again from Devices.")
+                    throw AgentControlFailure(message: "The session to this machine ended. Open it again from Devices.")
                 }
                 let seconds = Double(MobileRPCTiming.timeoutNanoseconds(for: op)) / 1_000_000_000
                 let data = try await channel.request(op, fields: fields, timeout: seconds)

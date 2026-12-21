@@ -149,7 +149,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
                     let currentIds = Set(current.map(\.id))
                     self.hostSubmissions[key] = Self.retainedSubmissions(items.filter { !currentIds.contains($0.id) }.map { item in
                         var item = item
-                        if item.status == "Sending" { item.status = "Delivery uncertain · Inspect history on the computer"; item.recoverable = true }
+                        if item.status == "Sending" { item.status = "Delivery uncertain · Inspect history on the machine"; item.recoverable = true }
                         return item
                     } + current)
                 }
@@ -423,7 +423,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
 
     /// A request on the open session. `expectedWriteScope` is checked just before it goes out.
     private func call(_ op: String, fields: [String: Any] = [:], expectedWriteScope: WriteScope? = nil) async throws -> JSONValue {
-        guard let request else { throw MobileError("Open a computer before sending.") }
+        guard let request else { throw MobileError("Open a machine before sending.") }
         if let expectedWriteScope { try checkWriteScope(expectedWriteScope) }
         return try await request(op, fields)
     }
@@ -437,7 +437,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         let files = attachments
         let content: ComposerPayload
         do { content = try ComposerPayload.make(text: text, attachments: files) } catch { self.error = error.localizedDescription; return }
-        guard content.images.isEmpty || demo || state.capabilities?.contains("images") == true else { error = "Update and restart Point Guard on the computer before sending images."; return }
+        guard content.images.isEmpty || demo || state.capabilities?.contains("images") == true else { error = "Update and restart Point Guard on the machine before sending images."; return }
         let id = UUID().uuidString
         let origin = hostKey; let token = selectionGeneration; let transport = generation
         submissions.append(Submission(id: id, text: text, sessionId: state.sessionId, status: "Sending", recoverable: false, attachments: files, clientId: clientId)); draft = ""; attachments = []
@@ -456,7 +456,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
                 return
             }
             do {
-                guard isSelected(token), transport == generation else { throw MobileError("Connection changed before sending. Restore this message on its original computer.") }
+                guard isSelected(token), transport == generation else { throw MobileError("Connection changed before sending. Restore this message on its original machine.") }
                 try checkWriteScope(scope)
                 if demo { await demoReply(content.message); updateSubmission(id, status: "Accepted", recoverable: false, host: origin); return }
                 let data = try await call("send", fields: ["epoch": state.epoch, "text": content.message, "mode": mode, "images": content.images], expectedWriteScope: scope)

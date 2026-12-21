@@ -29,7 +29,7 @@ struct SettingsDevicesView: View {
         let catalog = catalog
         VStack(alignment: .leading, spacing: 20) {
             Text("Devices").font(.system(size: 18, weight: .semibold))
-            Text("Computers run agents. Phones and tablets join your mesh and control them with the access you choose.")
+            Text("Machines run agents. Phones and tablets join your mesh and control them with the access you choose.")
                 .font(.callout).foregroundStyle(.secondary)
 
             GroupBox {
@@ -40,7 +40,7 @@ struct SettingsDevicesView: View {
                     }
                 }
             } label: {
-                Label("Computers", systemImage: "desktopcomputer")
+                Label("Machines", systemImage: "desktopcomputer")
             }
             .groupBoxStyle(SettingsGroupBoxStyle())
 
@@ -119,8 +119,8 @@ struct SettingsDevicesView: View {
             SSHMachineControls(machine: machine, showLog: { showingLog = machine }) {
                 MachineHomeButton(machine: machine)
             }
-            Text("Forwards this computer's PurePoint daemon over SSH with full authority, as if you were at it. "
-                 + "Without it, the computer is reached only through the mesh, under the mesh's access rules.")
+            Text("Forwards this machine's PurePoint daemon over SSH with full authority, as if you were at it. "
+                 + "Without it, the machine is reached only through the mesh, under the mesh's access rules.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let failure = sshFailure, failure.machine == id {
                 Text(failure.message).font(.caption).foregroundStyle(.red).textSelection(.enabled)
@@ -161,7 +161,7 @@ private struct MeshDevicesGroup: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 if !live {
-                    Text("Waiting for this computer's daemon…").font(.caption).foregroundStyle(.secondary)
+                    Text("Waiting for this machine's daemon…").font(.caption).foregroundStyle(.secondary)
                 }
                 if !admin.isAdmin {
                     Text(MeshGrants.Text.notAdmin).font(.caption).foregroundStyle(.secondary)

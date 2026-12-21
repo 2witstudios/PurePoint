@@ -176,7 +176,7 @@ fn resolve(path: Option<String>, default: RootDefault) -> Result<String, CliErro
 /// `pu projects location <location>`: store `location` (`local`, or one of
 /// the project's locations by key or name) as the project's last location
 /// in the project settings (MESH-PROJ.6), as the apps' picker does: this
-/// computer is stored as its member ID in a mesh, so every computer reads it
+/// machine is stored as its member ID in a mesh, so every machine reads it
 /// the same way.
 async fn set_location(socket: &Path, project_root: &str, location: &str) -> Result<(), CliError> {
     use pu_core::protocol::{LOCAL_LOCATION, ProjectSettingsChange};
@@ -197,7 +197,7 @@ async fn set_location(socket: &Path, project_root: &str, location: &str) -> Resu
     };
     let Some(project_id) = report.project_id else {
         return Err(CliError::Other(
-            "this project has no ID (no git remote), so it has only this computer".into(),
+            "this project has no ID (no git remote), so it has only this machine".into(),
         ));
     };
     let Some(option) = report.locations.iter().find(|option| {

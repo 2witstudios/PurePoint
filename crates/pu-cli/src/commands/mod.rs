@@ -82,14 +82,14 @@ pub fn project_root_string() -> Result<String, CliError> {
     if explicit_project().is_none()
         && let Some((_, name)) = crate::address::routed_member()
     {
-        // A mesh address (C29): a local path means nothing on that computer.
+        // A mesh address (C29): a local path means nothing on that machine.
         return Err(remote_project_required(name));
     }
     local_project_root_string()
 }
 
-/// The project here, even when the command is routed to a mesh computer:
-/// `pu spawn --at` finds that computer's checkout of this one.
+/// The project here, even when the command is routed to a mesh machine:
+/// `pu spawn --at` finds that machine's checkout of this one.
 pub fn local_project_root_string() -> Result<String, CliError> {
     if let Some(root) = explicit_project() {
         return Ok(root);

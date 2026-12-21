@@ -45,8 +45,8 @@ export type MeshProbeVerdict =
 export const MESH_PROBE_TEXTS = {
   noAnswer: '<name> did not answer through the mesh.',
   localDaemonDown:
-    "This computer's PurePoint daemon isn't running, so <name> can't be reached through the mesh.",
-  noEndpoint: "This computer's daemon has no mesh endpoint for <name> yet.",
+    "This machine's PurePoint daemon isn't running, so <name> can't be reached through the mesh.",
+  noEndpoint: "This machine's daemon has no mesh endpoint for <name> yet.",
 } as const;
 
 /** Strikes in a row that turn a computer offline (the fixture's `strikesBeforeOffline`). */

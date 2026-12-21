@@ -211,7 +211,7 @@ enum WorktreeLocationPicker {
     }
 
     static func spawnNotGrantedReason(_ name: String) -> String {
-        "This computer isn't allowed to start agents on \(name)"
+        "This machine isn't allowed to start agents on \(name)"
     }
 
     static func tccWarning(_ name: String) -> String {

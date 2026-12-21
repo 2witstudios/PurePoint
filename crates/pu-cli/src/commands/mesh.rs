@@ -1,5 +1,5 @@
 //! `pu mesh`: the mesh root, joining, grants and revocation (MESH-ROOT,
-//! C17–C20). Every command talks to this computer's daemon on its admin
+//! C17–C20). Every command talks to this machine's daemon on its admin
 //! surface; enrolments and policy pushes reach a member over SSH, where
 //! `pu mesh join --stdio` and `pu mesh policy apply --stdin` answer.
 //!
@@ -24,7 +24,7 @@ use crate::output;
 
 #[derive(Subcommand)]
 pub enum MeshAction {
-    /// Make a mesh with this computer as its first admin (prints the
+    /// Make a mesh with this machine as its first admin (prints the
     /// recovery key once)
     Create {
         /// The mesh's name
@@ -33,7 +33,7 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
-    /// This computer's mesh membership
+    /// This machine's mesh membership
     Status {
         #[arg(long)]
         json: bool,
@@ -44,14 +44,14 @@ pub enum MeshAction {
         request: PathBuf,
     },
     /// Join a mesh. On an admin, `--ssh <machine>` enrols a registered SSH
-    /// machine (`ssh <host> pu mesh join --stdio`); offline, a computer
+    /// machine (`ssh <host> pu mesh join --stdio`); offline, a machine
     /// prints a request (`--request`) and joins with the bundle an admin
     /// signed (`--bundle`)
     Join {
         /// On an admin: enrol this registered SSH machine (`pu machine add`)
         #[arg(long, conflicts_with_all = ["request", "bundle", "stdio"])]
         ssh: Option<String>,
-        /// Print this computer's signed join request
+        /// Print this machine's signed join request
         #[arg(long, conflicts_with_all = ["bundle", "stdio"])]
         request: bool,
         /// Join with the bundle an admin signed
@@ -64,14 +64,14 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
-    /// The far end of the mesh's SSH route: carry this computer's mesh edge
+    /// The far end of the mesh's SSH route: carry this machine's mesh edge
     /// on stdin and stdout (`ssh <host> pu mesh relay`). Never starts a
     /// daemon
     #[command(hide = true)]
     Relay,
     /// Leave the mesh (keeps the machine key)
     Leave {
-        /// This computer holds the mesh root: forget it too
+        /// This machine holds the mesh root: forget it too
         #[arg(long)]
         forget_root: bool,
     },
@@ -177,7 +177,7 @@ pub enum MeshAction {
         json: bool,
     },
     /// Wake a sleeping member with Wake-on-LAN, from the hub or any online
-    /// computer on its network
+    /// machine on its network
     Wake {
         /// A member ID or roster name
         member: String,
@@ -200,7 +200,7 @@ pub enum MeshAction {
 
 #[derive(Subcommand)]
 pub enum HubAction {
-    /// On an admin: make this computer the hub, reached at --address (or
+    /// On an admin: make this machine the hub, reached at --address (or
     /// the daemon's hubAddresses)
     On {
         /// Where members reach this hub, host:port (repeatable)
@@ -214,7 +214,7 @@ pub enum HubAction {
         #[arg(long)]
         json: bool,
     },
-    /// On an admin: make another computer the hub
+    /// On an admin: make another machine the hub
     Set {
         /// A member ID or roster name
         member: String,
@@ -261,7 +261,7 @@ pub enum PeerAction {
 
 #[derive(Subcommand)]
 pub enum PolicyAction {
-    /// Send this computer's policy to members over SSH
+    /// Send this machine's policy to members over SSH
     Push {
         /// Members reachable over SSH
         #[arg(long = "ssh", required = true)]
@@ -300,7 +300,7 @@ pub enum DeviceAction {
         /// Operation names instead of a preset, comma-separated
         #[arg(long, value_delimiter = ',')]
         ops: Option<Vec<String>>,
-        /// The computer it may use (a member ID); every computer by default
+        /// The machine it may use (a member ID); every machine by default
         #[arg(long)]
         to: Option<String>,
         #[arg(long)]
@@ -413,7 +413,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                     }
                     if let Some(hub) = hub {
                         let state = if hub.is_hub {
-                            "this computer".to_string()
+                            "this machine".to_string()
                         } else if hub.linked {
                             "linked".to_string()
                         } else {
@@ -505,7 +505,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 mesh: Some(mesh), ..
             } = &reply
             {
-                println!("Joined; this computer now trusts this mesh root:");
+                println!("Joined; this machine now trusts this mesh root:");
                 print_summary(mesh);
             }
             Ok(())
@@ -524,7 +524,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             expires_at,
             json,
         } => {
-            // A preset's group operations act on the whole computer, so with
+            // A preset's group operations act on the whole machine, so with
             // --projects they are signed as their own unscoped grant (C42
             // Rev 2.8.2 ruling 11). A group operation named with --ops stays
             // in the scoped grant, which the daemon refuses.
@@ -562,7 +562,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             if !unscoped.is_empty() {
                 // stderr, so --json stays one document.
                 eprintln!(
-                    "{} act on the whole computer, so they were granted without --projects",
+                    "{} act on the whole machine, so they were granted without --projects",
                     unscoped.join(", ")
                 );
             }
@@ -699,7 +699,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 mesh: Some(mesh), ..
             } = &reply
             {
-                println!("This computer is now a mesh admin");
+                println!("This machine is now a mesh admin");
                 print_summary(mesh);
             }
             Ok(())
@@ -724,7 +724,7 @@ fn preset_split(
     })
 }
 
-/// How this computer's daemon is supervised (MESH-HEADLESS), for the
+/// How this machine's daemon is supervised (MESH-HEADLESS), for the
 /// default socket only: a custom socket is never a service.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ServiceReport {
@@ -771,7 +771,7 @@ fn service_report(socket: &Path) -> Option<ServiceReport> {
 }
 
 /// `pu mesh hub on --headless`: run the daemon under the headless
-/// supervisor (MESH-HEADLESS) before this computer is named the hub, so a
+/// supervisor (MESH-HEADLESS) before this machine is named the hub, so a
 /// hub that can't start at boot is never signed into the policy. Installing
 /// again is harmless; the running daemon is moved under the service (its
 /// agents are suspended and resume).
@@ -809,7 +809,7 @@ async fn hub(socket: &Path, action: HubAction) -> Result<(), CliError> {
                 Response::MeshResult {
                     mesh: Some(mesh), ..
                 } => mesh.member_id,
-                _ => return Err(CliError::Other("this computer is not in a mesh".into())),
+                _ => return Err(CliError::Other("this machine is not in a mesh".into())),
             };
             (
                 Request::MeshHubSet {
@@ -1069,7 +1069,7 @@ fn print_summary(mesh: &MeshSummary) {
     println!("Mesh {} ({})", mesh.mesh_id, mesh.name);
     println!("  root fingerprint  {}", mesh.root_fingerprint);
     println!(
-        "  this computer     {}{}",
+        "  this machine      {}{}",
         mesh.member_id,
         if mesh.admin { " (admin)" } else { "" }
     );
@@ -1182,7 +1182,7 @@ fn unexpected<T>(reply: Response) -> Result<T, CliError> {
     Err(CliError::Other(format!("unexpected reply: {reply:?}")))
 }
 
-/// Before a recovery-key change: say so when this computer can't catch up
+/// Before a recovery-key change: say so when this machine can't catch up
 /// with the hub first (delta review, low): two changes made from the same
 /// older copy split the mesh until the next one.
 async fn warn_without_hub(socket: &Path) {
@@ -1199,13 +1199,13 @@ fn catch_up_warning(hub: Option<&pu_core::protocol::MeshHubStatus>) -> Option<&'
     match hub {
         Some(hub) if hub.is_hub || hub.linked => None,
         Some(_) => Some(
-            "Warning: this computer has no link to the hub, so it can't check that it holds the newest policy. \
+            "Warning: this machine has no link to the hub, so it can't check that it holds the newest policy. \
              A recovery-key change made from an older copy can't be replaced by others made in the same admin set \
              until the next recovery-key change.",
         ),
         None => Some(
-            "Warning: the mesh has no hub, so this computer can't check that it holds the newest policy. \
-             Run this on the computer that applied the latest change if you can.",
+            "Warning: the mesh has no hub, so this machine can't check that it holds the newest policy. \
+             Run this on the machine that applied the latest change if you can.",
         ),
     }
 }

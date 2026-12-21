@@ -34,6 +34,8 @@ nonisolated enum Theme {
     static let sidebarBackground = adaptive(dark: (0.122, 0.122, 0.129, 1), light: (0.925, 0.925, 0.925, 1))
     static let sidebarText = adaptive(dark: (0.871, 0.871, 0.890, 1), light: (0.102, 0.102, 0.122, 1))
     static let sidebarSecondaryText = adaptive(dark: (0.651, 0.651, 0.682, 1), light: (0.353, 0.353, 0.384, 1))
+    /// Section headings (Machines, Projects): fainter than secondary text.
+    static let sidebarSectionText = adaptive(dark: (0.486, 0.486, 0.525, 1), light: (0.502, 0.502, 0.533, 1))
     static let sidebarIcon = adaptive(dark: (0.557, 0.557, 0.592, 1), light: (0.455, 0.455, 0.486, 1))
     static let sidebarHover = adaptive(dark: (1, 1, 1, 0.045), light: (0, 0, 0, 0.04))
     static let sidebarSelection = adaptive(dark: (1, 1, 1, 0.095), light: (0, 0, 0, 0.085))

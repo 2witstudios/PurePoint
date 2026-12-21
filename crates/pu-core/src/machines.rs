@@ -104,7 +104,7 @@ impl MachineRegistry {
         validate_name(name)?;
         if name == crate::mesh::machine_address::LOCAL {
             return Err(PuError::InvalidArgument(format!(
-                "{name:?} always means this computer; pick another machine name"
+                "{name:?} always means this machine; pick another machine name"
             )));
         }
         validate_ssh_host(ssh_host)?;

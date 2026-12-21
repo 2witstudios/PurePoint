@@ -659,7 +659,7 @@ pub fn verify_session_member(
     }
     if now + NOT_BEFORE_LEEWAY < not_before {
         return Err(MeshError::Certificate(format!(
-            "the certificate is not valid for another {} s: check this computer's clock",
+            "the certificate is not valid for another {} s: check this machine's clock",
             not_before - now
         )));
     }

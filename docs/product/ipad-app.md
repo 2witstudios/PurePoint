@@ -48,7 +48,7 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
 Mac-side facts this spec builds on:
 
 - Remote machines (APP-016, `machines.md`) already have full project parity through `DaemonProjectHost`, for files and git over daemon RPC (protocol ≥ 9).
-- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach a computer's Point Guard over its `pu-device/1` session (`apps/shared/AgentControl/MeshAgentControl.swift`), under the device's mesh grants (PGSET-004, PGSET-012).
+- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach a machine's Point Guard over its `pu-device/1` session (`apps/shared/AgentControl/MeshAgentControl.swift`), under the device's mesh grants (PGSET-004, PGSET-012).
 
 Alternatives considered:
 
@@ -77,9 +77,9 @@ Alternatives considered:
 
 ! [IPAD-010] Container registry, not synced — the iPad keeps its own registry with the `machines.json` schema in its app container, without flock or `~/.ssh/config` (DEC-8). The schema stays one format across platforms, and it is not synced, because a Mac entry's ssh alias and key would not work from the iPad.
 
-! [IPAD-011] Point Guard is a mesh client. On iPad, `PiChatModel` is the `DeviceSessionClient` of the iPad's `DeviceMesh`: it uses Point Guard on the computer open in Devices, over that computer's `pu-device/1` session, under this device's grants. It has no pairing, credential or LAN TLS of its own. The iPad never hosts Point Guard. Rationale: C47 (2026-12-15) deleted LANP pairing on phones and tablets; the mesh is the one way a device reaches a computer. The earlier QR pairing (2026-10-20) is gone.
+! [IPAD-011] Point Guard is a mesh client. On iPad, `PiChatModel` is the `DeviceSessionClient` of the iPad's `DeviceMesh`: it uses Point Guard on the machine open in Devices, over that machine's `pu-device/1` session, under this device's grants. It has no pairing, credential or LAN TLS of its own. The iPad never hosts Point Guard. Rationale: C47 (2026-12-15) deleted LANP pairing on phones and tablets; the mesh is the one way a device reaches a machine. The earlier QR pairing (2026-10-20) is gone.
 
-! [IPAD-012] Machine-scoped daemon views. Agents Hub, Triggers and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine in its header, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this computer".
+! [IPAD-012] Machine-scoped daemon views. Agents Hub, Triggers and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine in its header, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this machine".
 
 ! [IPAD-013] Point Guard has no local workspace. On the Mac, the Point Guard item opens a folder-root workspace whose terminals, agents and files run on the local daemon (APP-004). On iPad the Point Guard item opens the chat alone. Agent, terminal and file tabs are not offered in that workspace, because it has no machine. The chat surface itself (transcript, composer, sessions, run controls) is the same shared view. Rationale: there is no machine to own those processes. Spawning on a paired Mac would need a registered machine, and the owner can open that machine's projects directly.
 
@@ -96,7 +96,7 @@ Alternatives considered:
 ### Scope and shell
 
 - REQ-IPAD-001: Given the iPad app, should present the Mac app's shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers and Settings, all driven by the same state types as the Mac.
-- REQ-IPAD-002: Given the iPad app, should offer no local machine. Every project is machine-backed on `DaemonProjectHost`; the sidebar (APP-020) lists each registered computer by name, with its running root sessions, above the projects; a worktree or session on another computer ends in that computer's icon, in its color (no Local, D-H12). Each registered machine's connection controls are on its row in Settings › Devices.
+- REQ-IPAD-002: Given the iPad app, should offer no local machine. Every project is machine-backed on `DaemonProjectHost`; the sidebar (APP-020) lists each registered machine by name, with its running root sessions, above the projects; a worktree or session on another machine ends in that machine's icon, in its color (no Local, D-H12). Each registered machine's connection controls are on its row in Settings › Devices.
 - REQ-IPAD-003: Given a hardware keyboard, should deliver the Mac key bindings from `KeyBindingState` as `UIKeyCommand`s posting the same `.hotkeyAction` notifications. The app's `.commands` menus should appear in the iPadOS menu bar.
 - REQ-IPAD-004: Given an agent pane, should run an interactive terminal fed by `DaemonAttachSession`, with Ctrl, Alt, Esc and arrow keys, resize claims, scrollback scrolling, selection copied to `UIPasteboard`, and links opened with `UIApplication.open`. It should keep the Mac's remote-terminal rules from `machines.md`.
 - REQ-IPAD-041: Given an agent pane, should send photos and files to the agent's machine and type their paths into its prompt, without submitting, as a Mac drop onto a remote agent does. The pane's paperclip button offers Photos (up to 10) and Files. A pasted image (an image and no text on the clipboard) and items dragged in from other apps go the same way. Photos and dropped images are sent as JPEG with the long edge at most 2048 px; files go as they are, up to the daemon's 64 MiB limit. Uploads use daemon `attach_file` (`machines.md`). A failed upload shows an alert and types nothing.
@@ -140,10 +140,10 @@ Alternatives considered:
 
 ### Point Guard over the mesh
 
-- REQ-IPAD-032: Given a computer opened in Devices, should reach its Point Guard over that computer's `pu-device/1` session, with no pairing of its own.
-- REQ-IPAD-033: Given a session whose device_hello features lack `point_guard`, should send it no Point Guard request and say the computer's PurePoint needs updating.
+- REQ-IPAD-032: Given a machine opened in Devices, should reach its Point Guard over that machine's `pu-device/1` session, with no pairing of its own.
+- REQ-IPAD-033: Given a session whose device_hello features lack `point_guard`, should send it no Point Guard request and say the machine's PurePoint needs updating.
 - REQ-IPAD-034: Given a session that serves Point Guard, should read this device's chat grant (`permissions`) before syncing, and lock the chat when the grant is Off.
-- REQ-IPAD-035: Given another computer opened, should keep drafts and message recovery per computer (`mesh:<mesh>/<computer>`).
+- REQ-IPAD-035: Given another machine opened, should keep drafts and message recovery per machine (`mesh:<mesh>/<computer>`).
 - REQ-IPAD-036: Given the session ending, should stop sending and keep the last transcript until a session opens again.
 - REQ-IPAD-037: Given the Point Guard composer, should attach photos through `PhotosPicker` and files through `fileImporter`, with the Mac's attachment limits.
 - REQ-IPAD-038: Given Point Guard setup on iPad, should offer no hosting, Tailnet setup or phone management.

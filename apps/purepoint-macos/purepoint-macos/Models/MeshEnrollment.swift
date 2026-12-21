@@ -217,17 +217,17 @@ nonisolated struct MeshJoinRefusal: Equatable, Sendable {
     var message: String {
         switch known {
         case .token where onRedial:
-            "This computer no longer has your request; ask for a new invite."
+            "This machine no longer has your request; ask for a new invite."
         case .token:
-            "Someone else used this invite. On the computer that made it, refuse the other pending join, then make a new invite for this device."
-        case .malformed, .kind: "The computer couldn't read this device's request. Update PurePoint, then try a new invite."
+            "Someone else used this invite. On the machine that made it, refuse the other pending join, then make a new invite for this device."
+        case .malformed, .kind: "The machine couldn't read this device's request. Update PurePoint, then try a new invite."
         case .refused: "An admin refused this device."
-        case .proof: "The computer couldn't verify this device's key. Make a new invite and try again."
-        case .time: "This device's clock is too far from the computer's. Set the date and time automatically, then try again."
-        case .name: "The computer won't accept this device's name. Choose another name and try again."
+        case .proof: "The machine couldn't verify this device's key. Make a new invite and try again."
+        case .time: "This device's clock is too far from the machine's. Set the date and time automatically, then try again."
+        case .name: "The machine won't accept this device's name. Choose another name and try again."
         case .revoked: "This device was removed from the mesh. An admin has to make a new invite."
         case .member: "This device is already in the mesh, or already has a join waiting."
-        case .full: "The computer has too many joins waiting. Try again later."
+        case .full: "The machine has too many joins waiting. Try again later."
         case nil: "The join was refused."
         }
     }

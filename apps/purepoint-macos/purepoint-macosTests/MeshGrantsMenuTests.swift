@@ -143,7 +143,7 @@ struct MeshGrantsMenuTests {
                                                 projects: ["p-aaaaaaaaaaaaaaaa"], expiresAt: nil))
         #expect(draft.title == "Allow input on studio?")
         #expect(draft.message
-            == "This signs a new mesh policy that lets this computer run input on studio in p-aaaaaaaaaaaaaaaa.")
+            == "This signs a new mesh policy that lets this machine run input on studio in p-aaaaaaaaaaaaaaaa.")
 
         // Grant… takes the toast down and waits for the admin to confirm before signing.
         app.reviewToastGrant()

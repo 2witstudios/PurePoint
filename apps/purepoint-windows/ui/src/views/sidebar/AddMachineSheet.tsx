@@ -162,11 +162,11 @@ export function AddMachineForm({
     >
       {titleId !== undefined && (
         <h2 id={titleId} className="sidebar-confirm-title">
-          Add a computer over SSH
+          Add a machine over SSH
         </h2>
       )}
       <p className="sidebar-confirm-message">
-        Connect to PurePoint on another computer you can reach with ssh. Your ssh config, keys and
+        Connect to PurePoint on another machine you can reach with ssh. Your ssh config, keys and
         agent are used as they are.
       </p>
       <label className="sidebar-sheet-field">

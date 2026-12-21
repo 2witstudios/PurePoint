@@ -194,8 +194,8 @@ import UserNotifications
         if recoveries.count >= 50 {
             return "Saved prompt recovery is full. Copy or recover and dismiss a saved prompt before sending."
         }
-        if !connected { return "Connect to your computer to control agents." }
-        if permission != .control { return "Terminal access is view only. Change this device’s grants in Devices on a computer in your mesh." }
+        if !connected { return "Connect to your machine to control agents." }
+        if permission != .control { return "Terminal access is view only. Change this device’s grants in Devices on a machine in your mesh." }
         if streamId == nil { return "Open the terminal before sending." }
         guard let agent else { return "Agent status is unavailable. Refresh before sending a prompt." }
         if let reason = agent.promptBlockReason { return reason }
@@ -382,7 +382,7 @@ import UserNotifications
         _ operation: String, _ fields: [String: Any], opening stream: (any PhoneBrowserStream)? = nil
     ) async throws -> JSONValue {
         guard connected, browserSupported, permission != .off, let request else {
-            throw AgentControlFailure(message: !connected ? "Not connected to that computer."
+            throw AgentControlFailure(message: !connected ? "Not connected to that machine."
                 : !browserSupported ? PhoneBrowserDriver.updateNeeded
                 : "Browsers need Agents and terminals: View or Control on this device.")
         }
@@ -661,7 +661,7 @@ import UserNotifications
         if agent.isChat {
             // Chat agents open as conversations over the bridge relay, under the same grant.
             guard conversationsSupported else {
-                error = "This computer's PurePoint doesn't serve chat agents to devices yet. Update it."
+                error = "This machine's PurePoint doesn't serve chat agents to devices yet. Update it."
                 return
             }
             error = nil

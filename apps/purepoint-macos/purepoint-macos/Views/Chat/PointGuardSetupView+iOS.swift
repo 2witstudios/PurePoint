@@ -12,12 +12,12 @@ struct PointGuardSetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label(chat.connectionStatus, systemImage: chat.connected ? "checkmark.circle" : "circle")
-            Text("Point Guard runs on the computer open in Devices. Its provider, model and conversations are set on that computer.")
+            Text("Point Guard runs on the machine open in Devices. Its provider, model and conversations are set on that machine.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error = chat.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if let onOpenDevices {
                 HStack {
-                    Text("Join a mesh, open a computer and see this iPad's access in Devices.")
+                    Text("Join a mesh, open a machine and see this iPad's access in Devices.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("Open Devices") { onOpenDevices() }

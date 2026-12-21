@@ -343,7 +343,7 @@ export function SettingsDevicesView({
         <h2 className="settings-title">Devices</h2>
       </div>
       <SettingsCaption>
-        Computers run agents. Phones and tablets control them with the access you choose.
+        Machines run agents. Phones and tablets control them with the access you choose.
       </SettingsCaption>
       {pg.error !== null && (
         <p className="settings-error" role="alert">
@@ -354,7 +354,7 @@ export function SettingsDevicesView({
         testId="devices-computers"
         label={
           <span className="settings-label-icon">
-            <Icon name="desktopcomputer" size={12} /> Computers
+            <Icon name="desktopcomputer" size={12} /> Machines
           </span>
         }
       >
@@ -419,7 +419,7 @@ export function SettingsDevicesView({
         )}
         {roster !== null && !meshState.live && (
           <p className="settings-caption" data-testid="devices-mesh-waiting">
-            Waiting for this computer&apos;s daemon…
+            Waiting for this machine&apos;s daemon…
           </p>
         )}
         {roster?.unboundSockets.map((socket) => (

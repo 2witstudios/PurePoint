@@ -203,7 +203,7 @@ nonisolated enum MeshDeviceJoin {
         static let pendingHeader = "Waiting to join"
         static let usedAt = "Invite used at <time>"
         static let via = "via <computer>"
-        static let pendingNotAdmin = "An admin approves it in Settings \u{203A} Devices on their computer."
+        static let pendingNotAdmin = "An admin approves it in Settings \u{203A} Devices on their machine."
         static let approve = "Approve\u{2026}"
         static let approveTitle = "Add <name> to the mesh?"
         static let approveCompare =
@@ -213,7 +213,7 @@ nonisolated enum MeshDeviceJoin {
         static let refuseTitle = "Refuse <name>?"
         static let refuseMessage = "<name> won't join the mesh, and the phone is told its request was refused."
         static let refuseConfirm = "Refuse"
-        static let accessNotOffered = "Phones and tablets can't connect to this computer: <reason>"
+        static let accessNotOffered = "Phones and tablets can't connect to this machine: <reason>"
         static let accessDefault = "the device bridge is missing"
         static let sessionDirect = "Connected here since <time> from <address>"
         static let sessionViaHub = "Connected here since <time> through the hub"

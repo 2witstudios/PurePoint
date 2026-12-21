@@ -35,7 +35,8 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
         vc.rebuildNodes(
             projects: appState.projects, machines: appState.sidebarMachines,
             localName: appState.localMachineName, localHome: appState.localMachineHome,
-            order: appState.projectSettings.order, filter: locationFilter, localHealth: appState.localDaemonHealth)
+            order: appState.projectSettings.order, filter: locationFilter, localHealth: appState.localDaemonHealth,
+            showsHeadings: !compact)
 
         // Handle incoming programmatic selection (e.g., pendingSelectAgentId)
         vc.setCompact(compact)

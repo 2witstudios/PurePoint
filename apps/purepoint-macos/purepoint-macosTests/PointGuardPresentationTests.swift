@@ -174,7 +174,7 @@ final class PointGuardPresentationTests: XCTestCase {
         }
         let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
         let view = PiPointGuardChatView(model: model, showSidebar: .constant(false))
-        XCTAssertEqual(view.chatUnavailable?.title, "No computer open")
+        XCTAssertEqual(view.chatUnavailable?.title, "No machine open")
 
         var ops: [String] = []
         let request: AgentControlModel.Request = { op, _ in
@@ -220,7 +220,7 @@ final class PointGuardPresentationTests: XCTestCase {
         XCTAssertTrue(model.connected)
         model.sessionEnded(host: "mesh:x/b")
         XCTAssertFalse(model.connected)
-        XCTAssertEqual(view.chatUnavailable?.title, "No computer open")
+        XCTAssertEqual(view.chatUnavailable?.title, "No machine open")
     }
 
     @MainActor func testGivenOverlappingHistoryRequestsShouldKeepTheLatestSelection() async throws {

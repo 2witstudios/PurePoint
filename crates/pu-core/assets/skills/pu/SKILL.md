@@ -56,7 +56,7 @@ The full CLI reference is in [reference.md](reference.md), beside this skill. Ru
 - `pu send <agent_id> "message"` — follow up in a chat or submit terminal text. Use `--queue` for a distinct next chat turn
 - `pu spawn "prompt" --name <name>` — spawn a new agent as a chat when supported (use `--terminal` to opt out)
 - `pu kill --agent <agent_id>` — stop an agent
-- `pu machine list` / `pu --machine <name> <command>` — work with a daemon on another computer over SSH (project commands need `--project <remote root>`; never auto-starts it)
+- `pu machine list` / `pu --machine <name> <command>` — work with a daemon on another machine over SSH (project commands need `--project <remote root>`; never auto-starts it)
 - `pu browser open <url>` — open a page in the project's browser for your own checks (runs on this machine, shared with the person's browser panes)
 - `pu browser snapshot` → `pu browser click e3` / `pu browser type e5 "text" [--submit]` — read the page as an outline with `[ref=eN]` handles, then act on them; re-snapshot after the page changes
 - `pu browser wait --text "…"`, `pu browser screenshot`, `pu browser console`, `pu browser eval "<js>"` — check results; `BROWSER_HUMAN_DRIVING` means the person took control: wait and retry, don't fight it

@@ -489,9 +489,9 @@ async fn end(writer: &mut IpcWriter, member: &str, code: &'static str) {
         return;
     }
     let message = if code == REVOKED {
-        format!("{member} is revoked, or this computer is: its virtual socket is closed")
+        format!("{member} is revoked, or this machine is: its virtual socket is closed")
     } else {
-        format!("{member} is no longer in this computer's mesh: its virtual socket is closed")
+        format!("{member} is no longer in this machine's mesh: its virtual socket is closed")
     };
     let ended = Response::error(code, message).with_detail(pu_core::protocol::ErrorDetail {
         member_id: Some(member.to_string()),

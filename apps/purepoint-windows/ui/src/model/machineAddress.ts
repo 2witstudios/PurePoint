@@ -104,7 +104,7 @@ export function resolveMachine(
       const ids = byName.map((member) => member.id).join(', ');
       return {
         error: UNKNOWN_MACHINE,
-        message: `${machine} names more than one computer in the mesh roster; use its member ID (${ids})`,
+        message: `${machine} names more than one machine in the mesh roster; use its member ID (${ids})`,
       };
     }
     const entry = byId ?? byName[0];
@@ -115,10 +115,10 @@ export function resolveMachine(
   const list = (names: readonly string[]) => (names.length === 0 ? 'none' : names.join(', '));
   const looked = mesh
     ? `the mesh roster (${list(mesh.roster.filter((m) => m.kind === 'computer').map((m) => m.name))})`
-    : 'no mesh (this computer is not in one)';
+    : 'no mesh (this machine is not in one)';
   return {
     error: UNKNOWN_MACHINE,
-    message: `no computer is called ${quoted(machine)}: looked in ${looked} and the SSH machines (${list(places.ssh.map((m) => m.name))}); \`${LOCAL}\` means this computer`,
+    message: `no machine is called ${quoted(machine)}: looked in ${looked} and the SSH machines (${list(places.ssh.map((m) => m.name))}); \`${LOCAL}\` means this machine`,
   };
 }
 
@@ -148,7 +148,7 @@ function sshTarget(
   if (mesh && entry) return member(entry, mesh.me, false);
   return {
     error: NOT_ENROLLED,
-    message: `SSH machine ${name} was enrolled as ${memberId}, which is not in this computer's mesh roster: ${choices}`,
+    message: `SSH machine ${name} was enrolled as ${memberId}, which is not in this machine's mesh roster: ${choices}`,
   };
 }
 
@@ -160,14 +160,14 @@ function quoted(text: string): string {
 /** The one line a mesh-over-SSH tie gets, or null. */
 export function machineTargetNote(target: MachineTarget): string | null {
   if (target.target !== 'mesh' || !target.shadows_ssh) return null;
-  return `note: ${target.name} is both a mesh computer (${target.member_id}) and an SSH machine that is another computer; using the mesh computer`;
+  return `note: ${target.name} is both a mesh machine (${target.member_id}) and an SSH machine that is another machine; using the mesh machine`;
 }
 
 /** `--machine <flag>` beside an address is allowed only when both name the same computer. */
 export function machineFlagConflict(flag: string, address: MachineAddress): string | null {
   return flag === address.machine
     ? null
-    : `--machine ${flag} and the address ${address.machine}:${address.id} name different computers; use one of them`;
+    : `--machine ${flag} and the address ${address.machine}:${address.id} name different machines; use one of them`;
 }
 
 export type MeshMemberNameProblem = 'empty' | 'reserved' | 'colon' | 'whitespace';

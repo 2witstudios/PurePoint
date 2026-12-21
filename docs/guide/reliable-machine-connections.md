@@ -1,6 +1,6 @@
 # Reliable Machine Connections
 
-PurePoint reaches other computers over SSH (see [Run PurePoint on a Linux server](linux-server.md) and [Remote machines on Windows](windows.md#remote-machines)). The machine's daemon owns its agents, so a dropped connection never stops remote work, and clients reconnect by themselves. Most connections that drop more often than expected do so because of the network or the server's SSH settings, not PurePoint. This guide covers both, and what to change.
+PurePoint reaches other machines over SSH (see [Run PurePoint on a Linux server](linux-server.md) and [Remote machines on Windows](windows.md#remote-machines)). The machine's daemon owns its agents, so a dropped connection never stops remote work, and clients reconnect by themselves. Most connections that drop more often than expected do so because of the network or the server's SSH settings, not PurePoint. This guide covers both, and what to change.
 
 To check a machine, run:
 
@@ -12,7 +12,7 @@ It reports what it found and the exact fix for each problem, and it changes noth
 
 ## Why connections drop
 
-- **Your address changes.** A TCP connection is tied to the two addresses it was opened between. Moving from Wi-Fi to Ethernet, joining another network, or a VPN coming up gives your computer a new address, and every connection on the old one is dead, even before ssh notices. PurePoint reconnects, but the drop still happens.
+- **Your address changes.** A TCP connection is tied to the two addresses it was opened between. Moving from Wi-Fi to Ethernet, joining another network, or a VPN coming up gives your machine a new address, and every connection on the old one is dead, even before ssh notices. PurePoint reconnects, but the drop still happens.
 - **Sleep.** A machine that sleeps stops answering. When the client is the one that slept, its connections are usually gone when it wakes.
 - **Idle timeouts in NAT and firewalls.** Home routers, carrier NAT and cloud NAT gateways forget a connection that has been silent for a while (often a few minutes), then drop its packets. PurePoint's ssh commands send a keepalive every 15 s, and the server can send its own (`ClientAliveInterval`).
 - **Server login limits.** A client that reconnects after a network blip opens several SSH logins at once. sshd's `MaxStartups` (default `10:30:100`) starts dropping new unauthenticated connections at random once 10 are in progress, and fail2ban, sshguard and `ufw limit` (6 connections in 30 s) ban an address that connects too often. The logins that should repair the connection are then refused.
@@ -23,11 +23,11 @@ A WireGuard overlay gives each device an address that stays the same on every ne
 
 ### Tailscale
 
-[Tailscale](https://tailscale.com) is the easiest way: install it on your computer and on each machine, and sign in to the same tailnet on both.
+[Tailscale](https://tailscale.com) is the easiest way: install it on your machine and on each one you connect to, and sign in to the same tailnet on both.
 
 ```sh
 tailscale ip -4            # on the machine: its 100.x.y.z address
-tailscale status           # on your computer: both devices listed
+tailscale status           # on your machine: both devices listed
 ```
 
 With MagicDNS on, each machine is also reachable by name, e.g. `studio` or `studio.<tailnet>.ts.net`.
@@ -79,7 +79,7 @@ If logins are slow (`pu doctor` warns when one takes more than 3 s), set `UseDNS
 
 These protect SSH from password guessing, but they also ban a legitimate client that reconnects often. Keep them, and exempt your own devices.
 
-**fail2ban.** In `/etc/fail2ban/jail.local`, under `[DEFAULT]`, list your computer's address (or your overlay's range) in `ignoreip`, then restart fail2ban:
+**fail2ban.** In `/etc/fail2ban/jail.local`, under `[DEFAULT]`, list your machine's address (or your overlay's range) in `ignoreip`, then restart fail2ban:
 
 ```ini
 [DEFAULT]
@@ -92,7 +92,7 @@ sudo fail2ban-client status sshd             # currently banned addresses
 sudo fail2ban-client set sshd unbanip <addr> # lift a ban now
 ```
 
-`100.64.0.0/10` is the range Tailscale uses. Use your WireGuard subnet, or a single address, otherwise. `pu doctor` prints the address the machine sees your computer connect from.
+`100.64.0.0/10` is the range Tailscale uses. Use your WireGuard subnet, or a single address, otherwise. `pu doctor` prints the address the remote machine sees you connect from.
 
 **sshguard.** Add the address or range to its whitelist file (`WHITELIST_FILE` in `/etc/sshguard/sshguard.conf`; `/etc/sshguard/whitelist` on Debian and Ubuntu), then `sudo systemctl restart sshguard`.
 
@@ -141,7 +141,7 @@ Checking studio (me@studio). Nothing is changed on either machine.
   warn  sshd MaxStartups   MaxStartups 10:30:100: once 10 logins are in progress sshd drops new ones, so a reconnect burst gets refused
                            fix: Set `MaxStartups 30:30:100` in /etc/ssh/sshd_config; then reload sshd: ...
   warn  fail2ban           fail2ban is running: it bans an address after repeated failed or dropped logins, ...
-                           fix: Add this computer's address (100.101.102.103) to `ignoreip` under `[DEFAULT]` in /etc/fail2ban/jail.local, ...
+                           fix: Add this machine's address (100.101.102.103) to `ignoreip` under `[DEFAULT]` in /etc/fail2ban/jail.local, ...
   skip  ufw                skipped (needs sudo): `ufw status` needs root and `sudo -n` needs a password. ...
   ok    daemon             running
 

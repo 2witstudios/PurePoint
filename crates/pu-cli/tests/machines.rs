@@ -413,7 +413,7 @@ async fn given_machine_target_should_refuse_local_only_and_unknown_targets() {
         .await;
     assert!(error.contains("cannot be used with --machine"), "{error}");
     let error = env.fails(&["--machine", "nowhere", "health"]).await;
-    assert!(error.contains("no computer is called"), "{error}");
+    assert!(error.contains("no machine is called"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -745,7 +745,7 @@ async fn given_machine_without_sudo_doctor_should_report_fixes_and_skip_root_che
         "{text}"
     );
     assert!(
-        text.contains("fix: Add this computer's address (192.0.2.7)"),
+        text.contains("fix: Add this machine's address (192.0.2.7)"),
         "{text}"
     );
 }
