@@ -703,6 +703,9 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     agent_defs: at(o, 'agent_defs', array(agentDefInfo), '$'),
   }),
   agent_def_detail: passthrough(),
+  // Agent skills (the Agents hub's Skills tab).
+  skill_list: passthrough(),
+  skill_detail: passthrough(),
   swarm_def_list: (o) => ({
     type: 'swarm_def_list',
     swarm_defs: at(o, 'swarm_defs', array(swarmDefInfo), '$'),
