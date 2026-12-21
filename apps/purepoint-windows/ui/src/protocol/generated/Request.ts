@@ -390,6 +390,7 @@ export type Request =
       project_root?: string;
     }
   | { type: 'skill_delete'; name: string; project_root?: string }
+  | { type: 'skill_import'; path: string; project_root?: string }
   | { type: 'skill_resolve_conflict'; id: string; keep: string }
   | {
       type: 'run_swarm';

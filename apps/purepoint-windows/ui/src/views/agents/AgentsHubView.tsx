@@ -27,6 +27,7 @@ import {
   selectedSwarmOf,
   type AgentsHubState,
 } from '../../state/agentsHubState.ts';
+import { skillsStateFor } from '../../state/skillsState.ts';
 import { triggersStateFor } from '../../state/triggersState.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { QuietScroll } from '../scrollbar/QuietScroll.tsx';
@@ -46,6 +47,7 @@ import {
   UsageRow,
 } from './hubComponents.tsx';
 import { PromptCreationSheet } from './PromptCreationSheet.tsx';
+import { SkillsTab } from './SkillsTab.tsx';
 import { SwarmCreationSheet } from './SwarmCreationSheet.tsx';
 import { TriggersTab } from '../triggers/TriggersTab.tsx';
 import './agents.css';
@@ -62,13 +64,14 @@ export function AgentsHubView() {
   const app = useAppState();
   const hub = agentsHubStateFor(app);
   const triggers = triggersStateFor(app);
+  const skills = skillsStateFor(app);
   const projectCount = useStore(app.store, (s) => s.projects.length);
   const isLoading = useStore(hub.store, (s) => s.isLoading);
   const error = useStore(hub.store, (s) => s.error);
   const showingCreatePrompt = useStore(hub.store, (s) => s.showingCreatePrompt);
   const showingCreateAgent = useStore(hub.store, (s) => s.showingCreateAgent);
   const showingCreateSwarm = useStore(hub.store, (s) => s.showingCreateSwarm);
-  const [activeTab, setActiveTab] = useState<AgentsHubTab>('agents');
+  const [activeTab, setActiveTab] = useState<AgentsHubTab>('skills');
 
   const projectRoots = app.libraryProjectRoots;
   const context: HubContext = {
@@ -81,14 +84,18 @@ export function AgentsHubView() {
   const rootsKey = projectRoots.join('\n');
   useEffect(() => {
     const roots = rootsKey === '' ? [] : rootsKey.split('\n');
+    void skills.load(roots);
     void (async () => {
       await hub.loadAll(roots);
       await triggers.loadTriggers(roots);
     })();
-  }, [hub, triggers, rootsKey, projectCount]);
+  }, [hub, triggers, skills, rootsKey, projectCount]);
 
   let content: ReactNode;
   switch (activeTab) {
+    case 'skills':
+      content = <SkillsTab state={skills} projectRoots={projectRoots} />;
+      break;
     case 'prompts':
       content = <PromptsContent context={context} />;
       break;

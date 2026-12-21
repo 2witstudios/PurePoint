@@ -22,6 +22,9 @@ final class EditorState {
     private var loadedModifiedMs: Int64?
     /// The file most recently asked for: a slower earlier read must not replace it.
     private var requestedPath: String?
+    /// Files under this folder open read-only: a PurePoint built-in skill, which the app
+    /// replaces on update. Set before opening.
+    var readOnlyRoot: String?
 
     init() {
         OpenEditors.register(self)
@@ -32,8 +35,20 @@ final class EditorState {
 
     /// Why the open file cannot be edited, if it cannot.
     var readOnlyReason: String? {
-        currentFile?.isReadOnly == true
-            ? "Read-only: files over 750 KB cannot be saved on a remote machine." : nil
+        guard let file = currentFile, file.isReadOnly else { return nil }
+        return isUnderReadOnlyRoot(file.id)
+            ? "Built in, read-only: PurePoint updates this skill with the app. Duplicate it to edit."
+            : "Read-only: files over 750 KB cannot be saved on a remote machine."
+    }
+
+    private func isUnderReadOnlyRoot(_ path: String) -> Bool {
+        guard let root = readOnlyRoot else { return false }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return path == root || path.hasPrefix(prefix)
+    }
+
+    private func isReadOnly(_ path: String, content: String, host: any ProjectHost) -> Bool {
+        isUnderReadOnlyRoot(path) || Self.isTooLargeToSave(content, host: host)
     }
 
     func openFile(path: String, name: String) {
@@ -67,7 +82,7 @@ final class EditorState {
                     lastModified: modDate,
                     isBinary: result.isBinary,
                     language: EditorLanguage.detect(from: name),
-                    isReadOnly: Self.isTooLargeToSave(result.content, host: host)
+                    isReadOnly: isReadOnly(path, content: result.content, host: host)
                 )
                 showChanges = false
                 watchFile(path: path)
@@ -135,7 +150,7 @@ final class EditorState {
                 saveConflict = false
                 currentFile?.content = result.content
                 currentFile?.isDirty = false
-                currentFile?.isReadOnly = Self.isTooLargeToSave(result.content, host: host)
+                currentFile?.isReadOnly = isReadOnly(path, content: result.content, host: host)
                 currentFile?.lastModified =
                     host.isLocal
                     ? FileIOService.fileModificationDate(at: path)

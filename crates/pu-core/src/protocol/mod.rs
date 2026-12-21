@@ -747,6 +747,15 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional))]
         project_root: Option<String>,
     },
+    /// Copy skills from a folder on this computer into the person's folder or
+    /// (with `project_root`) the project's: `path` is one skill's folder or a
+    /// folder of them. Taken names are skipped. Answered by `SkillImportResult`.
+    SkillImport {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        project_root: Option<String>,
+    },
     /// Settle a `SkillConflict` with the copy `keep` names (`current`, a
     /// parked copy's source, or `purepoint` for a built-in). Answered by `Ok`.
     SkillResolveConflict {
@@ -1791,6 +1800,12 @@ pub enum Response {
         skill: SkillInfo,
         content: String,
         files: Vec<String>,
+    },
+    /// Answers `SkillImport`: the skills copied in, and those left out
+    /// because their name was taken or is not a skill name.
+    SkillImportResult {
+        imported: Vec<String>,
+        skipped: Vec<String>,
     },
     AgentDefList {
         agent_defs: Vec<AgentDefInfo>,

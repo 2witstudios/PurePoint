@@ -455,6 +455,81 @@ pub fn duplicate(
     Ok(info(&dir, new_name, scope_of(project_root), project_root))
 }
 
+/// What [`import`] brought in.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ImportReport {
+    /// The skills copied in, by name.
+    pub imported: Vec<String>,
+    /// The skills left out: their name is taken, or is not a valid skill name.
+    pub skipped: Vec<String>,
+}
+
+/// Copy skills from elsewhere on this machine into the person's folder or the
+/// project's, and link them for Claude. `source` is one skill's folder, or a
+/// folder of skills (another harness's skills folder, say). A name already
+/// taken is skipped, never overwritten.
+pub fn import(
+    home: &SkillHome,
+    source: &Path,
+    project_root: Option<&Path>,
+) -> io::Result<ImportReport> {
+    let source = source.canonicalize()?;
+    let candidates: Vec<(String, PathBuf)> = if is_skill_dir(&source) {
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        vec![(name, source.clone())]
+    } else if source.is_dir() {
+        skill_names(&source)
+            .into_iter()
+            .map(|name| {
+                let dir = source.join(&name);
+                (name, dir)
+            })
+            .collect()
+    } else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is not a folder", source.display()),
+        ));
+    };
+    if candidates.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "no skills in {}: a skill is a folder holding a SKILL.md",
+                source.display()
+            ),
+        ));
+    }
+    let mut report = ImportReport::default();
+    for (name, from) in candidates {
+        if validate_name(&name).is_err() || is_taken(home, &name, project_root) {
+            report.skipped.push(name);
+            continue;
+        }
+        let dir = skill_dir(home, &name, project_root);
+        std::fs::create_dir_all(dir.parent().expect("skills folder"))?;
+        if let Err(error) = tree::copy_tree(&from, &dir) {
+            let _ = crate::fs_retry::remove_dir_all(&dir);
+            return Err(error);
+        }
+        // Every harness knows a skill by its folder's name; its frontmatter must agree.
+        let skill_md = dir.join("SKILL.md");
+        let content = std::fs::read_to_string(&skill_md)?;
+        if frontmatter(&content).name.as_deref() != Some(name.as_str()) {
+            std::fs::write(&skill_md, with_name(&content, &name))?;
+        }
+        report.imported.push(name);
+    }
+    if !report.imported.is_empty() {
+        relink(home, project_root)?;
+    }
+    Ok(report)
+}
+
 /// Delete the person's or a project's skill, and its Claude link. A skill that
 /// is a link of the person's own loses only the link. Built-ins cannot be
 /// deleted.

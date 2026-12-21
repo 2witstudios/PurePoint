@@ -253,6 +253,13 @@ nonisolated enum DaemonRequest: Encodable {
         command: String? = nil)
     case deleteTemplate(projectRoot: String, name: String, scope: String)
     case listAgentDefs(projectRoot: String)
+    /// The shared skills: PurePoint's, the person's and (with a root) the project's.
+    case skillsList(projectRoot: String?)
+    case skillCreate(name: String, description: String, projectRoot: String?)
+    case skillDuplicate(name: String, fromProjectRoot: String?, newName: String, projectRoot: String?)
+    case skillDelete(name: String, projectRoot: String?)
+    case skillImport(path: String, projectRoot: String?)
+    case skillResolveConflict(id: String, keep: String)
     case saveAgentDef(
         projectRoot: String, name: String, agentType: String, template: String?, inlinePrompt: String?, tags: [String],
         scope: String, availableInCommandDialog: Bool, icon: String?, command: String? = nil)
@@ -624,6 +631,32 @@ nonisolated enum DaemonRequest: Encodable {
         case .listAgentDefs(let projectRoot):
             try container.encode("list_agent_defs", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
+        case .skillsList(let projectRoot):
+            try container.encode("skills_list", forKey: .key("type"))
+            try container.encodeIfPresent(projectRoot, forKey: .key("project_root"))
+        case .skillCreate(let name, let description, let projectRoot):
+            try container.encode("skill_create", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(description, forKey: .key("description"))
+            try container.encodeIfPresent(projectRoot, forKey: .key("project_root"))
+        case .skillDuplicate(let name, let fromProjectRoot, let newName, let projectRoot):
+            try container.encode("skill_duplicate", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encodeIfPresent(fromProjectRoot, forKey: .key("from_project_root"))
+            try container.encode(newName, forKey: .key("new_name"))
+            try container.encodeIfPresent(projectRoot, forKey: .key("project_root"))
+        case .skillDelete(let name, let projectRoot):
+            try container.encode("skill_delete", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encodeIfPresent(projectRoot, forKey: .key("project_root"))
+        case .skillImport(let path, let projectRoot):
+            try container.encode("skill_import", forKey: .key("type"))
+            try container.encode(path, forKey: .key("path"))
+            try container.encodeIfPresent(projectRoot, forKey: .key("project_root"))
+        case .skillResolveConflict(let id, let keep):
+            try container.encode("skill_resolve_conflict", forKey: .key("type"))
+            try container.encode(id, forKey: .key("id"))
+            try container.encode(keep, forKey: .key("keep"))
         case .saveAgentDef(
             let projectRoot, let name, let agentType, let template, let inlinePrompt, let tags, let scope,
             let availableInCommandDialog, let icon, let command):
@@ -829,6 +862,9 @@ nonisolated enum DaemonResponse: Decodable {
         name: String, description: String, agent: String, body: String, source: String, variables: [String],
         command: String?)
     case agentDefList(agentDefs: [AgentDefInfo])
+    case skillList(skills: [SkillInfo], conflicts: [SkillConflict])
+    case skillDetail(skill: SkillInfo)
+    case skillImportResult(imported: [String], skipped: [String])
     case swarmDefList(swarmDefs: [SwarmDefInfo])
     case runSwarmResult(spawnedAgents: [String])
     case triggerList(triggers: [TriggerInfoPayload])
@@ -979,6 +1015,15 @@ nonisolated enum DaemonResponse: Decodable {
         case "agent_def_list":
             let p = try AgentDefListPayload(from: decoder)
             self = .agentDefList(agentDefs: p.agentDefs)
+        case "skill_list":
+            let p = try SkillListPayload(from: decoder)
+            self = .skillList(skills: p.skills, conflicts: p.conflicts)
+        case "skill_detail":
+            let p = try SkillDetailPayload(from: decoder)
+            self = .skillDetail(skill: p.skill)
+        case "skill_import_result":
+            let p = try SkillImportResultPayload(from: decoder)
+            self = .skillImportResult(imported: p.imported, skipped: p.skipped)
         case "swarm_def_list":
             let p = try SwarmDefListPayload(from: decoder)
             self = .swarmDefList(swarmDefs: p.swarmDefs)
@@ -1186,6 +1231,74 @@ nonisolated struct AgentDefInfo: Decodable {
     }
 }
 
+/// A skill in the shared Agent Skills folders (`pu_core::protocol::SkillInfo`).
+nonisolated struct SkillInfo: Decodable, Equatable, Identifiable {
+    enum Scope: String, Decodable {
+        case builtin, user, project
+    }
+
+    let name: String
+    let description: String
+    let scope: Scope
+    /// The skill's folder; also its identity, since a name repeats across projects.
+    let dir: String
+    /// Its `SKILL.md`, the file the editor opens.
+    let path: String
+    /// Built in: changed only by an update of the app.
+    let readOnly: Bool
+    let projectRoot: String?
+
+    var id: String { dir }
+
+    enum CodingKeys: String, CodingKey {
+        case name, description, scope, dir, path
+        case readOnly = "read_only"
+        case projectRoot = "project_root"
+    }
+}
+
+/// Copies of one skill that differed when the harness folders were merged.
+nonisolated struct SkillConflict: Decodable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let projectRoot: String?
+    /// The copy agents use now (source `current`).
+    let current: SkillCopy
+    let parked: [SkillCopy]
+    /// The current copy holds a built-in's name; `purepoint` keeps PurePoint's.
+    let builtin: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, current, parked, builtin
+        case projectRoot = "project_root"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        projectRoot = try c.decodeIfPresent(String.self, forKey: .projectRoot)
+        current = try c.decode(SkillCopy.self, forKey: .current)
+        parked = try c.decode([SkillCopy].self, forKey: .parked)
+        builtin = try c.decodeIfPresent(Bool.self, forKey: .builtin) ?? false
+    }
+}
+
+nonisolated struct SkillCopy: Decodable, Equatable {
+    /// `current`, or the folder a parked copy came from: `agents`, `claude` or `codex`.
+    let source: String
+    let path: String
+    let foundAt: String?
+    let description: String
+    let modifiedMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case source, path, description
+        case foundAt = "found_at"
+        case modifiedMs = "modified_ms"
+    }
+}
+
 nonisolated struct SwarmDefInfo: Decodable {
     let name: String
     let worktreeCount: Int
@@ -1240,6 +1353,20 @@ private nonisolated struct TemplateDetailPayload: Decodable {
     let source: String
     let variables: [String]
     let command: String?
+}
+
+private nonisolated struct SkillListPayload: Decodable {
+    let skills: [SkillInfo]
+    let conflicts: [SkillConflict]
+}
+
+private nonisolated struct SkillDetailPayload: Decodable {
+    let skill: SkillInfo
+}
+
+private nonisolated struct SkillImportResultPayload: Decodable {
+    let imported: [String]
+    let skipped: [String]
 }
 
 private nonisolated struct AgentDefListPayload: Decodable {

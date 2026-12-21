@@ -8,6 +8,8 @@ struct FilePaneView: View {
     /// Where the root lives; remote files are read and saved through the machine's daemon.
     var host: any ProjectHost = LocalProjectHost.shared
     let initialPath: String?
+    /// Files under this folder open read-only (a PurePoint built-in skill).
+    var readOnlyRoot: String? = nil
     @Bindable var session: FileTabSession
     let onFocus: () -> Void
     /// The file shown changed — the tab records it, so its title and the restored file follow.
@@ -41,6 +43,7 @@ struct FilePaneView: View {
             // Returning to a tab finds its session as it was left: only a first appearance
             // (or a new root) loads the tree and opens the tab's file.
             editor.host = host
+            editor.readOnlyRoot = readOnlyRoot
             if session.loadedRoot != rootPath {
                 fileTree.load(worktreePath: rootPath, host: host)
                 session.loadedRoot = rootPath

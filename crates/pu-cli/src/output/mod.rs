@@ -475,6 +475,14 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::SkillList { skills, conflicts } => {
             print!("{}", skills::skill_list_lines(skills, conflicts));
         }
+        Response::SkillImportResult { imported, skipped } => {
+            for name in imported {
+                println!("imported {name}");
+            }
+            for name in skipped {
+                println!("skipped {name} (the name is taken or not a skill name)");
+            }
+        }
         Response::SkillDetail { skill, content, .. } => {
             println!("{}", skill.path);
             print!("{content}");

@@ -33,7 +33,11 @@ struct AgentsHubView: View {
         appState.triggersState
     }
 
+    #if os(macOS)
+    @State private var activeTab: AgentsHubTab = .skills
+    #else
     @State private var activeTab: AgentsHubTab = .agents
+    #endif
     @State private var promptDraft = ""
     @State private var promptScope: PromptScopeChoice = .project
     @State private var promptAgent = ""
@@ -61,11 +65,17 @@ struct AgentsHubView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
+            #if os(macOS)
+            await appState.skillsState.load(projectRoots: projectRoots)
+            #endif
             await hubState.loadAll(projectRoots: projectRoots)
             await triggersState.loadTriggers(projectRoots: projectRoots)
         }
         .onChange(of: appState.projects.count) { _, _ in
             Task {
+                #if os(macOS)
+                await appState.skillsState.load(projectRoots: projectRoots)
+                #endif
                 await hubState.loadAll(projectRoots: projectRoots)
                 await triggersState.loadTriggers(projectRoots: projectRoots)
             }
@@ -159,6 +169,12 @@ struct AgentsHubView: View {
                 }
 
                 switch activeTab {
+                case .skills:
+                    #if os(macOS)
+                    SkillsTabView(state: appState.skillsState, projectRoots: projectRoots)
+                    #else
+                    EmptyView()
+                    #endif
                 case .prompts:
                     promptsContent
                 case .agents:
@@ -693,10 +709,20 @@ struct AgentsHubView: View {
 // MARK: - Tab Enum
 
 enum AgentsHubTab: String, CaseIterable, Identifiable {
+    /// The skills every agent gets (the Mac's; the iPad's library has no skills yet).
+    case skills
     case prompts
     case agents
     case swarms
     case triggers
+
+    static var allCases: [AgentsHubTab] {
+        #if os(macOS)
+        [.skills, .prompts, .agents, .swarms, .triggers]
+        #else
+        [.prompts, .agents, .swarms, .triggers]
+        #endif
+    }
 
     var id: String { rawValue }
 

@@ -149,6 +149,7 @@ export const requestInputs: Request[] = [
   { type: 'skill_create', name: 'review', description: 'Review a PR', project_root: '/test' },
   { type: 'skill_duplicate', name: 'pu', new_name: 'my-pu' },
   { type: 'skill_delete', name: 'review' },
+  { type: 'skill_import', path: '/h/.codex/skills', project_root: '/test' },
   { type: 'skill_resolve_conflict', id: 'review', keep: 'current' },
   {
     type: 'save_swarm_def',
@@ -471,6 +472,7 @@ export const requestOutputs: Request[] = [
   { type: 'skill_create', name: 'review', description: 'Review a PR', project_root: '/test' },
   { type: 'skill_duplicate', name: 'pu', new_name: 'my-pu' },
   { type: 'skill_delete', name: 'review' },
+  { type: 'skill_import', path: '/h/.codex/skills', project_root: '/test' },
   { type: 'skill_resolve_conflict', id: 'review', keep: 'current' },
   {
     type: 'save_swarm_def',
@@ -1055,6 +1057,7 @@ export const responseOutputs: Response[] = [
       },
     ],
   },
+  { type: 'skill_import_result', imported: ['deploy'], skipped: ['review'] },
   {
     type: 'skill_detail',
     skill: {

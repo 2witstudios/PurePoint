@@ -650,3 +650,246 @@
   align-items: center;
   gap: 2px;
 }
+
+/* Skills (SkillsTab.tsx): rows grouped PurePoint / Yours / each project, beside the editor. */
+.skills-list {
+  padding: 4px 0 16px;
+}
+
+.skills-group-header {
+  display: flex;
+  gap: 6px;
+  padding: 12px 20px 4px;
+  font-size: 11px;
+  color: var(--secondary-text);
+}
+
+.skills-group-note {
+  margin-left: auto;
+}
+
+.skills-none {
+  padding: 4px 20px;
+  font-size: 11px;
+  color: var(--secondary-text);
+  opacity: 0.7;
+}
+
+.skills-rows {
+  margin: 0;
+  padding: 0 8px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.skills-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.skills-row:hover {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.skills-row-selected,
+.skills-row-selected:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.skills-row-name {
+  font-weight: 500;
+}
+
+.skills-row-description {
+  font-size: 11px;
+  color: var(--secondary-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skills-builtin {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--secondary-text) 50%, transparent);
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--secondary-text);
+}
+
+.skills-conflict-banner,
+.skills-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  font-size: 12px;
+}
+
+.skills-conflict-banner {
+  background: color-mix(in srgb, var(--hub-orange) 12%, transparent);
+}
+
+.skills-conflict-banner > span,
+.skills-banner > span {
+  flex: 1;
+}
+
+.skills-warn {
+  color: var(--hub-orange);
+}
+
+.skills-banner {
+  font-size: 11px;
+  color: var(--secondary-text);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.skills-banner-error {
+  color: var(--hub-destructive);
+}
+
+.skills-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 8px;
+  padding: 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 3.5%, transparent);
+}
+
+.skills-empty p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--secondary-text);
+}
+
+.skills-suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--column-divider);
+  border-radius: 7px;
+  background: var(--pp-system-control-background);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.skills-suggestion small {
+  font-size: 10.5px;
+  color: var(--secondary-text);
+}
+
+.skills-detail {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.skills-detail-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--column-divider);
+}
+
+.skills-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skills-detail-title h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.skills-detail-description {
+  margin: 0;
+  font-size: 12px;
+  color: var(--secondary-text);
+}
+
+.skills-detail-reach {
+  font-size: 11px;
+  color: var(--secondary-text);
+  opacity: 0.8;
+}
+
+.skills-sheet-text {
+  margin: 0;
+  font-size: 11px;
+  color: var(--secondary-text);
+}
+
+.skills-sheet-error {
+  margin: 0;
+  padding: 0 20px 8px;
+  font-size: 11px;
+  color: var(--hub-destructive);
+}
+
+.skills-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 3.5%, transparent);
+}
+
+.skills-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 7px;
+  background: var(--pp-system-control-background);
+}
+
+.skills-copy-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.skills-copy-text b {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.skills-copy-text code {
+  font: 10.5px var(--pp-font-mono);
+  color: var(--secondary-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skills-copy-text small {
+  font-size: 10.5px;
+  color: var(--secondary-text);
+}

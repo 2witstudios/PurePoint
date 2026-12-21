@@ -47,9 +47,19 @@ A project's `.claude/skills` merges into its `.agents/skills` the same way, once
 
 `~/.pu/skills.json` records that the merge ran (and for which projects), so a skill added to Claude's folder afterwards stays Claude's.
 
+## In the Agents hub
+
+The **Skills** tab (the hub's first, on macOS and Windows) lists every skill, grouped **PurePoint** (the built-ins, marked *built in*), **Yours** and one group per open project, by name and description. The selected skill opens in the app's file editor, with its folder's other files in the tree beside it. A built-in opens read-only, and **Duplicate to edit** copies it under a new name. A skill of the person's own or a project's can be duplicated or deleted.
+
+- **New skill** (the **+**) writes a blank `SKILL.md`, for every agent or for one project's agents.
+- Until the person has a skill of their own, **Yours** shows the first-run card: **Write a skill**, or **Bring in existing skills**. Bringing skills in asks for a folder (one skill's, or a folder of them such as another harness's skills folder) and copies each skill whose name is free (`skill_import`). Taken names are skipped, never overwritten.
+- When the merge left conflicts, a banner above the list opens the prompt. It shows each conflicting skill's copies: where each was found, its description and when it last changed. **Keep this** settles it (`skill_resolve_conflict`).
+
+The iPad's library has no Skills tab yet.
+
 ## Protocol and CLI
 
-`skills_list` (with an optional `project_root`) answers `skill_list`: the skills, grouped as built-in, the person's and the project's, and the conflicts waiting. `skill_read`, `skill_create` and `skill_duplicate` answer `skill_detail` (the skill, its `SKILL.md` and its files); `skill_delete` and `skill_resolve_conflict` answer `ok`. They are local requests only. The hub edits a skill's files with the ordinary file requests: `~/.agents/skills` is a root for them, and so is the folder a skill in it links to, when that folder is a skill (it holds a `SKILL.md`) and is not `$HOME`, above it or in one of its dot-directories, and writes into a built-in are refused (`read_only`).
+`skills_list` (with an optional `project_root`) answers `skill_list`: the skills, grouped as built-in, the person's and the project's, and the conflicts waiting. `skill_read`, `skill_create` and `skill_duplicate` answer `skill_detail` (the skill, its `SKILL.md` and its files); `skill_delete` and `skill_resolve_conflict` answer `ok`; `skill_import` (a folder's `path`, and an optional `project_root`) answers `skill_import_result` (the names imported and skipped). They are local requests only. The hub edits a skill's files with the ordinary file requests: `~/.agents/skills` is a root for them, and so is the folder a skill in it links to, when that folder is a skill (it holds a `SKILL.md`) and is not `$HOME`, above it or in one of its dot-directories, and writes into a built-in are refused (`read_only`).
 
 ```bash
 pu skills                 # the skills every agent gets, grouped
