@@ -3,8 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
 import './theme/tokens.css';
 import './styles.css';
-import { createAppState, startApp } from './views/shell/bootstrap.ts';
+import { createAppState, removeScheduleColors, startApp } from './views/shell/bootstrap.ts';
 
+removeScheduleColors(localStorage);
 const app = createAppState();
 startApp(app);
 

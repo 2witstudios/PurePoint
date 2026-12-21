@@ -22,6 +22,7 @@ struct purepoint_macosApp: App {
         // The earliest app code: launch signposts open here; their logged times count from
         // process start.
         AppPerf.beginLaunch()
+        AppState.removeScheduleColors()
     }
 
     var body: some Scene {

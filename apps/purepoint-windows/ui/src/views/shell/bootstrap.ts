@@ -144,6 +144,14 @@ export function closeBrowserTab(app: AppState, projectId: string, tabId: string)
     .catch(logged('closing a browser tab'));
 }
 
+/** Schedules were removed: delete the event colors the Schedule calendar saved. */
+export function removeScheduleColors(storage: Storage): void {
+  const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i));
+  for (const key of keys) {
+    if (key?.startsWith('scheduleColor:')) storage.removeItem(key);
+  }
+}
+
 /** Starts everything; returns the function that stops the listeners. */
 export function startApp(app: AppState, deps: StartAppDeps = defaultDeps): () => void {
   let stopped = false;
