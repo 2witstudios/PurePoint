@@ -476,7 +476,7 @@ pub fn import(
     source: &Path,
     project_root: Option<&Path>,
 ) -> io::Result<ImportReport> {
-    let source = source.canonicalize()?;
+    let source = crate::canon::canonicalize(source)?;
     let candidates: Vec<(String, PathBuf)> = if is_skill_dir(&source) {
         let name = source
             .file_name()
