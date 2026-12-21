@@ -291,8 +291,8 @@ export function computerNode(
 /**
  * The tree (MESH-FOUNDATION): under a Machines heading, each computer by its name, this one first,
  * holding the sessions at its root; then under a Projects heading, one row per project, holding
- * the sessions in its main checkouts and its worktrees, each naming its computer. The headings are
- * the outline's (`showsHeadings`); the rail shows no outline.
+ * the sessions in its main checkouts and its worktrees, each naming its computer. The rail shows
+ * no outline, so the headings are always built.
  */
 export function buildSidebarTree(
   projects: readonly ProjectSnapshot[],
@@ -301,7 +301,6 @@ export function buildSidebarTree(
   now = Date.now(),
   order: readonly string[] = [],
   filter: SidebarLocationFilter = ALL_LOCATIONS,
-  showsHeadings = false,
 ): SidebarNode[] {
   const allGroups = sidebarProjectGroups(projects, machines, order);
   const remoteIds = machines.filter((machine) => machine.isLocal !== true).map((m) => m.id);
@@ -321,18 +320,15 @@ export function buildSidebarTree(
     });
   }
   const hues = computerHues(machines.map((machine) => machineLocation(machine).name));
-  const heading = (section: SidebarSection): SidebarNode[] =>
-    showsHeadings
-      ? [
-          {
-            kind: 'section',
-            section,
-            id: 'section:' + section,
-            rowKey: rowKey('section', section),
-            children: [],
-          },
-        ]
-      : [];
+  const heading = (section: SidebarSection): SidebarNode[] => [
+    {
+      kind: 'section',
+      section,
+      id: 'section:' + section,
+      rowKey: rowKey('section', section),
+      children: [],
+    },
+  ];
   return [
     ...(computers.length === 0 ? [] : [...heading('machines'), ...computers]),
     ...heading('projects'),

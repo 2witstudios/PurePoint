@@ -108,11 +108,8 @@ function projectNode(project: ProjectSnapshot) {
   return projectRow(project);
 }
 
-/** The outline's rows, without its Machines and Projects headings. */
 function rows(): HTMLElement[] {
-  return screen
-    .queryAllByRole('treeitem')
-    .filter((row) => row.getAttribute('data-kind') !== 'section');
+  return screen.queryAllByRole('treeitem');
 }
 
 function rowFor(key: string): HTMLElement | null {
@@ -1032,18 +1029,20 @@ describe('SidebarOutlineViewController project-first tree', () => {
       isLocal: true,
     };
     renderOutline({ projects: [], machines: [here], expansionStore: memoryStore().store });
-    const all = screen.getAllByRole('treeitem');
-    expect(all.map((row) => row.getAttribute('data-kind'))).toEqual([
-      'section',
-      'computer',
-      'section',
-      'addProjectPrompt',
-    ]);
+    // Each heading names a group holding its rows; the heading's own text is not a tree item.
+    const machinesGroup = screen.getByRole('group', { name: 'Machines' });
+    const projectsGroup = screen.getByRole('group', { name: 'Projects' });
+    const kinds = (group: HTMLElement) =>
+      within(group)
+        .getAllByRole('treeitem')
+        .map((row) => row.getAttribute('data-kind'));
+    expect(kinds(machinesGroup)).toEqual(['computer']);
+    expect(kinds(projectsGroup)).toEqual(['addProjectPrompt']);
     const machines = screen.getByTestId('sidebar-section-machines');
     expect(machines).toHaveTextContent('MACHINES');
-    expect(machines).toHaveAttribute('aria-label', 'Machines');
-    expect(machines).toHaveAttribute('aria-disabled', 'true');
-    expect(machines).not.toHaveAttribute('aria-selected');
+    expect(machines).toHaveAttribute('aria-hidden', 'true');
+    expect(machines).not.toHaveAttribute('role');
+    expect(machinesGroup).toContainElement(machines);
     expect(screen.getByTestId('sidebar-section-projects')).toHaveTextContent('PROJECTS');
   });
 

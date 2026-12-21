@@ -203,7 +203,7 @@ describe('Open at in the sidebar menus', () => {
 
   it('should put one Open at entry per computer on the project row, before Move Up/Down', () => {
     const notes = { ...makeProject('/srv/notes', { machineId: 'studio-id' }), identity: published };
-    const [row] = buildSidebarTree([notes], [], {});
+    const [, row] = buildSidebarTree([notes], [], {});
     if (row === undefined) throw new Error('missing row');
     const entries = contextMenu(row, {
       openAtTargets: (projectGroup) => openAtTargets(projectGroup, candidates),
@@ -229,7 +229,7 @@ describe('Open at in the sidebar menus', () => {
 
   it('should offer no Open at when the context names no computer', () => {
     const notes = { ...makeProject('/srv/notes', { machineId: 'studio-id' }), identity: published };
-    const [row] = buildSidebarTree([notes], [], {});
+    const [, row] = buildSidebarTree([notes], [], {});
     expect(titles(contextMenu(row as SidebarNode, { openAtTargets: () => [] }))).toEqual([
       'Remove Project…',
     ]);

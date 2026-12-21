@@ -136,7 +136,7 @@ describe('ProjectIdentity', () => {
     const decoded = identitiesByRoot(entry === undefined ? [] : [entry]).get('/src/pp') ?? null;
     expect(decoded?.repoName).toBe('PurePoint');
     expect(repositoryName(decoded)).toBe('PurePoint');
-    const [group] = buildSidebarTree([local('/src/pp', decoded)], [], {});
+    const [, group] = buildSidebarTree([local('/src/pp', decoded)], [], {});
     if (group === undefined) throw new Error('missing project');
     expect(sidebarRowPresentation(group, true).title).toBe('PurePoint');
     // An older daemon sends no repo_name: the remote key's tail, as before.
@@ -318,10 +318,10 @@ describe('ProjectGroupTests', () => {
     ).toEqual([c.projectId, 'p-a', 'p-b']);
   });
 
-  it('given headings, should head the machines and the projects and drop only among the projects', () => {
+  it('should head the machines and the projects and drop only among the projects', () => {
     const studio = computer('studio', []);
     const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
-    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), [], undefined, true);
+    const nodes = buildSidebarTree(projects, [studio], {});
     expect(nodes.map((node) => node.id)).toEqual([
       'section:machines',
       nodes[1]?.id,
@@ -334,13 +334,10 @@ describe('ProjectGroupTests', () => {
     expect(projectDrop('p-b', null, 3, nodes)).toEqual({ groupId: 'p-b', before: 'p-a' });
     expect(projectDrop('p-a', null, 5, nodes)).toEqual({ groupId: 'p-a', before: null });
     expect(projectDrop('p-b', null, 2, nodes)).toBeNull();
-    // Without headings (the default), none.
-    const bare = buildSidebarTree(projects, [studio], {});
-    expect(bare.some((node) => node.kind === 'section')).toBe(false);
   });
 
   it('given no computer rows, should show only the Projects heading', () => {
-    const nodes = buildSidebarTree([], [], {}, Date.now(), [], undefined, true);
+    const nodes = buildSidebarTree([], [], {});
     expect(nodes.map((node) => node.kind)).toEqual(['section', 'addProjectPrompt']);
   });
 
@@ -355,7 +352,8 @@ describe('ProjectGroupTests', () => {
       kind: 'local',
     });
     expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-a', 'p-b']);
-    const drop = projectDrop('p-b', null, 0, nodes);
+    // No machine row is shown, so no Machines heading: Projects, a, b.
+    const drop = projectDrop('p-b', null, 1, nodes);
     expect(drop).toEqual({ groupId: 'p-b', before: 'p-a' });
     if (drop === null) throw new Error('no drop');
     const index = groupIndexBefore(all, drop.groupId, drop.before);
@@ -411,9 +409,11 @@ describe('ProjectGroupTests', () => {
     const alpha = computer('alpha');
     const nodes = buildSidebarTree([], [zed, here, alpha], {});
     expect(nodes.map((node) => node.kind)).toEqual([
+      'section',
       'computer',
       'computer',
       'computer',
+      'section',
       'projectGroup',
     ]);
     // This computer first, then the others by name; no "Home".
@@ -427,9 +427,9 @@ describe('ProjectGroupTests', () => {
 
   it('given no projects, should show the add-project prompt', () => {
     const nodes = buildSidebarTree([], [], {});
-    expect(nodes.map((node) => node.kind)).toEqual(['addProjectPrompt']);
+    expect(nodes.map((node) => node.kind)).toEqual(['section', 'addProjectPrompt']);
     expect(isSettled(nodes)).toBe(true);
-    const node = nodes[0];
+    const node = nodes[1];
     if (node === undefined) throw new Error('missing prompt');
     expect(sidebarRowPresentation(node, true).title).toBe('No projects yet');
     expect(contextMenu(node, {})).toEqual([]);

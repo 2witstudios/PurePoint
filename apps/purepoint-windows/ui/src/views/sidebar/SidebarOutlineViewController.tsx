@@ -29,6 +29,7 @@ import {
   type CSSProperties,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -44,6 +45,7 @@ import {
   isExpandable,
   projectAllAgents,
   selectionsEqual,
+  sidebarSectionTitle,
 } from '../../model/sidebarItem.ts';
 import {
   type SidebarConfirmation,
@@ -592,11 +594,11 @@ export function SidebarOutlineViewController({
   );
   const [tree, setTree] = useState<TreeCache>(() => ({
     renderState,
-    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order, filter, true),
+    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order, filter),
   }));
   let nodes = tree.nodes;
   if (!structurallyEqual(tree.renderState, renderState)) {
-    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order, filter, true);
+    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order, filter);
     setTree({ renderState, nodes });
   }
   // While the location filter hides rows, the tree is not the whole tree: their closed state is
@@ -934,6 +936,26 @@ export function SidebarOutlineViewController({
       cell.tooltip && cell.tooltip !== path.at(-1)
         ? `${path.join(' › ')} · ${cell.tooltip}`
         : path.join(' › ');
+    if (node.kind === 'section') {
+      // A heading draws its text only: its group below is labelled by it, so a screen reader
+      // announces "Machines, group" once instead of a dimmed item it cannot act on.
+      return (
+        <div
+          key={node.rowKey}
+          id={rowDomId(node.rowKey)}
+          className="sidebar-row"
+          data-kind="section"
+          data-row-key={node.rowKey}
+          data-testid={rowTestId(node, cell.title)}
+          aria-hidden="true"
+          style={{ top: rowY, height: SIDEBAR_ROW_HEIGHT, '--sidebar-depth': 0 } as CSSProperties}
+        >
+          <span className="sidebar-row-name" style={{ fontSize: cell.nameSize }}>
+            {cell.title}
+          </span>
+        </div>
+      );
+    }
     const isRenaming = node.kind === 'workspace' && renaming?.workspaceId === node.workspace.id;
     const selected = node.rowKey === selectedKey;
     return (
@@ -950,7 +972,6 @@ export function SidebarOutlineViewController({
         }
         aria-level={row.depth + 1}
         aria-selected={isSelectable(node) ? selected : undefined}
-        aria-disabled={cell.isHeading === true ? true : undefined}
         aria-expanded={disclosure ? row.isExpanded : undefined}
         aria-label={cell.accessibilityLabel}
         title={tooltip}
@@ -1072,13 +1093,39 @@ export function SidebarOutlineViewController({
     );
   });
 
+  // The rows in view, each heading's rows in a group named by it (its heading may be scrolled
+  // out of the window, so the group carries the name itself).
+  const grouped: { key: string; label: string | null; rows: ReactNode[] }[] = [];
+  let heading: SidebarNode | null = null;
+  for (let index = first - 1; index >= 0; index--) {
+    const node = rows[index]?.node;
+    if (node?.kind === 'section') {
+      heading = node;
+      break;
+    }
+  }
+  rendered.forEach((element, offset) => {
+    const node = rows[first + offset]?.node;
+    if (node?.kind === 'section') heading = node;
+    const key = heading?.rowKey ?? 'ungrouped';
+    const current = grouped.at(-1);
+    if (current?.key === key) current.rows.push(element);
+    else {
+      grouped.push({
+        key,
+        label: heading?.kind === 'section' ? sidebarSectionTitle(heading.section) : null,
+        rows: [element],
+      });
+    }
+  });
+
   return (
     <>
       <div
         ref={scroller}
         className="sidebar-outline"
         role="tree"
-        aria-label="Projects"
+        aria-label="Machines and projects"
         tabIndex={0}
         aria-activedescendant={
           selectedKey !== null && selectedIndex !== null && selectedIndex >= 0
@@ -1102,7 +1149,15 @@ export function SidebarOutlineViewController({
           className="sidebar-outline-canvas"
           style={{ height: rows.length * SIDEBAR_ROW_HEIGHT }}
         >
-          {rendered}
+          {grouped.map((group) =>
+            group.label === null ? (
+              group.rows
+            ) : (
+              <div key={group.key} role="group" aria-label={group.label}>
+                {group.rows}
+              </div>
+            ),
+          )}
         </div>
       </div>
       {menu !== null &&

@@ -273,7 +273,7 @@ describe('Parity walkthrough', () => {
     const first = await fixture.spawnWorktreeTerminal(WORKTREE);
     await expect(worktreeRow(WORKTREE)).toBeDisplayed({ wait: 30_000 });
     await expect(agentRow(first)).toBeExisting({ wait: 30_000 });
-    await expect($('[role="tree"][aria-label="Projects"]')).toBeDisplayed();
+    await expect($('[role="tree"][aria-label="Machines and projects"]')).toBeDisplayed();
 
     // The project row is its main checkout: its own actions are on its menu.
     await projectRow('e2e-project').click({ button: 'right' });

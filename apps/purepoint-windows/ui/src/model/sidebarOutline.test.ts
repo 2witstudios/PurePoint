@@ -61,9 +61,15 @@ describe('SidebarOutlineModelTests', () => {
     const machine = makeMachine('studio', { sshHost: 'me@studio' });
     const nodes = buildSidebarTree([], [machine], {});
 
-    expect(nodes.map((node) => node.id)).toEqual([computerNodeId(machine.id), 'add-project']);
-    expect(isSelectable(nodes[0] as SidebarNode)).toBe(true);
-    expect(selectionFor(nodes[0] as SidebarNode)).toEqual(selection.environment(machine.id));
+    expect(nodes.map((node) => node.id)).toEqual([
+      'section:machines',
+      computerNodeId(machine.id),
+      'section:projects',
+      'add-project',
+    ]);
+    expect(isSelectable(nodes[0] as SidebarNode)).toBe(false);
+    expect(isSelectable(nodes[1] as SidebarNode)).toBe(true);
+    expect(selectionFor(nodes[1] as SidebarNode)).toEqual(selection.environment(machine.id));
     expect(targetId(selection.environment(machine.id))).toBe(computerNodeId(machine.id));
   });
 
@@ -87,11 +93,13 @@ describe('SidebarOutlineModelTests', () => {
       [studioHome.projectId]: [terminal],
     });
     expect(nodes.map((node) => node.id)).toEqual([
+      'section:machines',
       computerNodeId(null),
       computerNodeId(studio.id),
+      'section:projects',
       projectGroupNodeId(project.projectId),
     ]);
-    const [mine, theirs] = nodes;
+    const [, mine, theirs] = nodes;
     if (mine?.kind !== 'computer' || theirs?.kind !== 'computer') throw new Error('no computers');
     expect(sidebarRowPresentation(mine, true)).toMatchObject({
       title: 'Windows',
@@ -114,14 +122,17 @@ describe('SidebarOutlineModelTests', () => {
   it('givenAProjectShouldHoldItsWorktreesWithNoRowForItsMainCheckout', () => {
     const project = makeProject('/tmp/p', { worktreeCount: 1 });
     const nodes = buildSidebarTree([project], [], {});
-    expect(nodes.map((node) => node.id)).toEqual([projectGroupNodeId(project.projectId)]);
-    expect(nodes[0]?.children.map((node) => node.id)).toEqual(['wt-0']);
+    expect(nodes.map((node) => node.id)).toEqual([
+      'section:projects',
+      projectGroupNodeId(project.projectId),
+    ]);
+    expect(nodes[1]?.children.map((node) => node.id)).toEqual(['wt-0']);
   });
 
   it('givenAClosedRowShouldNotOpenItsChildrenButShouldKeepTheirClosedState', () => {
     const project = makeProject('/tmp/expansion', { worktreeCount: 2 });
     const nodes = buildSidebarTree([project], [], {});
-    const root = nodes[0];
+    const root = nodes[1];
     if (root === undefined) throw new Error('no project row');
     const projectKey = root.rowKey;
     const closedChild = root.children[0]?.rowKey ?? '';
@@ -161,7 +172,7 @@ describe('SidebarOutlineModelTests', () => {
     const workspace = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const machine = makeMachine('m');
     const nodes = buildSidebarTree([project], [machine], { [project.projectId]: [workspace] });
-    const [computer, groupRow] = nodes;
+    const [, computer, , groupRow] = nodes;
     const worktree = groupRow?.children[0];
     if (computer === undefined || groupRow === undefined) throw new Error('missing rows');
     if (worktree === undefined) throw new Error('no worktree row');
@@ -248,8 +259,8 @@ describe('SidebarOutlineModelTests', () => {
     expect(displayBranch('topic/pu/sample')).toBe('topic/pu/sample');
 
     // The project row is prominent; its checkout rows are not.
-    const [quiet] = buildSidebarTree([makeProject('/tmp/quiet')], [], {});
-    const [populated] = buildSidebarTree(
+    const [, quiet] = buildSidebarTree([makeProject('/tmp/quiet')], [], {});
+    const [, populated] = buildSidebarTree(
       [makeProject('/tmp/populated', { worktreeCount: 1 })],
       [],
       {},
@@ -316,7 +327,8 @@ describe('SidebarOutlineModelTests', () => {
     });
     const machine = makeMachine('Sample', { projects: [{ ...project, worktrees: [worktree] }] });
     // Project → worktree: the machine's row sits above, not over the project.
-    const root = buildSidebarTree([], [machine], { [project.projectId]: [workspace] }, now)[1];
+    // Machines, Sample, Projects, then the project.
+    const root = buildSidebarTree([], [machine], { [project.projectId]: [workspace] }, now)[3];
     const child = root?.children[0];
     if (root === undefined || child === undefined) throw new Error('missing rows');
     const needsYou = { text: 'Needs you', tone: 'accent' };

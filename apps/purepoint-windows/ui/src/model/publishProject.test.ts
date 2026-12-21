@@ -168,7 +168,7 @@ describe('Publish… in the sidebar menus', () => {
 
   it('given a project with no remote, should offer Publish… on its row', () => {
     const notes = checkout('/Users/me/notes', unpublished);
-    const [group] = buildSidebarTree([notes], [], {});
+    const [, group] = buildSidebarTree([notes], [], {});
     const groupRow = row(group);
     expect(titles(contextMenu(groupRow))).toEqual(['Publish…', '-', 'Remove Project…']);
     expect(publishEntry(contextMenu(groupRow))).toEqual({
@@ -184,7 +184,7 @@ describe('Publish… in the sidebar menus', () => {
 
   it('given a published project or an older daemon, should not offer Publish…', () => {
     for (const identity of [published, null]) {
-      const [group] = buildSidebarTree([checkout('/Users/me/notes', identity)], [], {});
+      const [, group] = buildSidebarTree([checkout('/Users/me/notes', identity)], [], {});
       expect(publishEntry(contextMenu(row(group)))).toBeUndefined();
     }
   });

@@ -66,15 +66,20 @@ describe('SidebarMenuModelTests', () => {
       'Kill Agent',
     ]);
     // The computer leads, by name; disconnected, it offers to connect.
-    expect(nodes.map((node) => node.kind)).toEqual(['computer', 'projectGroup']);
+    expect(nodes.map((node) => node.kind)).toEqual([
+      'section',
+      'computer',
+      'section',
+      'projectGroup',
+    ]);
     expect(titles(contextMenu(row(computerRows(nodes)[0])))).toEqual(['Connect m']);
   });
 
   it('givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions', () => {
     const project = makeProject('/tmp/dead', { worktreeCount: 1, status: 'broken' });
     const nodes = buildSidebarTree([project], [], {});
-    expect(titles(contextMenu(row(nodes[0])))).toEqual(remoteProjectActions);
-    expect(titles(contextMenu(row(nodes[0]?.children[0])))).toEqual([
+    expect(titles(contextMenu(row(nodes[1])))).toEqual(remoteProjectActions);
+    expect(titles(contextMenu(row(nodes[1]?.children[0])))).toEqual([
       'Remove Locally Only…',
       'Remove Locally and From GitHub…',
     ]);
@@ -92,18 +97,19 @@ describe('SidebarMenuModelTests', () => {
       return result === null ? null : `${result.groupId}>${result.before ?? 'end'}`;
     };
 
-    // The computer row leads; dropping before the first project moves to the top, past the last
-    // to the end.
-    expect(drop(c.projectId, null, 1)).toBe(`${c.projectId}>${a.projectId}`);
-    expect(drop(a.projectId, null, 4)).toBe(`${a.projectId}>end`);
-    expect(drop(a.projectId, null, 3)).toBe(`${a.projectId}>${c.projectId}`);
-    // Among the computers, its own place, below the projects, or inside any row: no move.
+    // Machines, the machine row and Projects lead; dropping before the first project moves to the
+    // top, past the last to the end.
+    expect(drop(c.projectId, null, 3)).toBe(`${c.projectId}>${a.projectId}`);
+    expect(drop(a.projectId, null, 6)).toBe(`${a.projectId}>end`);
+    expect(drop(a.projectId, null, 5)).toBe(`${a.projectId}>${c.projectId}`);
+    // Above the Projects heading, its own place, below the projects, or inside any row: no move.
+    expect(drop(c.projectId, null, 2)).toBeNull();
     expect(drop(c.projectId, null, 0)).toBeNull();
-    expect(drop(a.projectId, null, 1)).toBeNull();
-    expect(drop(a.projectId, null, 2)).toBeNull();
-    expect(drop(a.projectId, null, 5)).toBeNull();
-    expect(drop(a.projectId, row(roots[2]), 0)).toBeNull();
-    expect(drop(a.projectId, row(roots[1]), 0)).toBeNull();
+    expect(drop(a.projectId, null, 3)).toBeNull();
+    expect(drop(a.projectId, null, 4)).toBeNull();
+    expect(drop(a.projectId, null, 7)).toBeNull();
+    expect(drop(a.projectId, row(roots[4]), 0)).toBeNull();
+    expect(drop(a.projectId, row(roots[3]), 0)).toBeNull();
   });
 
   // Not in the Swift suite: the entries carry descriptors naming their targets (WIN-7.8 wiring).
@@ -111,7 +117,7 @@ describe('SidebarMenuModelTests', () => {
     const project = makeProject('/tmp/targets', { worktreeCount: 1 });
     const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const nodes = buildSidebarTree([project], [], { [project.projectId]: [single] });
-    const worktreeRow = row(nodes[0]?.children[0]);
+    const worktreeRow = row(nodes[1]?.children[0]);
 
     expect(contextMenu(row(worktreeRow.children[0]))[2]).toEqual({
       type: 'action',
@@ -128,7 +134,7 @@ describe('SidebarMenuModelTests', () => {
       },
     });
     expect(
-      contextMenu(row(nodes[0]), { projectGroupIds: () => [project.projectId, 'other'] }),
+      contextMenu(row(nodes[1]), { projectGroupIds: () => [project.projectId, 'other'] }),
     ).toContainEqual({
       type: 'action',
       title: 'Move Up',
@@ -220,7 +226,7 @@ describe('mesh grant greying in the menus (C43 "Before acting")', () => {
   it('given Open at a mesh computer, should ask about cloning on that computer, not the project’s', () => {
     const project = makeProject('/tmp/menus-openat', { worktreeCount: 1, machineId: null });
     const nodes = buildSidebarTree([project], [], {});
-    const groupRow = row(nodes[0]);
+    const groupRow = row(nodes[1]);
     const asked: [string, string, string | null][] = [];
     const entries = contextMenu(groupRow, {
       openAtTargets: () => [{ machineId: 'm-studio', name: 'studio' }],
@@ -243,7 +249,7 @@ describe('Convert… for a project whose worktree manifest predates the current 
   const studio = { machineName: () => 'studio' };
 
   function checkout(project: ReturnType<typeof makeProject>): SidebarNode {
-    return row(buildSidebarTree([project], [], {})[0]);
+    return row(buildSidebarTree([project], [], {})[1]);
   }
 
   it('given a project needing migration, should offer Convert… first, and only then', () => {

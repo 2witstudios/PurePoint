@@ -138,8 +138,14 @@ describe('sidebar context menus', () => {
     const workspaceKey = row(worktreeKey).nextElementSibling?.getAttribute('data-row-key') ?? '';
     expect(openMenu(workspaceKey)).toEqual(['Rename…', '---', 'Kill Agent']);
     // The computer leads by name; connected, its menu has nothing to fix.
-    expect(nodes.map((node) => node.kind)).toEqual(['computer', 'projectGroup', 'projectGroup']);
-    const computer = nodes[0];
+    expect(nodes.map((node) => node.kind)).toEqual([
+      'section',
+      'computer',
+      'section',
+      'projectGroup',
+      'projectGroup',
+    ]);
+    const computer = nodes[1];
     if (computer === undefined) throw new Error('computer');
     expect(modelTitles(computer)).toEqual([]);
   });
@@ -397,10 +403,10 @@ describe('project drag', () => {
     const remote = makeProject('/srv/x', { worktreeCount: 0 });
     const machine = makeMachine('m', { projects: [remote] });
     const roots = buildSidebarTree([a, b], [machine], {});
-    // The computer row leads; the projects follow.
-    const [computer, nodeA, nodeB, nodeRemote] = roots;
+    // The Machines heading and the machine row lead; the Projects heading and the projects follow.
+    const [, computer, , nodeA, nodeB, nodeRemote] = roots;
     if (!computer || !nodeA || !nodeB || !nodeRemote) throw new Error('tree');
-    expect(roots).toHaveLength(4);
+    expect(roots).toHaveLength(6);
     expect(computer.kind).toBe('computer');
     // A remote checkout is a project like any other: projects are not split by computer.
     expect(projectDropTarget(a.projectId, nodeB, 'after', roots)?.drop).toEqual({
