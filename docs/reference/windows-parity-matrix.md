@@ -397,6 +397,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `AttachmentUploadTests.swift` | all | `ui/src/services/attachmentUpload.test.ts` | WIN-9.7 | ported | Platform-neutral cases only; the attach-session input case is WIN-5.4's |
 | `BrowserPaneTests.swift` | all | `ui/src/model/browser.test.ts`, `ui/src/views/browser/BrowserPaneView.test.tsx`, `src-tauri/src/browser/session_tests.rs` | WIN-7.4 | ported | Existing remote browser client. |
 | `ChatSyntaxHighlightingTests.swift` | all | — | — | excluded | Tests the Mac/iPad tree-sitter injection for chat code (CHAT-3.1) |
+| `ChannelDefaultsCleanupTests.swift` | all | `ui/src/state/channelStorageRemoval.test.ts` | WIN-8.10 | ported | Launch deletes the removed project channel's saved `channel.*` keys |
 | `CitadelSSHLiveTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `ClaudeConversationIndexTests.swift` | all | `src-tauri/src/conversations/claude.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
 | `CodexConversationIndexTests.swift` | all | `src-tauri/src/conversations/codex.rs` (#[cfg(test)]; trailing-UUID rollout ids, added on the Mac by WIN-11.2 after the Windows port fixed it) | WIN-8.12 | ported | — |
