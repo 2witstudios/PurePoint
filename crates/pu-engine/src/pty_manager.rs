@@ -8,8 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(unix)]
-use nix::pty::openpty;
-#[cfg(unix)]
 use nix::sys::signal::{self, Signal};
 #[cfg(unix)]
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
@@ -135,6 +133,67 @@ impl std::io::Read for FdReader {
             Ok(n as usize)
         }
     }
+}
+
+/// A new PTY pair whose two fds are close-on-exec from the moment they exist.
+#[cfg(unix)]
+struct PtyPair {
+    master: OwnedFd,
+    slave: OwnedFd,
+}
+
+/// Opens a PTY pair with both fds close-on-exec, atomically.
+///
+/// `openpty(3)` returns fds without `FD_CLOEXEC`. A child that another thread
+/// starts with `std::process::Command` (git, a hook, a test's `sleep`) between
+/// the open and the parent's drop of the slave then inherits the slave and
+/// keeps the terminal open after the agent exits, so the output pump never
+/// sees EOF and whatever waits on it hangs; it also inherits the master for
+/// its whole life. Opening each fd with `O_CLOEXEC` leaves no such window.
+/// The agent itself still gets the slave as fds 0–2: `dup2` clears the flag.
+#[cfg(unix)]
+fn open_pty() -> std::io::Result<PtyPair> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    unsafe extern "C" {
+        // glibc, musl and macOS (10.13.4+) all export it; the libc crate
+        // declares it only for Linux.
+        fn ptsname_r(fd: libc::c_int, buf: *mut libc::c_char, len: libc::size_t) -> libc::c_int;
+    }
+
+    let raw = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a new fd that nothing else owns.
+    let master = unsafe { OwnedFd::from_raw_fd(raw) };
+    if unsafe { libc::grantpt(raw) } != 0 || unsafe { libc::unlockpt(raw) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut name = [0 as libc::c_char; 128];
+    let failed = unsafe { ptsname_r(raw, name.as_mut_ptr(), name.len()) };
+    if failed != 0 {
+        // glibc returns the error; macOS and musl set errno.
+        return Err(if failed > 0 {
+            std::io::Error::from_raw_os_error(failed)
+        } else {
+            std::io::Error::last_os_error()
+        });
+    }
+    // SAFETY: ptsname_r wrote a NUL-terminated name into `name`. std opens
+    // every file with O_CLOEXEC.
+    let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    let slave = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(std::ffi::OsStr::from_bytes(name.to_bytes()))?;
+    Ok(PtyPair {
+        master,
+        slave: slave.into(),
+    })
 }
 
 /// Drain `reader` into `buffer` until EOF or a read error (EINTR is retried).
@@ -504,7 +563,7 @@ impl NativePtyHost {
 
     #[cfg(unix)]
     pub async fn spawn(&self, config: SpawnConfig) -> Result<AgentHandle, std::io::Error> {
-        let pty = openpty(None, None).map_err(std::io::Error::other)?;
+        let pty = open_pty()?;
 
         // Set initial window size
         let winsize = nix::pty::Winsize {
@@ -972,6 +1031,35 @@ impl NativePtyHost {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A child another thread starts while an agent's terminal is being set
+    /// up must not inherit it: once the agent side is closed, the terminal
+    /// reports hang-up at once, so the output pump ends instead of reading
+    /// forever (a 35-minute full-suite hang on macOS in
+    /// `given_no_engine_state_should_spawn_as_before_without_run_fields`).
+    #[test]
+    fn given_a_child_started_while_a_terminal_opens_should_not_keep_it_open() {
+        let pty = open_pty().unwrap();
+        // The other thread's child lands between the open and the drop.
+        let mut bystander = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        drop(pty.slave);
+
+        let mut poll = libc::pollfd {
+            fd: pty.master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut poll, 1, 2000) };
+        bystander.kill().ok();
+        bystander.wait().ok();
+        assert_eq!(ready, 1, "the terminal stayed open in the bystander");
+        let mut byte = [0u8; 1];
+        let n = unsafe { libc::read(poll.fd, byte.as_mut_ptr().cast(), 1) };
+        assert!(n <= 0, "a closed terminal reads EOF or EIO, read {n}");
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn given_spawn_should_return_handle_with_pid() {

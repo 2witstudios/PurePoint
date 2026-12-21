@@ -88,25 +88,40 @@ async fn spawn_terminal(computer: &MeshComputer, root: &str, command: &str) -> S
 /// runner fails it.
 const STATUS_SAMPLES: usize = 200;
 
-/// `STATUS_SAMPLES` `status` calls on `session`, 10 ms apart, sorted.
-async fn status_samples(session: &Outbound, root: &str) -> Vec<Duration> {
+/// How long one `status` call on `session` takes.
+async fn timed_status(session: &Outbound, root: &str) -> Duration {
     let status = Request::Status {
         project_root: root.into(),
         agent_id: None,
     };
-    let mut samples = Vec::new();
+    let started = Instant::now();
+    let response = call(session, &status).await;
+    let took = started.elapsed();
+    assert!(
+        matches!(response, Response::StatusReport { .. }),
+        "{response:?}"
+    );
+    took
+}
+
+/// `STATUS_SAMPLES` `status` calls on each of `shared` and `control`,
+/// alternating, 10 ms apart: both see the same load at the same moments.
+/// Each list sorted.
+async fn paired_status_samples(
+    shared: &Outbound,
+    control: &Outbound,
+    root: &str,
+) -> (Vec<Duration>, Vec<Duration>) {
+    let (mut on_shared, mut on_control) = (Vec::new(), Vec::new());
     for _ in 0..STATUS_SAMPLES {
-        let started = Instant::now();
-        let response = call(session, &status).await;
-        samples.push(started.elapsed());
-        assert!(
-            matches!(response, Response::StatusReport { .. }),
-            "{response:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        on_shared.push(timed_status(shared, root).await);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        on_control.push(timed_status(control, root).await);
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    samples.sort();
-    samples
+    on_shared.sort();
+    on_control.sort();
+    (on_shared, on_control)
 }
 
 fn p99(sorted: &[Duration]) -> Duration {
@@ -120,9 +135,13 @@ fn slowest(sorted: &[Duration]) -> &[Duration] {
 
 /// Two requests at once on one session, one an attach to an agent writing
 /// as fast as it can: the attach delays a `status` on the other by no more
-/// than C15's 50 ms. The delay is measured against the same session's
-/// `status` just before the attach (the agent already writing), so the
-/// machine's load is not counted as the attach's.
+/// than C15's 50 ms. The delay is measured against a `status` on a second
+/// session to the same computer, taken in turn with the first while the
+/// attach streams, so the machine's load (other tests, and the stream's own
+/// work: the agent's output, TLS, the mux) is counted on both sides and
+/// only sharing the session with the attach is counted as the attach's.
+/// A baseline taken before the attach missed the stream's own work, and a
+/// full suite's load changed between the two windows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session() {
     let a = MeshComputer::create();
@@ -132,6 +151,9 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
     let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
         .await
         .unwrap();
+    let control = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let root = pu_core::canon::CanonicalPath::canonical(dir.path())
         .unwrap()
@@ -139,7 +161,6 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
         .to_string();
     let agent = spawn_terminal(&a, &root, &flood_command()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let baseline = status_samples(&session, &root).await;
 
     let (read, mut write) = session.open().await.unwrap();
     write
@@ -168,7 +189,7 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
     tokio::time::sleep(Duration::from_millis(500)).await;
     let before = streamed.load(std::sync::atomic::Ordering::Relaxed);
 
-    let attached = status_samples(&session, &root).await;
+    let (attached, baseline) = paired_status_samples(&session, &control, &root).await;
     let during = streamed.load(std::sync::atomic::Ordering::Relaxed) - before;
     drop(write);
     attach.abort();
@@ -182,7 +203,7 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
 
     assert!(
         p99(&attached) <= p99(&baseline) + Duration::from_millis(50),
-        "status p99 {:?} with the attach, {:?} before it (slowest {:?} and {:?})",
+        "status p99 {:?} beside the attach, {:?} on another session (slowest {:?} and {:?})",
         p99(&attached),
         p99(&baseline),
         slowest(&attached),

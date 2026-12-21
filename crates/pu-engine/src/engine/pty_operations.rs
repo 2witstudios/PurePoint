@@ -51,6 +51,20 @@ use crate::pty_manager::Pty;
 use super::Engine;
 
 impl Engine {
+    /// Put `wrap`'s terminal in front of the agent's own, as a test's
+    /// recorder or fault injector.
+    #[cfg(test)]
+    pub(crate) async fn wrap_pty_for_test(
+        &self,
+        agent_id: &str,
+        wrap: impl FnOnce(crate::pty_manager::Pty) -> crate::pty_manager::Pty,
+    ) {
+        let mut sessions = self.sessions.lock().await;
+        let handle = sessions.get_mut(agent_id).expect("a live session");
+        let wrapped = wrap(handle.pty());
+        handle.set_pty(wrapped);
+    }
+
     pub(crate) async fn register_attachment(
         &self,
         agent_id: &str,
