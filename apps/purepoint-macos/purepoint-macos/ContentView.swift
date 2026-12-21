@@ -379,9 +379,6 @@ struct ContentView: View {
         case .navAgents:
             selection = .nav(.agents)
 
-        case .navSchedule:
-            selection = .nav(.schedule)
-
         case .closeAgent:
             // ⌘W closes the focused tab; its pane goes with its last tab, and the workspace
             // with its last pane.

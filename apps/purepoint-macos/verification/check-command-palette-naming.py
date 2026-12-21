@@ -32,7 +32,7 @@ let package = Package(name: "PaletteNamingChecks", platforms: [.macOS(.v15)], ta
     # Use the production definition payloads without pulling in unrelated daemon services.
     protocol = (source / "Services/DaemonProtocol.swift").read_text()
     payloads = protocol[protocol.index("nonisolated struct TemplateInfo:"):protocol.index("// MARK: - Response payload helpers")]
-    roster = protocol[protocol.index("nonisolated struct SwarmRosterEntryPayload:"):protocol.index("nonisolated enum ScheduleTriggerPayload:")]
+    roster = protocol[protocol.index("nonisolated struct SwarmRosterEntryPayload:"):protocol.index("// MARK: - Trigger payload types")]
     (sources / "DefinitionPayloads.swift").write_text("import Foundation\n" + roster + payloads)
     for name in ["CommandPaletteNamingTests.swift", "CommandPaletteOrderTests.swift", "CommandPaletteOpenCoordinatorTests.swift"]:
         shutil.copyfile(app / "purepoint-macosTests" / name, tests / name)

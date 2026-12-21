@@ -5201,7 +5201,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_scheduler();
+        engine.start_project_upkeep();
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -5235,7 +5235,7 @@ sequence:
         let (engine, pr, tmp) = project().await;
         std::fs::write(tmp.path().join("agent.sh"), crate::chat::FAKE_ACP_TURNS).unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_scheduler();
+        engine.start_project_upkeep();
         let trigger_dir = pu_core::paths::triggers_dir(Path::new(&pr));
         std::fs::create_dir_all(&trigger_dir).unwrap();
         std::fs::write(
@@ -5340,7 +5340,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_scheduler();
+        engine.start_project_upkeep();
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -5492,7 +5492,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_scheduler();
+        engine.start_project_upkeep();
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -5658,7 +5658,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_scheduler();
+        engine.start_project_upkeep();
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -5856,7 +5856,7 @@ sequence:
         )
         .unwrap();
         let engine = std::sync::Arc::new(engine);
-        engine.start_scheduler();
+        engine.start_project_upkeep();
         let response = engine
             .handle_request(
                 serde_json::from_value(serde_json::json!({
@@ -6015,7 +6015,7 @@ sequence:
                 project_root: pr.clone(),
             })
             .await;
-        restarted.start_scheduler();
+        restarted.start_project_upkeep();
         restarted.start_chat_recovery();
         let settled = until(&restarted, &agent_id, |snapshot| {
             snapshot
@@ -6048,7 +6048,7 @@ sequence:
     }
 
     #[tokio::test]
-    async fn given_a_swarm_and_schedule_should_spawn_supported_agents_as_chats() {
+    async fn given_a_swarm_should_spawn_supported_agents_as_chats() {
         use serde_json::json;
 
         let (engine, pr, tmp) = project().await;
@@ -6111,39 +6111,6 @@ sequence:
             AgentMode::Chat
         );
         until(&engine, &spawned_agents[0], finished).await;
-
-        use pu_core::schedule_def::{Recurrence, ScheduleDef, ScheduleTrigger, save_schedule_def};
-        let due = chrono::Utc::now() - chrono::Duration::seconds(1);
-        save_schedule_def(
-            &pu_core::paths::schedules_dir(Path::new(&pr)),
-            &ScheduleDef {
-                name: "chat-schedule".into(),
-                enabled: true,
-                recurrence: Recurrence::None,
-                start_at: due,
-                next_run: Some(due),
-                trigger: ScheduleTrigger::InlinePrompt {
-                    prompt: "scheduled task".into(),
-                    agent: "fake".into(),
-                },
-                project_root: pr.clone(),
-                target: String::new(),
-                root: true,
-                agent_name: None,
-                scope: "local".into(),
-                created_at: due,
-            },
-        )
-        .unwrap();
-        engine.scheduler_tick().await;
-        let manifest = pu_core::manifest::read_manifest(Path::new(&pr)).unwrap();
-        let entry = manifest
-            .agents
-            .values()
-            .find(|a| a.prompt.as_deref() == Some("scheduled task"))
-            .expect("schedule spawned its agent");
-        assert_eq!(entry.mode, AgentMode::Chat);
-        until(&engine, &entry.id, finished).await;
     }
 }
 

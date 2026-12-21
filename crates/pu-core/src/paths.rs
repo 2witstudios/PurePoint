@@ -105,14 +105,6 @@ pub fn global_swarms_dir() -> Result<PathBuf, std::io::Error> {
     Ok(global_pu_dir()?.join("swarms"))
 }
 
-pub fn schedules_dir(project_root: &Path) -> PathBuf {
-    pu_dir(project_root).join("schedules")
-}
-
-pub fn global_schedules_dir() -> Result<PathBuf, std::io::Error> {
-    Ok(global_pu_dir()?.join("schedules"))
-}
-
 pub fn triggers_dir(project_root: &Path) -> PathBuf {
     pu_dir(project_root).join("triggers")
 }
@@ -330,21 +322,6 @@ mod tests {
     fn given_global_swarms_dir_should_live_under_home_pu() {
         let path = global_swarms_dir().unwrap();
         assert!(path.ends_with(".pu/swarms"), "unexpected path: {path:?}");
-    }
-
-    #[test]
-    fn given_project_root_should_build_schedules_dir() {
-        let root = Path::new("/projects/myapp");
-        assert_eq!(
-            schedules_dir(root),
-            PathBuf::from("/projects/myapp/.pu/schedules")
-        );
-    }
-
-    #[test]
-    fn given_global_schedules_dir_should_live_under_home_pu() {
-        let path = global_schedules_dir().unwrap();
-        assert!(path.ends_with(".pu/schedules"), "unexpected path: {path:?}");
     }
 
     #[test]

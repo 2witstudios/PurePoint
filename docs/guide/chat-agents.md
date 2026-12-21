@@ -6,7 +6,7 @@ The agent stays signed in the way you signed it in, so a chat uses the plan you 
 
 ## Start one
 
-The CLI, apps, swarms, schedules, and point guard tools open new agents as chats when their installed programs support chat. Automatic selection opens other agents and command spawns in a terminal. On macOS, iPad, and Windows, turn off **Open new agents as chats** in Settings › Agents to use terminals for app spawns.
+The CLI, apps, swarms, and point guard tools open new agents as chats when their installed programs support chat. Automatic selection opens other agents and command spawns in a terminal. On macOS, iPad, and Windows, turn off **Open new agents as chats** in Settings › Agents to use terminals for app spawns.
 
 **New Agent** and the project or worktree’s **+** open a separate workspace. Use the pane’s **New Tab** or the new-tab shortcut to open another chat in that pane. **Split Right** or **Split Below** opens a new pane. The pane controls stay available after the chat opens.
 

@@ -513,59 +513,6 @@ fn given_format_duration_hours() {
     assert_eq!(format_duration(3661), "1h 1m");
 }
 
-// --- schedule output ---
-
-#[test]
-fn given_schedule_list_response_should_not_panic() {
-    let resp = Response::ScheduleList {
-        schedules: vec![pu_core::protocol::ScheduleInfo {
-            name: "nightly".into(),
-            enabled: true,
-            recurrence: "daily".into(),
-            start_at: chrono::Utc::now(),
-            next_run: Some(chrono::Utc::now()),
-            trigger: pu_core::protocol::ScheduleTriggerPayload::AgentDef {
-                name: "reviewer".into(),
-            },
-            project_root: "/test".into(),
-            target: String::new(),
-            scope: "local".into(),
-            root: true,
-            agent_name: None,
-            created_at: chrono::Utc::now(),
-        }],
-    };
-    print_response(&resp, false).unwrap();
-}
-
-#[test]
-fn given_empty_schedule_list_should_not_panic() {
-    let resp = Response::ScheduleList { schedules: vec![] };
-    print_response(&resp, false).unwrap();
-}
-
-#[test]
-fn given_schedule_detail_response_should_not_panic() {
-    let resp = Response::ScheduleDetail {
-        name: "nightly".into(),
-        enabled: true,
-        recurrence: "daily".into(),
-        start_at: chrono::Utc::now(),
-        next_run: None,
-        trigger: pu_core::protocol::ScheduleTriggerPayload::InlinePrompt {
-            prompt: "Review deps".into(),
-            agent: "claude".into(),
-        },
-        project_root: "/test".into(),
-        target: String::new(),
-        scope: "local".into(),
-        root: true,
-        agent_name: None,
-        created_at: chrono::Utc::now(),
-    };
-    print_response(&resp, false).unwrap();
-}
-
 fn companion(
     running: bool,
     port: Option<u16>,

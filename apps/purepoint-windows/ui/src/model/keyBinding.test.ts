@@ -44,7 +44,6 @@ const DEC8_TABLE: Record<HotkeyAction, string> = {
   toggleWorkspaceSidebar: 'Alt+Shift+\\',
   navDashboard: 'Alt+Shift+1',
   navAgents: 'Alt+Shift+2',
-  navSchedule: 'Alt+Shift+3',
   splitBelow: 'Alt+Shift+-',
   splitRight: 'Alt+Shift+=',
   closePane: 'Alt+Shift+W',
@@ -69,8 +68,8 @@ const DEC8_TABLE: Record<HotkeyAction, string> = {
 };
 
 describe('HotkeyAction', () => {
-  it('has the 32 Mac actions in five categories', () => {
-    expect(HOTKEY_ACTIONS).toHaveLength(32);
+  it('has the 31 Mac actions in five categories', () => {
+    expect(HOTKEY_ACTIONS).toHaveLength(31);
     expect(HOTKEY_CATEGORIES).toEqual(['application', 'navigation', 'panes', 'tabs', 'chat']);
     expect(HOTKEY_CATEGORIES.flatMap(actionsFor).sort()).toEqual([...HOTKEY_ACTIONS].sort());
     expect(actionCategory('closeAgent')).toBe('tabs');

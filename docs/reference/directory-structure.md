@@ -22,8 +22,6 @@ Created by `pu init` in your project root.
 │   └── {name}.yaml       # Agent def YAML
 ├── swarms/                # Saved swarm definitions (local scope)
 │   └── {name}.yaml       # Swarm def YAML
-├── schedules/             # Saved schedule definitions (local scope)
-│   └── {name}.yaml       # Schedule def YAML
 └── triggers/              # Saved trigger definitions (local scope)
     └── {name}.yaml       # Trigger def YAML
 ```
@@ -39,11 +37,11 @@ Created by `pu init` in your project root.
 
 ### Definition directories
 
-Templates, agent defs, swarm defs, schedules, and triggers are all user-editable. You can create them via CLI commands or by writing YAML/Markdown files directly. See the corresponding docs for file formats:
+Templates, agent defs, swarm defs, and triggers are all user-editable. You can create them via CLI commands or by writing YAML/Markdown files directly. See the corresponding docs for file formats:
 
 - Templates: [Templates and Definitions](../guide/workflows/templates-and-definitions.md)
 - Config: [Configuration](../guide/configuration.md)
-- Schedules/Triggers: [Scheduling and Triggers](../guide/workflows/scheduling-and-triggers.md)
+- Triggers: [Triggers](../guide/workflows/triggers.md)
 
 ## Global directory (`~/.pu/`)
 
@@ -63,7 +61,6 @@ Created automatically. Holds daemon runtime files and global-scope definitions.
 ├── templates/             # Global prompt templates
 ├── agents/                # Global agent definitions
 ├── swarms/                # Global swarm definitions
-├── schedules/             # Global schedule definitions
 └── triggers/              # Global trigger definitions
 ```
 

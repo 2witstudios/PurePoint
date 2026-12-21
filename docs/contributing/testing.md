@@ -66,7 +66,6 @@ crates/pu-core/src/
   manifest.rs       # file I/O with tempdir
   config.rs         # YAML parsing, default generation
   template.rs       # parse, render, variable extraction
-  schedule_def.rs   # YAML parsing, next_occurrence calculation
   trigger_def.rs    # YAML parsing, event/action variants
   validation.rs     # name validation, path traversal protection
   id.rs             # ID generation format

@@ -7,7 +7,7 @@
 .DESCRIPTION
     Creates a throwaway git repository and a throwaway HOME/USERPROFILE, then
     drives every headless row of docs/reference/cli-commands-map.csv (plus the
-    newer commands: bench/play, workspace/pane/tab, prompt/agent/swarm/schedule/trigger
+    newer commands: bench/play, workspace/pane/tab, prompt/agent/swarm/trigger
     definitions, gate, channel, daemon, projects ...) through `pu ... --json`,
     asserting on the parsed JSON at every step. Midway it stops and restarts
     the daemon and checks that benched agents come back suspended and resume.
@@ -690,42 +690,6 @@ function Invoke-Scenario {
         [void](Wait-ReadMarker $s.swarmAgent 'smoke-agentdef-ok')
     }
 
-    Step 'pu schedule create' {
-        # Far in the future: it must never fire during the run.
-        $r = Invoke-PuJson @('schedule', 'create', 'smoke-schedule', '--start-at', '2099-01-01T00:00:00Z',
-            '--trigger', 'inline-prompt', '--trigger-prompt', 'echo never', '--agent', 'terminal', '--root')
-        Assert ($r.type -eq 'ok') "type is $($r.type)"
-    }
-
-    Step 'pu schedule list' {
-        $r = Invoke-PuJson @('schedule', 'list')
-        Assert ($r.type -eq 'machine_schedules') "type is $($r.type)"
-        $d = @($r.projects[0].schedules | Where-Object name -eq 'smoke-schedule')
-        Assert ($d.Count -eq 1) 'smoke-schedule not listed'
-        Assert ($d[0].enabled -eq $true -and $d[0].root -eq $true) "enabled/root is $($d[0].enabled)/$($d[0].root)"
-        Assert ($d[0].trigger.type -eq 'inline_prompt' -and $d[0].trigger.agent -eq 'terminal') "trigger is $($d[0].trigger | ConvertTo-Json -Compress)"
-    }
-
-    Step 'pu schedule disable' {
-        $r = Invoke-PuJson @('schedule', 'disable', 'smoke-schedule')
-        Assert ($r.type -eq 'ok') "type is $($r.type)"
-        Assert ((Invoke-PuJson @('schedule', 'show', 'smoke-schedule')).enabled -eq $false) 'still enabled'
-    }
-
-    Step 'pu schedule enable' {
-        $r = Invoke-PuJson @('schedule', 'enable', 'smoke-schedule')
-        Assert ($r.type -eq 'ok') "type is $($r.type)"
-        Assert ((Invoke-PuJson @('schedule', 'show', 'smoke-schedule')).enabled -eq $true) 'still disabled'
-    }
-
-    Step 'pu schedule show' {
-        $r = Invoke-PuJson @('schedule', 'show', 'smoke-schedule')
-        Assert ($r.type -eq 'schedule_detail') "type is $($r.type)"
-        Assert ($r.trigger.prompt -eq 'echo never') "prompt is $($r.trigger.prompt)"
-        Assert (Same-Path $r.project_root $Repo) "project_root is $($r.project_root)"
-        Assert (([datetime]$r.next_run).Year -eq 2099) "next_run is $($r.next_run)"
-    }
-
     Step 'pu trigger create' {
         $r = Invoke-PuJson @('trigger', 'create', 'smoke-gate-pass', '--on', 'pre_push', '--gate', 'exit 0', '--description', 'passes')
         Assert ($r.type -eq 'ok') "type is $($r.type)"
@@ -903,7 +867,6 @@ function Invoke-Scenario {
     }
 
     foreach ($d in @(
-            @{ Name = 'pu schedule delete'; Del = @('schedule', 'delete', 'smoke-schedule'); List = @('schedule', 'list'); Field = 'schedules'; Item = 'smoke-schedule' },
             @{ Name = 'pu trigger delete'; Del = @('trigger', 'delete', 'smoke-gate-pass'); List = @('trigger', 'list'); Field = 'triggers'; Item = 'smoke-gate-pass' },
             @{ Name = 'pu swarm delete'; Del = @('swarm', 'delete', 'smoke-swarm'); List = @('swarm', 'list'); Field = 'swarm_defs'; Item = 'smoke-swarm' },
             @{ Name = 'pu agent delete'; Del = @('agent', 'delete', 'smoke-agent'); List = @('agent', 'list'); Field = 'agent_defs'; Item = 'smoke-agent' },

@@ -1,5 +1,5 @@
 // Runs a block of tests with the process in one IANA time zone (Node re-reads TZ on assignment),
-// for the local-time calendar math of the Schedule screen.
+// for tests of local-time formatting.
 import { afterAll, beforeAll, describe } from 'vitest';
 
 /** Node's environment (the app's tsconfig has no Node types). */

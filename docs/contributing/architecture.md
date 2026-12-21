@@ -11,7 +11,7 @@ PurePoint has three components: a CLI, a daemon, and a macOS app. They communica
                                         │              │
 ┌──────────┐     NDJSON/Unix Socket     │  PTY Host    │
 │  macOS   │ <────────────────────────> │  Sessions    │
-│  App     │                            │  Scheduler   │
+│  App     │                            │  Triggers    │
 └──────────┘                            │  Reaper      │
                                         └──────────────┘
 ```
@@ -53,7 +53,6 @@ Pure data types, serialization, and file I/O. No async runtime.
 | `template.rs` | Prompt template parsing, rendering, CRUD |
 | `agent_def.rs` | Agent definition YAML format, CRUD |
 | `swarm_def.rs` | Swarm composition format, CRUD |
-| `schedule_def/` | Schedule definitions, recurrence calculation |
 | `trigger_def.rs` | Trigger definitions, event types, gate defs |
 | `id.rs` | ID generation (wt-/ag- prefixed, UUID sessions) |
 | `validation.rs` | Resource name validation (path traversal protection) |
@@ -77,7 +76,7 @@ Async daemon. Depends on pu-core + tokio + nix + tracing + libc + indexmap.
 | `gate.rs` | Gate evaluation with timeouts and retries |
 | `daemon_lifecycle.rs` | PID file management, cleanup |
 
-**`engine/` submodules:** `agent_lifecycle.rs`, `definitions/` (CRUD handlers for templates, agents, swarms, schedules, triggers), `helpers.rs`, `pty_operations.rs`, `scheduler.rs`, `session_repair.rs`, `spawn.rs`, `status.rs`, `subscriptions.rs`, `trigger_executor.rs`, `worktree_ops.rs`
+**`engine/` submodules:** `agent_lifecycle.rs`, `definitions/` (CRUD handlers for templates, agents, swarms, triggers), `helpers.rs`, `pty_operations.rs`, `session_repair.rs`, `spawn.rs`, `status.rs`, `subscriptions.rs`, `trigger_executor.rs`, `worktree_ops.rs`
 
 ### pu-cli
 
@@ -119,15 +118,15 @@ Agents have exactly 3 states: `streaming`, `waiting`, `broken`. Computed from PT
 
 ### Local/global scope
 
-Templates, agent defs, swarm defs, schedules, and triggers all follow the same pattern: `.pu/{type}/` (local) and `~/.pu/{type}/` (global). Local shadows global. See [Concepts: Scope](../guide/concepts.md#scope).
+Templates, agent defs, swarm defs, and triggers all follow the same pattern: `.pu/{type}/` (local) and `~/.pu/{type}/` (global). Local shadows global. See [Concepts: Scope](../guide/concepts.md#scope).
 
 ### Engine state
 
 The `Engine` struct holds all runtime state:
 - `sessions`: HashMap of agent handles (pid, master_fd, output_buffer)
 - `grid_channels` / `status_channels`: Broadcast channels per project
-- `registered_projects`: Projects the scheduler monitors
-- Background tasks: session reaper (30s), scheduler (30s)
+- `registered_projects`: Projects the daemon knows about
+- Background tasks: session reaper (30s)
 
 ## Data flows
 

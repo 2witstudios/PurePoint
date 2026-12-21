@@ -28,7 +28,7 @@ Config domains:
 
 ! [CFG-002] Read the machine settings on each config resolution — future spawn and resume operations apply changes without a daemon restart or project sync. Existing agent processes must restart to pick them up. Save the file under a lock with atomic replacement; malformed settings return an error rather than being silently replaced.
 
-! [CFG-003] Launch agents safely by default. With no configured launch args, every agent type launches its bare base command (`claude`, `codex`, `opencode`, `$SHELL`) with no permission, sandbox or auto-approve flags. Worktrees isolate git state, not the OS, so bypassing approvals must be an explicit user choice. PurePoint never adds tool-specific flags in spawn, resume, schedule or swarm launch paths.
+! [CFG-003] Launch agents safely by default. With no configured launch args, every agent type launches its bare base command (`claude`, `codex`, `opencode`, `$SHELL`) with no permission, sandbox or auto-approve flags. Worktrees isolate git state, not the OS, so bypassing approvals must be an explicit user choice. PurePoint never adds tool-specific flags in spawn, resume or swarm launch paths.
 
 ! [CFG-004] Launch args are a free-form string the user owns. PurePoint knows only each agent's base command and appends the user's string, split shell-style, without interpreting flags — so CLI flag changes in Claude Code, Codex or OpenCode need no PurePoint change. Settings shows a base command and one text field per agent, with no per-flag controls.
 
@@ -95,7 +95,7 @@ and repository merges or GitHub Desktop stashes can restore old project flags.
 
 - Copying a YOLO preset into every project uses the existing update API, but
   needs a sync action for new projects and can be undone by repository changes.
-- App UserDefaults avoids repository changes, but CLI, schedules and daemon
+- App UserDefaults avoids repository changes, but CLI, swarms and daemon
   resume cannot read the preference through the existing config loader.
 - Machine-level YAML in `~/.pu/` is readable by all launch paths and survives
   project changes. An explicit cross-project YOLO policy can override permission

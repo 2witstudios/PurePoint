@@ -37,8 +37,6 @@ import type { ReadReport } from './ReadReport';
 import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
-import type { ScheduleInfo } from './ScheduleInfo';
-import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
 import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { Snapshot } from './Snapshot';
 import type { SwarmDefInfo } from './SwarmDefInfo';
@@ -336,22 +334,6 @@ export type Response =
       spawned_agents: Array<string>;
       error_code: string;
       error_message: string;
-    }
-  | { type: 'schedule_list'; schedules: Array<ScheduleInfo> }
-  | {
-      type: 'schedule_detail';
-      name: string;
-      enabled: boolean;
-      recurrence: string;
-      start_at: string;
-      next_run: string | null;
-      trigger: ScheduleTriggerPayload;
-      project_root: string;
-      target: string;
-      scope: string;
-      root: boolean;
-      agent_name: string | null;
-      created_at: string;
     }
   | {
       type: 'global_agent_settings_report';

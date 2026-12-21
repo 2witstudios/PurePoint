@@ -55,7 +55,7 @@ Add a Mac, Windows PC or Linux box over SSH and its projects, worktrees, agents,
 - **Where you work:** Mac, Windows PC, iPad, iPhone and the `pu` command line.
 - **How they connect:** over the SSH access you already have, with no hosted relay. Phones pair with a one-time code.
 - **Where agents run:** this computer, your other Macs and Windows PCs, and Linux servers that keep going while your laptop sleeps.
-- **While you're away:** schedules and triggers start agents overnight. Watch, approve and answer them from your phone.
+- **While you're away:** agents and swarms keep running on the machine that holds the code. Watch, approve and answer them from your phone.
 
 <p align="center">
   <img height="420" src="docs/images/ipad-workspace.webp" alt="PurePoint on iPad: a sidebar of nested worktrees, an OpenCode chat with the new-tab picker, and a browser pane">
@@ -70,7 +70,7 @@ Pair with one agent on a tricky bug while a swarm audits another repo overnight.
 - **Hands on.** Read its diff, fix the code yourself in the built-in editor, or type into its terminal and take over mid-run. No second app needed.
 - **Watching.** Keep live output and status for every agent on screen, on your Mac, Windows PC, iPad or a view-only phone.
 - **On call.** Walk away. Your phone buzzes when an agent needs permission, asks a question, finishes or fails, and you answer from there.
-- **Hands off.** Schedule swarms on a server, let Point Guard run them, and read what they did when you're back.
+- **Hands off.** Start swarms on a server, let Point Guard run them, and read what they did when you're back.
 
 ## Bring your own agents.
 
@@ -146,7 +146,6 @@ just build-app
 | `pu workspace` | See your workspace in the app: panes, tabs, who opened them |
 | `pu pane split\|close\|focus`, `pu tab open\|select\|move\|close` | Arrange your workspace |
 | `pu browser show <url>` | Show a page to the person beside your chat |
-| `pu schedule list\|show\|create\|delete\|enable\|disable` | Manage scheduled tasks |
 | `pu trigger list\|show\|create\|delete` | Manage event-driven triggers |
 | `pu gate <event>` | Evaluate git hook gates |
 
@@ -173,7 +172,7 @@ Run `pu --help` for full usage.
 | [Configuration](https://purepoint.dev/docs/guide/configuration) | Agent types, launch args, config.yaml |
 | [Concepts](https://purepoint.dev/docs/guide/concepts) | Mental model: worktrees, agents, swarms, scope |
 | [Templates & Definitions](https://purepoint.dev/docs/guide/workflows/templates-and-definitions) | Prompts, agent defs, swarm defs |
-| [Scheduling & Triggers](https://purepoint.dev/docs/guide/workflows/scheduling-and-triggers) | Schedules, triggers, git hooks |
+| [Triggers](https://purepoint.dev/docs/guide/workflows/triggers) | Idle triggers, gates, git hooks |
 | [Linux Server](https://purepoint.dev/docs/guide/linux-server) | Run the daemon on a headless Linux server |
 | [Reliable Machine Connections](docs/guide/reliable-machine-connections.md) | Stable addresses, sshd and firewall settings, `pu doctor --machine` |
 | [Windows](docs/guide/windows.md) | Install, daemon autostart, agents and troubleshooting on Windows |

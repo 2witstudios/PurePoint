@@ -2,9 +2,8 @@
 name: pu
 description: >
   Use when user asks to spawn agents, check workspace status, manage
-  parallel coding tasks, schedule future agents, or when you need to
-  run work in isolated worktrees. PurePoint orchestrates parallel AI
-  coding agents.
+  parallel coding tasks, or when you need to run work in isolated
+  worktrees. PurePoint orchestrates parallel AI coding agents.
 ---
 
 # PurePoint Agent Awareness

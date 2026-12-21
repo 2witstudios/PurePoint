@@ -352,10 +352,6 @@ request_classes! {
         DeleteAgentDef,
         SaveSwarmDef,
         DeleteSwarmDef,
-        SaveSchedule,
-        DeleteSchedule,
-        EnableSchedule,
-        DisableSchedule,
         SaveTrigger,
         DeleteTrigger,
         // Push devices: listing them and test pushes stay local; a client
@@ -438,8 +434,6 @@ request_classes! {
         GetAgentDef,
         ListSwarmDefs,
         GetSwarmDef,
-        ListSchedules,
-        GetSchedule,
         ListTriggers,
         GetTrigger,
         // Files, confined to registered projects (MACH-007).

@@ -65,8 +65,6 @@ struct DetailView: View {
                 PointGuardView(selection: $selection)
             case .agents:
                 AgentsHubView()
-            case .schedule:
-                ScheduleView()
             }
 
         case .environment(let machineId):

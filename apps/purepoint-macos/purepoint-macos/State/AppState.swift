@@ -63,8 +63,8 @@ final class AppState {
     /// The active project's key (`ProjectKey.id`) — its root for local projects.
     var activeProjectRoot: String?
 
-    /// The active project when it is local. Library screens (agent definitions, schedules,
-    /// triggers, agent settings) talk to the local daemon only.
+    /// The active project when it is local. Library screens (agent definitions, triggers,
+    /// agent settings) talk to the local daemon only.
     #if os(macOS)
     var activeLocalProjectRoot: String? {
         guard let activeProjectRoot, !ProjectKey(id: activeProjectRoot).isRemote,
@@ -153,7 +153,6 @@ final class AppState {
     #if os(macOS)
     var agentsHubState = AgentsHubState()
     var agentConfigState = AgentConfigState()
-    var scheduleState = ScheduleState()
     var triggersState = TriggersState()
     #else
     /// The machine the library screens use when the selection names none (IPAD-012).

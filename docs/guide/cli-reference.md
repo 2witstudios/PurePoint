@@ -32,7 +32,6 @@
 | [`pu workspace`](#workspace-pane-tab) | See your workspace in the app |
 | [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
 | [`pu browser`](#browser) | Drive the project's browser |
-| [`pu schedule`](#schedule) | Manage scheduled tasks |
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
 | [`pu machine`](#machine) | Manage machines reachable over SSH (`--machine`) |
@@ -481,38 +480,6 @@ Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. B
 While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
 
 The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_BROWSER` in the daemon's environment to choose one. Screenshots are saved on the daemon's machine (default `~/.pu/browser/screenshots/`). With `--machine`, pass `--project` and an absolute screenshot path.
-
-## schedule
-
-Manage scheduled tasks.
-
-```sh
-pu schedule list [--project <root>] [--json]
-pu schedule show <name> [--project <root>] [--json]
-pu schedule create <name> --start-at <datetime> --trigger <type> [options] [--json]
-pu schedule delete <name> [--scope local|global] [--json]
-pu schedule enable <name> [--json]
-pu schedule disable <name> [--json]
-```
-
-`list` is machine-wide by default (globals once, locals per project);
-`--scope global` on `create`/`delete` needs no project; `show`, `enable` and
-`disable` resolve global schedules from any directory.
-
-### Create options
-
-| Flag | Description |
-|---|---|
-| `--recurrence <type>` | none (default), hourly, daily, weekdays, weekly, monthly |
-| `--start-at <datetime>` | Start time (RFC 3339 or YYYY-MM-DDTHH:MM:SS) |
-| `--trigger <type>` | Trigger: agent-def, swarm-def, inline-prompt |
-| `--trigger-name <name>` | Name of agent def or swarm def |
-| `--trigger-prompt <text>` | Prompt text for inline-prompt trigger |
-| `--agent <type>` | Agent type for inline-prompt (default: claude) |
-| `--var KEY=VALUE` | Variable substitution (repeatable) |
-| `--root` | Spawn in project root |
-| `--name <name>` | Worktree name (required when not `--root`) |
-| `--scope local\|global` | Definition scope |
 
 ## trigger
 

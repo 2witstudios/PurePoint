@@ -6,7 +6,7 @@
 //   This is the default for the app's own scrollers.
 // - `<QuietScroll axis className>…scroller…</QuietScroll>`: a positioning wrapper around the
 //   scroller, for the scrollers where a first child would shift flex/grid gap layout (the sheet
-//   forms, Settings, the schedule grids). The wrapper takes the layout role the parent expects
+//   forms, Settings). The wrapper takes the layout role the parent expects
 //   (a `*-host` class beside the scroller's own rule); the scroller keeps its class and CSS.
 //
 // xterm and CodeMirror attach with `attachQuietScroll(scroller, { host })` instead: their scrollers

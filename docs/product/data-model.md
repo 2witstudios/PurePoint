@@ -110,25 +110,6 @@ Template:
   agent: String
   source: String ("local" | "global")
   command: Option<String> (for terminal templates)
-
-ScheduleDef:
-  name: String
-  enabled: bool
-  recurrence: Recurrence (None | Hourly | Daily | Weekdays | Weekly | Monthly)
-  start_at: DateTime<Utc>
-  next_run: Option<DateTime<Utc>>
-  trigger: ScheduleTrigger
-  project_root: String
-  target: String
-  root: bool (spawn in project root vs worktree)
-  agent_name: Option<String> (worktree branch name when root=false)
-  scope: String
-  created_at: DateTime<Utc>
-
-ScheduleTrigger (tagged enum):
-  AgentDef { name: String }
-  SwarmDef { name: String, vars: HashMap<String, String> }
-  InlinePrompt { prompt: String, agent: String }
 ```
 
 **Config extension:** `defaultAgent` field on `.pu/config.yaml` — sets default agent type for spawning. Config also includes `agents` map (with per-agent `launchArgs`, a free-form shell-style string; the legacy list form is still read) and `envFiles` list for environment file copying to worktrees.

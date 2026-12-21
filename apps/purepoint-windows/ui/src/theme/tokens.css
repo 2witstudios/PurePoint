@@ -38,10 +38,6 @@
   --pp-settings-width: 680px; /* PurePointTheme.settingsWidth */
   --pp-settings-height: 480px; /* PurePointTheme.settingsHeight */
   --pp-settings-sidebar-width: 180px; /* PurePointTheme.settingsSidebarWidth */
-  --pp-calendar-hour-height: 60px; /* PurePointTheme.calendarHourHeight */
-  --pp-calendar-time-gutter-width: 56px; /* PurePointTheme.calendarTimeGutterWidth */
-  --pp-calendar-header-height: 40px; /* PurePointTheme.calendarHeaderHeight */
-  --pp-calendar-pill-height: 16px; /* PurePointTheme.calendarPillHeight */
   --pp-chat-content-width: 720px; /* PurePointTheme.chatContentWidth */
   --pp-chat-horizontal-padding: 24px; /* PurePointTheme.chatHorizontalPadding */
   --pp-composer-corner-radius: 24px; /* PurePointTheme.composerCornerRadius */
@@ -117,8 +113,6 @@
   --pp-addition-text: #1a6b1a; /* Theme.additionText */
   --pp-deletion-text: #941a1a; /* Theme.deletionText */
   --pp-hunk-separator: #d1d1d1; /* Theme.hunkSeparator */
-  --pp-calendar-grid-line: #d9d9d9; /* Theme.calendarGridLine */
-  --pp-calendar-today-background: rgba(230, 237, 255, 0.5); /* Theme.calendarTodayBackground */
 
   /* TerminalTheme.swift: fonts */
   /* TerminalTheme.font: NSFont(name: "Menlo", size: 13) ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular) */
@@ -371,8 +365,6 @@
   --pp-addition-text: #8cd98c;
   --pp-deletion-text: #e68c8c;
   --pp-hunk-separator: #383838;
-  --pp-calendar-grid-line: #383838;
-  --pp-calendar-today-background: rgba(38, 51, 89, 0.3);
 
   /* TerminalTheme.swift: colors */
   --pp-terminal-ansi-0: #1c1c1f;
@@ -491,8 +483,6 @@
     --pp-addition-text: #8cd98c;
     --pp-deletion-text: #e68c8c;
     --pp-hunk-separator: #383838;
-    --pp-calendar-grid-line: #383838;
-    --pp-calendar-today-background: rgba(38, 51, 89, 0.3);
 
     /* TerminalTheme.swift: colors */
     --pp-terminal-ansi-0: #1c1c1f;

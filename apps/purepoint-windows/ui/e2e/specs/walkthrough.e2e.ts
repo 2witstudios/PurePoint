@@ -6,7 +6,7 @@
 // The journey: open a project, the sidebar tree and its context menus, spawn a terminal in a
 // worktree, type, resize, scroll, select and copy in the terminal, split panes and drag a tab, the
 // file tree, edit and save with highlighting, the Markdown preview, review the changes and their
-// diffs, the command palette, hotkeys and the menu bar, Schedule, the Agents hub, Triggers, the
+// diffs, the command palette, hotkeys and the menu bar, the Agents hub, Triggers, the
 // project channel, Settings, notifications and the taskbar badge, and a Point Guard chat answered
 // by the loopback fixture provider (wdio.conf.ts gives this spec the Point Guard spec's runtime).
 //
@@ -53,11 +53,6 @@ const TYPED = 'walkthroughtyped';
 const APP_SOURCE = 'export const answer = 1;\n';
 const GUIDE = '# Walkthrough guide\n\nSee [the site](https://example.com/walk) for more.\n';
 const SHOTS = join(workspace.artifactsDir, 'walkthrough');
-const TOMORROW = (() => {
-  const date = new Date();
-  date.setDate(date.getDate() + 1);
-  return dayKey(date);
-})();
 
 /** The running step's number, the first two characters of its title. */
 let stepNumber = '00';
@@ -236,13 +231,8 @@ async function focusMain(): Promise<void> {
   });
 }
 
-async function navCurrent(item: 'dashboard' | 'agents' | 'schedule'): Promise<boolean> {
+async function navCurrent(item: 'dashboard' | 'agents'): Promise<boolean> {
   return (await $(`[data-testid="sidebar-nav-${item}"]`).getAttribute('aria-current')) === 'page';
-}
-
-function dayKey(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${String(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 describe('Parity walkthrough', () => {
@@ -257,24 +247,6 @@ describe('Parity walkthrough', () => {
       w.__PU_OPENER_SPY__ = [];
       w.__PU_TERMINAL_STATS__ = true;
     });
-    // A weekly schedule from tomorrow (it never fires during the run), made before the Schedule
-    // screen first loads.
-    await fixture.pu([
-      'schedule',
-      'create',
-      'walk-weekly',
-      '--recurrence',
-      'weekly',
-      '--start-at',
-      `${TOMORROW}T10:00:00`,
-      '--trigger',
-      'inline-prompt',
-      '--trigger-prompt',
-      'echo purepoint-walkthrough',
-      '--agent',
-      'terminal',
-      '--root',
-    ]);
   });
 
   beforeEach(function () {
@@ -564,8 +536,6 @@ describe('Parity walkthrough', () => {
     await focusMain();
     await browser.keys(['Alt', 'Shift', '2']);
     await browser.waitUntil(() => navCurrent('agents'), { timeoutMsg: 'Alt+Shift+2' });
-    await browser.keys(['Alt', 'Shift', '3']);
-    await browser.waitUntil(() => navCurrent('schedule'), { timeoutMsg: 'Alt+Shift+3' });
 
     await $('[role="menubar"] button[data-menu="view"]').click();
     const menu = $('[role="menu"][aria-label="View"]');
@@ -577,22 +547,7 @@ describe('Parity walkthrough', () => {
     await expect($('[aria-label="Sidebar"]')).toBeDisplayed({ wait: 5000 });
   });
 
-  it('15 shows a schedule on the Schedule screen', async () => {
-    const day = TOMORROW;
-    await $('[data-testid="sidebar-nav-schedule"]').click();
-    await expect($('[data-view="ScheduleView"]')).toBeDisplayed();
-    await expect($('[data-view="WeekCalendarView"]')).toBeDisplayed();
-    // Tomorrow is next week when today is the last day of the week.
-    if (!(await $(`.schedule-week-day[data-date="${day}"]`).isExisting())) {
-      await $('[aria-label="Next"]').click();
-    }
-    await expect(
-      $(`[data-testid="schedule-event"][data-name="walk-weekly"][data-date="${day}"]`),
-    ).toBeExisting({ wait: 15_000 });
-    await shot('schedule');
-  });
-
-  it('16 creates a prompt in the Agents hub', async () => {
+  it('15 creates a prompt in the Agents hub', async () => {
     await $('[data-testid="sidebar-nav-agents"]').click();
     await expect($('[data-testid="agents-hub"]')).toBeDisplayed();
     await $('button[role="tab"]=Prompts').click();
@@ -609,7 +564,7 @@ describe('Parity walkthrough', () => {
     await shot('agents-hub');
   });
 
-  it('17 creates a trigger', async () => {
+  it('16 creates a trigger', async () => {
     await $('button[role="tab"]=Triggers').click();
     await $('button[aria-label="New trigger"]').click();
     const dialog = $('[role="dialog"]');
@@ -629,7 +584,7 @@ describe('Parity walkthrough', () => {
     await shot('triggers');
   });
 
-  it('18 talks in the project channel', async () => {
+  it('17 talks in the project channel', async () => {
     await projectRow('e2e-project').click();
     await expect($('[data-view="ProjectDetailView"]')).toBeDisplayed();
     await byText('Channel', 'button', '@role="tab"').click();
@@ -645,7 +600,7 @@ describe('Parity walkthrough', () => {
     await shot('channel');
   });
 
-  it('19 changes Settings', async () => {
+  it('18 changes Settings', async () => {
     await browser.keys(['Control', ',']);
     const settings = $('[data-testid="settings-view"]');
     await expect(settings).toBeDisplayed({ wait: 10_000 });
@@ -663,7 +618,7 @@ describe('Parity walkthrough', () => {
     await expect(byText('Agent notifications')).toBeDisplayed({ wait: 10_000 });
   });
 
-  it('20 shows the notification settings and sets the taskbar badge', async () => {
+  it('19 shows the notification settings and sets the taskbar badge', async () => {
     // Toasts and the taskbar overlay are native surfaces WebDriver cannot read (WIN-11.3 checks
     // them by hand). Here: the notification toggles are on screen, and the badge command the
     // notifications service calls (`taskbar_set_badge`) succeeds on this window and clears.
@@ -689,7 +644,7 @@ describe('Parity walkthrough', () => {
     await $('[data-testid="settings-view"]').waitForExist({ reverse: true });
   });
 
-  it('21 chats with Point Guard', async function () {
+  it('20 chats with Point Guard', async function () {
     this.timeout(300_000);
     await $('[data-testid="sidebar-nav-dashboard"]').click();
     await expect($('[data-testid="pg-chat"]')).toBeDisplayed({ wait: 30_000 });

@@ -108,7 +108,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/ProjectKey.swift` | 159 | `ui/src/model/projectKey.ts` | WIN-6.5 | ported | — |
 | `Models/ProjectOrder.swift` | 67 | `ui/src/model/projectOrder.ts` | WIN-6.5 | ported | — |
 | `Models/ProjectSettings.swift` | 106 | `ui/src/model/projectSettings.ts` (followed by `MeshFollower` in `ui/src/services/meshStream.ts`, sent by `ui/src/state/appState.ts`) | WIN-6.5 | ported | MESH-PROJ.6: the hub-side project order and last locations, from `SubscribeMesh`. |
-| `Models/ScheduleEvent.swift` | 231 | `ui/src/model/scheduleEvent.ts` (local calendar math in `ui/src/model/scheduleCalendar.ts`) | WIN-8.8 | ported | — |
 | `Models/SidebarItem.swift` | 136 | `ui/src/model/sidebarItem.ts` | WIN-6.5 | ported | — |
 | `Models/StreamEvent.swift` | 122 | `src-tauri/src/conversations/stream_event.rs` | WIN-8.12 | ported | — |
 | `Models/TriggerItem.swift` | 59 | `ui/src/model/triggerItem.ts` | WIN-8.9 | ported | — |
@@ -223,7 +222,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/PointGuardServiceModel.swift` | 516 | `src-tauri/src/pointguard/service.rs`, `src-tauri/src/pointguard/runtime.rs`, `src-tauri/src/pointguard/admin.rs`, `ui/src/services/pointguard.ts`, `ui/src/state/pointGuardService.ts` | WIN-9.3 | ported | — |
 | `State/ProjectState.swift` | 748 | `ui/src/state/projectState.ts`, `ui/src/state/remoteLayoutSaver.ts`, `ui/src/state/cachedWorkspacePersistence.ts`, `ui/src/services/fs.ts`, `src-tauri/src/files/text.rs` | WIN-6.0 | ported | Not yet ported: the optimistic spawn placeholder and kill (PERF-AG-1, `State/OptimisticAgents.swift`) |
 | `State/RemoteFolderBrowser.swift` | 240 | `ui/src/state/remoteFolderBrowser.ts` | WIN-8.14 | ported | Shared folder browser |
-| `State/ScheduleState.swift` | 282 | `ui/src/state/scheduleState.ts` | WIN-8.8 | ported | — |
 | `State/SessionListState.swift` | 164 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
 | `State/SettingsState.swift` | 111 | `ui/src/state/settingsState.ts` (appearance, terminal font size and hotkeys through their own stores: `ui/src/theme/themeStore.ts`, `ui/src/views/terminal/terminalFontStore.ts`, `ui/src/state/keyBindingStore.ts`; the palette reads its preferences here) | WIN-8.11 | ported | — |
 | `State/SidebarExpansionStore.swift` | 45 | `ui/src/state/sidebarExpansionStore.ts` | WIN-6.5 | ported | — |
@@ -318,16 +316,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/PaneGrid/PaneTabDragInteraction+iOS.swift` | 172 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/PaneGrid/WorkspacePersistence.swift` | 562 | `ui/src/model/workspacePersistence.ts`, `ui/src/model/swiftJson.ts`, `ui/src/model/workspaceSelection.ts` | WIN-6.3 | ported | — |
 | `Views/PresentedControlDefaults.swift` | 17 | — | — | excluded | DEC-11: unreferenced |
-| `Views/Schedule/DayCalendarView.swift` | 28 | `ui/src/views/schedule/DayCalendarView.tsx` | WIN-8.8 | ported | — |
-| `Views/Schedule/EventBlockView.swift` | 67 | `ui/src/views/schedule/EventBlockView.tsx` | WIN-8.8 | ported | — |
-| `Views/Schedule/EventPillView.swift` | 32 | `ui/src/views/schedule/EventPillView.tsx` | WIN-8.8 | ported | — |
-| `Views/Schedule/MonthCalendarView.swift` | 103 | `ui/src/views/schedule/MonthCalendarView.tsx` | WIN-8.8 | ported | — |
-| `Views/Schedule/ScheduleEventSheet.swift` | 331 | `ui/src/views/schedule/ScheduleEventSheet.tsx`, `ui/src/views/schedule/ScheduleEventSheet.css` | WIN-8.17 | ported | — |
-| `Views/Schedule/ScheduleHeaderView.swift` | 86 | `ui/src/views/schedule/ScheduleHeaderView.tsx` | WIN-8.8 | ported | — |
-| `Views/Schedule/ScheduleListView.swift` | 162 | `ui/src/views/schedule/ScheduleListView.tsx` | WIN-8.8 | ported | — |
-| `Views/Schedule/ScheduleView.swift` | 63 | `ui/src/views/schedule/ScheduleView.tsx`, `ui/src/views/schedule/schedule.css` | WIN-8.8 | ported | — |
-| `Views/Schedule/TimeGridView.swift` | 177 | `ui/src/views/schedule/TimeGridView.tsx` | WIN-8.8 | ported | — |
-| `Views/Schedule/WeekCalendarView.swift` | 55 | `ui/src/views/schedule/WeekCalendarView.tsx` | WIN-8.8 | ported | — |
 | `Views/Settings/AddDeviceSheet+iOS.swift` | 150 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/MeshDevices+iOS.swift` | 283 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/QRCodeImage.swift` | 19 | `ui/src/views/settings/InviteQrCode.tsx` (`uqr` SVG), shown by `ui/src/views/settings/MeshDeviceJoin.tsx` | WIN-9.5 | ported | the Core Image QR of the C46 device invite (LANP pairing is gone, C47) |
@@ -539,7 +527,6 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `bubble.left.and.bubble.right` | `messages-square` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PointGuardConversationLayout.swift`, `Views/Detail/DetailView.swift` (+2) |
 | `bubble.left.and.bubble.right.fill` | `messages-square` | `Models/SidebarItem.swift` |
 | `c.square` | `square-code` | `Models/EditorTab.swift` |
-| `calendar` | `calendar` | `Models/SidebarItem.swift` |
 | `chart.pie` | `chart-pie` | `apps/shared/AgentChat/AgentChatHeaderBar.swift` |
 | `checkmark` | `check` | `Platform/MacControlStyles+iOS.swift`, `State/AppState+LibraryScope+iOS.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `checkmark.circle` | `circle-check` | `Models/TriggerItem.swift`, `Views/Chat/PointGuardSetupView+iOS.swift`, `Views/Chat/PointGuardSetupView.swift` (+3) |
@@ -547,16 +534,16 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `checkmark.shield` | `shield-check` | `Views/Settings/SettingsDevicesView+iOS.swift` |
 | `checkmark.square.fill` | `square-check` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `chevron.down` | `chevron-down` | `Views/Detail/DiffCardView.swift`, `Views/Detail/WorkspaceFilesSidebar.swift`, `Views/Settings/SettingsGeneralView.swift` |
-| `chevron.left` | `chevron-left` | `Views/Detail/ReviewChangesView.swift`, `Views/Schedule/ScheduleHeaderView.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
+| `chevron.left` | `chevron-left` | `Views/Browser/BrowserPaneView.swift`, `Views/Detail/ReviewChangesView.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `chevron.left.forwardslash.chevron.right` | `code` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/Channel/ProjectChannelView.swift` |
 | `chevron.right` | `chevron-right` | `Views/Detail/DiffCardView.swift`, `Views/Detail/ProjectDetailView.swift`, `Views/Detail/RootCheckoutDetailView.swift` (+6) |
 | `chevron.up` | `chevron-up` | `Views/Settings/SettingsGeneralView.swift` |
 | `chevron.up.chevron.down` | `chevrons-up-down` | `State/AppState+LibraryScope+iOS.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `circle` | `circle` | `Views/Chat/PointGuardSetupView+iOS.swift`, `Views/Chat/PointGuardSetupView.swift`, `Views/Detail/PRRowView.swift` |
 | `circle.fill` | `circle` | `Models/AgentVariant.swift` |
-| `clock` | `clock` | `Views/Schedule/ScheduleEventSheet.swift` |
+| `clock` | `clock` | `apps/shared/AgentChat/AgentChatHeaderBar.swift`, `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `command` | `command` | `Views/Agents/AgentsHubView.swift` |
-| `cpu` | `cpu` | `Models/CommandPaletteItem.swift`, `Models/ScheduleEvent.swift`, `Models/SidebarItem.swift` (+3) |
+| `cpu` | `cpu` | `Models/CommandPaletteItem.swift`, `Models/SidebarItem.swift`, `Views/Agents/AgentsHubView.swift` (+3) |
 | `cup.and.saucer` | `coffee` | `Models/EditorTab.swift` |
 | `curlybraces` | `braces` | `Models/EditorTab.swift` |
 | `delete.left` | `delete` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
@@ -616,7 +603,6 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `person` | `user` | `Views/Channel/ProjectChannelView.swift`, `Views/Detail/PRRowView.swift` |
 | `person.2` | `users` | `Views/Channel/ProjectChannelView.swift` |
 | `person.3` | `users-round` | `Models/CommandPaletteItem.swift` |
-| `person.3.fill` | `users-round` | `Models/ScheduleEvent.swift` |
 | `person.badge.key` | `key` | `Views/Browser/BrowserPaneView.swift` |
 | `person.fill` | `user` | `Views/Browser/BrowserPaneView.swift` |
 | `photo` | `image` | `Views/Chat/PiPointGuardChatView.swift` |
@@ -645,7 +631,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `swift` | `bird` | `Models/EditorTab.swift` |
 | `terminal` | `terminal` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/ErrorViews.swift` (+2) |
 | `text.alignleft` | `text-align-start` | `Views/Agents/AgentsHubView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
-| `text.bubble` | `message-square-text` | `Models/PointGuardPlays.swift`, `Models/ScheduleEvent.swift`, `Views/Chat/ConversationSidebarView.swift` |
+| `text.bubble` | `message-square-text` | `Models/PointGuardPlays.swift`, `Views/Chat/ConversationSidebarView.swift` |
 | `text.cursor` | `text-cursor` | `Views/Triggers/TriggerDetailView.swift` |
 | `tray` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `tray.full` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |

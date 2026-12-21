@@ -130,6 +130,6 @@ pu clean --all
 - [Configuration](configuration.md) -- customize agent behavior
 - [Chat agents](chat-agents.md) -- talk to an agent in a conversation instead of a terminal
 - [Templates and Definitions](workflows/templates-and-definitions.md) -- reusable prompts and agent types
-- [Scheduling and Triggers](workflows/scheduling-and-triggers.md) -- automate agent workflows
+- [Triggers](workflows/triggers.md) -- automate agent workflows
 - [Concepts](concepts.md) -- the mental model
 - [Reliable Machine Connections](reliable-machine-connections.md) -- keep remote machines connected

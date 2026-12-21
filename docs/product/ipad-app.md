@@ -9,7 +9,7 @@ The iPad app is the macOS app minus the local machine. It is the desktop app as 
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and the menu bar;
-- Schedule, Agents hub, Triggers, Channels and Settings;
+- Agents hub, Triggers, Channels and Settings;
 - Point Guard.
 
 Every project lives on an SSH-reachable machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). Point Guard chat pairs with a Mac's Point Guard bridge, the same way the iPhone app does. When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
@@ -79,7 +79,7 @@ Alternatives considered:
 
 ! [IPAD-011] Point Guard is a mesh client. On iPad, `PiChatModel` is the `DeviceSessionClient` of the iPad's `DeviceMesh`: it uses Point Guard on the computer open in Devices, over that computer's `pu-device/1` session, under this device's grants. It has no pairing, credential or LAN TLS of its own. The iPad never hosts Point Guard. Rationale: C47 (2026-12-15) deleted LANP pairing on phones and tablets; the mesh is the one way a device reaches a computer. The earlier QR pairing (2026-10-20) is gone.
 
-! [IPAD-012] Machine-scoped daemon views. Agents Hub, Schedule, Triggers and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine in its header, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this computer".
+! [IPAD-012] Machine-scoped daemon views. Agents Hub, Triggers and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine in its header, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this computer".
 
 ! [IPAD-013] Point Guard has no local workspace. On the Mac, the Point Guard item opens a folder-root workspace whose terminals, agents and files run on the local daemon (APP-004). On iPad the Point Guard item opens the chat alone. Agent, terminal and file tabs are not offered in that workspace, because it has no machine. The chat surface itself (transcript, composer, sessions, run controls) is the same shared view. Rationale: there is no machine to own those processes. Spawning on a paired Mac would need a registered machine, and the owner can open that machine's projects directly.
 
@@ -95,7 +95,7 @@ Alternatives considered:
 
 ### Scope and shell
 
-- REQ-IPAD-001: Given the iPad app, should present the Mac app's shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Schedule, Agents hub, Triggers, Channels and Settings, all driven by the same state types as the Mac.
+- REQ-IPAD-001: Given the iPad app, should present the Mac app's shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers, Channels and Settings, all driven by the same state types as the Mac.
 - REQ-IPAD-002: Given the iPad app, should offer no local machine. Every project is machine-backed on `DaemonProjectHost`; the sidebar (APP-020) lists each registered computer by name, with its running root sessions, above the projects; a worktree or session on another computer ends in that computer's icon, in its color (no Local, D-H12). Each registered machine's connection controls are on its row in Settings › Devices.
 - REQ-IPAD-003: Given a hardware keyboard, should deliver the Mac key bindings from `KeyBindingState` as `UIKeyCommand`s posting the same `.hotkeyAction` notifications. The app's `.commands` menus should appear in the iPadOS menu bar.
 - REQ-IPAD-004: Given an agent pane, should run an interactive terminal fed by `DaemonAttachSession`, with Ctrl, Alt, Esc and arrow keys, resize claims, scrollback scrolling, selection copied to `UIPasteboard`, and links opened with `UIApplication.open`. It should keep the Mac's remote-terminal rules from `machines.md`.
@@ -106,7 +106,7 @@ Alternatives considered:
 - REQ-IPAD-008: Given a Mac action that opens something locally (Reveal in Finder, Open Local Copy, open in default app), should present a share sheet or Quick Look of the fetched local copy. "Reveal in Finder" itself is not offered.
 - REQ-IPAD-009: Given Open Project, should pick a machine and browse its folders through daemon `fs_list` in folder-browsing mode (`directories_only`, `machines.md`), then open the chosen folder as a project root on that machine with the daemon's `reopen_project` request. The picker follows the Mac open panel: back/forward, a folder pop-up and path bar, a show-hidden toggle, Cancel/Open, and the panel's keys. It offers no New Folder, because the daemon creates no directories on request. `/`, the home folder and its ancestors cannot be opened, matching the daemon's rule.
 - REQ-IPAD-042: Given Remove Project, should unregister the project on its machine for every connected device. The checkout, Git data, worktrees, layouts and `.pu/` are kept for explicit Open Project. Refresh and reconnect follow the machine's registry and keep unrelated projects when metadata is partial. The local Hide action and paired Point Guard chat are independent.
-- REQ-IPAD-010: Given Agents Hub, Schedule, Triggers or agent settings, should act on the daemon of the machine that owns the current selection and name that machine (IPAD-012).
+- REQ-IPAD-010: Given Agents Hub, Triggers or agent settings, should act on the daemon of the machine that owns the current selection and name that machine (IPAD-012).
 - REQ-IPAD-011: Given the app moving to the background, should pause polling and save the workspace layouts and selection a Mac quit saves, since iOS may end a suspended app without notice. Given it returning to the foreground, should refresh state and resume streams. Stream reconnect loops wait for the foreground rather than spend their retries while suspended.
 
 ### Exec-relay transport
@@ -231,7 +231,7 @@ Debug builds (`#if DEBUG`) take launch arguments that let scripts connect a simu
 | `-PUDebugSelectAgent <agent id>` | Selects the workspace holding that agent once a machine's layout lists it, as if the user clicked its sidebar row, so its terminal opens. Gives up after a minute. |
 | `-PUDebugTerminalInput "<keys>"` | Types the keys into the first terminal that shows output, through the same input path as the keyboard, 1.5 s after that output. Text is typed as is; `<Enter>`, `<Esc>`, `<Tab>`, `<BS>`, `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<C-x>` (Ctrl) and `<M-x>` (Alt) are keys. |
 | `-PUDebugPointGuardSetup YES` | Opens Point Guard setup from the pane controls, as if the user chose Setup. |
-| `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `dashboard`, `agents`, `schedule` (the sidebar nav rows); `settings` or `settings/<section>` with `general`, `pointGuard`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it), `worktree/<project>/<branch>` (worktree detail and review) and `channel/<name>`, each for the first machine project with that name; `add-machine` (the empty Add Machine sheet, as the footer button shows it); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
+| `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `dashboard`, `agents` (the sidebar nav rows); `settings` or `settings/<section>` with `general`, `pointGuard`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it), `worktree/<project>/<branch>` (worktree detail and review) and `channel/<name>`, each for the first machine project with that name; `add-machine` (the empty Add Machine sheet, as the footer button shows it); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
 
 `apps/purepoint-macos/scripts/ipad-test-sshd.sh start <worktree> [--port N] [--sim <udid>]` runs a throwaway sshd for these:
 - It is the system's `/usr/sbin/sshd` binary, run unprivileged on 127.0.0.1 only, with its own host key, `authorized_keys` and config in a temp dir. It never touches `~/.ssh` or the system sshd.

@@ -29,7 +29,6 @@ pub mod paths;
 pub mod private_fs;
 pub mod process;
 pub mod protocol;
-pub mod schedule_def;
 pub mod serde_defaults;
 pub mod swarm_def;
 pub mod template;

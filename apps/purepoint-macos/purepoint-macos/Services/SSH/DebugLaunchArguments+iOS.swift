@@ -113,7 +113,7 @@ struct DebugLaunchArguments {
 ///
 /// | Route | Opens |
 /// |---|---|
-/// | `dashboard`, `agents`, `schedule` | the sidebar nav row |
+/// | `dashboard`, `agents` | the sidebar nav row |
 /// | `settings[/<section>]` | Settings, at `general`, `pointGuard`, `agents`, `hotkeys` or `display` |
 /// | `project/<name>` | the project's detail (first project with that name) |
 ///
@@ -142,7 +142,6 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
         switch (parts.first, parts.count) {
         case ("dashboard", 1): self = .nav(.dashboard)
         case ("agents", 1): self = .nav(.agents)
-        case ("schedule", 1): self = .nav(.schedule)
         case ("settings", 1): self = .settings(nil)
         case ("settings", 2):
             guard let section = SettingsSection(rawValue: parts[1]) else { return nil }

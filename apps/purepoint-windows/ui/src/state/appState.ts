@@ -21,7 +21,7 @@
 // - The binary watcher that restarts an updated daemon is the backend's (WIN-5.3 lifecycle).
 // - Canonical paths: the daemon reports the roots it registered and the Windows app opens them
 //   as reported, so no `realpath` step is needed to match them.
-// - Library screens' states (agents hub, schedules, triggers) are their own leaves (WIN-8.x).
+// - Library screens' states (agents hub, triggers) are their own leaves (WIN-8.x).
 
 import { samePath } from '../model/fileNode';
 import { createStore, type StoreApi } from 'zustand/vanilla';

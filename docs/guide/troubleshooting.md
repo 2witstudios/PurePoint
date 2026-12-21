@@ -82,14 +82,6 @@ The macOS app watches `.pu/manifest.json` for changes. If agents exist but don't
 2. Ensure you're looking at the right project
 3. Try spawning a new agent from the command palette (`Cmd+N`)
 
-## Schedule didn't fire
-
-Schedules are evaluated every 30 seconds by the daemon. Check:
-1. Schedule is enabled: `pu schedule show <name>`
-2. Daemon is running: `pu health`
-3. `start_at` or `next_run` is in the past
-4. Check daemon log for errors: `cat ~/.pu/daemon.log`
-
 ## Trigger gate timeout
 
 Gate commands have a 60-second per-command and 5-minute total timeout. If your tests take longer:

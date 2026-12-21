@@ -73,12 +73,6 @@ A swarm is a multi-agent composition. It defines a **roster** of agent defs, the
 
 Swarm defs live in `.pu/swarms/` (local) or `~/.pu/swarms/` (global).
 
-## Schedule
-
-A schedule triggers agent or swarm spawns on a recurring cadence. Recurrence options: `none` (one-shot), `hourly`, `daily`, `weekdays`, `weekly`, `monthly`. Schedules reference an agent def, swarm def, or inline prompt as their trigger.
-
-Schedule defs live in `.pu/schedules/` (local) or `~/.pu/schedules/` (global).
-
 ## Trigger
 
 A trigger defines event-driven automation. When a trigger event fires, a sequence of actions executes:
@@ -95,7 +89,7 @@ Trigger defs live in `.pu/triggers/` (local) or `~/.pu/triggers/` (global).
 
 ## Scope
 
-All definitions (templates, agent defs, swarm defs, schedules, triggers) follow the same scoping pattern:
+All definitions (templates, agent defs, swarm defs, triggers) follow the same scoping pattern:
 
 | Scope | Location | Applies to |
 |---|---|---|
@@ -106,7 +100,7 @@ Local definitions take priority over global definitions with the same name.
 
 ## Daemon
 
-The PurePoint daemon (`pu-engine`) is a background process that manages agent lifecycles, worktrees, schedules, and triggers. The CLI auto-starts the daemon on first use. The macOS app launches the daemon in managed mode.
+The PurePoint daemon (`pu-engine`) is a background process that manages agent lifecycles, worktrees, and triggers. The CLI auto-starts the daemon on first use. The macOS app launches the daemon in managed mode.
 
 Communication between CLI/app and daemon uses NDJSON over a Unix socket at `~/.pu/daemon.sock`.
 

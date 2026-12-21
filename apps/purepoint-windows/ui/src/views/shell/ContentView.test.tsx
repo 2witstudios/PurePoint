@@ -167,8 +167,6 @@ describe('ContentView', () => {
     renderShell();
     fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
     expect(screen.getByTestId('agents-hub')).toBeInTheDocument();
-    runMenu('Navigation', /^Schedule/);
-    expect(screen.getByRole('tablist', { name: 'Schedule view' })).toBeInTheDocument();
   });
 
   it('shows menu accelerators from the key binding store', () => {

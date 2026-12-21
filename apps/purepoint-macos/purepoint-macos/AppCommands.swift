@@ -113,14 +113,6 @@ struct AppCommands: Commands {
                 modifiers: keyBindingState.eventModifiers(for: .navAgents)
             )
 
-            Button("Schedule") {
-                postHotkeyAction(.navSchedule)
-            }
-            .keyboardShortcut(
-                keyBindingState.keyEquivalent(for: .navSchedule),
-                modifiers: keyBindingState.eventModifiers(for: .navSchedule)
-            )
-
             Divider()
 
             Button("Close Tab") {

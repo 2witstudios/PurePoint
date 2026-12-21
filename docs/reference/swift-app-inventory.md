@@ -26,8 +26,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | KeyBinding.swift | HotkeyAction enum (17 actions), HotkeyCategory (4 categories), KeyBinding, KeyModifier, SpecialKey |
 | ManifestModel.swift | Manifest JSON decoding (mirrors pu-core Rust types) |
 | PRModel.swift | Pull request data |
-| ScheduleEvent.swift | Calendar event structure |
-| SidebarItem.swift | SidebarNavItem enum (.dashboard, .agents, .schedule), SidebarSelection enum (nav/workspace/worktree/project — deliberately no agent case), SidebarNode class (NSOutlineView wrapper) |
+| SidebarItem.swift | SidebarNavItem enum (.dashboard, .agents), SidebarSelection enum (nav/workspace/worktree/project — deliberately no agent case), SidebarNode class (NSOutlineView wrapper) |
 | StreamEvent.swift | Daemon stream events (assistant, contentBlockDelta, toolResult, result, error) |
 | TriggerItem.swift | TriggerEvent enum (agentIdle, preCommit, prePush), TriggerItem struct |
 | Workspace.swift | Workspace value type (one sidebar row = one pane layout: geometry-only split tree + per-pane tab stacks), Pane, Surface/SurfaceContent, WorkspaceContainer, and WorkspaceReconciler — the pure, total function mapping (stored layout, manifest) to the canonical workspace list |
@@ -49,7 +48,6 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | WorkspaceRegistry.swift | @Observable — the canonical workspace list per project. Reconciles the manifest against the stored layout so every agent occupies exactly one tab, of one pane, of exactly one workspace; the sidebar renders these and nothing else |
 | KeyBindingState.swift | Hotkey-to-key mappings, delegates to HotkeyMonitor |
 | ProjectState.swift | @Observable @MainActor — per-project: rootAgents, worktrees, manifest watcher, weak refs to registry/appState |
-| ScheduleState.swift | Schedule events, loading/error state |
 | SessionListState.swift | Session list management for Point Guard conversation sidebar |
 | SettingsState.swift | User preferences: appearance, font sizes, pointGuardLaunchCommand, pointGuardSkipPermissions |
 | SpawnTargetResolver.swift | Resolves spawn targets for command palette agent creation |
@@ -181,21 +179,6 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | SettingsPointGuardView.swift | Point Guard settings (Pi bridge connection; Shell launch command and skip permissions) |
 | SettingsSection.swift | Reusable settings section component |
 | SettingsView.swift | Modal settings panel |
-
-## Views — Schedule
-
-| File | Purpose |
-|---|---|
-| DayCalendarView.swift | Day calendar view |
-| EventBlockView.swift | Event block display |
-| EventPillView.swift | Compact event pill display |
-| MonthCalendarView.swift | Month calendar view |
-| ScheduleEventSheet.swift | Create/edit event sheet |
-| ScheduleHeaderView.swift | Schedule header with navigation |
-| ScheduleListView.swift | Event list view |
-| ScheduleView.swift | Calendar + time grid container |
-| TimeGridView.swift | Time-based event grid |
-| WeekCalendarView.swift | Week calendar view |
 
 ## Views — Command Palette
 

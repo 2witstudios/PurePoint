@@ -715,8 +715,6 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     spawned_agents: at(o, 'spawned_agents', strings, '$'),
   }),
   run_swarm_partial: passthrough(),
-  schedule_list: passthrough(),
-  schedule_detail: passthrough(),
   global_agent_settings_report: passthrough(),
   config_report: passthrough(),
   trigger_list: passthrough(),

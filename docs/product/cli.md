@@ -27,7 +27,7 @@ Key behaviors:
 
 ! [CLI-001] Auto-start with a 3s wall-clock startup budget, exits with error pointing to `~/.pu/daemon.log` — CLI calls `ensure_daemon()` which first checks health (up to three 2s-bounded probes, 200ms apart; a `BUSY` reply counts as a live daemon), then spawns `pu-engine` (a bundled `pu` uses only its app's `Contents/MacOS/pu-engine`; otherwise `PU_ENGINE_PATH` if set, else next to the `pu` executable, else `~/.pu/bin`; never a bare `PATH` search, and only an executable owned by the user or root that others can't write) in its own session (`setsid`, null stdin/stdout) so it outlives an SSH session that started it with stderr redirected to `~/.pu/daemon.log`. A redundant spawn is harmless: it exits on the daemon lock. Then polls `Request::Health` with exponential backoff (10ms doubling to 640ms) inside a 3s timeout that includes the probes. On timeout: `CliError::Other("daemon did not start within 3 seconds")`. Implemented in `pu-cli/src/daemon_ctrl.rs`.
 
-! [CLI-002] `--json` flag for machine-readable output — provides raw JSON responses for conductor agents and scripts. Available on nearly every command: `init`, `spawn`, `status`, `bench`, `play`, `kill`, `logs`, `health`, `pulse`, `diff`, `clean`, and all CRUD subcommands (`prompt`, `agent`, `swarm`, `schedule`, `trigger`). Per-command flag (not global). Implemented across command handlers in `pu-cli/src/commands/`.
+! [CLI-002] `--json` flag for machine-readable output — provides raw JSON responses for conductor agents and scripts. Available on nearly every command: `init`, `spawn`, `status`, `bench`, `play`, `kill`, `logs`, `health`, `pulse`, `diff`, `clean`, and all CRUD subcommands (`prompt`, `agent`, `swarm`, `trigger`). Per-command flag (not global). Implemented across command handlers in `pu-cli/src/commands/`.
 
 ## Implemented Commands
 
@@ -83,12 +83,6 @@ Key behaviors:
 | `pu swarm create <name>` | `--worktrees`, `--worktree-template`, `--roster AGENT:ROLE:QTY`, `--include-terminal`, `--scope`, `--json` | Create swarm; `--scope global` needs no project |
 | `pu swarm delete <name>` | `--scope`, `--json` | Delete swarm; `--scope global` needs no project |
 | `pu swarm run <name>` | `--var KEY=VALUE`, `--json` | Execute a swarm (project-bound) |
-| `pu schedule list` | `--project <root>`, `--json` | Machine list by default (globals once, locals per project); `--project` narrows |
-| `pu schedule show <name>` | `--project <root>`, `--json` | Show schedule details; resolves from anywhere via the global scope |
-| `pu schedule create <name>` | `--recurrence`, `--start-at`, `--trigger`, `--trigger-name`, `--trigger-prompt`, `--agent`, `--var KEY=VALUE`, `--scope`, `--json` | Create schedule; `--scope global` needs no project |
-| `pu schedule delete <name>` | `--scope`, `--json` | Delete schedule; `--scope global` needs no project |
-| `pu schedule enable <name>` | `--json` | Enable schedule; resolves from anywhere via the global scope |
-| `pu schedule disable <name>` | `--json` | Disable schedule; resolves from anywhere via the global scope |
 | `pu workspace` | `--all`, `--json` | Show your workspace: panes (`p<id>`), their tabs (`t<id>`), who opened each, and where the person is; `--all` lists the other workspaces |
 | `pu pane split [p<id>]` | `--below` | Split a pane (default: the one showing your chat); refused under 480pt wide or past three panes |
 | `pu pane close p<id>` | | Close a pane and its tabs |

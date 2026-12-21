@@ -42,7 +42,6 @@ import './sidebar.css';
 /** The SF Symbols the nav items draw (Swift `SidebarNavItem.icon`; `NAV_ITEM_ICONS` in Lucide). */
 const NAV_SYMBOLS: Record<Exclude<SidebarNavItem, 'dashboard'>, SfSymbolName> = {
   agents: 'cpu',
-  schedule: 'calendar',
 };
 
 export interface SidebarViewProps {

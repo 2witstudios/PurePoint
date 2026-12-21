@@ -37,7 +37,7 @@ import type {
 
 // MARK: - Nav items
 
-export const SIDEBAR_NAV_ITEMS = ['dashboard', 'agents', 'schedule'] as const;
+export const SIDEBAR_NAV_ITEMS = ['dashboard', 'agents'] as const;
 export type SidebarNavItem = (typeof SIDEBAR_NAV_ITEMS)[number];
 
 export function navItemTitle(item: SidebarNavItem): string {
@@ -48,7 +48,6 @@ export function navItemTitle(item: SidebarNavItem): string {
 export const NAV_ITEM_ICONS: Record<SidebarNavItem, string> = {
   dashboard: 'messages-square',
   agents: 'cpu',
-  schedule: 'calendar',
 };
 
 // MARK: - Selection

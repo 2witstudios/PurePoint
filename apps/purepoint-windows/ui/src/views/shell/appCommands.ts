@@ -54,7 +54,6 @@ export const APP_MENUS: readonly AppMenu[] = [
       MENU_SEPARATOR,
       'navDashboard',
       'navAgents',
-      'navSchedule',
       MENU_SEPARATOR,
       'closeAgent',
     ],
@@ -233,9 +232,6 @@ export function createAppActions(deps: AppActionDeps): AppActions {
     },
     navAgents: () => {
       deps.selectNav('agents');
-    },
-    navSchedule: () => {
-      deps.selectNav('schedule');
     },
   };
 }

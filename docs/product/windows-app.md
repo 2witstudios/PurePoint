@@ -9,7 +9,7 @@ The Windows app is the macOS app on Windows. It has the Mac app's full feature s
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and menus;
-- Schedule, Agents hub, Triggers, Channels and Settings;
+- Agents hub, Triggers, Channels and Settings;
 - remote machines over SSH;
 - Point Guard, notifications, CLI install and in-place updates.
 
@@ -133,7 +133,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 
 - REQ-WINAPP-001: Given Windows 11 22H2 or later on x64 or arm64, should install and run the app, `pu.exe` and `pu-engine.exe` with no WSL, Git Bash or admin rights. Given Windows 10, should refuse to install with a message naming the minimum version.
 - REQ-WINAPP-002: Given the parity matrix, should give every non-excluded macOS source file a Windows counterpart, and the release gate should pass with no `todo` rows (`check-parity-matrix.mjs --no-todo`).
-- REQ-WINAPP-003: Given the app, should present the Mac shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Schedule, Agents hub, Triggers, Channels, Settings and Point Guard, driven by stores that mirror the Mac state classes.
+- REQ-WINAPP-003: Given the app, should present the Mac shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers, Channels, Settings and Point Guard, driven by stores that mirror the Mac state classes.
 
 ### IPC endpoint
 
@@ -524,7 +524,6 @@ Chords match on `KeyboardEvent.code`. Every binding can be remapped.
 | navigation | toggleWorkspaceSidebar | ⌥⌘\ | Alt+Shift+\ |
 | navigation | navDashboard | ⌃1 | Alt+Shift+1 |
 | navigation | navAgents | ⌃2 | Alt+Shift+2 |
-| navigation | navSchedule | ⌃3 | Alt+Shift+3 |
 | panes | splitBelow | ⌘D | Alt+Shift+- |
 | panes | splitRight | ⇧⌘D | Alt+Shift+= |
 | panes | closePane | ⇧⌘W | Alt+Shift+W |

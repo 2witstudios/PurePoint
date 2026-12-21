@@ -2,8 +2,8 @@
 import Foundation
 import SwiftUI
 
-/// The library screens' daemon on iPad (IPAD-012). On the Mac, Agents Hub, Schedule, Triggers
-/// and agent settings talk to the local daemon. The iPad has none, so they talk to the daemon
+/// The library screens' daemon on iPad (IPAD-012). On the Mac, Agents Hub, Triggers and agent
+/// settings talk to the local daemon. The iPad has none, so they talk to the daemon
 /// of the machine that owns the current selection, or, with no machine project selected, to
 /// the machine the user picked (the first running machine until they pick one). The state
 /// types are the Mac's, one set per machine, built on that machine's endpoint.
@@ -30,7 +30,6 @@ extension AppState {
 
     var agentsHubState: AgentsHubState { libraryStates.hub }
     var agentConfigState: AgentConfigState { libraryStates.agentConfig }
-    var scheduleState: ScheduleState { libraryStates.schedule }
     var triggersState: TriggersState { libraryStates.triggers }
 
     private var libraryStates: LibraryStates {
@@ -47,7 +46,6 @@ extension AppState {
 final class LibraryStates {
     let hub: AgentsHubState
     let agentConfig: AgentConfigState
-    let schedule: ScheduleState
     let triggers: TriggersState
 
     /// `endpoint` nil: no machine is registered, and every request reports no daemon.
@@ -55,7 +53,6 @@ final class LibraryStates {
         let client = endpoint?.makeClient() ?? DaemonClient(transport: NoMachineTransport())
         hub = AgentsHubState(client: client)
         agentConfig = AgentConfigState(ensureDaemon: {}, sendRequest: { try await client.send($0) })
-        schedule = ScheduleState(client: client)
         triggers = TriggersState(client: client)
     }
 }
@@ -72,7 +69,7 @@ nonisolated struct NoMachineTransport: DaemonTransport {
     }
 }
 
-/// Names the library machine above Agents Hub, Schedule and agent settings, with a picker
+/// Names the library machine above Agents Hub and agent settings, with a picker
 /// when the selection names no machine (IPAD-012). The Mac's screens need neither: they only
 /// ever show the local daemon.
 struct LibraryMachineBar: View {
