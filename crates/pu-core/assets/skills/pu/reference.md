@@ -1,7 +1,3 @@
----
-description: "PurePoint CLI reference — spawn, status, logs, kill, triggers, swarms"
----
-
 # PurePoint (`pu`) — CLI Reference
 
 Spawn parallel AI coding agents in isolated git worktrees. Each agent gets its own branch, terminal, and working directory.
@@ -16,6 +12,7 @@ pu worktrees list --json                         # flat worktrees with owning pr
 pu status --agent ag-xxx --json                   # daemon resolves project by ID
 pu --project /absolute/project spawn "fix bug" --name fix
 pu --project /absolute/project init              # initialize/register, including existing projects
+pu skills                                        # the skills every agent gets (PurePoint's, yours, the project's)
 ```
 
 The three list commands are global by default and ignore cwd and PU_PROJECT_ROOT. --project narrows them to one project. Project commands resolve --project first, then PU_PROJECT_ROOT, then cwd. Targeted status, kill, bench, play and trigger assign resolve IDs globally unless --project is supplied; logs/send/attach already address daemon sessions globally, and --project constrains them. `pu agent` manages saved definitions; `pu agents` queries instances. `--socket PATH` selects another daemon.

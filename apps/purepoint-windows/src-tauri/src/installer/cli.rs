@@ -10,16 +10,13 @@
 //!   asks the caller to restart the daemon. `.old-*` files are deleted on a later run, once
 //!   nothing runs them.
 //! - `PATH`: `.pu\bin` joins the user `PATH` ([`super::user_path`]).
-//! - Plugin: the bundled `pu-plugin` into the local marketplace at
-//!   `%USERPROFILE%\.pu\marketplace\plugins\pu` (freshness by `plugin.json`), the marketplace
-//!   manifest beside it, the old `.claude\plugins\purepoint` and `.claude\skills\pu`
-//!   removed, then `claude plugins marketplace add` and `claude plugins install pu@purepoint`.
+//!
+//! PurePoint's skills reach agents through `~\.agents\skills`, which the daemon keeps
+//! (`pu_core::skills`); the Claude plugin earlier versions installed is retired by it too.
 
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::Serialize;
 
@@ -27,29 +24,6 @@ use super::user_path::{self, UserEnvironment};
 
 /// The binaries installed together: `pu` starts only the engine beside it or in `.pu\bin`.
 pub const BINARIES: [&str; 2] = ["pu.exe", pu_core::engine_binary::ENGINE_EXE];
-
-/// The bundled plugin directory's name in the resource directory.
-pub const PLUGIN_RESOURCE: &str = "pu-plugin";
-
-/// The marketplace manifest, byte for byte the Mac's.
-pub const MARKETPLACE_MANIFEST: &str = r#"{
-  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "purepoint",
-  "version": "0.1.0",
-  "description": "PurePoint agent orchestration plugin",
-  "owner": { "name": "PurePoint" },
-  "plugins": [
-    {
-      "name": "pu",
-      "source": "./plugins/pu",
-      "category": "development",
-      "description": "Spawn parallel AI agents in isolated worktrees, manage long-horizon tasks, and coordinate agent teams."
-    }
-  ]
-}"#;
-
-/// Longest a `claude` registration call may run before it is killed.
-const CLAUDE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What happened to one binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,25 +46,6 @@ pub struct BinaryReport {
     pub action: BinaryAction,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PluginAction {
-    NotBundled,
-    UpToDate,
-    Installed,
-    Failed,
-}
-
-/// The `claude` registration, run only when the plugin files changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ClaudeAction {
-    NotNeeded,
-    NotFound,
-    Registered,
-    Failed,
-}
-
 /// The outcome of one install run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,65 +57,11 @@ pub struct InstallReport {
     /// `.old-*` files still in use, left for a later run.
     pub stale_kept: u32,
     pub path_added: bool,
-    pub plugin: PluginAction,
-    pub claude: ClaudeAction,
     /// `pu-engine.exe` was replaced while in use: the daemon should restart on the new one.
     pub restart_daemon: bool,
     /// Set by the caller once it restarted the daemon.
     pub daemon_restarted: bool,
     pub errors: Vec<String>,
-}
-
-/// Runs `claude` for plugin registration.
-pub trait ClaudeCli: Send + Sync {
-    fn find(&self) -> Option<PathBuf>;
-    /// Run `exe args…`; true when it exited 0.
-    fn run(&self, exe: &Path, args: &[OsString]) -> io::Result<bool>;
-}
-
-/// `claude` on `PATH` (with `PATHEXT`, so `claude.exe` or `claude.cmd`), else the native
-/// installer's `%USERPROFILE%\.local\bin\claude.exe`; run with no console window.
-pub struct SystemClaude {
-    pub home: PathBuf,
-}
-
-impl ClaudeCli for SystemClaude {
-    fn find(&self) -> Option<PathBuf> {
-        which::which("claude").ok().or_else(|| {
-            [
-                self.home.join(".local").join("bin").join("claude.exe"),
-                self.home.join(".claude").join("local").join("claude.exe"),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())
-        })
-    }
-
-    fn run(&self, exe: &Path, args: &[OsString]) -> io::Result<bool> {
-        use std::process::Stdio;
-        let mut command = pu_core::process::command(exe);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut child = command.spawn()?;
-        let deadline = std::time::Instant::now() + CLAUDE_TIMEOUT;
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status.success());
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("{} did not finish", exe.display()),
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
 }
 
 /// One install run's inputs.
@@ -171,20 +72,11 @@ pub struct Installer<'a> {
     /// sidecars), then the resource directory.
     pub sources: Vec<PathBuf>,
     pub env: &'a dyn UserEnvironment,
-    pub claude: &'a dyn ClaudeCli,
 }
 
 impl Installer<'_> {
     pub fn bin_dir(&self) -> PathBuf {
         self.home.join(".pu").join("bin")
-    }
-
-    fn marketplace_dir(&self) -> PathBuf {
-        self.home.join(".pu").join("marketplace")
-    }
-
-    fn plugin_dir(&self) -> PathBuf {
-        self.marketplace_dir().join("plugins").join("pu")
     }
 
     /// Install everything that is out of date. Never fails as a whole: each step's error is
@@ -197,8 +89,6 @@ impl Installer<'_> {
             stale_removed: 0,
             stale_kept: 0,
             path_added: false,
-            plugin: PluginAction::NotBundled,
-            claude: ClaudeAction::NotNeeded,
             restart_daemon: false,
             daemon_restarted: false,
             errors: Vec::new(),
@@ -236,18 +126,6 @@ impl Installer<'_> {
             }
         }
 
-        report.plugin = match self.install_plugin() {
-            Ok(action) => action,
-            Err(e) => {
-                report
-                    .errors
-                    .push(format!("Could not install the Claude Code plugin: {e}"));
-                PluginAction::Failed
-            }
-        };
-        if report.plugin == PluginAction::Installed {
-            report.claude = self.register_with_claude(&mut report.errors);
-        }
         report
     }
 
@@ -257,75 +135,6 @@ impl Installer<'_> {
             .iter()
             .map(|dir| dir.join(relative))
             .find(|p| p.is_file())
-    }
-
-    /// Copy the bundled plugin into the marketplace and write its manifest. `Installed` when
-    /// files changed.
-    fn install_plugin(&self) -> io::Result<PluginAction> {
-        let sentinel = Path::new(".claude-plugin").join("plugin.json");
-        let Some(bundled) = self
-            .sources
-            .iter()
-            .map(|dir| dir.join(PLUGIN_RESOURCE))
-            .find(|dir| dir.join(&sentinel).is_file())
-        else {
-            return Ok(PluginAction::NotBundled);
-        };
-        let plugin_dir = self.plugin_dir();
-        let target_sentinel = plugin_dir.join(&sentinel);
-        if target_sentinel.is_file() && is_up_to_date(&bundled.join(&sentinel), &target_sentinel) {
-            return Ok(PluginAction::UpToDate);
-        }
-
-        remove_dir_if_present(&plugin_dir)?;
-        copy_dir(&bundled, &plugin_dir)?;
-
-        let manifest_dir = self.marketplace_dir().join(".claude-plugin");
-        fs::create_dir_all(&manifest_dir)?;
-        fs::write(manifest_dir.join("marketplace.json"), MARKETPLACE_MANIFEST)?;
-
-        // Migrate: remove the old install locations.
-        let claude_dir = self.home.join(".claude");
-        remove_dir_if_present(&claude_dir.join("plugins").join("purepoint"))?;
-        remove_dir_if_present(&claude_dir.join("skills").join("pu"))?;
-        Ok(PluginAction::Installed)
-    }
-
-    /// Register the local marketplace and install the plugin (both idempotent in `claude`).
-    fn register_with_claude(&self, errors: &mut Vec<String>) -> ClaudeAction {
-        let Some(claude) = self.claude.find() else {
-            return ClaudeAction::NotFound;
-        };
-        let marketplace = self.marketplace_dir().into_os_string();
-        let calls: [Vec<OsString>; 2] = [
-            vec![
-                "plugins".into(),
-                "marketplace".into(),
-                "add".into(),
-                marketplace,
-            ],
-            vec!["plugins".into(), "install".into(), "pu@purepoint".into()],
-        ];
-        let mut action = ClaudeAction::Registered;
-        for args in calls {
-            let shown = args
-                .iter()
-                .map(|a| a.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join(" ");
-            match self.claude.run(&claude, &args) {
-                Ok(true) => {}
-                Ok(false) => {
-                    errors.push(format!("`claude {shown}` failed"));
-                    action = ClaudeAction::Failed;
-                }
-                Err(e) => {
-                    errors.push(format!("Could not run `claude {shown}`: {e}"));
-                    action = ClaudeAction::Failed;
-                }
-            }
-        }
-        action
     }
 }
 
@@ -427,67 +236,22 @@ pub fn remove_stale(bin_dir: &Path) -> (u32, u32) {
     (removed, kept)
 }
 
-fn remove_dir_if_present(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
-/// Copy a directory tree; each file keeps its modification time (`fs::copy`).
-fn copy_dir(source: &Path, target: &Path) -> io::Result<()> {
-    fs::create_dir_all(target)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let to = target.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &to)?;
-        } else {
-            fs::copy(entry.path(), &to)?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     use super::super::user_path::{MemoryEnvironment, ValueKind};
     use super::*;
-
-    /// Records `claude` calls; `found` is the path `find` returns.
-    #[derive(Default)]
-    struct FakeClaude {
-        found: Option<PathBuf>,
-        calls: Mutex<Vec<Vec<String>>>,
-    }
-
-    impl ClaudeCli for FakeClaude {
-        fn find(&self) -> Option<PathBuf> {
-            self.found.clone()
-        }
-        fn run(&self, _exe: &Path, args: &[OsString]) -> io::Result<bool> {
-            self.calls.lock().unwrap().push(
-                args.iter()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect(),
-            );
-            Ok(true)
-        }
-    }
 
     struct Fixture {
         _tmp: tempfile::TempDir,
         home: PathBuf,
         bundle: PathBuf,
         env: MemoryEnvironment,
-        claude: FakeClaude,
     }
 
     impl Fixture {
-        /// A temp HOME and a bundle directory with both binaries and the plugin.
+        /// A temp HOME and a bundle directory with both binaries.
         fn new() -> Self {
             let tmp = tempfile::TempDir::new().unwrap();
             let home = tmp.path().join("home");
@@ -497,20 +261,11 @@ mod tests {
             for name in BINARIES {
                 fs::write(bundle.join(name), format!("{name} v1")).unwrap();
             }
-            let plugin = bundle.join(PLUGIN_RESOURCE);
-            fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
-            fs::create_dir_all(plugin.join("skills").join("pu")).unwrap();
-            fs::write(plugin.join(".claude-plugin").join("plugin.json"), "{}").unwrap();
-            fs::write(plugin.join("skills").join("pu").join("SKILL.md"), "skill").unwrap();
             Self {
                 _tmp: tmp,
                 home,
                 bundle,
                 env: MemoryEnvironment::with_path(r"C:\Tools", ValueKind::ExpandString),
-                claude: FakeClaude {
-                    found: Some(PathBuf::from(r"C:\bin\claude.exe")),
-                    ..FakeClaude::default()
-                },
             }
         }
 
@@ -519,7 +274,6 @@ mod tests {
                 home: self.home.clone(),
                 sources: vec![self.bundle.clone()],
                 env: &self.env,
-                claude: &self.claude,
             }
         }
 
@@ -546,11 +300,8 @@ mod tests {
     }
 
     #[test]
-    fn given_fresh_home_should_install_binaries_path_and_plugin() {
+    fn given_fresh_home_should_install_binaries_and_path() {
         let f = Fixture::new();
-        // An old Mac-style install to migrate away from.
-        let old_plugin = f.home.join(".claude").join("plugins").join("purepoint");
-        fs::create_dir_all(&old_plugin).unwrap();
 
         let report = f.installer().run();
 
@@ -573,35 +324,6 @@ mod tests {
         );
         assert_eq!(*f.env.broadcasts.lock().unwrap(), 1);
 
-        assert_eq!(report.plugin, PluginAction::Installed);
-        let marketplace = f.home.join(".pu").join("marketplace");
-        let plugin = marketplace.join("plugins").join("pu");
-        assert_eq!(
-            fs::read_to_string(plugin.join("skills").join("pu").join("SKILL.md")).unwrap(),
-            "skill"
-        );
-        assert!(plugin.join(".claude-plugin").join("plugin.json").is_file());
-        let manifest =
-            fs::read_to_string(marketplace.join(".claude-plugin").join("marketplace.json"))
-                .unwrap();
-        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-        assert_eq!(manifest["name"], "purepoint");
-        assert_eq!(manifest["plugins"][0]["source"], "./plugins/pu");
-        assert!(!old_plugin.exists());
-
-        assert_eq!(report.claude, ClaudeAction::Registered);
-        assert_eq!(
-            *f.claude.calls.lock().unwrap(),
-            [
-                vec![
-                    "plugins".to_string(),
-                    "marketplace".into(),
-                    "add".into(),
-                    marketplace.display().to_string()
-                ],
-                vec!["plugins".into(), "install".into(), "pu@purepoint".into()],
-            ]
-        );
         assert!(!report.restart_daemon);
     }
 
@@ -609,7 +331,6 @@ mod tests {
     fn given_installed_and_current_should_change_nothing() {
         let f = Fixture::new();
         f.installer().run();
-        let calls = f.claude.calls.lock().unwrap().len();
 
         let report = f.installer().run();
 
@@ -621,9 +342,6 @@ mod tests {
         assert!(!report.path_added);
         assert_eq!(*f.env.writes.lock().unwrap(), 1);
         assert_eq!(*f.env.broadcasts.lock().unwrap(), 1);
-        assert_eq!(report.plugin, PluginAction::UpToDate);
-        assert_eq!(report.claude, ClaudeAction::NotNeeded);
-        assert_eq!(f.claude.calls.lock().unwrap().len(), calls);
     }
 
     #[test]
@@ -674,48 +392,6 @@ mod tests {
         );
         assert!(!report.path_added);
         assert_eq!(*f.env.writes.lock().unwrap(), 0);
-        assert_eq!(report.plugin, PluginAction::NotBundled);
-        assert!(f.claude.calls.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn given_no_claude_cli_should_install_plugin_and_report_not_found() {
-        let mut f = Fixture::new();
-        f.claude.found = None;
-        let report = f.installer().run();
-        assert_eq!(report.plugin, PluginAction::Installed);
-        assert_eq!(report.claude, ClaudeAction::NotFound);
-        assert!(report.errors.is_empty());
-    }
-
-    #[test]
-    fn given_newer_plugin_should_replace_marketplace_copy() {
-        let f = Fixture::new();
-        f.installer().run();
-        let plugin = f
-            .home
-            .join(".pu")
-            .join("marketplace")
-            .join("plugins")
-            .join("pu");
-        fs::write(plugin.join("leftover.md"), "old").unwrap();
-        let sentinel = f
-            .bundle
-            .join(PLUGIN_RESOURCE)
-            .join(".claude-plugin")
-            .join("plugin.json");
-        fs::File::options()
-            .write(true)
-            .open(&sentinel)
-            .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_secs(3600))
-            .unwrap();
-
-        let report = f.installer().run();
-
-        assert_eq!(report.plugin, PluginAction::Installed);
-        assert!(!plugin.join("leftover.md").exists());
-        assert_eq!(f.claude.calls.lock().unwrap().len(), 4);
     }
 
     #[test]

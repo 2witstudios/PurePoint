@@ -1,0 +1,60 @@
+# Skills
+
+One set of skills reaches every agent, whichever harness runs it (Claude Code, Codex, OpenCode). A skill is a folder with a `SKILL.md` (the [Agent Skills](https://agentskills.io) format): a `name` and `description` in its frontmatter, instructions below, and any files it refers to beside it.
+
+## Where skills live
+
+| Folder | What | Who reads it |
+|---|---|---|
+| `~/.agents/skills/<name>/` | the person's skills, and PurePoint's built-ins | Codex, OpenCode; Claude through a link |
+| `<repo>/.agents/skills/<name>/` | a project's skills, committed with it | Codex, OpenCode; Claude through a link |
+| `~/.claude/skills/<name>`, `<repo>/.claude/skills/<name>` | one link per shared skill | Claude Code |
+
+Claude Code reads only its own `.claude/skills` folders, so the daemon links each shared skill there: one symlink per skill (on Windows a symlink, else a directory junction, else a marked copy it keeps current). The copy's marker records the fingerprint of what was written. A copy edited since (by Claude Code, say) is never replaced: it is parked as a conflict with the shared skill, or kept as the person's own Claude skill when the shared skill is gone. Anything else in Claude's folder, such as a Claude-only skill the person keeps there, is left alone. A project's links are relative (`../../.agents/skills/<name>`), so they work in every checkout; they show up as ordinary working-tree changes for the person to commit.
+
+There is no per-harness switch: every skill reaches every agent.
+
+## Built-in skills
+
+PurePoint installs three skills into `~/.agents/skills` and updates them with the app:
+
+- **pu**: the `pu` CLI and how to show the person your work (`reference.md` beside it has the full CLI reference).
+- **pu-orchestrate**: the Point Guard orchestration manual.
+- **pu-design**: designing an interface and showing it in PurePoint.
+
+The `pu-` prefix marks them as PurePoint's and keeps them clear of the generic names (`design`, `orchestrate`) people already use for skills of their own.
+
+Their text is in `crates/pu-core/assets/skills/`. Each installed copy carries a `.pu-managed` file with a digest of what PurePoint wrote; the daemon replaces only folders that carry it, so a skill of the person's own is never overwritten. Built-ins are read-only in the Agents hub and to the daemon's file requests; **Duplicate** makes an editable copy under a new name.
+
+If the person's own skill already holds a built-in's name (even a `pu-` one), theirs stays and the built-in is not installed; the hub asks which to keep (`pu skills conflicts`).
+
+These skills replace the Claude plugin earlier versions installed (`pu@purepoint`, from `~/.pu/marketplace`, and `~/.claude/plugins/purepoint` before that). The daemon unregisters it with Claude Code and deletes those folders when it starts.
+
+## The one-time merge
+
+The first time the daemon (on the default socket) starts with skills, it merges the skills found in `~/.claude/skills`, `$CODEX_HOME/skills` (by default `~/.codex/skills`; Codex still reads it) and `~/.agents/skills` into `~/.agents/skills`, by name:
+
+- A skill in one place moves to `~/.agents/skills`. One moved out of Claude's folder comes back as a link; one moved out of Codex's does not, since Codex reads the shared folder (it would otherwise see the skill twice).
+- Identical copies collapse into one.
+- When copies differ, the most recently modified (by its newest file) stays in `~/.agents/skills` and the others are parked under `~/.pu/skill-conflicts/<name>/<source>/` (`source` is `agents`, `claude` or `codex`) with a `conflict.json`. Nothing is chosen silently: the hub, or `pu skills conflicts` and `pu skills resolve <id> <current|source>`, asks the person which to keep, and the others are deleted.
+- A skill that is the person's own link (to a checkout of theirs, say) moves as a link to the same place; deleting it later removes only the link.
+- Hidden entries (Codex's `.system`), broken links and folders without a `SKILL.md` stay where they are.
+- Folders are compared by where they resolve, not by their path. A harness folder that is a link (or a junction) to the shared folder or to another harness folder, or `CODEX_HOME=~/.agents`, is read once. Two entries that reach the same skill folder (a skill in `~/.agents/skills` linked into `~/.claude/skills`, say) are one copy: the real folder moves into the shared folder and only the link is removed. The merge never deletes a real folder that another copy still resolves into. A link in the shared folder under one name into a folder the merge moves in under another (`a -> ~/.codex/skills/z`) is re-pointed at the moved folder (`a -> z`) rather than left dangling.
+- A name the merge could not finish (a move refused, say) is recorded in `~/.pu/skills.json` and retried alone at the next start, so a skill added to Claude's folder afterwards still stays Claude's.
+- Settling a conflict with a parked copy moves the current copy aside first and deletes it only once the chosen copy is in place.
+
+A project's `.claude/skills` merges into its `.agents/skills` the same way, once, when the daemon opens the project. Its conflicts are parked under `~/.pu/skill-conflicts/<name>@<project key>/`. The moves are left in the working tree for the person to commit.
+
+`~/.pu/skills.json` records that the merge ran (and for which projects), so a skill added to Claude's folder afterwards stays Claude's.
+
+## Protocol and CLI
+
+`skills_list` (with an optional `project_root`) answers `skill_list`: the skills, grouped as built-in, the person's and the project's, and the conflicts waiting. `skill_read`, `skill_create` and `skill_duplicate` answer `skill_detail` (the skill, its `SKILL.md` and its files); `skill_delete` and `skill_resolve_conflict` answer `ok`. They are local requests only. The hub edits a skill's files with the ordinary file requests: `~/.agents/skills` is a root for them, and so is the folder a skill in it links to, when that folder is a skill (it holds a `SKILL.md`) and is not `$HOME`, above it or in one of its dot-directories, and writes into a built-in are refused (`read_only`).
+
+```bash
+pu skills                 # the skills every agent gets, grouped
+pu skills conflicts       # copies that differed when the folders were merged
+pu skills resolve review claude
+```
+
+Code: `crates/pu-core/src/skills/`, `crates/pu-engine/src/engine/skills.rs`, `crates/pu-cli/src/commands/skills.rs`.

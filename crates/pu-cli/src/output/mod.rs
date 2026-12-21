@@ -4,6 +4,7 @@ pub mod conversation;
 mod definitions;
 mod execution;
 mod formatters;
+mod skills;
 mod system;
 
 #[cfg(test)]
@@ -21,6 +22,8 @@ use {
 };
 
 /// Check a daemon response for errors. On error, print JSON if requested, then return Err.
+pub use skills::skill_conflict_lines;
+
 pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> {
     match resp {
         Response::Error {
@@ -468,6 +471,13 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 icon,
                 command,
             );
+        }
+        Response::SkillList { skills, conflicts } => {
+            print!("{}", skills::skill_list_lines(skills, conflicts));
+        }
+        Response::SkillDetail { skill, content, .. } => {
+            println!("{}", skill.path);
+            print!("{content}");
         }
         Response::AgentDefList { agent_defs } => {
             definitions::print_agent_def_list(agent_defs);

@@ -11,8 +11,7 @@ Created by `pu init` in your project root.
 ├── manifest.json          # Workspace state (source of truth)
 ├── config.yaml            # Project configuration
 ├── agent-context/         # Written by the daemon for every agent launch
-│   ├── {agent-id}.md      # Workspace context note (path in PU_AGENT_CONTEXT)
-│   └── design.md          # Design skill for agents without Claude Code's /design
+│   └── {agent-id}.md      # Workspace context note (path in PU_AGENT_CONTEXT)
 ├── workspaces.json        # Workspaces, panes and tabs (with who opened each), saved by the app
 ├── prompts/               # Per-agent prompt files
 │   └── {agent-id}.md     # Prompt used for a specific agent

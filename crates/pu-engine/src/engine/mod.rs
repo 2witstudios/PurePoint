@@ -38,6 +38,7 @@ mod locations;
 mod mirror;
 mod read;
 mod session_repair;
+mod skills;
 mod source;
 mod spawn;
 mod status;
@@ -139,6 +140,12 @@ pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Engine {
     /// Opened once at startup (MESH-ID); unset when there is none.
     machine_identity: std::sync::OnceLock<MachineIdentityState>,
+    /// The person's skill folders, when this daemon keeps them (the default
+    /// socket's); see `init_skills`.
+    skill_home: std::sync::OnceLock<pu_core::skills::SkillHome>,
+    /// One skills change at a time: the merge, installs, links and the hub's
+    /// edits all move folders.
+    skills_lock: Arc<std::sync::Mutex<()>>,
     /// This computer's mesh state (MESH-ROOT); unset without a state home.
     mesh: std::sync::OnceLock<pu_core::mesh::store::MeshStore>,
     /// Every member's last published wake interfaces (C51).
@@ -428,6 +435,8 @@ impl Engine {
         let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
         Self {
             machine_identity: std::sync::OnceLock::new(),
+            skill_home: std::sync::OnceLock::new(),
+            skills_lock: Arc::default(),
             mesh: std::sync::OnceLock::new(),
             mesh_audit_writer: std::sync::OnceLock::new(),
             mesh_wake: Default::default(),
@@ -1676,6 +1685,12 @@ impl Engine {
             | Request::SubscribeFs { .. }
             | Request::GitExec { .. }) => self.handle_fs_request(request).await,
             request @ Request::AttachFile { .. } => self.handle_attach_file(request).await,
+            request @ (Request::SkillsList { .. }
+            | Request::SkillRead { .. }
+            | Request::SkillCreate { .. }
+            | Request::SkillDuplicate { .. }
+            | Request::SkillDelete { .. }
+            | Request::SkillResolveConflict { .. }) => self.handle_skills_request(request).await,
         }
     }
 
@@ -1825,10 +1840,11 @@ impl Engine {
             return Self::inventory_error("GIT_INIT_FAILED", error.to_string());
         }
         let response = self.handle_init(root).await;
-        if matches!(response, Response::InitResult { .. })
-            && let Err(error) = self.register_project(root, explicit).await
-        {
-            return error;
+        if matches!(response, Response::InitResult { .. }) {
+            if let Err(error) = self.register_project(root, explicit).await {
+                return error;
+            }
+            self.sync_project_skills(root);
         }
         response
     }

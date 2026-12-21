@@ -1,3 +1,8 @@
+---
+name: pu-design
+description: Use when the person asks you to design or mock up an interface (a screen, a component, a card, a page). Makes a real, viewable design and shows it in PurePoint.
+---
+
 # Designing in PurePoint
 
 Use this when the person asks you to design or mock up an interface: a screen, a component, a card, a page. You make a real, viewable design and show it in PurePoint. Claude Code agents use `/design` instead, then show the artifact link with `pu browser show <link>`.

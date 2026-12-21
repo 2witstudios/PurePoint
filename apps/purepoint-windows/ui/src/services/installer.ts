@@ -1,6 +1,6 @@
 // Front end of the first-launch installer (WIN-10.1): `src-tauri/src/installer/`, ported from
-// Services/CLIInstaller.swift. The backend installs `pu.exe`, `pu-engine.exe` and the Claude
-// Code plugin in the background at startup and reports progress as `installer-state`.
+// Services/CLIInstaller.swift. The backend installs `pu.exe` and `pu-engine.exe` in the
+// background at startup and reports progress as `installer-state`.
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
@@ -16,10 +16,6 @@ export type BinaryAction =
   | 'replacedInUse'
   | 'failed';
 
-export type PluginAction = 'notBundled' | 'upToDate' | 'installed' | 'failed';
-
-export type ClaudeAction = 'notNeeded' | 'notFound' | 'registered' | 'failed';
-
 /** What one install run did. */
 export interface InstallReport {
   binDir: string;
@@ -27,8 +23,6 @@ export interface InstallReport {
   staleRemoved: number;
   staleKept: number;
   pathAdded: boolean;
-  plugin: PluginAction;
-  claude: ClaudeAction;
   restartDaemon: boolean;
   daemonRestarted: boolean;
   errors: string[];

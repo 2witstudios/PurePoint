@@ -188,6 +188,13 @@ async fn daemon_run() {
         }
         // This computer's mesh membership and the revocations in force.
         engine.init_mesh(state_dir);
+        // The person's agent skills belong to the daemon that owns this home.
+        if global_dir.as_deref() == Some(state_dir) {
+            match pu_core::skills::SkillHome::from_env() {
+                Ok(home) => engine.init_skills(home),
+                Err(error) => tracing::warn!(%error, "no home folder for agent skills"),
+            }
+        }
     }
     // Which runs disclaim macOS responsibility (C14 Rev 2.2.6), and the
     // trampoline chats and sidecars start through when they do.
@@ -235,6 +242,9 @@ async fn daemon_run() {
 
     // The mesh listener, when this computer is in a mesh (C21).
     server.engine().start_mesh_edge();
+
+    // Merge, install and link the agents' skills.
+    server.engine().start_skills();
 
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();

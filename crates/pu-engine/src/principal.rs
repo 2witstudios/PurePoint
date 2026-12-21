@@ -354,6 +354,13 @@ request_classes! {
         DeleteSwarmDef,
         SaveTrigger,
         DeleteTrigger,
+        // Agent skills: the person's own folders on this computer.
+        SkillsList,
+        SkillRead,
+        SkillCreate,
+        SkillDuplicate,
+        SkillDelete,
+        SkillResolveConflict,
         // Push devices: listing them and test pushes stay local; a client
         // registering its own token is the `push_register` grant (C42).
         PushDevices,

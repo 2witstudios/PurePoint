@@ -14,7 +14,6 @@ mod phone;
 mod phone_windows;
 mod service;
 mod signal_helper;
-mod skill;
 
 use clap::{Parser, Subcommand};
 
@@ -452,6 +451,11 @@ enum Commands {
         #[command(subcommand)]
         action: AgentAction,
     },
+    /// The skills every agent gets, whatever its harness
+    Skills {
+        #[command(subcommand)]
+        action: Option<SkillsAction>,
+    },
     /// Manage swarm compositions
     Swarm {
         #[command(subcommand)]
@@ -634,6 +638,32 @@ enum PromptAction {
         /// Scope: local or global
         #[arg(long, default_value = "local")]
         scope: String,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillsAction {
+    /// List the skills: PurePoint's, yours and this project's
+    List {
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show skills whose copies differed when the harness folders were merged
+    Conflicts {
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Keep one copy of a conflicting skill and delete the others
+    Resolve {
+        /// The conflict, as `pu skills conflicts` names it
+        id: String,
+        /// `current`, a parked copy's source, or `purepoint`
+        keep: String,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -1270,11 +1300,6 @@ async fn async_main() {
         }
     );
 
-    // Background plugin freshness check (non-blocking)
-    if !custom_socket && !proxy {
-        std::thread::spawn(skill::ensure_plugin_current);
-    }
-
     if cli.home {
         match commands::spawn::machine_home_scope(&socket).await {
             Ok(scope) => commands::set_project_override(scope),
@@ -1577,6 +1602,15 @@ async fn async_main() {
             }
             PromptAction::Delete { name, scope, json } => {
                 commands::prompt::run_delete(&socket, &name, &scope, json).await
+            }
+        },
+        Commands::Skills { action } => match action.unwrap_or(SkillsAction::List { json: false }) {
+            SkillsAction::List { json } => commands::skills::run_list(&socket, json).await,
+            SkillsAction::Conflicts { json } => {
+                commands::skills::run_conflicts(&socket, json).await
+            }
+            SkillsAction::Resolve { id, keep, json } => {
+                commands::skills::run_resolve(&socket, &id, &keep, json).await
             }
         },
         Commands::Agent { action } => match action {
