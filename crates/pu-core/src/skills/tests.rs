@@ -246,7 +246,7 @@ fn given_a_start_should_install_the_builtins_read_only_and_update_only_managed_c
 
     let skills = list(&f.home, None);
     let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["pu", "orchestrate", "design"]);
+    assert_eq!(names, ["pu", "pu-orchestrate", "pu-design"]);
     assert!(
         skills
             .iter()
@@ -274,47 +274,74 @@ fn given_a_start_should_install_the_builtins_read_only_and_update_only_managed_c
 fn given_the_persons_skill_holds_a_builtins_name_should_keep_it_and_ask() {
     let f = Fixture::new();
     skill(
-        &f.home.codex.join("orchestrate"),
-        "orchestrate",
+        &f.home.codex.join("pu-orchestrate"),
+        "pu-orchestrate",
         "My orchestrate",
         5,
     );
 
     sync_global(&f.home).unwrap();
 
-    let dir = f.home.agents.join("orchestrate");
+    let dir = f.home.agents.join("pu-orchestrate");
     assert!(body(&dir).contains("My orchestrate"));
     assert!(!builtin::is_managed(&dir));
     let found = conflicts(&f.home, None);
     assert_eq!(found.len(), 1);
     assert!(found[0].builtin);
-    assert_eq!(found[0].id, "orchestrate");
+    assert_eq!(found[0].id, "pu-orchestrate");
     let user = list(&f.home, None)
         .into_iter()
-        .find(|s| s.name == "orchestrate")
+        .find(|s| s.name == "pu-orchestrate")
         .unwrap();
     assert_eq!(user.scope, SkillScope::User);
 
     // Keeping theirs settles it; PurePoint's stays off.
-    resolve_conflict(&f.home, "orchestrate", SKILL_CURRENT).unwrap();
+    resolve_conflict(&f.home, "pu-orchestrate", SKILL_CURRENT).unwrap();
     assert!(conflicts(&f.home, None).is_empty());
     sync_global(&f.home).unwrap();
     assert!(body(&dir).contains("My orchestrate"));
 }
 
+#[cfg(unix)]
+#[test]
+fn given_the_persons_orchestrate_link_should_migrate_as_an_ordinary_skill() {
+    // The owner's `~/.codex/skills/orchestrate`, a link to a checkout of theirs.
+    let f = Fixture::new();
+    let checkout = f.root.join("pointguard/codex-skills/orchestrate");
+    skill(&checkout, "orchestrate", "Their orchestrate", 5);
+    symlink(&checkout, &f.home.codex.join("orchestrate"));
+
+    sync_global(&f.home).unwrap();
+
+    let dir = f.home.agents.join("orchestrate");
+    assert!(tree::is_link(&dir));
+    assert!(super::link::same_place(
+        &tree::link_target(&dir).unwrap(),
+        &checkout
+    ));
+    assert!(body(&checkout).contains("Their orchestrate"));
+    assert!(conflicts(&f.home, None).is_empty());
+    assert!(builtin::is_managed(&f.home.agents.join("pu-orchestrate")));
+}
+
 #[test]
 fn given_a_builtin_conflict_resolved_for_purepoint_should_install_the_builtin() {
     let f = Fixture::new();
-    skill(&f.home.agents.join("design"), "design", "My design", 5);
+    skill(
+        &f.home.agents.join("pu-design"),
+        "pu-design",
+        "My design",
+        5,
+    );
     sync_global(&f.home).unwrap();
 
-    resolve_conflict(&f.home, "design", SKILL_BUILTIN).unwrap();
+    resolve_conflict(&f.home, "pu-design", SKILL_BUILTIN).unwrap();
 
-    let dir = f.home.agents.join("design");
+    let dir = f.home.agents.join("pu-design");
     assert!(builtin::is_managed(&dir));
     assert_eq!(
         body(&dir),
-        builtin::builtin("design")
+        builtin::builtin("pu-design")
             .unwrap()
             .file("SKILL.md")
             .unwrap()
@@ -465,4 +492,190 @@ fn given_claude_and_shared_links_to_the_same_checkout_should_collapse_and_delete
     assert!(f.home.agents.join("brand").symlink_metadata().is_err());
     assert!(f.home.claude.join("brand").symlink_metadata().is_err());
     assert!(repo.join("SKILL.md").is_file());
+}
+
+// Folders that reach the same place (review of #644): the merge must never
+// delete a skill's only copy.
+
+#[cfg(unix)]
+#[test]
+fn given_claudes_folder_links_to_the_shared_one_should_keep_every_skill() {
+    let f = Fixture::new();
+    skill(&f.home.agents.join("review"), "review", "Review", 10);
+    skill(&f.home.agents.join("lint"), "lint", "Lint", 10);
+    symlink(&f.home.agents, &f.home.claude);
+    sync_global(&f.home).unwrap();
+    assert!(body(&f.home.agents.join("review")).contains("Review"));
+    assert!(body(&f.home.agents.join("lint")).contains("Lint"));
+    assert!(conflicts(&f.home, None).iter().all(|c| c.builtin));
+
+    // The other way round: the shared folder is a link to Claude's.
+    let g = Fixture::new();
+    skill(&g.home.claude.join("review"), "review", "Review", 10);
+    symlink(&g.home.claude, &g.home.agents);
+    sync_global(&g.home).unwrap();
+    assert!(body(&g.home.claude.join("review")).contains("Review"));
+    assert!(is_skill_dir(&g.home.agents.join("review")));
+}
+
+#[cfg(unix)]
+#[test]
+fn given_codex_home_is_the_agents_folder_should_keep_every_skill() {
+    let f = Fixture::new();
+    let home = SkillHome::under(&f.root.join("home"), Some(&f.root.join("home/.agents")));
+    assert_eq!(home.codex, home.agents);
+    skill(&home.agents.join("review"), "review", "Review", 10);
+    sync_global(&home).unwrap();
+    assert!(body(&home.agents.join("review")).contains("Review"));
+
+    // Codex's folder linked to Claude's: read once.
+    let g = Fixture::new();
+    skill(&g.home.claude.join("lint"), "lint", "Lint", 10);
+    symlink(&g.home.claude, &g.home.codex);
+    sync_global(&g.home).unwrap();
+    assert!(body(&g.home.agents.join("lint")).contains("Lint"));
+    assert!(tree::is_link(&g.home.claude.join("lint")));
+}
+
+#[cfg(unix)]
+#[test]
+fn given_a_shared_skill_that_links_into_a_harness_folder_should_move_the_folder_in() {
+    let f = Fixture::new();
+    skill(&f.home.claude.join("review"), "review", "Review", 10);
+    symlink(&f.home.claude.join("review"), &f.home.agents.join("review"));
+    skill(&f.home.codex.join("lint"), "lint", "Lint", 10);
+    symlink(&f.home.codex.join("lint"), &f.home.agents.join("lint"));
+    sync_global(&f.home).unwrap();
+
+    let review = f.home.agents.join("review");
+    assert!(!tree::is_link(&review));
+    assert!(body(&review).contains("Review"));
+    assert!(tree::is_link(&f.home.claude.join("review")));
+    let lint = f.home.agents.join("lint");
+    assert!(!tree::is_link(&lint));
+    assert!(body(&lint).contains("Lint"));
+    assert!(f.home.codex.join("lint").symlink_metadata().is_err());
+    assert!(conflicts(&f.home, None).iter().all(|c| c.builtin));
+}
+
+#[cfg(unix)]
+#[test]
+fn given_a_projects_claude_folder_links_to_its_shared_one_should_keep_every_skill() {
+    let f = Fixture::new();
+    let project = f.root.join("project");
+    let (shared, claude) = project_dirs(&project);
+    skill(&shared.join("task"), "task", "Plan", 10);
+    std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("../.agents/skills", &claude).unwrap();
+    sync_project(&f.home, &project).unwrap();
+    assert!(body(&shared.join("task")).contains("Plan"));
+
+    let other = f.root.join("other");
+    let (shared, claude) = project_dirs(&other);
+    skill(&claude.join("handoff"), "handoff", "Hand off", 10);
+    symlink(&claude, &shared);
+    sync_project(&f.home, &other).unwrap();
+    assert!(body(&claude.join("handoff")).contains("Hand off"));
+}
+
+#[test]
+fn given_a_merge_that_partly_fails_should_retry_only_those_names() {
+    let f = Fixture::new();
+    skill(&f.home.claude.join("review"), "review", "Review", 10);
+    skill(&f.home.claude.join("lint"), "lint", "Lint", 10);
+    // A file holds `review`'s place in the shared folder: its move fails.
+    std::fs::create_dir_all(&f.home.agents).unwrap();
+    std::fs::write(f.home.agents.join("review"), "in the way").unwrap();
+    sync_global(&f.home).unwrap();
+
+    let state = State::load(&f.home);
+    assert!(state.merged);
+    assert_eq!(state.retry, ["review"]);
+    assert!(body(&f.home.agents.join("lint")).contains("Lint"));
+    assert!(body(&f.home.claude.join("review")).contains("Review"));
+
+    // A Claude-only skill added since is not pulled in by the retry.
+    skill(&f.home.claude.join("mine"), "mine", "Mine", 5);
+    sync_global(&f.home).unwrap();
+    assert_eq!(State::load(&f.home).retry, ["review"]);
+    assert!(!tree::is_link(&f.home.claude.join("mine")));
+    assert!(f.home.agents.join("mine").symlink_metadata().is_err());
+
+    // Once the way is clear, the retry finishes it.
+    std::fs::remove_file(f.home.agents.join("review")).unwrap();
+    sync_global(&f.home).unwrap();
+    assert!(State::load(&f.home).retry.is_empty());
+    assert!(body(&f.home.agents.join("review")).contains("Review"));
+    assert!(f.home.agents.join("mine").symlink_metadata().is_err());
+}
+
+#[test]
+fn given_an_edited_copy_in_claudes_folder_should_park_it_not_replace_it() {
+    let f = Fixture::new();
+    sync_global(&f.home).unwrap();
+    skill(&f.home.agents.join("review"), "review", "Review", 10);
+    // The Windows fallback: a marked copy instead of a link.
+    let copy = f.home.claude.join("review");
+    std::fs::create_dir_all(&f.home.claude).unwrap();
+    tree::copy_tree(&f.home.agents.join("review"), &copy).unwrap();
+    tree::mark_copy(&f.home.agents.join("review"), &copy).unwrap();
+    std::fs::write(
+        copy.join("SKILL.md"),
+        "---\nname: review\n---\nEdited in Claude\n",
+    )
+    .unwrap();
+    // The shared skill changes too.
+    std::fs::write(
+        f.home.agents.join("review/SKILL.md"),
+        "---\nname: review\n---\nNew shared\n",
+    )
+    .unwrap();
+
+    let report = relink(&f.home, None).unwrap();
+    assert_eq!(report.parked, ["review"]);
+    assert!(tree::is_link(&copy));
+    let found = conflicts(&f.home, None);
+    let conflict = found.iter().find(|c| c.id == "review").unwrap();
+    let parked = Path::new(&conflict.parked[0].path);
+    assert!(body(parked).contains("Edited in Claude"));
+
+    // An unedited copy whose shared skill changed is simply refreshed.
+    skill(&f.home.agents.join("lint"), "lint", "Lint", 10);
+    let lint = f.home.claude.join("lint");
+    tree::copy_tree(&f.home.agents.join("lint"), &lint).unwrap();
+    tree::mark_copy(&f.home.agents.join("lint"), &lint).unwrap();
+    std::fs::write(
+        f.home.agents.join("lint/SKILL.md"),
+        "---\nname: lint\n---\nv2\n",
+    )
+    .unwrap();
+    let report = relink(&f.home, None).unwrap();
+    assert!(report.parked.is_empty());
+    assert!(body(&lint).contains("v2"));
+
+    // An edited copy whose shared skill is gone stays, as the person's own.
+    let orphan = f.home.claude.join("gone");
+    skill(&f.root.join("src/gone"), "gone", "Gone", 10);
+    tree::copy_tree(&f.root.join("src/gone"), &orphan).unwrap();
+    tree::mark_copy(&f.root.join("src/gone"), &orphan).unwrap();
+    std::fs::write(orphan.join("notes.md"), "mine").unwrap();
+    relink(&f.home, None).unwrap();
+    assert!(orphan.join("notes.md").is_file());
+    assert!(!orphan.join(COPY_MARKER).exists());
+}
+
+#[test]
+fn given_a_resolve_whose_move_fails_should_leave_the_current_copy() {
+    let f = Fixture::new();
+    skill(&f.home.agents.join("review"), "review", "New", 1);
+    skill(&f.home.claude.join("review"), "review", "Old", 100);
+    sync_global(&f.home).unwrap();
+    let conflict = conflicts(&f.home, None)
+        .into_iter()
+        .find(|c| c.id == "review")
+        .unwrap();
+    // The parked copy vanished: moving it in fails.
+    crate::fs_retry::remove_dir_all(Path::new(&conflict.parked[0].path)).unwrap();
+    assert!(resolve_conflict(&f.home, "review", "claude").is_err());
+    assert!(body(&f.home.agents.join("review")).contains("New"));
 }

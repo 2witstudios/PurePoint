@@ -82,11 +82,11 @@ impl WorkspaceContext {
         );
         if self.browser {
             note.push_str("- Project browser: `pu browser open <url>`, `pu browser tabs`, then `pu browser --tab <tab-id> snapshot`. Use the snapshot refs with `click` or `type` and refresh the snapshot after the page changes.\n");
-            note.push_str("- To design an interface (a mock-up the person can look at), use the `design` skill.\n");
+            note.push_str("- To design an interface (a mock-up the person can look at), use the `pu-design` skill.\n");
         }
         note.push_str("- PurePoint's skills reach every agent, whatever its harness: the `pu` skill has the CLI reference.");
         if self.worktree.is_none() {
-            note.push_str(" If assigned as Point Guard, use the `orchestrate` skill.");
+            note.push_str(" If assigned as Point Guard, use the `pu-orchestrate` skill.");
         }
         note.push_str(" Run CLI commands in the shell.\n");
         if self.browser {
@@ -272,10 +272,10 @@ mod tests {
         assert!(note.contains("You are \"River\" (\"ag-first\")"));
         assert!(note.contains("worktree agent in \"wt-feature\""));
         assert!(note.contains("pu browser"));
-        assert!(!note.contains("`orchestrate`"));
+        assert!(!note.contains("`pu-orchestrate`"));
         assert!(guard.contains("You are \"Guard\" (\"ag-second\")"));
         assert!(guard.contains("project-root agent"));
-        assert!(guard.contains("`orchestrate` skill"));
+        assert!(guard.contains("`pu-orchestrate` skill"));
         assert!(!guard.contains("pu browser"));
 
         let mut env = vec![
@@ -351,7 +351,7 @@ mod tests {
         };
         let note = context.write().await.unwrap();
         assert!(note.contains(pu_core::guidance::WORKSPACE));
-        assert!(note.contains("the `design` skill"));
+        assert!(note.contains("the `pu-design` skill"));
         assert!(note.contains("the `pu` skill"));
     }
 

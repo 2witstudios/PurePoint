@@ -188,8 +188,36 @@ pub(super) fn link_dir(target: &Path, link: &Path, relative: Option<&Path>) -> i
         // A failed junction call may leave an empty folder behind.
         let _ = std::fs::remove_dir(link);
         copy_tree(target, link)?;
-        std::fs::write(link.join(COPY_MARKER), target.to_string_lossy().as_bytes())
+        mark_copy(target, link)
     }
+}
+
+/// Mark the folder at `copy` as PurePoint's copy of `target`: the marker holds
+/// the target and the fingerprint of what was written, so an edit to the copy
+/// shows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn mark_copy(target: &Path, copy: &Path) -> io::Result<()> {
+    let written = fingerprint(copy)
+        .ok_or_else(|| io::Error::other(format!("cannot read {}", copy.display())))?;
+    let hex: String = written.iter().map(|byte| format!("{byte:02x}")).collect();
+    std::fs::write(
+        copy.join(COPY_MARKER),
+        format!("{}\n{hex}\n", target.display()),
+    )
+}
+
+/// The fingerprint a marked copy had when PurePoint wrote it.
+pub(super) fn copy_fingerprint(copy: &Path) -> Option<[u8; 32]> {
+    let marker = std::fs::read_to_string(copy.join(COPY_MARKER)).ok()?;
+    let hex = marker.lines().nth(1)?.trim();
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (index, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
 }
 
 /// Copy the skill folder at `from` (following it when it is a link) to a new

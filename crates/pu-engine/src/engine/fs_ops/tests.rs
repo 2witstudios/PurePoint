@@ -2479,3 +2479,36 @@ fn given_an_fs_write_should_never_create_or_follow_a_link_out_of_the_roots() {
         "secret"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn given_skill_links_should_open_only_skill_folders_outside_home_and_its_dot_dirs() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonical().unwrap();
+    let home = base.join("home");
+    let skills = home.join(".agents/skills");
+    std::fs::create_dir_all(&skills).unwrap();
+    let skill = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+    };
+    let checkout = base.join("checkout/review");
+    skill(&checkout);
+    symlink(&checkout, skills.join("review")).unwrap();
+    // Not skills, or too much to open.
+    std::fs::create_dir_all(base.join("plain")).unwrap();
+    symlink(base.join("plain"), skills.join("plain")).unwrap();
+    symlink(&home, skills.join("notes")).unwrap();
+    symlink("/", skills.join("root")).unwrap();
+    skill(&home.join(".ssh/keys"));
+    symlink(home.join(".ssh/keys"), skills.join("keys")).unwrap();
+    // A skill at $HOME itself.
+    std::fs::write(home.join("SKILL.md"), "---\nname: home\n---\n").unwrap();
+    symlink(&home, skills.join("home")).unwrap();
+
+    let mut roots = FsRoots::default();
+    add_skill_roots(&mut roots, &skills, Some(&home));
+    assert_eq!(roots.writable, [skills.canonical().unwrap(), checkout]);
+    assert_eq!(roots.all, roots.writable);
+}

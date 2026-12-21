@@ -11,6 +11,11 @@
 //! person to choose. A skill moved out of Claude's folder comes back as a link
 //! ([`super::link`]); one moved out of Codex's does not need to (Codex reads
 //! the shared folder), so Codex would otherwise see it twice.
+//!
+//! Folders are compared by where they resolve, not by their path text: a
+//! source that is a link to (or a junction onto) the shared folder or to a
+//! source already read is not read again, and entries that reach the same
+//! folder are one copy, of which only links are ever removed.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -42,6 +47,8 @@ pub struct MergeReport {
     pub conflicts: Vec<String>,
     /// Entries that could not be merged, with why.
     pub errors: Vec<String>,
+    /// The names of those entries, for the next start to retry alone.
+    pub failed: Vec<String>,
 }
 
 /// The record of one conflict, in its folder.
@@ -62,8 +69,9 @@ pub(super) struct ParkedCopy {
     pub found_at: String,
 }
 
-/// Merge the global harness folders into `home.agents`.
-pub fn merge_global(home: &SkillHome) -> MergeReport {
+/// Merge the global harness folders into `home.agents`: every name, or only
+/// the names in `only` (those a previous merge could not finish).
+pub fn merge_global(home: &SkillHome, only: Option<&[String]>) -> MergeReport {
     let sources = [
         Source {
             label: "agents",
@@ -78,12 +86,16 @@ pub fn merge_global(home: &SkillHome) -> MergeReport {
             dir: home.codex.clone(),
         },
     ];
-    merge(&sources, &home.claude, &home.conflicts(), None)
+    merge(&sources, &home.claude, &home.conflicts(), None, only)
 }
 
 /// Merge a project's `.claude/skills` into its `.agents/skills`. The moves are
 /// ordinary changes in the person's working tree, for them to commit.
-pub fn merge_project(home: &SkillHome, project_root: &Path) -> MergeReport {
+pub fn merge_project(
+    home: &SkillHome,
+    project_root: &Path,
+    only: Option<&[String]>,
+) -> MergeReport {
     let (shared, claude) = super::project_dirs(project_root);
     let sources = [
         Source {
@@ -95,7 +107,13 @@ pub fn merge_project(home: &SkillHome, project_root: &Path) -> MergeReport {
             dir: claude.clone(),
         },
     ];
-    merge(&sources, &claude, &home.conflicts(), Some(project_root))
+    merge(
+        &sources,
+        &claude,
+        &home.conflicts(),
+        Some(project_root),
+        only,
+    )
 }
 
 struct Candidate {
@@ -104,6 +122,8 @@ struct Candidate {
     fingerprint: Option<[u8; 32]>,
     modified_ms: i64,
     link: bool,
+    /// The folder the entry reaches, links followed.
+    real: Option<PathBuf>,
 }
 
 /// `sources[0]` is the shared folder everything merges into.
@@ -112,16 +132,31 @@ fn merge(
     claude: &Path,
     conflicts: &Path,
     project_root: Option<&Path>,
+    only: Option<&[String]>,
 ) -> MergeReport {
     let shared = &sources[0].dir;
     let mut report = MergeReport::default();
     let mut by_name: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+    // Where each folder read resolves: a source linked to the shared folder
+    // (`~/.claude/skills -> ~/.agents/skills`, `CODEX_HOME=~/.agents`, a
+    // junction) or to another source holds the same entries, not copies.
+    let mut read: Vec<PathBuf> = Vec::new();
     for source in sources {
+        let Ok(real) = crate::canon::canonicalize(&source.dir) else {
+            continue;
+        };
+        if read.contains(&real) {
+            continue;
+        }
+        read.push(real);
         let Ok(entries) = std::fs::read_dir(&source.dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
+            if only.is_some_and(|names| !names.contains(&name)) {
+                continue;
+            }
             let path = entry.path();
             // Hidden entries (Codex's `.system`, a `.trash`), links PurePoint
             // already made, and anything that is not a skill (a broken link, a
@@ -139,6 +174,7 @@ fn merge(
                 fingerprint: tree::fingerprint(&path),
                 modified_ms: tree::newest_modified_ms(&path),
                 link: tree::is_link(&path),
+                real: crate::canon::canonicalize(&path).ok(),
                 path,
             });
         }
@@ -153,6 +189,7 @@ fn merge(
             &mut report,
         ) {
             report.errors.push(format!("{name}: {error}"));
+            report.failed.push(name);
         }
     }
     report
@@ -172,6 +209,10 @@ fn merge_name(
     report: &mut MergeReport,
 ) -> io::Result<()> {
     let in_shared = |c: &Candidate| c.path.parent() == Some(shared);
+    let candidates = drop_aliases(name, candidates, report)?;
+    // Where every copy still in play resolves: none of them is ever removed
+    // out from under another.
+    let reals: Vec<PathBuf> = candidates.iter().filter_map(|c| c.real.clone()).collect();
     if candidates.len() == 1 {
         let only = &candidates[0];
         if !in_shared(only) {
@@ -218,7 +259,7 @@ fn merge_name(
                     found_at: candidate.path.display().to_string(),
                 });
             } else {
-                tree::remove_entry(&candidate.path)?;
+                remove_copy(&candidate, &reals)?;
                 report
                     .collapsed
                     .push(format!("{name} ({})", candidate.source));
@@ -238,7 +279,7 @@ fn merge_name(
         });
     for (index, candidate) in keep.iter().enumerate() {
         if index != canonical {
-            tree::remove_entry(&candidate.path)?;
+            remove_copy(candidate, &reals)?;
             report
                 .collapsed
                 .push(format!("{name} ({})", candidate.source));
@@ -254,6 +295,60 @@ fn merge_name(
         report.conflicts.push(id);
     }
     Ok(())
+}
+
+/// Entries that reach the same folder are one copy, not several: a per-skill
+/// link from one harness's folder into another's, say. Of each such set the
+/// real folder stays (else the shared folder's link, else the first); the
+/// others are links, and only the links are removed. An entry that is a real
+/// folder is never removed here.
+fn drop_aliases(
+    name: &str,
+    candidates: Vec<Candidate>,
+    report: &mut MergeReport,
+) -> io::Result<Vec<Candidate>> {
+    let mut kept: Vec<Candidate> = Vec::new();
+    for candidate in candidates {
+        let same = candidate
+            .real
+            .as_ref()
+            .and_then(|real| kept.iter().position(|k| k.real.as_ref() == Some(real)));
+        let Some(index) = same else {
+            kept.push(candidate);
+            continue;
+        };
+        let dropped = if kept[index].link && !candidate.link {
+            std::mem::replace(&mut kept[index], candidate)
+        } else {
+            candidate
+        };
+        if dropped.link {
+            tree::remove_link(&dropped.path)?;
+            report
+                .collapsed
+                .push(format!("{name} ({}, a link)", dropped.source));
+        }
+    }
+    // A link in the shared folder to a real folder kept elsewhere is gone now,
+    // so the real folder moves into its place.
+    Ok(kept)
+}
+
+/// Remove a copy the merge does not keep: only the link when it is one. A real
+/// folder that another copy still in play resolves into is left alone.
+fn remove_copy(candidate: &Candidate, reals: &[PathBuf]) -> io::Result<()> {
+    if !candidate.link
+        && let Some(real) = &candidate.real
+        && reals
+            .iter()
+            .any(|other| other != real && other.starts_with(real))
+    {
+        return Err(io::Error::other(format!(
+            "{} holds another copy; left in place",
+            candidate.path.display()
+        )));
+    }
+    tree::remove_entry(&candidate.path)
 }
 
 /// The conflict ID for skill `name`: the name itself, or `name@<key>` for a
@@ -286,6 +381,30 @@ fn free_path(path: &Path) -> PathBuf {
         n += 1;
     }
     candidate
+}
+
+/// Park the copy at `from` (found in `source`'s folder) as a conflict with the
+/// skill agents use at `current`. Returns the conflict's ID.
+pub(super) fn park(
+    conflicts: &Path,
+    name: &str,
+    from: &Path,
+    source: &str,
+    current: &Path,
+    project_root: Option<&Path>,
+) -> io::Result<String> {
+    let id = conflict_id(name, project_root);
+    let dest = free_path(&conflicts.join(&id).join(source));
+    tree::move_entry(from, &dest)?;
+    let parked = ParkedCopy {
+        source: dest
+            .file_name()
+            .map_or_else(|| source.to_owned(), |n| n.to_string_lossy().into_owned()),
+        path: dest.display().to_string(),
+        found_at: from.display().to_string(),
+    };
+    record_conflict(conflicts, &id, name, current, project_root, vec![parked])?;
+    Ok(id)
 }
 
 fn record_conflict(

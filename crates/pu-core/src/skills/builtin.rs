@@ -28,17 +28,17 @@ pub const BUILTINS: &[Builtin] = &[
         ],
     },
     Builtin {
-        name: "orchestrate",
+        name: "pu-orchestrate",
         files: &[(
             "SKILL.md",
-            include_str!("../../assets/skills/orchestrate/SKILL.md"),
+            include_str!("../../assets/skills/pu-orchestrate/SKILL.md"),
         )],
     },
     Builtin {
-        name: "design",
+        name: "pu-design",
         files: &[(
             "SKILL.md",
-            include_str!("../../assets/skills/design/SKILL.md"),
+            include_str!("../../assets/skills/pu-design/SKILL.md"),
         )],
     },
 ];

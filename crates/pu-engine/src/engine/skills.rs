@@ -56,7 +56,7 @@ impl Engine {
 
     /// Remove the Claude plugin earlier versions installed: unregister its
     /// marketplace with Claude Code (when Claude is installed), then delete its
-    /// folders. Its `/pu` and `/orchestrate` are skills now.
+    /// folders. Its `/pu` and `/orchestrate` are the `pu` and `pu-orchestrate` skills now.
     async fn retire_claude_plugin(&self, home: &SkillHome) {
         let marketplace = home.pu.join("marketplace");
         let direct = home
@@ -362,7 +362,7 @@ mod tests {
             .filter(|s| s.scope == SkillScope::Builtin)
             .map(|s| s.name)
             .collect();
-        assert_eq!(builtins, ["pu", "orchestrate", "design"]);
+        assert_eq!(builtins, ["pu", "pu-orchestrate", "pu-design"]);
 
         let created = engine
             .handle_request(Request::SkillCreate {

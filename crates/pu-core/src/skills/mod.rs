@@ -86,9 +86,16 @@ pub struct State {
     /// The global merge has run.
     #[serde(default)]
     pub merged: bool,
+    /// Skill names the global merge could not finish: the next start retries
+    /// these alone, so a skill added to a harness folder afterwards stays there.
+    #[serde(default)]
+    pub retry: Vec<String>,
     /// Projects whose `.claude/skills` has been merged, by root.
     #[serde(default)]
     pub merged_projects: Vec<String>,
+    /// Per project root, the names its merge could not finish.
+    #[serde(default)]
+    pub retry_projects: std::collections::BTreeMap<String, Vec<String>>,
     /// Built-in names the person chose to keep their own skill for.
     #[serde(default)]
     pub kept: Vec<String>,
@@ -478,13 +485,19 @@ pub fn delete(home: &SkillHome, name: &str, project_root: Option<&Path>) -> io::
 /// Make Claude's links current for the person's skills, or a project's.
 pub fn relink(home: &SkillHome, project_root: Option<&Path>) -> io::Result<link::LinkReport> {
     match project_root {
-        None => link::link_all(&home.agents, &home.claude, None),
+        None => link::link_all(&home.agents, &home.claude, None, &home.conflicts(), None),
         Some(root) => {
             let (shared, claude) = project_dirs(root);
             if !shared.is_dir() {
                 return Ok(link::LinkReport::default());
             }
-            link::link_all(&shared, &claude, Some(&project_link_prefix()))
+            link::link_all(
+                &shared,
+                &claude,
+                Some(&project_link_prefix()),
+                &home.conflicts(),
+                Some(root),
+            )
         }
     }
 }
@@ -621,10 +634,30 @@ pub fn resolve_conflict(home: &SkillHome, id: &str, keep: &str) -> io::Result<()
             .iter()
             .find(|parked| parked.source == keep)
             .ok_or_else(|| no_choice(id, keep))?;
-        if current.symlink_metadata().is_ok() {
-            tree::remove_entry(&current)?;
+        // The copy agents use now steps aside until the chosen one is in its
+        // place, so a move that fails leaves the skill where it was.
+        let aside = current.symlink_metadata().is_ok().then(|| {
+            current.with_file_name(format!(
+                ".{}.pu-replaced-{}",
+                record.name,
+                std::process::id()
+            ))
+        });
+        if let Some(aside) = &aside {
+            crate::fs_retry::rename(&current, aside)?;
         }
-        tree::move_entry(Path::new(&chosen.path), &current)?;
+        if let Err(error) = tree::move_entry(Path::new(&chosen.path), &current) {
+            if let Some(aside) = &aside {
+                if current.symlink_metadata().is_ok() {
+                    let _ = tree::remove_entry(&current);
+                }
+                crate::fs_retry::rename(aside, &current)?;
+            }
+            return Err(error);
+        }
+        if let Some(aside) = &aside {
+            tree::remove_entry(aside)?;
+        }
     }
     for parked in &record.parked {
         let path = Path::new(&parked.path);
@@ -655,20 +688,20 @@ fn no_choice(id: &str, keep: &str) -> io::Error {
 pub fn sync_global(home: &SkillHome) -> io::Result<Vec<String>> {
     let mut notes = Vec::new();
     let mut state = State::load(home);
-    if !state.merged {
-        let report = migrate::merge_global(home);
+    if !state.merged || !state.retry.is_empty() {
+        let only = state.merged.then(|| state.retry.clone());
+        let report = migrate::merge_global(home, only.as_deref());
         notes.push(format!("merged skills: {report:?}"));
-        if report.errors.is_empty() {
-            state.merged = true;
-            state.save(home)?;
-        }
+        state.merged = true;
+        state.retry = report.failed;
+        state.save(home)?;
     }
     for (name, installed) in builtin::install(home)? {
         if installed != builtin::Installed::Current {
             notes.push(format!("built-in skill {name}: {installed:?}"));
         }
     }
-    let links = link::link_all(&home.agents, &home.claude, None)?;
+    let links = relink(home, None)?;
     if links != link::LinkReport::default() {
         notes.push(format!("claude skill links: {links:?}"));
     }
@@ -682,15 +715,23 @@ pub fn sync_project(home: &SkillHome, project_root: &Path) -> io::Result<Vec<Str
     let mut notes = Vec::new();
     let root = project_root.display().to_string();
     let mut state = State::load(home);
-    if !state.merged_projects.contains(&root) {
-        let report = migrate::merge_project(home, project_root);
+    let merged = state.merged_projects.contains(&root);
+    let retry = state.retry_projects.get(&root).cloned().unwrap_or_default();
+    if !merged || !retry.is_empty() {
+        let only = merged.then_some(retry.as_slice());
+        let report = migrate::merge_project(home, project_root, only);
         if report != migrate::MergeReport::default() {
             notes.push(format!("merged project skills: {report:?}"));
         }
-        if report.errors.is_empty() {
-            state.merged_projects.push(root);
-            state.save(home)?;
+        if !merged {
+            state.merged_projects.push(root.clone());
         }
+        if report.failed.is_empty() {
+            state.retry_projects.remove(&root);
+        } else {
+            state.retry_projects.insert(root, report.failed);
+        }
+        state.save(home)?;
     }
     let links = relink(home, Some(project_root))?;
     if links != link::LinkReport::default() {

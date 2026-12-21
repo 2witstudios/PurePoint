@@ -214,8 +214,11 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
 
 /// The person's skills folder (`~/.agents/skills`), which the Agents hub
 /// edits, and the folder each skill in it links to (a skill can be the
-/// person's link to a checkout of their own).
-fn add_skill_roots(roots: &mut FsRoots, skills: &Path) {
+/// person's link to a checkout of their own). A link target is a root only
+/// when it is a skill (a folder with a `SKILL.md`), is not `$HOME` or above
+/// it, does not hold the skills folder, and is not in a dot-directory of
+/// `$HOME`: a link such as `notes -> ~` must not open the home directory.
+fn add_skill_roots(roots: &mut FsRoots, skills: &Path, home: Option<&Path>) {
     let Ok(dir) = skills.canonical() else {
         return;
     };
@@ -226,8 +229,11 @@ fn add_skill_roots(roots: &mut FsRoots, skills: &Path) {
                 continue;
             }
             if let Ok(target) = entry.path().canonical()
-                && target.is_dir()
+                && pu_core::skills::is_skill_dir(&target)
                 && !target.starts_with(&dir)
+                && !dir.starts_with(&target)
+                && !is_home_or_above(&target, home)
+                && !in_hidden_home_dir(&target, home)
             {
                 found.push(target);
             }
@@ -1627,7 +1633,7 @@ impl Engine {
             let home = pu_core::paths::home_dir().ok();
             let mut roots = allowed_roots(&projects, home.as_deref());
             if let Some(skills) = skills {
-                add_skill_roots(&mut roots, &skills);
+                add_skill_roots(&mut roots, &skills, home.as_deref());
             }
             roots
         })

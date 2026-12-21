@@ -1,5 +1,5 @@
 ---
-name: design
+name: pu-design
 description: Use when the person asks you to design or mock up an interface (a screen, a component, a card, a page). Makes a real, viewable design and shows it in PurePoint.
 ---
 
