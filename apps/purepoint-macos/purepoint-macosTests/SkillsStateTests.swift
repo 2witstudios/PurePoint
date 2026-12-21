@@ -3,6 +3,9 @@ import Foundation
 import Testing
 @testable import PurePoint
 
+/// SkillsState and EditorState are main-actor state: the suite runs there, like the other app
+/// state tests.
+@MainActor
 struct SkillsStateTests {
     private static let listJSON = """
         {"type":"skill_list","skills":[
@@ -143,7 +146,8 @@ struct SkillsStateTests {
         let state = SkillsState(client: daemon.client)
         await state.load(projectRoots: [])
         #expect(state.selectedSkill?.name == "aidd")
-        await state.delete(try #require(state.selectedSkill), projectRoots: [])
+        let selected = try #require(state.selectedSkill)
+        await state.delete(selected, projectRoots: [])
         #expect(daemon.requests.contains("skill_delete:aidd"))
         #expect(state.skills.map(\.name) == ["pu", "review"])
         #expect(state.selectedSkill?.name == "review")
