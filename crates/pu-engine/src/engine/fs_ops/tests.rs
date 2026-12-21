@@ -1995,7 +1995,7 @@ fn given_gh_positionals_should_allow_only_a_pr_number() {
 async fn given_executable_pu_definitions_should_refuse_fs_writes() {
     let (engine, _tmp, root, _outside) = setup().await;
     for path in [
-        ".pu/schedules/x.yaml",
+        ".pu/swarms/x.yaml",
         ".pu/agents/x.yaml",
         ".pu/Triggers/x.yaml",
     ] {

@@ -51,46 +51,6 @@ pub struct SwarmDefInfo {
     pub scope: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct ScheduleInfo {
-    pub name: String,
-    pub enabled: bool,
-    pub recurrence: String,
-    pub start_at: DateTime<Utc>,
-    pub next_run: Option<DateTime<Utc>>,
-    pub trigger: ScheduleTriggerPayload,
-    pub project_root: String,
-    pub target: String,
-    pub scope: String,
-    #[serde(default = "crate::serde_defaults::default_true")]
-    pub root: bool,
-    #[serde(default)]
-    pub agent_name: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ScheduleTriggerPayload {
-    AgentDef {
-        name: String,
-    },
-    SwarmDef {
-        name: String,
-        #[serde(default)]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        vars: std::collections::HashMap<String, String>,
-    },
-    InlinePrompt {
-        prompt: String,
-        #[serde(default = "crate::serde_defaults::default_agent_type")]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        agent: String,
-    },
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TriggerActionPayload {

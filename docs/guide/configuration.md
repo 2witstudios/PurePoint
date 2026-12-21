@@ -156,6 +156,6 @@ Files are loaded in order; later files override earlier ones.
 
 ## Scope
 
-Configuration is project-level (`.pu/config.yaml`), apart from the machine settings in `~/.pu/agent-settings.yaml` (launch args for all projects, agent status tracking). For other cross-project defaults, use global definitions (templates, agent defs, swarms, schedules, triggers in `~/.pu/`).
+Configuration is project-level (`.pu/config.yaml`), apart from the machine settings in `~/.pu/agent-settings.yaml` (launch args for all projects, agent status tracking). For other cross-project defaults, use global definitions (templates, agent defs, swarms, triggers in `~/.pu/`).
 
 See [Concepts: Scope](concepts.md#scope) for how local and global definitions interact.

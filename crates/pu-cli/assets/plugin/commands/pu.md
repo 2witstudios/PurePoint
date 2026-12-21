@@ -60,7 +60,7 @@ Agents have two observable states:
 
 ### Spawn agents
 
-Chat is the default for supported agents, including swarm and scheduled agents. Use `--terminal` for a terminal or `--chat` to override an agent’s terminal setting. `--command` runs in a terminal.
+Chat is the default for supported agents, including swarm agents. Use `--terminal` for a terminal or `--chat` to override an agent’s terminal setting. `--command` runs in a terminal.
 ```bash
 pu spawn "fix the auth bug" --name fix-auth              # worktree + agent
 pu spawn "refactor tests" --name refactor --agent codex   # use codex
@@ -117,48 +117,6 @@ pu clean --worktree <wt_id>              # remove worktree, kill its agents, del
 pu clean --all                           # remove all worktrees
 pu clean --all --json                    # machine output
 ```
-
-### Schedule agents
-```bash
-pu schedule list                   # list all schedules
-pu schedule list --json            # machine-readable
-pu schedule show <name>            # show schedule details
-pu schedule show <name> --json     # machine-readable
-
-# Worktree spawn (default) — needs --name
-pu schedule create overnight-build \
-  --start-at "2026-03-07T22:30:00" \
-  --name overnight-build \
-  --trigger inline-prompt \
-  --trigger-prompt "build a feature"   # spawns in worktree pu/overnight-build
-
-# Root spawn — for read-only/cross-project tasks
-pu schedule create morning-status \
-  --start-at "2026-03-07T08:00:00" \
-  --root \
-  --trigger inline-prompt \
-  --trigger-prompt "scan commits"      # spawns in project root
-
-# Recurring with agent def
-pu schedule create nightly-review \
-  --start-at "2026-03-07T03:00:00" \
-  --recurrence daily \
-  --root \
-  --trigger agent-def \
-  --trigger-name security-review       # recurring root agent from saved def
-
-pu schedule enable <name>          # enable a disabled schedule
-pu schedule disable <name>         # disable without deleting
-pu schedule delete <name>          # remove a schedule
-```
-
-**Recurrence options**: `none` (one-shot), `hourly`, `daily`, `weekdays`, `weekly`, `monthly`.
-
-**Trigger types**: `inline-prompt` (with `--trigger-prompt`), `agent-def` (with `--trigger-name`), `swarm-def` (with `--trigger-name`).
-
-**Spawn mode**: By default, scheduled agents spawn into a worktree (requires `--name`). Use `--root` to spawn in the project root instead (for read-only or cross-project tasks).
-
-**Scope**: `--scope local` (default, project-level) or `--scope global`.
 
 ### Bench and play (suspend/resume)
 ```bash

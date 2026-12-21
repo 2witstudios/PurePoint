@@ -17,6 +17,7 @@ struct PurePointiPadApp: App {
     init() {
         SSHMachineSupport.launch()
         MacControlAppearance.install()
+        AppState.removeScheduleColors()
     }
 
     var body: some Scene {

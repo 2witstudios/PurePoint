@@ -42,7 +42,7 @@ Responses use the same `"type"` field convention. Error responses have `"type": 
 | `FRAME_TOO_LARGE` | Request line over 1 MB; the connection is closed right after |
 | `AGENT_NOT_FOUND` | Agent ID does not exist |
 | `WORKTREE_NOT_FOUND` | Worktree ID does not exist |
-| `NOT_FOUND` | Template, agent def, swarm def, schedule, or trigger not found |
+| `NOT_FOUND` | Template, agent def, swarm def, or trigger not found |
 | `NOT_INITIALIZED` | Project not initialized (run `pu init`) |
 | `ALREADY_INITIALIZED` | Project already initialized |
 | `PROJECT_HAS_LIVE_AGENTS` | `remove_project` without `suspend_agents` while the project has live agents |
@@ -674,17 +674,6 @@ Local-only success always reports `remote_deleted: false`. Failure to remove the
 | Run | `run_swarm` | `run_swarm_result` or `run_swarm_partial` | `project_root`, `swarm_name`, `vars` |
 
 `run_swarm` responds with `run_swarm_result` (all agents spawned) or `run_swarm_partial` (some agents spawned, includes `error_code` and `error_message`).
-
-## Schedule CRUD
-
-| Operation | Request type | Response type | Key fields |
-|---|---|---|---|
-| List | `list_schedules` | `schedule_list` | `project_root` |
-| Get | `get_schedule` | `schedule_detail` | `project_root`, `name` |
-| Save | `save_schedule` | `ok` | `project_root`, `name`, `enabled`, `recurrence`, `start_at`, `trigger`, `target`, `scope`, `root`, `agent_name` |
-| Delete | `delete_schedule` | `ok` | `project_root`, `name`, `scope` |
-| Enable | `enable_schedule` | `ok` | `project_root`, `name` |
-| Disable | `disable_schedule` | `ok` | `project_root`, `name` |
 
 ## Trigger CRUD + gate evaluation
 

@@ -514,25 +514,6 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         } => {
             execution::print_pulse_report(worktrees, root_agents);
         }
-        Response::ScheduleList { schedules } => {
-            execution::print_schedule_list(schedules);
-        }
-        Response::ScheduleDetail {
-            name,
-            enabled,
-            recurrence,
-            start_at,
-            next_run,
-            trigger,
-            scope,
-            root,
-            agent_name,
-            ..
-        } => {
-            execution::print_schedule_detail(
-                name, *enabled, recurrence, start_at, next_run, trigger, scope, *root, agent_name,
-            );
-        }
         Response::TriggerList { triggers } => {
             execution::print_trigger_list(triggers);
         }

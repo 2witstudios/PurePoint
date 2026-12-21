@@ -63,8 +63,8 @@ final class AppState {
     /// The active project's key (`ProjectKey.id`) — its root for local projects.
     var activeProjectRoot: String?
 
-    /// The active project when it is local. Library screens (agent definitions, schedules,
-    /// triggers, agent settings) talk to the local daemon only.
+    /// The active project when it is local. Library screens (agent definitions, triggers,
+    /// agent settings) talk to the local daemon only.
     #if os(macOS)
     var activeLocalProjectRoot: String? {
         guard let activeProjectRoot, !ProjectKey(id: activeProjectRoot).isRemote,
@@ -153,7 +153,6 @@ final class AppState {
     #if os(macOS)
     var agentsHubState = AgentsHubState()
     var agentConfigState = AgentConfigState()
-    var scheduleState = ScheduleState()
     var triggersState = TriggersState()
     #else
     /// The machine the library screens use when the selection names none (IPAD-012).
@@ -247,6 +246,13 @@ final class AppState {
 
     /// The sidebar list from before the daemon owned it; read once, then deleted.
     private static let openProjectsKey = "PurePointOpenProjects"
+
+    /// Schedules were removed: delete the event colors the Schedule calendar saved.
+    static func removeScheduleColors(from defaults: UserDefaults = .standard) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("scheduleColor:") {
+            defaults.removeObject(forKey: key)
+        }
+    }
 
     init(
         service: any WorkspaceService = DaemonWorkspaceService(),

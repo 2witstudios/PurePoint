@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DaemonConnectionState } from '../../services/daemon.ts';
 import type { InstallerState } from '../../services/installer.ts';
 import type { AppState } from '../../state/appState.ts';
-import { closeBrowserTab, startApp, type StartAppDeps } from './bootstrap.ts';
+import { closeBrowserTab, removeScheduleColors, startApp, type StartAppDeps } from './bootstrap.ts';
 
 function fakeApp() {
   const stopListening = vi.fn();
@@ -123,5 +123,18 @@ describe('closeBrowserTab', () => {
         },
       ],
     ]);
+  });
+});
+
+describe('removeScheduleColors', () => {
+  it('should delete only the saved schedule colors', () => {
+    localStorage.clear();
+    localStorage.setItem('scheduleColor:nightly', '3');
+    localStorage.setItem('scheduleColor:weekly', '6');
+    localStorage.setItem('theme', 'dark');
+
+    removeScheduleColors(localStorage);
+
+    expect(Object.keys(localStorage)).toEqual(['theme']);
   });
 });

@@ -31,7 +31,7 @@ pu deny,ConversationRespond,1,Chat agents: refuses a pending approval
 pu answer,ConversationRespond,1,Chat agents: answers a pending question
 pu worktree create,WorktreeCreate,1,Standalone worktree without agents
 pu ui,(local),-,Opens PurePoint.app
-pu cron start,CronStart,1,Daemon handles scheduling natively
+pu cron start,CronStart,1,Planning-era command; never implemented
 pu cron stop,CronStop,1,
 pu cron list,CronList,1,
 pu cron add,CronAdd,1,

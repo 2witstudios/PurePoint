@@ -41,7 +41,6 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
     case toggleWorkspaceSidebar
     case navDashboard
     case navAgents
-    case navSchedule
 
     // Panes
     case splitBelow
@@ -84,7 +83,6 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
         case .toggleWorkspaceSidebar: "Toggle Workspace Sidebar"
         case .navDashboard: "Dashboard"
         case .navAgents: "Agents"
-        case .navSchedule: "Schedule"
         case .splitBelow: "Split Below"
         case .splitRight: "Split Right"
         case .closePane: "Close Pane"
@@ -107,8 +105,7 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
     var category: HotkeyCategory {
         switch self {
         case .newAgent, .openProject, .settings: .application
-        case .focusSidebar, .focusContent, .toggleSidebar, .toggleWorkspaceSidebar, .navDashboard, .navAgents,
-            .navSchedule:
+        case .focusSidebar, .focusContent, .toggleSidebar, .toggleWorkspaceSidebar, .navDashboard, .navAgents:
             .navigation
         case .splitBelow, .splitRight, .closePane, .focusUp, .focusDown, .focusLeft, .focusRight: .panes
         case .closeAgent, .newTab, .nextTab, .previousTab, .selectTab1, .selectTab2, .selectTab3, .selectTab4,
@@ -130,7 +127,6 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
         case .toggleWorkspaceSidebar: KeyBinding(key: .character("\\"), modifiers: [.command, .option])
         case .navDashboard: KeyBinding(key: .character("1"), modifiers: [.control])
         case .navAgents: KeyBinding(key: .character("2"), modifiers: [.control])
-        case .navSchedule: KeyBinding(key: .character("3"), modifiers: [.control])
         case .splitBelow: KeyBinding(key: .character("d"), modifiers: [.command])
         case .splitRight: KeyBinding(key: .character("d"), modifiers: [.command, .shift])
         case .closePane: KeyBinding(key: .character("w"), modifiers: [.command, .shift])
@@ -159,7 +155,7 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
     var isMonitorHandled: Bool {
         switch self {
         case .focusSidebar, .focusContent, .toggleSidebar, .toggleWorkspaceSidebar,
-            .navDashboard, .navAgents, .navSchedule,
+            .navDashboard, .navAgents,
             .toggleChatSidebar:
             return true
         default:

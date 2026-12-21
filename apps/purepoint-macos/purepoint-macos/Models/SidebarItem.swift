@@ -3,7 +3,6 @@ import SwiftUI
 enum SidebarNavItem: String, CaseIterable, Identifiable {
     case dashboard
     case agents
-    case schedule
 
     var id: String { rawValue }
 
@@ -15,7 +14,6 @@ enum SidebarNavItem: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: "bubble.left.and.bubble.right.fill"
         case .agents: "cpu"
-        case .schedule: "calendar"
         }
     }
 }

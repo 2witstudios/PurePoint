@@ -33,7 +33,6 @@ export const HOTKEY_ACTIONS = [
   'toggleWorkspaceSidebar',
   'navDashboard',
   'navAgents',
-  'navSchedule',
   // Panes
   'splitBelow',
   'splitRight',
@@ -93,7 +92,6 @@ const DISPLAY_NAMES: Record<HotkeyAction, string> = {
   toggleWorkspaceSidebar: 'Toggle Workspace Sidebar',
   navDashboard: 'Dashboard',
   navAgents: 'Agents',
-  navSchedule: 'Schedule',
   splitBelow: 'Split Below',
   splitRight: 'Split Right',
   closePane: 'Close Pane',
@@ -132,7 +130,6 @@ const CATEGORIES: Record<HotkeyAction, HotkeyCategory> = {
   toggleWorkspaceSidebar: 'navigation',
   navDashboard: 'navigation',
   navAgents: 'navigation',
-  navSchedule: 'navigation',
   splitBelow: 'panes',
   splitRight: 'panes',
   closePane: 'panes',
@@ -177,7 +174,6 @@ export function isMonitorHandled(action: HotkeyAction): boolean {
     case 'toggleWorkspaceSidebar':
     case 'navDashboard':
     case 'navAgents':
-    case 'navSchedule':
     case 'toggleChatSidebar':
       return true;
     default:
@@ -315,7 +311,6 @@ const DEFAULT_BINDINGS: Record<HotkeyAction, KeyBinding> = {
   toggleWorkspaceSidebar: keyBinding('Backslash', 'alt', 'shift'),
   navDashboard: keyBinding('Digit1', 'alt', 'shift'),
   navAgents: keyBinding('Digit2', 'alt', 'shift'),
-  navSchedule: keyBinding('Digit3', 'alt', 'shift'),
   splitBelow: keyBinding('Minus', 'alt', 'shift'),
   splitRight: keyBinding('Equal', 'alt', 'shift'),
   closePane: keyBinding('KeyW', 'alt', 'shift'),

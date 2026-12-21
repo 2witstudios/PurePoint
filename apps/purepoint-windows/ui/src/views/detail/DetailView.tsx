@@ -12,7 +12,6 @@ import { useTitlebarClearance } from '../shell/TitlebarClearance.tsx';
 import { AgentsHubView } from '../agents/AgentsHubView.tsx';
 import { PaneGridView } from '../panegrid/PaneGridView.tsx';
 import { ShowsWorkspaceSidebarToggleContext } from '../panegrid/PaneTabBar.tsx';
-import { ScheduleView } from '../schedule/ScheduleView.tsx';
 import { ScreenPlaceholder } from './placeholders.tsx';
 import { ProjectChannelView } from '../channel/ProjectChannelView.tsx';
 import { PointGuardView } from '../chat/PointGuardView.tsx';
@@ -86,8 +85,6 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
           return <PointGuardView />;
         case 'agents':
           return <AgentsHubView />;
-        case 'schedule':
-          return <ScheduleView />;
       }
       break;
     case 'worktree': {

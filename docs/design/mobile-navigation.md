@@ -149,7 +149,7 @@ Default agent rows about 76 pt for name/context/status; navigation rows and cont
 
 Required: flat pinned/recent navigator, Point Guard right history, Projects list/workspace, Open in project, metadata, New agent/worktree/terminal, rename and narrowly scoped Stop, with explicit management permission.
 
-Not implied: desktop layout document/pane-tab sync, file editing/git/review, arbitrary SSH setup, project filesystem deletion, bulk kill, deleting worktrees, schedules, or arbitrary execution/RPC API. Native agent transcripts are not a new phone-owned chat database. Readiness/confirmed prompt semantics remain daemon-owned.
+Not implied: desktop layout document/pane-tab sync, file editing/git/review, arbitrary SSH setup, project filesystem deletion, bulk kill, deleting worktrees, or arbitrary execution/RPC API. Native agent transcripts are not a new phone-owned chat database. Readiness/confirmed prompt semantics remain daemon-owned.
 
 ## Acceptance criteria and tests
 

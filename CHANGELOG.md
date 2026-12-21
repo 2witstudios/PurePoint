@@ -42,6 +42,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Removed
+
+- **Schedules.** `pu schedule`, the daemon's scheduler and the Schedule calendar in the Mac, iPad and Windows apps are gone; use your agent harness's own scheduling instead. The daemon deletes `~/.pu/schedules/` and each project's `.pu/schedules/` when it starts. Triggers and swarms are unchanged. If your repository committed `.pu/schedules/`, commit the deletions git now shows.
+
 ## [0.16.7] — 2026-12-21
 
 ### Fixed

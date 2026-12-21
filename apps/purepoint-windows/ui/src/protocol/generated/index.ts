@@ -148,8 +148,6 @@ export type * from './RosterEntry';
 export type * from './Runtime';
 export type * from './RuntimeRequest';
 export type * from './SavedPermission';
-export type * from './ScheduleInfo';
-export type * from './ScheduleTriggerPayload';
 export type * from './Sender';
 export type * from './SenderSource';
 export type * from './SessionCommand';

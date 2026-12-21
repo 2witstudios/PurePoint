@@ -1,8 +1,5 @@
 use owo_colors::OwoColorize;
-use pu_core::protocol::{
-    AgentPulseEntry, ScheduleInfo, ScheduleTriggerPayload, TriggerInfo, WorktreeDiffEntry,
-    WorktreePulseEntry,
-};
+use pu_core::protocol::{AgentPulseEntry, TriggerInfo, WorktreeDiffEntry, WorktreePulseEntry};
 
 use super::formatters::{format_duration, status_colored};
 
@@ -151,78 +148,6 @@ pub(crate) fn print_agent_pulse(a: &AgentPulseEntry) {
             .map(|s| format!("\n    {}", s.dimmed()))
             .unwrap_or_default()
     );
-}
-
-pub(crate) fn print_schedule_list(schedules: &[ScheduleInfo]) {
-    if schedules.is_empty() {
-        println!("No schedules");
-        return;
-    }
-    println!(
-        "{:<20} {:<10} {:<10} {:<10} {}",
-        "NAME".bold(),
-        "RECURRENCE".bold(),
-        "ENABLED".bold(),
-        "SCOPE".bold(),
-        "NEXT RUN".bold()
-    );
-    for s in schedules {
-        let next = s
-            .next_run
-            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-            .unwrap_or_else(|| "-".to_string());
-        let enabled_str = if s.enabled {
-            "yes".green().to_string()
-        } else {
-            "no".dimmed().to_string()
-        };
-        println!(
-            "{:<20} {:<10} {:<10} {:<10} {}",
-            s.name, s.recurrence, enabled_str, s.scope, next
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn print_schedule_detail(
-    name: &str,
-    enabled: bool,
-    recurrence: &str,
-    start_at: &chrono::DateTime<chrono::Utc>,
-    next_run: &Option<chrono::DateTime<chrono::Utc>>,
-    trigger: &ScheduleTriggerPayload,
-    scope: &str,
-    root: bool,
-    agent_name: &Option<String>,
-) {
-    println!("{} ({})", name.bold(), scope.dimmed());
-    println!("  Enabled:    {enabled}");
-    println!("  Recurrence: {recurrence}");
-    println!("  Root:       {root}");
-    if let Some(an) = agent_name {
-        println!("  Agent name: {an}");
-    }
-    println!("  Start at:   {}", start_at.format("%Y-%m-%d %H:%M UTC"));
-    if let Some(nr) = next_run {
-        println!("  Next run:   {}", nr.format("%Y-%m-%d %H:%M UTC"));
-    }
-    match trigger {
-        ScheduleTriggerPayload::AgentDef { name } => {
-            println!("  Trigger:    agent-def ({name})");
-        }
-        ScheduleTriggerPayload::SwarmDef { name, vars } => {
-            println!("  Trigger:    swarm-def ({name})");
-            if !vars.is_empty() {
-                for (k, v) in vars {
-                    println!("    {k}={v}");
-                }
-            }
-        }
-        ScheduleTriggerPayload::InlinePrompt { prompt, agent } => {
-            println!("  Trigger:    inline-prompt ({agent})");
-            println!("  Prompt:     {prompt}");
-        }
-    }
 }
 
 pub(crate) fn print_trigger_list(triggers: &[TriggerInfo]) {

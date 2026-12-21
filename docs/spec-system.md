@@ -64,7 +64,6 @@ What PurePoint does. Each domain captures behavior, requirements, and interfaces
 | Agent Lifecycle | AL | CONVERGING |
 | Worktree Management | WT | SEED |
 | Orchestration | ORCH | SEED |
-| Scheduling | SCHED | SEED |
 | Output & Streaming | OUT | EXPLORING |
 | Memory System | MEM | SEED |
 | Recovery & Resilience | REC | SEED |
@@ -123,7 +122,7 @@ When a question is answered, replace the `?` with `!` and append the rationale.
 
 ### Numbering
 - Architecture: `[DAEMON-NNN]`, `[IPC-NNN]`, `[STORE-NNN]`, `[AGENT-NNN]`, `[DESK-NNN]`, `[DIST-NNN]`, `[MOD-NNN]`
-- Product: `[DM-NNN]`, `[CLI-NNN]`, `[DMN-NNN]`, `[AL-NNN]`, `[WT-NNN]`, `[ORCH-NNN]`, `[SCHED-NNN]`, `[OUT-NNN]`, `[MEM-NNN]`, `[REC-NNN]`, `[APP-NNN]`, `[CFG-NNN]`, `[MACH-NNN]`, `[IPAD-NNN]`, `[WINAPP-NNN]`, `[CONV-NNN]`, `[CHATUI-NNN]`
+- Product: `[DM-NNN]`, `[CLI-NNN]`, `[DMN-NNN]`, `[AL-NNN]`, `[WT-NNN]`, `[ORCH-NNN]`, `[OUT-NNN]`, `[MEM-NNN]`, `[REC-NNN]`, `[APP-NNN]`, `[CFG-NNN]`, `[MACH-NNN]`, `[IPAD-NNN]`, `[WINAPP-NNN]`, `[CONV-NNN]`, `[CHATUI-NNN]`
 
 ### Requirements Format
 Functional requirements use: `Given {situation}, should {job to do}`

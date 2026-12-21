@@ -2,7 +2,7 @@
 //! mesh, kept by the hub and cached by every computer, which serves it to
 //! its clients over `SubscribeMesh`. Outside a mesh, or in a mesh with no
 //! hub, each computer keeps its own. Repository-tracked configuration
-//! (`.pu/` in git: schedules, templates, agents) stays in the repository.
+//! (`.pu/` in git: templates, agents, triggers, swarms) stays in the repository.
 //!
 //! Greenfield (owner, 2026-12-15): nothing migrates. A computer that starts
 //! following a hub takes the hub's document as it is.

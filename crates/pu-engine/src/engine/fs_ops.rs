@@ -869,11 +869,11 @@ fn check_regular_file(path: &Path, meta: &std::fs::Metadata) -> Result<(), Respo
 }
 
 /// Daemon definitions under `<project>/.pu/` that make it run agents or commands
-/// (agents, schedules, triggers, swarms, templates). Writing them is as strong
+/// (agents, triggers, swarms, templates). Writing them is as strong
 /// as `Spawn`, so fs writes and deletes leave them to the CLI; the app only
 /// writes layout files there.
 fn is_executable_pu_config(path: &Path) -> bool {
-    const DIRS: [&str; 5] = ["agents", "schedules", "triggers", "swarms", "templates"];
+    const DIRS: [&str; 4] = ["agents", "triggers", "swarms", "templates"];
     let parts: Vec<_> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy())

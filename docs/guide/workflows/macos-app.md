@@ -92,10 +92,6 @@ Three tabs for managing definitions:
 - **Agents**: Named agent defs with type, template, and tags
 - **Swarms**: Multi-agent compositions with roster and execution config
 
-## Schedule calendar
-
-Browse schedules in month, week, day, or list view. See upcoming scheduled runs and their configurations.
-
 ## Settings
 
 Access via the settings panel:

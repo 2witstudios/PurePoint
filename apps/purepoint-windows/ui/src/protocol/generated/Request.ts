@@ -17,7 +17,6 @@ import type { ProjectSettings } from './ProjectSettings';
 import type { ProjectSettingsChange } from './ProjectSettingsChange';
 import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
-import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
 import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
@@ -426,24 +425,6 @@ export type Request =
        */
       base_commit?: string | null;
     }
-  | { type: 'list_schedules'; project_root: string }
-  | { type: 'get_schedule'; project_root: string; name: string }
-  | {
-      type: 'save_schedule';
-      project_root: string;
-      name: string;
-      enabled?: boolean;
-      recurrence: string;
-      start_at: string;
-      trigger: ScheduleTriggerPayload;
-      target?: string;
-      scope: string;
-      root?: boolean;
-      agent_name?: string | null;
-    }
-  | { type: 'delete_schedule'; project_root: string; name: string; scope: string }
-  | { type: 'enable_schedule'; project_root: string; name: string }
-  | { type: 'disable_schedule'; project_root: string; name: string }
   | { type: 'get_global_agent_settings' }
   | {
       type: 'update_global_agent_settings';

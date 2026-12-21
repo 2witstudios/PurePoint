@@ -149,7 +149,6 @@ Decompose into worktree-per-module. Each agent gets the full spec context plus t
 | **Agent defs** | Role-based agents — reviewer, builder, tester |
 | **Swarms** | Coordinated multi-agent plays — parallel implementation across modules |
 | **Triggers** | Automated quality enforcement — test gates, lint gates, review injection |
-| **Schedules** | Recurring work — nightly reviews, dependency audits, status reports |
 
 ## Quality Enforcement
 

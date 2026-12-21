@@ -21,7 +21,6 @@ pub use push::*;
 pub use targets::*;
 pub use workspace::*;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::types::{AgentStatus, WorktreeEntry};
@@ -758,46 +757,6 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         base_commit: Option<String>,
     },
-    // Schedule CRUD
-    ListSchedules {
-        project_root: String,
-    },
-    GetSchedule {
-        project_root: String,
-        name: String,
-    },
-    SaveSchedule {
-        project_root: String,
-        name: String,
-        #[serde(default = "default_enabled")]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        enabled: bool,
-        recurrence: String,
-        start_at: DateTime<Utc>,
-        trigger: ScheduleTriggerPayload,
-        #[serde(default)]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        target: String,
-        scope: String,
-        #[serde(default = "crate::serde_defaults::default_true")]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        root: bool,
-        #[serde(default)]
-        agent_name: Option<String>,
-    },
-    DeleteSchedule {
-        project_root: String,
-        name: String,
-        scope: String,
-    },
-    EnableSchedule {
-        project_root: String,
-        name: String,
-    },
-    DisableSchedule {
-        project_root: String,
-        name: String,
-    },
     // Config
     GetGlobalAgentSettings,
     /// Fields left out keep their stored value.
@@ -1283,10 +1242,6 @@ pub fn default_channel_emoji() -> String {
 
 fn default_tail() -> usize {
     500
-}
-
-fn default_enabled() -> bool {
-    true
 }
 
 /// One live mesh session, as `pu mesh status` lists it (C22).
@@ -1871,25 +1826,6 @@ pub enum Response {
         error_code: String,
         error_message: String,
     },
-    ScheduleList {
-        schedules: Vec<ScheduleInfo>,
-    },
-    ScheduleDetail {
-        name: String,
-        enabled: bool,
-        recurrence: String,
-        start_at: DateTime<Utc>,
-        next_run: Option<DateTime<Utc>>,
-        trigger: ScheduleTriggerPayload,
-        project_root: String,
-        target: String,
-        scope: String,
-        #[serde(default = "crate::serde_defaults::default_true")]
-        root: bool,
-        #[serde(default)]
-        agent_name: Option<String>,
-        created_at: DateTime<Utc>,
-    },
     GlobalAgentSettingsReport {
         /// Deprecated and always `false`: Codex YOLO was removed. Still sent so
         /// protocol-12 apps that require the field can decode the report; drop it
@@ -2362,30 +2298,6 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::RunSwarm {
-                project_root: $root,
-                ..
-            }
-            | Self::ListSchedules {
-                project_root: $root,
-                ..
-            }
-            | Self::GetSchedule {
-                project_root: $root,
-                ..
-            }
-            | Self::SaveSchedule {
-                project_root: $root,
-                ..
-            }
-            | Self::DeleteSchedule {
-                project_root: $root,
-                ..
-            }
-            | Self::EnableSchedule {
-                project_root: $root,
-                ..
-            }
-            | Self::DisableSchedule {
                 project_root: $root,
                 ..
             }

@@ -4,7 +4,7 @@
 
 ## Purpose
 
-The long-running background process that owns all state and operations. Manages agent processes, worktrees, scheduling, and serves the API. Single source of truth for the entire system.
+The long-running background process that owns all state and operations. Manages agent processes, worktrees, triggers, and serves the API. Single source of truth for the entire system.
 
 ## Conceptual Model
 

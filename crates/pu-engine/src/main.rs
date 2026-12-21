@@ -240,8 +240,10 @@ async fn daemon_run() {
     server.engine().start_session_reaper();
     server.engine().start_push_dispatcher();
 
-    // Start background scheduler for recurring tasks
-    server.engine().start_scheduler();
+    // Refresh managed Git hooks and evaluate idle triggers
+    server
+        .engine()
+        .start_project_upkeep(paths::global_pu_dir().ok());
     server.engine().start_chat_recovery();
     // The first spawn should not wait on the login shell or agent probes.
     server.engine().start_probe_warmup();

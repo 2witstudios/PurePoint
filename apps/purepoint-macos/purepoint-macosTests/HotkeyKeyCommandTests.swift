@@ -82,7 +82,7 @@ import UIKit
 
     @Test func firingACommandPostsTheSameNotificationAsTheMac() async {
         let command = try! #require(
-            HotkeyMonitor.keyCommands(for: freshState()).first { HotkeyMonitor.action(for: $0) == .navSchedule })
+            HotkeyMonitor.keyCommands(for: freshState()).first { HotkeyMonitor.action(for: $0) == .navAgents })
         var received: HotkeyAction?
         let observer = NotificationCenter.default.addObserver(forName: .hotkeyAction, object: nil, queue: nil) {
             received = $0.userInfo?["action"] as? HotkeyAction
@@ -91,7 +91,7 @@ import UIKit
 
         UIWindow().performHotkeyKeyCommand(command)
 
-        #expect(received == .navSchedule)
+        #expect(received == .navAgents)
     }
 
     // MARK: - Registration on the app's windows

@@ -37,7 +37,6 @@ mod launch;
 mod locations;
 mod mirror;
 mod read;
-mod scheduler;
 mod session_repair;
 mod source;
 mod spawn;
@@ -46,6 +45,7 @@ mod status_feed;
 mod subscriptions;
 pub use subscriptions::WorkspaceRequest;
 mod trigger_executor;
+mod upkeep;
 mod worktree_migration;
 mod worktree_ops;
 mod worktree_relocation;
@@ -252,7 +252,7 @@ pub struct Engine {
     status_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
     /// Per-project status feeds: one build per change, sent to every subscriber.
     status_feeds: status_feed::StatusFeeds,
-    /// Projects added with `Init` and not removed since — scheduler scans these —
+    /// Projects added with `Init` and not removed since — background upkeep scans these —
     /// in the order clients show them.
     project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
     project_activity: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
@@ -1610,53 +1610,6 @@ impl Engine {
                     principal.launched_by(),
                 )
                 .await
-            }
-            // Schedule CRUD
-            Request::ListSchedules { project_root } => {
-                self.handle_list_schedules(&project_root).await
-            }
-            Request::GetSchedule { project_root, name } => {
-                self.handle_get_schedule(&project_root, &name).await
-            }
-            Request::SaveSchedule {
-                project_root,
-                name,
-                enabled,
-                recurrence,
-                start_at,
-                trigger,
-                target,
-                scope,
-                root,
-                agent_name,
-            } => {
-                self.handle_save_schedule(
-                    &project_root,
-                    &name,
-                    enabled,
-                    &recurrence,
-                    start_at,
-                    trigger,
-                    &target,
-                    &scope,
-                    root,
-                    agent_name,
-                )
-                .await
-            }
-            Request::DeleteSchedule {
-                project_root,
-                name,
-                scope,
-            } => {
-                self.handle_delete_schedule(&project_root, &name, &scope)
-                    .await
-            }
-            Request::EnableSchedule { project_root, name } => {
-                self.handle_enable_schedule(&project_root, &name).await
-            }
-            Request::DisableSchedule { project_root, name } => {
-                self.handle_disable_schedule(&project_root, &name).await
             }
             // Trigger CRUD
             Request::ListTriggers { project_root } => {
