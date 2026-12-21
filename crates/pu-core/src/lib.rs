@@ -37,7 +37,6 @@ pub mod types;
 pub mod validation;
 pub mod worktree_layout;
 
-pub mod channel;
 pub mod conversation;
 pub mod read;
 

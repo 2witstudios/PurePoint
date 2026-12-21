@@ -4,8 +4,11 @@ import { App } from './App.tsx';
 import './theme/tokens.css';
 import './styles.css';
 import { createAppState, removeScheduleColors, startApp } from './views/shell/bootstrap.ts';
+import { removeChannelStorage } from './state/channelStorageRemoval.ts';
+import { browserStorage } from './state/storage.ts';
 
 removeScheduleColors(localStorage);
+removeChannelStorage(browserStorage());
 const app = createAppState();
 startApp(app);
 

@@ -60,15 +60,6 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
-/**
- * Inline-only Markdown with whitespace preserved (Foundation's `.inlineOnlyPreservingWhitespace`),
- * as the project channel renders message text (WIN-8.10).
- */
-export function ChatInlineMarkdown({ text, className }: { text: string; className?: string }) {
-  const nodes = useMemo(() => parseInline(text), [text]);
-  return <span className={className}>{renderInline(nodes)}</span>;
-}
-
 type InlineLookup = (source: string) => ChatInline[];
 
 function Blocks({

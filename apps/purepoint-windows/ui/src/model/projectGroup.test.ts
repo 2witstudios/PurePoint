@@ -470,23 +470,6 @@ describe('Move Up and Down among the shown projects', () => {
   });
 });
 
-describe('Project row unread channel count', () => {
-  it('given a project row, open or closed, should show the sum of its checkouts', () => {
-    const studio = computer('studio', [
-      { ...remote('x', '/s/repo', identity('p-repo')), channelUnread: 2 },
-    ]);
-    const nodes = buildSidebarTree(
-      [{ ...local('/repo', identity('p-repo')), channelUnread: 3 }],
-      [studio],
-      {},
-    );
-    const [group] = groupRows(nodes);
-    if (group === undefined) throw new Error('missing project');
-    expect(sidebarRowPresentation(group, false).unreadCount).toBe(5);
-    expect(sidebarRowPresentation(group, true).unreadCount).toBe(5);
-  });
-});
-
 describe('Expansion migration', () => {
   it('given closed rows in the machine-first tree, should carry them over once', () => {
     const project = local('/repo', identity('p-repo'), 1);

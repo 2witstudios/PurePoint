@@ -296,7 +296,6 @@
 }
 
 .sidebar-note,
-.sidebar-badge,
 .sidebar-location-badge,
 .sidebar-count {
   flex: none;
@@ -318,17 +317,6 @@
 .sidebar-warning {
   flex: none;
   color: var(--pp-sidebar-accent-text);
-}
-
-.sidebar-badge {
-  min-width: 16px;
-  padding: 0 5px;
-  border-radius: 8px;
-  background: var(--pp-sidebar-chip);
-  font-weight: 500;
-  line-height: 16px;
-  text-align: center;
-  color: var(--pp-sidebar-text);
 }
 
 .sidebar-count {
@@ -507,8 +495,7 @@
     display: none;
   }
   .sidebar-note,
-  .sidebar-count,
-  .sidebar-badge {
+  .sidebar-count {
     display: none;
   }
   .sidebar-row-action {
@@ -576,7 +563,6 @@
     outline-offset: -2px;
   }
 
-  .sidebar-badge,
   .sidebar-footer-button[data-filled='true'] {
     box-shadow: none;
     outline: 1px solid ButtonText;

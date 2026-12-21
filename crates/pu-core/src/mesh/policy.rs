@@ -157,7 +157,6 @@ pub mod presets {
         "fs_list",
         "fs_stat",
         "fs_read",
-        "channel_read",
         // Watch a browser tab; driving it is `browser` (Control).
         "browser_attach",
         // Read this computer's Point Guard chat (a device, through its
@@ -194,9 +193,6 @@ pub mod presets {
         "conversation_set_effort",
         "conversation_set_setting",
         "conversation_action",
-        "channel_send",
-        "channel_edit",
-        "channel_react",
         // Drive a browser tab, on a stream or not.
         "browser",
     ];

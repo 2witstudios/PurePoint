@@ -70,7 +70,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/AgentStatus.swift` | 48 | `ui/src/model/agentStatus.ts` | WIN-6.0 | ported | — |
 | `Models/AgentVariant.swift` | 73 | `ui/src/model/agentVariant.ts` | WIN-6.6 | ported | — |
 | `Models/AgentsHubModels.swift` | 160 | `ui/src/model/agentsHubModels.ts` | WIN-8.7 | ported | — |
-| `Models/ChannelModel.swift` | 58 | `ui/src/model/channelModel.ts` (wire types are the generated protocol types) | WIN-8.10 | ported | — |
 | `Models/ChatMessage.swift` | 56 | `ui/src/model/content.ts` | WIN-8.16 | ported | — |
 | `Models/CommandPaletteItem.swift` | 180 | `ui/src/model/commandPalette.ts` | WIN-6.6 | ported | — |
 | `Models/ContentBlockSplitter.swift` | 81 | `ui/src/model/content.ts` | WIN-8.16 | ported | — |
@@ -205,7 +204,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/AppState+PointGuardPlays.swift` | 20 | `ui/src/state/appStatePointGuardPlays.ts`, `ui/src/state/pointGuardSession.ts` (the app's chat, service and playbook) | WIN-8.13 | ported | — |
 | `State/AppState.swift` | 1617 | `ui/src/state/appState.ts` | WIN-6.0 | ported | — |
 | `State/BrowserSession.swift` | 460 | `ui/src/state/browserSession.ts`, `src-tauri/src/browser/session.rs` | WIN-7.4 | ported | Reconnection and stream ownership apply to the existing Windows remote browser client. |
-| `State/ChannelState.swift` | 298 | `ui/src/state/channelState.ts` | WIN-8.10 | ported | — |
 | `State/CommandPaletteOpenCoordinator.swift` | 18 | `ui/src/state/commandPaletteOpenCoordinator.ts` | WIN-6.6 | ported | — |
 | `State/DiffState.swift` | 281 | `ui/src/state/diffState.ts` | WIN-6.0 | ported | — |
 | `State/EditorState.swift` | 263 | `ui/src/state/editorState.ts` (every save conditional, local too; `OpenEditors` is the registry's file tab sessions) | WIN-8.5 | ported | — |
@@ -248,11 +246,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Agents/SwarmCreationSheet.swift` | 144 | `ui/src/views/agents/SwarmCreationSheet.tsx` | WIN-8.7 | ported | — |
 | `Views/Browser/BrowserCanvas.swift` | 219 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/model/browser.ts` | WIN-7.4 | ported | — |
 | `Views/Browser/BrowserPaneView.swift` | 170 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/views/browser/browser.css` | WIN-7.4 | ported | — |
-| `Views/Channel/ChannelComposer+iOS.swift` | 330 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Channel/ChannelComposer.swift` | 93 | `ui/src/views/channel/ChannelComposer.tsx`, `ui/src/model/channelComposer.ts` | WIN-8.10 | ported | — |
-| `Views/Channel/ChannelHoverRow.swift` | 40 | `ui/src/views/channel/ChannelHoverRow.tsx` | WIN-8.10 | ported | — |
-| `Views/Channel/ChannelReferenceView.swift` | 37 | `ui/src/views/channel/ChannelReferenceView.tsx` | WIN-8.10 | ported | — |
-| `Views/Channel/ProjectChannelView.swift` | 268 | `ui/src/views/channel/ProjectChannelView.tsx`, `ui/src/views/channel/channel.css` | WIN-8.10 | ported | — |
 | `Views/Chat/AcpPointGuardChatView.swift` | 278 | `ui/src/views/chat/AcpPointGuardChat.tsx` uses the shared rich agent chat and dedicated Point Guard routing | WIN-9.5 | ported | — |
 | `Views/Chat/AgentChatPane.swift` | 106 | — | — | excluded | CHAT-3.1: the Mac/iPad host of the shared `apps/shared/AgentChat/AgentChatView.swift`; Windows has its own port, `ui/src/views/chat/AgentChatView.tsx`, under the CHAT epic (CHAT-4.x), not a WIN leaf |
 | `Views/Chat/ConversationSidebarView.swift` | 200 | — | — | excluded | DEC-11: legacy chat (iPad DEC-9) |
@@ -403,8 +396,6 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `AttachmentTypingTests.swift` | all | `ui/src/services/attachmentUpload.test.ts`, `ui/src/views/terminal/terminalPaneView.test.ts` | WIN-9.7 | ported | Quotes and spaces paths; reads and uploads in sequence; delivers without submitting. |
 | `AttachmentUploadTests.swift` | all | `ui/src/services/attachmentUpload.test.ts` | WIN-9.7 | ported | Platform-neutral cases only; the attach-session input case is WIN-5.4's |
 | `BrowserPaneTests.swift` | all | `ui/src/model/browser.test.ts`, `ui/src/views/browser/BrowserPaneView.test.tsx`, `src-tauri/src/browser/session_tests.rs` | WIN-7.4 | ported | Existing remote browser client. |
-| `ChannelComposerIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
-| `ChannelStateTests.swift` | all | `ui/src/state/channelState.test.ts`, `ui/src/model/channelModel.test.ts` | WIN-8.10 | ported | The shared `channel-history.json` fixture and ChannelState's history, threads, drafts and uncertain sends; was the macOS-only check-channel-state.sh. |
 | `ChatSyntaxHighlightingTests.swift` | all | — | — | excluded | Tests the Mac/iPad tree-sitter injection for chat code (CHAT-3.1) |
 | `CitadelSSHLiveTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `ClaudeConversationIndexTests.swift` | all | `src-tauri/src/conversations/claude.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
@@ -514,18 +505,17 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 |---|---|---|
 | `arrow.clockwise` | `rotate-cw` | `Views/Chat/PiPointGuardChatView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
 | `arrow.counterclockwise` | `rotate-ccw` | `Views/Settings/SettingsHotkeysView.swift` |
-| `arrow.down` | `arrow-down` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
+| `arrow.down` | `arrow-down` | `Views/Chat/PiPointGuardChatView.swift`, `apps/shared/AgentChat/AgentChatTranscriptViews.swift`, `apps/shared/AgentChat/AgentChatVirtualTranscript.swift` |
 | `arrow.right.arrow.left` | `arrow-right-left` | `Models/EditorTab.swift` |
 | `arrow.triangle.branch` | `git-branch` | `Models/AgentVariant.swift`, `Views/Chat/ConversationSidebarView.swift`, `Views/Detail/DetailView.swift` (+5) |
-| `arrow.triangle.pull` | `git-pull-request` | `Views/Channel/ProjectChannelView.swift` |
 | `arrow.turn.up.right` | `corner-up-right` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
-| `arrow.up` | `arrow-up` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
+| `arrow.up` | `arrow-up` | `Views/Sidebar/MachineHomeLauncher.swift`, `apps/shared/AgentChat/AgentChatComposerBox.swift`, `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `arrow.up.circle` | `circle-arrow-up` | `Models/TriggerItem.swift` |
 | `arrow.up.right.square` | `square-arrow-up-right-exit` | `Views/Detail/ReviewChangesView.swift` |
 | `arrow.uturn.backward` | `undo-2` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `bolt` | `zap` | `Views/Triggers/TriggerDetailView.swift` |
-| `bubble.left` | `message-circle` | `Views/Channel/ChannelHoverRow.swift` |
-| `bubble.left.and.bubble.right` | `messages-square` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PointGuardConversationLayout.swift`, `Views/Detail/DetailView.swift` (+2) |
+| `bubble.left` | `message-circle` | `Views/Settings/SettingsAgentsView.swift` |
+| `bubble.left.and.bubble.right` | `messages-square` | `Views/Chat/PointGuardConversationLayout.swift`, `Views/PaneGrid/PaneTabBar.swift` |
 | `bubble.left.and.bubble.right.fill` | `messages-square` | `Models/SidebarItem.swift` |
 | `c.square` | `square-code` | `Models/EditorTab.swift` |
 | `chart.pie` | `chart-pie` | `apps/shared/AgentChat/AgentChatHeaderBar.swift` |
@@ -536,7 +526,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `checkmark.square.fill` | `square-check` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `chevron.down` | `chevron-down` | `Views/Detail/DiffCardView.swift`, `Views/Detail/WorkspaceFilesSidebar.swift`, `Views/Settings/SettingsGeneralView.swift` |
 | `chevron.left` | `chevron-left` | `Views/Browser/BrowserPaneView.swift`, `Views/Detail/ReviewChangesView.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
-| `chevron.left.forwardslash.chevron.right` | `code` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/Channel/ProjectChannelView.swift` |
+| `chevron.left.forwardslash.chevron.right` | `code` | `Models/AgentVariant.swift`, `Models/EditorTab.swift` |
 | `chevron.right` | `chevron-right` | `Views/Detail/DiffCardView.swift`, `Views/Detail/ProjectDetailView.swift`, `Views/Detail/RootCheckoutDetailView.swift` (+6) |
 | `chevron.up` | `chevron-up` | `Views/Settings/SettingsGeneralView.swift` |
 | `chevron.up.chevron.down` | `chevrons-up-down` | `State/AppState+LibraryScope+iOS.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
@@ -558,9 +548,9 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `doc.fill` | `file` | `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift`, `Views/FilePane/FilePaneView.swift` |
 | `doc.on.doc` | `copy` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `doc.text` | `file-text` | `Models/EditorTab.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/Detail/DiffCardView.swift` (+5) |
-| `ellipsis` | `ellipsis` | `Views/Channel/ChannelHoverRow.swift`, `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PointGuardPaneControls.swift` |
+| `ellipsis` | `ellipsis` | `Views/Chat/PointGuardPaneControls.swift`, `Views/Sidebar/SidebarOutlineModel.swift`, `apps/shared/AgentChat/AgentChatSessionViews.swift` |
 | `ellipsis.circle` | `circle-ellipsis` | `Views/Detail/WorkspaceFilesSidebar.swift` |
-| `exclamationmark.circle` | `circle-exclamation-point` | `Views/Channel/ProjectChannelView.swift` |
+| `exclamationmark.circle` | `circle-exclamation-point` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `exclamationmark.triangle` | `triangle-exclamation-point` | `Views/Chat/PointGuardView.swift`, `Views/Detail/DiffListView.swift`, `Views/Detail/ReviewChangesView.swift` (+2) |
 | `exclamationmark.triangle.fill` | `triangle-exclamation-point` | `Views/ErrorViews.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` (+5) |
 | `eye` | `eye` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
@@ -575,7 +565,6 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `gearshape.2` | `cog` | `Models/EditorTab.swift` |
 | `globe` | `globe` | `Models/CommandPaletteItem.swift`, `Models/EditorTab.swift`, `Views/Agents/AgentsHubView.swift` |
 | `hand.raised` | `hand` | `Views/Browser/BrowserPaneView.swift` |
-| `hand.thumbsup` | `thumbs-up` | `Views/Channel/ChannelHoverRow.swift` |
 | `hourglass` | `hourglass` | `Views/PaneGrid/PaneTabBar.swift` |
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `ipad` | `tablet` | `Views/Chat/PointGuardSetupView.swift` |
@@ -590,7 +579,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `list.bullet.clipboard` | `clipboard-list` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `lock.fill` | `lock` | `Views/Chat/PiPointGuardChatView.swift`, `Views/Editor/EditorNoticeBanners.swift` |
 | `lock.shield` | `shield-check` | `Views/Sidebar/AddMachineSheet+iOS.swift` |
-| `magnifyingglass` | `search` | `Views/Channel/ProjectChannelView.swift`, `Views/PaneGrid/PaneTabBar.swift` |
+| `magnifyingglass` | `search` | `Views/PaneGrid/PaneTabBar.swift` |
 | `minus.circle` | `circle-minus` | `Views/Triggers/TriggerCreationSheet.swift` |
 | `minus.circle.fill` | `circle-minus` | `Views/Agents/SwarmCreationSheet.swift` |
 | `moon` | `moon` | `Models/EditorTab.swift` |
@@ -601,8 +590,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `paperclip` | `paperclip` | `Views/Terminal/TerminalPaneView+iOS.swift` |
 | `pause.fill` | `pause` | `Views/Sidebar/SidebarOutlineModel.swift` |
 | `pencil` | `pencil` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
-| `person` | `user` | `Views/Channel/ProjectChannelView.swift`, `Views/Detail/PRRowView.swift` |
-| `person.2` | `users` | `Views/Channel/ProjectChannelView.swift` |
+| `person` | `user` | `Views/Detail/PRRowView.swift` |
 | `person.3` | `users-round` | `Models/CommandPaletteItem.swift` |
 | `person.badge.key` | `key` | `Views/Browser/BrowserPaneView.swift` |
 | `person.fill` | `user` | `Views/Browser/BrowserPaneView.swift` |
@@ -611,7 +599,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `plus` | `plus` | `Views/Agents/AgentsHubView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+3) |
 | `plus.bubble` | `message-circle-plus` | `Views/Chat/ConversationSidebarView.swift` |
 | `plus.circle` | `circle-plus` | `Views/Agents/SwarmCreationSheet.swift`, `Views/Sidebar/SidebarOutlineViewController+iOSCells.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` (+1) |
-| `point.3.connected.trianglepath.dotted` | `git-commit-horizontal` | `Views/Channel/ProjectChannelView.swift`, `Views/Detail/ReviewChangesView.swift` |
+| `point.3.connected.trianglepath.dotted` | `git-commit-horizontal` | `Views/Detail/ReviewChangesView.swift`, `Views/Settings/MeshDevices+iOS.swift`, `Views/Settings/SettingsDevicesView.swift` |
 | `rectangle.dashed` | `square-dashed` | `Views/PaneGrid/PaneCellView.swift` |
 | `rectangle.split.1x2` | `rows-2` | `Views/PaneGrid/PaneTabBar.swift` |
 | `rectangle.split.2x1` | `columns-2` | `Views/PaneGrid/PaneTabBar.swift` |
@@ -638,7 +626,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `tray.full` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `waveform.path.ecg` | `activity` | `Models/PointGuardPlays.swift` |
 | `wifi` | `wifi` | `Models/DeviceCatalog.swift` |
-| `xmark` | `x` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/ErrorViews.swift` (+2) |
+| `xmark` | `x` | `Views/Browser/BrowserPaneView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+3) |
 | `xmark.circle` | `circle-x` | `Views/PaneGrid/PaneTabBar.swift` |
 | `xmark.circle.fill` | `circle-x` | `Views/Detail/PRRowView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
 | `xmark.octagon` | `octagon-x` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |

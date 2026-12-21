@@ -1,8 +1,8 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Detail/WorktreeDetailView.swift (WIN-8.2).
 //
-// A worktree: its header (name, branch, file tree / Files / Channel / changes / Refresh), the
-// file tree on the left, the review changes or the open file in the middle, and the project
-// channel on the right. DiffState loads for the worktree and is stopped when the screen goes.
+// A worktree: its header (name, branch, file tree / Files / changes / Refresh), the file tree on
+// the left and the review changes or the open file beside it. DiffState loads for the worktree and
+// is stopped when the screen goes.
 //
 // The file tree is FileTreeSidebarView (WIN-8.4), listed while shown; the editor and its banners
 // (current file breadcrumb, external change, save error) are EditorState and FileEditorContent
@@ -13,7 +13,6 @@ import type { DiffState } from '../../state/diffState.ts';
 import type { ProjectState } from '../../state/projectState.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { ChangesContent } from './ChangesContent.tsx';
-import { ProjectChannelView } from '../channel/ProjectChannelView.tsx';
 import { projectFileHost } from '../../services/fileHost.ts';
 import { FileTreeSidebarView } from '../filetree/FileTreeSidebarView.tsx';
 import { useFileTreeState } from '../filetree/useFileTreeState.ts';
@@ -45,7 +44,6 @@ export function WorktreeDetailView({
     },
     createDiffState,
   );
-  const [showChannel, setShowChannel] = useState(false);
   const [showFileTree, setShowFileTree] = useState(false);
   const host = useMemo(() => projectFileHost(project), [project]);
   const fileTree = useFileTreeState(worktree.path, host, showFileTree);
@@ -98,19 +96,6 @@ export function WorktreeDetailView({
           <Icon name="doc.text" size={13} />
           Files
         </button>
-        {project !== null && (
-          <button
-            type="button"
-            className="detail-button"
-            aria-pressed={showChannel}
-            onClick={() => {
-              setShowChannel((shown) => !shown);
-            }}
-          >
-            <Icon name="bubble.left.and.bubble.right" size={13} />
-            Channel
-          </button>
-        )}
         <button
           type="button"
           className="detail-icon-button"
@@ -157,11 +142,6 @@ export function WorktreeDetailView({
             <FileEditorContent editor={editor} emptyText="Select a file to edit" />
           )}
         </div>
-        {showChannel && project !== null && (
-          <div className="detail-channel">
-            <ProjectChannelView key={project.projectId} project={project} compact />
-          </div>
-        )}
       </div>
     </div>
   );

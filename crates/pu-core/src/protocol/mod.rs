@@ -11,7 +11,6 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
-pub use crate::channel::{ChannelAuthor, ChannelMessage, ChannelReaction, ChannelReference};
 pub use browser::*;
 pub use inventory::*;
 pub use payloads::*;
@@ -42,52 +41,6 @@ pub enum Request {
         since: Option<String>,
         #[serde(default)]
         session_id: Option<String>,
-    },
-    ChannelRead {
-        project_root: String,
-        #[serde(default)]
-        agent_id: Option<String>,
-        #[serde(default)]
-        after: Option<u64>,
-        #[serde(default)]
-        before: Option<u64>,
-        #[serde(default = "default_channel_limit")]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        limit: usize,
-        #[serde(default)]
-        query: Option<String>,
-        #[serde(default)]
-        parent_id: Option<String>,
-        #[serde(default)]
-        known_revision: Option<u64>,
-    },
-    ChannelSend {
-        project_root: String,
-        #[serde(default)]
-        agent_id: Option<String>,
-        text: String,
-        #[serde(default)]
-        parent_id: Option<String>,
-        #[serde(default)]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        references: Vec<ChannelReference>,
-    },
-    ChannelEdit {
-        project_root: String,
-        #[serde(default)]
-        agent_id: Option<String>,
-        message_id: String,
-        text: String,
-    },
-    ChannelReact {
-        project_root: String,
-        #[serde(default)]
-        agent_id: Option<String>,
-        message_id: String,
-        #[serde(default = "default_channel_emoji")]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        emoji: String,
-        active: bool,
     },
     /// A daemon-owned inventory; no project root means all registered projects.
     Inventory {
@@ -1233,13 +1186,6 @@ pub enum Request {
     },
 }
 
-pub fn default_channel_limit() -> usize {
-    100
-}
-pub fn default_channel_emoji() -> String {
-    "👍".into()
-}
-
 fn default_tail() -> usize {
     500
 }
@@ -1472,20 +1418,6 @@ pub struct PresenceEntry {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-    ChannelHistory {
-        messages: Vec<ChannelMessage>,
-        revision: u64,
-        latest_sequence: u64,
-        has_more: bool,
-        oldest_sequence: Option<u64>,
-        unchanged: bool,
-        self_author_id: String,
-        reply_counts: std::collections::BTreeMap<String, u64>,
-    },
-    ChannelMessage {
-        message: ChannelMessage,
-        revision: u64,
-    },
     Inventory(InventoryReport),
     AgentResolved {
         agent_id: String,
@@ -2138,22 +2070,6 @@ macro_rules! with_project_root {
     ($request:expr, $root:ident => $value:expr) => {
         match $request {
             Self::Read {
-                project_root: $root,
-                ..
-            }
-            | Self::ChannelRead {
-                project_root: $root,
-                ..
-            }
-            | Self::ChannelSend {
-                project_root: $root,
-                ..
-            }
-            | Self::ChannelEdit {
-                project_root: $root,
-                ..
-            }
-            | Self::ChannelReact {
                 project_root: $root,
                 ..
             }

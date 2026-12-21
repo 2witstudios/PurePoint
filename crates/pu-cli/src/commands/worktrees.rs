@@ -27,7 +27,7 @@ fn project_from(route: String) -> Result<String, CliError> {
     }
     // Local terminals have no managed-agent environment. Ask Git to find
     // the primary checkout from a subdirectory or a linked worktree.
-    match commands::channel::resolve_root(None, None, Path::new(&route)) {
+    match commands::project_root::resolve_root(None, None, Path::new(&route)) {
         Ok(root) => Ok(root),
         Err(error @ CliError::WorkspaceManifest(_)) => Err(error),
         Err(_) => Ok(route),
@@ -515,7 +515,7 @@ mod tests {
         let legacy = pu_core::paths::legacy_manifest_path(&root);
         std::fs::rename(&current, &legacy).unwrap();
         assert!(matches!(
-            commands::channel::resolve_root(None, None, &nested),
+            commands::project_root::resolve_root(None, None, &nested),
             Err(CliError::WorkspaceManifest(
                 pu_core::error::PuError::ManifestMigrationRequired
             ))

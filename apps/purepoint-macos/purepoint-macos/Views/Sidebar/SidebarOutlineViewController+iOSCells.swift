@@ -138,7 +138,6 @@ final class SidebarRowCell: UICollectionViewCell {
         for note in compact ? [] : row.notes {
             stack.addArrangedSubview(SidebarRowContent.note(note))
         }
-        if !compact && row.unreadCount > 0 { stack.addArrangedSubview(SidebarRowContent.badge(count: row.unreadCount)) }
         if !compact, let computer = row.badge {
             // On another computer: the icon alone; the row's label names it.
             let icon = SidebarRowContent.icon(computer.symbol, size: 9, color: computer.tone.color)
@@ -275,20 +274,6 @@ enum SidebarRowContent {
         icon.contentMode = .center
         icon.setContentCompressionResistancePriority(.required, for: .horizontal)
         return icon
-    }
-
-    static func badge(count: Int) -> UILabel {
-        let badge = label(String(count), font: .monospacedDigitSystemFont(ofSize: 11, weight: .medium), color: Theme.sidebarText)
-        badge.textAlignment = .center
-        badge.backgroundColor = Theme.sidebarChip
-        badge.layer.cornerRadius = 8
-        badge.clipsToBounds = true
-        badge.accessibilityIdentifier = "channelUnreadCount"
-        badge.accessibilityLabel = "\(count) unread channel messages"
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.widthAnchor.constraint(equalToConstant: badge.intrinsicContentSize.width + 12).isActive = true
-        badge.heightAnchor.constraint(equalToConstant: 16).isActive = true
-        return badge
     }
 
     static func note(_ note: SidebarRowPresentation.Note) -> UILabel {

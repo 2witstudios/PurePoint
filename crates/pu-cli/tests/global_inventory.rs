@@ -527,8 +527,8 @@ async fn given_global_removal_should_notify_two_clients_and_survive_reconnect_an
     let layout = root.join(".pu/workspaces.json");
     let saved_layout = r#"{"workspaces":[],"fixture":"remember me"}"#;
     std::fs::write(&layout, saved_layout).unwrap();
-    let channel = root.join(".pu/fixture.txt");
-    std::fs::write(&channel, "keep project data").unwrap();
+    let project_data = root.join(".pu/fixture.txt");
+    std::fs::write(&project_data, "keep project data").unwrap();
     let manifest = std::fs::read(pu_core::paths::manifest_path(&root)).unwrap();
     assert_eq!(roots(&mut first).await, [root_s]);
     assert_eq!(roots(&mut second).await, [root_s]);
@@ -590,7 +590,7 @@ async fn given_global_removal_should_notify_two_clients_and_survive_reconnect_an
         manifest
     );
     assert_eq!(
-        std::fs::read_to_string(&channel).unwrap(),
+        std::fs::read_to_string(&project_data).unwrap(),
         "keep project data"
     );
     assert_eq!(std::fs::read_to_string(&layout).unwrap(), saved_layout);

@@ -160,7 +160,7 @@ struct SidebarFooter: View {
             return appState.registry?.projectRoot(forWorkspace: id).flatMap { appState.projectState(forId: $0) }
         case .worktree(let id, let projectId):
             return appState.projectState(forWorktreeId: id, inProject: projectId)
-        case .project(let projectId), .channel(let projectId):
+        case .project(let projectId):
             return appState.projectState(forId: projectId)
         case .projectGroup(_, let checkout):
             // The checkout pinned at selection, never the project's primary now (MESH-TREE.1).

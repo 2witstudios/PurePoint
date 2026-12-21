@@ -8,7 +8,7 @@
     Creates a throwaway git repository and a throwaway HOME/USERPROFILE, then
     drives every headless row of docs/reference/cli-commands-map.csv (plus the
     newer commands: bench/play, workspace/pane/tab, prompt/agent/swarm/trigger
-    definitions, gate, channel, daemon, projects ...) through `pu ... --json`,
+    definitions, gate, daemon, projects ...) through `pu ... --json`,
     asserting on the parsed JSON at every step. Midway it stops and restarts
     the daemon and checks that benched agents come back suspended and resume.
 
@@ -717,40 +717,6 @@ function Invoke-Scenario {
         $fail = Invoke-Pu @('gate', 'pre_commit') -AllowFail
         Assert ($fail.Code -ne 0) 'failing gate (exit 3) passed'
         Assert ($fail.Err -match 'gate check failed') "failing gate said: $($fail.Err)"
-    }
-
-    Step 'pu channel send' {
-        $r = Invoke-PuJson @('channel', 'send', 'hello from the smoke run')
-        Assert ($r.type -eq 'channel_message') "type is $($r.type)"
-        Assert ($r.message.text -eq 'hello from the smoke run') "text is $($r.message.text)"
-        Assert ($r.message.author.kind -eq 'human') "author kind is $($r.message.author.kind)"
-        $s.msgId = $r.message.id
-        $reply = Invoke-PuJson @('channel', 'send', 'smoke reply', '--reply-to', $s.msgId)
-        Assert ($reply.message.parent_id -eq $s.msgId) "reply parent_id is $($reply.message.parent_id)"
-    }
-
-    Step 'pu channel edit' {
-        $r = Invoke-PuJson @('channel', 'edit', $s.msgId, 'edited by the smoke run')
-        Assert ($r.type -eq 'channel_message') "type is $($r.type)"
-        Assert ($r.message.text -eq 'edited by the smoke run') "text is $($r.message.text)"
-        Assert ($null -ne $r.message.edited_at) 'edited_at not set'
-    }
-
-    Step 'pu channel react' {
-        $r = Invoke-PuJson @('channel', 'react', $s.msgId)
-        Assert (@($r.message.reactions).Count -eq 1) 'reaction missing'
-        $r = Invoke-PuJson @('channel', 'react', $s.msgId, '--remove')
-        Assert (@($r.message.reactions).Count -eq 0) 'reaction not removed'
-    }
-
-    Step 'pu channel read' {
-        $r = Invoke-PuJson @('channel', 'read')
-        Assert ($r.type -eq 'channel_history') "type is $($r.type)"
-        $m = @($r.messages | Where-Object id -eq $s.msgId)
-        Assert ($m.Count -eq 1 -and $m[0].text -eq 'edited by the smoke run') 'edited message missing from history'
-        Assert ($r.reply_counts.($s.msgId) -eq 1) "reply count is $($r.reply_counts.($s.msgId))"
-        $t = Invoke-PuJson @('channel', 'read', '--thread', $s.msgId)
-        Assert (@($t.messages | Where-Object text -eq 'smoke reply').Count -eq 1) 'reply missing from thread'
     }
 
     # --- bench / play and a daemon restart -------------------------------

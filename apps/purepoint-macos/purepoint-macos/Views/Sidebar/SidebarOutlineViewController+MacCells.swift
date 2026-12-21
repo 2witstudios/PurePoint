@@ -152,10 +152,6 @@ final class SidebarMacCell: NSTableCellView {
         for note in compact ? [] : row.notes {
             stack.addArrangedSubview(makeNote(note))
         }
-        if !compact && row.unreadCount > 0 {
-            let badge = SidebarMacBadge(count: row.unreadCount)
-            stack.addArrangedSubview(badge)
-        }
         if !compact, let computer = row.badge {
             // On another computer: its colored icon alone, named on hover; the row's label names it too.
             let icon = makeIcon(computer.symbol, description: nil, size: 9, color: computer.tone.color)
@@ -276,34 +272,6 @@ final class SidebarMacCell: NSTableCellView {
 
 private final class SidebarMacSymbolView: NSImageView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-private final class SidebarMacBadge: NSTextField {
-    init(count: Int) {
-        super.init(frame: .zero)
-        isEditable = false
-        isSelectable = false
-        isBordered = false
-        drawsBackground = false
-        alignment = .center
-        font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        stringValue = String(count)
-        textColor = Theme.sidebarText
-        identifier = NSUserInterfaceItemIdentifier("channelUnreadCount")
-        setAccessibilityLabel("\(count) unread channel messages")
-        translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: intrinsicContentSize.width + 10).isActive = true
-        heightAnchor.constraint(equalToConstant: 16).isActive = true
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-    }
-
-    required init?(coder: NSCoder) { fatalError("Sidebar badges are built in code") }
-
-    override func draw(_ dirtyRect: NSRect) {
-        Theme.sidebarChip.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        super.draw(dirtyRect)
-    }
 }
 
 private final class SidebarMacArcView: NSView {

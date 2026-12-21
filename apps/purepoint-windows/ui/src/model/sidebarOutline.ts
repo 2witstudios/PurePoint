@@ -68,7 +68,6 @@ export interface WorktreeRenderState {
 
 export interface ProjectRenderState {
   readonly name: string;
-  readonly channelUnread: number;
   readonly isUnavailable: boolean;
   readonly layoutError: string | null;
   readonly worktreeMigrationRequired: boolean;
@@ -120,7 +119,6 @@ function projectRenderState(
 ): ProjectRenderState {
   return {
     name: projectName(project),
-    channelUnread: project.channelUnread,
     isUnavailable: project.isUnavailable,
     layoutError: projectIsRemote(project) ? project.layoutError : null,
     worktreeMigrationRequired: project.worktreeMigrationRequired === true,
@@ -516,16 +514,13 @@ export function targetId(selection: SidebarSelection | null): string | null {
     return computerNodeId(selection.id === 'local' ? null : selection.id);
   }
   if (selection.kind === 'projectGroup') return projectGroupNodeId(selection.id);
-  // A checkout (`project`, `channel`) is its project's row: `selectionMatches` finds it.
+  // A checkout (`project`) is its project's row: `selectionMatches` finds it.
   return selection.id;
 }
 
 /** Whether `node` is the row `selection` addresses. */
 export function selectionMatches(node: SidebarNode, selection: SidebarSelection): boolean {
-  if (
-    (selection.kind === 'project' || selection.kind === 'channel') &&
-    node.kind === 'projectGroup'
-  ) {
+  if (selection.kind === 'project' && node.kind === 'projectGroup') {
     return node.group.checkouts.some((checkout) => checkout.project.projectId === selection.id);
   }
   if (targetId(selection) !== node.id) return false;
@@ -564,8 +559,8 @@ function projectRootForWorkspace(id: string, inputs: ActiveProjectInputs): strin
 }
 
 /**
- * The state after the user selects `selection` in the sidebar. Workspace, worktree, channel and
- * project selections resolve to their owning project; nav and null selections, and ids that
+ * The state after the user selects `selection` in the sidebar. Workspace, worktree and project
+ * selections resolve to their owning project; nav and null selections, and ids that
  * resolve to nothing, keep the last-known project. A Point Guard workspace names no project.
  */
 export function updateActiveProject(
@@ -593,7 +588,6 @@ export function updateActiveProject(
       break;
     }
     case 'project':
-    case 'channel':
       activeProjectRoot = selection.id;
       break;
     case 'projectGroup':
@@ -662,7 +656,6 @@ export type SidebarRowPresentation = {
   readonly nameIsMedium: boolean;
   readonly notes: readonly SidebarNote[];
   readonly counts: readonly SidebarCount[];
-  readonly unreadCount: number;
   readonly badge?: SidebarBadge;
   /** A computer row's color (`CheckoutLocation.hue`), which its glyph takes. */
   readonly hue?: number;
@@ -672,10 +665,6 @@ export type SidebarRowPresentation = {
   readonly tooltip?: string;
   readonly accessibilityLabel: string;
 };
-
-export function projectIsProminent(hasChildren: boolean, unread: number): boolean {
-  return hasChildren || unread > 0;
-}
 
 export function displayBranch(branch: string): string {
   return branch.startsWith('pu/') ? branch.slice(3) : branch;
@@ -743,7 +732,6 @@ function rowPresentation(
     nameIsMedium: false,
     notes: [],
     counts: [],
-    unreadCount: 0,
     accessibilityLabel: title,
     ...overrides,
   };
@@ -816,11 +804,6 @@ function joinedTooltip(tooltip: string | undefined, line: string): string {
 }
 
 function presentProjectGroup(group: ProjectGroup, hasChildren: boolean): SidebarRowPresentation {
-  const unreadCount = group.checkouts.reduce(
-    (sum, checkout) => sum + checkout.project.channelUnread,
-    0,
-  );
-  const prominent = projectIsProminent(hasChildren, unreadCount);
   // A repository with no identifying remote (D-H16); its menu offers Publish… (MESH-PROJ.3).
   const noRemote =
     group.remoteKey === null &&
@@ -829,18 +812,15 @@ function presentProjectGroup(group: ProjectGroup, hasChildren: boolean): Sidebar
   // "No remote" only when a daemon reported the identity; an older one reports none.
   const tooltip = group.remoteKey ?? (noRemote ? 'No remote' : null);
   let row = rowPresentation(group.name, 'project', {
-    // The project row is its main checkouts: their channels' unread messages, open or closed.
-    unreadCount,
     nameSize: 13,
-    nameIsMedium: prominent,
+    nameIsMedium: hasChildren,
     notes: noRemote ? [{ text: 'No remote', tone: 'quiet' }] : [],
     ...(tooltip === null ? {} : { tooltip }),
     accessibilityLabel:
       group.name +
       ', project' +
       (noRemote ? ', no remote' : '') +
-      (count > 1 ? `, on ${String(count)} computers` : '') +
-      (unreadCount > 0 ? `, ${String(unreadCount)} unread channel messages` : ''),
+      (count > 1 ? `, on ${String(count)} computers` : ''),
   });
   // No checkout can be reached: the project is greyed like its rows, and says why.
   const reachable = group.checkouts.some((checkout) => isReachable(checkout.location));
@@ -899,7 +879,7 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
     case 'computer':
       return rowPresentation(node.location.name, 'computer', {
         nameSize: 13,
-        nameIsMedium: projectIsProminent(node.children.length > 0, 0),
+        nameIsMedium: node.children.length > 0,
         ...(node.home === null ? {} : { tooltip: node.home.projectRoot }),
         accessibilityLabel: node.location.name + ', computer',
         hue: node.location.hue ?? 0,

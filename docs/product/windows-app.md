@@ -9,7 +9,7 @@ The Windows app is the macOS app on Windows. It has the Mac app's full feature s
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and menus;
-- Agents hub, Triggers, Channels and Settings;
+- Agents hub, Triggers and Settings;
 - remote machines over SSH;
 - Point Guard, notifications, CLI install and in-place updates.
 
@@ -133,7 +133,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 
 - REQ-WINAPP-001: Given Windows 11 22H2 or later on x64 or arm64, should install and run the app, `pu.exe` and `pu-engine.exe` with no WSL, Git Bash or admin rights. Given Windows 10, should refuse to install with a message naming the minimum version.
 - REQ-WINAPP-002: Given the parity matrix, should give every non-excluded macOS source file a Windows counterpart, and the release gate should pass with no `todo` rows (`check-parity-matrix.mjs --no-todo`).
-- REQ-WINAPP-003: Given the app, should present the Mac shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers, Channels, Settings and Point Guard, driven by stores that mirror the Mac state classes.
+- REQ-WINAPP-003: Given the app, should present the Mac shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers, Settings and Point Guard, driven by stores that mirror the Mac state classes.
 
 ### IPC endpoint
 
@@ -211,7 +211,6 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 - REQ-WINAPP-049: Given the Claude hook installer on Windows, should write hooks in exec form, `{"type":"command","command":"<pu.exe path>","args":[…]}`, with a test for a `pu.exe` path containing spaces.
 - REQ-WINAPP-050: Given a Claude session registry row on Windows, should match the agent when the row's `pidDomain` equals `"win32:" + lowercase(COMPUTERNAME)`. It should use `procStart` against `GetProcessTimes` as the pid-reuse check.
 - REQ-WINAPP-051: Given process introspection (`proc_process_tree`, `process_command`, Codex rollout discovery), should use Toolhelp32 or `sysinfo`, never `ps` or `lsof`. Codex rollouts fall back to the newest rollout written after the agent's launch.
-- REQ-WINAPP-052: Given a channel message from a human on Windows, should author it as `human:<user SID>`.
 
 ### Remote machines
 

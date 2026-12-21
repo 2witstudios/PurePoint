@@ -179,22 +179,6 @@ describe('SidebarOutlineViewControllerTests', () => {
     expect(children.map((row) => row.getAttribute('data-kind'))).toEqual(['worktree', 'worktree']);
   });
 
-  it('givenUnreadChannelChangesShouldRefreshProjectBadgeWithoutChildRows', () => {
-    const { store } = memoryStore();
-    const project = makeSidebarProject(uniqueRoot('unread'), 0);
-    const view = renderOutline({ projects: [project], expansionStore: store });
-    expect(screen.queryByTestId('channelUnreadCount')).toBeNull();
-
-    view.update({ projects: [{ ...project, channelUnread: 1 }] });
-    expect(rows()).toHaveLength(1);
-    const badge = screen.getByTestId('channelUnreadCount');
-    expect(badge).toHaveTextContent('1');
-    expect(badge).toHaveAttribute('aria-label', '1 unread channel messages');
-
-    view.update({ projects: [{ ...project, channelUnread: 0 }] });
-    expect(screen.queryByTestId('channelUnreadCount')).toBeNull();
-  });
-
   it('givenScrolledSidebarShouldPreserveScrollPositionAcrossUnchangedRebuild', () => {
     const { store } = memoryStore();
     const project = makeSidebarProject('/tmp/project', 30);
@@ -426,7 +410,7 @@ describe('SidebarOutlineViewController', () => {
       statusText: 'Connected',
     });
     renderOutline({
-      projects: [{ ...project, channelUnread: 3 }],
+      projects: [project],
       machines: [machine],
       workspacesByProject,
       expansionStore: store,
@@ -435,9 +419,8 @@ describe('SidebarOutlineViewController', () => {
     const projectRow = requireRow(projectKey(project));
     expect(projectRow.style.height).toBe(`${String(SIDEBAR_ROW_HEIGHT)}px`);
     expect(projectRow.querySelector('[data-symbol="folder"]')).not.toBeNull();
-    // The project row is its main checkout: the channel badge and the + control. Projects are
-    // universal, so it names no computer.
-    expect(within(projectRow).getByLabelText('3 unread channel messages')).toHaveTextContent('3');
+    // The project row is its main checkout: the + control. Projects are universal, so it names
+    // no computer.
     expect(within(projectRow).queryByTestId('sidebar-location-badge')).toBeNull();
     expect(within(projectRow).getByRole('button', { name: 'Add' })).toHaveAttribute(
       'tabindex',

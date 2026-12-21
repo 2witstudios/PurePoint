@@ -2,7 +2,7 @@ mod agent_lifecycle;
 pub(crate) use mesh::configured_hub_addresses;
 mod attach_file;
 mod build_cache;
-mod channel;
+mod channel_removal;
 mod chat;
 mod chat_actions;
 pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
@@ -893,10 +893,6 @@ impl Engine {
             return response;
         }
         match request {
-            request @ (Request::ChannelRead { .. }
-            | Request::ChannelSend { .. }
-            | Request::ChannelEdit { .. }
-            | Request::ChannelReact { .. }) => channel::handle(request).await,
             Request::Inventory {
                 project_root,
                 kind,

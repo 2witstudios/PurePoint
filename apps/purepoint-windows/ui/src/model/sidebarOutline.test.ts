@@ -28,7 +28,6 @@ import {
 import {
   buildSidebarTree,
   displayBranch,
-  projectIsProminent,
   sidebarRowPresentation,
   workspaceRenderState,
   workspacePresentation,
@@ -178,7 +177,6 @@ describe('SidebarOutlineModelTests', () => {
     expect(isSelectable(groupRow)).toBe(true);
     // The project row is its main checkout: a checkout's selection lands on it.
     expect(selectionMatches(groupRow, selection.project(project.projectId))).toBe(true);
-    expect(selectionMatches(groupRow, selection.channel(project.projectId))).toBe(true);
     expect(selectionMatches(computer, selection.environment(machine.id))).toBe(true);
     expect(targetId(selection.nav('agents'))).toBeNull();
     expect(targetId(selection.projectGroup(project.projectId, project.projectId))).toBe(
@@ -244,10 +242,7 @@ describe('SidebarOutlineModelTests', () => {
     }
   });
 
-  it('keeps the full branch and makes only populated or unread projects prominent', () => {
-    expect(projectIsProminent(false, 0)).toBe(false);
-    expect(projectIsProminent(true, 0)).toBe(true);
-    expect(projectIsProminent(false, 1)).toBe(true);
+  it('keeps the full branch', () => {
     expect(displayBranch('pu/sample')).toBe('sample');
     expect(displayBranch('release/1.4')).toBe('release/1.4');
     expect(displayBranch('topic/pu/sample')).toBe('topic/pu/sample');

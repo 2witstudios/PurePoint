@@ -6,9 +6,9 @@
 // The journey: open a project, the sidebar tree and its context menus, spawn a terminal in a
 // worktree, type, resize, scroll, select and copy in the terminal, split panes and drag a tab, the
 // file tree, edit and save with highlighting, the Markdown preview, review the changes and their
-// diffs, the command palette, hotkeys and the menu bar, the Agents hub, Triggers, the
-// project channel, Settings, notifications and the taskbar badge, and a Point Guard chat answered
-// by the loopback fixture provider (wdio.conf.ts gives this spec the Point Guard spec's runtime).
+// diffs, the command palette, hotkeys and the menu bar, the Agents hub, Triggers, Settings,
+// notifications and the taskbar badge, and a Point Guard chat answered by the loopback fixture
+// provider (wdio.conf.ts gives this spec the Point Guard spec's runtime).
 //
 // Native surfaces WebDriver cannot see (the folder picker, toasts, the taskbar overlay) are
 // driven through the same hooks the deep specs use, or checked by their closest observable effect.
@@ -584,23 +584,7 @@ describe('Parity walkthrough', () => {
     await shot('triggers');
   });
 
-  it('17 talks in the project channel', async () => {
-    await projectRow('e2e-project').click();
-    await expect($('[data-view="ProjectDetailView"]')).toBeDisplayed();
-    await byText('Channel', 'button', '@role="tab"').click();
-    await expect($('[data-view="ProjectChannelView"]')).toBeDisplayed();
-    const text = `Walkthrough hello ${String(Date.now())}`;
-    const editor = $('textarea[aria-label="Message channel"]');
-    await editor.click();
-    await editor.setValue(text);
-    await browser.keys('Enter');
-    await expect(byText(text, 'span')).toBeDisplayed({ wait: 30_000 });
-    const { stdout } = await fixture.pu(['channel', 'read', '--json']);
-    expect(stdout).toContain(text);
-    await shot('channel');
-  });
-
-  it('18 changes Settings', async () => {
+  it('17 changes Settings', async () => {
     await browser.keys(['Control', ',']);
     const settings = $('[data-testid="settings-view"]');
     await expect(settings).toBeDisplayed({ wait: 10_000 });
@@ -618,7 +602,7 @@ describe('Parity walkthrough', () => {
     await expect(byText('Agent notifications')).toBeDisplayed({ wait: 10_000 });
   });
 
-  it('19 shows the notification settings and sets the taskbar badge', async () => {
+  it('18 shows the notification settings and sets the taskbar badge', async () => {
     // Toasts and the taskbar overlay are native surfaces WebDriver cannot read (WIN-11.3 checks
     // them by hand). Here: the notification toggles are on screen, and the badge command the
     // notifications service calls (`taskbar_set_badge`) succeeds on this window and clears.
@@ -644,7 +628,7 @@ describe('Parity walkthrough', () => {
     await $('[data-testid="settings-view"]').waitForExist({ reverse: true });
   });
 
-  it('20 chats with Point Guard', async function () {
+  it('19 chats with Point Guard', async function () {
     this.timeout(300_000);
     await $('[data-testid="sidebar-nav-dashboard"]').click();
     await expect($('[data-testid="pg-chat"]')).toBeDisplayed({ wait: 30_000 });

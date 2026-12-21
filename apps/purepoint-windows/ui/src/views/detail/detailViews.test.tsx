@@ -143,8 +143,7 @@ describe('ProjectDetailView', () => {
     );
     expect(screen.getByText('demo', { selector: '.detail-title' })).toBeInTheDocument();
     expect(screen.getByText('2 worktrees')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: 'Channel' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab')).toBeNull();
     expect(screen.getByText('WORKTREES')).toBeInTheDocument();
     expect(screen.getAllByText('Reading changes…').length).toBe(3);
     expect(await screen.findByText('0 commits · 2 local files')).toBeInTheDocument();
@@ -172,29 +171,16 @@ describe('ProjectDetailView', () => {
       expect(screen.getByText('WORKTREES')).toBeInTheDocument();
     });
   });
-
-  it('shows the channel tab', () => {
-    render(
-      <ProjectDetailView
-        project={project()}
-        onSelectWorktree={() => undefined}
-        reviewSummary={() => new Promise(() => undefined)}
-      />,
-    );
-    fireEvent.click(screen.getByRole('tab', { name: 'Channel' }));
-    expect(document.querySelector('[data-view="ProjectChannelView"]')).toBeInTheDocument();
-    expect(screen.queryByText('WORKTREES')).toBeNull();
-  });
 });
 
 describe('WorktreeDetailView', () => {
-  it('shows the header actions and toggles the file tree, changes and channel', () => {
+  it('shows the header actions and toggles the file tree and changes', () => {
     const p = project();
     const worktree = p.worktrees[0];
     if (worktree === undefined) throw new Error('no worktree');
     render(<WorktreeDetailView worktree={worktree} project={p} createDiffState={makeDiffState} />);
     expect(screen.getByText('pu/alpha')).toBeInTheDocument();
-    for (const name of ['Show file tree', 'Files', 'Channel', 'Toggle changes view', 'Refresh']) {
+    for (const name of ['Show file tree', 'Files', 'Toggle changes view', 'Refresh']) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument();
     }
     // Changes are shown first.
@@ -207,9 +193,6 @@ describe('WorktreeDetailView', () => {
     expect(screen.queryByRole('button', { name: 'Show file tree' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Hide file tree' }));
     expect(screen.getByRole('button', { name: 'Show file tree' })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Channel' }));
-    expect(document.querySelector('[data-view="ProjectChannelView"]')).toBeInTheDocument();
   });
 
   it('refreshes its review', () => {

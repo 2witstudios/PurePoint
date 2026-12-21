@@ -1052,15 +1052,6 @@ export function SidebarOutlineViewController({
             {text}
           </span>
         ))}
-        {cell.unreadCount > 0 && (
-          <span
-            className="sidebar-badge"
-            data-testid="channelUnreadCount"
-            aria-label={`${String(cell.unreadCount)} unread channel messages`}
-          >
-            {cell.unreadCount}
-          </span>
-        )}
         {cell.badge !== undefined && (
           // On another computer: its icon in its color, named on hover; the row's label names it too.
           <span

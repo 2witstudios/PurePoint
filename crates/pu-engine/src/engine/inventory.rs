@@ -1360,7 +1360,6 @@ fn allowed_on_too_broad_root(request: &Request) -> bool {
         Request::Status { .. }
             | Request::SubscribeStatus { .. }
             | Request::Read { .. }
-            | Request::ChannelRead { .. }
             | Request::Kill { .. }
     )
 }

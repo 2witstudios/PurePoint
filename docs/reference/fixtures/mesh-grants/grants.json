@@ -23,7 +23,6 @@
       "fs_list",
       "fs_stat",
       "fs_read",
-      "channel_read",
       "browser_attach",
       "point_guard"
     ],
@@ -49,7 +48,6 @@
       "fs_list",
       "fs_stat",
       "fs_read",
-      "channel_read",
       "browser_attach",
       "point_guard",
       "input",
@@ -77,9 +75,6 @@
       "conversation_set_effort",
       "conversation_set_setting",
       "conversation_action",
-      "channel_send",
-      "channel_edit",
-      "channel_react",
       "browser"
     ],
     "manage": [
@@ -104,7 +99,6 @@
       "fs_list",
       "fs_stat",
       "fs_read",
-      "channel_read",
       "browser_attach",
       "point_guard",
       "input",
@@ -132,9 +126,6 @@
       "conversation_set_effort",
       "conversation_set_setting",
       "conversation_action",
-      "channel_send",
-      "channel_edit",
-      "channel_react",
       "browser",
       "projects",
       "machine_home",
@@ -442,9 +433,6 @@
           },
           {
             "op": "fs_read"
-          },
-          {
-            "op": "channel_read"
           }
         ]
       },
@@ -578,9 +566,6 @@
             "op": "fs_read"
           },
           {
-            "op": "channel_read"
-          },
-          {
             "op": "input"
           },
           {
@@ -651,15 +636,6 @@
           },
           {
             "op": "conversation_action"
-          },
-          {
-            "op": "channel_send"
-          },
-          {
-            "op": "channel_edit"
-          },
-          {
-            "op": "channel_react"
           }
         ]
       },
@@ -778,9 +754,6 @@
             "op": "fs_read"
           },
           {
-            "op": "channel_read"
-          },
-          {
             "op": "input"
           },
           {
@@ -851,15 +824,6 @@
           },
           {
             "op": "conversation_action"
-          },
-          {
-            "op": "channel_send"
-          },
-          {
-            "op": "channel_edit"
-          },
-          {
-            "op": "channel_react"
           },
           {
             "op": "projects"
@@ -1038,10 +1002,6 @@
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
           {
-            "op": "channel_read",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
             "op": "input",
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
@@ -1135,18 +1095,6 @@
           },
           {
             "op": "conversation_action",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_send",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_edit",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_react",
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           }
         ]
@@ -1308,10 +1256,6 @@
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
           {
-            "op": "channel_read",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
             "op": "input",
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
@@ -1405,18 +1349,6 @@
           },
           {
             "op": "conversation_action",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_send",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_edit",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_react",
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           }
         ]
@@ -1572,10 +1504,6 @@
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
           {
-            "op": "channel_read",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
             "op": "input",
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
@@ -1669,18 +1597,6 @@
           },
           {
             "op": "conversation_action",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_send",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_edit",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_react",
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           }
         ]
@@ -1836,10 +1752,6 @@
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
           {
-            "op": "channel_read",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
             "op": "input",
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
@@ -1933,18 +1845,6 @@
           },
           {
             "op": "conversation_action",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_send",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_edit",
-            "projects": ["p-aaaaaaaaaaaaaaaa"]
-          },
-          {
-            "op": "channel_react",
             "projects": ["p-aaaaaaaaaaaaaaaa"]
           },
           {
@@ -2226,7 +2126,6 @@
               "fs_list",
               "fs_stat",
               "fs_read",
-              "channel_read",
               "browser_attach",
               "point_guard",
               "input",
@@ -2254,9 +2153,6 @@
               "conversation_set_effort",
               "conversation_set_setting",
               "conversation_action",
-              "channel_send",
-              "channel_edit",
-              "channel_react",
               "browser"
             ],
             "projects": null,
@@ -2299,7 +2195,6 @@
               "fs_list",
               "fs_stat",
               "fs_read",
-              "channel_read",
               "browser_attach",
               "point_guard"
             ],
@@ -2343,7 +2238,6 @@
               "fs_list",
               "fs_stat",
               "fs_read",
-              "channel_read",
               "browser_attach",
               "input",
               "resize",
@@ -2370,9 +2264,6 @@
               "conversation_set_effort",
               "conversation_set_setting",
               "conversation_action",
-              "channel_send",
-              "channel_edit",
-              "channel_react",
               "browser",
               "fs_write",
               "fs_delete",
@@ -2438,7 +2329,6 @@
               "fs_list",
               "fs_stat",
               "fs_read",
-              "channel_read",
               "browser_attach"
             ],
             "projects": ["p-aaaaaaaaaaaaaaaa"],
@@ -2485,7 +2375,6 @@
           "fs_list",
           "fs_stat",
           "fs_read",
-          "channel_read",
           "browser_attach",
           "point_guard",
           "input",
@@ -2513,9 +2402,6 @@
           "conversation_set_effort",
           "conversation_set_setting",
           "conversation_action",
-          "channel_send",
-          "channel_edit",
-          "channel_react",
           "browser"
         ],
         "projects": null,
@@ -2546,7 +2432,6 @@
           "fs_list",
           "fs_stat",
           "fs_read",
-          "channel_read",
           "browser_attach",
           "input",
           "resize",
@@ -2573,9 +2458,6 @@
           "conversation_set_effort",
           "conversation_set_setting",
           "conversation_action",
-          "channel_send",
-          "channel_edit",
-          "channel_react",
           "browser",
           "fs_write",
           "fs_delete",
@@ -2640,7 +2522,6 @@
           "fs_list",
           "fs_stat",
           "fs_read",
-          "channel_read",
           "browser_attach",
           "point_guard"
         ],
@@ -2671,7 +2552,6 @@
           "fs_list",
           "fs_stat",
           "fs_read",
-          "channel_read",
           "browser_attach",
           "point_guard",
           "input",
@@ -2699,9 +2579,6 @@
           "conversation_set_effort",
           "conversation_set_setting",
           "conversation_action",
-          "channel_send",
-          "channel_edit",
-          "channel_react",
           "browser"
         ],
         "projects": null,
@@ -2890,7 +2767,6 @@
                 "fs_list",
                 "fs_stat",
                 "fs_read",
-                "channel_read",
                 "browser_attach",
                 "point_guard",
                 "input",
@@ -2918,9 +2794,6 @@
                 "conversation_set_effort",
                 "conversation_set_setting",
                 "conversation_action",
-                "channel_send",
-                "channel_edit",
-                "channel_react",
                 "browser"
               ],
               "projects": null,
@@ -2962,7 +2835,6 @@
                 "fs_list",
                 "fs_stat",
                 "fs_read",
-                "channel_read",
                 "browser_attach",
                 "input",
                 "resize",
@@ -2989,9 +2861,6 @@
                 "conversation_set_effort",
                 "conversation_set_setting",
                 "conversation_action",
-                "channel_send",
-                "channel_edit",
-                "channel_react",
                 "browser",
                 "fs_write",
                 "fs_delete",
@@ -3093,7 +2962,6 @@
                 "fs_list",
                 "fs_stat",
                 "fs_read",
-                "channel_read",
                 "browser_attach",
                 "point_guard"
               ],
@@ -3136,7 +3004,6 @@
                 "fs_list",
                 "fs_stat",
                 "fs_read",
-                "channel_read",
                 "browser_attach",
                 "point_guard",
                 "input",
@@ -3164,9 +3031,6 @@
                 "conversation_set_effort",
                 "conversation_set_setting",
                 "conversation_action",
-                "channel_send",
-                "channel_edit",
-                "channel_react",
                 "browser"
               ],
               "projects": null,

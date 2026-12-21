@@ -1006,14 +1006,7 @@ export class AppState implements ProjectStateOwner {
     const stopProject = project.store.subscribe(() => {
       this.bumpRevision();
     });
-    // The sidebar's channel badge (Swift observes `project.channel.unreadCount`).
-    const stopChannel = project.channel.store.subscribe((state, previous) => {
-      if (state.unreadCount !== previous.unreadCount) this.bumpRevision();
-    });
-    this.projectUnsubscribers.set(project, () => {
-      stopProject();
-      stopChannel();
-    });
+    this.projectUnsubscribers.set(project, stopProject);
   }
 
   private unfollow(project: ProjectState): void {
@@ -1753,8 +1746,8 @@ export class AppState implements ProjectStateOwner {
 
   /**
    * Update `activeProjectRoot` and `activeSidebarSelection` for a sidebar selection. Workspace,
-   * worktree, channel and project selections resolve to their owning project; nav and null keep
-   * the last-known project.
+   * worktree and project selections resolve to their owning project; nav and null keep the
+   * last-known project.
    */
   updateActiveProject(selection: SidebarSelection | null): void {
     const next = updateActiveProject(

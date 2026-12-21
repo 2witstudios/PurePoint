@@ -8,13 +8,12 @@ import Observation
     var rootAgents: [AgentModel] = []
     var worktrees: [WorktreeModel] = []
     var worktreeMigrationMessage: String?
-    let channel = ChannelState(projectRoot: "/tmp/project")
     let host: any ProjectHost = LocalProjectHost.shared
     let git = GitService.shared
     var projectId: String { projectRoot }
     var isRemote: Bool { false }
 }
-enum SidebarSelection: Hashable { case channel(String); case worktree(String, projectId: String? = nil) }
+enum SidebarSelection: Hashable { case worktree(String, projectId: String? = nil) }
 struct GHUnavailableView: View { var body: some View { EmptyView() } }
 nonisolated enum PaneSplitNode { enum Axis { case vertical, horizontal } }
 @MainActor final class SyntaxHighlightManager {
