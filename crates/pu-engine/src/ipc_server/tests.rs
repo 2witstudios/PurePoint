@@ -949,53 +949,6 @@ async fn given_legacy_attachment_should_never_receive_size_or_resync_frames() {
     task.await.unwrap();
 }
 
-/// The agent's terminal with every write recorded, so a test checks what
-/// was typed rather than what the terminal later drew: a Windows console
-/// paints its first screen whenever it gets to it, long after a write.
-struct Recorder {
-    inner: crate::pty_manager::Pty,
-    writes: std::sync::Mutex<Vec<Vec<u8>>>,
-}
-
-impl Recorder {
-    fn typed(&self) -> Vec<u8> {
-        self.writes.lock().unwrap().concat()
-    }
-}
-
-impl crate::pty_manager::PtyHandle for Recorder {
-    fn write(&self, data: &[u8]) -> std::io::Result<()> {
-        self.writes.lock().unwrap().push(data.to_vec());
-        self.inner.write(data)
-    }
-    fn write_fenced(
-        &self,
-        data: &[u8],
-        fence: &crate::pty_manager::ChunkFence,
-    ) -> std::io::Result<()> {
-        self.writes.lock().unwrap().push(data.to_vec());
-        self.inner.write_fenced(data, fence)
-    }
-    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
-        self.inner.fence(run_id, control_epoch)
-    }
-    fn barrier(&self) -> bool {
-        self.inner.barrier()
-    }
-    fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
-        self.inner.resize(cols, rows)
-    }
-    fn size(&self) -> Option<(u16, u16)> {
-        self.inner.size()
-    }
-    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-        self.inner.reader()
-    }
-    fn pid(&self) -> u32 {
-        self.inner.pid()
-    }
-}
-
 /// A cancellable submit whose client hangs up types no further chunk and
 /// no Enter. Checked on the writes themselves: this test once read the
 /// agent's output instead, and on Windows CI the console's first paint
@@ -1003,18 +956,9 @@ impl crate::pty_manager::PtyHandle for Recorder {
 #[tokio::test]
 async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter() {
     let (engine, id, _tmp) = crate::test_helpers::init_and_spawn().await;
-    let mut recorder = None;
-    engine
-        .wrap_pty_for_test(&id, |inner| {
-            let tap = std::sync::Arc::new(Recorder {
-                inner,
-                writes: Default::default(),
-            });
-            recorder = Some(tap.clone());
-            tap
-        })
+    let tap = engine
+        .tap_pty_for_test(&id, crate::test_helpers::Tap::new)
         .await;
-    let recorder = recorder.unwrap();
     let engine = std::sync::Arc::new(engine);
     let (server, client) = pair().await;
     let (read, mut write) = server.into_conn();
@@ -1037,7 +981,15 @@ async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter
         )
         .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    // Hang up once typing has begun: a submit cancelled before its first
+    // chunk would pass without testing anything.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while tap.typed().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the submit began typing");
     drop(client_read);
     drop(client_write);
     assert!(
@@ -1048,10 +1000,11 @@ async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter
     );
     // One already-issued blocking OS write is accepted. No later chunks/Enter run.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let typed = recorder.typed();
+    let typed = tap.typed();
+    assert!(!typed.is_empty(), "the tap saw the first chunk");
     assert!(typed.len() < 20000, "typed all {} bytes", typed.len());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(recorder.typed(), typed, "typed on after the hang-up");
+    assert_eq!(tap.typed(), typed, "typed on after the hang-up");
     assert!(
         typed.iter().all(|&b| b == b'x'),
         "only chunks of the text, no Enter"

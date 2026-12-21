@@ -5,6 +5,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::engine_state::Limits;
+use crate::test_helpers::Tap;
 
 struct Agent {
     engine: Engine,
@@ -486,88 +487,6 @@ async fn given_a_spawn_prompt_should_deliver_it_as_a_durable_operation() {
     assert!(occurrences(&agent, "spawn-prompt-marker", 1).await >= 1);
 }
 
-/// A terminal in front of an agent's real one that records every write and
-/// can hold the `hold_at`-th write until released.
-struct Tap {
-    inner: crate::pty_manager::Pty,
-    writes: std::sync::Mutex<Vec<Vec<u8>>>,
-    delay: Duration,
-    hold_at: Option<usize>,
-    reached: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
-    release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-}
-
-impl Tap {
-    fn new(inner: crate::pty_manager::Pty) -> Self {
-        Self {
-            inner,
-            writes: Default::default(),
-            delay: Duration::ZERO,
-            hold_at: None,
-            reached: Default::default(),
-            release: Default::default(),
-        }
-    }
-
-    fn before_write(&self, data: &[u8]) {
-        let index = {
-            let mut writes = self.writes.lock().unwrap();
-            writes.push(data.to_vec());
-            writes.len()
-        };
-        if Some(index) == self.hold_at {
-            if let Some(reached) = self.reached.lock().unwrap().take() {
-                let _ = reached.send(());
-            }
-            if let Some(release) = self.release.lock().unwrap().take() {
-                let _ = release.recv();
-            }
-        }
-        std::thread::sleep(self.delay);
-    }
-}
-
-impl crate::pty_manager::PtyHandle for Tap {
-    fn write(&self, data: &[u8]) -> std::io::Result<()> {
-        self.before_write(data);
-        self.inner.write(data)
-    }
-    fn write_fenced(
-        &self,
-        data: &[u8],
-        fence: &crate::pty_manager::ChunkFence,
-    ) -> std::io::Result<()> {
-        self.before_write(data);
-        self.inner.write_fenced(data, fence)
-    }
-    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
-        self.inner.fence(run_id, control_epoch)
-    }
-    fn barrier(&self) -> bool {
-        self.inner.barrier()
-    }
-    fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
-        self.inner.resize(cols, rows)
-    }
-    fn size(&self) -> Option<(u16, u16)> {
-        self.inner.size()
-    }
-    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-        self.inner.reader()
-    }
-    fn pid(&self) -> u32 {
-        self.inner.pid()
-    }
-}
-
-async fn install(agent: &Agent, tap: impl FnOnce(crate::pty_manager::Pty) -> Tap) -> Arc<Tap> {
-    let mut sessions = agent.engine.sessions.lock().await;
-    let handle = sessions.get_mut(&agent.agent_id).unwrap();
-    let tap = Arc::new(tap(handle.pty()));
-    handle.set_pty(tap.clone());
-    tap
-}
-
 async fn delivery_results(agent: &Agent) -> Vec<(String, String)> {
     agent
         .engine
@@ -593,13 +512,15 @@ async fn given_takeover_mid_delivery_should_refuse_the_next_chunk_and_settle_par
     let agent = agent().await;
     let (reached, at_second) = std::sync::mpsc::sync_channel(1);
     let (release, released) = std::sync::mpsc::sync_channel(1);
-    let tap = install(&agent, |inner| Tap {
-        hold_at: Some(2),
-        reached: std::sync::Mutex::new(Some(reached)),
-        release: std::sync::Mutex::new(Some(released)),
-        ..Tap::new(inner)
-    })
-    .await;
+    let tap = agent
+        .engine
+        .tap_pty_for_test(&agent.agent_id, |inner| Tap {
+            hold_at: Some(2),
+            reached: std::sync::Mutex::new(Some(reached)),
+            release: std::sync::Mutex::new(Some(released)),
+            ..Tap::new(inner)
+        })
+        .await;
 
     // The text goes out first, then Enter: Enter is held until control moves.
     let engine = Arc::new(agent);
@@ -645,11 +566,13 @@ async fn given_takeover_mid_delivery_should_refuse_the_next_chunk_and_settle_par
 #[tokio::test(flavor = "multi_thread")]
 async fn given_two_concurrent_deliveries_should_never_interleave_their_writes() {
     let agent = agent().await;
-    let tap = install(&agent, |inner| Tap {
-        delay: Duration::from_millis(5),
-        ..Tap::new(inner)
-    })
-    .await;
+    let tap = agent
+        .engine
+        .tap_pty_for_test(&agent.agent_id, |inner| Tap {
+            delay: Duration::from_millis(5),
+            ..Tap::new(inner)
+        })
+        .await;
     let first = "a".repeat(600);
     let second = "b".repeat(600);
     let (one, two) = tokio::join!(
@@ -777,7 +700,10 @@ async fn given_an_unrecordable_delivery_should_refuse_a_peer_and_let_local_throu
 #[tokio::test(flavor = "multi_thread")]
 async fn given_a_partial_sequenced_input_should_ack_its_retry_as_partial_without_retyping() {
     let agent = agent().await;
-    let tap = install(&agent, Tap::new).await;
+    let tap = agent
+        .engine
+        .tap_pty_for_test(&agent.agent_id, Tap::new)
+        .await;
     let state = agent.engine.engine_state().unwrap().clone();
     let writer = agent
         .engine
@@ -819,7 +745,7 @@ async fn given_a_partial_sequenced_input_should_ack_its_retry_as_partial_without
     let mut expected = b"pmark".to_vec();
     expected.extend(line("-tail"));
     assert_eq!(
-        String::from_utf8_lossy(&tap.writes.lock().unwrap().concat()),
+        String::from_utf8_lossy(&tap.typed()),
         String::from_utf8_lossy(&expected),
         "the cut-off part once, then the next seq; never re-typed"
     );

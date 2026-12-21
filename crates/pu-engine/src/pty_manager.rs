@@ -151,17 +151,14 @@ struct PtyPair {
 /// sees EOF and whatever waits on it hangs; it also inherits the master for
 /// its whole life. Opening each fd with `O_CLOEXEC` leaves no such window.
 /// The agent itself still gets the slave as fds 0–2: `dup2` clears the flag.
+///
+/// On Linux the slave is opened from the master with `TIOCGPTPEER`, as
+/// glibc's `openpty` does: by path, `/dev/pts/N` can name another devpts
+/// instance (or nothing) in a container whose `/dev/ptmx` and `/dev/pts` are
+/// separate mounts. A kernel without it (before 4.13) opens it by path.
 #[cfg(unix)]
 fn open_pty() -> std::io::Result<PtyPair> {
     use std::os::fd::FromRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    unsafe extern "C" {
-        // glibc, musl and macOS (10.13.4+) all export it; the libc crate
-        // declares it only for Linux.
-        fn ptsname_r(fd: libc::c_int, buf: *mut libc::c_char, len: libc::size_t) -> libc::c_int;
-    }
 
     let raw = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
     if raw < 0 {
@@ -172,28 +169,56 @@ fn open_pty() -> std::io::Result<PtyPair> {
     if unsafe { libc::grantpt(raw) } != 0 || unsafe { libc::unlockpt(raw) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
+    #[cfg(target_os = "linux")]
+    {
+        let peer = unsafe {
+            libc::ioctl(
+                raw,
+                libc::TIOCGPTPEER,
+                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+            )
+        };
+        if peer >= 0 {
+            // SAFETY: the ioctl returned a new fd that nothing else owns.
+            let slave = unsafe { OwnedFd::from_raw_fd(peer) };
+            return Ok(PtyPair { master, slave });
+        }
+    }
+    let slave = open_slave_by_name(raw)?;
+    Ok(PtyPair { master, slave })
+}
+
+/// Opens the slave of `master` by its `/dev/pts` path, close-on-exec (std
+/// opens every file with `O_CLOEXEC`).
+#[cfg(unix)]
+fn open_slave_by_name(master: libc::c_int) -> std::io::Result<OwnedFd> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    unsafe extern "C" {
+        // glibc, musl and macOS (10.13.4+) all export it; the libc crate
+        // declares it only for Linux.
+        fn ptsname_r(fd: libc::c_int, buf: *mut libc::c_char, len: libc::size_t) -> libc::c_int;
+    }
+
     let mut name = [0 as libc::c_char; 128];
-    let failed = unsafe { ptsname_r(raw, name.as_mut_ptr(), name.len()) };
+    let failed = unsafe { ptsname_r(master, name.as_mut_ptr(), name.len()) };
     if failed != 0 {
-        // glibc returns the error; macOS and musl set errno.
+        // glibc and musl return the error; macOS returns -1 and sets errno.
         return Err(if failed > 0 {
             std::io::Error::from_raw_os_error(failed)
         } else {
             std::io::Error::last_os_error()
         });
     }
-    // SAFETY: ptsname_r wrote a NUL-terminated name into `name`. std opens
-    // every file with O_CLOEXEC.
+    // SAFETY: ptsname_r wrote a NUL-terminated name into `name`.
     let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
     let slave = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOCTTY)
         .open(std::ffi::OsStr::from_bytes(name.to_bytes()))?;
-    Ok(PtyPair {
-        master,
-        slave: slave.into(),
-    })
+    Ok(slave.into())
 }
 
 /// Drain `reader` into `buffer` until EOF or a read error (EINTR is retried).
@@ -1033,13 +1058,21 @@ mod tests {
     use std::time::Duration;
 
     /// A child another thread starts while an agent's terminal is being set
-    /// up must not inherit it: once the agent side is closed, the terminal
-    /// reports hang-up at once, so the output pump ends instead of reading
-    /// forever (a 35-minute full-suite hang on macOS in
+    /// up must not inherit it: both ends are close-on-exec (the master's flag
+    /// depends on the platform's `posix_openpt`), and once the agent side is
+    /// closed, the terminal reports hang-up at once, so the output pump ends
+    /// instead of reading forever (a 35-minute full-suite hang on macOS in
     /// `given_no_engine_state_should_spawn_as_before_without_run_fields`).
     #[test]
     fn given_a_child_started_while_a_terminal_opens_should_not_keep_it_open() {
         let pty = open_pty().unwrap();
+        for (end, fd) in [("master", &pty.master), ("slave", &pty.slave)] {
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert!(
+                flags >= 0 && flags & libc::FD_CLOEXEC != 0,
+                "the {end} is not close-on-exec"
+            );
+        }
         // The other thread's child lands between the open and the drop.
         let mut bystander = std::process::Command::new("/bin/sleep")
             .arg("30")
