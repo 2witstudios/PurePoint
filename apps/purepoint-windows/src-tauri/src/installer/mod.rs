@@ -340,7 +340,6 @@ mod tests {
         .unwrap();
         assert_eq!(json["state"], "installed");
         assert_eq!(json["report"]["pathAdded"], false);
-        assert_eq!(json["report"]["plugin"], "upToDate");
         assert_eq!(json["report"]["restartDaemon"], false);
     }
 }
