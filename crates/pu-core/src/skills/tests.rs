@@ -476,6 +476,26 @@ fn given_a_folder_of_skills_should_import_the_new_ones_and_skip_taken_names() {
 }
 
 #[test]
+fn given_an_import_where_one_skill_fails_should_bring_in_the_rest_and_name_it() {
+    let f = Fixture::new();
+    sync_global(&f.home).unwrap();
+    let elsewhere = f.root.join("elsewhere");
+    skill(&elsewhere.join("deploy"), "deploy", "Deploy", 5);
+    skill(&elsewhere.join("lint"), "lint", "Lint", 5);
+    // Not UTF-8: it copies, but its frontmatter cannot be read.
+    std::fs::create_dir_all(elsewhere.join("broken")).unwrap();
+    std::fs::write(elsewhere.join("broken/SKILL.md"), [0xff, 0xfe, 0x00]).unwrap();
+
+    let report = import(&f.home, &elsewhere, None).unwrap();
+    assert_eq!(report.imported, ["deploy", "lint"]);
+    assert_eq!(report.failed, ["broken"]);
+    assert!(f.home.agents.join("broken").symlink_metadata().is_err());
+    // What landed is linked for Claude.
+    assert!(f.home.claude.join("deploy/SKILL.md").is_file());
+    assert!(f.home.claude.join("lint/SKILL.md").is_file());
+}
+
+#[test]
 fn given_frontmatter_should_read_folded_descriptions_and_rename() {
     let content = "---\nname: pu\ndescription: >\n  Use when the user\n  asks.\n---\n\n# Body\n";
     let parsed = frontmatter(content);

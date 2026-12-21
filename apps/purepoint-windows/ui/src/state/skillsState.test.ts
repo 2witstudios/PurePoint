@@ -5,6 +5,7 @@ import type { Request, Response, SkillConflict, SkillInfo } from '../protocol';
 import type { DaemonRequester } from '../services/daemonConnection';
 import {
   duplicateSkillName,
+  showsFirstRunOf,
   skillGroups,
   skillImportNotice,
   skillReach,
@@ -69,6 +70,7 @@ describe('SkillsStateTests (Swift)', () => {
     expect(skillImportNotice(['a', 'b'], ['c'])).toBe(
       'Brought in 2 skills: a, b. Skipped c: the name is taken or not a skill name.',
     );
+    expect(skillImportNotice(['a'], [], ['d'])).toBe('Brought in 1 skill: a. Could not copy d.');
   });
 
   it('says who gets a skill', () => {
@@ -121,6 +123,7 @@ function fakeDaemon(): { client: DaemonRequester; sent: Request[] } {
             type: 'skill_import_result',
             imported: ['deploy'],
             skipped: ['review'],
+            failed: ['broken'],
           });
         default:
           return Promise.resolve({ type: 'ok' });
@@ -169,8 +172,44 @@ describe('SkillsState', () => {
       path: 'C:\\Users\\me\\.claude\\skills',
     });
     expect(state.notice).toBe(
-      'Brought in 1 skill: deploy. Skipped review: the name is taken or not a skill name.',
+      'Brought in 1 skill: deploy. Skipped review: the name is taken or not a skill name. Could not copy broken.',
     );
+  });
+
+  it("shows the first-run card only after a load that found none of the person's", async () => {
+    const empty: DaemonRequester = {
+      send: () => Promise.resolve({ type: 'skill_list', skills: [PU], conflicts: [] }),
+    };
+    const state = new SkillsState(empty);
+    // Before the first load: unknown, so no card.
+    expect(showsFirstRunOf(state.store.getState())).toBe(false);
+    await state.load([]);
+    expect(showsFirstRunOf(state.store.getState())).toBe(true);
+
+    // A load that fails: the person's skills may just be unreachable.
+    const down = new SkillsState({ send: () => Promise.reject(new Error('daemon down')) });
+    await down.load([]);
+    expect(down.store.getState().hasLoaded).toBe(true);
+    expect(down.store.getState().loadFailed).toBe(true);
+    expect(down.error).toBe('Could not load skills: daemon down');
+    expect(showsFirstRunOf(down.store.getState())).toBe(false);
+
+    // The person has skills of their own: no card.
+    const { client } = fakeDaemon();
+    const full = new SkillsState(client);
+    await full.load([]);
+    expect(showsFirstRunOf(full.store.getState())).toBe(false);
+  });
+
+  it("sends the copy to keep when a conflict is settled, PurePoint's included", async () => {
+    const { client, sent } = fakeDaemon();
+    const state = new SkillsState(client);
+    await state.resolve(CONFLICT, 'purepoint', []);
+    expect(sent.find((r) => r.type === 'skill_resolve_conflict')).toEqual({
+      type: 'skill_resolve_conflict',
+      id: 'orchestrate',
+      keep: 'purepoint',
+    });
   });
 
   it('drops a deleted skill and its editor session', async () => {

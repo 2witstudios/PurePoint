@@ -54,13 +54,15 @@ struct SkillsStateTests {
         #expect(skill.name == "review")
 
         let imported = DaemonClient.parse(
-            #"{"type":"skill_import_result","imported":["deploy"],"skipped":["review"]}"#.data(using: .utf8)!)
-        guard case .skillImportResult(let names, let skipped) = imported else {
+            #"{"type":"skill_import_result","imported":["deploy"],"skipped":["review"],"failed":["broken"]}"#
+                .data(using: .utf8)!)
+        guard case .skillImportResult(let names, let skipped, let failed) = imported else {
             Issue.record("expected skillImportResult, got \(imported)")
             return
         }
         #expect(names == ["deploy"])
         #expect(skipped == ["review"])
+        #expect(failed == ["broken"])
     }
 
     @Test func testGroupsPurePointThenYoursThenProjectsByName() throws {
@@ -87,6 +89,100 @@ struct SkillsStateTests {
         #expect(
             SkillsState.importNotice(imported: ["a", "b"], skipped: ["c"])
                 == "Brought in 2 skills: a, b. Skipped c: the name is taken or not a skill name.")
+        #expect(
+            SkillsState.importNotice(imported: ["a"], skipped: [], failed: ["d"])
+                == "Brought in 1 skill: a. Could not copy d.")
+    }
+
+    @Test func testKeepingACopyNamesTheCopiesItDeletes() throws {
+        let (_, conflicts) = try parsedList()
+        let review = conflicts[1]
+        #expect(SkillsState.copiesDeleted(keeping: "claude", in: review).map(\.source) == ["current"])
+        #expect(
+            SkillsState.keepConfirmation(keeping: "current", in: review)
+                == "This deletes from claude's skills folder (/p/alpha/.claude/skills/review). It cannot be undone.")
+        // Keeping PurePoint's built-in deletes the person's own skill of that name.
+        let builtin = conflicts[0]
+        #expect(SkillsState.copiesDeleted(keeping: "purepoint", in: builtin).map(\.source) == ["current"])
+        #expect(SkillsState.copyTitle("current", in: builtin) == "Your skill")
+        // Keeping theirs deletes nothing: no confirmation is needed.
+        #expect(SkillsState.copiesDeleted(keeping: "current", in: builtin).isEmpty)
+    }
+
+    @Test func testAFolderThatBecomesTheBuiltInOpensAFreshReadOnlySession() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.user = [Self.skillJSON("pu", scope: "user", readOnly: false)]
+        daemon.conflicts = [
+            #"{"id":"pu","name":"pu","current":{"source":"current","path":"/h/.agents/skills/pu","description":"","modified_ms":2},"parked":[],"builtin":true}"#
+        ]
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: [])
+        let mine = try #require(state.selectedSkill)
+        #expect(!mine.readOnly)
+        let editable = state.session(for: mine)
+        state.showingConflicts = true
+
+        await state.resolve(state.conflicts[0], keep: "purepoint", projectRoots: [])
+        #expect(daemon.requests.contains(#"skill_resolve_conflict:pu:purepoint"#))
+        // Same folder, still selected, now PurePoint's: a new session, so a new read-only editor.
+        let builtin = try #require(state.selectedSkill)
+        #expect(builtin.id == mine.id)
+        #expect(builtin.readOnly)
+        #expect(SkillsState.sessionKey(builtin) != SkillsState.sessionKey(mine))
+        #expect(state.session(for: builtin) !== editable)
+        // No conflicts left: the prompt closes itself.
+        #expect(!state.showingConflicts)
+    }
+
+    @Test func testDeletingTheSelectedSkillSelectsAnother() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.user = [
+            Self.skillJSON("aidd", scope: "user", readOnly: false),
+            Self.skillJSON("review", scope: "user", readOnly: false),
+        ]
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: [])
+        #expect(state.selectedSkill?.name == "aidd")
+        await state.delete(try #require(state.selectedSkill), projectRoots: [])
+        #expect(daemon.requests.contains("skill_delete:aidd"))
+        #expect(state.skills.map(\.name) == ["pu", "review"])
+        #expect(state.selectedSkill?.name == "review")
+    }
+
+    @Test func testFirstRunCardWaitsForALoadThatFindsNone() async {
+        let daemon = FakeSkillsDaemon()
+        let state = SkillsState(client: daemon.client)
+        // Before the first load: unknown, so no card.
+        #expect(!state.showsFirstRun)
+        await state.load(projectRoots: [])
+        #expect(state.showsFirstRun)
+
+        // Loading fails: the person's skills may just be unreachable.
+        let down = FakeSkillsDaemon()
+        down.failing = true
+        let unreachable = SkillsState(client: down.client)
+        await unreachable.load(projectRoots: [])
+        #expect(unreachable.hasLoaded)
+        #expect(unreachable.loadFailed)
+        #expect(unreachable.error == "Could not load skills: daemon down")
+        #expect(!unreachable.showsFirstRun)
+    }
+
+    @Test func testEditorFollowsAReadOnlyRootThatChanges() {
+        let editor = EditorState()
+        editor.currentFile = EditorTab(
+            id: "/h/.agents/skills/pu/SKILL.md", name: "SKILL.md", content: "edited", isDirty: true,
+            lastModified: nil, isBinary: false, language: .markdown)
+        #expect(editor.currentFile?.isReadOnly == false)
+        editor.readOnlyRoot = "/h/.agents/skills/pu"
+        #expect(editor.currentFile?.isReadOnly == true)
+        #expect(editor.readOnlyReason?.hasPrefix("Built in, read-only") == true)
+        editor.readOnlyRoot = nil
+        #expect(editor.currentFile?.isReadOnly == false)
+    }
+
+    private static func skillJSON(_ name: String, scope: String, readOnly: Bool) -> String {
+        #"{"name":"\#(name)","description":"","scope":"\#(scope)","dir":"/h/.agents/skills/\#(name)","path":"/h/.agents/skills/\#(name)/SKILL.md","read_only":\#(readOnly)}"#
     }
 
     @Test func testSkillRequestsEncodeTheWireNames() throws {
@@ -109,5 +205,102 @@ struct SkillsStateTests {
         #expect(imported["type"] as? String == "skill_import")
         #expect(imported["path"] as? String == "/h/.claude/skills")
     }
+}
+
+// MARK: - A daemon in memory
+
+/// The skills requests against an in-memory daemon: PurePoint's `pu` (unless the person's own
+/// skill holds the name), the person's skills and the conflicts waiting.
+private nonisolated final class FakeSkillsDaemon: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _user: [String] = []
+    private var _conflicts: [String] = []
+    private var _requests: [String] = []
+    private var _failing = false
+
+    var user: [String] {
+        get { lock.withLock { _user } }
+        set { lock.withLock { _user = newValue } }
+    }
+    var conflicts: [String] {
+        get { lock.withLock { _conflicts } }
+        set { lock.withLock { _conflicts = newValue } }
+    }
+    var failing: Bool {
+        get { lock.withLock { _failing } }
+        set { lock.withLock { _failing = newValue } }
+    }
+    /// `type`, then the name or id and the copy kept, joined by colons.
+    var requests: [String] { lock.withLock { _requests } }
+
+    var client: DaemonClient {
+        DaemonClient(socketPath: "/tmp/pu-skills-test.sock", transport: ScriptedTransport(daemon: self))
+    }
+
+    private static let builtinPu =
+        #"{"name":"pu","description":"","scope":"builtin","dir":"/h/.agents/skills/pu","path":"/h/.agents/skills/pu/SKILL.md","read_only":true}"#
+
+    func reply(to request: [String: Any]) -> String {
+        lock.withLock {
+            let type = request["type"] as? String ?? ""
+            let name = (request["name"] as? String) ?? (request["id"] as? String) ?? ""
+            _requests.append([type, name, request["keep"] as? String].compactMap { $0 }.joined(separator: ":"))
+            switch type {
+            case "skills_list":
+                if _failing { return #"{"type":"error","code":"DOWN","message":"daemon down"}"# }
+                let ownsPu = _user.contains { $0.contains(#""name":"pu""#) }
+                let skills = (ownsPu ? [] : [Self.builtinPu]) + _user
+                return #"{"type":"skill_list","skills":["# + skills.joined(separator: ",") + #"],"conflicts":["#
+                    + _conflicts.joined(separator: ",") + "]}"
+            case "skill_delete":
+                _user.removeAll { $0.contains(#""name":"\#(name)""#) }
+                return #"{"type":"ok"}"#
+            case "skill_resolve_conflict":
+                _conflicts.removeAll { $0.contains(#""id":"\#(name)""#) }
+                if request["keep"] as? String == "purepoint" {
+                    _user.removeAll { $0.contains(#""name":"\#(name)""#) }
+                }
+                return #"{"type":"ok"}"#
+            default:
+                return #"{"type":"ok"}"#
+            }
+        }
+    }
+}
+
+/// Each stream answers the one request written to it.
+private nonisolated struct ScriptedTransport: DaemonTransport {
+    let daemon: FakeSkillsDaemon
+
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        ScriptedStream(daemon: daemon)
+    }
+}
+
+private nonisolated final class ScriptedStream: DaemonByteStream, @unchecked Sendable {
+    private let daemon: FakeSkillsDaemon
+    private let lock = NSLock()
+    private var pending = Data()
+
+    init(daemon: FakeSkillsDaemon) { self.daemon = daemon }
+
+    func send(_ data: Data) async throws {
+        let line = data.split(separator: 0x0A).first.map { Data($0) } ?? data
+        let request = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] ?? [:]
+        let answer = Data(daemon.reply(to: request).utf8) + [0x0A]
+        lock.withLock { pending.append(answer) }
+    }
+
+    func receive() async throws -> Data {
+        let chunk = lock.withLock {
+            let chunk = pending
+            pending = Data()
+            return chunk
+        }
+        if chunk.isEmpty { throw DaemonClientError.eof }
+        return chunk
+    }
+
+    func close() {}
 }
 #endif

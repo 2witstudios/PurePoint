@@ -73,17 +73,27 @@ struct SkillsTabView: View {
             if let notice = state.notice {
                 banner(notice, tint: .secondary) { state.notice = nil }
             }
-            if let error = state.error {
+            // A sheet shows its own error; the banner behind it would repeat it.
+            if let error = state.error, !state.showingCreate, state.duplicating == nil,
+                !state.showingConflicts
+            {
                 banner(error, tint: .red) { state.error = nil }
             }
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(state.groups) { group in
+                    if !state.hasLoaded {
+                        Text("Loading...")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                    }
+                    ForEach(state.hasLoaded ? state.groups : []) { group in
                         groupHeader(group)
-                        if group.kind == .user && !state.hasOwnSkills {
+                        if group.kind == .user && state.showsFirstRun {
                             emptyState
-                        } else if group.skills.isEmpty {
+                        } else if group.skills.isEmpty && !state.loadFailed {
                             Text("None yet")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
@@ -233,7 +243,8 @@ struct SkillsTabView: View {
                     onFocus: {},
                     onPathChange: { _ in }
                 )
-                .id(skill.dir)
+                // A folder that becomes PurePoint's built-in opens afresh, read-only.
+                .id(SkillsState.sessionKey(skill))
             }
         } else {
             Text(state.hasLoaded ? "Select a skill" : "Loading...")
@@ -415,6 +426,13 @@ private struct SkillConflictsSheet: View {
     let projectRoots: [String]
 
     @Environment(\.dismiss) private var dismiss
+    /// The choice waiting for its confirmation: keeping one copy deletes the others.
+    @State private var confirming: PendingKeep?
+
+    private struct PendingKeep {
+        let conflict: SkillConflict
+        let source: String
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -456,6 +474,31 @@ private struct SkillConflictsSheet: View {
             .padding(.vertical, 12)
         }
         .frame(width: 560, height: 520)
+        .alert(
+            "Keep \(confirming.map { SkillsState.copyTitle($0.source, in: $0.conflict).lowercased() } ?? "this copy")?",
+            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+            presenting: confirming
+        ) { pending in
+            Button(
+                SkillsState.copiesDeleted(keeping: pending.source, in: pending.conflict).count == 1
+                    ? "Delete the Other Copy" : "Delete the Other Copies",
+                role: .destructive
+            ) {
+                Task { await state.resolve(pending.conflict, keep: pending.source, projectRoots: projectRoots) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { pending in
+            Text(SkillsState.keepConfirmation(keeping: pending.source, in: pending.conflict))
+        }
+    }
+
+    /// Keep `source`, once the person confirms the copies that go; nothing to delete, at once.
+    private func keep(_ source: String, of conflict: SkillConflict) {
+        if SkillsState.copiesDeleted(keeping: source, in: conflict).isEmpty {
+            Task { await state.resolve(conflict, keep: source, projectRoots: projectRoots) }
+        } else {
+            confirming = PendingKeep(conflict: conflict, source: source)
+        }
     }
 
     private func card(_ conflict: SkillConflict) -> some View {
@@ -476,13 +519,13 @@ private struct SkillConflictsSheet: View {
             }
             ForEach([conflict.current] + conflict.parked, id: \.source) { copy in
                 option(
-                    title: conflict.builtin && copy.source == "current" ? "Your skill" : SkillsState.sourceTitle(copy.source),
+                    title: SkillsState.copyTitle(copy.source, in: conflict),
                     description: copy.description,
                     path: copy.foundAt ?? copy.path,
                     showPath: copy.path,
                     modifiedMs: copy.modifiedMs
                 ) {
-                    Task { await state.resolve(conflict, keep: copy.source, projectRoots: projectRoots) }
+                    keep(copy.source, of: conflict)
                 }
             }
             if conflict.builtin {
@@ -491,7 +534,7 @@ private struct SkillConflictsSheet: View {
                     description: "Installed and updated with the app; read-only.",
                     path: nil, showPath: nil, modifiedMs: nil
                 ) {
-                    Task { await state.resolve(conflict, keep: "purepoint", projectRoots: projectRoots) }
+                    keep("purepoint", of: conflict)
                 }
             }
         }

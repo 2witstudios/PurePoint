@@ -104,9 +104,21 @@ export class EditorState {
       : 'Read-only: files over 750 KB cannot be saved on a remote machine.';
   }
 
-  /** Files under `root` open read-only (a PurePoint built-in skill). Set before opening. */
+  /**
+   * Files under `root` open read-only (a PurePoint built-in skill). Set before opening; a change
+   * applies to the open file at once (its folder can become a built-in when a conflict is settled
+   * in the built-in's favour), and a file that becomes read-only is read again unless it has
+   * unsaved edits.
+   */
   setReadOnlyRoot(root: string | null): void {
+    if (root === this.readOnlyRoot) return;
     this.readOnlyRoot = root;
+    const file = this.s.currentFile;
+    if (file === null) return;
+    const isReadOnly = this.isReadOnly(file.id, file.content, this.hostValue);
+    if (isReadOnly === file.isReadOnly) return;
+    this.patchFile({ isReadOnly });
+    if (isReadOnly && !file.isDirty) void this.reloadFile();
   }
 
   private isUnderReadOnlyRoot(path: string): boolean {

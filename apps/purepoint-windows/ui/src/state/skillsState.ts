@@ -28,6 +28,8 @@ export interface SkillsStateFields {
   /** A skill is known by its folder: a name repeats across projects. */
   readonly selectedSkillId: string | null;
   readonly hasLoaded: boolean;
+  /** The last load failed: what the person has is unknown, so no first-run card. */
+  readonly loadFailed: boolean;
   readonly error: string | null;
   /** What the last import brought in, shown until dismissed. */
   readonly notice: string | null;
@@ -42,6 +44,7 @@ const INITIAL: SkillsStateFields = {
   conflicts: [],
   selectedSkillId: null,
   hasLoaded: false,
+  loadFailed: false,
   error: null,
   notice: null,
   showingCreate: false,
@@ -52,9 +55,16 @@ const INITIAL: SkillsStateFields = {
 export const selectedSkillOf = (s: SkillsStateFields): SkillInfo | null =>
   s.skills.find((skill) => skill.dir === s.selectedSkillId) ?? null;
 
-/** Whether the person has any skill of their own (the empty state shows until they do). */
+/** Whether the person has any skill of their own. */
 export const hasOwnSkillsOf = (s: SkillsStateFields): boolean =>
   s.skills.some((skill) => skill.scope !== 'builtin');
+
+/**
+ * The first-run card shows only once a load has listed the person's skills and found none: not
+ * before the first load, and not when loading failed (their skills may just be unreachable).
+ */
+export const showsFirstRunOf = (s: SkillsStateFields): boolean =>
+  s.hasLoaded && !s.loadFailed && !hasOwnSkillsOf(s);
 
 const byName = (a: SkillInfo, b: SkillInfo): number =>
   a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
@@ -128,7 +138,11 @@ export function skillSourceTitle(source: string): string {
   }
 }
 
-export function skillImportNotice(imported: readonly string[], skipped: readonly string[]): string {
+export function skillImportNotice(
+  imported: readonly string[],
+  skipped: readonly string[],
+  failed: readonly string[] = [],
+): string {
   const parts: string[] = [];
   if (imported.length === 0) parts.push('No new skills to bring in.');
   else {
@@ -137,6 +151,9 @@ export function skillImportNotice(imported: readonly string[], skipped: readonly
   }
   if (skipped.length > 0) {
     parts.push(`Skipped ${skipped.join(', ')}: the name is taken or not a skill name.`);
+  }
+  if (failed.length > 0) {
+    parts.push(`Could not copy ${failed.join(', ')}.`);
   }
   return parts.join(' ');
 }
@@ -252,9 +269,10 @@ export class SkillsState {
       }
       if (generation !== this.loadGeneration) return;
       this.apply(skills, conflicts);
+      this.set({ loadFailed: false });
     } catch (error) {
       if (generation !== this.loadGeneration) return;
-      this.set({ error: `Could not load skills: ${describeError(error)}` });
+      this.set({ error: `Could not load skills: ${describeError(error)}`, loadFailed: true });
     }
     this.set({ hasLoaded: true });
   }
@@ -367,7 +385,9 @@ export class SkillsState {
           succeeded = true;
           break;
         case 'skill_import_result':
-          this.set({ notice: skillImportNotice(response.imported, response.skipped) });
+          this.set({
+            notice: skillImportNotice(response.imported, response.skipped, response.failed),
+          });
           succeeded = true;
           break;
         case 'ok':

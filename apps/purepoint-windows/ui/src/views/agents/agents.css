@@ -893,3 +893,18 @@
   font-size: 10.5px;
   color: var(--secondary-text);
 }
+
+.skills-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 7px;
+  border: 1px solid var(--hub-destructive);
+}
+
+.skills-confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

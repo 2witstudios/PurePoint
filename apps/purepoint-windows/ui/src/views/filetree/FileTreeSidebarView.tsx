@@ -11,12 +11,15 @@ export interface FileTreeSidebarViewProps {
   fileTreeState: FileTreeState;
   onHide: () => void;
   onFileSelected: (path: string, name: string) => void;
+  /** Offer no Rename… or Delete… (a PurePoint built-in skill). */
+  readOnly?: boolean;
 }
 
 export function FileTreeSidebarView({
   fileTreeState,
   onHide,
   onFileSelected,
+  readOnly = false,
 }: FileTreeSidebarViewProps) {
   const searchQuery = useStore(fileTreeState.store, (s) => s.searchQuery);
   return (
@@ -44,7 +47,11 @@ export function FileTreeSidebarView({
         }}
       />
       <div className="file-tree-divider" />
-      <FileTreeOutlineView fileTreeState={fileTreeState} onFileSelected={onFileSelected} />
+      <FileTreeOutlineView
+        fileTreeState={fileTreeState}
+        onFileSelected={onFileSelected}
+        readOnly={readOnly}
+      />
     </div>
   );
 }

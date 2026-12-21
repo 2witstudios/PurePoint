@@ -462,6 +462,9 @@ pub struct ImportReport {
     pub imported: Vec<String>,
     /// The skills left out: their name is taken, or is not a valid skill name.
     pub skipped: Vec<String>,
+    /// The skills that could not be copied (unreadable, say), with nothing
+    /// of theirs left behind.
+    pub failed: Vec<String>,
 }
 
 /// Copy skills from elsewhere on this machine into the person's folder or the
@@ -511,23 +514,35 @@ pub fn import(
             continue;
         }
         let dir = skill_dir(home, &name, project_root);
-        std::fs::create_dir_all(dir.parent().expect("skills folder"))?;
-        if let Err(error) = tree::copy_tree(&from, &dir) {
-            let _ = crate::fs_retry::remove_dir_all(&dir);
-            return Err(error);
+        // One skill that cannot be copied leaves nothing behind and does not
+        // stop the rest.
+        match copy_skill(&from, &dir, &name) {
+            Ok(()) => report.imported.push(name),
+            Err(error) => {
+                tracing::warn!(%name, %error, "skill import failed");
+                if dir.symlink_metadata().is_ok() {
+                    let _ = crate::fs_retry::remove_dir_all(&dir);
+                }
+                report.failed.push(name);
+            }
         }
-        // Every harness knows a skill by its folder's name; its frontmatter must agree.
-        let skill_md = dir.join("SKILL.md");
-        let content = std::fs::read_to_string(&skill_md)?;
-        if frontmatter(&content).name.as_deref() != Some(name.as_str()) {
-            std::fs::write(&skill_md, with_name(&content, &name))?;
-        }
-        report.imported.push(name);
     }
     if !report.imported.is_empty() {
         relink(home, project_root)?;
     }
     Ok(report)
+}
+
+fn copy_skill(from: &Path, dir: &Path, name: &str) -> io::Result<()> {
+    std::fs::create_dir_all(dir.parent().expect("skills folder"))?;
+    tree::copy_tree(from, dir)?;
+    // Every harness knows a skill by its folder's name; its frontmatter must agree.
+    let skill_md = dir.join("SKILL.md");
+    let content = std::fs::read_to_string(&skill_md)?;
+    if frontmatter(&content).name.as_deref() != Some(name) {
+        std::fs::write(&skill_md, with_name(&content, name))?;
+    }
+    Ok(())
 }
 
 /// Delete the person's or a project's skill, and its Claude link. A skill that

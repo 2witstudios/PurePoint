@@ -1057,7 +1057,7 @@ export const responseOutputs: Response[] = [
       },
     ],
   },
-  { type: 'skill_import_result', imported: ['deploy'], skipped: ['review'] },
+  { type: 'skill_import_result', imported: ['deploy'], skipped: ['review'], failed: [] },
   {
     type: 'skill_detail',
     skill: {

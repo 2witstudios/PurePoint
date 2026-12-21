@@ -28,6 +28,8 @@ import { fileTreeRows } from './fileTreeRows';
 export interface FileTreeOutlineViewProps {
   fileTreeState: FileTreeState;
   onFileSelected: (path: string, name: string) => void;
+  /** Offer no Rename… or Delete… (a PurePoint built-in skill). */
+  readOnly?: boolean;
 }
 
 function copy(text: string): void {
@@ -40,7 +42,11 @@ type Pending =
   | { readonly kind: 'blocked'; readonly node: FileNode }
   | { readonly kind: 'error'; readonly title: string; readonly message: string };
 
-export function FileTreeOutlineView({ fileTreeState, onFileSelected }: FileTreeOutlineViewProps) {
+export function FileTreeOutlineView({
+  fileTreeState,
+  onFileSelected,
+  readOnly = false,
+}: FileTreeOutlineViewProps) {
   const rootNodes = useStore(fileTreeState.store, (s) => s.rootNodes);
   const expandedPaths = useStore(fileTreeState.store, (s) => s.expandedPaths);
   const searchQuery = useStore(fileTreeState.store, (s) => s.searchQuery);
@@ -86,6 +92,7 @@ export function FileTreeOutlineView({ fileTreeState, onFileSelected }: FileTreeO
         isLocal={host.isLocal}
         hostIdentity={host.identity}
         canRename={host.rename !== null}
+        readOnly={readOnly}
         actions={actions}
         onSelect={(path) => {
           fileTreeState.select(path);

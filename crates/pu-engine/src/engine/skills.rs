@@ -263,6 +263,7 @@ impl Engine {
                         Ok(report) => Response::SkillImportResult {
                             imported: report.imported,
                             skipped: report.skipped,
+                            failed: report.failed,
                         },
                         Err(error) => io_error(&error),
                     }

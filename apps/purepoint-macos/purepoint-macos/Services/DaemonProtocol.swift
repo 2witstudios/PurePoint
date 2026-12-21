@@ -864,7 +864,7 @@ nonisolated enum DaemonResponse: Decodable {
     case agentDefList(agentDefs: [AgentDefInfo])
     case skillList(skills: [SkillInfo], conflicts: [SkillConflict])
     case skillDetail(skill: SkillInfo)
-    case skillImportResult(imported: [String], skipped: [String])
+    case skillImportResult(imported: [String], skipped: [String], failed: [String])
     case swarmDefList(swarmDefs: [SwarmDefInfo])
     case runSwarmResult(spawnedAgents: [String])
     case triggerList(triggers: [TriggerInfoPayload])
@@ -1023,7 +1023,7 @@ nonisolated enum DaemonResponse: Decodable {
             self = .skillDetail(skill: p.skill)
         case "skill_import_result":
             let p = try SkillImportResultPayload(from: decoder)
-            self = .skillImportResult(imported: p.imported, skipped: p.skipped)
+            self = .skillImportResult(imported: p.imported, skipped: p.skipped, failed: p.failed)
         case "swarm_def_list":
             let p = try SwarmDefListPayload(from: decoder)
             self = .swarmDefList(swarmDefs: p.swarmDefs)
@@ -1367,6 +1367,7 @@ private nonisolated struct SkillDetailPayload: Decodable {
 private nonisolated struct SkillImportResultPayload: Decodable {
     let imported: [String]
     let skipped: [String]
+    let failed: [String]
 }
 
 private nonisolated struct AgentDefListPayload: Decodable {

@@ -51,6 +51,7 @@ struct FilePaneView: View {
             if editor.currentFile == nil { openInitial() }
         }
         .onChange(of: initialPath) { _, _ in openInitial() }
+        .onChange(of: readOnlyRoot) { _, root in editor.readOnlyRoot = root }
         .onChange(of: editor.currentFile?.id) { _, path in
             if let path, path != initialPath { onPathChange(path) }
         }

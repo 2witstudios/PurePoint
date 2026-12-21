@@ -296,7 +296,12 @@ export type Response =
     }
   | { type: 'skill_list'; skills: Array<SkillInfo>; conflicts: Array<SkillConflict> }
   | { type: 'skill_detail'; skill: SkillInfo; content: string; files: Array<string> }
-  | { type: 'skill_import_result'; imported: Array<string>; skipped: Array<string> }
+  | {
+      type: 'skill_import_result';
+      imported: Array<string>;
+      skipped: Array<string>;
+      failed: Array<string>;
+    }
   | { type: 'agent_def_list'; agent_defs: Array<AgentDefInfo> }
   | {
       type: 'agent_def_detail';

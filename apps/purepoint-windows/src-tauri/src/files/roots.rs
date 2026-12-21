@@ -16,6 +16,11 @@
 //! `worktrees.dir`), outside the root: a path in one of them is allowed when the home's
 //! marker names an allowed project that resolves its home to that folder, and the worktree
 //! folder is then the root for that path (so the home itself and its `.trash` never are).
+//!
+//! The Agents hub's Skills tab edits the person's skills: the skills folder (`~\.agents\skills`,
+//! set at startup) is a root, and so is each folder a skill in it links to, when that folder is
+//! a skill (it holds a `SKILL.md`), is not too broad and is not in a dot-folder of the profile.
+//! PurePoint's built-in skills in it are read-only: only an update of the app changes them.
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -47,6 +52,8 @@ pub struct AllowedRoots {
 struct Sets {
     daemon: Vec<PathBuf>,
     opened: Vec<PathBuf>,
+    /// The person's skills folder, canonical.
+    skills: Option<PathBuf>,
 }
 
 /// The app's roots, shared by the file commands, subscriptions and watchers.
@@ -169,6 +176,58 @@ fn root_form(root: &Path) -> Option<PathBuf> {
     (!too_broad(&canonical)).then_some(canonical)
 }
 
+/// `path` is in a dot-folder of the profile `home` (`.ssh`, `.aws`, …).
+fn in_hidden_home_dir(path: &Path, home: &Path) -> bool {
+    is_within(path, home)
+        && path
+            .components()
+            .nth(home.components().count())
+            .is_some_and(|name| name.as_os_str().to_string_lossy().starts_with('.'))
+}
+
+/// The skills folder and the folders its skills link to (a skill can be a link to the person's
+/// own checkout). A link target counts only when it is a skill, does not overlap the folder, is
+/// not too broad and is not in a dot-folder of the profile.
+fn skill_roots(skills: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut found = vec![skills.to_path_buf()];
+    let Ok(entries) = std::fs::read_dir(skills) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(target) = pu_core::canon::canonicalize(entry.path()) else {
+            continue;
+        };
+        if pu_core::skills::is_skill_dir(&target)
+            && !is_within(&target, skills)
+            && !is_within(skills, &target)
+            && !too_broad(&target)
+            && !home.is_some_and(|home| in_hidden_home_dir(&target, home))
+        {
+            found.push(target);
+        }
+    }
+    found
+}
+
+/// The built-in skill folder `path` is in: a folder of the skills folder PurePoint manages.
+fn builtin_skill_of(path: &Path, skills: &Path) -> Option<PathBuf> {
+    if !is_within(path, skills) {
+        return None;
+    }
+    let name = path.components().nth(skills.components().count())?;
+    let dir = skills.join(name);
+    pu_core::skills::builtin::is_managed(&dir).then_some(dir)
+}
+
+fn profile_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .and_then(|home| pu_core::canon::canonicalize(home).ok())
+}
+
 /// The worktree folder `path` is in, when it is a worktree of one of `roots`' projects: a
 /// direct child of that project's worktree home, not a hidden one such as `.trash`.
 fn worktree_of_allowed_project(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
@@ -208,6 +267,14 @@ impl AllowedRoots {
         true
     }
 
+    /// Allows the person's skills folder (startup): see the module comment.
+    pub fn set_skills_folder(&self, skills: impl AsRef<Path>) {
+        let skills = skills.as_ref();
+        let canonical = pu_core::canon::canonicalize(skills)
+            .unwrap_or_else(|_| pu_core::canon::normalize(skills));
+        self.sets().skills = (skills.is_absolute() && !too_broad(&canonical)).then_some(canonical);
+    }
+
     /// Replaces the daemon's registered projects (each `projects_changed` reply).
     pub fn set_daemon_projects<S: AsRef<Path>>(&self, roots: &[S]) {
         let roots: Vec<PathBuf> = roots.iter().filter_map(|r| root_form(r.as_ref())).collect();
@@ -220,8 +287,19 @@ impl AllowedRoots {
     }
 
     fn roots(&self) -> Vec<PathBuf> {
-        let sets = self.sets();
-        sets.daemon.iter().chain(&sets.opened).cloned().collect()
+        let (mut roots, skills) = {
+            let sets = self.sets();
+            let roots: Vec<PathBuf> = sets.daemon.iter().chain(&sets.opened).cloned().collect();
+            (roots, sets.skills.clone())
+        };
+        if let Some(skills) = skills {
+            roots.extend(skill_roots(&skills, profile_home().as_deref()));
+        }
+        roots
+    }
+
+    fn skills_folder(&self) -> Option<PathBuf> {
+        self.sets().skills.clone()
     }
 
     /// The resolved path to act on, or an error when `path` is outside every root (or, for a
@@ -257,6 +335,19 @@ impl AllowedRoots {
         };
         if access == Access::Read {
             return Ok(resolved);
+        }
+        if let Some(skills) = self.skills_folder()
+            && let Some(dir) = builtin_skill_of(&resolved, &skills)
+        {
+            let what = if same(&dir, &resolved) {
+                "it is one of PurePoint's built-in skills"
+            } else {
+                "it is in one of PurePoint's built-in skills"
+            };
+            return Err(denied(
+                path,
+                &format!("{what}, which only an update of the app changes."),
+            ));
         }
         if access == Access::Write {
             pu_core::private_fs::validate_workspace_layout_destination(path)
@@ -515,5 +606,79 @@ mod tests {
         // Reads resolve through it; the resolved path is a plain folder.
         assert!(f.roots.check(&link.join("a.txt"), Access::Read).is_ok());
         assert!(f.roots.check(&link, Access::Entry).is_err());
+    }
+
+    fn skill(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+    }
+
+    #[test]
+    fn given_the_skills_folder_should_allow_its_skills_and_keep_built_ins_read_only() {
+        let f = fixture();
+        let skills = f.outside.join("skills");
+        skill(&skills.join("mine"));
+        skill(&skills.join("pu"));
+        std::fs::write(
+            skills.join("pu").join(pu_core::skills::MANAGED_MARKER),
+            "digest",
+        )
+        .unwrap();
+        let mine = skills.join("mine").join("SKILL.md");
+        let builtin = skills.join("pu").join("SKILL.md");
+        // Not a root until the app says where the skills folder is.
+        assert!(f.roots.check(&mine, Access::Read).is_err());
+
+        f.roots.set_skills_folder(&skills);
+        assert!(f.roots.check(&mine, Access::Read).is_ok());
+        assert!(f.roots.check(&mine, Access::Write).is_ok());
+        assert!(f.roots.check(&skills.join("mine"), Access::Entry).is_ok());
+        assert!(f.roots.check(&builtin, Access::Read).is_ok());
+        for (path, access) in [
+            (builtin.clone(), Access::Write),
+            (builtin.clone(), Access::Entry),
+            (skills.join("pu").join("new.md"), Access::Create),
+            (skills.join("pu"), Access::Entry),
+        ] {
+            let error = f.roots.check(&path, access).unwrap_err();
+            assert!(
+                format!("{error:?}").contains("built-in"),
+                "{access:?} {error:?}"
+            );
+        }
+        // Only the skills folder: its sibling stays outside.
+        assert!(
+            f.roots
+                .check(&f.outside.join("secret.txt"), Access::Read)
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_skill_links_should_open_only_skill_folders_outside_dot_folders() {
+        let f = fixture();
+        let base = f.outside.clone();
+        let skills = base.join("skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        skill(&base.join("checkout"));
+        std::fs::create_dir_all(base.join("notes")).unwrap();
+        skill(&base.join(".ssh").join("keys"));
+        for (name, target) in [
+            ("linked", base.join("checkout")),
+            ("notes", base.join("notes")),
+            ("keys", base.join(".ssh").join("keys")),
+        ] {
+            std::os::unix::fs::symlink(&target, skills.join(name)).unwrap();
+        }
+        let roots = skill_roots(&skills, Some(&base));
+        assert!(roots.contains(&skills));
+        assert!(roots.contains(&base.join("checkout")));
+        assert!(!roots.contains(&base.join("notes")), "not a skill");
+        assert!(
+            !roots.contains(&base.join(".ssh").join("keys")),
+            "in a dot-folder"
+        );
+        assert_eq!(roots.len(), 2);
     }
 }

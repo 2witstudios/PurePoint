@@ -3,17 +3,17 @@
 // The Agents hub's Skills tab: every skill an agent gets, whatever its harness, grouped
 // PurePoint / Yours / each project, beside the selected skill open in the file editor.
 // PurePoint's built-ins open read-only; "Duplicate to edit" makes the person's own copy.
-// Difference from Swift: a conflicting copy has no Show button (the Mac reveals it in Finder).
 import { useState } from 'react';
 import { useStore } from 'zustand';
 import type { SkillConflict, SkillCopy, SkillInfo } from '../../protocol';
 import { projectNameOf } from '../../model/agentsHubModels.ts';
 import { pickFolder } from '../../services/dialog.ts';
 import { localFileHost, type FileHost } from '../../services/fileHost.ts';
+import { revealInExplorer } from '../../services/opener.ts';
 import {
   duplicateSkillName,
-  hasOwnSkillsOf,
   selectedSkillOf,
+  showsFirstRunOf,
   skillGroups,
   skillReach,
   skillSourceTitle,
@@ -39,8 +39,9 @@ export function SkillsTab({
   const conflicts = useStore(state.store, (s) => s.conflicts);
   const selectedId = useStore(state.store, (s) => s.selectedSkillId);
   const selected = useStore(state.store, selectedSkillOf);
-  const hasOwnSkills = useStore(state.store, hasOwnSkillsOf);
+  const showsFirstRun = useStore(state.store, showsFirstRunOf);
   const hasLoaded = useStore(state.store, (s) => s.hasLoaded);
+  const loadFailed = useStore(state.store, (s) => s.loadFailed);
   const error = useStore(state.store, (s) => s.error);
   const notice = useStore(state.store, (s) => s.notice);
   const showingCreate = useStore(state.store, (s) => s.showingCreate);
@@ -112,49 +113,56 @@ export function SkillsTab({
         )}
         <QuietScroll className="hub-list-items-host" axis="y">
           <div className="skills-list">
-            {skillGroups(skills).map((group) => (
-              <div key={group.id} className="skills-group">
-                <GroupHeader group={group} />
-                {group.kind === 'user' && !hasOwnSkills ? (
-                  <EmptyState
-                    onWrite={() => {
-                      state.setShowingCreate(true);
-                    }}
-                    onImport={chooseImportFolder}
-                  />
-                ) : (
-                  group.skills.length === 0 && <div className="skills-none">None yet</div>
-                )}
-                <ul className="skills-rows" role="listbox" aria-label={group.title}>
-                  {group.skills.map((skill) => {
-                    const isSelected = skill.dir === selectedId;
-                    return (
-                      <li key={skill.dir} role="presentation">
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={isSelected}
-                          className={isSelected ? 'skills-row skills-row-selected' : 'skills-row'}
-                          data-testid="skill-row"
-                          data-name={skill.name}
-                          onClick={() => {
-                            state.select(skill.dir);
-                          }}
-                        >
-                          <span className="skills-row-name">
-                            {skill.name}
-                            {skill.read_only && <span className="skills-builtin">built in</span>}
-                          </span>
-                          <span className="skills-row-description">
-                            {skill.description === '' ? 'No description' : skill.description}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
+            {!hasLoaded && (
+              <div className="skills-none" data-testid="skills-loading">
+                Loading...
               </div>
-            ))}
+            )}
+            {hasLoaded &&
+              skillGroups(skills).map((group) => (
+                <div key={group.id} className="skills-group">
+                  <GroupHeader group={group} />
+                  {group.kind === 'user' && showsFirstRun ? (
+                    <EmptyState
+                      onWrite={() => {
+                        state.setShowingCreate(true);
+                      }}
+                      onImport={chooseImportFolder}
+                    />
+                  ) : (
+                    group.skills.length === 0 &&
+                    !loadFailed && <div className="skills-none">None yet</div>
+                  )}
+                  <ul className="skills-rows" role="listbox" aria-label={group.title}>
+                    {group.skills.map((skill) => {
+                      const isSelected = skill.dir === selectedId;
+                      return (
+                        <li key={skill.dir} role="presentation">
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            className={isSelected ? 'skills-row skills-row-selected' : 'skills-row'}
+                            data-testid="skill-row"
+                            data-name={skill.name}
+                            onClick={() => {
+                              state.select(skill.dir);
+                            }}
+                          >
+                            <span className="skills-row-name">
+                              {skill.name}
+                              {skill.read_only && <span className="skills-builtin">built in</span>}
+                            </span>
+                            <span className="skills-row-description">
+                              {skill.description === '' ? 'No description' : skill.description}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
           </div>
         </QuietScroll>
       </div>
@@ -331,7 +339,7 @@ function SkillDetail({
         rootPath={skill.dir}
         host={host}
         initialPath={skill.path}
-        readOnlyRoot={skill.read_only ? skill.dir : null}
+        readOnly={skill.read_only}
         session={state.session(skill)}
         isFocused={false}
         onPathChange={() => {}}
@@ -429,8 +437,18 @@ function SkillConflictsSheet({
   onDismiss: () => void;
 }) {
   const error = useStore(state.store, (s) => s.error);
-  const keep = (conflict: SkillConflict, source: string) => {
-    void state.resolve(conflict, source, projectRoots);
+  /** The choice waiting for its confirmation: keeping one copy deletes the others. */
+  const [confirming, setConfirming] = useState<{
+    conflict: SkillConflict;
+    source: string;
+    title: string;
+  } | null>(null);
+  const keep = (conflict: SkillConflict, source: string, title: string) => {
+    if (copiesDeletedBy(conflict, source).length === 0) {
+      void state.resolve(conflict, source, projectRoots);
+      return;
+    }
+    setConfirming({ conflict, source, title });
   };
   return (
     <Sheet
@@ -462,14 +480,10 @@ function SkillConflictsSheet({
           {[conflict.current, ...conflict.parked].map((copy) => (
             <CopyOption
               key={copy.source}
-              title={
-                conflict.builtin && copy.source === 'current'
-                  ? 'Your skill'
-                  : skillSourceTitle(copy.source)
-              }
+              title={copyTitle(conflict, copy.source)}
               copy={copy}
               onKeep={() => {
-                keep(conflict, copy.source);
+                keep(conflict, copy.source, copyTitle(conflict, copy.source));
               }}
             />
           ))}
@@ -478,14 +492,62 @@ function SkillConflictsSheet({
               title={skillSourceTitle('purepoint')}
               copy={null}
               onKeep={() => {
-                keep(conflict, 'purepoint');
+                keep(conflict, 'purepoint', skillSourceTitle('purepoint'));
               }}
             />
+          )}
+          {confirming?.conflict.id === conflict.id && (
+            <div className="skills-confirm" role="alertdialog" aria-label="Confirm keep">
+              <p className="skills-sheet-text">
+                Keep {confirming.title.toLowerCase()}? This deletes{' '}
+                {copiesDeletedBy(conflict, confirming.source)
+                  .map(
+                    (copy) =>
+                      `${copyTitle(conflict, copy.source).toLowerCase()} (${copy.found_at ?? copy.path})`,
+                  )
+                  .join(' and ')}
+                . It cannot be undone.
+              </p>
+              <div className="skills-confirm-buttons">
+                <button
+                  type="button"
+                  className="hub-button"
+                  onClick={() => {
+                    setConfirming(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="hub-button hub-destructive"
+                  onClick={() => {
+                    const { source } = confirming;
+                    setConfirming(null);
+                    void state.resolve(conflict, source, projectRoots);
+                  }}
+                >
+                  {copiesDeletedBy(conflict, confirming.source).length === 1
+                    ? 'Delete the other copy'
+                    : 'Delete the other copies'}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       ))}
     </Sheet>
   );
+}
+
+/** What the prompt calls a conflict's copy. */
+function copyTitle(conflict: SkillConflict, source: string): string {
+  return conflict.builtin && source === 'current' ? 'Your skill' : skillSourceTitle(source);
+}
+
+/** The copies keeping `source` deletes: every other copy (PurePoint's is never a file to delete). */
+export function copiesDeletedBy(conflict: SkillConflict, source: string): SkillCopy[] {
+  return [conflict.current, ...conflict.parked].filter((copy) => copy.source !== source);
 }
 
 function CopyOption({
@@ -511,6 +573,17 @@ function CopyOption({
           </>
         )}
       </div>
+      {copy !== null && (
+        <button
+          type="button"
+          className="hub-button"
+          onClick={() => {
+            revealInExplorer(copy.path);
+          }}
+        >
+          Show
+        </button>
+      )}
       <button type="button" className="hub-button" onClick={onKeep}>
         Keep this
       </button>

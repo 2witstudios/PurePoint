@@ -1801,11 +1801,13 @@ pub enum Response {
         content: String,
         files: Vec<String>,
     },
-    /// Answers `SkillImport`: the skills copied in, and those left out
-    /// because their name was taken or is not a skill name.
+    /// Answers `SkillImport`: the skills copied in, those left out because
+    /// their name was taken or is not a skill name, and those that could not
+    /// be copied.
     SkillImportResult {
         imported: Vec<String>,
         skipped: Vec<String>,
+        failed: Vec<String>,
     },
     AgentDefList {
         agent_defs: Vec<AgentDefInfo>,

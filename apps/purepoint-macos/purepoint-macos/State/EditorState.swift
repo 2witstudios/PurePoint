@@ -23,8 +23,18 @@ final class EditorState {
     /// The file most recently asked for: a slower earlier read must not replace it.
     private var requestedPath: String?
     /// Files under this folder open read-only: a PurePoint built-in skill, which the app
-    /// replaces on update. Set before opening.
-    var readOnlyRoot: String?
+    /// replaces on update. Set before opening; a change applies to the open file at once (its
+    /// folder can become a built-in when a conflict is settled in the built-in's favour), and a
+    /// file that becomes read-only is read again unless it holds unsaved edits.
+    var readOnlyRoot: String? {
+        didSet {
+            guard readOnlyRoot != oldValue, let file = currentFile else { return }
+            let readOnly = isReadOnly(file.id, content: file.content, host: host)
+            guard readOnly != file.isReadOnly else { return }
+            currentFile?.isReadOnly = readOnly
+            if readOnly && !file.isDirty { reloadFile() }
+        }
+    }
 
     init() {
         OpenEditors.register(self)

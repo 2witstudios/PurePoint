@@ -39,10 +39,13 @@ export interface FileTreeMenuItem {
   readonly separatorBefore?: boolean;
 }
 
-/** Swift `menuNeedsUpdate`, plus Open, Rename… and Delete…. */
+/**
+ * Swift `menuNeedsUpdate`, plus Open, Rename… and Delete…. A read-only tree (a PurePoint built-in
+ * skill) offers neither Rename… nor Delete….
+ */
 export function fileTreeMenuItems(
   node: FileNode,
-  options: { isLocal: boolean; canRename: boolean },
+  options: { isLocal: boolean; canRename: boolean; readOnly?: boolean },
   actions: FileTreeActions,
 ): FileTreeMenuItem[] {
   const items: FileTreeMenuItem[] = [];
@@ -90,6 +93,7 @@ export function fileTreeMenuItems(
       },
     },
   );
+  if (options.readOnly === true) return items;
   if (options.canRename) {
     items.push({
       id: 'rename',
@@ -208,6 +212,8 @@ export interface FileTreeOutlineViewControllerProps {
   isLocal: boolean;
   hostIdentity: string;
   canRename: boolean;
+  /** Offer no Rename… or Delete…: the tree's files are not the person's to change. */
+  readOnly?: boolean;
   actions: FileTreeActions;
   onSelect: (path: string | null) => void;
 }
@@ -218,6 +224,7 @@ export function FileTreeOutlineViewController({
   isLocal,
   hostIdentity,
   canRename,
+  readOnly = false,
   actions,
   onSelect,
 }: FileTreeOutlineViewControllerProps) {
@@ -357,7 +364,7 @@ export function FileTreeOutlineViewController({
         <FileTreeContextMenu
           x={menu.x}
           y={menu.y}
-          items={fileTreeMenuItems(menu.node, { isLocal, canRename }, actions)}
+          items={fileTreeMenuItems(menu.node, { isLocal, canRename, readOnly }, actions)}
           onClose={() => {
             setMenu(null);
           }}
