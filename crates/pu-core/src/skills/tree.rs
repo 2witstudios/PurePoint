@@ -257,8 +257,15 @@ pub(super) fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Move the skill entry at `from` to `to`, which must not exist. A link moves
 /// as a link to the same absolute place (a relative one would break); a
-/// folder is renamed, or copied and removed across file systems.
+/// folder is renamed, or copied and removed across file systems. Anything
+/// already at `to` is an error: Windows' rename would replace it.
 pub(super) fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} is in the way", to.display()),
+        ));
+    }
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }

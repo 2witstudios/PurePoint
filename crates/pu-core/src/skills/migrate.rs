@@ -49,6 +49,9 @@ pub struct MergeReport {
     pub errors: Vec<String>,
     /// The names of those entries, for the next start to retry alone.
     pub failed: Vec<String>,
+    /// Links in the shared folder re-pointed at a folder the merge moved in
+    /// under another name (`a -> ~/.codex/skills/z` becomes `a -> z`).
+    pub relinked: Vec<String>,
 }
 
 /// The record of one conflict, in its folder.
@@ -141,6 +144,8 @@ fn merge(
     // (`~/.claude/skills -> ~/.agents/skills`, `CODEX_HOME=~/.agents`, a
     // junction) or to another source holds the same entries, not copies.
     let mut read: Vec<PathBuf> = Vec::new();
+    // The shared folder's own links, by where they reached before the merge.
+    let mut shared_links: Vec<(PathBuf, PathBuf)> = Vec::new();
     for source in sources {
         let Ok(real) = crate::canon::canonicalize(&source.dir) else {
             continue;
@@ -169,16 +174,25 @@ fn merge(
             {
                 continue;
             }
+            let link = tree::is_link(&path);
+            let real = crate::canon::canonicalize(&path).ok();
+            if link
+                && source.dir == *shared
+                && let Some(real) = &real
+            {
+                shared_links.push((path.clone(), real.clone()));
+            }
             by_name.entry(name).or_default().push(Candidate {
                 source: source.label,
                 fingerprint: tree::fingerprint(&path),
                 modified_ms: tree::newest_modified_ms(&path),
-                link: tree::is_link(&path),
-                real: crate::canon::canonicalize(&path).ok(),
+                link,
+                real,
                 path,
             });
         }
     }
+    let mut relocated: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (name, candidates) in by_name {
         if let Err(error) = merge_name(
             &name,
@@ -186,13 +200,51 @@ fn merge(
             shared,
             conflicts,
             project_root,
+            &mut relocated,
             &mut report,
         ) {
             report.errors.push(format!("{name}: {error}"));
             report.failed.push(name);
         }
     }
+    repoint_links(&shared_links, &relocated, &mut report);
     report
+}
+
+/// A link in the shared folder whose folder the merge moved in under another
+/// name (`a -> ~/.codex/skills/z`, with `z` now in the shared folder) would be
+/// left dangling, and the skill would vanish from every harness: point it at
+/// the folder's new place, as a sibling link.
+fn repoint_links(
+    shared_links: &[(PathBuf, PathBuf)],
+    relocated: &[(PathBuf, PathBuf)],
+    report: &mut MergeReport,
+) {
+    for (link, real) in shared_links {
+        if link.exists() || link.symlink_metadata().is_err() {
+            continue;
+        }
+        let Some((to, rest)) = relocated.iter().find_map(|(from, to)| {
+            real.strip_prefix(from).ok().map(|rest| {
+                (
+                    to.join(rest),
+                    to.file_name().map(|n| Path::new(n).join(rest)),
+                )
+            })
+        }) else {
+            continue;
+        };
+        if !to.exists() {
+            continue;
+        }
+        let name = link.file_name().unwrap_or_default().to_string_lossy();
+        let outcome =
+            tree::remove_link(link).and_then(|()| tree::link_dir(&to, link, rest.as_deref()));
+        match outcome {
+            Ok(()) => report.relinked.push(name.into_owned()),
+            Err(error) => report.errors.push(format!("{name}: {error}")),
+        }
+    }
 }
 
 fn points_at(path: &Path, target: &Path) -> bool {
@@ -206,6 +258,7 @@ fn merge_name(
     shared: &Path,
     conflicts: &Path,
     project_root: Option<&Path>,
+    relocated: &mut Vec<(PathBuf, PathBuf)>,
     report: &mut MergeReport,
 ) -> io::Result<()> {
     let in_shared = |c: &Candidate| c.path.parent() == Some(shared);
@@ -217,6 +270,11 @@ fn merge_name(
         let only = &candidates[0];
         if !in_shared(only) {
             tree::move_entry(&only.path, &shared.join(name))?;
+            if !only.link
+                && let Some(real) = &only.real
+            {
+                relocated.push((real.clone(), shared.join(name)));
+            }
             report.moved.push(name.to_owned());
         }
         return Ok(());
@@ -288,6 +346,11 @@ fn merge_name(
     let target = shared.join(name);
     if !in_shared(&keep[canonical]) {
         tree::move_entry(&keep[canonical].path, &target)?;
+        if !keep[canonical].link
+            && let Some(real) = &keep[canonical].real
+        {
+            relocated.push((real.clone(), target.clone()));
+        }
         report.moved.push(name.to_owned());
     }
     if !parked.is_empty() {

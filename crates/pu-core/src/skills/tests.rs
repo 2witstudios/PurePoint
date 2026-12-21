@@ -518,6 +518,47 @@ fn given_claudes_folder_links_to_the_shared_one_should_keep_every_skill() {
     assert!(is_skill_dir(&g.home.agents.join("review")));
 }
 
+// The same as above through a junction, Windows' folder link when symlinks
+// are not allowed.
+#[cfg(windows)]
+#[test]
+fn given_claudes_folder_is_a_junction_to_the_shared_one_should_keep_every_skill() {
+    let f = Fixture::new();
+    skill(&f.home.agents.join("review"), "review", "Review", 10);
+    skill(&f.home.agents.join("lint"), "lint", "Lint", 10);
+    std::fs::create_dir_all(f.home.claude.parent().unwrap()).unwrap();
+    junction::create(&f.home.agents, &f.home.claude).unwrap();
+    sync_global(&f.home).unwrap();
+    assert!(body(&f.home.agents.join("review")).contains("Review"));
+    assert!(body(&f.home.agents.join("lint")).contains("Lint"));
+    assert!(conflicts(&f.home, None).iter().all(|c| c.builtin));
+
+    let g = Fixture::new();
+    skill(&g.home.claude.join("review"), "review", "Review", 10);
+    std::fs::create_dir_all(g.home.agents.parent().unwrap()).unwrap();
+    junction::create(&g.home.claude, &g.home.agents).unwrap();
+    sync_global(&g.home).unwrap();
+    assert!(body(&g.home.claude.join("review")).contains("Review"));
+    assert!(is_skill_dir(&g.home.agents.join("review")));
+}
+
+#[cfg(unix)]
+#[test]
+fn given_a_shared_link_into_codex_under_another_name_should_follow_the_folder_in() {
+    let f = Fixture::new();
+    skill(&f.home.codex.join("z"), "z", "Zed", 10);
+    symlink(&f.home.codex.join("z"), &f.home.agents.join("a"));
+    let report = migrate::merge_global(&f.home, None);
+    assert_eq!(report.relinked, ["a"]);
+    let z = f.home.agents.join("z");
+    assert!(!tree::is_link(&z));
+    assert!(body(&z).contains("Zed"));
+    let a = f.home.agents.join("a");
+    assert!(tree::is_link(&a));
+    assert_eq!(std::fs::read_link(&a).unwrap(), Path::new("z"));
+    assert!(body(&a).contains("Zed"));
+}
+
 #[cfg(unix)]
 #[test]
 fn given_codex_home_is_the_agents_folder_should_keep_every_skill() {
@@ -583,7 +624,8 @@ fn given_a_merge_that_partly_fails_should_retry_only_those_names() {
     let f = Fixture::new();
     skill(&f.home.claude.join("review"), "review", "Review", 10);
     skill(&f.home.claude.join("lint"), "lint", "Lint", 10);
-    // A file holds `review`'s place in the shared folder: its move fails.
+    // A file holds `review`'s place in the shared folder: its move fails, on
+    // Windows too, where a rename would replace the file.
     std::fs::create_dir_all(&f.home.agents).unwrap();
     std::fs::write(f.home.agents.join("review"), "in the way").unwrap();
     sync_global(&f.home).unwrap();

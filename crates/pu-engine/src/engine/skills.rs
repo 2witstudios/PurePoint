@@ -82,7 +82,7 @@ impl Engine {
                     &["plugin", "uninstall", OLD_PLUGIN][..],
                     &["plugin", "marketplace", "remove", OLD_MARKETPLACE][..],
                 ] {
-                    let status = tokio::process::Command::new(&claude)
+                    let status = tokio::process::Command::from(pu_core::process::command(&claude))
                         .args(args)
                         .envs(env.iter().cloned())
                         .stdin(std::process::Stdio::null())
