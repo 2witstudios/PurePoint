@@ -550,7 +550,7 @@ pu --machine studio attach ag-xxx
 - For a trusted machine, the CLI uses the app's SSH forward if it is live, otherwise opens its own for the command and closes it afterwards.
 - It never starts a daemon automatically, on the machine or locally. If the machine's daemon is stopped, run `pu machine start <name>`.
 - Project commands need `--project` with the project's path on that machine; your current directory is not used. Agent commands find the agent by id on that machine.
-- `init`, `gate` and `machine` work on local files and cannot be used with `--machine`.
+- `init`, `gate`, `machine` and `mesh` work on local files and cannot be used with `--machine`.
 - `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`).
 - Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`. When one fails, the error gives ssh's message and what it means, e.g. "The server refused the login (rate limit or MaxStartups)". See [what the connection errors mean](reliable-machine-connections.md#what-the-connection-errors-mean).
 
