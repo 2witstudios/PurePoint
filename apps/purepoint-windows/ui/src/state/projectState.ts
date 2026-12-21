@@ -16,8 +16,6 @@
 // Differences from Swift:
 // - The layout watcher (`.pu/workspaces.json`) is folded into `refresh`, which runs on every manifest
 //   change: it re-stats the document through the cached persistence adapter and adopts a change.
-// - `channel` (ChannelState, WIN-8.10) polls through the project's daemon client; its unread count
-//   feeds `snapshot().channelUnread`, and AppState follows `channel.store` for it.
 // - A remote project is followed through its machine's daemon client (WIN-8.14); its layout loads
 //   and saves through that daemon's `fs_*` requests, and its status and grid streams run on the
 //   machine's daemon (the subscriptions take its machine id).
@@ -76,7 +74,6 @@ import {
   type WorkspaceSnapshot,
 } from '../services/workspaceService';
 import type { CachedWorkspacePersistence } from './cachedWorkspacePersistence';
-import { ChannelState } from './channelState';
 import { RemoteLayoutSaver } from './remoteLayoutSaver';
 import { resolveSpawnTarget } from './spawnTargetResolver';
 import type { WorkspaceRegistry } from './workspaceRegistry';
@@ -198,8 +195,6 @@ export interface ProjectStateOptions {
   /** Remote projects: where the layout document is read and written. */
   readonly layoutHost?: LayoutHostIO;
   readonly environment?: Partial<ProjectEnvironment>;
-  /** The project's channel; defaults to one over `client`, scoped by the project's key. */
-  readonly channel?: ChannelState;
 }
 
 /** How long explicit registration can retry a daemon that returns BUSY. */
@@ -240,7 +235,6 @@ export class ProjectState {
   readonly client: DaemonRequester;
   /** Remote projects write their layout through their machine; quit and disconnect flush it. */
   readonly remoteLayoutSaver: RemoteLayoutSaver | null;
-  readonly channel: ChannelState;
   homeInfo: MachineHome | null;
 
   registry: WorkspaceRegistry | null;
@@ -289,15 +283,6 @@ export class ProjectState {
         ? null
         : RemoteLayoutSaver.forHost(this.projectRoot, this.layoutHost);
     this.env = { ...DEFAULT_PROJECT_ENVIRONMENT, ...options.environment };
-    const client = this.client;
-    this.channel =
-      options.channel ??
-      new ChannelState({
-        projectRoot: this.projectRoot,
-        // Swift: local projects scope their drafts and read marks by root, remote ones by key.
-        ...(this.machineId === null ? {} : { defaultsScope: this.projectId }),
-        sendRequest: (request) => client.send(request),
-      });
     this.store = createStore<ProjectStateFields>()(() => ({
       rootAgents: [],
       worktrees: [],
@@ -388,7 +373,6 @@ export class ProjectState {
       hasLoadedWorktrees: s.hasLoadedWorktrees,
       worktreeMigrationRequired: s.worktreeMigrationRequired,
       isUnavailable: s.isUnavailable,
-      channelUnread: this.channel.unreadCount,
       layoutError: this.registry?.layoutErrorsByProject[this.projectId] ?? null,
       identity: s.identity,
     };
@@ -467,7 +451,6 @@ export class ProjectState {
         (id) => id,
         () => null,
       );
-      if (!this.isMachineHome) this.channel.startBackground();
       this.startSubscriptions();
       // Resume from the snapshot taken after init, not after a fixed delay: a slow first load
       // would otherwise resume against the agents from before init and leave new ones paused.
@@ -503,7 +486,6 @@ export class ProjectState {
     this.resubscribeTask = null;
     this.store.setState({ hasLoadedWorktrees: false });
     this.startRemoteLayoutRestore();
-    if (!this.isMachineHome) this.channel.startBackground();
     // Status and grid stream from the machine's daemon, like a local project's.
     this.startSubscriptions();
     void (async () => {
@@ -591,7 +573,6 @@ export class ProjectState {
 
   stopWatching(): void {
     this.invalidateSignals();
-    this.channel.shutdown();
     this.openTask = null;
     this.remoteLayoutTask = null;
     this.resubscribeTask = null;

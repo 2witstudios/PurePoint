@@ -222,9 +222,6 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             "{agent_id}: {}",
             project_root.as_deref().unwrap_or("standalone")
         ),
-        Response::ChannelHistory { .. } | Response::ChannelMessage { .. } => {
-            print!("{}", crate::commands::channel::format_response(response));
-        }
         Response::ProjectOrder { project_roots } => {
             for root in project_roots {
                 println!("{root}");

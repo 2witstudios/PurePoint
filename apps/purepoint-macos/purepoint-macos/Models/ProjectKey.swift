@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The string form (`id`) is what the registry, sidebar, selection and persisted UI state key
 /// projects by. A local key is the bare root — exactly the string those places used before
-/// machines existed, so saved layouts, selections and channel drafts keep working. A remote key
+/// machines existed, so saved layouts and selections keep working. A remote key
 /// is `machine:<uuid>:<root>`, which can never collide with a local root (roots are absolute).
 nonisolated struct ProjectKey: Hashable, Sendable {
     let machineId: UUID?

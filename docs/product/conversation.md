@@ -33,7 +33,7 @@ The daemon restores inputs it still held, in queue order. An in-flight submissio
 
 Ordinary CLI text joins the same FIFO queue. The sender sees the receipt as observed when the daemon responds. A held message is queued, a dispatched message is awaiting agent acknowledgement, and an acknowledged message is accepted. Completion, failure, interruption, withdrawal and uncertainty are distinct outcomes. Older daemons can accept plain chat text through the legacy route, which gives the sender a turn ID without a tracked receipt.
 
-Sender attribution comes from the receiving project's channel author lookup for managed CLI agents. The message retains its original text independently of the sender record. Identified senders, CLI and desktop source labels, trigger provenance and unresolved identity are informational context. The native driver preserves command syntax and adds a separate context part where appropriate.
+Sender attribution for managed CLI agents comes from the receiving project's manifest. The message retains its original text independently of the sender record. Identified senders, CLI and desktop source labels, trigger provenance and unresolved identity are informational context. The native driver preserves command syntax and adds a separate context part where appropriate.
 
 ## Research Notes
 

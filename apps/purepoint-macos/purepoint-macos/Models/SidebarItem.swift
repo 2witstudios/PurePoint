@@ -28,7 +28,6 @@ enum SidebarSelection: Hashable {
     case environment(UUID?)  // nil for the local machine
     case workspace(String)
     case worktree(String, projectId: String? = nil)
-    case channel(String)  // ProjectKey.id
     /// A checkout's row: its main checkout, by `ProjectKey.id` (the root path for local ones).
     case project(String)
     /// A project's row, by project ID — or the legacy `ProjectKey.id` from an older daemon —

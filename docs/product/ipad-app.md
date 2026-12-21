@@ -9,7 +9,7 @@ The iPad app is the macOS app minus the local machine. It is the desktop app as 
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and the menu bar;
-- Agents hub, Triggers, Channels and Settings;
+- Agents hub, Triggers and Settings;
 - Point Guard.
 
 Every project lives on an SSH-reachable machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). Point Guard chat pairs with a Mac's Point Guard bridge, the same way the iPhone app does. When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
@@ -95,7 +95,7 @@ Alternatives considered:
 
 ### Scope and shell
 
-- REQ-IPAD-001: Given the iPad app, should present the Mac app's shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers, Channels and Settings, all driven by the same state types as the Mac.
+- REQ-IPAD-001: Given the iPad app, should present the Mac app's shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers and Settings, all driven by the same state types as the Mac.
 - REQ-IPAD-002: Given the iPad app, should offer no local machine. Every project is machine-backed on `DaemonProjectHost`; the sidebar (APP-020) lists each registered computer by name, with its running root sessions, above the projects; a worktree or session on another computer ends in that computer's icon, in its color (no Local, D-H12). Each registered machine's connection controls are on its row in Settings › Devices.
 - REQ-IPAD-003: Given a hardware keyboard, should deliver the Mac key bindings from `KeyBindingState` as `UIKeyCommand`s posting the same `.hotkeyAction` notifications. The app's `.commands` menus should appear in the iPadOS menu bar.
 - REQ-IPAD-004: Given an agent pane, should run an interactive terminal fed by `DaemonAttachSession`, with Ctrl, Alt, Esc and arrow keys, resize claims, scrollback scrolling, selection copied to `UIPasteboard`, and links opened with `UIApplication.open`. It should keep the Mac's remote-terminal rules from `machines.md`.
@@ -231,7 +231,7 @@ Debug builds (`#if DEBUG`) take launch arguments that let scripts connect a simu
 | `-PUDebugSelectAgent <agent id>` | Selects the workspace holding that agent once a machine's layout lists it, as if the user clicked its sidebar row, so its terminal opens. Gives up after a minute. |
 | `-PUDebugTerminalInput "<keys>"` | Types the keys into the first terminal that shows output, through the same input path as the keyboard, 1.5 s after that output. Text is typed as is; `<Enter>`, `<Esc>`, `<Tab>`, `<BS>`, `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<C-x>` (Ctrl) and `<M-x>` (Alt) are keys. |
 | `-PUDebugPointGuardSetup YES` | Opens Point Guard setup from the pane controls, as if the user chose Setup. |
-| `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `dashboard`, `agents` (the sidebar nav rows); `settings` or `settings/<section>` with `general`, `pointGuard`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it), `worktree/<project>/<branch>` (worktree detail and review) and `channel/<name>`, each for the first machine project with that name; `add-machine` (the empty Add Machine sheet, as the footer button shows it); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
+| `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `dashboard`, `agents` (the sidebar nav rows); `settings` or `settings/<section>` with `general`, `pointGuard`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it) and `worktree/<project>/<branch>` (worktree detail and review), each for the first machine project with that name; `add-machine` (the empty Add Machine sheet, as the footer button shows it); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
 
 `apps/purepoint-macos/scripts/ipad-test-sshd.sh start <worktree> [--port N] [--sim <udid>]` runs a throwaway sshd for these:
 - It is the system's `/usr/sbin/sshd` binary, run unprivileged on 127.0.0.1 only, with its own host key, `authorized_keys` and config in a temp dir. It never touches `~/.ssh` or the system sshd.

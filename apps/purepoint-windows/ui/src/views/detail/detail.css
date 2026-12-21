@@ -270,7 +270,7 @@
   padding: 10px 20px;
 }
 
-/* Worktree / root checkout body: file tree | content | channel. */
+/* Worktree / root checkout body: file tree | content. */
 .detail-body {
   flex: 1;
   min-height: 0;
@@ -300,15 +300,6 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-}
-
-.detail-channel {
-  flex: none;
-  width: 340px;
-  min-width: 280px;
-  max-width: 400px;
-  border-left: 1px solid var(--detail-divider);
-  display: flex;
 }
 
 .detail-empty {

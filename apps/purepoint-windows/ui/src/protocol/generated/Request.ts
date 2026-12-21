@@ -3,7 +3,6 @@ import type { AgentMode } from './AgentMode';
 import type { AgentQueryState } from './AgentQueryState';
 import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
-import type { ChannelReference } from './ChannelReference';
 import type { ConversationAction } from './ConversationAction';
 import type { Decision } from './Decision';
 import type { Envelope } from './Envelope';
@@ -33,40 +32,6 @@ export type Request =
       limit: number;
       since?: string | null;
       session_id?: string | null;
-    }
-  | {
-      type: 'channel_read';
-      project_root: string;
-      agent_id?: string | null;
-      after?: number | null;
-      before?: number | null;
-      limit?: number;
-      query?: string | null;
-      parent_id?: string | null;
-      known_revision?: number | null;
-    }
-  | {
-      type: 'channel_send';
-      project_root: string;
-      agent_id?: string | null;
-      text: string;
-      parent_id?: string | null;
-      references?: Array<ChannelReference>;
-    }
-  | {
-      type: 'channel_edit';
-      project_root: string;
-      agent_id?: string | null;
-      message_id: string;
-      text: string;
-    }
-  | {
-      type: 'channel_react';
-      project_root: string;
-      agent_id?: string | null;
-      message_id: string;
-      emoji?: string;
-      active: boolean;
     }
   | {
       type: 'inventory';

@@ -56,8 +56,8 @@ export const NAV_ITEM_ICONS: Record<SidebarNavItem, string> = {
  * What the sidebar can have selected.
  *
  * There is no `agent` case: agents live in panes, and panes live in workspaces, so a pane can
- * never reappear as its own row. `channel` and `project` carry a project key id (the root path
- * for local projects): `project` is a main checkout's row. `projectGroup` is a project's row, by
+ * never reappear as its own row. `project` carries a project key id (the root path for local
+ * projects): it is a main checkout's row. `projectGroup` is a project's row, by
  * project ID — or the legacy key from an older daemon (RF-6) — with the checkout it acts on,
  * pinned when it was selected (its `ProjectKey` id). The footer, detail and spawn use that
  * checkout and never re-resolve the project's primary, so a regroup or a computer going offline
@@ -68,7 +68,6 @@ export type SidebarSelection =
   | { readonly kind: 'environment'; readonly id: string }
   | { readonly kind: 'workspace'; readonly id: string }
   | { readonly kind: 'worktree'; readonly id: string; readonly projectId?: string }
-  | { readonly kind: 'channel'; readonly id: string }
   | { readonly kind: 'project'; readonly id: string }
   | { readonly kind: 'projectGroup'; readonly id: string; readonly checkout: string };
 
@@ -83,7 +82,6 @@ export const selection = {
   workspace: (id: string): SidebarSelection => ({ kind: 'workspace', id }),
   worktree: (id: string, projectId?: string): SidebarSelection =>
     projectId === undefined ? { kind: 'worktree', id } : { kind: 'worktree', id, projectId },
-  channel: (id: string): SidebarSelection => ({ kind: 'channel', id }),
   project: (id: string): SidebarSelection => ({ kind: 'project', id }),
   projectGroup: (id: string, checkout: string): SidebarSelection => ({
     kind: 'projectGroup',
@@ -128,8 +126,6 @@ export interface ProjectSnapshot {
   readonly hasLoadedWorktrees: boolean;
   readonly worktreeMigrationRequired?: boolean;
   readonly isUnavailable: boolean;
-  /** `project.channel.unreadCount`. */
-  readonly channelUnread: number;
   /** `registry.layoutErrorsByProject[projectId]`; only ever shown for a remote project. */
   readonly layoutError: string | null;
   /**

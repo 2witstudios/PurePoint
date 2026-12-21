@@ -1318,7 +1318,7 @@ final class AppState {
             root = registry?.workspace(id: id)?.isPointGuard != true ? registry?.projectRoot(forWorkspace: id) : nil
         case .worktree(let id, let projectId):
             root = projectId ?? projectState(forWorktreeId: id)?.projectId
-        case .project(let root), .channel(let root):
+        case .project(let root):
             if activeProjectRoot != root { activeProjectRoot = root }
             return
         case .projectGroup(_, let checkout):
@@ -1610,6 +1610,13 @@ final class AppState {
 
     private static let activeWorkspaceKey = "PurePointActiveWorkspaceId"
     private static let activeWorktreeKey = "PurePointActiveWorktree"
+
+    /// The removed project channel kept its drafts and read marks under `channel.*`: dropped at launch.
+    static func removeChannelDefaults(_ defaults: UserDefaults = .standard) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("channel.") {
+            defaults.removeObject(forKey: key)
+        }
+    }
 
     func persistSidebarSelection(defaults: UserDefaults = .standard) {
         // A remote host might still be connecting when the app backgrounds or quits.

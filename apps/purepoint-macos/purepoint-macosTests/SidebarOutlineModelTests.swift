@@ -156,7 +156,6 @@ struct SidebarOutlineModelTests {
         #expect(SidebarTree.matches(group, selection: .projectGroup(project.groupKey, checkout: project.projectId)))
         // The project row is its main checkout: a checkout's selection lands on it.
         #expect(SidebarTree.matches(group, selection: .project(project.projectId)))
-        #expect(SidebarTree.matches(group, selection: .channel(project.projectId)))
         #expect(SidebarTree.selection(for: worktree) == .worktree("wt-0", projectId: project.projectId))
         #expect(SidebarTree.selection(for: worktree.children[0]) == .workspace(workspace.id))
         #expect(nodes.count == 2)
@@ -238,9 +237,6 @@ extension SidebarOutlineModelTests {
     }
 
     @Test func givenProjectsAndBranchesShouldKeepFullBranchAndUsePrimaryText() {
-        #expect(!SidebarRowPresentation.projectIsProminent(hasChildren: false, unread: 0))
-        #expect(SidebarRowPresentation.projectIsProminent(hasChildren: true, unread: 0))
-        #expect(SidebarRowPresentation.projectIsProminent(hasChildren: false, unread: 1))
         #expect(SidebarRowPresentation.displayBranch("pu/sample") == "sample")
         #expect(SidebarRowPresentation.displayBranch("release/1.4") == "release/1.4")
         #expect(SidebarRowPresentation.displayBranch("topic/pu/sample") == "topic/pu/sample")

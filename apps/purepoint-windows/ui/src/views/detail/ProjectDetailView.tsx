@@ -1,9 +1,9 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Detail/ProjectDetailView.swift (WIN-8.2).
 //
 // A project's overview: the root checkout and each worktree with its review summary (commits
-// against the base, locally changed files), refreshed every 5 s while the window is active, and
-// the project channel. Choosing a worktree selects it in the sidebar; choosing the root checkout
-// opens RootCheckoutDetailView in place.
+// against the base, locally changed files), refreshed every 5 s while the window is active.
+// Choosing a worktree selects it in the sidebar; choosing the root checkout opens
+// RootCheckoutDetailView in place.
 //
 // Differences from Swift: a remote project's summaries go through its machine (`machineId`), as Swift's
 // `project.git` does.
@@ -18,14 +18,9 @@ import {
 } from '../../services/git.ts';
 import type { ProjectState } from '../../state/projectState.ts';
 import { Icon } from '../../theme/Icon.tsx';
-import { ProjectChannelView } from '../channel/ProjectChannelView.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { RootCheckoutDetailView } from './RootCheckoutDetailView.tsx';
 import './detail.css';
-
-const PROJECT_TABS = ['overview', 'channel'] as const;
-type ProjectTab = (typeof PROJECT_TABS)[number];
-const PROJECT_TAB_TITLES: Record<ProjectTab, string> = { overview: 'Overview', channel: 'Channel' };
 
 const SUMMARY_INTERVAL_MS = 5000;
 
@@ -168,20 +163,13 @@ export function ProjectDetailView({
   const worktrees = useStore(project.store, (state) => state.worktrees);
   const rootAgents = useStore(project.store, (state) => state.rootAgents);
   const migrationRequired = useStore(project.store, (state) => state.worktreeMigrationRequired);
-  const [selectedTab, setSelectedTab] = useState<ProjectTab>('overview');
   const [showRootFiles, setShowRootFiles] = useState(false);
-  const [tabProject, setTabProject] = useState(project.projectId);
-  if (tabProject !== project.projectId) {
-    setTabProject(project.projectId);
-    setSelectedTab('overview');
+  const [shownProject, setShownProject] = useState(project.projectId);
+  if (shownProject !== project.projectId) {
+    setShownProject(project.projectId);
     setShowRootFiles(false);
   }
-  const summaries = useReviewSummaries(
-    project,
-    selectedTab === 'overview' && !showRootFiles,
-    reviewSummary,
-    isAppActive,
-  );
+  const summaries = useReviewSummaries(project, !showRootFiles, reviewSummary, isAppActive);
 
   return (
     <div className="detail-screen" data-view="ProjectDetailView">
@@ -189,22 +177,6 @@ export function ProjectDetailView({
         <Icon name="folder" size={14} className="detail-header-icon" />
         <span className="detail-title">{project.projectName}</span>
         <span className="detail-subtitle">{`${String(worktrees.length)} worktrees`}</span>
-        <span className="detail-spacer" />
-        <div className="segmented" role="tablist" aria-label="Project view">
-          {PROJECT_TABS.map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              aria-selected={selectedTab === tab}
-              onClick={() => {
-                setSelectedTab(tab);
-              }}
-            >
-              {PROJECT_TAB_TITLES[tab]}
-            </button>
-          ))}
-        </div>
       </div>
       {migrationRequired && (
         <section className="project-migration" aria-label="Worktree migration required">
@@ -237,9 +209,7 @@ export function ProjectDetailView({
           </button>
         </section>
       )}
-      {selectedTab === 'channel' ? (
-        <ProjectChannelView key={project.projectId} project={project} />
-      ) : showRootFiles ? (
+      {showRootFiles ? (
         <>
           <div className="back-bar">
             <button

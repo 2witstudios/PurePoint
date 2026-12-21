@@ -173,6 +173,23 @@ pub(super) fn not_a_terminal(agent_id: &str) -> Response {
     }
 }
 
+/// The sender for a managed agent of the project at `root`, from its manifest;
+/// `None` when the manifest can't be read or names no such agent.
+fn managed_agent_sender(root: &Path, id: &str) -> Option<pu_core::conversation::Sender> {
+    let manifest = pu_core::manifest::read_manifest(root).ok()?;
+    let (agent, worktree) = match manifest.find_agent(id)? {
+        AgentLocation::Root(agent) => (agent, None),
+        AgentLocation::Worktree { worktree, agent } => (agent, Some(worktree)),
+    };
+    (agent.id == id).then(|| pu_core::conversation::Sender {
+        source: pu_core::conversation::SenderSource::ManagedAgent,
+        id: Some(agent.id.clone()),
+        name: Some(agent.name.clone()),
+        worktree_id: worktree.map(|w| w.id.clone()),
+        machine: None,
+    })
+}
+
 impl Engine {
     fn chat_store(project_root: &Path, agent_id: &str) -> PathBuf {
         paths::pu_dir(project_root)
@@ -1070,22 +1087,11 @@ impl Engine {
             (Some(member), _) => peer_sender(member),
             (None, Some(id)) => {
                 let root = session.project_root.clone();
-                tokio::task::spawn_blocking(move || {
-                    super::channel::identity(Path::new(&root), Some(&id))
-                })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map_or_else(
-                    || Sender::from_source(SenderSource::UnresolvedAgent),
-                    |author| Sender {
-                        source: SenderSource::ManagedAgent,
-                        id: Some(author.id),
-                        name: Some(author.name),
-                        worktree_id: author.worktree_id,
-                        machine: None,
-                    },
-                )
+                tokio::task::spawn_blocking(move || managed_agent_sender(Path::new(&root), &id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| Sender::from_source(SenderSource::UnresolvedAgent))
             }
             (None, None) => Sender::from_source(if ui {
                 SenderSource::Ui

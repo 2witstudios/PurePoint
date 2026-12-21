@@ -13,7 +13,6 @@ import { AgentsHubView } from '../agents/AgentsHubView.tsx';
 import { PaneGridView } from '../panegrid/PaneGridView.tsx';
 import { ShowsWorkspaceSidebarToggleContext } from '../panegrid/PaneTabBar.tsx';
 import { ScreenPlaceholder } from './placeholders.tsx';
-import { ProjectChannelView } from '../channel/ProjectChannelView.tsx';
 import { PointGuardView } from '../chat/PointGuardView.tsx';
 import { ProjectDetailView } from './ProjectDetailView.tsx';
 import { WorkspaceFilesLayout } from './WorkspaceFilesLayout.tsx';
@@ -97,14 +96,6 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
           project={project}
           worktreeId={selection.id}
         />
-      );
-    }
-    case 'channel': {
-      const project = app.projectState(selection.id);
-      return project === null ? (
-        <ScreenPlaceholder icon="bubble.left.and.bubble.right" title="Project channel" />
-      ) : (
-        <ProjectChannelView key={project.projectId} project={project} />
       );
     }
     case 'projectGroup': {

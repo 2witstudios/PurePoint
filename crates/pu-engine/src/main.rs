@@ -245,6 +245,8 @@ async fn daemon_run() {
         .engine()
         .start_project_upkeep(paths::global_pu_dir().ok());
     server.engine().start_chat_recovery();
+    // Delete the removed project channel's files
+    server.engine().start_channel_removal();
     // The first spawn should not wait on the login shell or agent probes.
     server.engine().start_probe_warmup();
 

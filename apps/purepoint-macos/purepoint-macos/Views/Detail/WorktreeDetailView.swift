@@ -4,7 +4,6 @@ struct WorktreeDetailView: View {
     let worktree: WorktreeModel
     var project: ProjectState?
     @Environment(AppState.self) private var appState
-    @State private var showChannel = false
     @State private var fileTreeState = FileTreeState()
     @State private var editorState = EditorState()
     @State private var showFileTree = false
@@ -21,7 +20,6 @@ struct WorktreeDetailView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            HStack(spacing: 0) {
             DraggableSplit(
                 axis: .vertical,
                 ratio: showFileTree ? sidebarRatio : 0,
@@ -39,11 +37,6 @@ struct WorktreeDetailView: View {
                     Divider()
                     editorContent
                 }
-            }
-            if showChannel, let project {
-                Divider()
-                ProjectChannelView(project: project, compact: true).frame(minWidth: 280, idealWidth: 340, maxWidth: 400)
-            }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -123,7 +116,6 @@ struct WorktreeDetailView: View {
 
             Spacer()
             Button { showFileTree.toggle(); editorState.showChanges = !showFileTree } label: { Label("Files", systemImage: "doc.text") }.buttonStyle(.borderless)
-            if project != nil { Button { showChannel.toggle() } label: { Label("Channel", systemImage: "bubble.left.and.bubble.right") }.buttonStyle(.borderless) }
 
             Button {
                 editorState.showChanges.toggle()

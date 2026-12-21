@@ -31,7 +31,7 @@ Big changes break into smaller ones. PurePoint gives each piece its own branch a
 - **A worktree per task.** Each task gets its own git worktree and branch, so agents never edit the same checkout.
 - **Child worktrees for subtasks.** A task can spawn children that start at its branch. The sidebar shows the tree: parent, children and the agents in each.
 - **PRs that stack.** A child's pull request targets its parent branch, so each piece gets its own review before the whole lands on main.
-- **Work that runs for days.** Chat agents keep their conversations across daemon restarts, and post handoffs, commits and PR numbers to the project channel for the next agent or for you.
+- **Work that runs for days.** Chat agents keep their conversations across daemon restarts, so the next agent, or you, picks up where the last one left off.
 
 <br clear="right">
 
@@ -44,7 +44,6 @@ $ pu spawn "Add the pricing table" --parent-worktree wt-landing --agent codex
 Spawned agent ag-k3x9 (running)
 $ pu send ag-k3x9 "Reuse the existing card styles" --json
 receipt req-5d1: queued for the next turn
-$ pu channel send "Pricing table ready for review" --pr 42
 $ pu browser show http://localhost:3000/pricing
 ```
 

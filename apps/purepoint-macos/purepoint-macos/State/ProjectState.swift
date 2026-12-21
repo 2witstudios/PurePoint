@@ -64,8 +64,6 @@ final class ProjectState: Identifiable {
     @ObservationIgnored var registrationRequest: DaemonRequest?
     @ObservationIgnored var isRegistering = false
 
-    let channel: ChannelState
-
     var rootAgents: [AgentModel] = [] { didSet { agentIndex.update(rootAgents: rootAgents, worktrees: worktrees) } }
     var worktrees: [WorktreeModel] = [] { didSet { agentIndex.update(rootAgents: rootAgents, worktrees: worktrees) } }
     /// This project's agents by id, each observable on its own (PERF-NAV-1).
@@ -187,7 +185,7 @@ final class ProjectState: Identifiable {
 
     #if os(macOS)
     init(
-        projectRoot: String, service: any WorkspaceService, registry: WorkspaceRegistry?, channel: ChannelState? = nil,
+        projectRoot: String, service: any WorkspaceService, registry: WorkspaceRegistry?,
         endpoint: DaemonEndpoint = .local, host: any ProjectHost = LocalProjectHost.shared
     ) {
         let key = ProjectKey(machineId: endpoint.machineId, root: projectRoot)
@@ -199,11 +197,6 @@ final class ProjectState: Identifiable {
         self.host = host
         self.git = host.isLocal ? GitService.shared : GitService(host: host)
         self.remoteLayoutSaver = endpoint.isLocal ? nil : RemoteLayoutSaver(projectRoot: projectRoot, host: host)
-        self.channel =
-            channel
-            ?? (endpoint.isLocal
-                ? ChannelState(projectRoot: projectRoot)
-                : ChannelState(projectRoot: projectRoot, defaultsScope: key.id) { try await client.send($0) })
         self.service = service
         self.registry = registry
     }
@@ -211,7 +204,7 @@ final class ProjectState: Identifiable {
     /// iOS has no local machine: every project names its machine endpoint and a
     /// `DaemonProjectHost` on it.
     init(
-        projectRoot: String, service: any WorkspaceService, registry: WorkspaceRegistry?, channel: ChannelState? = nil,
+        projectRoot: String, service: any WorkspaceService, registry: WorkspaceRegistry?,
         endpoint: DaemonEndpoint, host: any ProjectHost
     ) {
         let key = ProjectKey(machineId: endpoint.machineId, root: projectRoot)
@@ -223,11 +216,6 @@ final class ProjectState: Identifiable {
         self.host = host
         self.git = host.isLocal ? GitService.shared : GitService(host: host)
         self.remoteLayoutSaver = endpoint.isLocal ? nil : RemoteLayoutSaver(projectRoot: projectRoot, host: host)
-        self.channel =
-            channel
-            ?? (endpoint.isLocal
-                ? ChannelState(projectRoot: projectRoot)
-                : ChannelState(projectRoot: projectRoot, defaultsScope: key.id) { try await client.send($0) })
         self.service = service
         self.registry = registry
     }
@@ -339,7 +327,6 @@ final class ProjectState: Identifiable {
                 self?.registry?.adoptLocalLayoutIfChanged(projectRoot: projectId)
             }
 
-            self.channel.startBackground()
             self.startWorkspaceSubscription()
             let firstStatus = self.startStatusSubscription()
             // Resume from the snapshot taken after init, not after a fixed delay: a
@@ -380,7 +367,6 @@ final class ProjectState: Identifiable {
 
         openTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            if !self.isMachineHome { self.channel.startBackground() }
             self.startWorkspaceSubscription()
             let firstStatus = self.startStatusSubscription()
             // The machine row reports reachability; the status stream retries on its own.
@@ -451,7 +437,6 @@ final class ProjectState: Identifiable {
 
     func stopWatching() {
         invalidateSignals()
-        channel.shutdown()
         openTask?.cancel()
         isRegistering = false
         remoteLayoutTask?.cancel()

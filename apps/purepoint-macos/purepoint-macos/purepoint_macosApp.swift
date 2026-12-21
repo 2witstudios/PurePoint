@@ -98,6 +98,7 @@ struct purepoint_macosApp: App {
                     }
                     hotkeyMonitor.keyBindingState = keyBindingState
                     hotkeyMonitor.start()
+                    AppState.removeChannelDefaults()
                     openProjectFromArguments()
                     appState.loadMachines()
                     appState.pointGuardService.launchRestored = { [weak appState] in

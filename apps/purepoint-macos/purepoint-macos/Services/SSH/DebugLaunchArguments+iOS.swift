@@ -120,7 +120,6 @@ struct DebugLaunchArguments {
 /// No route selects a workspace: that attaches its terminals, which claims their size for
 /// whoever else is watching. `-PUDebugSelectAgent` names the agent explicitly instead.
 /// | `worktree/<project>/<branch>` | the worktree's detail |
-/// | `channel/<name>` | the project's channel |
 /// | `add-machine` | the Add Machine sheet |
 /// | `open-project` | the Open Project remote folder picker |
 enum DebugOpenRoute: Equatable, CustomStringConvertible {
@@ -128,7 +127,6 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
     case settings(SettingsSection?)
     case project(String)
     case worktree(project: String, branch: String)
-    case channel(String)
     case addMachine
     case openProject
 
@@ -148,7 +146,6 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
             self = .settings(section)
         case ("project", 2): self = .project(parts[1])
         case ("worktree", 3): self = .worktree(project: parts[1], branch: parts[2])
-        case ("channel", 2): self = .channel(parts[1])
         case ("add-machine", 1): self = .addMachine
         case ("open-project", 1): self = .openProject
         default: return nil
@@ -180,8 +177,6 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
             guard let worktree = project(name)?.worktrees.first(where: { $0.branch == branch || $0.name == branch })
             else { return nil }
             return .select(.worktree(worktree.id))
-        case .channel(let name):
-            return project(name).map { .select(.channel($0.projectId)) }
         case .addMachine:
             return .run { DebugAddMachinePresenter.shared.showEmpty = true }
         case .openProject:

@@ -5,8 +5,25 @@
 // mentions a message carries. AgentChatComposer.tsx is the textarea that drives them.
 import type { SessionCommand, TemplateInfo } from '../protocol';
 import type { PaletteFileEntry } from './commandPalette.ts';
-import { insertCompletion, type TextRange } from './channelComposer.ts';
 import { isSubsequence } from '../views/palette/paletteFilter.ts';
+
+/** A half-open UTF-16 range `[start, end)` of the composer text. */
+export interface TextRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Replace `range` with `word`; the caret lands after it. */
+export function insertCompletion(
+  text: string,
+  range: TextRange,
+  word: string,
+): { text: string; caret: number } {
+  return {
+    text: text.slice(0, range.start) + word + text.slice(range.end),
+    caret: range.start + word.length,
+  };
+}
 
 // MARK: - Keys
 

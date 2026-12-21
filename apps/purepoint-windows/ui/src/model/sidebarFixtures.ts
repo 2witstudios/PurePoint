@@ -44,7 +44,6 @@ export function makeProject(root: string, fixture: ProjectFixture = {}): Project
     ),
     hasLoadedWorktrees: fixture.hasLoadedWorktrees ?? false,
     isUnavailable: false,
-    channelUnread: 0,
     layoutError: null,
   };
 }

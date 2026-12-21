@@ -5,7 +5,7 @@
 // {ProjectDetailView,RootCheckoutDetailView,WorktreeDetailView}.swift: `Text`, `Button` and
 // `Label` titles and `.help` strings (the Windows views carry the help strings as aria-label and
 // title). Dynamic text (names, counts) is checked separately. Views that are later leaves
-// (ProjectChannelView, FileTreeSidebarView, the editor) contribute only the labels this leaf draws.
+// (FileTreeSidebarView, the editor) contribute only the labels this leaf draws.
 
 import { basename } from 'node:path';
 import { browser, $, expect } from '@wdio/globals';
@@ -14,13 +14,13 @@ import { projectRow, worktreeRow } from '../fixtures/sidebar.ts';
 
 const WORKTREE = 'e2e-wt';
 
-/** ProjectDetailView.swift: the tab picker, the section, the root row, and the root back button. */
-const PROJECT_OVERVIEW_LABELS = ['Overview', 'Channel', 'WORKTREES', 'Root checkout'];
+/** ProjectDetailView.swift: the section, the root row, and the root back button. */
+const PROJECT_OVERVIEW_LABELS = ['WORKTREES', 'Root checkout'];
 const PROJECT_ROOT_CHECKOUT_LABELS = ['Back to overview'];
 /** RootCheckoutDetailView.swift: header actions (the file tree starts shown). */
 const ROOT_CHECKOUT_LABELS = ['Toggle changes view', 'Refresh', 'Hide file tree'];
 /** WorktreeDetailView.swift: header actions, and the editor's empty state. */
-const WORKTREE_LABELS = ['Show file tree', 'Files', 'Channel', 'Toggle changes view', 'Refresh'];
+const WORKTREE_LABELS = ['Show file tree', 'Files', 'Toggle changes view', 'Refresh'];
 const WORKTREE_EDITOR_LABELS = ['Select a file to edit'];
 
 /** Every text node and accessible label in the detail column. */
@@ -79,13 +79,6 @@ describe('Project and worktree detail', () => {
       async () => (await detailLabels()).some((label) => / commits · \d+ local files$/.test(label)),
       { timeout: 30_000, timeoutMsg: 'no review summary appeared' },
     );
-  });
-
-  it('switches to the channel and back', async () => {
-    await byText('Channel', 'button', '@role="tab"').click();
-    await expect($('[data-view="ProjectChannelView"]')).toBeDisplayed();
-    await byText('Overview', 'button', '@role="tab"').click();
-    await expect(byText('WORKTREES', 'span')).toBeDisplayed();
   });
 
   it('opens the root checkout and returns to the overview', async () => {

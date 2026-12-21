@@ -3,14 +3,6 @@ import SwiftUI
 struct ProjectDetailView: View {
     let project: ProjectState
     @Binding var selection: SidebarSelection?
-    private enum ProjectTab: String, CaseIterable, Identifiable {
-        case overview = "Overview"
-        case channel = "Channel"
-
-        var id: String { rawValue }
-    }
-
-    @State private var selectedTab: ProjectTab = .overview
     @State private var showRootFiles = false
     @State private var summaries: [String: GitReviewSummary] = [:]
     var body: some View {
@@ -20,13 +12,6 @@ struct ProjectDetailView: View {
                 Text(project.projectName).font(.system(size: 15, weight: .semibold))
                 Text("\(project.worktrees.count) worktrees").font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
-                Picker("Project view", selection: $selectedTab) {
-                    ForEach(ProjectTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 200)
             }.padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
             if project.worktreeMigrationMessage != nil {
@@ -47,9 +32,7 @@ struct ProjectDetailView: View {
                 .padding(.vertical, 10)
                 Divider()
             }
-            if selectedTab == .channel {
-                ProjectChannelView(project: project)
-            } else if showRootFiles {
+            if showRootFiles {
                 HStack {
                     Button("Back to overview") { showRootFiles = false }
                     Spacer()
@@ -71,11 +54,10 @@ struct ProjectDetailView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }.onChange(of: project.projectId) { _, _ in
-            selectedTab = .overview
             showRootFiles = false
             summaries = [:]
-        }.task(id: project.projectId + selectedTab.rawValue + String(showRootFiles)) {
-            guard selectedTab == .overview, !showRootFiles else { return }
+        }.task(id: project.projectId + String(showRootFiles)) {
+            guard !showRootFiles else { return }
             while !Task.isCancelled {
                 #if os(macOS)
                 guard NSApplication.shared.isActive else {

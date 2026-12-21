@@ -9,7 +9,6 @@ import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
-import type { ChannelMessage } from './ChannelMessage';
 import type { ClonePhase } from './ClonePhase';
 import type { CompanionHealth } from './CompanionHealth';
 import type { Delivery } from './Delivery';
@@ -53,18 +52,6 @@ import type { WorktreePulseEntry } from './WorktreePulseEntry';
 import type { JsonValue } from './serde_json/JsonValue';
 
 export type Response =
-  | {
-      type: 'channel_history';
-      messages: Array<ChannelMessage>;
-      revision: number;
-      latest_sequence: number;
-      has_more: boolean;
-      oldest_sequence: number | null;
-      unchanged: boolean;
-      self_author_id: string;
-      reply_counts: { [key in string]: number };
-    }
-  | { type: 'channel_message'; message: ChannelMessage; revision: number }
   | ({ type: 'inventory' } & InventoryReport)
   | {
       type: 'agent_resolved';

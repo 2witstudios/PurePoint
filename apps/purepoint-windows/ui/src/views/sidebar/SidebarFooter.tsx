@@ -35,7 +35,6 @@ export function footerActiveProjectId(
     case 'worktree':
       return app.projectStateForWorktree(selection.id, selection.projectId)?.projectId ?? null;
     case 'project':
-    case 'channel':
       return app.projectState(selection.id)?.projectId ?? null;
     case 'projectGroup':
       // The checkout pinned at selection, never the project's primary now (MESH-TREE.1).

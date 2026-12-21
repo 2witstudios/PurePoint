@@ -33,7 +33,6 @@ struct SidebarRenderState: Equatable {
 
     struct ProjectRenderState: Equatable {
         let name: String
-        let channelUnread: Int
         let isUnavailable: Bool
         let layoutError: String?
         let migrationMessage: String?
@@ -159,7 +158,6 @@ extension SidebarRenderState {
 
         return ProjectRenderState(
             name: project.projectName,
-            channelUnread: project.channel.unreadCount,
             isUnavailable: project.isUnavailable,
             layoutError: project.isRemote ? project.registry?.layoutErrorsByProject[project.projectId] : nil,
             migrationMessage: project.worktreeMigrationMessage,
@@ -418,8 +416,8 @@ enum SidebarTree {
     /// The row id a selection addresses; `nil` means no row should be selected.
     static func targetId(for selection: SidebarSelection?) -> String? {
         switch selection {
-        // A checkout (`.project`, `.channel`) is its project's row: `matches` finds it.
-        case .workspace(let id), .worktree(let id, _), .channel(let id), .project(let id): return id
+        // A checkout (`.project`) is its project's row: `matches` finds it.
+        case .workspace(let id), .worktree(let id, _), .project(let id): return id
         case .projectGroup(let id, _): return SidebarNode.projectGroupID(id)
         case .environment(let machineId): return SidebarNode.computerID(machineId)
         case .nav, nil: return nil
@@ -428,7 +426,7 @@ enum SidebarTree {
 
     static func matches(_ node: SidebarNode, selection: SidebarSelection) -> Bool {
         switch (selection, node.kind) {
-        case (.project(let checkout), .projectGroup(let group)), (.channel(let checkout), .projectGroup(let group)):
+        case (.project(let checkout), .projectGroup(let group)):
             return group.checkouts.contains { $0.project.projectId == checkout }
         default:
             break
@@ -585,7 +583,6 @@ struct SidebarRowPresentation: Equatable {
     var nameIsMedium = false
     var notes: [Note] = []
     var counts: [Count] = []
-    var unreadCount = 0
     var badge: Badge?
     /// The row's computer cannot be reached: drawn greyed with its last-known state.
     var isDimmed = false
@@ -599,10 +596,6 @@ struct SidebarRowPresentation: Equatable {
         var path = path
         if let tooltip, tooltip != title { path.append(tooltip) }
         tooltip = path.joined(separator: " › ")
-    }
-
-    static func projectIsProminent(hasChildren: Bool, unread: Int) -> Bool {
-        hasChildren || unread > 0
     }
 
     /// Marks a row running on another computer: its icon, and its name in the tooltip and the
@@ -725,17 +718,15 @@ extension SidebarNode {
         case .computer(let home, let location):
             row = SidebarRowPresentation(
                 title: location.name, glyph: .computer(hue: location.hue), nameSize: 13,
-                nameIsMedium: SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: 0),
+                nameIsMedium: !children.isEmpty,
                 tooltip: home?.projectRoot, accessibilityLabel: location.name + ", computer")
             row.applyHealth(location)
         case .projectGroup(let group):
-            let unread = group.checkouts.reduce(0) { $0 + $1.project.channel.unreadCount }
-            let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: unread)
             // "No remote" only when a daemon reported the identity; an older one reports none.
             let hasNoRemote = group.hasNoRemote
             row = SidebarRowPresentation(
-                title: group.name, glyph: .project, nameSize: 13, nameIsMedium: prominent,
-                unreadCount: unread, tooltip: group.remoteKey ?? (hasNoRemote ? "No remote" : nil),
+                title: group.name, glyph: .project, nameSize: 13, nameIsMedium: !children.isEmpty,
+                tooltip: group.remoteKey ?? (hasNoRemote ? "No remote" : nil),
                 accessibilityLabel: group.name + ", project")
             if !group.checkouts.contains(where: \.location.isReachable),
                 let reason = group.checkouts.first?.location.unreachableReason
@@ -778,7 +769,6 @@ extension SidebarNode {
             }
             let count = group.checkouts.count
             if count > 1 { row.accessibilityLabel += ", on \(count) computers" }
-            if unread > 0 { row.accessibilityLabel += ", \(unread) unread channel messages" }
         case .worktree(let worktree):
             row = SidebarRowPresentation(
                 title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree,

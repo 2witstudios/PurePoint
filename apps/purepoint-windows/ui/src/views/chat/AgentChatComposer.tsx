@@ -27,6 +27,7 @@ import {
   type FileRow,
   fileMenu,
   findComposerTrigger,
+  insertCompletion,
   type MenuGroup,
   mentionRuns,
   mentionsInText,
@@ -35,7 +36,6 @@ import {
 } from '../../model/agentChatComposer.ts';
 import { queuedChipText } from '../../model/agentChatSession.ts';
 import type { PlanProgress } from '../../model/agentChatTranscript.ts';
-import { insertCompletion } from '../../model/channelComposer.ts';
 import type { PaletteFileEntry } from '../../model/commandPalette.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import type {

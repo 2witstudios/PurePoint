@@ -45,6 +45,7 @@ relaunch. If recovery already ran, you're done.
 ### Removed
 
 - **Schedules.** `pu schedule`, the daemon's scheduler and the Schedule calendar in the Mac, iPad and Windows apps are gone; use your agent harness's own scheduling instead. The daemon deletes `~/.pu/schedules/` and each project's `.pu/schedules/` when it starts. Triggers and swarms are unchanged. If your repository committed `.pu/schedules/`, commit the deletions git now shows.
+- **The project channel.** `pu channel`, its daemon requests and the Channel views, tabs and unread badges in the Mac, iPad and Windows apps are gone. The daemon deletes each project's `.pu/channel.json` (and `~/.pu/channel.json`) when it starts, and the apps delete their saved channel drafts.
 
 ## [0.16.7] — 2026-12-21
 

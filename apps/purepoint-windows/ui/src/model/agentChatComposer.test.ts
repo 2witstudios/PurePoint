@@ -7,6 +7,7 @@ import {
   type ChatComposerKeyEvent,
   fileMenu,
   findComposerTrigger,
+  insertCompletion,
   mentionRuns,
   mentionsInText,
   slashMenu,
@@ -124,6 +125,19 @@ describe('chatComposerKeyAction', () => {
       expect(backTab({ ctrl: true })).toBe('passThrough');
       expect(backTab({ alt: true })).toBe('passThrough');
       expect(backTab({ composing: true })).toBe('passThrough');
+    });
+  });
+});
+
+describe('insertCompletion', () => {
+  it('replaces the partial range and puts the caret after the word', () => {
+    expect(insertCompletion('hey @B', { start: 4, end: 6 }, '@Bob')).toEqual({
+      text: 'hey @Bob',
+      caret: 8,
+    });
+    expect(insertCompletion('/re tail', { start: 0, end: 3 }, '/review')).toEqual({
+      text: '/review tail',
+      caret: 7,
     });
   });
 });

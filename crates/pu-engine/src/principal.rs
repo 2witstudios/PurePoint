@@ -399,11 +399,6 @@ request_classes! {
         // Browser.
         Browser,
         BrowserAttach,
-        // Channels.
-        ChannelRead,
-        ChannelSend,
-        ChannelEdit,
-        ChannelReact,
         // Conversations.
         ConversationGet,
         ConversationPoll,

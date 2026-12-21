@@ -34,7 +34,7 @@ pu --machine studio --project /remote/root spawn "fix bug" --name fix
 pu --machine studio send ag-xxx "continue"        # agent ids resolve on that machine only
 ```
 
-`--machine` (conflicts with `--socket`) reuses the app's forward or opens a private `ssh -L` forward for the command. It never auto-starts the remote daemon or a local one. Project commands need `--project <root on that machine>`; cwd and PU_PROJECT_ROOT are ignored. `init`, `channel` and `gate` reject `--machine`. There is no fan-out: agent ids can collide across machines, so always name the machine.
+`--machine` (conflicts with `--socket`) reuses the app's forward or opens a private `ssh -L` forward for the command. It never auto-starts the remote daemon or a local one. Project commands need `--project <root on that machine>`; cwd and PU_PROJECT_ROOT are ignored. `init`, `gate`, `machine` and `mesh` reject `--machine`. There is no fan-out: agent ids can collide across machines, so always name the machine.
 
 ## Status Model
 

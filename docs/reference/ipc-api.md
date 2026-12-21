@@ -76,7 +76,7 @@ Inventory returns `type: inventory`, observation time, optional project scope (n
 
 ResolveAgent returns `type: agent_resolved`, agent_id, project_root and worktree_id. Legacy Status (with agent_id), Kill (single agent), Suspend (single agent), Resume, Rename and AssignTrigger accept an empty project_root for daemon ownership resolution. Explicit roots constrain ownership. Bulk requests require a root. Duplicate durable IDs return AMBIGUOUS_AGENT; a live session owned by another project returns AGENT_OWNERSHIP_CONFLICT; an incomplete durable inventory returns INVENTORY_INCOMPLETE when a known live owner cannot resolve the ID. Standalone shells support status/logs/input/attach/kill and reject resumable project operations with UNSUPPORTED_AGENT_OPERATION.
 
-Production registry: `<socket>.projects.json`, loaded on startup and atomically updated by `init` (add) and `remove_project` (remove) — nothing else adds a project, so a removed project stays removed even while other clients still use it. A registered root whose folder still exists but has no `.pu/manifest.json` (removed by an older client) is dropped in the background when the daemon starts (inventory itself never changes the registry); a root whose folder is missing stays, reported unavailable, since it may be on an unmounted volume. `/`, `$HOME` and ancestors of `$HOME` are never registered, even when `~/.pu/manifest.json` makes `$HOME` look initialized; such entries left by older daemons are removed when the registry loads. Requests naming such a root fail with `project_root_not_allowed`, except `status`, `subscribe_status`, `read`, `channel_read` and `kill`, which stay available so agents an older version recorded there can be seen and stopped. Roots are canonical, registration survives restart, and startup does not resume agents. Health returns registered roots and counts only session handles without observed exits.
+Production registry: `<socket>.projects.json`, loaded on startup and atomically updated by `init` (add) and `remove_project` (remove) — nothing else adds a project, so a removed project stays removed even while other clients still use it. A registered root whose folder still exists but has no `.pu/manifest.json` (removed by an older client) is dropped in the background when the daemon starts (inventory itself never changes the registry); a root whose folder is missing stays, reported unavailable, since it may be on an unmounted volume. `/`, `$HOME` and ancestors of `$HOME` are never registered, even when `~/.pu/manifest.json` makes `$HOME` look initialized; such entries left by older daemons are removed when the registry loads. Requests naming such a root fail with `project_root_not_allowed`, except `status`, `subscribe_status`, `read` and `kill`, which stay available so agents an older version recorded there can be seen and stopped. Roots are canonical, registration survives restart, and startup does not resume agents. Health returns registered roots and counts only session handles without observed exits.
 
 The registry is ordered, and that order is the one every client shows for the machine. New projects are appended; `inventory` (projects) and Health list roots in registry order. Registries written by older daemons, which kept roots sorted by path, load in that order.
 
@@ -698,79 +698,5 @@ Gate evaluation timeouts: 60 seconds per command, 5 minutes total.
 - **Managed mode**: `--managed` flag (for the macOS and Windows apps); exits when parent process dies (on Windows with `--parent-pid <pid>`, by waiting on that process handle)
 - **Connection limit**: at most 1024 concurrent connections; further connections get one `BUSY` error line and are closed
 - **Signals**: SIGTERM and SIGINT trigger graceful shutdown (Unix); console Ctrl-C, Ctrl-Break, close and shutdown events on Windows
-
-## Project channel
-
-Channel operations were introduced additively in protocol v6; their payloads
-remain unchanged in protocol **7**. CLI channel commands verify daemon protocol
-compatibility before dispatch and never auto-start a daemon.
-The authoritative fields and cursor rules are in
-[`project-channel.md`](../product/project-channel.md). Channel payloads use
-snake_case throughout, including nested authors and messages.
-
-`channel_read` defaults to 100 primary messages (1–200 allowed). `after` returns
-the **earliest next page**, while `before` or no cursor returns the latest
-matching window. Parent context is added after selecting the primary page;
-`oldest_sequence` and `has_more` never count that context. A query and parent
-filter combine when both are supplied. Thread clients should omit their timeline
-search query unless they intend to search the thread. `reply_counts` covers each
-returned top-level parent across the full store. `self_author_id` identifies the
-requesting producer even on empty/unchanged history. `known_revision` skips only
-cursor-free reads with neither query nor parent filter.
-
-Human producers are resolved by the daemon as `human:<effective Unix UID>`
-(`human:<user SID>` on Windows, REQ-WINAPP-052);
-CLI and app clients on the daemon's account therefore share an identity.
-Display names come from `/usr/bin/id -un <UID>`, with `Developer <UID>` as fallback,
-not client-provided names or username environment variables. Agent IDs are
-manifest membership claims, not credentials. Stored author snapshots survive
-agent/worktree removal; removed agents cannot submit new operations as that ID.
-
-The version-1 `.pu/channel.json` store uses a persistent `channel.json.lock`,
-exclusive read/update locks, a unique fsynced temporary file, atomic rename and
-parent-directory fsync. Corrupt data and unsupported versions return errors.
-Reaction activation/removal is idempotent and changes revision only on mutation.
-Edits change text and edited timestamp, preserving IDs and creation sequences.
-
-Commit reference values are 7–64 ASCII hexadecimal bytes; PR values are positive
-unsigned 64-bit decimal numbers (at most 20 bytes). Up to 8 references are allowed,
-with optional labels at most 256 UTF-8 bytes and no control characters.
-Reaction strings are 1–64 UTF-8 bytes, nonblank and without control characters.
-Errors use `CHANNEL_INVALID`, `CHANNEL_NOT_FOUND`, `CHANNEL_OWNERSHIP`,
-`CHANNEL_VERSION`, `CHANNEL_CORRUPT`, `CHANNEL_IO`, or `CHANNEL_INTERNAL` in the
-existing error envelope.
-
-### CLI
-
-```
-pu channel send 'Ready for review' --commit abcdef0 --pr 42 --json
-pu channel send 'Reply' --reply-to msg-ID
-pu channel read --since 42 --limit 100 --json
-pu channel read --before 42 --search review
-pu channel read --thread msg-ID
-pu channel edit msg-ID 'Updated text'
-pu channel react msg-ID
-pu channel react msg-ID --remove
-```
-
-`--project-root PATH` is accepted before or after the channel subcommand and
-wins over `PU_PROJECT_ROOT`; otherwise Git common-directory discovery routes
-root subdirectories and linked worktrees to the primary checkout. `PU_AGENT_ID`
-selects a registered agent producer when present; otherwise the daemon uses its
-local human producer. Commands do not prompt, inject terminal input, trigger
-work or start agents. A missing daemon is reported without starting it.
-
-For linked checkouts with separately stored Git metadata, Git may report the
-metadata directory as the primary worktree because it has no backlink to the
-original checkout. If that reported root has no initialized project manifest,
-routing returns an explicit error; use `--project-root` or `PU_PROJECT_ROOT`.
-Primary checkouts with separate metadata resolve through Git's show-toplevel.
-
-The shared Swift fixture [`channel-history.json`](fixtures/channel-history.json)
-is generated by the real Rust serializer: `cargo run -p pu-core --example
-channel_wire_fixture`. Its colocated example test verifies exact fixture equality
-and JSON round-trip. It includes injected parent context, nullable fields, agent
-context, Unicode, edit time, references, reactions and all history metadata.
-
 
 Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, session_id? }` returns `ReadResult` with runtime, exact session ID, source kind, normalized records, cursor and completeness indicators. See [Agent Conversation Reads](../product/agent-read.md). Resume uses exact recorded native identity; legacy unbound workers require `pu read AGENT --session ID`. No newest-session selection.

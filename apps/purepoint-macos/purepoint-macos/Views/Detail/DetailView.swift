@@ -80,12 +80,6 @@ struct DetailView: View {
                 placeholderView(icon: "arrow.triangle.branch", title: "Worktree not found")
             }
 
-        case .channel(let projectId):
-            if let project = appState.projectState(forId: projectId) {
-                ProjectChannelView(project: project)
-            } else {
-                placeholderView(icon: "bubble.left.and.bubble.right", title: "Project channel")
-            }
         case .project(let projectId):
             if let project = appState.projectState(forId: projectId) {
                 ProjectDetailView(project: project, selection: $selection)

@@ -584,8 +584,6 @@ const statusPayload = (o: Record<string, unknown>) => ({
  * the app's state reads the message; passed through where only its type matters here.
  */
 const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
-  channel_history: passthrough(),
-  channel_message: passthrough(),
   inventory: passthrough(),
   agent_resolved: passthrough(),
   push_devices: passthrough(),
