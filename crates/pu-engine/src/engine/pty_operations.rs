@@ -51,6 +51,21 @@ use crate::pty_manager::Pty;
 use super::Engine;
 
 impl Engine {
+    /// Put a recording [`crate::test_helpers::Tap`] in front of the agent's
+    /// terminal, so a test checks what was typed rather than what was drawn.
+    #[cfg(test)]
+    pub(crate) async fn tap_pty_for_test(
+        &self,
+        agent_id: &str,
+        tap: impl FnOnce(crate::pty_manager::Pty) -> crate::test_helpers::Tap,
+    ) -> std::sync::Arc<crate::test_helpers::Tap> {
+        let mut sessions = self.sessions.lock().await;
+        let handle = sessions.get_mut(agent_id).expect("a live session");
+        let tap = std::sync::Arc::new(tap(handle.pty()));
+        handle.set_pty(tap.clone());
+        tap
+    }
+
     pub(crate) async fn register_attachment(
         &self,
         agent_id: &str,

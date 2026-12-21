@@ -460,3 +460,82 @@ pub(crate) async fn silent_git_server() -> (String, tokio::task::JoinHandle<()>)
     });
     (format!("git://127.0.0.1:{port}/repo.git"), handle)
 }
+
+/// A terminal in front of an agent's real one that records every write and
+/// can hold the `hold_at`-th write until released.
+pub(crate) struct Tap {
+    pub(crate) inner: crate::pty_manager::Pty,
+    pub(crate) writes: std::sync::Mutex<Vec<Vec<u8>>>,
+    pub(crate) delay: std::time::Duration,
+    pub(crate) hold_at: Option<usize>,
+    pub(crate) reached: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+    pub(crate) release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Tap {
+    pub(crate) fn new(inner: crate::pty_manager::Pty) -> Self {
+        Self {
+            inner,
+            writes: Default::default(),
+            delay: std::time::Duration::ZERO,
+            hold_at: None,
+            reached: Default::default(),
+            release: Default::default(),
+        }
+    }
+
+    /// Everything written through it so far, in order.
+    pub(crate) fn typed(&self) -> Vec<u8> {
+        self.writes.lock().unwrap().concat()
+    }
+
+    fn before_write(&self, data: &[u8]) {
+        let index = {
+            let mut writes = self.writes.lock().unwrap();
+            writes.push(data.to_vec());
+            writes.len()
+        };
+        if Some(index) == self.hold_at {
+            if let Some(reached) = self.reached.lock().unwrap().take() {
+                let _ = reached.send(());
+            }
+            if let Some(release) = self.release.lock().unwrap().take() {
+                let _ = release.recv();
+            }
+        }
+        std::thread::sleep(self.delay);
+    }
+}
+
+impl crate::pty_manager::PtyHandle for Tap {
+    fn write(&self, data: &[u8]) -> std::io::Result<()> {
+        self.before_write(data);
+        self.inner.write(data)
+    }
+    fn write_fenced(
+        &self,
+        data: &[u8],
+        fence: &crate::pty_manager::ChunkFence,
+    ) -> std::io::Result<()> {
+        self.before_write(data);
+        self.inner.write_fenced(data, fence)
+    }
+    fn fence(&self, run_id: &str, control_epoch: i64) -> bool {
+        self.inner.fence(run_id, control_epoch)
+    }
+    fn barrier(&self) -> bool {
+        self.inner.barrier()
+    }
+    fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
+        self.inner.resize(cols, rows)
+    }
+    fn size(&self) -> Option<(u16, u16)> {
+        self.inner.size()
+    }
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        self.inner.reader()
+    }
+    fn pid(&self) -> u32 {
+        self.inner.pid()
+    }
+}

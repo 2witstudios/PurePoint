@@ -949,11 +949,17 @@ async fn given_legacy_attachment_should_never_receive_size_or_resync_frames() {
     task.await.unwrap();
 }
 
+/// A cancellable submit whose client hangs up types no further chunk and
+/// no Enter. Checked on the writes themselves: this test once read the
+/// agent's output instead, and on Windows CI the console's first paint
+/// (81 bytes, after its 16-byte setup) landed in the quiet window.
 #[tokio::test]
 async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter() {
     let (engine, id, _tmp) = crate::test_helpers::init_and_spawn().await;
+    let tap = engine
+        .tap_pty_for_test(&id, crate::test_helpers::Tap::new)
+        .await;
     let engine = std::sync::Arc::new(engine);
-    let (buffer, _, _) = engine.get_attach_handles(&id).await.unwrap();
     let (server, client) = pair().await;
     let (read, mut write) = server.into_conn();
     let (client_read, client_write) = client.into_conn();
@@ -975,7 +981,15 @@ async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter
         )
         .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    // Hang up once typing has begun: a submit cancelled before its first
+    // chunk would pass without testing anything.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while tap.typed().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the submit began typing");
     drop(client_read);
     drop(client_write);
     assert!(
@@ -986,11 +1000,15 @@ async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter
     );
     // One already-issued blocking OS write is accepted. No later chunks/Enter run.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let text = buffer.read_all();
-    assert!(text.iter().filter(|&&c| c == b'x').count() < 20000);
-    let offset = buffer.current_offset();
+    let typed = tap.typed();
+    assert!(!typed.is_empty(), "the tap saw the first chunk");
+    assert!(typed.len() < 20000, "typed all {} bytes", typed.len());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(buffer.current_offset(), offset);
+    assert_eq!(tap.typed(), typed, "typed on after the hang-up");
+    assert!(
+        typed.iter().all(|&b| b == b'x'),
+        "only chunks of the text, no Enter"
+    );
 }
 
 #[tokio::test]

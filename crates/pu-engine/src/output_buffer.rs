@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::RwLock;
-use std::time::Instant;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
@@ -12,15 +13,45 @@ const SUBSTANTIVE_CONTENT_MIN_CHARS: usize = 5;
 
 pub struct OutputBuffer {
     inner: RwLock<BufferInner>,
+    /// When anything, and anything substantive, was last written. Kept out
+    /// of `inner` so status and idle checks never wait for the terminal
+    /// parser: an agent writing as fast as it can holds `inner` for writing
+    /// almost all the time, which starved a `status` (taken under the
+    /// sessions lock) for hundreds of milliseconds.
+    writes: WriteTimes,
     written_tx: watch::Sender<usize>,
     written_rx: watch::Receiver<usize>,
+}
+
+/// Write times as nanoseconds since `origin`, readable without a lock.
+struct WriteTimes {
+    origin: Instant,
+    last_write: AtomicI64,
+    last_content_write: AtomicI64,
+}
+
+impl WriteTimes {
+    fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+            last_write: AtomicI64::new(0),
+            last_content_write: AtomicI64::new(0),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        i64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(i64::MAX)
+    }
+
+    fn since(&self, stamp: &AtomicI64) -> Duration {
+        let nanos = self.now().saturating_sub(stamp.load(Ordering::Relaxed));
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(0))
+    }
 }
 
 struct BufferInner {
     data: VecDeque<u8>,
     capacity: usize,
-    last_write: Instant,
-    last_content_write: Instant,
     total_written: usize,
     terminal: vt100::Parser,
 }
@@ -38,13 +69,11 @@ impl OutputBuffer {
 
     pub fn with_capacity(capacity: usize) -> Self {
         let (written_tx, written_rx) = watch::channel(0usize);
-        let now = Instant::now();
         Self {
+            writes: WriteTimes::new(),
             inner: RwLock::new(BufferInner {
                 data: VecDeque::new(),
                 capacity,
-                last_write: now,
-                last_content_write: now,
                 total_written: 0,
                 terminal: vt100::Parser::new(40, 120, 1024),
             }),
@@ -72,12 +101,12 @@ impl OutputBuffer {
         }
         inner.data.extend(kept);
         let total = inner.total_written;
-        let now = Instant::now();
-        inner.last_write = now;
-        if Self::has_substantive_content(bytes) {
-            inner.last_content_write = now;
-        }
         drop(inner);
+        let now = self.writes.now();
+        self.writes.last_write.store(now, Ordering::Relaxed);
+        if Self::has_substantive_content(bytes) {
+            self.writes.last_content_write.store(now, Ordering::Relaxed);
+        }
         self.written_tx.send_replace(total);
     }
 
@@ -251,30 +280,16 @@ impl OutputBuffer {
     }
 
     pub fn content_idle_seconds(&self) -> u64 {
-        self.inner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_content_write
-            .elapsed()
-            .as_secs()
+        self.writes.since(&self.writes.last_content_write).as_secs()
     }
 
     /// How long since anything was written.
     pub fn quiet_for(&self) -> std::time::Duration {
-        self.inner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_write
-            .elapsed()
+        self.writes.since(&self.writes.last_write)
     }
 
     pub fn idle_seconds(&self) -> u64 {
-        self.inner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_write
-            .elapsed()
-            .as_secs()
+        self.quiet_for().as_secs()
     }
 
     pub fn looks_like_shell_prompt(&self) -> bool {
@@ -367,8 +382,10 @@ impl OutputBuffer {
     /// `content_idle_seconds()` returns a value past the idle timeout.
     #[cfg(test)]
     fn backdate_content_write(&self, duration: std::time::Duration) {
-        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        inner.last_content_write = Instant::now() - duration;
+        let back = i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX);
+        self.writes
+            .last_content_write
+            .store(self.writes.now().saturating_sub(back), Ordering::Relaxed);
     }
 
     fn read_tail_inner(&self, inner: &BufferInner, n: usize) -> Vec<u8> {
@@ -697,6 +714,32 @@ mod tests {
         buf.write(b"test");
         let idle = buf.idle_seconds();
         assert!(idle < 2, "idle_seconds should be near 0, got {idle}");
+    }
+
+    /// Status reads idle times under the sessions lock: they must not wait
+    /// while a flooding agent's output is being parsed.
+    #[test]
+    fn given_output_being_parsed_should_answer_idle_times_without_waiting() {
+        let buf = std::sync::Arc::new(OutputBuffer::new());
+        buf.write(b"some output");
+        let parsing = buf.inner.write().unwrap();
+        let (done, answered) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let buf = buf.clone();
+            move || {
+                done.send((
+                    buf.content_idle_seconds(),
+                    buf.idle_seconds(),
+                    buf.quiet_for(),
+                ))
+                .unwrap();
+            }
+        });
+        let answer = answered.recv_timeout(std::time::Duration::from_secs(5));
+        drop(parsing);
+        let (content, idle, quiet) = answer.expect("idle times waited for the parser");
+        assert!(content < 2 && idle < 2, "{content} {idle}");
+        assert!(quiet < std::time::Duration::from_secs(2), "{quiet:?}");
     }
 
     #[test]

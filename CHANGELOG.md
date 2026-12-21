@@ -47,6 +47,12 @@ relaunch. If recovery already ran, you're done.
 - **Schedules.** `pu schedule`, the daemon's scheduler and the Schedule calendar in the Mac, iPad and Windows apps are gone; use your agent harness's own scheduling instead. The daemon deletes `~/.pu/schedules/` and each project's `.pu/schedules/` when it starts. Triggers and swarms are unchanged. If your repository committed `.pu/schedules/`, commit the deletions git now shows.
 - **The project channel.** `pu channel`, its daemon requests and the Channel views, tabs and unread badges in the Mac, iPad and Windows apps are gone. The daemon deletes each project's `.pu/channel.json` (and `~/.pu/channel.json`) when it starts, and the apps delete their saved channel drafts.
 
+### Fixed
+
+- A terminal agent writing output as fast as it can no longer delays status for every other agent on that computer: the sidebar's status took up to a third of a second while one agent flooded its terminal, and now takes about a millisecond.
+- A sign-in made in the built-in browser just before it stops (idle, last tab closed, or the daemon stopping) is kept on a busy computer too: the browser now gets 20 seconds, not 5, to save it before it is stopped.
+- On macOS and Linux, a command the daemon started (such as a git command) while an agent's terminal was opening no longer keeps that terminal open after the agent exits.
+
 ## [0.16.7] — 2026-12-21
 
 ### Fixed

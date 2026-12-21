@@ -47,14 +47,19 @@ const MAX_WAIT: Duration = Duration::from_secs(120);
 const IDLE_STOP: Duration = Duration::from_secs(30 * 60);
 /// How long a stopped browser may take to exit before its profile is reused.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
-/// How long a browser asked to close (`Browser.close`) may take to write its
-/// cookies and storage and exit before it is killed. Chromium writes cookies to
-/// disk only every ~30 s, so a kill loses a sign-in made just before the stop.
 /// How long a profile lock that reads as held is retried before the open fails:
 /// long enough for a forked process's copy of a just-released lock to close.
 const PROFILE_LOCK_WAIT: Duration = Duration::from_secs(2);
 const PROFILE_LOCK_RETRY: Duration = Duration::from_millis(50);
-const GRACEFUL_EXIT: Duration = Duration::from_secs(5);
+/// How long a browser asked to close (`Browser.close`) may take to write its
+/// cookies and storage and exit before it is killed. Chromium writes cookies to
+/// disk only every ~30 s and on a clean exit, so a kill loses a sign-in made
+/// just before the stop. 5 s was too short on a loaded machine: Windows CI
+/// lost such sign-ins (cookie gone, localStorage kept) when two browsers shut
+/// down at once, on runners where a start may take well over 30 s.
+const GRACEFUL_EXIT: Duration = Duration::from_secs(20);
+/// How long the `Browser.close` request itself may take to be answered.
+const CLOSE_CALL: Duration = Duration::from_secs(5);
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
 /// Who sent an op. Ops from a viewer's attach stream are the person at the pane.
@@ -509,15 +514,15 @@ async fn close_child(
             session_cookies::save(cdp, profile).await;
             // The browser may exit before it answers; either way it has the request.
             let _ = cdp
-                .call_within(GRACEFUL_EXIT, None, "Browser.close", json!({}))
+                .call_within(CLOSE_CALL, None, "Browser.close", json!({}))
                 .await;
         }
         if let Ok(Ok(())) = tokio::time::timeout(GRACEFUL_EXIT, child.wait()).await {
             return Ok(());
         }
-        tracing::debug!(
+        tracing::warn!(
             pid = child.id(),
-            "browser did not close in time; stopping it"
+            "browser did not close within {GRACEFUL_EXIT:?}; stopping it, which may lose what it had not yet saved"
         );
     }
     stop_child(Some(child), wait).await
@@ -1574,9 +1579,15 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
                 session_cookies::save(&instance.cdp, &instance.profile).await;
                 let _ = instance
                     .cdp
-                    .call_within(GRACEFUL_EXIT, None, "Browser.close", json!({}))
+                    .call_within(CLOSE_CALL, None, "Browser.close", json!({}))
                     .await;
                 let _ = tokio::time::timeout(GRACEFUL_EXIT, instance.cdp.closed()).await;
+            }
+            if instance.cdp.is_alive() {
+                tracing::warn!(
+                    pid = instance.pid,
+                    "idle browser did not close within {GRACEFUL_EXIT:?}; stopping it"
+                );
             }
             if instance.cdp.is_alive()
                 && let Some(child) = instance
