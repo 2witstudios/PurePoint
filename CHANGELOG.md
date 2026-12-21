@@ -42,8 +42,11 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.16.7] — 2026-12-21
+
 ### Fixed
 
+- On Windows, long release notes no longer push the update window's buttons off the screen. The notes scroll and Install Update stays in view. Settings no longer runs off the bottom of a short window either.
 - A terminal printing fast on another computer no longer slows everything else you do on that computer, such as the sidebar's status. Its output and your other requests now take turns on the connection.
 
 ## [0.16.6] — 2026-12-18
