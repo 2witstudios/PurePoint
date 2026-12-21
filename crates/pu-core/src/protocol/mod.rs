@@ -5,6 +5,7 @@ mod payloads;
 mod placement;
 mod project_settings;
 mod push;
+mod skills;
 mod targets;
 mod workspace;
 
@@ -17,6 +18,7 @@ pub use payloads::*;
 pub use placement::*;
 pub use project_settings::*;
 pub use push::*;
+pub use skills::*;
 pub use targets::*;
 pub use workspace::*;
 
@@ -696,6 +698,60 @@ pub enum Request {
         project_root: String,
         name: String,
         scope: String,
+    },
+    // Agent skills, for every harness: the person's in `~/.agents/skills`
+    // (built-ins among them) and a project's in `<project>/.agents/skills`.
+    /// Every skill agents get, with the project's when `project_root` is set,
+    /// and the conflicts waiting for the person. Answered by `SkillList`.
+    SkillsList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        project_root: Option<String>,
+    },
+    /// One skill's `SKILL.md` and files. Answered by `SkillDetail`.
+    SkillRead {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        project_root: Option<String>,
+    },
+    /// A new skill from a blank `SKILL.md`, the person's or (with
+    /// `project_root`) the project's. Answered by `SkillDetail`.
+    SkillCreate {
+        name: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
+        description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        project_root: Option<String>,
+    },
+    /// Copy skill `name` (the project's at `from_project_root`, else the
+    /// person's or a built-in) to `new_name`, the person's or the project's
+    /// at `project_root`. Answered by `SkillDetail`.
+    SkillDuplicate {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        from_project_root: Option<String>,
+        new_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        project_root: Option<String>,
+    },
+    /// Delete the person's or the project's skill. Built-ins cannot be.
+    /// Answered by `Ok`.
+    SkillDelete {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        project_root: Option<String>,
+    },
+    /// Settle a `SkillConflict` with the copy `keep` names (`current`, a
+    /// parked copy's source, or `purepoint` for a built-in). Answered by `Ok`.
+    SkillResolveConflict {
+        id: String,
+        keep: String,
     },
     // Execution
     RunSwarm {
@@ -1723,6 +1779,18 @@ pub enum Response {
         variables: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+    },
+    /// Answers `SkillsList`.
+    SkillList {
+        skills: Vec<SkillInfo>,
+        conflicts: Vec<SkillConflict>,
+    },
+    /// Answers `SkillRead`, `SkillCreate` and `SkillDuplicate`: the skill,
+    /// its `SKILL.md` and its files (relative, `SKILL.md` first).
+    SkillDetail {
+        skill: SkillInfo,
+        content: String,
+        files: Vec<String>,
     },
     AgentDefList {
         agent_defs: Vec<AgentDefInfo>,

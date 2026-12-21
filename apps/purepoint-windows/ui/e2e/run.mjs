@@ -7,7 +7,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -32,7 +31,6 @@ const puExe = join(repoRoot, 'target', 'debug', 'pu.exe');
 const engineExe = join(repoRoot, 'target', 'debug', 'pu-engine.exe');
 // The Point Guard spec's development runtime uses the repo's lock helper (a pu-cli binary).
 const lockHelperExe = join(repoRoot, 'target', 'debug', 'pu-point-guard-lock.exe');
-const plugin = join(repoRoot, 'crates', 'pu-cli', 'assets', 'plugin');
 
 if (process.platform !== 'win32') {
   console.error('The end-to-end tests drive the Windows app and run on Windows only.');
@@ -138,10 +136,10 @@ try {
     writeFileSync(stampFor(debugApp), String(statSync(debugApp).mtimeMs));
   }
 
-  // Lay the app out as the installer bundles it (pu.exe and pu-engine.exe beside the exe, the
-  // Claude plugin under pu-plugin\), in the run folder: the startup installer then has something
-  // to install into the temp HOME, and the build folder never gets sidecars that a developer's
-  // own `tauri dev` would install into their real profile.
+  // Lay the app out as the installer bundles it (pu.exe and pu-engine.exe beside the exe), in
+  // the run folder: the startup installer then has something to install into the temp HOME,
+  // and the build folder never gets sidecars that a developer's own `tauri dev` would install
+  // into their real profile.
   step('Stage the app');
   const staged = join(runRoot, 'app');
   mkdirSync(staged, { recursive: true });
@@ -149,7 +147,6 @@ try {
   copyFileSync(debugApp, appExe);
   copyFileSync(puExe, join(staged, 'pu.exe'));
   copyFileSync(engineExe, join(staged, 'pu-engine.exe'));
-  if (existsSync(plugin)) cpSync(plugin, join(staged, 'pu-plugin'), { recursive: true });
 
   step('Run the specs');
   const wdio = spawnSync(

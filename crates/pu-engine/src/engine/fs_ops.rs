@@ -212,6 +212,38 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
     }
 }
 
+/// The person's skills folder (`~/.agents/skills`), which the Agents hub
+/// edits, and the folder each skill in it links to (a skill can be the
+/// person's link to a checkout of their own).
+fn add_skill_roots(roots: &mut FsRoots, skills: &Path) {
+    let Ok(dir) = skills.canonical() else {
+        return;
+    };
+    let mut found = vec![dir.clone()];
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if let Ok(target) = entry.path().canonical()
+                && target.is_dir()
+                && !target.starts_with(&dir)
+            {
+                found.push(target);
+            }
+        }
+    }
+    roots.writable.extend(found.iter().cloned());
+    roots.all.extend(found);
+}
+
+/// Whether a write or delete at `path` would change one of PurePoint's
+/// built-in skills, which only an update of the app changes.
+fn in_builtin_skill(path: &str, builtins: &[PathBuf]) -> bool {
+    resolve_existing_prefix(Path::new(path))
+        .is_ok_and(|resolved| builtins.iter().any(|dir| resolved.starts_with(dir)))
+}
+
 /// The registered project `path` is in (MACH-007's confinement, review
 /// #1): the most specific project whose root, or one of whose trusted
 /// worktrees, contains the canonical path. `None` outside every project.
@@ -1590,9 +1622,14 @@ impl Engine {
     /// Directories fs and git requests may touch right now.
     async fn fs_roots(&self) -> FsRoots {
         let projects = self.registered_projects();
+        let skills = self.skill_home.get().map(|home| home.agents.clone());
         tokio::task::spawn_blocking(move || {
             let home = pu_core::paths::home_dir().ok();
-            allowed_roots(&projects, home.as_deref())
+            let mut roots = allowed_roots(&projects, home.as_deref());
+            if let Some(skills) = skills {
+                add_skill_roots(&mut roots, &skills);
+            }
+            roots
         })
         .await
         .unwrap_or_default()
@@ -1663,7 +1700,26 @@ impl Engine {
             .project_registry_path
             .as_deref()
             .map(super::point_guard::owner_selection_path);
+        let builtins: Vec<PathBuf> = match (&request, self.skill_home.get()) {
+            (Request::FsWrite { .. } | Request::FsDelete { .. }, Some(home)) => {
+                pu_core::skills::builtin::BUILTINS
+                    .iter()
+                    .map(|builtin| home.agents.join(builtin.name))
+                    .filter(|dir| pu_core::skills::builtin::is_managed(dir))
+                    .filter_map(|dir| dir.canonical().ok())
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         tokio::task::spawn_blocking(move || match request {
+            Request::FsWrite { ref path, .. } | Request::FsDelete { ref path }
+                if in_builtin_skill(path, &builtins) =>
+            {
+                fs_error(
+                    "read_only",
+                    "this skill is built into PurePoint and updates with the app; duplicate it to edit",
+                )
+            }
             ref request if targets_point_guard_authority(request, authority.as_deref()) => {
                 fs_error("path_not_allowed", "Point Guard owner state is private")
             }

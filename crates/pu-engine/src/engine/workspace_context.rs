@@ -1,4 +1,3 @@
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use pu_core::conversation::DriverKind;
@@ -83,17 +82,13 @@ impl WorkspaceContext {
         );
         if self.browser {
             note.push_str("- Project browser: `pu browser open <url>`, `pu browser tabs`, then `pu browser --tab <tab-id> snapshot`. Use the snapshot refs with `click` or `type` and refresh the snapshot after the page changes.\n");
-            let _ = writeln!(
-                note,
-                "- To design an interface (a mock-up the person can look at), follow the PurePoint design skill at `{}`. Claude Code agents use `/design` instead.",
-                self.design_path().display()
-            );
+            note.push_str("- To design an interface (a mock-up the person can look at), use the `design` skill.\n");
         }
-        note.push_str("- If your adapter lists the PurePoint `pu` skill or `/pu` slash command (Claude plugin: `/pu:pu`), open it in the adapter’s skill/command picker for the CLI reference.");
+        note.push_str("- PurePoint's skills reach every agent, whatever its harness: the `pu` skill has the CLI reference.");
         if self.worktree.is_none() {
-            note.push_str(" If assigned as Point Guard, look there for `/orchestrate` (Claude plugin: `/pu:orchestrate`).");
+            note.push_str(" If assigned as Point Guard, use the `orchestrate` skill.");
         }
-        note.push_str(" These are adapter entries. Run CLI commands in the shell.\n");
+        note.push_str(" Run CLI commands in the shell.\n");
         if self.browser {
             note.push('\n');
             note.push_str(pu_core::guidance::WORKSPACE);
@@ -101,19 +96,11 @@ impl WorkspaceContext {
         note
     }
 
-    /// The design skill, published beside the notes.
-    fn design_path(&self) -> PathBuf {
-        pu_core::paths::pu_dir(Path::new(&self.project))
-            .join("agent-context")
-            .join("design.md")
-    }
-
     async fn publish(&self, note: &str) -> std::io::Result<()> {
         if !self.id.starts_with("ag-") || !crate::read_source::valid_session_id(&self.id) {
             return Err(std::io::Error::other("invalid managed agent ID"));
         }
         let path = self.path();
-        let design = (!self.machine_home).then(|| self.design_path());
         let bytes = note.as_bytes().to_vec();
         tokio::task::spawn_blocking(move || {
             let dir = path.parent().expect("context directory");
@@ -127,9 +114,6 @@ impl WorkspaceContext {
                     pu_core::private_fs::check_private(dir)?;
                 }
                 Err(error) => return Err(error),
-            }
-            if let Some(design) = design {
-                write_if_changed(&design, pu_core::guidance::DESIGN.as_bytes())?;
             }
             pu_core::private_fs::write_private_file(&path, &bytes)
         })
@@ -250,34 +234,9 @@ pub(crate) const CONTEXT_POINTER: &str = "Also read your PurePoint workspace con
 the file at the path in the PU_AGENT_CONTEXT environment variable. It says who you are, how to \
 reach other agents, and how to show the person your work.";
 
-/// Writes a private file unless a regular file there already holds exactly
-/// `contents`: static guidance need not cost two fsyncs on every refresh.
-fn write_if_changed(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let unchanged = path
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == contents.len() as u64)
-        && std::fs::read(path).is_ok_and(|current| current == contents);
-    if unchanged {
-        return Ok(());
-    }
-    pu_core::private_fs::write_private_file(path, contents)
-}
-
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn given_unchanged_guidance_should_not_rewrite_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("design.md");
-        write_if_changed(&path, b"guide").unwrap();
-        let written = path.metadata().unwrap().modified().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        write_if_changed(&path, b"guide").unwrap();
-        assert_eq!(path.metadata().unwrap().modified().unwrap(), written);
-        write_if_changed(&path, b"guide v2").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"guide v2");
-    }
     use super::*;
 
     #[tokio::test]
@@ -313,10 +272,10 @@ mod tests {
         assert!(note.contains("You are \"River\" (\"ag-first\")"));
         assert!(note.contains("worktree agent in \"wt-feature\""));
         assert!(note.contains("pu browser"));
-        assert!(!note.contains("/orchestrate"));
+        assert!(!note.contains("`orchestrate`"));
         assert!(guard.contains("You are \"Guard\" (\"ag-second\")"));
         assert!(guard.contains("project-root agent"));
-        assert!(guard.contains("/orchestrate"));
+        assert!(guard.contains("`orchestrate` skill"));
         assert!(!guard.contains("pu browser"));
 
         let mut env = vec![
@@ -392,11 +351,8 @@ mod tests {
         };
         let note = context.write().await.unwrap();
         assert!(note.contains(pu_core::guidance::WORKSPACE));
-        assert!(note.contains(&format!("`{}`", context.design_path().display())));
-        assert_eq!(
-            std::fs::read_to_string(context.design_path()).unwrap(),
-            pu_core::guidance::DESIGN
-        );
+        assert!(note.contains("the `design` skill"));
+        assert!(note.contains("the `pu` skill"));
     }
 
     #[test]

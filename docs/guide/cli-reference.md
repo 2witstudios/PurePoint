@@ -28,6 +28,7 @@
 | [`pu migrate-worktrees`](#migrate-worktrees) | Preview or apply the one-time v0.14.0 worktree manifest conversion |
 | [`pu prompt`](#prompt) | Manage saved prompt templates |
 | [`pu agent`](#agent) | Manage saved agent definitions |
+| [`pu skills`](#skills) | List the skills every agent gets, and settle conflicting copies |
 | [`pu swarm`](#swarm) | Manage and run swarm compositions |
 | [`pu workspace`](#workspace-pane-tab) | See your workspace in the app |
 | [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
@@ -402,6 +403,18 @@ pu agent delete <name> [--scope local|global] [--json]
 
 `list` is machine-wide by default (globals once, locals per project);
 `--scope global` on `create`/`delete` needs no project.
+
+## skills
+
+The skills every agent gets, whatever its harness: PurePoint's built-ins, yours in `~/.agents/skills`, and the current project's in `.agents/skills` ([Skills](../product/skills.md)).
+
+```sh
+pu skills [list] [--json]
+pu skills conflicts [--json]
+pu skills resolve <id> <current|source|purepoint> [--json]
+```
+
+`conflicts` lists skills whose copies differed when the harness folders were merged: the copy agents use now (`current`) and each parked copy by where it was found (`agents`, `claude`, `codex`), or your skill holding a built-in's name (`purepoint`). `resolve` keeps the one you name and deletes the others.
 
 ## swarm
 

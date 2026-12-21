@@ -1,4 +1,5 @@
 ---
+name: orchestrate
 description: "Point guard orchestration manual — long-horizon task management, agent delegation, adversarial accountability"
 ---
 

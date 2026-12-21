@@ -45,7 +45,7 @@ PurePoint tasks are expected to be **completed fully**. This means:
 
 ## Quick CLI Reference
 
-Open the `pu` skill or `/pu` in your adapter’s skill or slash-command picker when available (Claude plugin command `/pu:pu`). Run these CLI commands in your shell.
+The full CLI reference is in [reference.md](reference.md), beside this skill. Run these CLI commands in your shell.
 
 - `pu status --global --json` — compact summary across known projects
 - `pu agents list --global --json` — agent instances with project/worktree ownership

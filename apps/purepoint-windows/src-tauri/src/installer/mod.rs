@@ -1,8 +1,7 @@
-//! Installs the `pu` CLI, `pu-engine` and the Claude Code plugin for the user (WIN-10.1,
-//! REQ-WINAPP-036/037), ported from `Services/CLIInstaller.swift`.
+//! Installs the `pu` CLI and `pu-engine` for the user (WIN-10.1, REQ-WINAPP-036/037),
+//! ported from `Services/CLIInstaller.swift`.
 //!
-//! - `cli`: the install itself (binaries into `%USERPROFILE%\.pu\bin`, the plugin into the
-//!   local marketplace, `claude` registration).
+//! - `cli`: the install itself (binaries into `%USERPROFILE%\.pu\bin`).
 //! - `user_path`: `.pu\bin` on the user `PATH` in `HKCU\Environment`.
 //!
 //! Tauri surface: commands `installer_status` and `installer_run`, and the `installer-state`
@@ -19,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use cli::{InstallReport, Installer, SystemClaude};
+use cli::{InstallReport, Installer};
 
 /// Event emitted with the new [`InstallerStatus`] whenever it changes.
 pub const INSTALLER_STATE_EVENT: &str = "installer-state";
@@ -139,15 +138,13 @@ impl InstallerService {
                     home,
                     sources,
                     env: &user_path::MemoryEnvironment::default(),
-                    claude: &NoClaude,
                 }
                 .run();
             }
             Installer {
-                home: home.clone(),
+                home,
                 sources,
                 env: &user_path::RegistryEnvironment,
-                claude: &SystemClaude { home },
             }
             .run()
         })
@@ -186,24 +183,11 @@ impl InstallerService {
 }
 
 /// Set by the end-to-end tests (WIN-5.7): the install still targets `HOME`, but leaves the
-/// user `PATH` in the registry alone and never runs `claude`. Debug builds only.
+/// user `PATH` in the registry alone. Debug builds only.
 pub const SANDBOX_ENV: &str = "PU_INSTALLER_SANDBOX";
 
 fn sandboxed() -> bool {
     cfg!(debug_assertions) && std::env::var_os(SANDBOX_ENV).is_some_and(|v| v == "1")
-}
-
-/// No `claude` to register with (the sandboxed install).
-struct NoClaude;
-
-impl cli::ClaudeCli for NoClaude {
-    fn find(&self) -> Option<PathBuf> {
-        None
-    }
-
-    fn run(&self, _exe: &Path, _args: &[std::ffi::OsString]) -> std::io::Result<bool> {
-        Ok(false)
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -255,7 +239,6 @@ pub async fn installer_run(app: AppHandle) -> Result<InstallerStatus, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::cli::{ClaudeAction, PluginAction};
     use super::*;
 
     fn report(restart: bool, errors: &[&str]) -> InstallReport {
@@ -265,8 +248,6 @@ mod tests {
             stale_removed: 0,
             stale_kept: 0,
             path_added: false,
-            plugin: PluginAction::UpToDate,
-            claude: ClaudeAction::NotNeeded,
             restart_daemon: restart,
             daemon_restarted: false,
             errors: errors.iter().map(|e| e.to_string()).collect(),

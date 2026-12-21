@@ -379,6 +379,18 @@ export type Request =
       scope: string;
     }
   | { type: 'delete_swarm_def'; project_root: string; name: string; scope: string }
+  | { type: 'skills_list'; project_root?: string }
+  | { type: 'skill_read'; name: string; project_root?: string }
+  | { type: 'skill_create'; name: string; description?: string; project_root?: string }
+  | {
+      type: 'skill_duplicate';
+      name: string;
+      from_project_root?: string;
+      new_name: string;
+      project_root?: string;
+    }
+  | { type: 'skill_delete'; name: string; project_root?: string }
+  | { type: 'skill_resolve_conflict'; id: string; keep: string }
   | {
       type: 'run_swarm';
       project_root: string;

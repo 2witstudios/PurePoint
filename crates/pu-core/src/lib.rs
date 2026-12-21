@@ -30,6 +30,7 @@ pub mod private_fs;
 pub mod process;
 pub mod protocol;
 pub mod serde_defaults;
+pub mod skills;
 pub mod swarm_def;
 pub mod template;
 pub mod trigger_def;

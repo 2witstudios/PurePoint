@@ -22,8 +22,6 @@ const report = {
   staleRemoved: 0,
   staleKept: 0,
   pathAdded: false,
-  plugin: 'upToDate' as const,
-  claude: 'notNeeded' as const,
   restartDaemon: false,
   daemonRestarted: false,
   errors: [],

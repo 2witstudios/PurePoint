@@ -93,9 +93,9 @@ Uninstall the app from **Settings → Apps → Installed apps**. The uninstaller
 
 It keeps everything outside the install folder:
 
-- `%USERPROFILE%\.pu`: the copied `pu.exe` and `pu-engine.exe`, the daemon's state and logs, the Claude Code plugin marketplace and your agent settings;
+- `%USERPROFILE%\.pu`: the copied `pu.exe` and `pu-engine.exe`, the daemon's state and logs and your agent settings;
 - the `%USERPROFILE%\.pu\bin` entry in your user `PATH`;
-- the `pu@purepoint` plugin and the `purepoint` marketplace registered with Claude Code;
+- PurePoint's skills in `%USERPROFILE%\.agents\skills` (`pu`, `orchestrate`, `design`) and their links in `%USERPROFILE%\.claude\skills`;
 - Point Guard's state, including paired devices, in `%LOCALAPPDATA%\PurePoint\point-guard`;
 - pairing secrets in Windows Credential Manager (generic credentials ending in `.PurePoint.PointGuard.Pairing`);
 - each project's `.pu` folder and worktrees.
@@ -106,8 +106,9 @@ To remove the rest, run these in PowerShell. Do the first two before uninstallin
 pu phone uninstall            # stop Point Guard and remove its Run value
 pu daemon uninstall           # remove the daemon's Run value
 pu daemon stop
-claude plugins uninstall pu@purepoint
-claude plugins marketplace remove purepoint
+foreach ($s in 'pu','orchestrate','design') {
+  Remove-Item -Recurse -Force "$env:USERPROFILE\.claude\skills\$s", "$env:USERPROFILE\.agents\skills\$s" -ErrorAction SilentlyContinue
+}
 cmdkey /list | Select-String 'target=(\S+\.PurePoint\.PointGuard\.Pairing)' |
   ForEach-Object { cmdkey /delete:$($_.Matches[0].Groups[1].Value) }
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\PurePoint\point-guard"

@@ -37,6 +37,8 @@ import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { SignedJoinRequest } from './SignedJoinRequest';
+import type { SkillConflict } from './SkillConflict';
+import type { SkillInfo } from './SkillInfo';
 import type { Snapshot } from './Snapshot';
 import type { SwarmDefInfo } from './SwarmDefInfo';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
@@ -292,6 +294,8 @@ export type Response =
       variables: Array<string>;
       command?: string | null;
     }
+  | { type: 'skill_list'; skills: Array<SkillInfo>; conflicts: Array<SkillConflict> }
+  | { type: 'skill_detail'; skill: SkillInfo; content: string; files: Array<string> }
   | { type: 'agent_def_list'; agent_defs: Array<AgentDefInfo> }
   | {
       type: 'agent_def_detail';
