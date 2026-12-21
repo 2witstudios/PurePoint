@@ -177,7 +177,7 @@ struct SidebarOutlineModelTests {
 
     @Test func givenTheRailShouldShowNoHeadings() {
         let nodes = SidebarTree.build(projects: [], machines: [], workspacesByProject: [:], localName: "Mac")
-        #expect(!nodes.contains(where: \.isSection))
+        #expect(!nodes.contains { $0.isSection })
     }
 
     @Test func givenNoComputerRowsShouldShowNoMachinesHeading() {

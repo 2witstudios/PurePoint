@@ -125,7 +125,7 @@ struct SidebarOutlineViewControllerTests {
 
         // The rail drops them.
         controller.rebuildNodes(projects: [project], localName: "Mac Studio", showsHeadings: false)
-        #expect(!controller.projectNodes.contains(where: \.isSection))
+        #expect(!controller.projectNodes.contains { $0.isSection })
     }
 
     @Test func givenWorktreeAddShouldOpenThePaletteForTheClickedRow() throws {
