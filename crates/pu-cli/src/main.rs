@@ -82,7 +82,7 @@ enum Commands {
         /// a registered SSH machine. In the mesh the new worktree starts at
         /// exactly the base's commit here, which that machine fetches from
         /// its own sources
-        #[arg(long = "at", value_name = "LOCATION", conflicts_with_all = ["machine"])]
+        #[arg(long = "at", value_name = "MACHINE", conflicts_with_all = ["machine"])]
         at: Option<String>,
         /// Repeat an earlier spawn by its operation ID: its answer comes back
         /// and nothing is launched twice (printed when a remote spawn's
@@ -1180,7 +1180,7 @@ fn route_to(cli: &mut Cli, target: address::Target) -> Result<(), error::CliErro
 
 async fn async_main() {
     let mut cli = Cli::parse();
-    // `pu spawn --at <location>` (MESH-PLACE): this machine, a mesh
+    // `pu spawn --at <machine>` (MESH-PLACE): this machine, a mesh
     // machine (through the router), or an SSH machine (`--machine`).
     if let Commands::Spawn { at: Some(at), .. } = &cli.command {
         let at = at.clone();

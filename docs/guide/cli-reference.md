@@ -119,7 +119,7 @@ pu spawn [prompt] [options]
 | `--plan` | Launch in the agent’s plan/architect mode |
 | `--no-trigger` | Disable event triggers for this agent |
 | `--trigger <name>` | Bind an idle trigger to this agent (conflicts with `--no-trigger`) |
-| `--at <location>` | Where to run: `local`, a machine in the mesh (its name or ID), or a registered SSH machine (conflicts with `--machine`) |
+| `--at <machine>` | Where to run: `local`, a machine in the mesh (its name or ID), or a registered SSH machine (conflicts with `--machine`) |
 | `--op-id <id>` | Repeat an earlier `--at` spawn by its operation ID: its answer comes back and nothing launches twice |
 | `--no-publish` | With `--at <machine>`: don't put a base commit no remote branch contains into the hub's mirror first |
 | `--json` | Machine-readable output |
