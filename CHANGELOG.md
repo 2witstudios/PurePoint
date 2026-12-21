@@ -2,6 +2,14 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from v0.16
+
+- **Your skills move to `~/.agents/skills` once.** On its first start after the update, the daemon merges the skills in `~/.claude/skills`, `~/.codex/skills` (or `$CODEX_HOME/skills`) and `~/.agents/skills` into `~/.agents/skills`, and links each one back into `~/.claude/skills` so Claude Code still sees it. Nothing is deleted without asking: when two copies of a skill differ, the newest stays and the others are kept under `~/.pu/skill-conflicts/`. Choose which to keep in the Agents hub's **Skills** tab (macOS and Windows), or with `pu skills conflicts` and `pu skills resolve <id> <copy>`.
+- **A project's `.claude/skills` moves to `.agents/skills`** the first time the daemon opens the project, with a link left in `.claude/skills` for each skill. Git shows the moves as working-tree changes: commit them.
+- **The PurePoint Claude plugin is replaced by skills.** The daemon uninstalls the `pu@purepoint` plugin and deletes `~/.claude/plugins/purepoint`. `/pu:pu` and `/pu:orchestrate` are now the `pu` and `pu-orchestrate` skills, which every harness gets, along with `pu-design`.
+- **`pu spawn --at <computer>` is now `--at <machine>`** in the CLI's help, and `pu status --mesh` heads its column `MACHINE`. The flag works as before, and the `--json` keys are unchanged.
+- **Commit the deletion of `.pu/schedules/`** if your repository had it: the daemon deletes it when it starts.
+
 ## Upgrading from v0.15
 
 - **Upgrade every computer in a mesh together**, with its app, CLI and daemon. Computers now compare mesh policies by admin generation as well as version, and the apps need fields of the mesh status stream that v0.15 daemons don't send. The daemon protocol is still version 24, so a mix of versions isn't refused up front: it fails as the mesh is used.
@@ -42,16 +50,29 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-21
+
+### Added
+
+- **One set of skills for every agent**, whichever harness runs it: Claude Code, Codex or OpenCode. Your skills live in `~/.agents/skills` and a project's in its `.agents/skills`; Codex and OpenCode read those folders, and the daemon links each skill into `.claude/skills` for Claude Code. A Claude-only skill you keep in `~/.claude/skills` is left alone. PurePoint's own skills, `pu`, `pu-orchestrate` and `pu-design`, are installed for every harness and update with the app; a skill of yours with the same name is never overwritten. `pu skills` lists them all, grouped as PurePoint's, yours and the project's.
+- **A Skills tab in the Agents hub**, on macOS and Windows: the hub's first tab. It lists every skill, PurePoint's, yours and the open project's, and opens the one you pick in the file editor. PurePoint's skills are read-only, and **Duplicate to edit** makes a copy you can change. **+** starts a new skill for every agent or for one project. With no skills of your own yet, **Bring in existing skills** copies in a folder of skills, skipping names already taken. When the one-time merge found differing copies of a skill, a banner lists each copy with where it came from and when it changed, and **Keep this** settles it after naming the copies it deletes.
+
+### Changed
+
+- The sidebar has a **Machines** heading above your machines and a **Projects** heading above your projects, on the Mac, iPad and Windows. The collapsed sidebar shows no headings.
+- PurePoint calls every computer a **machine**, in the apps, the CLI's help and output, its error messages and the docs: "Add machine…", "This machine", "Every machine" in the mesh and grant screens, and `pu spawn --at <machine>`. Devices (phones and tablets) are still devices.
+
 ### Removed
 
-- **Schedules.** `pu schedule`, the daemon's scheduler and the Schedule calendar in the Mac, iPad and Windows apps are gone; use your agent harness's own scheduling instead. The daemon deletes `~/.pu/schedules/` and each project's `.pu/schedules/` when it starts. Triggers and swarms are unchanged. If your repository committed `.pu/schedules/`, commit the deletions git now shows.
-- **The project channel.** `pu channel`, its daemon requests and the Channel views, tabs and unread badges in the Mac, iPad and Windows apps are gone. The daemon deletes each project's `.pu/channel.json` (and `~/.pu/channel.json`) when it starts, and the apps delete their saved channel drafts.
+- **Schedules.** `pu schedule`, the daemon's scheduler and the Schedule calendar in the Mac, iPad and Windows apps are gone; use your agent harness's own scheduling instead. The daemon deletes `~/.pu/schedules/` and each project's `.pu/schedules/` when it starts. Triggers and swarms are unchanged. If your repository committed `.pu/schedules/`, commit the deletions Git now shows.
+- **The project channel.** `pu channel` and the Channel views, tabs and unread badges in the Mac, iPad and Windows apps are gone. The daemon deletes each project's `.pu/channel.json` (and `~/.pu/channel.json`) when it starts, and the apps delete their saved channel drafts.
+- **The PurePoint Claude plugin.** The `pu`, `pu-orchestrate` and `pu-design` skills replace it, and the installers on macOS and Windows no longer set it up.
 
 ### Fixed
 
-- A terminal agent writing output as fast as it can no longer delays status for every other agent on that computer: the sidebar's status took up to a third of a second while one agent flooded its terminal, and now takes about a millisecond.
-- A sign-in made in the built-in browser just before it stops (idle, last tab closed, or the daemon stopping) is kept on a busy computer too: the browser now gets 20 seconds, not 5, to save it before it is stopped.
-- On macOS and Linux, a command the daemon started (such as a git command) while an agent's terminal was opening no longer keeps that terminal open after the agent exits.
+- An agent flooding its terminal with output no longer holds up status for every other agent on that machine. The sidebar's status took up to a third of a second while one agent printed as fast as it could; it now takes about a millisecond.
+- A sign-in in the built-in browser just before it stops (when it goes idle, its last tab closes or the daemon stops) is no longer lost on a busy machine. The browser now gets 20 seconds instead of 5 to save it before it is stopped.
+- On macOS and Linux, an agent's terminal closes when the agent exits. A command the daemon started while the terminal was opening, such as a git command, could keep it open, so shutting down waited on it.
 
 ## [0.16.7] — 2026-12-21
 
