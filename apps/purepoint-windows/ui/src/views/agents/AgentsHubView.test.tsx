@@ -186,6 +186,7 @@ describe('AgentsHubView', () => {
 
   it('hides the prompt source for a terminal agent and sends its command', async () => {
     renderHub();
+    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }));
     fireEvent.click(await screen.findByRole('button', { name: 'New agent' }));
     const dialog = within(sheet());
     fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'term' } });
@@ -234,6 +235,7 @@ describe('AgentsHubView', () => {
 
   it('shows a daemon error in the banner until dismissed', async () => {
     renderHub();
+    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }));
     fireEvent.click(await screen.findByRole('button', { name: 'New agent' }));
     templates = [];
     const dialog = within(sheet());

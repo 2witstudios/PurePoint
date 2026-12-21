@@ -243,8 +243,8 @@ export function agentPromptSourceModeTitle(mode: AgentPromptSourceMode): string 
   return mode === 'library' ? 'From Prompts' : 'Inline';
 }
 
-/** Swift `AgentsHubTab` (AgentsHubView.swift). */
-export const AGENTS_HUB_TABS = ['prompts', 'agents', 'swarms', 'triggers'] as const;
+/** Swift `AgentsHubTab` (AgentsHubView.swift): Skills first, the Mac's default. */
+export const AGENTS_HUB_TABS = ['skills', 'prompts', 'agents', 'swarms', 'triggers'] as const;
 export type AgentsHubTab = (typeof AGENTS_HUB_TABS)[number];
 
 export function agentsHubTabTitle(tab: AgentsHubTab): string {

@@ -41,6 +41,12 @@ export interface FilePaneViewProps {
   /** Where the root lives; remote files are read and saved through the machine's daemon. */
   host: FileHost;
   initialPath: string | null;
+  /**
+   * Nothing in the pane can be changed (a PurePoint built-in skill): files open read-only and the
+   * tree offers no Rename… or Delete…. It may change while the pane is shown (a conflict settled
+   * in favour of the built-in), and the open file follows.
+   */
+  readOnly?: boolean;
   session: FileTabSession;
   isFocused: boolean;
   /** The file shown changed: the tab records it, so its title and the restored file follow. */
@@ -51,6 +57,7 @@ export function FilePaneView({
   rootPath,
   host,
   initialPath,
+  readOnly = false,
   session,
   isFocused,
   onPathChange,
@@ -68,6 +75,11 @@ export function FilePaneView({
     session.setShowTree(shown);
     setShowTreeState(shown);
   };
+
+  // Set before the first open below (effects run in order), and again whenever it changes.
+  useEffect(() => {
+    editor.setReadOnlyRoot(readOnly ? rootPath : null);
+  }, [editor, readOnly, rootPath]);
 
   // Returning to a tab finds its session as it was left: only a first appearance (or a new root)
   // loads the tree and opens the tab's file.
@@ -153,6 +165,7 @@ export function FilePaneView({
           <div className="file-pane-tree" style={{ width: session.treeWidth }}>
             <FileTreeSidebarView
               fileTreeState={fileTree}
+              readOnly={readOnly}
               onHide={() => {
                 setShowTree(false);
               }}

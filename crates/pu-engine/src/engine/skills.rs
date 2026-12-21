@@ -177,7 +177,8 @@ impl Engine {
             | Request::SkillRead { project_root, .. }
             | Request::SkillCreate { project_root, .. }
             | Request::SkillDuplicate { project_root, .. }
-            | Request::SkillDelete { project_root, .. } => {
+            | Request::SkillDelete { project_root, .. }
+            | Request::SkillImport { project_root, .. } => {
                 match self.skill_project(project_root.clone()) {
                     Ok(project) => project,
                     Err(_) if listing => None,
@@ -257,6 +258,16 @@ impl Engine {
                     Ok(()) => Response::Ok,
                     Err(error) => io_error(&error),
                 },
+                Request::SkillImport { path, .. } => {
+                    match skills::import(&home, Path::new(&path), project) {
+                        Ok(report) => Response::SkillImportResult {
+                            imported: report.imported,
+                            skipped: report.skipped,
+                            failed: report.failed,
+                        },
+                        Err(error) => io_error(&error),
+                    }
+                }
                 Request::SkillResolveConflict { id, keep } => {
                     match skills::resolve_conflict(&home, &id, &keep) {
                         Ok(()) => Response::Ok,

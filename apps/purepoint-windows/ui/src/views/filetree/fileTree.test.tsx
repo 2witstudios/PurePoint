@@ -147,6 +147,20 @@ describe('fileTreeMenuItems', () => {
     ).toEqual(['Reveal in Explorer', 'Copy Path', 'Copy Relative Path', 'Rename…', 'Delete…']);
   });
 
+  it('given a read-only tree, should offer neither rename nor delete', () => {
+    expect(
+      fileTreeMenuItems(file, { isLocal: true, canRename: true, readOnly: true }, actions).map(
+        (i) => i.title,
+      ),
+    ).toEqual([
+      'Open',
+      'Open in Default App',
+      'Reveal in Explorer',
+      'Copy Path',
+      'Copy Relative Path',
+    ]);
+  });
+
   it('given a remote file, should offer no Explorer items and no rename', () => {
     expect(
       fileTreeMenuItems(file, { isLocal: false, canRename: false }, actions).map((i) => i.title),

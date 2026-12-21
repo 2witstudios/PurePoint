@@ -221,6 +221,10 @@ pub fn run() {
         })
         .setup(|app| {
             use tauri::Manager;
+            // The Skills tab edits the person's skills: their folder is a root from the start.
+            if let Ok(skills) = pu_core::skills::SkillHome::from_env() {
+                files::roots::global().set_skills_folder(&skills.agents);
+            }
             create_main_window(app)?;
             {
                 // A remote stream that failed asks the machine's supervisor to probe now.

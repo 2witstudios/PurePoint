@@ -19,7 +19,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { detectEditorLanguage } from '../model/editorLanguage';
 import type { EditorTab } from '../model/editorTab';
-import { parentPath, samePath } from '../model/fileNode';
+import { parentPath, relativePath, samePath } from '../model/fileNode';
 import {
   changeTouches,
   fileHostErrorMessage,
@@ -52,6 +52,8 @@ export class EditorState {
   private loadedModifiedMs: number | null = null;
   /** The file most recently asked for: a slower earlier read must not replace it. */
   private requestedPath: string | null = null;
+  /** Files under this folder open read-only: a PurePoint built-in skill (`setReadOnlyRoot`). */
+  private readOnlyRoot: string | null = null;
   private stopWatcher: (() => void) | null = null;
   private watchedDirectory: string | null = null;
 
@@ -95,9 +97,36 @@ export class EditorState {
   }
 
   get readOnlyReason(): string | null {
-    return this.s.currentFile?.isReadOnly === true
-      ? 'Read-only: files over 750 KB cannot be saved on a remote machine.'
-      : null;
+    const file = this.s.currentFile;
+    if (file?.isReadOnly !== true) return null;
+    return this.isUnderReadOnlyRoot(file.id)
+      ? 'Built in, read-only: PurePoint updates this skill with the app. Duplicate it to edit.'
+      : 'Read-only: files over 750 KB cannot be saved on a remote machine.';
+  }
+
+  /**
+   * Files under `root` open read-only (a PurePoint built-in skill). Set before opening; a change
+   * applies to the open file at once (its folder can become a built-in when a conflict is settled
+   * in the built-in's favour), and a file that becomes read-only is read again unless it has
+   * unsaved edits.
+   */
+  setReadOnlyRoot(root: string | null): void {
+    if (root === this.readOnlyRoot) return;
+    this.readOnlyRoot = root;
+    const file = this.s.currentFile;
+    if (file === null) return;
+    const isReadOnly = this.isReadOnly(file.id, file.content, this.hostValue);
+    if (isReadOnly === file.isReadOnly) return;
+    this.patchFile({ isReadOnly });
+    if (isReadOnly && !file.isDirty) void this.reloadFile();
+  }
+
+  private isUnderReadOnlyRoot(path: string): boolean {
+    return this.readOnlyRoot !== null && relativePath(this.readOnlyRoot, path) !== null;
+  }
+
+  private isReadOnly(path: string, content: string, host: FileHost): boolean {
+    return this.isUnderReadOnlyRoot(path) || isTooLargeToSave(content, host);
   }
 
   setShowChanges(showChanges: boolean): void {
@@ -136,7 +165,7 @@ export class EditorState {
           lastModified: result.modifiedMs,
           isBinary: result.isBinary,
           language: detectEditorLanguage(name),
-          isReadOnly: isTooLargeToSave(result.content, host),
+          isReadOnly: this.isReadOnly(path, result.content, host),
         },
       });
       this.watchFile(path);
@@ -199,7 +228,7 @@ export class EditorState {
         content: result.content,
         isDirty: false,
         isBinary: result.isBinary,
-        isReadOnly: isTooLargeToSave(result.content, host),
+        isReadOnly: this.isReadOnly(file.id, result.content, host),
         lastModified: result.modifiedMs,
       });
     } catch (error) {

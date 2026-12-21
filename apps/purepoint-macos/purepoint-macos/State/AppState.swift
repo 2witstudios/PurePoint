@@ -152,6 +152,7 @@ final class AppState {
 
     #if os(macOS)
     var agentsHubState = AgentsHubState()
+    var skillsState = SkillsState()
     var agentConfigState = AgentConfigState()
     var triggersState = TriggersState()
     #else

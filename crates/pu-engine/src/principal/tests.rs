@@ -90,6 +90,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "skill_create", "name": "a", "description": "", "project_root": root}),
         json!({"type": "skill_duplicate", "name": "a", "new_name": "b"}),
         json!({"type": "skill_delete", "name": "a"}),
+        json!({"type": "skill_import", "path": "/tmp/skills"}),
         json!({"type": "skill_resolve_conflict", "id": "a", "keep": "current"}),
         json!({"type": "save_swarm_def", "project_root": root, "name": "s", "worktree_count": 1,
                "worktree_template": "", "roster": [], "include_terminal": false, "scope": "local"}),

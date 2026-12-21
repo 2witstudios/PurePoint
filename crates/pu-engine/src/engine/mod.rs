@@ -1689,6 +1689,7 @@ impl Engine {
             | Request::SkillRead { .. }
             | Request::SkillCreate { .. }
             | Request::SkillDuplicate { .. }
+            | Request::SkillImport { .. }
             | Request::SkillDelete { .. }
             | Request::SkillResolveConflict { .. }) => self.handle_skills_request(request).await,
         }

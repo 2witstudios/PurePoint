@@ -439,6 +439,63 @@ fn given_create_duplicate_and_delete_should_manage_the_persons_skills() {
 }
 
 #[test]
+fn given_a_folder_of_skills_should_import_the_new_ones_and_skip_taken_names() {
+    let f = Fixture::new();
+    sync_global(&f.home).unwrap();
+    create(&f.home, "review", "Mine", None).unwrap();
+    let elsewhere = f.root.join("elsewhere");
+    skill(&elsewhere.join("review"), "review", "Theirs", 5);
+    skill(&elsewhere.join("pu"), "pu", "Not the built-in", 5);
+    skill(&elsewhere.join("Bad Name"), "bad", "Bad", 5);
+    skill(&elsewhere.join("deploy"), "ship-it", "Deploy", 5);
+    std::fs::write(elsewhere.join("deploy/script.sh"), "echo").unwrap();
+    std::fs::create_dir_all(elsewhere.join("notes")).unwrap();
+
+    let report = import(&f.home, &elsewhere, None).unwrap();
+    assert_eq!(report.imported, ["deploy"]);
+    assert_eq!(report.skipped, ["Bad Name", "pu", "review"]);
+    let deploy = f.home.agents.join("deploy");
+    assert!(deploy.join("script.sh").is_file());
+    // The folder names the skill: its frontmatter is made to agree.
+    assert_eq!(frontmatter(&body(&deploy)).name.as_deref(), Some("deploy"));
+    assert!(f.home.claude.join("deploy/SKILL.md").is_file());
+    assert!(body(&f.home.agents.join("review")).contains("Mine"));
+    assert!(body(&elsewhere.join("deploy")).contains("name: ship-it"));
+
+    // One skill's own folder, into a project.
+    let project = f.root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let one = import(&f.home, &elsewhere.join("review"), Some(&project)).unwrap();
+    assert_eq!(one.imported, ["review"]);
+    assert!(body(&project.join(".agents/skills/review")).contains("Theirs"));
+    assert!(project.join(".claude/skills/review/SKILL.md").is_file());
+
+    // Nothing to bring in.
+    assert!(import(&f.home, &elsewhere.join("notes"), None).is_err());
+    assert!(import(&f.home, &f.root.join("missing"), None).is_err());
+}
+
+#[test]
+fn given_an_import_where_one_skill_fails_should_bring_in_the_rest_and_name_it() {
+    let f = Fixture::new();
+    sync_global(&f.home).unwrap();
+    let elsewhere = f.root.join("elsewhere");
+    skill(&elsewhere.join("deploy"), "deploy", "Deploy", 5);
+    skill(&elsewhere.join("lint"), "lint", "Lint", 5);
+    // Not UTF-8: it copies, but its frontmatter cannot be read.
+    std::fs::create_dir_all(elsewhere.join("broken")).unwrap();
+    std::fs::write(elsewhere.join("broken/SKILL.md"), [0xff, 0xfe, 0x00]).unwrap();
+
+    let report = import(&f.home, &elsewhere, None).unwrap();
+    assert_eq!(report.imported, ["deploy", "lint"]);
+    assert_eq!(report.failed, ["broken"]);
+    assert!(f.home.agents.join("broken").symlink_metadata().is_err());
+    // What landed is linked for Claude.
+    assert!(f.home.claude.join("deploy/SKILL.md").is_file());
+    assert!(f.home.claude.join("lint/SKILL.md").is_file());
+}
+
+#[test]
 fn given_frontmatter_should_read_folded_descriptions_and_rename() {
     let content = "---\nname: pu\ndescription: >\n  Use when the user\n  asks.\n---\n\n# Body\n";
     let parsed = frontmatter(content);

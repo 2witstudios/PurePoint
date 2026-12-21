@@ -360,6 +360,7 @@ request_classes! {
         SkillCreate,
         SkillDuplicate,
         SkillDelete,
+        SkillImport,
         SkillResolveConflict,
         // Push devices: listing them and test pushes stay local; a client
         // registering its own token is the `push_register` grant (C42).
