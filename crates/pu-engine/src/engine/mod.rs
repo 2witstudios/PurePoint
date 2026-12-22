@@ -414,6 +414,13 @@ impl Engine {
         self
     }
 
+    /// Push through `push` (tests: a recording transport).
+    #[cfg(test)]
+    pub(crate) fn with_push(mut self, push: Arc<crate::push::PushService>) -> Self {
+        self.push = push;
+        self
+    }
+
     pub fn with_browser_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.browsers = Arc::new(crate::browser::BrowserManager::new(Some(dir)));
         self

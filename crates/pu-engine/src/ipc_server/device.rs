@@ -27,7 +27,7 @@ pub(super) fn relayed_device(
     relay: &PeerContext,
     device: &str,
 ) -> Result<PeerContext, Box<Response>> {
-    use pu_core::mesh::root::{MemberCert, MemberKind};
+    use pu_core::mesh::root::MemberKind;
     let refuse =
         |message: String| Box::new(Response::error(crate::principal::NOT_GRANTED, message));
     if relay.cert.kind != MemberKind::Computer {
@@ -46,15 +46,7 @@ pub(super) fn relayed_device(
             "{device}'s certificate has no expiry in the policy"
         ))
     })?;
-    let mut peer = PeerContext::new(MemberCert {
-        member_id: entry.id.clone(),
-        kind: MemberKind::Device,
-        mesh_id: policy.mesh_id.clone(),
-        serial: entry.cert_serial.clone(),
-        spki: Vec::new(),
-        se_spki: None,
-        expires_at,
-    });
+    let mut peer = PeerContext::new(entry.as_cert(&policy.mesh_id, expires_at));
     peer.session = relay.session;
     peer.relay = Some(Box::new(relay.cert.clone()));
     Ok(peer)

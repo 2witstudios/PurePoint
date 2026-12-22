@@ -841,6 +841,19 @@ async fn given_a_peer_with_projects_should_register_only_beside_a_registered_pro
     );
 }
 
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 /// C45 (#585 gate, arch 1): a push registration a member made over its
 /// session is that member's. Another member can't replace or remove it;
 /// it goes when its member is revoked or is off the roster in force, and
@@ -926,21 +939,9 @@ async fn given_a_member_revoked_or_gone_should_drop_the_push_devices_it_register
 
     // A policy another computer delivers drops its revoked member's too.
     let other_id = other.peer_member_id().unwrap().to_string();
-    fn copy(from: &std::path::Path, to: &std::path::Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            let target = to.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy(&entry.path(), &target);
-            } else if entry.file_type().unwrap().is_file() {
-                std::fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
     // The admin's copy, ahead of this computer's.
     let admin_home = tmp.path().join("admin");
-    copy(&mesh.home, &admin_home);
+    copy_dir(&mesh.home, &admin_home);
     let (revoking, _) = MeshStore::new(&admin_home)
         .with_key(mesh.key.clone())
         .revoke(&other_id, "lost", None, now())
@@ -969,4 +970,171 @@ async fn given_a_member_revoked_or_gone_should_drop_the_push_devices_it_register
         .await;
     assert!(matches!(left, Response::MeshResult { .. }), "{left:?}");
     assert_eq!(ids(), ["local-0001"]);
+}
+
+/// C2.3: a policy another computer delivers that withdraws a member's
+/// `push_register` stops its pushes at the next send and drops its
+/// registration, though it is still in the roster; a computer relaying the
+/// device's own removal still needs a grant itself.
+#[tokio::test]
+async fn given_a_policy_withdrawing_the_push_grant_should_stop_pushes_and_drop_the_device() {
+    use crate::push::registry::tests::registration;
+    use crate::push::tests::{Script, question, service, settle};
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let tmp = TempDir::new().unwrap();
+    let script = std::sync::Arc::new(Script::default());
+    let engine = std::sync::Arc::new(
+        Engine::new().with_push(service(&tmp.path().join("push"), script.clone())),
+    );
+    let phone = mesh.member(MemberKind::Device, "phone", &["push_register"]);
+    let relay = mesh.peer("relay", &[]);
+    mesh.install(&engine);
+    let member = phone.peer_member_id().unwrap().to_string();
+    let own = crate::principal::device_push_id(&member);
+    let registered = engine
+        .handle_request_as(
+            &phone,
+            Request::PushRegister {
+                device: registration(&own),
+            },
+        )
+        .await;
+    assert!(
+        matches!(registered, Response::PushDevices { .. }),
+        "{registered:?}"
+    );
+    let at = chrono::Utc::now().timestamp_millis();
+    engine.push_tick(&[question(at, "ag-1", "q1")], at);
+    settle().await;
+    assert_eq!(script.sent.lock().unwrap().len(), 1, "granted: pushed");
+
+    // An admin elsewhere withdraws it.
+    let admin_home = tmp.path().join("admin");
+    copy_dir(&mesh.home, &admin_home);
+    let withdrawn = MeshStore::new(&admin_home)
+        .with_key(mesh.key.clone())
+        .ungrant(&member, &mesh.me, None, None, now())
+        .unwrap();
+    let applied = engine.apply_mesh_policy(&withdrawn).await;
+    assert!(applied.is_ok(), "{applied:?}");
+    let (Principal::Peer(device), Principal::Peer(relay)) = (&phone, &relay) else {
+        unreachable!()
+    };
+    let mut relayed = device.clone();
+    relayed.relay = Some(Box::new(relay.cert.clone()));
+    let refused = engine
+        .authorize_request(
+            &Principal::Peer(relayed),
+            &Request::PushUnregister { device_id: own },
+        )
+        .await;
+    engine.push_tick(&[question(at, "ag-1", "q2")], at);
+    settle().await;
+
+    assert!(refused.is_err(), "a relay with no grant of its own");
+    assert_eq!(script.sent.lock().unwrap().len(), 1, "withdrawn: no push");
+    assert!(engine.push.devices().is_empty(), "and dropped");
+}
+
+/// #656 review: what `push_grant` answers beyond the grant itself. A local
+/// deny and an expired certificate withdraw it; mesh state that can't be
+/// read is `Unknown`, so nothing is dropped for it.
+#[tokio::test]
+async fn given_a_deny_an_expiry_or_an_unreadable_policy_should_answer_each_push_grant() {
+    use crate::push::OwnerGrant;
+    use pu_core::private_fs::write_private_file;
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Engine::new();
+    let phone = mesh.member(MemberKind::Device, "phone", &["push_register"]);
+    let ungranted = mesh.member(MemberKind::Device, "tablet", &[]);
+    mesh.install(&engine);
+    let member = phone.peer_member_id().unwrap();
+    let Principal::Peer(peer) = &phone else {
+        unreachable!()
+    };
+    let dir = pu_core::mesh::store::mesh_dir(&mesh.home);
+
+    assert_eq!(engine.push_grant(member), OwnerGrant::Granted);
+    assert_eq!(
+        engine.push_grant(ungranted.peer_member_id().unwrap()),
+        OwnerGrant::Withdrawn
+    );
+
+    // Only the clock moves: the last second in time, then the first after.
+    let mut grants = engine.peer_grants().unwrap();
+    grants.now = peer.cert.expires_at - 1;
+    assert_eq!(push_grant_by(&grants, member), OwnerGrant::Granted);
+    grants.now = peer.cert.expires_at;
+    assert_eq!(push_grant_by(&grants, member), OwnerGrant::Withdrawn);
+
+    let deny = serde_json::json!({"deny": [{"from": member, "ops": ["push_register"]}]});
+    write_private_file(&dir.join("local.json"), deny.to_string().as_bytes()).unwrap();
+    assert_eq!(engine.push_grant(member), OwnerGrant::Withdrawn);
+    std::fs::remove_file(dir.join("local.json")).unwrap();
+    assert_eq!(engine.push_grant(member), OwnerGrant::Granted);
+
+    write_private_file(&dir.join("policy.json"), b"{}").unwrap();
+    assert_eq!(engine.push_grant(member), OwnerGrant::Unknown);
+}
+
+/// #656 review: C2.3's removal for the other two callers. A machine removes
+/// the registration it made with no grant, but no one else's; and a machine
+/// that holds the grant relays an ungranted device's own removal.
+#[tokio::test]
+async fn given_an_ungranted_owner_should_unregister_itself_directly_or_through_a_granted_relay() {
+    use crate::push::registry::tests::registration;
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let tmp = TempDir::new().unwrap();
+    let engine = Engine::new().with_push_dir(tmp.path().join("push"));
+    let machine = mesh.peer("machine", &[]);
+    let phone = mesh.member(MemberKind::Device, "phone", &[]);
+    let relay = mesh.peer("relay", &["push_register"]);
+    mesh.install(&engine);
+    let (Principal::Peer(device), Principal::Peer(by)) = (&phone, &relay) else {
+        unreachable!()
+    };
+    let mut relayed = device.clone();
+    relayed.relay = Some(Box::new(by.cert.clone()));
+    let own = crate::principal::device_push_id(device.member_id());
+    for (id, member) in [
+        ("machine-0001", machine.peer_member_id()),
+        (own.as_str(), phone.peer_member_id()),
+        ("local-0001", None),
+    ] {
+        engine
+            .push
+            .register_as(registration(id), 1, member)
+            .unwrap();
+    }
+    let unregister = |device_id: &str| Request::PushUnregister {
+        device_id: device_id.into(),
+    };
+
+    let other = engine
+        .handle_request_as(&machine, unregister("local-0001"))
+        .await;
+    let direct = engine
+        .handle_request_as(&machine, unregister("machine-0001"))
+        .await;
+    let through = engine
+        .handle_request_as(&Principal::Peer(relayed), unregister(&own))
+        .await;
+
+    assert!(
+        matches!(&other, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED),
+        "{other:?}"
+    );
+    for answer in [direct, through] {
+        assert!(
+            matches!(&answer, Response::PushDevices { devices } if devices.is_empty()),
+            "{answer:?}"
+        );
+    }
+    let left: Vec<_> = engine
+        .push
+        .devices()
+        .into_iter()
+        .map(|device| device.device_id)
+        .collect();
+    assert_eq!(left, ["local-0001"]);
 }
