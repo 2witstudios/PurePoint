@@ -540,7 +540,8 @@ enum Commands {
         #[arg(long)]
         interval: Option<u64>,
     },
-    /// Drive the project's headless browser (shared with browser panes in the app)
+    /// Drive the project's tabs in this machine's headless browser (shared with browser
+    /// panes in the app; sign-ins are shared by every project)
     Browser {
         /// Tab to act on (an id from `pu browser tabs`; default: the last used)
         #[arg(long, global = true)]

@@ -617,3 +617,31 @@ fn given_an_unreadable_identity_should_show_why_not_no_remote() {
         "/work/repo (git config line 3: unterminated section): 2 running, 0 suspended, 3 worktrees"
     );
 }
+
+// BSI-9
+#[test]
+fn given_a_page_only_a_person_can_sign_in_to_should_tell_the_agent_what_to_ask() {
+    use pu_core::protocol::BrowserTabInfo;
+    let mut tab: BrowserTabInfo = serde_json::from_value(serde_json::json!({
+        "tab_id": "T1", "url": "https://app.test/login", "title": "", "loading": false,
+        "driver": "agent", "can_go_back": false, "can_go_forward": false,
+        "width": 1, "height": 1,
+        "sign_in_needed": {
+            "site": "app.test", "reason": "passkey", "url": "https://app.test/login"
+        },
+    }))
+    .unwrap();
+    let hint = sign_in_hint(&tab).unwrap();
+    for part in [
+        "app.test needs the person to sign in",
+        "pu browser show --tab T1",
+        "Sign In…",
+        "Never ask for a password",
+    ] {
+        assert!(hint.contains(part), "{part}: {hint}");
+    }
+    tab.sign_in_needed = None;
+    assert_eq!(sign_in_hint(&tab), None);
+    tab.sign_in = true;
+    assert!(browser_tab_line(&tab).contains("a person is signing in on this machine"));
+}
