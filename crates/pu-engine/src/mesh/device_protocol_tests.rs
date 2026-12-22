@@ -625,7 +625,6 @@ async fn given_a_revocation_mid_stream_should_end_every_channel_with_revoked() {
 }
 
 /// The `Bound` a phone's session holds here, from its own `DeviceHello`.
-#[cfg(unix)]
 async fn bound_of(a: &MeshComputer, phone: &Phone) -> crate::mesh::device::Bound {
     let Response::DeviceHello(hello) = phone.call(&hello()).await else {
         panic!("no hello")
@@ -635,7 +634,6 @@ async fn bound_of(a: &MeshComputer, phone: &Phone) -> crate::mesh::device::Bound
 
 /// Whether every channel permit of the device is back within `wait`: no
 /// channel task of it is left anywhere.
-#[cfg(unix)]
 async fn channels_all_back(bound: &crate::mesh::device::Bound, wait: Duration) -> bool {
     let until = tokio::time::Instant::now() + wait;
     while bound.channels.available_permits() != crate::mesh::device::CHANNELS {
