@@ -55,6 +55,7 @@ class RoutingTests(unittest.TestCase):
             (["apps/purepoint-mobile/verification/check-navigation.sh"], ("mobile_swift",)),
             (["apps/purepoint-mobile/verification/verify-simulator-signing.py"], ("mobile_swift",)),
             (["apps/purepoint-mobile/PurePoint.xcodeproj/project.pbxproj"], ("mobile_swift",)),
+            (["apps/purepoint-mobile/address-rule/vectors.json"], ("mobile_swift", "rust")),
             (["apps/purepoint-mobile/README.md"], ()),
             (["apps/purepoint-macos/App.swift"], ("macos", "release_archive")),
             (["apps/purepoint-macos/purepoint-macos.xcodeproj/project.pbxproj"], ("macos", "release_archive")),

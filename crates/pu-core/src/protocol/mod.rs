@@ -1287,11 +1287,13 @@ pub struct UnboundMachineSocket {
 }
 
 /// Whether phones and tablets can connect to this computer (`pu-device/2`,
-/// C1), in `MeshStatus`: they can whenever its mesh listener is bound.
+/// C1), in `MeshStatus`: they can while its mesh listener is bound or its
+/// link to the hub is up (the hub splices them through, C34).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MeshDeviceAccess {
-    /// Whether the mesh listener, which offers `pu-device/2`, is bound.
+    /// Whether a device can reach `pu-device/2` here, directly or through
+    /// the hub.
     pub offered: bool,
     /// Why it isn't, when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]

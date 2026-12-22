@@ -13,6 +13,8 @@ MOBILE = "apps/purepoint-mobile/"
 # Cross-client fixtures (C43 mesh errors, mesh devices, machine addresses, ...).
 # The macOS, iPhone and Rust tests load them, so a change to one runs them all.
 FIXTURES = "docs/reference/fixtures/"
+# The address rule's shared table: pu-core compiles it in and the iPhone tests read it.
+ADDRESS_RULE = MOBILE + "address-rule/"
 # macOS files the iPhone project compiles (CHAT-3.1: the conversation model;
 # C43 and C46: the mesh models, errors, invite and enrolment, and their
 # tests), read from its `../purepoint-macos/` references so a new shared
@@ -41,12 +43,13 @@ def components(paths, full=False):
     )
     crates = any(path.startswith("crates/") or path in RUST_ROOT for path in paths)
     fixtures = any(path.startswith(FIXTURES) for path in paths)
+    address_rule = any(path.startswith(ADDRESS_RULE) for path in paths)
     macos_app = any(path.startswith("apps/purepoint-macos/") for path in paths)
     return {
         "macos": shared or fixtures or macos_app or crates,
         # Everything the iOS job compiles or runs: the app and its tests, and
         # the verification checks.
-        "mobile_swift": shared or fixtures or any(
+        "mobile_swift": shared or fixtures or address_rule or any(
             path.startswith((MOBILE + "PurePoint", MOBILE + "verification/")) or path in MOBILE_SHARED_MAC
             for path in paths
         ),
@@ -56,7 +59,7 @@ def components(paths, full=False):
         # A step, not a job: the macOS job's run-lifetime proofs (C14) run
         # only when the Rust crates change.
         "crates": crates,
-        "rust": shared or fixtures or crates,
+        "rust": shared or fixtures or address_rule or crates,
     }
 
 

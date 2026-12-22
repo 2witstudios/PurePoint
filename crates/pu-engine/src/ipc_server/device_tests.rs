@@ -1,4 +1,4 @@
-//! C45 (R20, ruling 25): daemon a device session's channels.
+//! C45 (R20, ruling 25): a device session's channels.
 
 use std::time::Duration;
 

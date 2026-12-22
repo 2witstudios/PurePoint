@@ -67,8 +67,6 @@ export interface TranscriptContext {
   readonly turn: Turn | undefined;
   readonly deliveriesByMessage?: Record<string, Delivery>;
   readonly now: number;
-  /** Bundled Pi already bounds output in the bridge. Preserve the entire delivered result. */
-  readonly fullToolOutput?: boolean;
   readonly onToolDisclosureChange?: () => void;
   /** The directory the agent works in, for relative paths. */
   readonly root: string | null;
@@ -102,7 +100,7 @@ function QuestionLine({ item }: { item: Extract<Item, { type: 'question' }> }) {
 
 // MARK: - Rows
 
-function ToolDetail({ item, fullOutput }: { item: Item; fullOutput: boolean }) {
+function ToolDetail({ item }: { item: Item }) {
   let text = '';
   if (item.type === 'reasoning' && item.summary === true) {
     // Codex's reasoning summary is prose with headings, not raw thinking (CX-A).
@@ -126,7 +124,7 @@ function ToolDetail({ item, fullOutput }: { item: Item; fullOutput: boolean }) {
       {text.trim() !== '' && (
         <pre className="agent-chat-activity-output">
           <QuietScrollLayer axis="both" />
-          {fullOutput ? text : text.slice(0, 8000)}
+          {text.slice(0, 8000)}
         </pre>
       )}
       {item.type === 'command' && item.exit_code !== undefined && (
@@ -196,7 +194,7 @@ function ToolStep({
         item.type === 'file_change' ? (
           <FileTools item={item} context={context} disclosures={disclosures} />
         ) : (
-          <ToolDetail item={item} fullOutput={context.fullToolOutput === true} />
+          <ToolDetail item={item} />
         )
       ) : undefined}
     </AgentChatInlineTool>

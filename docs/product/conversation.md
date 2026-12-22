@@ -518,4 +518,4 @@ The iPhone chat pane is delivered in CHAT-5.2.
 
 ## Sum Sheet
 
-ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable ∧ idsNeverCollide ∧ stopAlwaysWorks ∧ everyRequestDeclinable ∧ passiveHealth ∧ fixturesAssertOutbound ∧ oneStreamThreeFolds. ChatByDefault ⇒ chatSupportConfirmed ∧ noTerminalOverride. sessionInfoIsAgentsOwn ∧ absentFieldHidden ∧ capabilityGatesControl ∧ confirmedOrStagedCodexSelection ∧ queueVisible ∧ (steer ⇒ agentProvedIt) ∧ daemonStampsTimes ∧ subagentsNest ∧ attachmentsViaUpload ∧ grantsGateBridge.
+ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable ∧ idsNeverCollide ∧ stopAlwaysWorks ∧ everyRequestDeclinable ∧ passiveHealth ∧ fixturesAssertOutbound ∧ oneStreamThreeFolds. ChatByDefault ⇒ chatSupportConfirmed ∧ noTerminalOverride. sessionInfoIsAgentsOwn ∧ absentFieldHidden ∧ capabilityGatesControl ∧ confirmedOrStagedCodexSelection ∧ queueVisible ∧ (steer ⇒ agentProvedIt) ∧ daemonStampsTimes ∧ subagentsNest ∧ attachmentsViaUpload ∧ grantsGateDevices.

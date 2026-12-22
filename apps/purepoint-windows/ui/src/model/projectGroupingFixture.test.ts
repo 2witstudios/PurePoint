@@ -1,4 +1,4 @@
-// The shared project grouping table (MESH-ISSUE.17): the same cases the macOS, iPhone and bridge
+// The shared project grouping table (MESH-ISSUE.17): the same cases the macOS and iPhone
 // tests load, so the three groupings cannot drift apart again.
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/project-grouping/grouping.json?raw';

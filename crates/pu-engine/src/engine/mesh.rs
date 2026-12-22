@@ -602,10 +602,12 @@ impl Engine {
         &self.mesh_sessions
     }
 
-    /// Whether phones and tablets can connect here: the mesh listener is
-    /// bound (`pu-device/2` is always offered on it), or why it isn't.
+    /// Whether phones and tablets can connect here: on the mesh listener
+    /// (`pu-device/2` is always offered on it) or through the hub, which this
+    /// computer dials back for them (C34). Or why they can't.
     pub(crate) fn mesh_device_access(&self) -> pu_core::protocol::MeshDeviceAccess {
-        let offered = !self.mesh_listening().is_empty();
+        let offered =
+            !self.mesh_listening().is_empty() || self.mesh_link.dial_back_target().is_some();
         pu_core::protocol::MeshDeviceAccess {
             offered,
             reason: (!offered).then(|| "the mesh port isn't open".to_string()),

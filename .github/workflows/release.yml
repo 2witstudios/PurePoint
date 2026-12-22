@@ -100,8 +100,8 @@ jobs:
           DELIMITER="$(openssl rand -hex 16)"
           printf 'release_notes<<%s\n%s\n%s\n' "$DELIMITER" "$NOTES" "$DELIMITER" >> "$GITHUB_OUTPUT"
 
-  # Compiles every third-party dependency (crates, Swift packages), so it gets no secrets, no signing identity and no write token. Release
-  # builds start from a clean cache.
+  # Compiles every third-party dependency (crates, Swift packages), so it gets no secrets, no
+  # signing identity and no write token. Release builds start from a clean cache.
   build-macos:
     name: Build macOS app (unsigned)
     needs: version
@@ -486,6 +486,14 @@ jobs:
           (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
 
+      # The tarball as a server gets it: installed by install.sh into a throwaway home, then
+      # both binaries run. pu-engine has no --version flag, so a daemon is started and asked.
+      - name: Install with install.sh into a throwaway home, and run it
+        env:
+          VERSION: ${{ needs.version.outputs.raw }}
+          ARCHIVE: dist/${{ steps.package.outputs.name }}.tar.gz
+        run: .github/scripts/smoke-linux-archive.sh "$ARCHIVE" "$VERSION"
+
       - name: Upload build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -495,7 +503,8 @@ jobs:
             dist/${{ steps.package.outputs.name }}.tar.gz.sha256
           if-no-files-found: error
 
-  # CycloneDX SBOMs for the Rust binaries. Holds no secrets; its outputs are attested by the attest job.
+  # CycloneDX SBOMs for the Rust binaries. Holds no secrets; its outputs are attested by the
+  # attest job.
   sbom:
     name: Generate SBOMs
     needs: version
@@ -655,7 +664,8 @@ jobs:
         run: npm ci --ignore-scripts
 
       # cargo build --release of pu-cli and pu-engine, then the NSIS installer, stamped with
-      # the tag's version (PU_RELEASE_VERSION and the app's version). There is no updater signing key here, so it writes no feed; sign-windows signs the final installers.
+      # the tag's version (PU_RELEASE_VERSION and the app's version). There is no updater signing
+      # key here, so it writes no feed; sign-windows signs the final installers.
       - name: Build CLI and installer
         working-directory: apps/purepoint-windows
         env:

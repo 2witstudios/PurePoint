@@ -38,7 +38,7 @@ mod sessions;
 
 /// How long a process with nothing to do is kept before it is stopped, for
 /// launches that ask to be stopped when idle (`Launch::idle_stop`).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const WAIT_FOR_BACKGROUND_START: Duration = Duration::from_secs(20);

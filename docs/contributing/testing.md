@@ -37,8 +37,8 @@ The `Build & Test` workflow (`.github/workflows/macos.yml`) is the required chec
 | Job | Runs on a pull request when |
 |---|---|
 | macOS Build & Test, iPad Build | the macOS app or the Rust crates change |
-| Mobile Swift & iOS tests | the iOS app, its tests or verification checks, or a macOS file the iOS project compiles changes |
-| Rust full checks | the Rust crates or the workspace manifests change |
+| Mobile Swift & iOS tests | the iOS app, its tests or verification checks, a macOS file the iOS project compiles, or the shared address rule changes |
+| Rust full checks | the Rust crates, the workspace manifests or the shared address rule change |
 | Release archive | anything under `apps/purepoint-macos/` changes |
 
 Changes to `.github/scripts/`, `macos.yml`, `release.yml`, `release-proof.yml` or `apps/shared/` run every pull-request job, and changes to `docs/reference/fixtures/` run every one but the Release archive. Pushes to `main`, the nightly schedule and manual `workflow_dispatch` runs skip routing and run every job. Jobs skipped by routing still pass the `Build & Test` gate; any failed or cancelled job fails it.

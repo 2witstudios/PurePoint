@@ -3973,8 +3973,8 @@ done
         let (engine, project, _tmp) = project().await;
         let agent_id = spawned(&engine, &project, "list the files").await;
         let waiting = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
-        // Each input is 64 KiB. Its escaped JSON representation exceeds the
-        // bridge's 16 MiB receive cap across the burst, even without transcript items.
+        // Each input is 64 KiB. Its escaped JSON representation exceeds a
+        // 16 MiB frame across the burst, even without transcript items.
         let text = "\0".repeat(64 * 1024);
         let prefix = "a".repeat(511);
         let tracked_text = format!("{prefix}🙂{}", &text[515..]);
