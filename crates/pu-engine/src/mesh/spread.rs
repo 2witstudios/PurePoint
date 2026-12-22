@@ -12,7 +12,8 @@
 //!   wake, new interface addresses or a new peer address. Nothing is dialled
 //!   once every machine is known to be current.
 //! - **An admin signs v0.17's preset grants again** (MESH-LOAD) only after
-//!   such a round, once it has caught up ([`Spread::caught_up`]).
+//!   such a round, once it has caught up ([`Spread::caught_up`]), or after
+//!   [`CATCH_UP_LIMIT`].
 //! - The receiver's checks decide (C19): a machine can withhold a policy but
 //!   never forge one, roll one back or drop a revocation.
 //! - Two admins who sign at the same time make two policies of which neither
@@ -44,6 +45,11 @@ const STRIKES: u32 = 8;
 const DIALS: usize = 8;
 /// One dial, over every address the machine has.
 const DIAL_DEADLINE: Duration = Duration::from_secs(15);
+/// How long an admin waits to catch up before it signs v0.17's preset
+/// grants again all the same, so a machine that is gone can't hold that up
+/// for ever. Signing over a policy it missed makes a conflict, which still
+/// enforces every revocation.
+const CATCH_UP_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// The longest wait between two tries, in seconds.
 const LONGEST_WAIT: u64 = 15 * 60;
 
@@ -386,6 +392,11 @@ fn backoff(attempt: u32) -> Duration {
 
 /// Bring every machine to this one's policy while the engine lives.
 pub(crate) async fn run(engine: Weak<Engine>) {
+    run_with(engine, CATCH_UP_LIMIT).await;
+}
+
+async fn run_with(engine: Weak<Engine>, catch_up_limit: Duration) {
+    let started = tokio::time::Instant::now();
     let mut attempt = 0u32;
     let mut current = Rank::default();
     loop {
@@ -414,10 +425,16 @@ pub(crate) async fn run(engine: Weak<Engine>) {
             Some(wait)
         };
         // Not caught up: a newer policy ends the wait below as it applies,
-        // and a round nobody answered is tried again.
-        if strong.mesh_spread().caught_up(&strong) {
+        // a round nobody answered is tried again, and the limit ends it too.
+        let left = catch_up_limit.saturating_sub(started.elapsed());
+        if left.is_zero() || strong.mesh_spread().caught_up(&strong) {
             strong.upgrade_v017_grants().await;
         }
+        let wait = if left.is_zero() {
+            wait
+        } else {
+            Some(wait.map_or(left, |wait| wait.min(left)))
+        };
         drop(strong);
         let woken = tokio::select! {
             woken = super::link::wait_to_retry(&mut changes, wait) => woken,

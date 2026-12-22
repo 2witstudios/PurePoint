@@ -137,8 +137,9 @@ impl Engine {
 
     /// Sign v0.17's preset grants as today's presets, when this computer is
     /// an admin and holds any. Only [`crate::mesh::spread::run`] calls it,
-    /// once this computer has caught up with the others: signing from an
-    /// older policy would make a conflict with whatever it missed.
+    /// once this computer has caught up with the others or waited long
+    /// enough: signing from an older policy makes a conflict with whatever
+    /// it missed.
     pub(crate) async fn upgrade_v017_grants(&self) {
         let Some(store) = self.mesh.get() else {
             return;

@@ -15,7 +15,7 @@ use super::super::link::{Control, read_lines};
 use super::super::peer::write_json;
 use super::super::sessions::{Caps, Direction};
 use super::super::unix_now;
-use super::{End, STRIKES, converse, run};
+use super::{End, STRIKES, converse, run, run_with};
 use crate::engine_state::codes::{NOT_IN_ROSTER, PEER_BUSY};
 use crate::test_helpers::{MeshComputer, v017_view};
 
@@ -628,6 +628,29 @@ async fn given_an_admin_behind_should_sign_v017_grants_after_it_catches_up() {
         let policy = computer.engine.mesh_policy().unwrap();
         assert!(policy.is_revoked(&x.member_id, "-"));
         assert!(computer.store.conflict().unwrap().is_none());
+    }
+}
+
+/// Machines that are gone don't hold the signature up for ever: nobody
+/// answers, or one that said it holds a newer policy never sends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_nobody_to_catch_up_with_should_sign_v017_grants_at_the_limit() {
+    for claimed in [false, true] {
+        let (a, b, x) = two_admins_with_a_v017_grant().await;
+        if claimed {
+            let mut newer = standing(&a);
+            newer.rank.version += 1;
+            for other in [&a, &x] {
+                b.engine.mesh_spread().note(&other.member_id, &newer);
+            }
+        }
+        let before = standing(&b);
+        let limit = Duration::from_secs(3);
+        tokio::spawn(run_with(Arc::downgrade(&b.engine), limit));
+        tokio::time::sleep(limit / 2).await;
+        assert_eq!(standing(&b), before, "too early (claimed: {claimed})");
+        until("it signs at the limit", || upgraded(&b) == Some(true)).await;
+        assert_eq!(standing(&b).rank.version, before.rank.version + 1);
     }
 }
 
