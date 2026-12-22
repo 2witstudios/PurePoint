@@ -876,7 +876,7 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
         assert!(!secret.is_closed());
     }
 
-    // B4.1: a sign-in opens a window on this computer, so no grant allows it from afar:
+    // B4.1: a sign-in opens a window on this machine, so no grant allows it from afar:
     // not as a request, nor on the stream of a tab the device may drive.
     let sign_in = |done| Request::Browser {
         project_root: a.clone(),

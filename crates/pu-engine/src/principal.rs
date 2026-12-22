@@ -284,7 +284,7 @@ pub fn operation_name(request: &Request) -> String {
     snake(variant_name(request))
 }
 
-/// Starting or ending a browser sign-in opens or closes a window on this computer's
+/// Starting or ending a browser sign-in opens or closes a window on this machine's
 /// screen, so only a client on it may, whatever a grant says.
 fn is_browser_sign_in(request: &Request) -> bool {
     matches!(
