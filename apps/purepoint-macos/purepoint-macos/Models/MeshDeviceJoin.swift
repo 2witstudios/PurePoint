@@ -35,11 +35,15 @@ nonisolated enum MeshDeviceJoin {
         let expiresAt: Int64
         /// The computer holding the request.
         let via: String
+        /// Set when the mesh lists it already: a machine that left comes back as what it was (V8).
+        var returning: Returning? = nil
+
+        enum Returning: String, Sendable, Decodable { case member, admin }
 
         var id: String { memberId }
 
         private enum CodingKeys: String, CodingKey {
-            case name, at, via, fingerprint
+            case name, at, via, fingerprint, returning
             case memberId = "member_id"
             case expiresAt = "expires_at"
         }
@@ -204,14 +208,21 @@ nonisolated enum MeshDeviceJoin {
         /// The computer holding it, by roster name (else its ID); nil when it is this one.
         let via: String?
         let at: Int64
+        /// A machine that left as an admin: approving makes it one again (V8).
+        let returningAdmin: Bool
 
         var id: String { memberId }
+        var isMachine: Bool { MeshDeviceJoin.isMachine(memberId) }
     }
+
+    /// Whether a waiting join is a machine's: a full member, with no preset to choose (V5.1).
+    static func isMachine(_ memberId: String) -> Bool { memberId.hasPrefix("m-") }
 
     static func rows(_ pending: [Pending], thisMember: String?, names: [String: String]) -> [Row] {
         pending.map {
             Row(memberId: $0.memberId, name: $0.name, fingerprint: $0.fingerprint ?? fingerprint($0.memberId),
-                via: $0.via == thisMember ? nil : names[$0.via] ?? $0.via, at: $0.at)
+                via: $0.via == thisMember ? nil : names[$0.via] ?? $0.via, at: $0.at,
+                returningAdmin: $0.returning == .admin)
         }
     }
 
@@ -241,6 +252,10 @@ nonisolated enum MeshDeviceJoin {
         static let approveTitle = "Add <name> to the mesh?"
         static let approveCompare =
             "Check that the phone shows <fingerprint> before you approve. Invite used at <time>."
+        static let approveCompareMachine =
+            "Check that the new machine shows <fingerprint> before you approve. Invite used at <time>."
+        static let approveMachineAccess = "It can use every machine in the mesh, and they can use it."
+        static let approveReturningAdmin = "It was an admin in this mesh. Approving makes it one again."
         static let approveConfirm = "Approve"
         static let refuse = "Refuse\u{2026}"
         static let refuseTitle = "Refuse <name>?"

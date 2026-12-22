@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pu_core::identity::{self, BackendChoice, IdentityError, MachineIdentity};
+use pu_core::mesh::root::MeshError;
 
 use super::Engine;
 use crate::mesh::join::Failure;
@@ -47,9 +48,13 @@ impl Engine {
     }
 
     /// Retire this machine's key and make a new one, for a machine a mesh
-    /// removed (V8): its old key is barred there for good. Outside a mesh
-    /// only, where nothing else names the old identity.
-    pub(crate) async fn renew_machine_identity(&self) -> Result<Arc<dyn MachineIdentity>, Failure> {
+    /// removed (V8): its old key is barred there for good. Refused in a mesh,
+    /// whose certificate and policies name the old key, and, for a join under
+    /// way (`hint`), once that join is no longer the one waiting.
+    pub(crate) async fn renew_machine_identity(
+        &self,
+        hint: Option<&str>,
+    ) -> Result<Arc<dyn MachineIdentity>, Failure> {
         let failed = |why: String| {
             tracing::warn!(%why, "no new machine identity");
             Failure {
@@ -59,6 +64,32 @@ impl Engine {
                 ),
             }
         };
+        // Held to the end: a mesh made or joined meanwhile would be bound to
+        // the key this retires.
+        let _edit = self.mesh_edits.lock().await;
+        if let Some(store) = self.mesh_store_if_any() {
+            let unread = |error: MeshError| failed(error.to_string());
+            if store.pinned_root().map_err(unread)?.is_some() {
+                return Err(Failure {
+                    code: "ALREADY_IN_MESH",
+                    message:
+                        "this machine is in a mesh, so it keeps its key: run `pu mesh leave` first"
+                            .into(),
+                });
+            }
+            if let Some(hint) = hint
+                && store
+                    .joining()
+                    .map_err(unread)?
+                    .is_none_or(|joining| joining.hint != hint || !joining.is_waiting())
+            {
+                return Err(Failure {
+                    code: "JOIN_CANCELLED",
+                    message: "the join was cancelled".into(),
+                });
+            }
+        }
+        let old = self.machine_id();
         let dir = self
             .machine_identity_home
             .get()
@@ -74,6 +105,11 @@ impl Engine {
             Ok(key) => {
                 let key: Arc<dyn MachineIdentity> = Arc::from(key);
                 tracing::info!(machine_id = %key.machine_id(), "this machine has a new identity");
+                self.mesh_audit(format!(
+                    "session=- event=rekey peer=- address=- alpn=- outcome=ok member={} was={}",
+                    key.machine_id(),
+                    old.as_deref().unwrap_or("-")
+                ));
                 self.set_machine_identity(Ok(key.clone()));
                 if let Some(store) = self.mesh_store_if_any() {
                     store.set_key(key.clone());
@@ -137,6 +173,31 @@ mod tests {
         engine.init_machine_identity(pu.path(), None);
         assert!(engine.machine_identity().is_none());
         assert!(identity::read_record(pu.path()).unwrap().is_none());
+    }
+
+    /// V8: a mesh made while a join asked for a new key keeps the key its
+    /// certificate is for, and a cancelled join gets none.
+    #[tokio::test]
+    async fn given_a_mesh_or_a_cancelled_join_should_not_make_a_new_key() {
+        let pu = tempfile::tempdir().unwrap();
+        let engine = Engine::new();
+        engine.init_machine_identity(pu.path(), Some(BackendChoice::File));
+        engine.init_mesh(pu.path());
+        let id = engine.machine_id();
+        let store = engine.mesh_store_if_any().unwrap();
+        let refused = |renewed: Result<Arc<dyn MachineIdentity>, Failure>| {
+            renewed.err().map(|failure| failure.code)
+        };
+        assert_eq!(
+            refused(engine.renew_machine_identity(Some("gone")).await),
+            Some("JOIN_CANCELLED")
+        );
+        store.create("a", None, crate::mesh::unix_now()).unwrap();
+        assert_eq!(
+            refused(engine.renew_machine_identity(None).await),
+            Some("ALREADY_IN_MESH")
+        );
+        assert_eq!(engine.machine_id(), id);
     }
 
     #[test]

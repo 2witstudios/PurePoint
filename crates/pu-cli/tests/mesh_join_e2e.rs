@@ -398,3 +398,123 @@ async fn given_a_removed_machine_should_join_again_with_a_new_key() {
     assert_eq!(members.len(), 1, "{policy}");
     assert_eq!(members[0]["id"], third.as_str());
 }
+
+/// A relay to `to` that cuts its first connection as the new machine's code
+/// arrives there: what the client sends goes through, and the answer to it
+/// doesn't. Every later connection is left alone. The port it listens on.
+async fn losing_the_first_answer(to: u16, held: std::sync::Arc<tokio::sync::Notify>) -> u16 {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut first = true;
+        while let Ok((client, _)) = listener.accept().await {
+            let mut client = client;
+            let mut server = tokio::net::TcpStream::connect(("127.0.0.1", to))
+                .await
+                .unwrap();
+            if !std::mem::take(&mut first) {
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                });
+                continue;
+            }
+            let (mut from_client, mut to_client) = client.into_split();
+            let (mut from_server, mut to_server) = server.into_split();
+            // The client's second flight ends the handshake, and its request
+            // follows: from there on, nothing the server says gets back.
+            let deaf = Arc::new(AtomicBool::new(false));
+            let hears = deaf.clone();
+            let up = tokio::spawn(async move {
+                let mut buffer = [0u8; 16 * 1024];
+                let mut flights = 0;
+                while let Ok(n @ 1..) = from_client.read(&mut buffer).await {
+                    flights += 1;
+                    hears.store(flights > 1, Ordering::SeqCst);
+                    if to_server.write_all(&buffer[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let down = tokio::spawn(async move {
+                let mut buffer = [0u8; 16 * 1024];
+                while let Ok(n @ 1..) = from_server.read(&mut buffer).await {
+                    if !deaf.load(Ordering::SeqCst)
+                        && to_client.write_all(&buffer[..n]).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            held.notified().await;
+            up.abort();
+            down.abort();
+        }
+    });
+    port
+}
+
+/// V8: the code is used and the join held, but the answer is lost. The new
+/// machine asks again rather than giving up, so the approval still reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_lost_first_answer_should_still_join() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let port = free_port();
+    let a = Daemon::start("alpha", port, true).await;
+    let b = Daemon::start("bravo", 0, true).await;
+    ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    let made = JoinCode::parse(&code(&a.socket).await, now()).unwrap();
+    let held = std::sync::Arc::new(tokio::sync::Notify::new());
+    let relay = losing_the_first_answer(port, held.clone()).await;
+    let through_relay = JoinCode {
+        endpoints: vec![format!("127.0.0.1:{relay}")],
+        hub: Vec::new(),
+        ..made
+    };
+    let asking = {
+        let (socket, code) = (b.socket.clone(), through_relay.encode().unwrap());
+        tokio::spawn(async move { ask(&socket, json!({"type": "mesh_join", "code": code})).await })
+    };
+    let waiting = ask_until(&a.socket, json!({"type": "mesh_pending"}), |reply| {
+        reply["pending"][0]["name"] == "bravo"
+    })
+    .await;
+    held.notify_one();
+    let answer = asking.await.unwrap();
+    assert_eq!(answer["type"], "mesh_join_result", "{answer}");
+    assert_eq!(answer["joining"]["state"], "waiting", "{answer}");
+
+    // It asks again, hears that the join is held, and drops the token. The
+    // record is this user's alone.
+    let record = b.home.join(".pu/mesh/joining.json");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::fs::read_to_string(&record)
+        .unwrap()
+        .contains("\"token\"")
+    {
+        assert!(std::time::Instant::now() < deadline, "never heard");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mode = std::fs::metadata(&record).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let member = waiting["pending"][0]["member_id"].as_str().unwrap();
+    a.pu(&["mesh", "approve", member]).await.unwrap();
+    let joined = ask_until(&b.socket, json!({"type": "mesh_status"}), |status| {
+        !status["mesh"].is_null()
+    })
+    .await;
+    assert_eq!(joined["mesh"]["member_id"], member, "{joined}");
+    assert!(!record.exists());
+
+    // Leaving cancels a join that waits.
+    let c = Daemon::start("charlie", 0, true).await;
+    let third = code(&a.socket).await;
+    let held = ask(&c.socket, json!({"type": "mesh_join", "code": third})).await;
+    assert_eq!(held["joining"]["state"], "waiting", "{held}");
+    c.pu(&["mesh", "leave"]).await.unwrap();
+    assert!(c.status().await["joining"].is_null());
+    assert!(!c.home.join(".pu/mesh/joining.json").exists());
+}

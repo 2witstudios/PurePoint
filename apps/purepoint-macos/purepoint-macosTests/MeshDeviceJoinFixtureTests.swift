@@ -41,13 +41,22 @@ struct MeshDeviceJoinFixtureTests {
         }
     }
 
+    @Test func givenAMachineThatLeftAsAnAdminShouldSaySo() throws {
+        for (returning, admin) in [(#","returning":"admin""#, true), (#","returning":"member""#, false), ("", false)] {
+            let line = #"{"member_id":"m-abc12345","name":"attic","at":1,"expires_at":2,"via":"m-desk"\#(returning)}"#
+            let pending = try JSONDecoder().decode(MeshDeviceJoin.Pending.self, from: Data(line.utf8))
+            let row = try #require(MeshDeviceJoin.rows([pending], thisMember: nil, names: [:]).first)
+            #expect(row.isMachine && row.returningAdmin == admin, "\(returning)")
+        }
+    }
+
     @Test func givenAnApprovalShouldSendTheRequestTheDaemonReads() throws {
         let cases = try #require(try Self.fixture()["approveCases"] as? [[String: Any]])
         #expect(!cases.isEmpty)
         for test in cases {
             let name = test["name"] as? String ?? "?"
             let preset = try #require(MeshGrants.Preset(rawValue: test["preset"] as? String ?? ""), "\(name)")
-            let request = DaemonRequest.meshApprove(
+            let request = DaemonRequest.meshApproval(
                 member: test["member"] as? String ?? "", preset: preset, to: test["to"] as? String ?? "")
             let actual = try #require(
                 try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? NSDictionary)
@@ -132,6 +141,9 @@ struct MeshDeviceJoinFixtureTests {
             "usedAt": MeshDeviceJoin.Text.usedAt, "via": MeshDeviceJoin.Text.via,
             "pendingNotAdmin": MeshDeviceJoin.Text.pendingNotAdmin, "approve": MeshDeviceJoin.Text.approve,
             "approveTitle": MeshDeviceJoin.Text.approveTitle, "approveCompare": MeshDeviceJoin.Text.approveCompare,
+            "approveCompareMachine": MeshDeviceJoin.Text.approveCompareMachine,
+            "approveMachineAccess": MeshDeviceJoin.Text.approveMachineAccess,
+            "approveReturningAdmin": MeshDeviceJoin.Text.approveReturningAdmin,
             "approveConfirm": MeshDeviceJoin.Text.approveConfirm, "refuse": MeshDeviceJoin.Text.refuse,
             "refuseTitle": MeshDeviceJoin.Text.refuseTitle, "refuseMessage": MeshDeviceJoin.Text.refuseMessage,
             "refuseConfirm": MeshDeviceJoin.Text.refuseConfirm,

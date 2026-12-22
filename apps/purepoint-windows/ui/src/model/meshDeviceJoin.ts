@@ -1,7 +1,7 @@
 // C46 joins on the desktop (Rev 2.8.5 rulings 17, 23 and 28; V8): Settings › Devices shows an
 // invite (`mesh_invite`) as a QR, lists the joins waiting for an admin
-// (`mesh_pending`), and on an admin approves one with a preset on every computer or one
-// (`mesh_approve`) or refuses it (`mesh_refuse`). The words and cases are the shared
+// (`mesh_pending`), and on an admin approves one (`mesh_approve`; a phone or tablet with a preset
+// on every computer or one) or refuses it (`mesh_refuse`). The words and cases are the shared
 // fixture's (`docs/reference/fixtures/mesh-device-join/join.json`), which the macOS tests
 // (MeshDeviceJoinFixtureTests) load too.
 
@@ -26,6 +26,10 @@ export const MESH_DEVICE_JOIN_TEXTS = {
   approveTitle: 'Add <name> to the mesh?',
   approveCompare:
     'Check that the phone shows <fingerprint> before you approve. Invite used at <time>.',
+  approveCompareMachine:
+    'Check that the new machine shows <fingerprint> before you approve. Invite used at <time>.',
+  approveMachineAccess: 'It can use every machine in the mesh, and they can use it.',
+  approveReturningAdmin: 'It was an admin in this mesh. Approving makes it one again.',
   approveConfirm: 'Approve',
   refuse: 'Refuse…',
   refuseTitle: 'Refuse <name>?',
@@ -97,6 +101,8 @@ export interface PendingRow {
   /** When the invite was used, Unix seconds. */
   readonly at: number;
   readonly expiresAt: number;
+  /** A machine that left as an admin: approving makes it one again (V8). */
+  readonly returningAdmin: boolean;
 }
 
 export function pendingRows(
@@ -116,11 +122,21 @@ export function pendingRows(
         : (lookup.get(device.via) ?? device.via),
     at: device.at,
     expiresAt: device.expires_at,
+    returningAdmin: device.returning === 'admin',
   }));
 }
 
-/** Approve… : the device in, with `preset` on `to` (`*computers` or one computer; ruling 17). */
+/** Whether a waiting join is a machine's: a full member, with no preset to choose (V5.1). */
+export function isMachineJoin(memberId: string): boolean {
+  return memberId.startsWith('m-');
+}
+
+/**
+ * Approve… : a phone or tablet in, with `preset` on `to` (`*computers` or one computer; ruling
+ * 17). A machine goes in as a full member, so neither is sent for it (V5.1).
+ */
 export function approveRequest(member: string, preset: MeshPreset, to: string): Request {
+  if (isMachineJoin(member)) return { type: 'mesh_approve', member };
   return { type: 'mesh_approve', member, preset, to };
 }
 

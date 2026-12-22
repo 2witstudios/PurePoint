@@ -1868,7 +1868,7 @@ mod tests {
     fn given_mesh_approve_should_take_a_preset_or_ops() {
         use commands::mesh::MeshAction;
         let approve = |args: &[&str]| {
-            let mut argv = vec!["pu", "mesh", "approve", "m-x"];
+            let mut argv = vec!["pu", "mesh", "approve", "d-x"];
             argv.extend_from_slice(args);
             Cli::try_parse_from(argv)
         };

@@ -1,5 +1,5 @@
 //! Device sign-in's requests (C46; Rev 2.8.5 ruling 23): the local admin
-//! requests behind Devices and `pu mesh device`, and the requests between
+//! requests behind Devices and `pu mesh invite`, and the requests between
 //! computers that carry a join to an admin and its decision back.
 
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use pu_core::mesh::join::JoinBundle;
 use pu_core::mesh::policy::{ALL_COMPUTERS, Grant, presets};
 use pu_core::mesh::root::{MemberKind, MeshError, verify_member};
 use pu_core::mesh::store::{PendingOutcome, spki_of};
-use pu_core::protocol::{PendingMember, Request, Response};
+use pu_core::protocol::{PendingMember, PendingReturn, Request, Response};
 
 use super::Engine;
 use super::mesh::{Refusal, mesh_error, policy_result};
@@ -366,17 +366,40 @@ impl Engine {
                 pending.push(announced);
             }
         }
+        // An approval gives a returning machine back what it was (V8).
+        if let Some(policy) = self.mesh_policy() {
+            for member in &mut pending {
+                member.returning = policy.member(&member.member_id).map(|entry| {
+                    if entry.admin {
+                        PendingReturn::Admin
+                    } else {
+                        PendingReturn::Member
+                    }
+                });
+            }
+        }
         pending.sort_by(|a, b| a.at.cmp(&b.at).then(a.member_id.cmp(&b.member_id)));
         Ok(pending)
     }
 
-    /// The grants a preset or named ops make for `member` on `to`.
+    /// The grants a preset or named ops make for `member` on `to`. None for a
+    /// machine: the mesh's own grant covers every machine, so a narrower one
+    /// beside it would limit nothing, and is refused (V5.1).
     fn joiner_grants(
         member: &str,
         preset: Option<String>,
         ops: Option<Vec<String>>,
         to: Option<String>,
     ) -> Result<Vec<Grant>, Refusal> {
+        if member.starts_with("m-") {
+            if preset.is_some() || ops.is_some() || to.is_some() {
+                return Err(refusal(
+                    "INVALID_ARGUMENT",
+                    "every machine in the mesh may use every other, so a preset, ops or a target can't limit this one: approve it without them, or refuse it",
+                ));
+            }
+            return Ok(Vec::new());
+        }
         let ops = match (preset, ops) {
             (Some(_), Some(_)) => {
                 return Err(refusal("INVALID_ARGUMENT", "a preset or ops, not both"));
@@ -385,16 +408,6 @@ impl Engine {
                 return Err(refusal("INVALID_ARGUMENT", "name at least one op"));
             }
             (None, Some(ops)) => ops,
-            // A machine's default is the mesh's own, signed for all machines.
-            (None, None) if member.starts_with("m-") => {
-                if to.is_some() {
-                    return Err(refusal(
-                        "INVALID_ARGUMENT",
-                        "say what it may do there: a preset or ops",
-                    ));
-                }
-                return Ok(Vec::new());
-            }
             (preset, None) => {
                 // A phone or tablet you approve can use your computers (MESH-FOUNDATION).
                 let preset = preset.unwrap_or_else(|| "manage".into());

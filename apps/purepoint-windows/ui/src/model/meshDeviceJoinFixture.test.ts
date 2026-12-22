@@ -71,12 +71,28 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
     }
   });
 
-  it('given an approval, should send the preset on its target', () => {
+  it('given an approval, should send a device its preset on its target, and a machine neither', () => {
     for (const test of fixture.approveCases) {
       expect(approveRequest(test.member, test.preset as MeshPreset, test.to), test.name).toEqual(
         test.expect,
       );
     }
+  });
+
+  it('given a machine that left as an admin, should say approving makes it one again', () => {
+    const [test] = fixture.pendingCases;
+    const row = (returning?: PendingMember['returning']) =>
+      pendingRows(
+        [
+          {
+            ...(test?.pending as PendingMember),
+            ...(returning === undefined ? {} : { returning }),
+          },
+        ],
+        null,
+        {},
+      )[0]?.returningAdmin;
+    expect([row('admin'), row('member'), row()]).toEqual([true, false, false]);
   });
 
   it('given a refusal, should send the member', () => {

@@ -2,7 +2,8 @@
 // shows a single-use invite as a QR (`mesh_invite`, valid 5 minutes) on any computer in the
 // mesh; "Waiting to join" lists the joins an admin can approve (`mesh_pending`), each with
 // the 8 characters the phone shows and when its invite was used. Approve… asks the admin to compare
-// those characters with the phone, with a preset on every computer or one; Refuse… asks first.
+// those characters with the phone, with a preset on every computer or one; a machine is a full
+// member, so its sheet has no preset (V5.1). Refuse… asks first.
 // The words are the shared fixture's (`docs/reference/fixtures/mesh-device-join`).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -10,6 +11,7 @@ import {
   type MeshDeviceInvite,
   type PendingRow,
   deviceJoinText,
+  isMachineJoin,
   localTime,
 } from '../../model/meshDeviceJoin.ts';
 import { MESH_ADMIN_TEXTS, MESH_PRESETS, type MeshPreset } from '../../model/meshGrants.ts';
@@ -191,7 +193,7 @@ export function MeshPendingJoins({
   );
 }
 
-/** Approve… : compare the fingerprint, then a preset on every computer or one. */
+/** Approve… : compare the fingerprint, then, for a phone or tablet, a preset on every computer or one. */
 export function MeshApproveSheet({
   row,
   targets,
@@ -206,6 +208,7 @@ export function MeshApproveSheet({
   const [preset, setPreset] = useState<MeshPreset>('manage');
   const [target, setTarget] = useState('*computers');
   const title = deviceJoinText(TEXTS.approveTitle, { name: row.name });
+  const machine = isMachineJoin(row.memberId);
   return (
     <div
       className="sidebar-confirm-backdrop"
@@ -228,46 +231,57 @@ export function MeshApproveSheet({
       >
         <h2 className="sidebar-confirm-title">{title}</h2>
         <p className="sidebar-confirm-message">
-          {deviceJoinText(TEXTS.approveCompare, {
+          {deviceJoinText(machine ? TEXTS.approveCompareMachine : TEXTS.approveCompare, {
             fingerprint: row.fingerprint,
             time: localTime(row.at),
           })}
         </p>
-        <div role="radiogroup" aria-label="Preset">
-          {(Object.keys(MESH_PRESETS) as MeshPreset[]).map((candidate) => (
-            <label key={candidate} className="settings-row">
-              <input
-                type="radio"
-                name="mesh-approve-preset"
-                value={candidate}
-                checked={preset === candidate}
-                onChange={() => {
-                  setPreset(candidate);
+        {machine ? (
+          <>
+            <p className="sidebar-confirm-message">{TEXTS.approveMachineAccess}</p>
+            {row.returningAdmin && (
+              <p className="sidebar-confirm-message">{TEXTS.approveReturningAdmin}</p>
+            )}
+          </>
+        ) : (
+          <>
+            <div role="radiogroup" aria-label="Preset">
+              {(Object.keys(MESH_PRESETS) as MeshPreset[]).map((candidate) => (
+                <label key={candidate} className="settings-row">
+                  <input
+                    type="radio"
+                    name="mesh-approve-preset"
+                    value={candidate}
+                    checked={preset === candidate}
+                    onChange={() => {
+                      setPreset(candidate);
+                    }}
+                  />
+                  <span>{MESH_ADMIN_TEXTS.presets[candidate]}</span>
+                </label>
+              ))}
+            </div>
+            <label className="settings-row">
+              <span>{MESH_ADMIN_TEXTS.grantTarget}</span>
+              <span className="settings-spacer" />
+              <select
+                className="settings-select"
+                aria-label={MESH_ADMIN_TEXTS.grantTarget}
+                value={target}
+                onChange={(event) => {
+                  setTarget(event.target.value);
                 }}
-              />
-              <span>{MESH_ADMIN_TEXTS.presets[candidate]}</span>
+              >
+                <option value="*computers">{MESH_ADMIN_TEXTS.everyComputer}</option>
+                {targets.map((computer) => (
+                  <option key={computer.id} value={computer.id}>
+                    {computer.name}
+                  </option>
+                ))}
+              </select>
             </label>
-          ))}
-        </div>
-        <label className="settings-row">
-          <span>{MESH_ADMIN_TEXTS.grantTarget}</span>
-          <span className="settings-spacer" />
-          <select
-            className="settings-select"
-            aria-label={MESH_ADMIN_TEXTS.grantTarget}
-            value={target}
-            onChange={(event) => {
-              setTarget(event.target.value);
-            }}
-          >
-            <option value="*computers">{MESH_ADMIN_TEXTS.everyComputer}</option>
-            {targets.map((computer) => (
-              <option key={computer.id} value={computer.id}>
-                {computer.name}
-              </option>
-            ))}
-          </select>
-        </label>
+          </>
+        )}
         <div className="sidebar-confirm-buttons">
           <button type="button" onClick={onCancel}>
             Cancel

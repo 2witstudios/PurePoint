@@ -695,14 +695,22 @@ private struct MeshApproveSheet: View {
             Text(row.fingerprint).font(.system(.title2, design: .monospaced)).textSelection(.enabled)
                 .accessibilityIdentifier("mesh-approve-fingerprint")
             Text(MeshDeviceJoin.Text.fill(
-                MeshDeviceJoin.Text.approveCompare, fingerprint: row.fingerprint, time: MeshDeviceJoin.time(row.at)))
+                row.isMachine ? MeshDeviceJoin.Text.approveCompareMachine : MeshDeviceJoin.Text.approveCompare,
+                fingerprint: row.fingerprint, time: MeshDeviceJoin.time(row.at)))
                 .fixedSize(horizontal: false, vertical: true)
-            Picker("", selection: $preset) {
-                ForEach(MeshGrants.Preset.allCases, id: \.self) { Text(MeshGrants.Text.preset($0)).tag($0) }
-            }
-            .pickerStyle(.radioGroup).labelsHidden()
-            Picker(MeshGrants.Text.grantTarget, selection: $target) {
-                ForEach(targets, id: \.id) { Text($0.name).tag($0.id) }
+            if row.isMachine {
+                Text(MeshDeviceJoin.Text.approveMachineAccess).fixedSize(horizontal: false, vertical: true)
+                if row.returningAdmin {
+                    Text(MeshDeviceJoin.Text.approveReturningAdmin).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Picker("", selection: $preset) {
+                    ForEach(MeshGrants.Preset.allCases, id: \.self) { Text(MeshGrants.Text.preset($0)).tag($0) }
+                }
+                .pickerStyle(.radioGroup).labelsHidden()
+                Picker(MeshGrants.Text.grantTarget, selection: $target) {
+                    ForEach(targets, id: \.id) { Text($0.name).tag($0.id) }
+                }
             }
             HStack {
                 Spacer()

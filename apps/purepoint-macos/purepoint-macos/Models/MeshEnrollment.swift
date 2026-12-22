@@ -60,7 +60,7 @@ nonisolated struct MeshSignedJoinRequest: Codable, Equatable, Sendable {
 
     /// What the person compares with the approving computer while the join waits (ruling 28): the
     /// first 8 characters of the member ID, the same 8 the approval sheet and
-    /// `pu mesh device pending` show.
+    /// `pu mesh pending` show.
     var fingerprint: String { String(memberID.prefix(8)) }
 }
 

@@ -399,11 +399,11 @@ extension AppState {
         #endif
     }
 
-    /// On an admin: add a pending device with `preset` on `target` (C46, ruling 17). Nil when it
+    /// On an admin: add a pending member, a device with `preset` on `target` (C46, ruling 17). Nil when it
     /// joined, else why not. The pending list follows the stream (ruling 31).
     func meshApproveDevice(_ member: String, preset: MeshGrants.Preset, target: String) async -> String? {
         #if os(macOS)
-        if let failure = await meshAdminRequest(.meshApprove(member: member, preset: preset, to: target)) {
+        if let failure = await meshAdminRequest(.meshApproval(member: member, preset: preset, to: target)) {
             return failure
         }
         await meshAdminDone()

@@ -126,14 +126,16 @@ pub enum MeshAction {
     Approve {
         /// The code it shows (`m-abc123`), or its whole member ID
         member: String,
-        /// What it may do: view, control or manage. Without it a machine gets
-        /// what every machine in the mesh has, and a phone or tablet manage
+        /// For a phone or tablet, what it may do: view, control or manage
+        /// (the default). A machine always gets full use of every machine
         #[arg(long, value_parser = ["view", "control", "manage"], conflicts_with = "ops")]
         preset: Option<String>,
-        /// Operation names instead of a preset, comma-separated
+        /// For a phone or tablet: operation names instead of a preset,
+        /// comma-separated
         #[arg(long, value_delimiter = ',')]
         ops: Option<Vec<String>>,
-        /// The machine it may use (a member ID); every machine by default
+        /// For a phone or tablet: the one machine it may use (a member ID);
+        /// every machine by default
         #[arg(long)]
         to: Option<String>,
         #[arg(long)]
@@ -941,6 +943,7 @@ fn match_waiting(
 /// code it shows, its name, when the invite was used and where, and its ID.
 fn pending_line(member: &pu_core::protocol::PendingMember) -> String {
     use pu_core::mesh::root::MemberKind;
+    use pu_core::protocol::PendingReturn;
     let used = chrono::DateTime::from_timestamp(member.at, 0)
         .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
         .unwrap_or_else(|| "--:--".into());
@@ -948,8 +951,15 @@ fn pending_line(member: &pu_core::protocol::PendingMember) -> String {
         MemberKind::Computer => "machine",
         MemberKind::Device => "phone or tablet",
     };
+    let was = match member.returning {
+        None => "",
+        Some(PendingReturn::Member) => " (was in this mesh)",
+        Some(PendingReturn::Admin) => {
+            " (was in this mesh, as an admin: approving makes it one again)"
+        }
+    };
     format!(
-        "{}  {}  {kind}  invite used at {used}  via {}  ({})",
+        "{}  {}  {kind}{was}  invite used at {used}  via {}  ({})",
         member.fingerprint, member.name, member.via, member.member_id
     )
 }
@@ -1105,12 +1115,32 @@ mod tests {
             at,
             expires_at: at + 86_400,
             via: "m-holder".into(),
+            returning: None,
         });
         assert!(
             line.starts_with("d-abcdef  phone  phone or tablet  invite used at 09:41"),
             "{line}"
         );
         assert!(line.contains("d-abcdefghijklmnop"), "{line}");
+    }
+
+    /// V8: approving a machine that left gives it back what it was.
+    #[test]
+    fn given_an_admin_that_comes_back_should_say_so() {
+        let line = super::pending_line(&pu_core::protocol::PendingMember {
+            member_id: "m-abcdefghijklmnop".into(),
+            kind: pu_core::mesh::root::MemberKind::Computer,
+            fingerprint: "m-abcdef".into(),
+            name: "box".into(),
+            at: 0,
+            expires_at: 0,
+            via: "m-holder".into(),
+            returning: Some(pu_core::protocol::PendingReturn::Admin),
+        });
+        assert!(
+            line.contains("machine (was in this mesh, as an admin"),
+            "{line}"
+        );
     }
 
     #[test]
@@ -1123,6 +1153,7 @@ mod tests {
             at: 0,
             expires_at: 0,
             via: "m-holder".into(),
+            returning: None,
         };
         let one = [waiting("m-abcdefgh"), waiting("m-zzzzzzgh")];
         let named = |pending: &[_], name: &str| super::match_waiting(pending, name.into());

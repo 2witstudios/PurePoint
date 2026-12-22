@@ -745,7 +745,7 @@ impl MeshStore {
             super::policy::check_grant(grant)?;
         }
         // Its clock was checked when it arrived; it may wait a day (C46).
-        let (request, spki) = request.verify_key()?;
+        let (request, spki) = request.verify_held(now, PENDING_TTL)?;
         let _lock = self.lock()?;
         let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
@@ -1014,7 +1014,7 @@ impl MeshStore {
         Ok(envelope)
     }
 
-    /// `pu mesh join --bundle`: pin the bundle's root and store this
+    /// An approved join: pin the bundle's root and store this
     /// computer's certificate and the policy, all checked first.
     pub fn join(
         &self,

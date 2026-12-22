@@ -404,6 +404,95 @@ async fn given_a_join_decided_elsewhere_should_leave_the_pending_list() {
     assert_ne!(code(&approved), "", "{approved:?}");
 }
 
+fn machine(key: &dyn pu_core::identity::MachineIdentity, name: &str) -> SignedJoinRequest {
+    MeshJoinRequest::new(MemberKind::Computer, name, key.public_key_spki(), now())
+        .unwrap()
+        .sign(|bytes| key.sign(bytes))
+        .unwrap()
+}
+
+/// V5.1: a machine is a full member. A preset, ops or a target would limit
+/// nothing beside the mesh's own grant, so each is refused and nothing signed.
+#[tokio::test]
+async fn given_a_machine_should_refuse_a_limit_and_give_it_full_use() {
+    use pu_core::mesh::policy::{effective_grants, presets};
+    use pu_core::mesh::root::{from_pem, mesh_id_of_root, verify_member};
+    let a = MeshComputer::create();
+    let request = machine(&*TestKey::generate(), "box");
+    let member = request.request.member_id.clone();
+    hold(&a, &request);
+    let approve =
+        |preset: Option<&str>, ops: Option<&str>, to: Option<&str>| Request::MeshApprove {
+            member: member.clone(),
+            preset: preset.map(str::to_string),
+            ops: ops.map(|op| vec![op.to_string()]),
+            to: to.map(str::to_string),
+        };
+    let before = a.store.policy().unwrap().unwrap().version;
+    for limit in [
+        approve(Some("view"), None, None),
+        approve(None, Some("status"), None),
+        approve(None, None, Some(a.member_id.as_str())),
+    ] {
+        let refused = a.engine.handle_request(limit).await;
+        assert_eq!(code(&refused), "INVALID_ARGUMENT", "{refused:?}");
+    }
+    assert_eq!(a.store.policy().unwrap().unwrap().version, before);
+
+    let approved = a.engine.handle_request(approve(None, None, None)).await;
+    assert_eq!(code(&approved), "", "{approved:?}");
+    let Some(PendingOutcome::Approved { bundle }) = outcome(&a, &member) else {
+        panic!("not approved");
+    };
+    let root = from_pem("CERTIFICATE", &bundle.root_cert_pem).unwrap();
+    let cert = from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
+    let cert = verify_member(&root, &cert, &mesh_id_of_root(&root).unwrap(), now()).unwrap();
+    let policy = a.store.policy().unwrap().unwrap();
+    let may: Vec<String> = effective_grants(&policy, &cert, &a.member_id, now())
+        .expect("not an admin")
+        .into_iter()
+        .map(|granted| granted.op)
+        .collect();
+    for op in presets::ops("manage").unwrap() {
+        assert!(may.contains(&op), "{op}: {may:?}");
+    }
+}
+
+/// V8: a machine that left comes back as what it was, and the pending list
+/// says so before an admin approves it.
+#[tokio::test]
+async fn given_a_machine_that_was_in_the_mesh_should_say_what_it_was() {
+    use pu_core::protocol::PendingReturn;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let d = MeshComputer::join(&a, "d");
+    let c = MeshComputer::join(&a, "c");
+    second_admin(&a, &b, &c).await;
+    for (computer, name) in [(&c, "c"), (&d, "d")] {
+        let key = computer.engine.machine_identity().unwrap().unwrap();
+        hold(&b, &machine(key.as_ref(), name));
+    }
+    hold(&b, &machine(&*TestKey::generate(), "new"));
+    let Response::MeshPendingResult { pending } =
+        b.engine.handle_request(Request::MeshPending).await
+    else {
+        panic!("no pending list");
+    };
+    let mut said: Vec<_> = pending
+        .iter()
+        .map(|p| (p.name.as_str(), p.returning))
+        .collect();
+    said.sort_by_key(|(name, _)| *name);
+    assert_eq!(
+        said,
+        [
+            ("c", Some(PendingReturn::Admin)),
+            ("d", Some(PendingReturn::Member)),
+            ("new", None)
+        ]
+    );
+}
+
 /// #578 code review 2: two approvals of one join at once sign it once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_two_approvals_of_one_join_should_sign_it_once() {

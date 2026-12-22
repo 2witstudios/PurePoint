@@ -527,6 +527,7 @@ impl Enrolment {
                 at: entry.at,
                 expires_at: entry.expires_at,
                 via: entry.via.clone(),
+                returning: None,
             })
             .collect()
     }
@@ -614,6 +615,7 @@ pub fn listed(entry: &PendingJoin) -> PendingMember {
         at: entry.at,
         expires_at: entry.expires_at,
         via: entry.via.clone(),
+        returning: None,
     }
 }
 

@@ -479,11 +479,11 @@ impl Engine {
                 });
             }
             tracing::info!("this machine was removed from its mesh: it left it to join again");
-            return self.renew_machine_identity().await;
+            return self.renew_machine_identity(None).await;
         }
         match key {
             Ok(key) => Ok(key),
-            Err(_) if self.machine_identity_lost() => self.renew_machine_identity().await,
+            Err(_) if self.machine_identity_lost() => self.renew_machine_identity(None).await,
             Err(refusal) => Err(Failure {
                 code: "MESH",
                 message: match *refusal {

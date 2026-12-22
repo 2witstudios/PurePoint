@@ -111,6 +111,7 @@ export type * from './PaneSnapshot';
 export type * from './PeerHint';
 export type * from './PendingAttention';
 export type * from './PendingMember';
+export type * from './PendingReturn';
 export type * from './PermissionAction';
 export type * from './PlanEntry';
 export type * from './PlanStatus';

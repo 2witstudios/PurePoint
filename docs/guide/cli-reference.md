@@ -319,7 +319,8 @@ pu mesh status [--json]
 pu mesh invite [--phone] [--json]        # a code for another machine to join with; --phone: a QR for a phone or tablet
 pu mesh join <code> [--json]             # on the new machine: join, and wait for an admin
 pu mesh pending [--json]                 # the machines, phones and tablets waiting for an admin
-pu mesh approve <code shown|member> [--preset view|control|manage | --ops <list>] [--to <member>] [--json]
+pu mesh approve <code shown|member> [--json]
+                                         # a phone or tablet also takes [--preset view|control|manage | --ops <list>] [--to <member>]
 pu mesh refuse <code shown|member> [--json]
 pu mesh leave [--forget-root]            # also cancels a join that is waiting
 pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
@@ -333,9 +334,9 @@ pu mesh wake <member> [--via <member>] [--json]
 
 **Add a machine.** On any machine in the mesh, run `pu mesh invite`. It prints the whole command to run on the new machine, `pu mesh join <code>`. The code works once, for 15 minutes, and making another replaces it. It holds no key: what it proves is which mesh the new machine is joining, so nobody can send it to another one. The new machine then shows a short code such as `m-abc123` and waits. On an admin, `pu mesh pending` lists what is waiting: compare the short code, then `pu mesh approve m-abc123` or `pu mesh refuse m-abc123`. The join waits up to a day in the daemon, so you can stop the command or restart the machine. `pu mesh status` shows where it stands.
 
-The two machines need to reach each other: on one network, or through the mesh's hub. The new machine gets what every machine in the mesh has, and those machines may use it the same way. Give `--preset` or `--ops` when approving to add more. A refused join says why, for example that the code expired, was used already, or was replaced by a newer one.
+The two machines need to reach each other: on one network, or through the mesh's hub. A machine is a full member: it can use every machine in the mesh, and they can use it. `--preset`, `--ops` and `--to` are for phones and tablets, and `pu mesh approve` refuses them for a machine. A refused join says why, for example that the code expired, was used already, or was replaced by a newer one.
 
-To add back a machine you removed with `pu mesh revoke`, use a new code. A removed machine's key is refused for good, so it makes a new one by itself and joins as a new member. A machine that only left keeps its key and its member ID.
+To add back a machine you removed with `pu mesh revoke`, use a new code. A removed machine's key is refused for good, so it makes a new one by itself and joins as a new member. A machine that only left keeps its key and its member ID, and comes back as what it was: `pu mesh pending` says so, and says when that is an admin.
 
 **Add a phone or tablet.** `pu mesh invite --phone` shows a QR code to scan in the app within 5 minutes. Approve it the same way; without `--preset` it gets `manage`.
 

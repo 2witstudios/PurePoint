@@ -142,8 +142,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case meshInvite(for: MeshInviteKind)
     /// Join the mesh a machine's code is for (V8); the join then waits for an admin.
     case meshJoin(code: String)
-    /// On an admin: add a pending member (C46, ruling 17). Without a preset a machine gets what
-    /// every machine in the mesh has.
+    /// On an admin: add a pending member (C46, ruling 17). `preset` and `to` are a device's only: see
+    /// `meshApproval`.
     case meshApprove(member: String, preset: MeshGrants.Preset? = nil, to: String? = nil)
     /// On an admin: refuse a pending member (C46).
     case meshRefuse(member: String)
@@ -2053,5 +2053,14 @@ nonisolated private struct MeshResultPayload: Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let members = ((try? c.decodeIfPresent(Policy.self, forKey: .policy)) ?? nil)?.members ?? []
         memberNames = Dictionary(members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+nonisolated extension DaemonRequest {
+    /// Approve… : a phone or tablet with `preset` on `to`; a machine is a full member, so neither
+    /// is sent for it (V5.1).
+    static func meshApproval(member: String, preset: MeshGrants.Preset, to: String) -> DaemonRequest {
+        MeshDeviceJoin.isMachine(member)
+            ? .meshApprove(member: member) : .meshApprove(member: member, preset: preset, to: to)
     }
 }

@@ -4,7 +4,8 @@
 //! - `MeshJoin` reads the code, dials the machine that made it (its own
 //!   addresses and the hub's, whichever connects first), checks its
 //!   certificate against the root the code pins, and hands over a request
-//!   signed by this machine's key. It answers once the join is held.
+//!   signed by this machine's key. It answers once the join is held, or may
+//!   be: an answer lost on the way is asked for again.
 //! - The join then waits here, not in the client that asked: it is recorded
 //!   (`MeshStore::joining`) before the token is sent, redialled when its
 //!   session ends, and taken up again when the daemon starts.
@@ -470,11 +471,40 @@ async fn begin(engine: &Arc<Engine>, code: &str) -> Result<MeshJoining, Failure>
             wait.wait(engine, joining.hint.clone(), Some(session));
             Ok(joining.report())
         }
-        Err(failure) => {
+        // The other machine may hold it: this one goes on asking, or an
+        // approval could list a machine that never got its certificate.
+        Err(NotHeld::Unheard) => {
+            wait.wait(engine, joining.hint.clone(), None);
+            Ok(joining.report())
+        }
+        Err(NotHeld::No(failure)) => {
+            audit_end(engine, &joining.via, failure.code);
             store.joining_clear().map_err(Failure::internal)?;
             Err(failure)
         }
     }
+}
+
+/// Why a first session ended without the join held.
+enum NotHeld {
+    /// It isn't: nothing was sent, or the answer was no.
+    No(Failure),
+    /// The token was sent, and no answer came back.
+    Unheard,
+}
+
+impl From<Failure> for NotHeld {
+    fn from(failure: Failure) -> Self {
+        Self::No(failure)
+    }
+}
+
+/// The joining side's audit line for a join that ended without a membership.
+fn audit_end(engine: &Engine, via: &str, code: &str) {
+    engine.mesh_audit(format!(
+        "session=- event=join peer={} address=- alpn=- outcome=error:{code}",
+        super::ingress::field(via)
+    ));
 }
 
 /// Hand over the token and the request; the session and its first answer
@@ -482,17 +512,17 @@ async fn begin(engine: &Arc<Engine>, code: &str) -> Result<MeshJoining, Failure>
 async fn first_answer(
     engine: &Arc<Engine>,
     joining: &mut Joining,
-) -> Result<(Session, ToDevice), Failure> {
+) -> Result<(Session, ToDevice), NotHeld> {
     let via = joining.via.clone();
     let mut session = dial(joining).await.map_err(|e| e.failure(&via))?;
     let token = joining.token.clone();
     let mut answer = session
         .ask(token.as_deref(), &joining.request)
         .await
-        .map_err(|e| e.failure(&via))?;
+        .map_err(|_| NotHeld::Unheard)?;
     if matches!(&answer, ToDevice::JoinRefused { reason } if reason == "revoked") {
         tracing::info!("this machine was removed from the mesh it is joining: making a new key");
-        let key = engine.renew_machine_identity().await?;
+        let key = engine.renew_machine_identity(Some(&joining.hint)).await?;
         joining.request = signed_request(key.as_ref())?;
         let request = joining.request.clone();
         if let Some(store) = engine.mesh_store_if_any() {
@@ -503,10 +533,10 @@ async fn first_answer(
         answer = session
             .ask(token.as_deref(), &joining.request)
             .await
-            .map_err(|e| e.failure(&via))?;
+            .map_err(|_| NotHeld::Unheard)?;
     }
     match answer {
-        ToDevice::JoinRefused { reason } => Err(refused(&reason)),
+        ToDevice::JoinRefused { reason } => Err(refused(&reason).into()),
         answer => Ok((session, answer)),
     }
 }
@@ -671,8 +701,11 @@ fn expired() -> Failure {
 /// The join ended without a membership: keep why, for the person to see.
 fn end(engine: &Arc<Engine>, hint: &str, state: JoiningState, failure: Failure) {
     tracing::info!(code = failure.code, "this machine did not join the mesh");
+    let code = failure.code;
+    let mut via = None;
     if let Some(store) = engine.mesh_store_if_any()
         && let Err(error) = store.joining_update(hint, |joining| {
+            via = Some(joining.via.clone());
             joining.token = None;
             joining.ended = Some(JoinEnded {
                 state,
@@ -682,6 +715,9 @@ fn end(engine: &Arc<Engine>, hint: &str, state: JoiningState, failure: Failure) 
         })
     {
         tracing::warn!(%error, "could not record how the join ended");
+    }
+    if let Some(via) = via {
+        audit_end(engine, &via, code);
     }
     engine.mesh_joining_changed();
 }

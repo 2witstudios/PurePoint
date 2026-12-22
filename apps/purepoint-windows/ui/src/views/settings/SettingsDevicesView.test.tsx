@@ -892,6 +892,36 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       ]);
     });
 
+    it('given Approve… on a machine, should offer no preset and send none', async () => {
+      const mesh = joinsFollower(true);
+      await studioRow(mesh);
+      const attic = {
+        ...join('m-q7k2m4p9zzzzzzzz', 'attic-2', 'm-this'),
+        kind: 'computer' as const,
+        returning: 'admin' as const,
+      };
+      mesh.send(meshSnapshot({ pending: [attic] }));
+      await screen.findByTestId('devices-mesh-joins');
+      fireEvent.click(screen.getByRole('button', { name: 'Approve… attic-2' }));
+      const sheet = screen.getByRole('dialog', { name: 'Add attic-2 to the mesh?' });
+      expect(sheet).toHaveTextContent(
+        `Check that the new machine shows m-q7k2m4 before you approve. Invite used at ${localTime(USED)}.`,
+      );
+      expect(sheet).toHaveTextContent('It can use every machine in the mesh, and they can use it.');
+      expect(sheet).toHaveTextContent(
+        'It was an admin in this mesh. Approving makes it one again.',
+      );
+      expect(within(sheet).queryByRole('radio')).toBeNull();
+      expect(within(sheet).queryByRole('combobox')).toBeNull();
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Approve' }));
+      await waitFor(() => {
+        expect(mesh.request).toHaveBeenCalled();
+      });
+      expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
+        { type: 'mesh_approve', member: attic.member_id },
+      ]);
+    });
+
     it('given Refuse…, should ask first and send mesh_refuse only on confirm', async () => {
       const mesh = joinsFollower(true);
       await withJoins(mesh);

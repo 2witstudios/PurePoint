@@ -999,9 +999,10 @@ pub enum Request {
     MeshPending,
     /// On an admin: approve a pending member with a preset (`view`,
     /// `control`, `manage`) or named `ops`, granted on `to` (`*computers` by
-    /// default). Without either, a device gets `manage` and a machine no
-    /// grant of its own: the mesh's machine default applies. The first
-    /// approval wins (Rev 2.8.5 ruling 23). Answered by `MeshPolicyResult`.
+    /// default); without either, a device gets `manage`. All three are for
+    /// devices: a machine is a full member (V5.1), so it is refused with any
+    /// of them. The first approval wins (Rev 2.8.5 ruling 23). Answered by
+    /// `MeshPolicyResult`.
     MeshApprove {
         member: String,
         #[serde(default)]
@@ -1542,6 +1543,16 @@ pub struct MeshMemberError {
     pub message: String,
 }
 
+/// What a waiting machine already is in the mesh (V8): it left without being
+/// removed, and an approval gives it that back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PendingReturn {
+    Member,
+    Admin,
+}
+
 /// A join waiting for an admin (C46, V8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1558,6 +1569,11 @@ pub struct PendingMember {
     pub expires_at: i64,
     /// The computer holding the request.
     pub via: String,
+    /// Set when the mesh lists it already: a machine that left comes back as
+    /// what it was, an admin included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub returning: Option<PendingReturn>,
 }
 
 /// Where this machine's own join stands (V8).

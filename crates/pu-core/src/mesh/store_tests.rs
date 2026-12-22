@@ -1090,6 +1090,10 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
     );
 
     let machine = computer().request("mini");
+    // Longer than a join may wait, or from a clock well ahead: refused.
+    for wrong in [now() + PENDING_TTL + 11 * 60, now() - 11 * 60] {
+        assert!(admin.store.approve_member(&machine, vec![], wrong).is_err());
+    }
     admin.store.approve_member(&machine, vec![], now()).unwrap();
     let policy = admin.store.policy().unwrap().unwrap();
     assert!(
