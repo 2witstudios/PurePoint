@@ -189,6 +189,9 @@ pub async fn restore(cdp: &Cdp, profile: &Path) -> Result<(), NotKept> {
     } else {
         Ok(())
     };
+    if rewritten.is_err() {
+        consumed(); // rather no file than persistent cookies in it
+    }
     if cookies.is_empty() {
         consumed();
         return rewritten;
@@ -535,6 +538,11 @@ mod tests {
         let kept = restore(&cdp, dir.path()).await;
         assert!(matches!(kept, Err(NotKept::Write(_))), "{kept:?}");
         assert_eq!(*set.lock().unwrap(), json!([{ "name": "sid" }]));
+        assert!(!file.exists());
+
+        // Nor does it stay for a browser that never takes it.
+        std::fs::write(&file, cookies.to_string()).unwrap();
+        assert!(restore(&browser(|_| Err(EXIT)), dir.path()).await.is_err());
         assert!(!file.exists());
     }
 
