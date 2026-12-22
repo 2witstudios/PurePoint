@@ -9,13 +9,20 @@ export const hostNameStore = createStore<{ readonly hostName: string | null }>((
 
 let asked = false;
 
+/** Forget the answer, so the next `loadHostName` asks again (tests). */
+export function resetHostName(): void {
+  asked = false;
+  hostNameStore.setState({ hostName: null });
+}
+
 /** Ask the backend once for the host name. */
 export function loadHostName(): void {
   if (asked) return;
   asked = true;
-  invoke<string | null>('host_name').then(
+  invoke<unknown>('host_name').then(
     (hostName) => {
-      hostNameStore.setState({ hostName: hostName ?? null });
+      // Only a name is a name: anything else the backend answers leaves it unknown.
+      hostNameStore.setState({ hostName: typeof hostName === 'string' ? hostName : null });
     },
     () => undefined,
   );

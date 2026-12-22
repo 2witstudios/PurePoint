@@ -133,7 +133,7 @@ pub enum MeshAction {
         json: bool,
     },
     /// On an admin: give a member (by ID or name) a new name, the one
-    /// every computer shows and addresses use
+    /// every machine shows and addresses use
     Rename {
         member: String,
         name: String,

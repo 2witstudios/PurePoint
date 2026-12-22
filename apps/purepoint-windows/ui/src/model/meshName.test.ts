@@ -38,7 +38,9 @@ describe('meshNameProblem (docs/reference/fixtures/mesh-grants nameCases)', () =
     it(`given ${JSON.stringify(testCase.name)}, should answer ${testCase.expect ?? 'null'}`, () => {
       const text = testCase.expect === null ? null : (MESH_ADMIN_TEXTS[testCase.expect] as string);
       const expected =
-        text === null || testCase.holder === undefined ? text : meshAdminText(text, testCase.holder);
+        text === null || testCase.holder === undefined
+          ? text
+          : meshAdminText(text, testCase.holder);
       expect(meshNameProblem(testCase.name, member, members)).toBe(expected);
     });
   }

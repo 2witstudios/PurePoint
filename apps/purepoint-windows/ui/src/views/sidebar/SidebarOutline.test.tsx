@@ -1093,7 +1093,7 @@ describe('SidebarView machines', () => {
       'treeitem',
     );
     expect(machines.map((row) => row.dataset.testid)).toEqual([
-      'sidebar-row-computer-Windows',
+      'sidebar-row-computer-This PC',
       'sidebar-row-computer-attic',
       'sidebar-row-computer-studio',
     ]);

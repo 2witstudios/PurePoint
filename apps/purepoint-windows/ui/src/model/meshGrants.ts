@@ -432,7 +432,8 @@ export const MESH_ADMIN_TEXTS = {
   wake: 'Wake',
   rename: 'Rename…',
   renameTitle: 'Rename <name>',
-  renameMessage: 'Every machine in the mesh shows the new name. Addresses that use the old one stop working.',
+  renameMessage:
+    'Every machine in the mesh shows the new name. Addresses that use the old one stop working.',
   renameField: 'Name',
   renameConfirm: 'Rename',
   nameEmpty: 'Enter a name.',
