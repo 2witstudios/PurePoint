@@ -71,7 +71,7 @@ const REOPEN_WAIT: Duration = Duration::from_secs(10);
 /// lost such sign-ins (cookie gone, localStorage kept) when two browsers shut
 /// down at once, on runners where a start may take well over 30 s.
 const GRACEFUL_EXIT: Duration = Duration::from_secs(20);
-/// How long the `Browser.close` request itself may take to be answered.
+/// How long a request to close the browser or a tab may take to be answered.
 const CLOSE_CALL: Duration = Duration::from_secs(5);
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
@@ -240,6 +240,8 @@ struct Instance {
     closing: std::sync::atomic::AtomicBool,
     /// The browser's profile directory, where its session cookies are kept between runs.
     profile: PathBuf,
+    /// Why the last restore or save of its session cookies lost some.
+    not_kept: std::sync::Mutex<Option<session_cookies::NotKept>>,
     /// The project that started the sign-in, when this is the visible sign-in window
     /// (`launch::Mode::SignIn`) rather than the headless browser.
     sign_in: Option<String>,
@@ -256,17 +258,50 @@ impl Instance {
     /// Returns whether the exit is confirmed; if not, this instance keeps owning
     /// the process (and its profile), so the caller must not start another on it.
     async fn stop_and_wait(&self, wait: Duration) -> bool {
+        self.stop_pages_and_wait(&self.page_sessions(), wait).await
+    }
+
+    /// [`Instance::stop_and_wait`] for a caller that has already taken its tabs off `pages`.
+    async fn stop_pages_and_wait(&self, pages: &[String], wait: Duration) -> bool {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.release_tabs();
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match close_child(&self.cdp, &self.profile, child, wait).await {
+        let save = self.save_session_cookies(pages);
+        match close_child(&self.cdp, child, wait, save).await {
             Ok(()) => true,
             Err(child) => {
                 *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
                 false
             }
         }
+    }
+
+    /// The DevTools sessions of the pages it shows.
+    fn page_sessions(&self) -> Vec<String> {
+        let tabs = self.own_tabs();
+        let pages = tabs.iter().filter_map(|tab| tab.page());
+        pages.map(|page| page.session_id.clone()).collect()
+    }
+
+    /// Saves its session cookies (see `session_cookies`), noting a failure.
+    async fn save_session_cookies(&self, pages: &[String]) {
+        let saved = session_cookies::save(&self.cdp, &self.profile, pages).await;
+        self.note_kept(saved);
+    }
+
+    fn note_kept(&self, kept: std::result::Result<(), session_cookies::NotKept>) {
+        if let Err(error) = &kept {
+            tracing::warn!(pid = self.pid, "session cookies were lost: {error}");
+        }
+        *self.not_kept.lock().unwrap_or_else(|e| e.into_inner()) = kept.err();
+    }
+
+    fn not_kept(&self) -> Option<session_cookies::NotKept> {
+        self.not_kept
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The browser is going: its tabs close with it, except those that wait for a sign-in
@@ -309,8 +344,14 @@ impl Instance {
                 )
             })?;
         }
+        // Short: the caller holds the startup lock, which everything else waits for.
         self.cdp
-            .call(None, "Target.closeTarget", json!({ "targetId": target_id }))
+            .call_within(
+                CLOSE_CALL,
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": target_id }),
+            )
             .await?;
         Ok(())
     }
@@ -603,23 +644,25 @@ async fn refuse_passkeys(page: &Page) {
     }
 }
 
-/// Saves its session cookies (see `session_cookies`), then asks the browser to
+/// Runs `save` (its session cookies, see `session_cookies`), then asks the browser to
 /// close (`Browser.close`), so it writes its cookies and storage to the profile, and waits up to `GRACEFUL_EXIT` for it to exit; a
 /// browser that does not is stopped as `stop_child` does. One whose pipe has
 /// already closed is usually exiting, so it gets the same time before a kill.
 /// A zero `wait` skips all this, as `stop_child` never confirms an exit then.
 async fn close_child(
     cdp: &Cdp,
-    profile: &Path,
     child: Option<platform::Child>,
     wait: Duration,
+    save: impl Future<Output = ()>,
 ) -> std::result::Result<(), platform::Child> {
     let Some(mut child) = child else {
         return Ok(()); // already reaped
     };
+    if !wait.is_zero() && cdp.is_alive() {
+        save.await;
+    }
     if !wait.is_zero() && track_exit(&child) {
         if cdp.is_alive() {
-            session_cookies::save(cdp, profile).await;
             // The browser may exit before it answers; either way it has the request.
             let _ = cdp
                 .call_within(CLOSE_CALL, None, "Browser.close", json!({}))
@@ -738,8 +781,11 @@ struct Shared {
     /// The exclusive file lock on the profile, taken before the first launch and held
     /// until shutdown, so a second daemon can never start a browser on it.
     profile_lock: std::sync::Mutex<Option<std::fs::File>>,
-    /// Why the last sign-in's end lost the tabs, for a Done that waited while it ended.
-    sign_in_failure: std::sync::Mutex<Option<BrowserError>>,
+    /// The project whose sign-in did not end well, and why, until its Done has said so: the
+    /// window may have been closed by hand before it.
+    sign_in_failure: std::sync::Mutex<Option<(String, BrowserError)>>,
+    /// Session cookies lost since this sign-in began: as it switched to the window or back.
+    sign_in_lost: std::sync::Mutex<Option<session_cookies::NotKept>>,
     /// Set once shutdown starts: no startup may publish a browser after it.
     closing: std::sync::atomic::AtomicBool,
     base_dir: Option<PathBuf>,
@@ -778,6 +824,7 @@ impl BrowserManager {
                 startup: Mutex::new(()),
                 signing_in: std::sync::Mutex::new(None),
                 sign_in_failure: std::sync::Mutex::new(None),
+                sign_in_lost: std::sync::Mutex::new(None),
                 lingering: Mutex::new(None),
                 profile_lock: std::sync::Mutex::new(None),
                 closing: std::sync::atomic::AtomicBool::new(false),
@@ -956,11 +1003,33 @@ impl Shared {
         *self.signing_in.lock().unwrap_or_else(|e| e.into_inner()) = project.map(str::to_string);
     }
 
-    fn set_sign_in_failure(&self, error: Option<BrowserError>) {
-        *self
-            .sign_in_failure
+    /// The sign-in is over. A failure is recorded before anyone can see that it ended.
+    fn finish_sign_in(&self, ended: Result<()>) -> Result<()> {
+        if let (Err(error), Some(project)) = (&ended, self.signing_in()) {
+            *self
+                .sign_in_failure
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((project, error.clone()));
+        }
+        self.set_signing_in(None);
+        ended
+    }
+
+    /// Why `project`'s sign-in did not end well, once.
+    fn take_sign_in_failure(&self, project: &str) -> Option<BrowserError> {
+        self.sign_in_failure
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = error;
+            .unwrap_or_else(|e| e.into_inner())
+            .take_if(|(starter, _)| starter == project)
+            .map(|(_, error)| error)
+    }
+
+    /// Remembers what `browser` lost of the session cookies as it last started or closed.
+    fn note_lost(&self, browser: &Instance) {
+        if let Some(lost) = browser.not_kept() {
+            let mut first = self.sign_in_lost.lock().unwrap_or_else(|e| e.into_inner());
+            first.get_or_insert(lost);
+        }
     }
 
     /// The running browser. A dead one stays in its slot: only `get_or_launch` and a
@@ -1146,7 +1215,11 @@ impl Shared {
             ));
         }
         self.set_signing_in(Some(project));
-        self.set_sign_in_failure(None);
+        *self
+            .sign_in_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.sign_in_lost.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let current = self.browser.lock().await.take();
         if let Some(current) = &current {
             // No op may land on it from here on.
@@ -1154,29 +1227,41 @@ impl Shared {
                 .closing
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        let pages = current.as_ref().map(|browser| browser.page_sessions());
         for tab in self.tabs.all() {
             tab.begin_sign_in(project);
             tab.set_kept(true);
             tab.unbind();
         }
-        if let Some(current) = current
-            && !current.stop_and_wait(self.exit_wait).await
-        {
-            *self.browser.lock().await = Some(current);
-            return Err(self.abandon_tabs(BrowserError::new(
-                "BROWSER_LAUNCH_FAILED",
-                "the sign-in did not start, because the browser has not exited, and every project's tabs are closed; open them again shortly",
-            )));
+        if let Some(current) = current {
+            let exited = current
+                .stop_pages_and_wait(&pages.unwrap_or_default(), self.exit_wait)
+                .await;
+            self.note_lost(&current);
+            if !exited {
+                *self.browser.lock().await = Some(current);
+                return self.abandon_tabs(BrowserError::new(
+                    "BROWSER_LAUNCH_FAILED",
+                    "the sign-in did not start, because the browser has not exited, and every project's tabs are closed; open them again shortly",
+                ));
+            }
         }
         match self.launch(Some(project)).await {
             Ok(window) => {
+                self.note_lost(&window);
                 *self.browser.lock().await = Some(window.clone());
                 tokio::spawn(watch_sign_in(Arc::downgrade(self), Arc::downgrade(&window)));
                 Ok(window)
             }
             Err(error) => {
-                self.reopen_tabs().await?;
-                Err(error)
+                // The caller hears why there is no window, and what that cost.
+                Err(match self.reopen_tabs().await {
+                    Ok(()) => error,
+                    Err(back) => BrowserError::new(
+                        error.code,
+                        format!("{}; {}", error.message, back.message),
+                    ),
+                })
             }
         }
     }
@@ -1191,7 +1276,7 @@ impl Shared {
     }
 
     /// `end_sign_in` for a caller that holds the startup lock. Fails when the tabs did not
-    /// come back.
+    /// come back, or not every sign-in was kept.
     async fn close_window(&self, window: &Arc<Instance>) -> Result<()> {
         {
             let mut browser = self.browser.lock().await;
@@ -1212,16 +1297,36 @@ impl Shared {
         }
         if !window.stop_and_wait(self.exit_wait).await {
             *self.browser.lock().await = Some(window.clone());
-            return Err(self.abandon_tabs(BrowserError::new(
+            return self.abandon_tabs(BrowserError::new(
                 "BROWSER_LAUNCH_FAILED",
                 "the sign-in ended, but its browser has not exited, and every project's tabs are closed; open them again shortly",
-            )));
+            ));
         }
+        self.note_lost(window);
         self.reopen_tabs().await
     }
 
+    /// Whether the session cookies all made it through the sign-in.
+    fn sign_ins_kept(&self) -> Result<()> {
+        let lost = self
+            .sign_in_lost
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match lost {
+            None => Ok(()),
+            Some(lost) => Err(BrowserError::new(
+                "BROWSER_SIGN_IN_NOT_KEPT",
+                format!(
+                    "the sign-in ended, but some sites may ask to sign in again, because not every session cookie was kept: {lost}"
+                ),
+            )),
+        }
+    }
+
     /// Shows the waiting tabs in a new headless browser, each at its last address and with
-    /// the id it had. Fails when none came back. The caller holds the startup lock.
+    /// the id it had. Fails when they did not come back, or not every sign-in was
+    /// kept. The caller holds the startup lock.
     async fn reopen_tabs(&self) -> Result<()> {
         for tab in self.tabs.all() {
             if tab.take_close_due() {
@@ -1230,8 +1335,7 @@ impl Shared {
         }
         let tabs = self.tabs.all();
         if tabs.is_empty() || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
-            self.set_signing_in(None);
-            return Ok(());
+            return self.finish_sign_in(self.sign_ins_kept());
         }
         let not_reopened = |error: BrowserError| {
             self.abandon_tabs(BrowserError::new(
@@ -1244,11 +1348,12 @@ impl Shared {
         };
         let instance = match self.launch(None).await {
             Ok(instance) => instance,
-            Err(error) => return Err(not_reopened(error)),
+            Err(error) => return not_reopened(error),
         };
+        self.note_lost(&instance);
         *self.browser.lock().await = Some(instance.clone());
         let mut loading = tokio::task::JoinSet::new();
-        let (mut shown, mut failure) = (false, None);
+        let (mut shown, mut failure) = (0, None);
         for tab in tabs {
             let address = tab.address();
             if tab.is_closed() {
@@ -1259,7 +1364,7 @@ impl Shared {
                 failure = Some(error);
                 continue;
             }
-            shown = true;
+            shown += 1;
             tab.end_sign_in();
             if let Some(url) = address
                 && let Some(page) = tab.page()
@@ -1275,24 +1380,28 @@ impl Shared {
         if tokio::time::timeout(REOPEN_WAIT, loaded).await.is_err() {
             loading.detach_all(); // a slow page goes on loading
         }
-        self.set_signing_in(None);
+        let ended = match failure {
+            // Every tab went with a browser that exited again.
+            _ if shown > 0 && !instance.is_usable() => not_reopened(BrowserError::new(
+                "BROWSER_CLOSED",
+                "it exited while the tabs were reopening",
+            )),
+            Some(error) if shown == 0 => not_reopened(error),
+            _ => self.finish_sign_in(self.sign_ins_kept()),
+        };
         // None may be left, if none could be shown.
         self.retire_locked(&instance, None).await;
-        match failure {
-            Some(error) if !shown => Err(not_reopened(error)),
-            _ => Ok(()),
-        }
+        ended
     }
 
     /// There is no browser to put the waiting tabs in: close them, so panes offer to
-    /// reopen their page. `error` says why, to whoever ends the sign-in.
-    fn abandon_tabs(&self, error: BrowserError) -> BrowserError {
+    /// reopen their page. The sign-in ends with `error`.
+    fn abandon_tabs<T>(&self, error: BrowserError) -> Result<T> {
         for tab in self.tabs.all() {
             self.tabs.close(&tab);
         }
-        self.set_sign_in_failure(Some(error.clone()));
-        self.set_signing_in(None);
-        error
+        self.finish_sign_in(Err(error.clone()))?;
+        Err(error)
     }
 
     /// A tab a person opens while someone is signing in: it waits with the others, and
@@ -1412,7 +1521,7 @@ impl Shared {
             }
         };
         // Before any tab opens, so the first page already has them.
-        session_cookies::restore(&cdp, &profile).await;
+        let restored = session_cookies::restore(&cdp, &profile).await;
         tracing::info!(pid, sign_in = sign_in.is_some(), browser = %executable.display(), "browser started");
         let instance = Arc::new(Instance {
             cdp: cdp.clone(),
@@ -1426,8 +1535,10 @@ impl Shared {
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
             closing: std::sync::atomic::AtomicBool::new(false),
             profile,
+            not_kept: std::sync::Mutex::new(None),
             sign_in: sign_in.map(str::to_string),
         });
+        instance.note_kept(restored);
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
         tokio::spawn(stop_when_idle(
             Arc::downgrade(&instance),
@@ -1556,34 +1667,32 @@ impl Shared {
                 return Ok(Response::BrowserTabs { tabs });
             }
             BrowserOp::SignIn { done: true, .. } => {
-                match self.signing_in() {
-                    Some(starter) if starter != project => {
-                        return Err(BrowserError::new(
-                            "BROWSER_SIGNING_IN",
-                            "the sign-in was started in another project; finish it there, or close the browser window",
-                        ));
-                    }
-                    Some(_) => {
-                        // Panes offer Done from the start: a window still opening is
-                        // waited for, then closed. Another project's sign-in may have
-                        // begun during the wait, and that window stays.
-                        let _starting = self.startup.lock().await;
-                        let window = self.browser.lock().await.clone();
-                        if let Some(window) =
-                            window.filter(|browser| browser.sign_in.as_deref() == Some(project))
-                        {
-                            self.close_window(&window).await?;
-                        } else if let Some(error) = self
-                            .sign_in_failure
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone()
-                        {
-                            // The window was closed by hand first, and its end failed.
-                            return Err(error);
-                        }
-                    }
-                    None => {}
+                let starter = self.signing_in();
+                if starter.as_deref().is_some_and(|starter| starter != project) {
+                    return Err(BrowserError::new(
+                        "BROWSER_SIGNING_IN",
+                        "the sign-in was started in another project; finish it there, or close the browser window",
+                    ));
+                }
+                // Panes offer Done from the start: a window still opening is waited for, then
+                // closed. Another project's sign-in may have begun during the wait, and that
+                // window stays.
+                let _starting = match starter {
+                    Some(_) => Some(self.startup.lock().await),
+                    None => None,
+                };
+                // Closed by hand first, and it did not end well. Asked before looking for a
+                // window: one that would not exit is still there.
+                if let Some(error) = self.take_sign_in_failure(project) {
+                    return Err(error);
+                }
+                let window = self.browser.lock().await.clone();
+                if let Some(window) = window.filter(|browser| {
+                    starter.is_some() && browser.sign_in.as_deref() == Some(project)
+                }) {
+                    let ended = self.close_window(&window).await;
+                    self.take_sign_in_failure(project); // said here
+                    ended?;
                 }
                 return Ok(Response::Ok);
             }
@@ -1606,6 +1715,9 @@ impl Shared {
                 // No sign-in starts or ends until this returns: a close is either remembered
                 // before the tabs are put back, or waits until they are and then goes through.
                 let _starting = self.startup.lock().await;
+                if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(Self::closing_error());
+                }
                 if self.signing_in().is_some() {
                     return refuse();
                 }
@@ -2009,9 +2121,13 @@ async fn watch_sign_in(shared: Weak<Shared>, window: Weak<Instance>) {
             return;
         }
         since_save += tick;
-        if since_save >= SIGN_IN_SAVE {
+        // Not while the sign-in ends: an older read must not replace the last one.
+        if since_save >= SIGN_IN_SAVE
+            && let Ok(_starting) = shared.startup.try_lock()
+            && window.is_usable()
+        {
             since_save = Duration::ZERO;
-            session_cookies::save(&window.cdp, &window.profile).await;
+            window.save_session_cookies(&window.page_sessions()).await;
         }
     }
 }
@@ -2036,6 +2152,7 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration, rest_after: Du
             instance
                 .closing
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            let pages = instance.page_sessions();
             instance.release_tabs();
             // Closed, not killed, so the profile keeps what was signed in lately.
             // The child stays with the instance: the next open reaps it.
@@ -2046,7 +2163,7 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration, rest_after: Du
                 .as_ref()
                 .is_some_and(track_exit);
             if tracked {
-                session_cookies::save(&instance.cdp, &instance.profile).await;
+                instance.save_session_cookies(&pages).await;
                 let _ = instance
                     .cdp
                     .call_within(CLOSE_CALL, None, "Browser.close", json!({}))
@@ -2670,6 +2787,50 @@ fn dispatch_input(page: &Page, event: &BrowserInputEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A window closed by hand did not exit in time, and lost the tabs. It has exited by the
+    // time the Done that waited for all that gets its turn, so closing it again would succeed.
+    #[tokio::test]
+    async fn given_done_behind_a_window_that_failed_to_exit_should_report_that() {
+        let manager = BrowserManager::new(None);
+        let shared = &manager.shared;
+        let (out, _browser_in) = tokio::io::duplex(64);
+        let (_browser_out, input) = tokio::io::duplex(64);
+        let window = Arc::new(Instance {
+            cdp: Cdp::start(input, out),
+            pid: None,
+            child: std::sync::Mutex::new(None),
+            tabs: shared.tabs.clone(),
+            initial_targets: Vec::new(),
+            shown: std::sync::atomic::AtomicBool::new(true),
+            creating: Mutex::new(()),
+            last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
+            pending_opens: std::sync::atomic::AtomicUsize::new(0),
+            closing: std::sync::atomic::AtomicBool::new(true),
+            profile: PathBuf::new(),
+            not_kept: std::sync::Mutex::new(None),
+            sign_in: Some("/a".into()),
+        });
+        *shared.browser.lock().await = Some(window);
+        shared.set_signing_in(Some("/a"));
+        let starting = shared.startup.lock().await;
+        let done = || BrowserOp::SignIn {
+            tab_id: None,
+            url: None,
+            done: true,
+        };
+        let mut waiting = Box::pin(manager.handle("/a", done(), Caller::Viewer));
+        let early = futures_util::FutureExt::now_or_never(&mut waiting);
+        assert!(early.is_none(), "{early:?}");
+        let error = BrowserError::new("BROWSER_LAUNCH_FAILED", "it has not exited");
+        assert!(shared.abandon_tabs::<()>(error).is_err());
+        drop(starting);
+        assert!(
+            matches!(&waiting.await, Response::Error { message, .. } if message == "it has not exited")
+        );
+        let again = manager.handle("/a", done(), Caller::Viewer).await;
+        assert!(matches!(again, Response::Ok), "{again:?}");
+    }
 
     fn cdp_event(method: &str, params: Value) -> Arc<CdpEvent> {
         Arc::new(CdpEvent {

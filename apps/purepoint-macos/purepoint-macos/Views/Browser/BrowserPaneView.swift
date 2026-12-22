@@ -7,8 +7,8 @@ import UIKit
 #endif
 
 /// A browser pane: a live view of one of the project's tabs in the browser of its machine
-/// (this Mac, or a remote machine over SSH), which runs headless and is shared by every project there. Agents drive the same tab with
-/// `pu browser`; "Take Control" stops them until the person hands it back.
+/// (this Mac, or another machine), which runs headless and is shared by every project there.
+/// Agents drive the same tab with `pu browser`; "Take Control" stops them until the person hands it back.
 struct BrowserPaneView: View {
     let onFocus: () -> Void
     /// The machine whose browser this shows; a sign-in window can only open on this one.

@@ -22,8 +22,16 @@ const OLD_LOCK: &str = ".pu-daemon.lock";
 /// The profile a daemon on `socket` uses. Only the one on the default socket gets the
 /// shared profile: a development daemon has its own, and never blocks the real one.
 pub fn name_for_socket(socket: &Path, default_socket: Option<&Path>) -> String {
-    // `--socket` may be relative: two folders' `dev.sock` are two daemons.
-    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    // `--socket` may be relative, or go through `..` or a link: two folders' `dev.sock` are
+    // two daemons, and one folder's is one however it is written.
+    let absolute = |path: &Path| {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let folder = path.parent().map(pu_core::canon::canonicalize);
+        match (folder, path.file_name()) {
+            (Some(Ok(folder)), Some(name)) => folder.join(name),
+            _ => path,
+        }
+    };
     let socket = absolute(socket);
     if default_socket.is_some_and(|default| pu_core::canon::same_path(&socket, absolute(default))) {
         return SHARED.into();
@@ -453,6 +461,10 @@ mod tests {
         assert_eq!(
             name_for_socket(relative, Some(default)),
             name_for_socket(&here, Some(default))
+        );
+        assert_eq!(
+            name_for_socket(Path::new("src/../dev.sock"), Some(&here)),
+            "profile"
         );
     }
 }

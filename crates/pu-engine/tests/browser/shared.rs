@@ -710,6 +710,71 @@ async fn given_a_browser_that_does_not_start_after_a_sign_in_should_tell_done() 
     manager.shutdown().await;
 }
 
+// A sign-in that is lost on the way back to the headless browser is not an OK.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_session_cookies_that_cannot_be_kept_should_tell_done_and_still_bring_tabs_back() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    let a = open_in(&manager, A, &url).await;
+    manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
+        .await;
+    let set = "document.cookie = 'pu_sid=1; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Viewer), Some(&a.tab_id), set).await);
+    // Nothing can be saved where a folder is in the way.
+    let file = tmp
+        .path()
+        .join("browser/profile")
+        .join(pu_engine::browser::session_cookies::FILE);
+    std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert_eq!(code(&done), "BROWSER_SIGN_IN_NOT_KEPT", "{done:?}");
+    let back = tabs(&manager, A).await;
+    assert!(
+        back.len() == 1 && back[0].tab_id == a.tab_id && !back[0].sign_in,
+        "{back:?}"
+    );
+    manager.shutdown().await;
+}
+
+// Closed by hand, so nobody was told: the Done that comes after it says so, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_window_closed_by_hand_that_does_not_exit_should_tell_the_next_done() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp).with_exit_wait(Duration::ZERO);
+    let opened = manager
+        .handle(A, sign_in_op(None, Some(&url), false), Caller::Viewer)
+        .await;
+    assert!(matches!(opened, Response::BrowserTab { .. }), "{opened:?}");
+    let tab = manager.attach(A, None).await.unwrap();
+    let page = tab.page().expect("in the window");
+    page.cdp.send(
+        None,
+        "Target.closeTarget",
+        serde_json::json!({ "targetId": page.target_id }),
+    );
+    // Another project's Done is refused until the sign-in has ended.
+    eventually("the sign-in has ended", async || {
+        let other = manager.handle(B, sign_in_op(None, None, true), Caller::Viewer);
+        matches!(other.await, Response::Ok)
+    })
+    .await;
+    let done = async || {
+        manager
+            .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+            .await
+    };
+    assert_eq!(code(&done().await), "BROWSER_LAUNCH_FAILED");
+    assert!(matches!(done().await, Response::Ok), "said once");
+    manager.shutdown().await;
+}
+
 /// A page that loads once, and never answers again.
 async fn serve_once() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
