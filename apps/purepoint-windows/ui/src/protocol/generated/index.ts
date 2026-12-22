@@ -40,6 +40,7 @@ export type * from './CompactionTrigger';
 export type * from './CompanionHealth';
 export type * from './Config';
 export type * from './ContextCategory';
+export type * from './ConversationAccess';
 export type * from './ConversationAction';
 export type * from './Cost';
 export type * from './Decision';

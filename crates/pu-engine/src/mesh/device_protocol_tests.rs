@@ -6,7 +6,7 @@
 use super::*;
 use crate::principal::NOT_GRANTED;
 use pu_core::protocol::{
-    DeviceAccess, PROTOCOL_VERSION, PushDeviceRegistration, Request, Response,
+    ConversationAccess, DeviceAccess, PROTOCOL_VERSION, PushDeviceRegistration, Request, Response,
 };
 use pu_transport::mux::{ClientConfig, MuxClient, MuxReader, MuxWriter};
 
@@ -268,7 +268,7 @@ async fn given_grants_changing_should_report_them_and_tell_the_subscription() {
     assert_eq!(first, nothing);
     assert_eq!(view.terminals, DeviceAccess::View);
     assert_eq!(view.machine_terminals, DeviceAccess::View);
-    assert_eq!(view.conversations, DeviceAccess::View);
+    assert_eq!(view.conversations, ConversationAccess::Read);
     assert_eq!(control.terminals, DeviceAccess::Control);
     assert!(control.workspace_management && control.machine_home && control.push);
 }

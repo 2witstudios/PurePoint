@@ -1147,7 +1147,7 @@ impl Engine {
     /// `machine_home`, push by `push_register`. A revoked device, an expired
     /// certificate or an unreadable policy answers that refusal instead.
     pub(crate) fn device_grants_report(&self, principal: &Principal) -> Response {
-        use pu_core::protocol::{DeviceAccess, DeviceGrantsReport};
+        use pu_core::protocol::{ConversationAccess, DeviceAccess, DeviceGrantsReport};
         if principal.device_member_id().is_none() {
             return Response::error(
                 crate::principal::NOT_GRANTED,
@@ -1178,7 +1178,11 @@ impl Engine {
         Response::DeviceGrants(DeviceGrantsReport {
             terminals,
             machine_terminals: access(false),
-            conversations: terminals,
+            conversations: match terminals {
+                DeviceAccess::Off => ConversationAccess::Off,
+                DeviceAccess::View => ConversationAccess::Read,
+                DeviceAccess::Control => ConversationAccess::Act,
+            },
             workspace_management: granted("create_worktree", true),
             machine_home: granted(pu_core::mesh::policy::OP_MACHINE_HOME, false),
             push: granted(pu_core::mesh::policy::OP_PUSH_REGISTER, false),

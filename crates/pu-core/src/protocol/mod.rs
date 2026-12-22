@@ -1410,6 +1410,18 @@ pub enum DeviceAccess {
     Control,
 }
 
+/// How far a device may go with chat agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationAccess {
+    Off,
+    /// Read conversations.
+    Read,
+    /// Read and act (send, answer, interrupt, …).
+    Act,
+}
+
 /// What a device may do on this machine (`Response::DeviceGrants`, C2.1),
 /// from the signed policy and this machine's local denies. A hint for the
 /// device's UI: every request is authorized on its own.
@@ -1420,8 +1432,8 @@ pub struct DeviceGrantsReport {
     pub terminals: DeviceAccess,
     /// Agents and terminals on no project (the whole machine).
     pub machine_terminals: DeviceAccess,
-    /// Chat agents follow terminals: `view` reads, `control` acts.
-    pub conversations: DeviceAccess,
+    /// Chat agents, following terminals: View reads, Control acts.
+    pub conversations: ConversationAccess,
     /// `create_worktree` in some project (Manage).
     pub workspace_management: bool,
     /// `machine_home`: this machine's Home workspace.
