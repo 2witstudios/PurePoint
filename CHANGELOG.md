@@ -4,10 +4,9 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 
 ## Upgrading from v0.17
 
-- **Update every machine, iPhone and iPad together**, each with its app, CLI and daemon. An iPhone or iPad on v0.17 can't connect to a machine on v0.18, or the other way round. Devices already in your mesh stay in it: there is nothing to pair again. The daemon protocol is now version 25, and mixing versions between machines and desktop apps isn't supported.
+- **Update every machine, iPhone and iPad together**, each with its app, CLI and daemon. An iPhone or iPad on v0.17 can't connect to a machine on v0.18, or the other way round. Devices already in your mesh stay in it: there is nothing to pair again. Between machines and desktop apps the daemon protocol is still version 24, so a mix of versions isn't refused up front, but it isn't supported.
 - **Point Guard is gone.** To have one agent direct others, start any agent and give it the `pu-orchestrate` skill. If you use Pi, install it yourself and add it like any other agent, with the command `pi`, in Settings › Agents. PurePoint doesn't touch your own Pi's sign-ins and conversations in `~/.pi/agent`. Point Guard tabs disappear from your saved layouts, and other tabs and agents stay.
 - **`pu phone` is gone, and phones need nothing in its place.** The daemon serves iPhones and iPads itself. If you set up phone access, the daemon removes its service and files on its first start after the update, on every platform. That includes the `pu-pointguard.service` unit on Linux and the `PurePoint Point Guard` sign-in entry on Windows. If the old phone service is still running on Windows, the files it has open are deleted the first time the daemon starts after you next sign in. Take `pu phone`, `PU_WITH_PHONE` and `PU_PHONE_ARCHIVE` out of your scripts: the installer now ignores both settings.
-- **Your projects' browser sign-ins become one.** On its first start after the update, the daemon keeps the sign-ins of the project whose browser you signed in with last, for every project on that machine, and deletes the other projects' browser profiles. Sign in again to any site you had signed in to only in another project.
 - **The Agents hub is in Settings › Agents**, on the Mac, iPad and Windows. Its shortcut still opens it (⌃2, or Alt+Shift+2 on Windows).
 - **The sidebar's location filter is gone.** The sidebar always shows every machine and project.
 
@@ -79,15 +78,10 @@ relaunch. If recovery already ran, you're done.
 ### Added
 
 - **Any machine in your mesh can serve your iPhone and iPad with nothing extra installed.** The daemon does it itself, so the desktop app doesn't need to be open, and a Linux server no longer needs the separate phone access download, or the glibc 2.28 and `libatomic` that came with it.
-- **Sign In… in the browser pane.** When a page asks for a passkey or sends you to Google, which don't work in the pane, the pane says so and offers **Sign In…**: a browser window opens on that page, and when you close it the pane is signed in. On the iPhone, the iPad and panes of another machine, it says which machine to sign in on.
 
 ### Changed
 
 - **The iPhone and iPad talk to your machines' daemons directly.** A device opens one session to a machine and reaches every other machine through it, each with this device's own grants there. A dropped session reopens by itself.
-- **Sign in to a site once per machine.** Every project's browser panes and agents now share one browser and its sign-ins, instead of each project having its own. Tabs still belong to their project: no other project can see or use them. An agent in any project on that machine can therefore use a site as you once you have signed in. Dev servers on `localhost` now share cookies between projects, as in any browser.
-- While you sign in, every project's browser pauses, and its agents are told to wait. When you close the window, all your pages come back by themselves, without a Reopen click.
-- Agents are told when a page needs you to sign in, and to ask you to use Sign In… rather than for a password.
-- Only someone at the machine can start or end its sign-in. The window opens on that machine's own screen, so a request from another machine, an iPhone or an iPad is refused, whatever it is allowed to do there.
 - An iPhone or iPad that can't connect says why, and what to do. One that was removed from the mesh, or whose certificate expired, stops trying and says how to add it again. One that a machine doesn't know yet says to let that machine sync, then try again. It also says when a machine is busy or restarting, or needs a PurePoint update.
 - The iPhone registers for push with every machine in the mesh whose grants include it, not only those the open machine knows.
 - **The sidebar starts with your machines**, then your projects, on the Mac, iPad and Windows. The Point Guard and Agents rows above them are gone.
