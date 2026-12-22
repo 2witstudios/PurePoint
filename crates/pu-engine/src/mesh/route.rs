@@ -39,6 +39,13 @@ use crate::engine_state::codes::{
 };
 use pu_core::protocol::TriedRoute;
 
+/// How long "it doesn't know this machine yet" answers for a member without
+/// dialling it again. Each refusal counts towards the sessions a minute it
+/// takes from one address (C25: 20). Dialling for every call would pass that
+/// soon after a join, and it would then cut the connection without a word:
+/// `unreachable`, where the reason is known.
+const UNLISTED_HOLD: Duration = Duration::from_secs(5);
+
 /// How a dial is bounded (C22, C23).
 #[derive(Debug, Clone, Copy)]
 pub struct DialLimits {
@@ -419,6 +426,9 @@ pub struct Routes {
     /// The candidates each member's last dial tried and skipped (C44).
     tried: std::sync::Mutex<HashMap<String, Vec<TriedRoute>>>,
     dialling: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The members that don't list this machine yet, when each last said so
+    /// and its answer ([`UNLISTED_HOLD`]).
+    unlisted: std::sync::Mutex<HashMap<String, (Instant, PeerError)>>,
     reaper: std::sync::OnceLock<()>,
 }
 
@@ -450,8 +460,19 @@ impl Routes {
             self.maybe_upgrade(engine, member_id, &route, &candidates, limits);
             return Ok(route);
         }
+        if let Some(refused) = self.unlisted(member_id) {
+            return Err(refused);
+        }
         let mut tried = Vec::new();
         let dialled = dial_recorded(engine, member_id, &candidates, limits, &mut tried).await;
+        if let Err(error) = &dialled
+            && error.code == NOT_IN_ROSTER
+        {
+            self.unlisted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(member_id.to_string(), (Instant::now(), error.clone()));
+        }
         self.tried
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -469,6 +490,14 @@ impl Routes {
             .unwrap_or_else(|e| e.into_inner())
             .insert(member_id.to_string(), route.clone());
         Ok(route)
+    }
+
+    /// `member_id`'s answer that it doesn't list this machine, while it is
+    /// held.
+    fn unlisted(&self, member_id: &str) -> Option<PeerError> {
+        let mut unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
+        unlisted.retain(|_, (at, _)| at.elapsed() < UNLISTED_HOLD);
+        unlisted.get(member_id).map(|(_, error)| error.clone())
     }
 
     /// The candidates `member_id`'s last dial tried and skipped (C44);
@@ -579,6 +608,10 @@ impl Routes {
 
     /// Close every route (`pu mesh leave`).
     pub fn close_all(&self) {
+        self.unlisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         for (_, route) in self
             .routes
             .lock()

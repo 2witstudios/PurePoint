@@ -556,9 +556,10 @@ async fn given_a_hub_should_meet_c40() {
 
 /// C40 for ruling 13 (MESH-ISSUE.48): the new hub's daemon is down for the
 /// whole move, past `HANDOVER_GRACE` (2 s), so the old hub's handover never
-/// reaches it. When it comes back, the first refusal teaches it the move
-/// (from a member that has it, or from the old hub, which hands it on), and
-/// every member links to it within 5 s, with nobody applying it by hand.
+/// reaches it. When it comes back, it learns the move and every member links
+/// to it within 5 s, with nobody applying it by hand. Either way of learning
+/// it may win: a link's refusal (`link_refusal_tests.rs` in `pu-engine`
+/// covers that alone), or a session between members (V9).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_new_hub_down_for_the_move_should_take_every_link_when_it_returns() {
     let port = free_port();
@@ -616,18 +617,4 @@ async fn given_a_new_hub_down_for_the_move_should_take_every_link_when_it_return
     let status = b.status().await;
     assert_eq!(status["mesh"]["policy_version"], version, "{status}");
     assert_eq!(status["hub"]["is_hub"], true, "{status}");
-    // The audit is written in batches: wait for the refusal's line.
-    let carried = async || {
-        let learned =
-            std::fs::read_to_string(b.home.join(".pu/mesh/audit.log")).unwrap_or_default();
-        let handed = std::fs::read_to_string(h.home.join(".pu/mesh/audit.log")).unwrap_or_default();
-        learned.contains("NOT_THE_HUB;policy:learned:")
-            || handed.contains("NOT_THE_HUB;policy:handed:")
-    };
-    eventually(
-        "a refusal carried the move (B's or H's audit)",
-        Duration::from_secs(5),
-        carried,
-    )
-    .await;
 }

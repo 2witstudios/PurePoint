@@ -479,17 +479,27 @@ async fn given_a_machine_not_yet_listed_should_refuse_it_and_say_why() {
         .add_peer(&b.member_id, &address.to_string())
         .unwrap();
     let before = standing(&b);
-    let error = c.engine.mesh_route(&b.member_id).await.err().unwrap();
-    assert_eq!(error.code, NOT_IN_ROSTER, "{error}");
-    assert!(
-        error
-            .message
-            .contains("bravo doesn't know this machine yet"),
-        "{error}"
-    );
+    // More calls than B takes sessions a minute from one address (C25): each
+    // still hears why, not a connection cut without a word.
+    for _ in 0..=Limits::default().new_per_minute {
+        let error = c.engine.mesh_route(&b.member_id).await.err().unwrap();
+        assert_eq!(error.code, NOT_IN_ROSTER, "{error}");
+        assert!(
+            error
+                .message
+                .contains("bravo doesn't know this machine yet"),
+            "{error}"
+        );
+    }
     assert_eq!(standing(&b), before);
     b.learn(&a).await;
-    assert!(c.engine.mesh_route(&b.member_id).await.is_ok());
+    // The answer is held for a few seconds, then B is asked again.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Err(error) = c.engine.mesh_route(&b.member_id).await {
+        assert_eq!(error.code, NOT_IN_ROSTER, "{error}");
+        assert!(tokio::time::Instant::now() < deadline, "still {error}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// `admin` grants a phone View on itself, as v0.17 signed it.
