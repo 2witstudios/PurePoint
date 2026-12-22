@@ -45,7 +45,7 @@ mod shorten;
 #[cfg(test)]
 pub(crate) mod test_helpers;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_isolation;
+pub mod test_isolation;
 
 pub(crate) mod push;
 pub mod signals;

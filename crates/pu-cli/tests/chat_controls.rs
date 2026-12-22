@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
+use pu_engine::test_isolation;
 use pu_engine::{engine::Engine, ipc_server::IpcServer};
 use serde_json::Value;
 
@@ -29,15 +30,18 @@ done
 async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
     let output = tokio::time::timeout(
         Duration::from_secs(15),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(socket)
-            .arg("--project")
-            .arg(root)
-            .args(args)
-            .arg("--json")
-            .output(),
+        tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            test_isolation::home(),
+        ))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+        .arg("--socket")
+        .arg(socket)
+        .arg("--project")
+        .arg(root)
+        .args(args)
+        .arg("--json")
+        .output(),
     )
     .await
     .expect("CLI completed")

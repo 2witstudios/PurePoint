@@ -3,6 +3,7 @@
 
 use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -51,17 +52,18 @@ async fn roots(reader: &mut BufReader<tokio::net::UnixStream>) -> Vec<String> {
 }
 
 async fn cli(socket: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(socket)
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("PU_PROJECT_ROOT")
-        .env_remove("PU_AGENT_ID")
-        .output()
-        .await
-        .unwrap()
+    tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu"),
+        test_isolation::home(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(socket)
+    .args(args)
+    .current_dir(cwd)
+    .output()
+    .await
+    .unwrap()
 }
 
 async fn json(socket: &Path, cwd: &Path, args: &[&str]) -> serde_json::Value {
@@ -75,7 +77,7 @@ async fn json(socket: &Path, cwd: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 async fn git(root: &Path, args: &[&str]) {
-    let output = tokio::process::Command::from(pu_core::git_env::git())
+    let output = tokio::process::Command::from(test_isolation::git())
         .arg("-C")
         .arg(root)
         .args(args)
@@ -114,16 +116,19 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
         assert_eq!(result["created"], true);
     }
     // Explicit project takes precedence over a builder's inherited project.
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(&socket)
-        .args(["--project", first_s, "status", "--json"])
-        .env("PU_PROJECT_ROOT", "/nonexistent-inherited-project")
-        .current_dir(&outside)
-        .output()
-        .await
-        .unwrap();
+    let output = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu"),
+        test_isolation::home(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(&socket)
+    .args(["--project", first_s, "status", "--json"])
+    .env("PU_PROJECT_ROOT", "/nonexistent-inherited-project")
+    .current_dir(&outside)
+    .output()
+    .await
+    .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -133,16 +138,19 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     assert_eq!(projects["summary"]["projects"], 2);
     assert_eq!(projects["complete"], true);
     assert_eq!(projects["projects"][0]["project_root"], first_s);
-    let inherited = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(&socket)
-        .args(["agents", "list", "--json"])
-        .env("PU_PROJECT_ROOT", "/unrelated-builder-project")
-        .current_dir(&outside)
-        .output()
-        .await
-        .unwrap();
+    let inherited = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu"),
+        test_isolation::home(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(&socket)
+    .args(["agents", "list", "--json"])
+    .env("PU_PROJECT_ROOT", "/unrelated-builder-project")
+    .current_dir(&outside)
+    .output()
+    .await
+    .unwrap();
     assert!(inherited.status.success());
     let inherited: serde_json::Value = serde_json::from_slice(&inherited.stdout).unwrap();
     assert!(inherited["project_root"].is_null());
@@ -238,16 +246,19 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     assert_eq!(worktrees["worktrees"][0]["project_root"], first_s);
     let status = json(&socket, &outside, &["status", "--agent", wt_id, "--json"]).await;
     assert_eq!(status["id"], wt_id);
-    let inherited_target = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(&socket)
-        .args(["status", "--agent", wt_id, "--json"])
-        .env("PU_PROJECT_ROOT", "/unrelated-builder-project")
-        .current_dir(&outside)
-        .output()
-        .await
-        .unwrap();
+    let inherited_target = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu"),
+        test_isolation::home(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(&socket)
+    .args(["status", "--agent", wt_id, "--json"])
+    .env("PU_PROJECT_ROOT", "/unrelated-builder-project")
+    .current_dir(&outside)
+    .output()
+    .await
+    .unwrap();
     assert!(
         inherited_target.status.success(),
         "{}",
@@ -436,17 +447,19 @@ async fn given_projects_add_and_remove_should_change_what_every_client_lists() {
     assert_eq!(listed["projects"][0]["project_root"], root_s);
 
     // An agent's inherited PU_PROJECT_ROOT never chooses what to remove.
-    let inherited = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(&socket)
-        .args(["projects", "remove", "--json"])
-        .current_dir(tmp.path())
-        .env("PU_PROJECT_ROOT", root_s)
-        .env_remove("PU_AGENT_ID")
-        .output()
-        .await
-        .unwrap();
+    let inherited = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu"),
+        test_isolation::home(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(&socket)
+    .args(["projects", "remove", "--json"])
+    .current_dir(tmp.path())
+    .env("PU_PROJECT_ROOT", root_s)
+    .output()
+    .await
+    .unwrap();
     assert!(
         inherited.status.success(),
         "{}",
@@ -703,7 +716,10 @@ async fn given_a_managed_caller_should_exclude_it_from_direct_and_group_stops() 
 
     // Use the actual CLI and injected identity, against this test's daemon only.
     let managed = |id: &str, args: &[&str]| {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
+        let mut command = tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            test_isolation::home(),
+        ));
         command
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")

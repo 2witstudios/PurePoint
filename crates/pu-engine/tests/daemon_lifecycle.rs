@@ -6,17 +6,20 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn engine(home: &Path, socket: &Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"));
+    let mut command = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu-engine"),
+        home,
+    ));
     command
         .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(socket)
-        .env("HOME", home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

@@ -3,6 +3,7 @@
 //! auto-started daemons (and their guardians) running.
 #![cfg(unix)]
 
+use pu_engine::test_isolation;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -63,7 +64,7 @@ fn given_a_test_holder_killed_should_leave_no_daemon_it_auto_started() {
     );
     // Stands in for a test process: it has `pu` auto-start a daemon (setsid,
     // so not its child), as a hook's `pu` does, then waits to be killed.
-    let mut holder = Command::new("sh")
+    let mut holder = test_isolation::program("sh", home.path())
         .args([
             "-c",
             r#"PU_DAEMON_PARENT_PID=$$ "$1" --socket "$2" daemon start >/dev/null 2>&1 || exit 1; exec sleep 600"#,
@@ -71,9 +72,7 @@ fn given_a_test_holder_killed_should_leave_no_daemon_it_auto_started() {
             env!("CARGO_BIN_EXE_pu"),
         ])
         .arg(&socket)
-        .env("HOME", home.path())
         .env("PU_ENGINE_PATH", &engine)
-        .env_remove("PU_DAEMON_PARENT_PID")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();

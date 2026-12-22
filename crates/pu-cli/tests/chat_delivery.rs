@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
+use pu_engine::test_isolation;
 use pu_engine::{engine::Engine, ipc_server::IpcServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -37,16 +38,19 @@ const CLI_BUDGET: Duration = Duration::from_secs(30);
 async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
     let output = tokio::time::timeout(
         CLI_BUDGET,
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(socket)
-            .arg("--project")
-            .arg(root)
-            .args(args)
-            .arg("--json")
-            .env("PU_AGENT_ID", "ag-sender")
-            .output(),
+        tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            test_isolation::home(),
+        ))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+        .arg("--socket")
+        .arg(socket)
+        .arg("--project")
+        .arg(root)
+        .args(args)
+        .arg("--json")
+        .env("PU_AGENT_ID", "ag-sender")
+        .output(),
     )
     .await
     .unwrap_or_else(|_| panic!("pu {args:?} did not finish within {CLI_BUDGET:?}"))
@@ -284,19 +288,19 @@ async fn wire_cli(args: &[&str], script: &[(&str, Value)]) -> std::process::Outp
         }),
     );
     let mut replies = std::iter::once(&health).chain(script);
-    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(socket)
-        .args(args)
-        .env("HOME", temp.path())
-        .env_remove("PU_ENGINE_PATH")
-        .env_remove("PU_PROJECT_ROOT")
-        .kill_on_drop(true)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let child = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu"),
+        temp.path(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(socket)
+    .args(args)
+    .kill_on_drop(true)
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
     let result = async {
         let mut command = Box::pin(child.wait_with_output());
         loop {

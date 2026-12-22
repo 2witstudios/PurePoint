@@ -5,6 +5,7 @@ use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{
     PROTOCOL_VERSION, Request, Response, WorkspaceAnswer, WorkspaceCommand, WorkspaceOutcome,
 };
+use pu_engine::test_isolation;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -224,14 +225,17 @@ impl TestHarness {
         let sock = tmp.path().join("trace.sock");
         let project = tmp.path().join("project");
         std::fs::create_dir(&project).unwrap();
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "traced_worktree_fixture_server"])
-            .env("PU_TEST_WORKTREE_TRACE_SOCKET", &sock)
-            .env("GIT_TRACE2_EVENT", tmp.path().join("git-trace.jsonl"))
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut child = tokio::process::Command::from(test_isolation::program(
+            std::env::current_exe().unwrap(),
+            test_isolation::home(),
+        ))
+        .args(["--ignored", "--exact", "traced_worktree_fixture_server"])
+        .env("PU_TEST_WORKTREE_TRACE_SOCKET", &sock)
+        .env("GIT_TRACE2_EVENT", tmp.path().join("git-trace.jsonl"))
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while connect(&sock).await.is_err() {
                 assert!(child.try_wait().unwrap().is_none(), "fixture server exited");
@@ -522,7 +526,7 @@ async fn given_delete_nonexistent_worktree_should_return_error() {
 fn init_git_repo(dir: &std::path::Path) {
     fixture_git(dir, &["init", "-q"]);
     isolate_fixture_hooks(dir);
-    let output = pu_core::git_env::git()
+    let output = test_isolation::git()
         .args([
             "-c",
             "user.name=Test",
@@ -544,7 +548,7 @@ fn init_git_repo(dir: &std::path::Path) {
 }
 
 fn fixture_git(dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
-    let output = pu_core::git_env::git()
+    let output = test_isolation::git()
         .env("GIT_ALLOW_PROTOCOL", "file")
         .args(args)
         .current_dir(dir)
@@ -837,16 +841,19 @@ async fn given_production_daemon_restart_should_restore_registry_without_project
     let project = tmp.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     async fn launch(socket: &std::path::Path) -> tokio::process::Child {
-        let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(socket)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut process = tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu-engine"),
+            test_isolation::home(),
+        ))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+        .arg("--socket")
+        .arg(socket)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 assert!(
@@ -1004,16 +1011,19 @@ async fn given_standalone_daemon_should_survive_sighup() {
     // stop it (or the agents it owns).
     let tmp = TempDir::new().unwrap();
     let socket = tmp.path().join("hup.sock");
-    let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(&socket)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut process = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu-engine"),
+        test_isolation::home(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(&socket)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while connect(&socket).await.is_err() {
             assert!(

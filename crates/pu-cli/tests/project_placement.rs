@@ -4,6 +4,7 @@
 #![cfg(unix)]
 
 use pu_core::canon::CanonicalPath;
+use pu_engine::test_isolation;
 use std::path::{Path, PathBuf};
 
 struct Daemon {
@@ -29,25 +30,24 @@ fn daemon(tmp: &Path) -> Daemon {
 }
 
 async fn pu(socket: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(socket)
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("PU_PROJECT_ROOT")
-        .env_remove("PU_AGENT_ID")
-        .output()
-        .await
-        .unwrap()
+    tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu"),
+        test_isolation::home(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(socket)
+    .args(args)
+    .current_dir(cwd)
+    .output()
+    .await
+    .unwrap()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = pu_core::git_env::git()
+    let output = test_isolation::git()
         .args(args)
         .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.com")
         .env("GIT_COMMITTER_NAME", "t")

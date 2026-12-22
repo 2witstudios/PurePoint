@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -60,19 +61,17 @@ impl Daemon {
         // socket.
         let socket = home.path().join(".pu").join("daemon.sock");
         let home_path = home.path().to_path_buf();
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"));
+        let mut command = tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu-engine"),
+            &home_path,
+        ));
         command
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&socket)
-            .env("HOME", &home_path)
-            .env("USERPROFILE", &home_path)
             .env("PU_MACHINE_KEY", "file")
             .env("PU_MESH_HOSTS", "127.0.0.1")
             .env("PU_MESH_DISCOVERY", "off")
-            .env_remove("PU_MESH_PEER_VERSIONS")
-            .env_remove("PU_MESH_LISTEN")
-            .env_remove("PU_COMPUTER_NAME")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
