@@ -789,11 +789,9 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
             .await;
     }
     let phone = mesh.member(MemberKind::Device, "phone", &[]);
-    mesh.grant(
-        &phone,
-        &["browser", "browser_attach"],
-        Some(vec!["p-a".into()]),
-    );
+    let control = pu_core::mesh::policy::presets::ops("control").unwrap();
+    let control: Vec<&str> = control.iter().map(String::as_str).collect();
+    mesh.grant(&phone, &control, Some(vec!["p-a".into()]));
     mesh.install(&engine);
     let Principal::Peer(device) = phone else {
         unreachable!()
