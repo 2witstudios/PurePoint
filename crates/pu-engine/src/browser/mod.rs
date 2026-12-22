@@ -1439,7 +1439,7 @@ impl Shared {
             }
         }
         let tabs = self.tabs.all();
-        // With no tab to show, a browser still starts to take the cookies, then stops below.
+        // With no tab to show, a browser still starts to take the cookies.
         let nothing_to_do = tabs.is_empty() && self.carried().is_empty();
         if nothing_to_do || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return self.finish_sign_in(self.sign_ins_kept());
@@ -1458,6 +1458,15 @@ impl Shared {
             Err(error) => return not_reopened(error),
         };
         self.note_lost(&instance);
+        if tabs.is_empty() {
+            // Closed before the sign-in ends, so Done can say what that lost.
+            if !instance.stop_and_wait(self.exit_wait).await {
+                *self.browser.lock().await = Some(instance);
+                return self.abandon_tabs(still_exiting_error());
+            }
+            self.note_lost(&instance);
+            return self.finish_sign_in(self.sign_ins_kept());
+        }
         *self.browser.lock().await = Some(instance.clone());
         let mut loading = tokio::task::JoinSet::new();
         let (mut shown, mut failure) = (0, None);

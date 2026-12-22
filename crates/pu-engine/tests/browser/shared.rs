@@ -847,6 +847,53 @@ async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_i
     manager.shutdown().await;
 }
 
+// An agent asked to close the only tab meanwhile, so none comes back. A browser still starts,
+// to take the cookies, and is gone again when Done answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_done_with_no_tab_left_should_keep_the_cookies_and_leave_no_browser() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    let a = open_in(&manager, A, &url).await;
+    manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
+        .await;
+    let set = "document.cookie = 'pu_kept=1; max-age=86400; path=/'; \
+               document.cookie = 'pu_sid=1; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Viewer), Some(&a.tab_id), set).await);
+    let refused = manager.handle(A, close(&a), Caller::Agent).await;
+    assert_eq!(code(&refused), "BROWSER_SIGNING_IN");
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert!(matches!(done, Response::Ok), "{done:?}");
+    assert!(tabs(&manager, A).await.is_empty());
+    // Its session cookies are saved as it closes: written only once it has been asked.
+    let file = tmp
+        .path()
+        .join("browser/profile")
+        .join(pu_engine::browser::session_cookies::FILE);
+    let saved = std::fs::read_to_string(file).expect("saved by the browser that took them");
+    assert!(
+        saved.contains("pu_sid") && !saved.contains("pu_kept"),
+        "{saved}"
+    );
+    let b = open_in(&manager, A, &url).await;
+    let kept = eval(
+        &manager,
+        (A, Caller::Agent),
+        Some(&b.tab_id),
+        "document.cookie",
+    );
+    let kept = value(kept.await).to_string();
+    assert!(
+        kept.contains("pu_kept=1") && kept.contains("pu_sid=1"),
+        "{kept}"
+    );
+    manager.shutdown().await;
+}
+
 // Closed by hand, so nobody was told: the Done that comes after it says so, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_window_closed_by_hand_that_does_not_exit_should_tell_the_next_done() {
