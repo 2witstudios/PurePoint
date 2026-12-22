@@ -548,6 +548,10 @@ async fn given_two_admins_signing_v017_grants_apart_should_make_one_policy() {
     assert_eq!((upgraded(&a), upgraded(&b)), (Some(true), Some(true)));
     assert_eq!(standing(&a).rank.version, before + 1);
     assert_eq!(standing(&a), standing(&b));
+    for (computer, other) in [(&a, &b), (&b, &a)] {
+        let theirs = other.store.envelope().unwrap().unwrap();
+        assert_eq!(computer.store.note_conflict(&theirs).unwrap(), None);
+    }
 
     let (left, right) = tokio::io::duplex(64 * 1024);
     let _a = talk(&a, &b, standing(&b), left);
