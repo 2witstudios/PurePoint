@@ -2,18 +2,14 @@ import Foundation
 import Observation
 
 /// The mesh's computers as machines (C41) and Settings › Devices over SubscribeMesh (C44), followed
-/// for the app's lifetime.
-/// macOS only: the iPad has no local daemon, so it has no virtual sockets.
+/// for the app's lifetime. The Mac reads the roster from its daemon; the iPad has it in its own
+/// membership and reaches the machines over its mesh session (`TabletMesh`).
 extension AppState {
     /// The machines the roster adds: every computer other than this one, not revoked.
     func meshMachines() -> [Machine] {
-        #if os(macOS)
         let computers = meshRoster.computers
         MeshMachines.register(meshRoster.members)
         return computers.map(MeshMachines.machine(for:))
-        #else
-        return []
-        #endif
     }
 
     /// The sidebar's machines: an SSH machine enrolled as a listed mesh member is that computer,
@@ -55,10 +51,54 @@ extension AppState {
                 self?.applyMeshFrame(frame)
             }
         }
+        #else
+        deviceMesh.onRoster = { [weak self] in self?.applyMembership() }
+        deviceMesh.onGrants = { [weak self] in
+            for state in self?.machines ?? [] where state.machine.isMesh { state.meshPolicyApplied() }
+        }
+        AppActivity.shared.onSuspend = { [weak self] in self?.deviceMesh.setForeground(false) }
+        deviceMesh.start()
         #endif
     }
 
     #if os(iOS)
+    /// The machines this iPad's membership lists, into the sidebar.
+    private func applyMembership() {
+        let membership = deviceMesh.membership.membership
+        let roster = membership.map { membership in
+            MeshRoster(
+                thisMember: membership.memberID,
+                members: membership.computers.map {
+                    MeshDeviceCatalog.RosterMember(id: $0.id, kind: "computer", name: $0.name, admin: false)
+                },
+                revoked: [])
+        } ?? .none
+        let first = !meshRosterLoaded
+        meshRosterLoaded = true
+        guard first || roster != meshRoster else { return }
+        meshRoster = roster
+        reloadMachines()
+    }
+
+    /// An SSH machine that is also a mesh machine is reached through the mesh alone (R14): it stops
+    /// pushing over SSH and disconnects, so no project shows and no push arrives twice. It connects
+    /// again when its machine leaves the mesh.
+    func settleMergedMachines() {
+        let merged = Set(mergedSSHMachinesByMember.values.map(\.id))
+        for state in machines where !state.machine.isMesh {
+            if merged.contains(state.id) {
+                guard state.state != .disconnected else { continue }
+                Task {
+                    await PushRegistrar.shared.withdraw(state)
+                    guard self.mergedSSHMachinesByMember.values.contains(where: { $0 === state }) else { return }
+                    state.disconnect(forgetting: true)
+                }
+            } else if state.state == .disconnected, !MachineState.isUserDisconnected(state.id) {
+                state.connect()
+            }
+        }
+    }
+
     /// The iPad follows SubscribeMesh through its mesh daemon's computer (MESH-PROJ.6): the
     /// hub-side project settings arrive there. Called whenever a computer's daemon comes up or
     /// goes away; moves the stream to another computer when that one stops answering.
@@ -375,6 +415,10 @@ extension AppState {
         projectSettings = change.applied(to: projectSettings)
         // An app not following a daemon (a test) sends only where it was told to.
         guard followsLocalDaemon || meshAdminSendForTesting != nil else { return }
+        #if os(iOS)
+        // A mesh lets no phone or tablet change these: the change stays on this iPad.
+        if meshAdminSendForTesting == nil, meshDaemonClient == nil { return }
+        #endif
         Task {
             guard let failure = await meshAdminRequest(.projectSettingsUpdate(change)) else { return }
             projectSettings = daemonProjectSettings

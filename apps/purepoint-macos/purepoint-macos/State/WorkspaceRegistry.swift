@@ -278,8 +278,10 @@ final class WorkspaceRegistry {
     }
 
     /// The workspace holding an agent. Exactly one does, by construction.
-    func workspaceId(forAgent agentId: String) -> String? {
-        for (_, list) in workspacesByProject {
+    /// With `machineId`, only one of that machine's.
+    func workspaceId(forAgent agentId: String, onMachine machineId: UUID? = nil) -> String? {
+        for (projectId, list) in workspacesByProject {
+            if let machineId, ProjectKey(id: projectId).machineId != machineId { continue }
             if let match = list.first(where: { $0.contains(agentId: agentId) }) { return match.id }
         }
         return nil

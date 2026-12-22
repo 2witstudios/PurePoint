@@ -1,9 +1,8 @@
 #if os(iOS)
 import SwiftUI
 
-/// Settings › Devices on the iPad: the computers it reaches over SSH, and its mesh, where it
-/// opens a computer for agents and terminals (C47). Add computer joins a mesh or
-/// adds a computer over SSH. The iPad hosts nothing, so it lists no phones or tablets.
+/// Settings › Devices on the iPad: its mesh and that mesh's machines, and the machines it reaches
+/// over SSH. Add machine joins a mesh or adds a machine over SSH. The iPad hosts nothing, so it lists no phones or tablets.
 struct SettingsDevicesView: View {
     @Environment(AppState.self) private var appState
     @State private var showAdd = false
@@ -14,7 +13,7 @@ struct SettingsDevicesView: View {
     private var catalog: DeviceCatalog {
         DeviceCatalog.build(
             thisComputer: nil,
-            sshComputers: appState.machines.map {
+            sshComputers: appState.sidebarMachines.filter { !$0.machine.isMesh }.map {
                 DeviceCatalog.SSHComputer(id: $0.id.uuidString.lowercased(), name: $0.machine.name, sshHost: $0.machine.sshHost)
             })
     }
@@ -28,13 +27,17 @@ struct SettingsDevicesView: View {
                 Button("Add machine…") { showAdd = true }
                     .accessibilityIdentifier("devices-add")
             }
-            Text("Machines run agents; this iPad controls them. Join your mesh to open a machine, or add any machine over SSH.")
+            Text("Machines run agents; this iPad controls them. Join your mesh and its machines appear in the sidebar, or add any machine over SSH.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            MeshDevicesBox(
+                mesh: appState.deviceMesh, machines: appState.machines.filter(\.machine.isMesh),
+                showLog: { showingLog = $0 })
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
                     if catalog.computers.isEmpty {
-                        Text("No SSH machines yet. Choose Add machine to join a mesh or add one over SSH.")
+                        Text("No SSH machines. Choose Add machine to add one over SSH.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(Array(catalog.computers.enumerated()), id: \.element.id) { index, entry in
@@ -43,11 +46,9 @@ struct SettingsDevicesView: View {
                     }
                 }
             } label: {
-                Label("Machines", systemImage: "desktopcomputer")
+                Label("Machines over SSH", systemImage: "desktopcomputer")
             }
             .groupBoxStyle(SettingsGroupBoxStyle())
-
-            MeshDevicesBox(mesh: appState.deviceMesh)
         }
         .sheet(isPresented: $showAdd) { AddDeviceSheet() }
         .confirmationDialog(

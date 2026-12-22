@@ -12,8 +12,8 @@ extension AppState {
     var libraryMachine: MachineState? {
         selectedLibraryMachine
             ?? pickedLibraryMachineId.flatMap { id in machines.first { $0.machine.id == id } }
-            ?? machines.first { $0.state.isDaemonRunning }
-            ?? machines.first
+            ?? sidebarMachines.first { $0.state.isDaemonRunning }
+            ?? sidebarMachines.first
     }
 
     /// Whether the selection names the library machine. When it does not, the screens offer a
@@ -80,13 +80,13 @@ struct LibraryMachineBar: View {
             Image(systemName: "desktopcomputer")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-            if appState.libraryMachineFollowsSelection || appState.machines.count < 2 {
+            if appState.libraryMachineFollowsSelection || appState.sidebarMachines.count < 2 {
                 Text(appState.libraryMachine?.machine.name ?? "No machine")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(appState.libraryMachine == nil ? .secondary : .primary)
             } else {
                 Menu {
-                    ForEach(appState.machines, id: \.machine.id) { machine in
+                    ForEach(appState.sidebarMachines, id: \.machine.id) { machine in
                         Button {
                             appState.pickedLibraryMachineId = machine.machine.id
                         } label: {

@@ -20,7 +20,7 @@ final class PhonePushTests: XCTestCase {
     func testGivenAMachineTheRegistrationShouldNameTheMemberAndTheMachine() {
         let settings = PushSettings(enabled: true, kinds: PushKinds(question: true, permission: true, finished: false, error: false), previews: false)
         let device = PhonePush.registration(member: "d-1", machine: "m-studio", relay: "https://relay.test", ticket: "t", previewKey: "k", settings: settings)
-        XCTAssertEqual(device.deviceID, "phone-d-1")
+        XCTAssertEqual(device.deviceID, "device-d-1")
         XCTAssertEqual(device.hostTag, "m-studio")
         XCTAssertEqual(device.kinds, settings.kinds)
         XCTAssertFalse(device.previews)
@@ -29,7 +29,7 @@ final class PhonePushTests: XCTestCase {
     func testGivenPushTurnedOffEveryMachineThatAllowsItShouldForgetThisPhoneOnce() async throws {
         try await turnOff(laptopPush: false) { studio, laptop, mesh in
             for _ in 0..<500 where studio.requests("push_unregister").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertEqual(studio.requests("push_unregister").first?["device_id"] as? String, "phone-\(MeshEnrollmentFixtures.device)")
+            XCTAssertEqual(studio.requests("push_unregister").first?["device_id"] as? String, "device-\(MeshEnrollmentFixtures.device)")
             _ = await mesh.agentControl.refresh()
             try await Task.sleep(for: .milliseconds(50))
             XCTAssertEqual(studio.requests("push_unregister").count, 1, "it was told already")

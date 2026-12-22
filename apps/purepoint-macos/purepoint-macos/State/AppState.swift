@@ -103,7 +103,9 @@ final class AppState {
     /// The section Settings shows next; set by `openSettings(_:)`, cleared once shown.
     var requestedSettingsSection: SettingsSection?
     /// Agent ID a spawn just returned. Resolved to its workspace once the manifest lands.
-    var pendingSelectAgentId: String?
+    private(set) var pendingSelectAgentId: String?
+    /// The machine that agent is on, when it's known; nil finds it on any.
+    @ObservationIgnored private var pendingSelectAgentMachineId: UUID?
     var pendingSelectWorktree: SidebarSelection?
     /// A project row's selection, moved to its project's new ID (MESH-PROJ.3); the sidebar
     /// selects it and clears it.
@@ -123,8 +125,8 @@ final class AppState {
     var pendingFocusAgentId: String?
 
     #if os(iOS)
-    /// The iPad's mesh membership and its `pu-device/2` sessions (C45, C46).
-    @ObservationIgnored lazy var deviceMesh = DeviceMesh()
+    /// The iPad's mesh membership and its `pu-device/2` session (C45, C46).
+    @ObservationIgnored lazy var deviceMesh = TabletMesh()
     #endif
     /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
     @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
@@ -777,6 +779,10 @@ final class AppState {
     }
 
     private func pinSource(at checkout: ProjectState) -> (commit: String, publishFrom: String?)? {
+        #if os(iOS)
+        // Only a peer machine must pin; a device's worktree starts where the machine's own does.
+        return nil
+        #else
         let group = projectGroup(containing: checkout)
         let location = group?.checkouts.first { $0.project === checkout }?.location
         guard let machineId = location.map(\.machineId) ?? checkout.endpoint.machineId,
@@ -790,6 +796,7 @@ final class AppState {
         }
         guard let own = checkout.identity?.head, WorktreeLocationPicker.isFullCommit(own) else { return nil }
         return (own, nil)
+        #endif
     }
 
     /// Whether a new worktree at `checkout` fetches its base first: it has a remote and its own
@@ -1138,6 +1145,25 @@ final class AppState {
                 activeProjectRoot = projects.first?.projectRoot
             }
         }
+        #if os(iOS)
+        settleMergedMachines()
+        #endif
+    }
+
+    /// Show `agentId` once its workspace is known, on `machineId` when given.
+    func selectWhenReady(agentId: String, machineId: UUID?) {
+        pendingSelectAgentMachineId = machineId
+        pendingSelectAgentId = agentId
+    }
+
+    /// The agent waiting to be shown and its workspace, once there is one; it then waits no more.
+    func takePendingAgent(in registry: WorkspaceRegistry) -> (agentId: String, workspaceId: String)? {
+        guard let agentId = pendingSelectAgentId,
+            let workspaceId = registry.workspaceId(forAgent: agentId, onMachine: pendingSelectAgentMachineId)
+        else { return nil }
+        pendingSelectAgentId = nil
+        pendingSelectAgentMachineId = nil
+        return (agentId, workspaceId)
     }
 
     /// Watch `~/.pu/machines.json` for changes from the CLI or another app instance.
@@ -1153,6 +1179,9 @@ final class AppState {
     private func startMachineNetworkWatcher() {
         guard machineNetworkWatcher == nil else { return }
         let watcher = MachineNetworkWatcher { [weak self] in
+            #if os(iOS)
+            self?.deviceMesh.retry()
+            #endif
             for machine in self?.machines ?? [] { machine.networkChanged() }
         }
         watcher.start()
@@ -1444,7 +1473,8 @@ final class AppState {
         if phase == .background {
             persistSidebarSelection()
             registry?.saveAll()
-            deviceMesh.setForeground(false)
+            // The mesh session ends when iOS suspends the app (`AppActivity.onSuspend`), so what
+            // was just saved still reaches its machine.
         } else if returned {
             deviceMesh.setForeground(true)
             refreshAfterBackground()

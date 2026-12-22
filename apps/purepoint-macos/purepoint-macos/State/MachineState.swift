@@ -38,6 +38,8 @@ final class MachineState: Identifiable {
     /// The host key the last connect refused: one to confirm on first use, or one that
     /// differs from the pin (IPAD-009). Nil once a connect passes the host-key check.
     private(set) var hostKeyRefusal: SSHTrustError?
+    /// Whether this iPad's grants on the mesh machine include push; nil until it said.
+    @ObservationIgnored private(set) var allowsPush: Bool?
     #endif
 
     /// Whether this machine answers for the rows it shows: its daemon is running and has
@@ -51,7 +53,12 @@ final class MachineState: Identifiable {
 
     @ObservationIgnored weak var appState: AppState?
     @ObservationIgnored weak var registry: WorkspaceRegistry?
-    @ObservationIgnored private var connection: MachineConnection!
+    #if os(iOS)
+    typealias Connection = any MachineLink
+    #else
+    typealias Connection = MachineConnection
+    #endif
+    @ObservationIgnored private var connection: Connection!
     @ObservationIgnored private var connectionGeneration = 0
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     /// Pushes the daemon's project list on every add or remove; the poll is the fallback.
@@ -141,9 +148,18 @@ final class MachineState: Identifiable {
     }
 
     @MainActor
-    private static func makeConnection(for state: MachineState, generation: Int) -> MachineConnection {
+    private static func makeConnection(for state: MachineState, generation: Int) -> Connection {
         let owner = WeakMachineState()
         #if os(iOS)
+        if state.machine.isMesh {
+            owner.value = state
+            return MeshMachineConnection(machine: state.machine) { newState in
+                Task { @MainActor in
+                    guard owner.value?.connectionGeneration == generation else { return }
+                    owner.value?.apply(newState)
+                }
+            }
+        }
         let connection = MachineConnection(
             machine: state.machine,
             onTrust: { refusal in
@@ -199,6 +215,9 @@ final class MachineState: Identifiable {
         guard machine.isMesh || machine.usesSSHConnection else { return showNotTrusted() }
         Self.setUserDisconnected(machine.id, false)
         isUserDisconnecting = false
+        #if os(iOS)
+        if machine.isMesh { appState?.deviceMesh.retry() }
+        #endif
         let connection = self.connection!
         let pending = disconnectTask
         Task {
@@ -336,6 +355,29 @@ final class MachineState: Identifiable {
             meshGrants = line.flatMap(MeshGrants.Effective.decode)
         }
     }
+    #else
+    /// A policy may have changed what this iPad may do: probe the mesh machine again and ask it.
+    func meshPolicyApplied() {
+        guard machine.isMesh else { return }
+        networkChanged()
+        if state.isDaemonRunning { refreshMeshGrants() }
+    }
+
+    /// Ask the mesh machine what this iPad may do there. A failure keeps the last answer.
+    func refreshMeshGrants() {
+        guard machine.isMesh else { return }
+        meshGrantsRevision += 1
+        let revision = meshGrantsRevision
+        let client = endpoint.makeClient()
+        Task {
+            let reply = try? await client.send(.deviceGrants(subscribe: false))
+            guard revision == meshGrantsRevision, case .deviceGrants(let grants)? = reply else { return }
+            let effective = MeshGrants.effective(grants)
+            if effective != meshGrants { meshGrants = effective }
+            allowsPush = grants.push
+            PushRegistrar.shared.grantsRead(self)
+        }
+    }
     #endif
 
     /// Why `action` is greyed on this mesh computer (in `project`), nil when it is allowed, the
@@ -421,10 +463,8 @@ final class MachineState: Identifiable {
     /// Every state change goes through here: it keeps the connection log and the state the
     /// machine's streams wait on (`MachineConnectivity`) in step with `state`.
     private func setState(_ newState: MachineConnectionState) {
-        #if os(macOS)
         // Each time a mesh computer comes up, read what this computer may do there.
         if machine.isMesh, newState.isDaemonRunning, !state.isDaemonRunning { refreshMeshGrants() }
-        #endif
         state = newState
         MachineConnectivity.shared.setConnected(newState.isDaemonRunning, machineId: machineId)
         let now = Date()
@@ -519,6 +559,8 @@ final class MachineState: Identifiable {
                 #endif
                 #if os(macOS)
                 _ = try? await self?.discoverMachineHome()
+                #else
+                self?.refreshMeshGrants()
                 #endif
                 await self?.refreshProjects()
                 do { try await Task.sleep(for: Self.refreshInterval) } catch { return }
@@ -555,13 +597,11 @@ final class MachineState: Identifiable {
     /// A trusted machine's daemon says which mesh member it is: the registry records it, the one
     /// place R14 merges by, as an enrolment does. The watcher then reloads the machines.
     private func recordMember(_ memberID: String?) {
-        #if os(macOS)
         guard let memberID, !machine.isMesh, machine.enrolledMemberId != memberID else { return }
         let id = machine.id
         try? MachineRegistryStore.update { machines in
             MachineRegistryStore.setEnrolledMember(memberID, for: id, in: &machines)
         }
-        #endif
     }
 
     /// Discover the daemon's registered projects (`inventory`, kind projects, all roots).
