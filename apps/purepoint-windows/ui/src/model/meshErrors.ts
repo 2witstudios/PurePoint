@@ -87,6 +87,15 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     securityEvent: true,
   },
   {
+    code: 'NOT_IN_ROSTER',
+    title: "<name> doesn't know this machine yet",
+    message:
+      'It will once the mesh policy that added this machine reaches it. Trying again shortly.',
+    offline: true,
+    retry: 'backoff',
+    action: null,
+  },
+  {
     code: 'PEER_VERSION',
     title: '<name> runs an older PurePoint',
     message: '<name> needs a newer PurePoint to work with this machine.',

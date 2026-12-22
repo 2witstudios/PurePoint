@@ -14,9 +14,11 @@
 //! - The receiver's checks decide (C19): a machine can withhold a policy but
 //!   never forge one, roll one back or drop a revocation.
 //! - Two admins who sign at the same time make two policies of which neither
-//!   replaces the other. Each side then sends the other its own, notes the
-//!   conflict and enforces both policies' revocations
-//!   ([`pu_core::mesh::store::MeshStore::note_conflict`]).
+//!   replaces the other. Each machine that meets both notes the conflict and
+//!   enforces both policies' revocations
+//!   ([`pu_core::mesh::store::MeshStore::note_conflict`]). The one holding
+//!   the lower version sends it unasked, as it only looks old to the other
+//!   ([`rival`]).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -57,18 +59,18 @@ pub(crate) enum Learned {
 /// Which policy each machine is known to hold, by what it last said.
 #[derive(Default)]
 pub struct Spread {
-    known: Mutex<HashMap<String, Rank>>,
+    known: Mutex<HashMap<String, Standing>>,
     retry: Arc<Notify>,
 }
 
 impl Spread {
-    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, Rank>> {
+    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, Standing>> {
         self.known.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `member` said its policy stands at `rank`.
-    pub(crate) fn note(&self, member: &str, rank: Rank) {
-        self.known().insert(member.to_string(), rank);
+    /// `member` said where its policy stands.
+    pub(crate) fn note(&self, member: &str, standing: &Standing) {
+        self.known().insert(member.to_string(), standing.clone());
     }
 
     /// Check every machine again, except one with a session open: that one
@@ -89,7 +91,8 @@ impl Spread {
     }
 
     /// The machines in the roster, not revoked, that aren't known to hold
-    /// the policy in force here.
+    /// the policy in force here. One that holds a policy noted here as a
+    /// conflict isn't behind: only a new signature moves it.
     pub(crate) fn behind(&self, engine: &Engine) -> Vec<String> {
         let (Some(policy), Ok(identity)) = (engine.mesh_policy(), engine.mesh_identity()) else {
             return Vec::new();
@@ -100,44 +103,72 @@ impl Spread {
             .iter()
             .filter(|m| m.kind == MemberKind::Computer && m.id != identity.me.member_id)
             .filter(|m| !policy.is_revoked(&m.id, &m.cert_serial))
-            .filter(|m| known.get(&m.id).is_none_or(|rank| *rank < policy.rank()))
+            .filter(|m| {
+                known.get(&m.id).is_none_or(|theirs| {
+                    theirs.rank < policy.rank() && !engine.is_noted_conflict(&theirs.digest)
+                })
+            })
             .map(|m| m.id.clone())
             .collect()
     }
 }
 
 /// Whether to ask for the policy standing at `theirs`: it is newer, or a
-/// different one of the same rank, and not the conflict already noted.
+/// different one of the same rank, and not a conflict already noted.
 pub(crate) fn wanted(engine: &Engine, theirs: &Standing) -> bool {
     let ours = engine.mesh_standing();
     (theirs.rank > ours.rank || theirs.forks_from(&ours))
-        && (theirs.digest.is_empty() || !engine.is_noted_conflict(&theirs.digest))
+        && !engine.is_noted_conflict(&theirs.digest)
 }
 
-/// The first policy line of a hub link, after the hellos: ask for the
-/// other side's policy, offer ours, or nothing when they are the same.
-pub(crate) fn greeting(engine: &Engine, theirs: &Standing) -> Option<Control> {
+/// Whether the other side holds a policy noted here as a conflict and
+/// ranked above ours. To it ours only looks old, so it never asks: ours is
+/// sent unasked, or its machines would never learn what ours revokes.
+fn rival(engine: &Engine, theirs: &Standing) -> bool {
+    theirs.rank > engine.mesh_standing().rank && engine.is_noted_conflict(&theirs.digest)
+}
+
+/// A hub link's answer to where the other side's policy stands: ask for
+/// it, or send ours when it is a [`rival`].
+pub(crate) fn reply(engine: &Engine, theirs: &Standing) -> Option<Control> {
     if wanted(engine, theirs) {
         return Some(Control::PolicyGet);
+    }
+    to_rival(engine, theirs)
+}
+
+/// Ours, when the other side's is a [`rival`].
+fn to_rival(engine: &Engine, theirs: &Standing) -> Option<Control> {
+    let envelope = rival(engine, theirs).then(|| engine.mesh_envelope())??;
+    Some(Control::Policy { envelope })
+}
+
+/// The first policy line of a hub link, after the hellos: [`reply`], else
+/// offer ours, or nothing when they are the same.
+pub(crate) fn greeting(engine: &Engine, theirs: &Standing) -> Option<Control> {
+    if let Some(reply) = reply(engine, theirs) {
+        return Some(reply);
     }
     let ours = engine.mesh_standing();
     (theirs.rank < ours.rank).then_some(Control::PolicyAvailable { policy: ours })
 }
 
-/// Take a policy that came over a session or a link. The answer, for a
-/// conflict just noted, is our own policy, so the other side notes it too.
-pub(crate) async fn take(engine: &Arc<Engine>, envelope: Envelope) -> (Learned, Option<Control>) {
+/// Take a policy that came over a session or a link.
+pub(crate) async fn take(engine: &Arc<Engine>, envelope: Envelope) -> Learned {
     let applying = engine.clone();
     // A task of its own: the session may end part way (this very policy can
     // close it), and what the policy revokes must still all take effect.
-    let learned = tokio::spawn(async move { applying.learn_mesh_policy(&envelope).await })
+    tokio::spawn(async move { applying.learn_mesh_policy(&envelope).await })
         .await
-        .unwrap_or(Learned::Nothing);
-    let answer = (learned == Learned::Conflict)
-        .then(|| engine.mesh_envelope())
-        .flatten()
-        .map(|envelope| Control::Policy { envelope });
-    (learned, answer)
+        .unwrap_or(Learned::Nothing)
+}
+
+/// [`take`] on a hub link, with the answer: ours, when what came is a
+/// [`rival`], noted now or before.
+pub(crate) async fn take_on_link(engine: &Arc<Engine>, envelope: Envelope) -> Option<Control> {
+    let theirs = envelope.standing().ok()?;
+    take(engine, envelope).await;
+    to_rival(engine, &theirs)
 }
 
 /// How [`converse`] ended.
@@ -168,8 +199,16 @@ struct Talk {
 }
 
 impl Talk {
-    fn ask(&mut self, engine: &Engine) -> Option<Control> {
-        if self.asked.as_ref() == Some(&self.theirs) || !wanted(engine, &self.theirs) {
+    /// What this side does next about where theirs stands: ask for it, one
+    /// ask at a time, or send ours when it is a [`rival`].
+    fn next(&mut self, engine: &Engine) -> Option<Control> {
+        if rival(engine, &self.theirs) {
+            return self.send(engine);
+        }
+        if self.waiting
+            || self.asked.as_ref() == Some(&self.theirs)
+            || !wanted(engine, &self.theirs)
+        {
             return None;
         }
         self.asked = Some(self.theirs.clone());
@@ -190,36 +229,45 @@ impl Talk {
     async fn heard(&mut self, engine: &Arc<Engine>, control: Control) -> Option<Control> {
         match control {
             Control::PolicyAvailable { policy } => {
-                engine.mesh_spread().note(&self.member, policy.rank);
+                engine.mesh_spread().note(&self.member, &policy);
                 self.theirs = policy;
-                self.ask(engine)
+                self.next(engine)
             }
             Control::PolicyGet => self.send(engine),
             Control::Policy { envelope } => {
-                // Asked for, but another machine was faster: no strike.
-                let late = self.waiting && !wanted(engine, &self.theirs);
+                // What we asked for, but another machine was faster: no
+                // strike. Judged by what we asked for, never by what the
+                // other side says now, or it could always claim this.
+                let late = self.waiting
+                    && self
+                        .asked
+                        .as_ref()
+                        .is_some_and(|asked| !wanted(engine, asked));
                 self.waiting = false;
-                match take(engine, envelope).await.0 {
-                    Learned::Applied => None,
-                    Learned::Conflict => self.send(engine),
-                    Learned::Nothing => {
-                        self.strikes += u32::from(!late);
-                        None
-                    }
+                match take(engine, envelope).await {
+                    // Only an admin can make one, so this can't be used to
+                    // buy more refused ones.
+                    Learned::Applied => self.strikes = 0,
+                    Learned::Conflict => {}
+                    Learned::Nothing => self.strikes += u32::from(!late),
                 }
+                self.next(engine)
             }
             _ => None,
         }
     }
 
-    /// Our policy may have changed: say what we hold now.
-    fn changed(&mut self, engine: &Engine) -> Option<Control> {
+    /// Our policy may have changed, or a conflict was noted: say what we
+    /// hold now, and what follows from it.
+    fn changed(&mut self, engine: &Engine) -> Vec<Control> {
         let ours = engine.mesh_standing();
-        if ours == self.said {
-            return None;
+        let mut say = Vec::new();
+        if ours != self.said {
+            self.said = ours.clone();
+            say.push(Control::PolicyAvailable { policy: ours });
         }
-        self.said = ours.clone();
-        Some(Control::PolicyAvailable { policy: ours })
+        say.extend(self.next(engine));
+        say
     }
 }
 
@@ -249,18 +297,18 @@ pub(crate) async fn converse<W: AsyncWrite + Unpin>(
         let Some(engine) = engine.upgrade() else {
             return End::Closed;
         };
-        engine.mesh_spread().note(member, talk.theirs.rank);
+        engine.mesh_spread().note(member, &talk.theirs);
         let mut changes = engine.mesh_changes();
         // A change between our hello and now is still to be said.
         changes.mark_changed();
-        (changes, talk.ask(&engine))
+        (changes, Vec::from_iter(talk.next(&engine)))
     };
     let mut listening = true;
     loop {
-        if let Some(control) = say.take()
-            && write_json(write, &control).await.is_err()
-        {
-            return End::Closed;
+        for control in &say {
+            if write_json(write, control).await.is_err() {
+                return End::Closed;
+            }
         }
         say = tokio::select! {
             code = &mut stop => return End::Stopped(code),
@@ -278,11 +326,11 @@ pub(crate) async fn converse<W: AsyncWrite + Unpin>(
                             tracing::warn!(member, "closing its sessions: it keeps sending mesh policies this machine refuses");
                             engine.mesh_sessions().close_member(member, PEER_BUSY);
                         }
-                        say
+                        Vec::from_iter(say)
                     }
                     Err(_) => match Closing::parse(&line) {
                         Some(notice) => return End::Notice(notice.code),
-                        None => None,
+                        None => Vec::new(),
                     },
                 }
             }

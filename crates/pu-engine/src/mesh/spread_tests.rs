@@ -190,6 +190,113 @@ async fn given_policies_it_refuses_should_change_nothing_and_close_the_session()
     assert_eq!(standing(&a), before);
 }
 
+/// The other side can't talk its way out of a strike by claiming, between
+/// the ask and its answer, that its policy is old. And one ask is open at a
+/// time: the next goes out after the answer.
+#[tokio::test]
+async fn given_claims_that_change_should_still_count_every_refused_policy() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let mut forged = a
+        .store
+        .sign(&a.engine.mesh_policy().unwrap().next(unix_now()))
+        .unwrap();
+    forged.policy["name"] = "mine".into();
+    let mut guard = a
+        .engine
+        .mesh_sessions()
+        .register_now(
+            &b.member_id,
+            Direction::Inbound,
+            "memory",
+            unix_now(),
+            Caps::default(),
+        )
+        .unwrap();
+    let (left, right) = tokio::io::duplex(1024 * 1024);
+    let _a = talk(&a, &b, standing(&a), left);
+    let mut raw = Raw::new(right);
+    let claim = |version: u64| {
+        let mut policy = standing(&a);
+        policy.rank.version = version;
+        policy.digest = format!("claimed-{version}");
+        Control::PolicyAvailable { policy }
+    };
+    raw.send(claim(100)).await;
+    assert_eq!(raw.next().await, Control::PolicyGet);
+    raw.send(claim(101)).await;
+    raw.silent().await;
+    for sent in 0..u64::from(STRIKES) {
+        assert!(guard.watch().borrow().is_none(), "open after {sent}");
+        if sent > 0 {
+            raw.send(claim(101 + sent)).await;
+            assert_eq!(raw.next().await, Control::PolicyGet);
+        }
+        raw.send(claim(0)).await;
+        raw.send(Control::Policy {
+            envelope: forged.clone(),
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let closed = tokio::time::timeout(Duration::from_secs(5), guard.closed()).await;
+    assert_eq!(closed.unwrap(), PEER_BUSY);
+}
+
+/// The fork at the lower version reaches every machine on the higher one,
+/// not only the first it meets: to them it only looks old.
+#[tokio::test]
+async fn given_two_machines_on_the_higher_fork_should_tell_both_what_the_lower_one_revokes() {
+    let low = MeshComputer::create();
+    let (high, member) = (
+        MeshComputer::join(&low, "high"),
+        MeshComputer::join(&low, "member"),
+    );
+    let x = MeshComputer::join(&low, "x");
+    high.learn(&low).await;
+    high.store
+        .recover(low.paper.as_deref().unwrap(), unix_now())
+        .unwrap();
+    high.engine.invalidate_mesh_edge();
+    low.learn(&high).await;
+    low.engine
+        .handle_request(Request::MeshRevoke {
+            member: x.member_id.clone(),
+            reason: Some("lost".into()),
+            recovery_key: None,
+        })
+        .await;
+    rename(&high, &high, "one").await;
+    rename(&high, &high, "two").await;
+    member.learn(&high).await;
+    assert!(standing(&high).rank > standing(&low).rank);
+
+    for other in [&member, &high] {
+        let (left, right) = tokio::io::duplex(1024 * 1024);
+        let (at_low, at_other) = (standing(&low), standing(other));
+        let _low = talk(&low, other, at_other, left);
+        let _other = talk(other, &low, at_low, right);
+        until("it refuses the revoked machine", || {
+            let policy = other.engine.mesh_policy().unwrap();
+            policy.is_revoked(&x.member_id, "-")
+        })
+        .await;
+        // On a hub link too, whichever side is the hub.
+        let first = super::greeting(&low.engine, &standing(other));
+        assert!(matches!(first, Some(Control::Policy { .. })), "{first:?}");
+        // Neither can move the other now, so neither keeps dialling it.
+        let behind = other.engine.mesh_spread().behind(&other.engine);
+        assert!(!behind.contains(&low.member_id), "{behind:?}");
+    }
+    // The next signature on the higher fork lists the revocation.
+    let next = rename(&high, &high, "three").await;
+    let listed = next.policy["revoked"].as_array().unwrap();
+    assert!(
+        listed.iter().any(|entry| entry["id"] == x.member_id),
+        "{listed:?}"
+    );
+}
+
 /// Two admins sign at once: each side notes the conflict and refuses both
 /// revoked machines; a new signature settles it on both.
 #[tokio::test]

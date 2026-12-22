@@ -215,20 +215,26 @@ const CARRIED: &str = "revoked.json";
 /// The policy that conflicts with the one in force ([`Conflict`]).
 const CONFLICT: &str = "conflict.json";
 
-/// Another policy an admin signed that neither replaces the one in force
-/// nor is replaced by it (V9): two admins signed from the same version.
+/// Policies admins signed that neither replace the one in force nor are
+/// replaced by it (V9): two or more admins signed from the same version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflict {
-    /// The admin that signed it.
+    /// The admin that signed the one of the highest rank.
     pub signer: String,
+    /// The highest rank among them: what settles the conflict is past it.
     pub rank: Rank,
-    pub digest: String,
-    /// Its revocations, in force here too.
+    /// Every one noted, at most [`MAX_RIVALS`].
+    pub digests: Vec<String>,
+    /// Their revocations, in force here too.
     pub revoked: Vec<Revoked>,
-    /// The two were signed under different admin sets of one epoch: only
-    /// the recovery key settles that.
+    /// One was signed under a different admin set of this epoch: only the
+    /// recovery key settles that.
     pub recovery: bool,
 }
+
+/// The most policies one conflict lists. Past it nothing more is noted, so
+/// an admin that keeps signing rivals can't grow the file without end.
+const MAX_RIVALS: usize = 64;
 
 /// The mesh state lock, held until dropped.
 #[derive(Debug)]
@@ -807,10 +813,11 @@ impl MeshStore {
         ))
     }
 
+    /// The policy in force, to sign the next one from.
     ///
-    /// With a conflicting policy known (V9) it starts from the higher
-    /// version of the two and leaves out every member either one revoked,
-    /// so what is signed next replaces both.
+    /// With a conflicting policy known (V9) it starts from the highest
+    /// version among them and leaves out every member any one revoked, so
+    /// what is signed next replaces them all.
     fn current_policy(&self) -> Result<Policy, MeshError> {
         let mut policy = self
             .policy()?
@@ -818,7 +825,11 @@ impl MeshStore {
         let Some(conflict) = self.conflict()? else {
             return Ok(policy);
         };
-        policy.version = policy.version.max(conflict.rank.version);
+        // A rival admin set isn't settled by a version, so it must not raise
+        // ours: one removed admin could push it past what others accept.
+        if !conflict.recovery {
+            policy.version = policy.version.max(conflict.rank.version);
+        }
         let gone: Vec<String> = policy
             .members
             .iter()
@@ -857,9 +868,11 @@ impl MeshStore {
     /// Take note of `envelope` if it conflicts with the policy in force: an
     /// admin of this epoch signed it, and neither replaces the other. Its
     /// revocations take effect here at once, so neither admin's is lost,
-    /// except one naming an admin (that takes the recovery key). Returns
-    /// the revocations new here, or `None` when it is no conflict or is
-    /// already noted.
+    /// except one naming an admin (that takes the recovery key), and none
+    /// when its signer is no admin here: a rival admin set of this epoch
+    /// may still list one that was removed. Notes add up until a signature
+    /// settles them. Returns the revocations new here, or `None` when it is
+    /// no conflict or is already noted.
     pub fn note_conflict(&self, envelope: &Envelope) -> Result<Option<Vec<Revoked>>, MeshError> {
         let _lock = self.lock()?;
         let (Some(root), Some(own), Some(signed), Some(in_force)) = (
@@ -873,10 +886,17 @@ impl MeshStore {
         let theirs = envelope.verify(&root, &mesh_id_of_root(&root)?)?;
         let digest = envelope.digest()?;
         if theirs.admin_epoch != signed.admin_epoch
-            || theirs.version.abs_diff(signed.version) > MAX_VERSION_STEP
+            // At the full step, the version past both would be refused as
+            // a jump by every machine still at the lower one.
+            || theirs.version.abs_diff(signed.version) >= MAX_VERSION_STEP
             || digest == own.digest()?
-            || self.conflict()?.is_some_and(|known| known.digest == digest)
         {
+            return Ok(None);
+        }
+        let known = self.conflict()?;
+        if known.as_ref().is_some_and(|known| {
+            known.digests.contains(&digest) || known.digests.len() >= MAX_RIVALS
+        }) {
             return Ok(None);
         }
         let admins = |policy: &Policy| -> std::collections::BTreeSet<String> {
@@ -884,10 +904,13 @@ impl MeshStore {
             admins.map(|m| m.id.clone()).collect()
         };
         let recovery = admins(&theirs) != admins(&signed);
+        let trusted = in_force.members.iter().any(|m| {
+            m.admin && m.id == envelope.signer && !in_force.is_revoked(&m.id, &m.cert_serial)
+        });
         let revoked: Vec<Revoked> = theirs
             .revoked
             .iter()
-            .filter(|entry| !names_an_admin(&signed, entry))
+            .filter(|entry| trusted && !names_an_admin(&signed, entry))
             .cloned()
             .collect();
         let lost = match theirs.version.cmp(&signed.version) {
@@ -910,13 +933,24 @@ impl MeshStore {
         // The revocations first: a stop between the two loses only the note,
         // which the next exchange makes again.
         self.write_carried(&carried)?;
-        let conflict = Conflict {
+        let mut conflict = known.unwrap_or_else(|| Conflict {
             signer: envelope.signer.clone(),
             rank: theirs.rank(),
-            digest,
-            revoked,
-            recovery,
-        };
+            digests: Vec::new(),
+            revoked: Vec::new(),
+            recovery: false,
+        });
+        if theirs.rank() > conflict.rank {
+            conflict.signer = envelope.signer.clone();
+            conflict.rank = theirs.rank();
+        }
+        conflict.digests.push(digest);
+        for entry in revoked {
+            if !conflict.revoked.contains(&entry) {
+                conflict.revoked.push(entry);
+            }
+        }
+        conflict.recovery |= recovery;
         let bytes = serde_json::to_vec_pretty(&conflict)
             .map_err(|e| MeshError::Policy(format!("{CONFLICT}: {e}")))?;
         self.write(CONFLICT, &bytes)?;

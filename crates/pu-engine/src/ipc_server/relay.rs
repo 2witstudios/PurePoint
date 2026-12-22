@@ -46,6 +46,7 @@ pub(super) const DETAILED: &[&str] = &[
     crate::engine_state::codes::REVOKED,
     crate::engine_state::codes::PEER_UNREACHABLE,
     crate::engine_state::codes::PEER_IDENTITY,
+    crate::engine_state::codes::NOT_IN_ROSTER,
     crate::engine_state::codes::PEER_VERSION,
     crate::engine_state::codes::PEER_BUSY,
     crate::engine_state::codes::CERT_EXPIRED,

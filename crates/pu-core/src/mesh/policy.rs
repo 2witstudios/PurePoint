@@ -60,18 +60,14 @@ impl std::fmt::Display for Rank {
 pub struct Standing {
     #[serde(flatten)]
     pub rank: Rank,
-    /// [`Envelope::digest`]; empty when the sender gave none.
-    #[serde(default)]
+    /// [`Envelope::digest`].
     pub digest: String,
 }
 
 impl Standing {
     /// Whether `other` is a different policy of the same rank.
     pub fn forks_from(&self, other: &Self) -> bool {
-        self.rank == other.rank
-            && self.digest != other.digest
-            && !self.digest.is_empty()
-            && !other.digest.is_empty()
+        self.rank == other.rank && self.digest != other.digest
     }
 }
 
@@ -611,6 +607,15 @@ impl Envelope {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect())
+    }
+
+    /// Where this envelope's policy says it stands, unchecked.
+    pub fn standing(&self) -> Result<Standing, MeshError> {
+        let policy: Policy = serde_json::from_value(self.policy.clone()).map_err(policy_error)?;
+        Ok(Standing {
+            rank: policy.rank(),
+            digest: self.digest()?,
+        })
     }
 
     /// The policy, if this envelope is well formed, its admin set is

@@ -596,7 +596,7 @@ async fn serve_member(
     engine
         .mesh_link()
         .up(&hub.member_id, address, key, tx, hub_policy.rank);
-    engine.mesh_spread().note(&hub.member_id, hub_policy.rank);
+    engine.mesh_spread().note(&hub.member_id, &hub_policy);
     tracing::info!(hub = %hub.member_id, "linked to the mesh hub");
     // Joins held here reach admins linked now (ruling 23), once the link
     // has stood a moment: a computer that is no longer the hub answers a
@@ -752,14 +752,14 @@ pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Op
         Control::PolicyAvailable { policy } => {
             engine.mesh_link().heard(policy.rank);
             if let Some((hub, _)) = engine.mesh_link().linked() {
-                engine.mesh_spread().note(&hub, policy.rank);
+                engine.mesh_spread().note(&hub, &policy);
             }
-            super::spread::wanted(engine, &policy).then_some(Control::PolicyGet)
+            super::spread::reply(engine, &policy)
         }
         Control::PolicyGet => engine
             .mesh_envelope()
             .map(|envelope| Control::Policy { envelope }),
-        Control::Policy { envelope } => super::spread::take(engine, envelope).await.1,
+        Control::Policy { envelope } => super::spread::take_on_link(engine, envelope).await,
         Control::DialBack { splice, source } => {
             engine.dial_back(splice, source);
             None
@@ -924,7 +924,7 @@ async fn refusal_control(
         budget -= 1;
         match control {
             Control::Policy { envelope } if member_rank > mine => {
-                return match super::spread::take(engine, envelope).await.0 {
+                return match super::spread::take(engine, envelope).await {
                     super::spread::Learned::Applied => Exchange::Learned(engine.mesh_policy_rank()),
                     _ => Exchange::Refused,
                 };
@@ -1248,7 +1248,7 @@ async fn serve_hub_control(
         super::ingress::field(&member),
         super::ingress::field(&address.to_string()),
     ));
-    engine.mesh_spread().note(&member, member_policy.rank);
+    engine.mesh_spread().note(&member, &member_policy);
     let first = super::spread::greeting(&engine, &member_policy);
     let mut ok = true;
     if let Some(first) = first {
@@ -1283,10 +1283,10 @@ async fn serve_hub_control(
                     }
                     Control::PolicyGet => engine.mesh_envelope().map(|envelope| Control::Policy { envelope }),
                     Control::PolicyAvailable { policy } => {
-                        engine.mesh_spread().note(&member, policy.rank);
-                        super::spread::wanted(&engine, &policy).then_some(Control::PolicyGet)
+                        engine.mesh_spread().note(&member, &policy);
+                        super::spread::reply(&engine, &policy)
                     }
-                    Control::Policy { envelope } => super::spread::take(&engine, envelope).await.1,
+                    Control::Policy { envelope } => super::spread::take_on_link(&engine, envelope).await,
                     Control::DialBackRefused { splice, code } => {
                         engine.splice_refused(&splice, &code);
                         None

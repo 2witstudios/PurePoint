@@ -332,13 +332,13 @@ impl Engine {
         &self.mesh_spread
     }
 
-    /// Whether the policy with `digest` is the conflicting one already
-    /// noted here (V9).
+    /// Whether the policy with `digest` is a conflicting one already noted
+    /// here (V9).
     pub(crate) fn is_noted_conflict(&self, digest: &str) -> bool {
         self.mesh
             .get()
             .and_then(|store| store.conflict().ok().flatten())
-            .is_some_and(|known| known.digest == digest)
+            .is_some_and(|known| known.digests.iter().any(|noted| noted == digest))
     }
 
     /// The policy conflict `pu mesh status` and the apps show (V9).
@@ -1148,10 +1148,7 @@ impl Engine {
             .envelope()
             .map_err(mesh_error_box)?
             .ok_or_else(not_in_mesh)?;
-        let standing = pu_core::mesh::policy::Standing {
-            rank: policy.rank(),
-            digest: signed.digest().map_err(mesh_error_box)?,
-        };
+        let standing = signed.standing().map_err(mesh_error_box)?;
         Ok((
             crate::mesh::Identity {
                 trust: crate::mesh::verify::Trust {

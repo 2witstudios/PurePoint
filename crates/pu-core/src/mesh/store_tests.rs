@@ -1587,6 +1587,105 @@ fn given_a_fork_at_a_higher_version_should_sign_past_it() {
     );
 }
 
+/// V9: conflicts with more than one policy add up, each noted once, and
+/// one signature past them all settles them.
+#[test]
+fn given_two_rival_policies_should_note_both_and_sign_past_them() {
+    let (first, second, paper) = mesh();
+    let third = join_third(&first, &[&second], "third");
+    for (admin, others) in [(&second, [&first, &third]), (&third, [&first, &second])] {
+        let recovered = admin.store.recover(&paper, now()).unwrap();
+        for other in others {
+            other.store.apply(&recovered).unwrap();
+        }
+    }
+    let x = join_third(&first, &[&second, &third], "x");
+    let y = join_third(&first, &[&second, &third], "y");
+    let (x_id, y_id) = (id_of(&x), id_of(&y));
+    first.store.revoke(&x_id, "lost", None, now()).unwrap();
+    let (level, _) = second.store.revoke(&y_id, "lost", None, now()).unwrap();
+    third.store.rename(&id_of(&third), "one", now()).unwrap();
+    let ahead = third.store.rename(&id_of(&third), "two", now()).unwrap();
+
+    for rival in [&ahead, &level] {
+        assert!(first.store.note_conflict(rival).unwrap().is_some());
+    }
+    for rival in [&ahead, &level] {
+        assert!(first.store.note_conflict(rival).unwrap().is_none(), "once");
+    }
+    let known = first.store.conflict().unwrap().unwrap();
+    assert_eq!(known.digests.len(), 2);
+    assert_eq!(known.signer, id_of(&third), "the highest");
+    assert_eq!(known.rank, ahead.standing().unwrap().rank);
+
+    let union = first.store.rename(&id_of(&first), "admin", now()).unwrap();
+    assert!(first.store.conflict().unwrap().is_none());
+    for other in [&second, &third] {
+        other.store.apply(&union).unwrap();
+        let policy = other.store.policy().unwrap().unwrap();
+        assert!(policy.is_revoked(&x_id, "-") && policy.is_revoked(&y_id, "-"));
+    }
+}
+
+/// V9: an admin removed with the recovery key still signs under a rival
+/// admin set of the same epoch. That is a conflict, but what it revokes is
+/// not enforced where it is no admin.
+#[test]
+fn given_a_rival_set_with_a_removed_admin_should_not_enforce_its_revocations() {
+    let (first, removed, paper) = mesh();
+    let unaware = join_third(&first, &[&removed], "unaware");
+    let recovered = removed.store.recover(&paper, now()).unwrap();
+    first.store.apply(&recovered).unwrap();
+    unaware.store.apply(&recovered).unwrap();
+    let x = join_third(&first, &[&removed, &unaware], "x");
+    let x_id = id_of(&x);
+
+    let gone = id_of(&removed);
+    first
+        .store
+        .revoke(&gone, "gone", Some(&paper), now())
+        .unwrap();
+    let rival = unaware.store.recover(&paper, now()).unwrap();
+    removed.store.apply(&rival).unwrap();
+    let (rogue, _) = removed.store.revoke(&x_id, "spite", None, now()).unwrap();
+
+    let new = first.store.note_conflict(&rogue).unwrap().unwrap();
+    assert!(new.is_empty(), "{new:?}");
+    let known = first.store.conflict().unwrap().unwrap();
+    assert!(known.recovery && known.revoked.is_empty(), "{known:?}");
+    let policy = first.store.policy().unwrap().unwrap();
+    assert!(!policy.is_revoked(&x_id, "-"));
+    // Nor does it raise the version signed next.
+    let next = first.store.rename(&x_id, "y", now()).unwrap();
+    assert_eq!(
+        next.standing().unwrap().rank.version,
+        policy.version + 1,
+        "{known:?}"
+    );
+    let settled = first.store.recover(&paper, now()).unwrap();
+    let settled: Policy = serde_json::from_value(settled.policy).unwrap();
+    assert!(settled.member(&x_id).is_some() && !settled.is_revoked(&x_id, "-"));
+}
+
+/// A rival a full version step away can't be settled by one signature that
+/// machines at the lower version would take, so it isn't noted.
+#[test]
+fn given_a_rival_a_full_step_ahead_should_not_note_it() {
+    let (first, second, member) = two_admins();
+    let x = join_third(&first, &[&second, &member], "x");
+    let (mine, _) = first.store.revoke(&id_of(&x), "lost", None, now()).unwrap();
+    let mut far = second.store.policy().unwrap().unwrap().next(now());
+    far.version = mine.standing().unwrap().rank.version + MAX_VERSION_STEP;
+    let refused = second.store.sign(&far).unwrap();
+    assert!(first.store.note_conflict(&refused).unwrap().is_none());
+    far.version -= 1;
+    let noted = second.store.sign(&far).unwrap();
+    assert!(first.store.note_conflict(&noted).unwrap().is_some());
+    let union = first.store.rename(&id_of(&first), "admin", now()).unwrap();
+    member.store.apply(&mine).unwrap();
+    member.store.apply(&union).unwrap();
+}
+
 /// An older policy this one grew from, a forged one and another mesh's are
 /// no conflict, and leaving the mesh forgets one that was noted.
 #[test]
