@@ -483,3 +483,58 @@ fn given_a_repeated_bind_failure_should_log_it_loudly_once() {
     failures.keep(&[]);
     assert!(failures.failed(ip, PermissionDenied));
 }
+
+/// The `outcome=` of each refusal in `computer`'s audit, in order.
+async fn refusals(computer: &crate::test_helpers::MeshComputer) -> Vec<String> {
+    computer
+        .engine
+        .flush_mesh_audit(Duration::from_secs(5))
+        .await;
+    let path = pu_core::mesh::store::mesh_dir(&computer.home).join("audit.log");
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("event=refuse"))
+        .filter_map(|line| line.split("outcome=").nth(1).map(str::to_string))
+        .collect()
+}
+
+/// A failed handshake from an address must not hide that the same address
+/// is then shed as `PEER_BUSY`; each reason is still one line a minute.
+#[tokio::test]
+async fn given_two_refusal_reasons_from_one_source_should_audit_each_once_a_minute() {
+    let a = crate::test_helpers::MeshComputer::create();
+    let shared = Accepting::new(a.engine.clone(), Limits::default());
+    let source: SocketAddr = "192.0.2.1:1000".parse().unwrap();
+    let other: SocketAddr = "192.0.2.2:1000".parse().unwrap();
+
+    for _ in 0..3 {
+        shared.refused_with_detail(source, "error:handshake", "no certificates");
+        shared.refused_before_tls(source, "error:PEER_BUSY:handshakes");
+    }
+    shared.refused_before_tls(other, "error:PEER_BUSY:handshakes");
+
+    assert_eq!(
+        refusals(&a).await,
+        [
+            "error:handshake:no\\x20certificates",
+            "error:PEER_BUSY:handshakes",
+            "error:PEER_BUSY:handshakes",
+        ]
+    );
+}
+
+/// What a peer can influence in a refusal buys it no extra lines (A3: a
+/// scan can't fill the disk).
+#[tokio::test]
+async fn given_one_reason_with_varying_detail_should_audit_only_the_first() {
+    let a = crate::test_helpers::MeshComputer::create();
+    let shared = Accepting::new(a.engine.clone(), Limits::default());
+    let source: SocketAddr = "192.0.2.1:1000".parse().unwrap();
+
+    for n in 0..100 {
+        shared.refused_with_detail(source, "error:certificate", format_args!("name-{n}"));
+    }
+
+    assert_eq!(refusals(&a).await, ["error:certificate:name-0"]);
+}
