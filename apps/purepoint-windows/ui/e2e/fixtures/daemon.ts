@@ -216,31 +216,38 @@ export class DaemonFixture {
   }
 
   /**
-   * Join the mesh `admin` makes, by request and bundle, and learn the admin's address; resolves
+   * Join the mesh `admin` makes, with a code it approves, and learn the admin's address; resolves
    * the admin's member ID. Both daemons run, each with a `machineName`.
    */
   async joinMeshOf(admin: DaemonFixture): Promise<string> {
     await admin.pu(['mesh', 'create', '--name', 'e2e']);
-    const request = join(this.root, 'join-request.json');
-    await writeFile(request, (await this.pu(['mesh', 'join', '--request'])).stdout);
-    const bundle = join(this.root, 'join-bundle.json');
-    await writeFile(bundle, (await admin.pu(['mesh', 'sign', request])).stdout);
-    await this.pu(['mesh', 'join', '--bundle', bundle]);
-
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      const status = JSON.parse((await admin.pu(['mesh', 'status', '--json'])).stdout) as {
-        mesh: { member_id: string };
-        listening?: string[];
-      };
-      const address = status.listening?.[0];
-      if (address !== undefined) {
-        await this.pu(['mesh', 'peer', 'add', status.mesh.member_id, address]);
-        return status.mesh.member_id;
-      }
-      await delay(250);
-    }
-    throw new Error(`the mesh listener never bound; see ${admin.daemonLog}`);
+    const { member, address } = await until(
+      `the mesh listener; see ${admin.daemonLog}`,
+      async () => {
+        const status = JSON.parse((await admin.pu(['mesh', 'status', '--json'])).stdout) as {
+          mesh: { member_id: string };
+          listening?: string[];
+        };
+        const bound = status.listening?.[0];
+        return bound === undefined ? null : { member: status.mesh.member_id, address: bound };
+      },
+    );
+    const invite = JSON.parse((await admin.pu(['mesh', 'invite', '--json'])).stdout) as {
+      payload: string;
+    };
+    const approve = async (): Promise<void> => {
+      const waiting = await until(`the join to reach ${admin.daemonLog}`, async () => {
+        const { pending } = JSON.parse((await admin.pu(['mesh', 'pending', '--json'])).stdout) as {
+          pending: { member_id: string }[];
+        };
+        return pending[0] ?? null;
+      });
+      await admin.pu(['mesh', 'approve', waiting.member_id]);
+    };
+    // `pu mesh join` returns once this machine is in the mesh.
+    await Promise.all([this.pu(['mesh', 'join', invite.payload]), approve()]);
+    await this.pu(['mesh', 'peer', 'add', member, address]);
+    return member;
   }
 
   /** Stop the daemon: `pu daemon stop`, then kill its tree if it lingers. */
@@ -271,6 +278,17 @@ export class DaemonFixture {
       await removeTree(this.root);
     }
   }
+}
+
+/** `probe` until it finds something, for up to 30 s. */
+async function until<T>(what: string, probe: () => Promise<T | null>): Promise<T> {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const found = await probe();
+    if (found !== null) return found;
+    await delay(250);
+  }
+  throw new Error(`gave up waiting for ${what}`);
 }
 
 /** `rm -rf` that rides out Windows' lingering file handles. */
