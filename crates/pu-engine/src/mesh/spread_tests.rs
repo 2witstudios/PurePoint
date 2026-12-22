@@ -667,41 +667,111 @@ async fn given_no_other_machine_should_sign_v017_grants_at_once() {
     }
 }
 
-/// A machine that says it holds a newer policy and never sends it doesn't
-/// hold the signature up for ever.
+/// A machine as stale as this admin answers while the other admin, which
+/// removed a grant, is away: nothing is signed until that admin is back, so
+/// there is no conflict and the grant stays removed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn given_a_newer_policy_never_sent_should_sign_v017_grants_at_the_limit() {
-    let (a, b, _x) = two_admins_with_a_v017_grant().await;
-    let mut newer = standing(&a);
-    newer.rank.version += 1;
-    b.engine.mesh_spread().note(&a.member_id, &newer);
-    let before = standing(&b);
-    let limit = Duration::from_secs(4);
-    tokio::spawn(run_with(Arc::downgrade(&b.engine), limit));
-    tokio::time::sleep(limit / 2).await;
-    assert_eq!(standing(&b), before, "too early");
-    until("it signs at the limit", || upgraded(&b) == Some(true)).await;
-    assert_eq!(standing(&b).rank.version, before.rank.version + 1);
+async fn given_another_admin_away_should_not_sign_v017_grants_on_a_stale_answer() {
+    let (a, b, x) = two_admins_with_a_v017_grant().await;
+    a.sign_as_v017(|policy| {
+        let mut tablet = policy.grants.last().unwrap().clone();
+        tablet.from = "d-tablet".into();
+        tablet.ops = vec!["status".into()];
+        policy.grants.push(tablet);
+    })
+    .await;
+    b.learn(&a).await;
+    x.learn(&a).await;
+    let holds_tablet = |computer: &MeshComputer| {
+        let policy = computer.engine.mesh_policy().unwrap();
+        policy.grants.iter().any(|grant| grant.from == "d-tablet")
+    };
+    a.sign_as_v017(|policy| policy.grants.retain(|grant| grant.from != "d-tablet"))
+        .await;
+    let (stale, newest) = (standing(&b), standing(&a).rank.version);
+    assert!(holds_tablet(&b) && !holds_tablet(&a));
+
+    let (_at_x, x_address) = listen(&x).await;
+    b.store
+        .add_peer(&x.member_id, &x_address.to_string())
+        .unwrap();
+    // The real limit is minutes away.
+    tokio::spawn(run(Arc::downgrade(&b.engine)));
+    until("the stale machine answers", || {
+        !b.engine
+            .mesh_spread()
+            .behind(&b.engine)
+            .contains(&x.member_id)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(standing(&b), stale, "signed on a stale answer");
+
+    let (_at_a, a_address) = listen(&a).await;
+    b.store
+        .add_peer(&a.member_id, &a_address.to_string())
+        .unwrap();
+    b.engine.mesh_spread().retry_now();
+    until("both hold today's View", || {
+        upgraded(&a) == Some(true) && upgraded(&b) == Some(true)
+    })
+    .await;
+    assert_eq!(standing(&a), standing(&b));
+    assert_eq!(standing(&b).rank.version, newest + 1);
+    for computer in [&a, &b] {
+        assert!(!holds_tablet(computer), "the grant is back");
+        assert!(computer.store.conflict().unwrap().is_none());
+    }
 }
 
-/// An admin whose other machine never answers (offline, or gone for good)
-/// signs nothing for the grants alone, past the limit too. The next policy
-/// it signs for another reason carries them as today's.
+/// Machines that are gone don't hold the signature up for ever: one that
+/// said it holds a newer policy never sends it, the other admin stays away
+/// while a third machine answers, or nobody answers the only admin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_machines_that_stay_away_should_sign_v017_grants_at_the_limit() {
+    for case in ["never sent", "other admin away", "only admin"] {
+        let (admin, _others) = if case == "only admin" {
+            let a = MeshComputer::create();
+            let b = MeshComputer::join(&a, "b");
+            grant_v017_view(&a).await;
+            (a, vec![b])
+        } else {
+            let (a, b, x) = two_admins_with_a_v017_grant().await;
+            let mut theirs = standing(&b);
+            if case == "never sent" {
+                theirs.rank.version += 1;
+                b.engine.mesh_spread().note(&a.member_id, &theirs);
+            } else {
+                b.engine.mesh_spread().note(&x.member_id, &theirs);
+            }
+            (b, vec![a, x])
+        };
+        let before = standing(&admin);
+        let limit = Duration::from_secs(4);
+        tokio::spawn(run_with(Arc::downgrade(&admin.engine), limit));
+        tokio::time::sleep(limit / 2).await;
+        assert_eq!(standing(&admin), before, "too early ({case})");
+        until("it signs at the limit", || upgraded(&admin) == Some(true)).await;
+        assert_eq!(standing(&admin).rank.version, before.rank.version + 1);
+    }
+}
+
+/// With another admin in the roster and nobody answering (offline, or all
+/// gone for good), nothing is signed for the grants alone, past the limit
+/// too. The next policy signed for another reason carries them as today's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_nobody_answering_should_carry_v017_grants_in_the_next_policy() {
-    let a = MeshComputer::create();
-    let b = MeshComputer::join(&a, "b");
-    grant_v017_view(&a).await;
-    let before = standing(&a);
+    let (_a, b, x) = two_admins_with_a_v017_grant().await;
+    let before = standing(&b);
     let limit = Duration::from_secs(1);
-    tokio::spawn(run_with(Arc::downgrade(&a.engine), limit));
+    tokio::spawn(run_with(Arc::downgrade(&b.engine), limit));
     tokio::time::sleep(limit * 4).await;
-    assert_eq!(standing(&a), before, "signed without hearing anyone");
-    assert_eq!(upgraded(&a), Some(false));
+    assert_eq!(standing(&b), before, "signed without hearing anyone");
+    assert_eq!(upgraded(&b), Some(false));
 
-    rename(&a, &b, "bravo").await;
-    assert_eq!(upgraded(&a), Some(true));
-    assert_eq!(standing(&a).rank.version, before.rank.version + 1);
+    rename(&b, &x, "x-ray").await;
+    assert_eq!(upgraded(&b), Some(true));
+    assert_eq!(standing(&b).rank.version, before.rank.version + 1);
 }
 
 /// With a conflict noted, nothing is signed for v0.17's grants alone: each

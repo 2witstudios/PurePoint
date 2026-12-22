@@ -45,11 +45,12 @@ const STRIKES: u32 = 8;
 const DIALS: usize = 8;
 /// One dial, over every address the machine has.
 const DIAL_DEADLINE: Duration = Duration::from_secs(15);
-/// How long an admin that has [heard](Spread::heard) from another machine
+/// How long an admin that [may stop waiting](Spread::may_stop_waiting)
 /// waits to catch up before it signs v0.17's preset grants again all the
-/// same, so a hub that is gone, or a machine that says it holds a newer
-/// policy and never sends it, can't hold that up for ever. A policy it
-/// missed then makes a conflict, which still enforces every revocation.
+/// same, so a hub or another admin that is gone, or a machine that says it
+/// holds a newer policy and never sends it, can't hold that up for ever. A
+/// policy it missed then makes a conflict, which still enforces every
+/// revocation.
 const CATCH_UP_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// The longest wait between two tries, in seconds.
 const LONGEST_WAIT: u64 = 15 * 60;
@@ -122,10 +123,10 @@ impl Spread {
     }
 
     /// Whether this machine holds the newest policy it can find out about:
-    /// another machine has said where its policy stands, the hub too if
-    /// there is one, and none holds one to ask for. True with no other
-    /// machine in the mesh. [`run`] asks after each round of dials, so every
-    /// machine has had its chance to answer.
+    /// another machine has said where its policy stands, the hub (if there
+    /// is one) and every other admin too, and none holds one to ask for.
+    /// True with no other machine in the mesh. [`run`] asks after each round
+    /// of dials, so every machine has had its chance to answer.
     pub(crate) fn caught_up(&self, engine: &Engine) -> bool {
         let Some((policy, me)) = in_force(engine) else {
             return false;
@@ -140,21 +141,28 @@ impl Spread {
         {
             return false;
         }
+        // Any other machine may be as stale as this one; an admin away may
+        // hold a policy nobody else has seen.
+        if others(&policy, &me).any(|m| m.admin && !known.contains_key(&m.id)) {
+            return false;
+        }
         let heard: Vec<&Standing> = others(&policy, &me)
             .filter_map(|m| known.get(&m.id))
             .collect();
         !heard.is_empty() && !heard.iter().any(|theirs| wanted(engine, theirs))
     }
 
-    /// Whether another machine has said where its policy stands. Until one
-    /// has, this one may only be offline: signing then could make a conflict
-    /// with nobody's change but its own.
-    fn heard(&self, engine: &Engine) -> bool {
+    /// Whether an admin that can't catch up may sign all the same after
+    /// [`CATCH_UP_LIMIT`]: another machine has answered, or no other admin
+    /// could have signed what it missed. Any other may only be offline:
+    /// signing then could make a conflict with nobody's change but its own.
+    fn may_stop_waiting(&self, engine: &Engine) -> bool {
         let Some((policy, me)) = in_force(engine) else {
             return false;
         };
         let known = self.known();
         others(&policy, &me).any(|m| known.contains_key(&m.id))
+            || !others(&policy, &me).any(|m| m.admin)
     }
 }
 
@@ -418,10 +426,10 @@ pub(crate) async fn run(engine: Weak<Engine>) {
 }
 
 async fn run_with(engine: Weak<Engine>, catch_up_limit: Duration) {
-    // When another machine was first heard. The limit starts there: after a
-    // long time offline, there must be time to pull what the first answer
-    // names.
-    let mut heard: Option<tokio::time::Instant> = None;
+    // Since when this machine may stop waiting. With another admin that is
+    // the first answer: after a long time offline, there must be time to
+    // pull what it names.
+    let mut waiting: Option<tokio::time::Instant> = None;
     let mut attempt = 0u32;
     let mut current = Rank::default();
     loop {
@@ -452,11 +460,11 @@ async fn run_with(engine: Weak<Engine>, catch_up_limit: Duration) {
         // Not caught up: a newer policy ends the wait below as it applies,
         // a round nobody answered is tried again, and the limit ends it too.
         // Until then the next policy signed here carries the grants.
-        heard = strong
+        waiting = strong
             .mesh_spread()
-            .heard(&strong)
-            .then(|| heard.unwrap_or_else(tokio::time::Instant::now));
-        let left = heard.map(|since| catch_up_limit.saturating_sub(since.elapsed()));
+            .may_stop_waiting(&strong)
+            .then(|| waiting.unwrap_or_else(tokio::time::Instant::now));
+        let left = waiting.map(|since| catch_up_limit.saturating_sub(since.elapsed()));
         if left == Some(Duration::ZERO) || strong.mesh_spread().caught_up(&strong) {
             strong.upgrade_v017_grants().await;
         }
