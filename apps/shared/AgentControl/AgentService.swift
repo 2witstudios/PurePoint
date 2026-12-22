@@ -105,7 +105,7 @@ nonisolated struct WorkspaceRequest: Equatable, Sendable {
 }
 
 /// Work that has to finish in time: past `seconds` it is cancelled, and this throws.
-nonisolated enum Deadline {
+nonisolated enum ReplyDeadline {
     struct Passed: LocalizedError {
         var errorDescription: String? { "The machine didn't answer in time." }
     }

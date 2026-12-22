@@ -425,13 +425,16 @@ import UserNotifications
             return l != r ? l < r : left.offset < right.offset
         }.map(\.element)
     }
-    func refreshWorkspaceForReview(machine: String, project: String) async -> Bool {
+    /// `removed`: the request was to remove the project, so its absence is an answer too.
+    func refreshWorkspaceForReview(machine: String, project: String, removed: Bool = false) async -> Bool {
         let token = generation, revision = permissionRevision
         guard canManage(machine), let service, await refresh(), token == generation, revision == permissionRevision,
               let index = machines.firstIndex(where: { $0.id == machine }),
               machines[index].online,
-              let projects = machines[index].registeredProjects,
-              (machines[index].machineHome?.id == project && machines[index].machineHome?.available == true
+              let projects = machines[index].registeredProjects else { return false }
+        if removed, !projects.contains(where: { $0.id == project }),
+           machines[index].projectListAuthoritative ?? (machines[index].metadataStatus == "complete") { return true }
+        guard (machines[index].machineHome?.id == project && machines[index].machineHome?.available == true
                 || projects.contains(where: { $0.id == project && $0.available })) else { return false }
         let status = machines[index].metadataStatus
         if machines[index].machineHome?.id == project { return true }
@@ -470,7 +473,6 @@ import UserNotifications
         grants[machine] = granted
         permissionRevision += 1
         let access = granted.permission
-        if !granted.machineHome { filterHome(machine) }
         if previous != access {
             accessRevisions[machine, default: 0] += 1
             if selected?.machine == machine {
@@ -487,6 +489,8 @@ import UserNotifications
                 $0.stale(error: "Cached context; refreshing availability", status: "offline", metadataError: "Cached context; refresh required")
             }
         }
+        // Last, so Home doesn't come back from the cache.
+        if !granted.machineHome { filterHome(machine) }
     }
 
     /// Drops what was known of a machine this device may no longer see into.

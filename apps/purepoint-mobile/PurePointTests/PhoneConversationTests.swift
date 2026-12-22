@@ -187,6 +187,13 @@ final class PhoneConversationTests: XCTestCase {
         }
     }
 
+    func testGivenATabThatCouldNotOpenOnlyWhatPassesShouldBeTriedAgain() {
+        func passes(_ code: String?) -> Bool { PhoneBrowserSession.passes(AgentControlFailure(message: "", code: code)) }
+        for code in ["SHUTDOWN", "CERT_EXPIRED", "PEER_BUSY", "PEER_UNREACHABLE"] { XCTAssertTrue(passes(code), code) }
+        for code in ["REVOKED", "NOT_IN_MESH", "not_granted", nil] { XCTAssertFalse(passes(code), code ?? "none") }
+        XCTAssertTrue(PhoneBrowserSession.passes(DaemonClientError.eof))
+    }
+
     func testGivenNoAnswerASendShouldGiveUpAndTheNextShouldAskAfterTheSameRequest() async throws {
         let machine = machine()
         let phone = conversation(machine, replyLimit: 0.3)

@@ -36,12 +36,16 @@ nonisolated enum AgentStateMigration {
 
     private static func moved(_ value: Any) -> Any {
         switch value {
-        case let list as [Any]: return list.map(moved)
-        case let text as String: return movedKey(text)
+        // Only a list's own strings are keys (pins); any other is the person's text.
+        case let list as [Any]: return list.map { ($0 as? String).map(movedKey) ?? moved($0) }
         case let object as [String: Any]:
             var new: [String: Any] = [:]
-            // What is already saved under the new name wins.
-            for (key, value) in object where movedKey(key) != key { new[movedKey(key)] = moved(value) }
+            // One agent reached through two machines was saved twice: both are kept. What is already
+            // saved under the new name wins.
+            for (key, value) in object.sorted(by: { $0.key < $1.key }) where movedKey(key) != key {
+                let name = movedKey(key), value = moved(value)
+                new[name] = new[name].map { merged($0, value) } ?? value
+            }
             for (key, value) in object where movedKey(key) == key { new[key] = moved(value) }
             if let host = object["host"] as? String, let owner = owner(host) {
                 new["host"] = owner.host
@@ -49,6 +53,16 @@ nonisolated enum AgentStateMigration {
             }
             return new
         default: return value
+        }
+    }
+
+    /// Two drafts, two lists of prompts to recover, or the later of two times.
+    private static func merged(_ first: Any, _ second: Any) -> Any {
+        switch (first, second) {
+        case let (first as String, second as String): first == second || second.isEmpty ? first : first.isEmpty ? second : first + "\n\n" + second
+        case let (first as [Any], second as [Any]): first + second
+        case let (first as Double, second as Double): max(first, second)
+        default: first
         }
     }
 

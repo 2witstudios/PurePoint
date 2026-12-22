@@ -54,7 +54,7 @@ nonisolated final class DeviceMachines: AgentService {
         let client = clients(machine)
         var busy = [0.25, 0.5, 1, 2]
         while true {
-            let reply = try await Deadline.within(seconds) { try await client.sendTracked(request) }
+            let reply = try await ReplyDeadline.within(seconds) { try await client.sendTracked(request) }
             guard case let .error(code, message, _) = reply else { return reply }
             // A machine at its limit ran nothing.
             guard code == "PEER_BUSY", !busy.isEmpty else { throw AgentControlFailure(message: message, code: code) }
@@ -548,7 +548,7 @@ nonisolated final class DeviceMachines: AgentService {
             do {
                 // Closing the stream is what ends a read under way.
                 let first = try await withTaskCancellationHandler {
-                    try await Deadline.within(Limit.read) {
+                    try await ReplyDeadline.within(Limit.read) {
                         try await withTaskCancellationHandler {
                             try await DaemonClient.write(request, to: stream)
                             return DaemonClient.parse(try await reader.readLine())

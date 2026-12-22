@@ -764,6 +764,16 @@ extension AgentControlScenarios {
         grant(.denied, model, mesh)
         let off = await model.refreshWorkspaceForReview(machine: "studio", project: "/repo")
         try check(!off, "Permission off must never count as review")
+        grant(control, model, mesh)
+        try await wait { !model.loading }
+        mesh.inventoryJSON = #"{"machines":[{"id":"studio","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"metadataStatus":"complete","agents":[],"projects":[],"worktrees":[]}]}"#
+        let launched = await model.refreshWorkspaceForReview(machine: "studio", project: "/repo")
+        try check(!launched, "A launch's project being gone is not a review of the launch")
+        let removed = await model.refreshWorkspaceForReview(machine: "studio", project: "/repo", removed: true)
+        try check(removed, "A complete list without the project settles its removal")
+        mesh.inventoryJSON = #"{"machines":[{"id":"studio","name":"Mac","online":true,"screenMayBeInexact":false,"complete":false,"metadataStatus":"partial","agents":[],"projects":[],"worktrees":[]}]}"#
+        let unsure = await model.refreshWorkspaceForReview(machine: "studio", project: "/repo", removed: true)
+        try check(!unsure, "A partial list proves no removal")
     }
 }
 

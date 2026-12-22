@@ -6,6 +6,9 @@ import Foundation
 nonisolated enum MeshErrors {
     /// The codes a daemon ends or refuses a whole session with.
     static let sessionCodes: Set<String> = ["REVOKED", "CERT_EXPIRED", "SHUTDOWN", "PROTOCOL_MISMATCH", "NOT_IN_MESH"]
+    /// Codes that pass by themselves. A stream from another machine ends with the code of the session
+    /// between the two machines, which they open again.
+    static let passingCodes: Set<String> = ["BUSY", "PEER_BUSY", "PEER_UNREACHABLE", "SHUTDOWN", "CERT_EXPIRED"]
 
     /// The serde-optional `Error.detail` on a mesh refusal. Older daemons send none.
     struct Detail: Decodable, Equatable, Sendable {

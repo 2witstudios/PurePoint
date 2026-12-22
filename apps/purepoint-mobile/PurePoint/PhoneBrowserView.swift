@@ -67,6 +67,12 @@ import UIKit
         start()
     }
 
+    /// Whether opening the tab again could help without the person doing something first.
+    nonisolated static func passes(_ error: Error) -> Bool {
+        guard let failure = error as? AgentControlFailure else { return true }
+        return failure.code.map { $0.hasPrefix("PEER_") || MeshErrors.passingCodes.contains($0) } ?? false
+    }
+
     /// Opens the stream and shows it, again whenever the connection drops.
     private func watch() async {
         var attempt = 0
@@ -93,7 +99,7 @@ import UIKit
                 guard !Task.isCancelled else { return }
                 reason = error.localizedDescription
                 // A machine's refusal (permission, missing tab) waits for Reopen; a drop retries.
-                lost = model?.connected == false || (error as? AgentControlFailure)?.code.map { $0.hasPrefix("PEER_") } ?? !(error is AgentControlFailure)
+                lost = model?.connected == false || Self.passes(error)
             }
             guard lost, attempt < Self.retryDelays.count else {
                 phase = .closed(reason)

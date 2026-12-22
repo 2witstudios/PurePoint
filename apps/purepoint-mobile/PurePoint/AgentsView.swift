@@ -452,7 +452,8 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     /// Refreshes the authoritative workspace; only a complete read of the project lets the person clear the request.
     func reviewWorkspace(_ launch: QuickLaunch, model: AgentControlModel) async {
         guard model.hostIdentity == launch.host else { failure = Self.otherHostMessage; return }
-        guard await model.refreshWorkspaceForReview(machine: launch.machine, project: launch.project),
+        guard await model.refreshWorkspaceForReview(
+            machine: launch.machine, project: launch.project, removed: launch.kind == "removeProject"),
               model.hostIdentity == launch.host else {
             failure = "A complete, current workspace could not be loaded. Reconnect or retry before launching here again."; return
         }

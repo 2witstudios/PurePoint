@@ -53,6 +53,28 @@ final class AgentStateMigrationTests: XCTestCase {
         XCTAssertEqual(moved.map { $0["project"] }, ["/repo", "/repo"])
     }
 
+    func testGivenAnAgentReachedThroughTwoMachinesBothItsDraftsAndPromptsShouldBeKept() throws {
+        let defaults = try defaults()
+        let through = AgentScope(host: "mesh:abc/m-laptop", machine: "m-studio", agent: "ag-1")
+        defaults.set([old.storageKey: "one", through.storageKey: "two"], forKey: "pi.agentDrafts.v1")
+        let recoveries = [old.storageKey: [AgentPromptRecovery(id: UUID(), text: "first", status: "Failed")],
+                          through.storageKey: [AgentPromptRecovery(id: UUID(), text: "second", status: "Failed")]]
+        defaults.set(try JSONEncoder().encode(recoveries), forKey: "pi.agentRecovery.v1")
+        AgentStateMigration.run(defaults)
+        let drafts = try XCTUnwrap(defaults.dictionary(forKey: "pi.agentDrafts.v1") as? [String: String])
+        XCTAssertEqual(Array(drafts.keys), [new.storageKey])
+        XCTAssertEqual(drafts[new.storageKey]?.components(separatedBy: "\n\n").sorted(), ["one", "two"])
+        let moved = try JSONDecoder().decode([String: [AgentPromptRecovery]].self, from: XCTUnwrap(defaults.data(forKey: "pi.agentRecovery.v1")))
+        XCTAssertEqual(moved[new.storageKey]?.map(\.text).sorted(), ["first", "second"])
+    }
+
+    func testGivenADraftThatReadsLikeAKeyItsTextShouldStay() throws {
+        let defaults = try defaults()
+        defaults.set([new.storageKey: old.storageKey], forKey: "pi.agentDrafts.v1")
+        AgentStateMigration.run(defaults)
+        XCTAssertEqual(defaults.dictionary(forKey: "pi.agentDrafts.v1") as? [String: String], [new.storageKey: old.storageKey])
+    }
+
     func testGivenAKeySavedUnderBothNamesTheNewOneShouldWin() throws {
         let defaults = try defaults()
         defaults.set([old.storageKey: "old", new.storageKey: "new"], forKey: "pi.agentDrafts.v1")

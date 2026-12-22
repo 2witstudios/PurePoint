@@ -22,6 +22,8 @@ import UserNotifications
     private var told: [String: (device: PushDeviceRegistration?, taken: Bool, at: Date)] = [:]
     private var ticketTried = Date.distantPast
     private var syncing = false
+    /// Something changed while the machines were being told.
+    private var syncAgain = false
     /// Wait this long before asking a machine that refused, or the relay, again.
     private static let retryAfter: TimeInterval = 60
     private static let ticketKey = "PP_push_ticket"
@@ -70,13 +72,17 @@ import UserNotifications
     }
 
     private func sync() {
-        guard let config, let session, !syncing, let mesh, let member = mesh.membership.membership?.memberID else { return }
+        guard !syncing else { syncAgain = true; return }
+        guard let config, let session, let mesh, let member = mesh.membership.membership?.memberID else { return }
         let settings = PushSettings.load(defaults)
         let granted = mesh.agentControl.machines.filter { $0.online && mesh.agentControl.grants[$0.id]?.push == true }.map(\.id)
         guard !granted.isEmpty else { return }
         syncing = true
         Task {
-            defer { syncing = false }
+            defer {
+                syncing = false
+                if syncAgain { syncAgain = false; sync() }
+            }
             var registration: ((String) -> PushDeviceRegistration)?
             if settings.wantsPush {
                 guard let token, let ticket = await ticket(for: token, config: config),
@@ -92,7 +98,7 @@ import UserNotifications
                 if let last = told[machine], last.device == device, last.taken || last.at.timeIntervalSinceNow > -Self.retryAfter { continue }
                 let request: DaemonRequest = device.map { .pushRegister(device: $0) } ?? .pushUnregister(deviceId: Self.deviceID(member: member))
                 let client = session.service.client(for: machine)
-                let reply = try? await Deadline.within(replyLimit) { try await client.send(request) }
+                let reply = try? await ReplyDeadline.within(replyLimit) { try await client.send(request) }
                 guard self.session?.host == session.host else { return }
                 told[machine] = (device, reply.map { if case .error = $0 { false } else { true } } ?? false, Date())
             }
@@ -129,8 +135,10 @@ import UserNotifications
         guard let mesh, let membership = mesh.membership.membership,
             let computer = membership.computers.first(where: { $0.id == route.hostTag })
         else { return }
-        // Any open session reaches every machine; with none, the one that just pushed is on.
-        if !mesh.agentControl.connected, mesh.connection.computer?.id != computer.id { mesh.connection.open(computer) }
+        // Any open session reaches every machine, unless its own can't reach this one. The one that
+        // just pushed is on.
+        let unreached = mesh.agentControl.machines.first { $0.id == computer.id }?.online == false
+        if !mesh.agentControl.connected || unreached, mesh.connection.computer?.id != computer.id { mesh.connection.open(computer) }
         mesh.agentControl.openFromPush(
             host: MeshDeviceConnection.host(mesh: membership.meshID), machine: computer.id, agent: route.agentID)
     }

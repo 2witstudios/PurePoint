@@ -512,7 +512,7 @@ final class PhoneConversation: AgentConversationControls {
     }
 
     private static func answer(_ client: DaemonClient, _ limit: Double, _ request: DaemonRequest) async throws -> DaemonResponse {
-        try await Deadline.within(limit) { try await client.send(request) }
+        try await ReplyDeadline.within(limit) { try await client.send(request) }
     }
 
     /// The daemon's answer; its refusal throws.
