@@ -1132,6 +1132,10 @@
   color: var(--secondary-text);
 }
 
+.machines-join-ended {
+  color: var(--settings-error);
+}
+
 .machines-first .settings-button {
   align-self: center;
 }

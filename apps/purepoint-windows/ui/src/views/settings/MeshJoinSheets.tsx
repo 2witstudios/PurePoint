@@ -408,11 +408,8 @@ export function JoinMeshSheet({
   const code = joinCodeFrom(pasted);
   return (
     <Dialog title="Join a mesh" testId="machines-join" onCancel={joining ? null : onDone}>
-      <p className="sidebar-confirm-message">
-        On a machine that&apos;s already in your mesh, open Settings › Machines &amp; devices,
-        choose <b>Add a machine…</b> and copy the code. Your machines can then use this PC, and it
-        can use them.
-      </p>
+      <p className="sidebar-confirm-message">{PAGE_WORDS.joinSheetText}</p>
+      <p className="sidebar-confirm-message">{pageWords(PAGE_WORDS.joinSheetAccess)}</p>
       <textarea
         className="settings-text-field settings-code-field"
         rows={4}

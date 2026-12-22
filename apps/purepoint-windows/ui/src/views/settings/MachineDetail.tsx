@@ -363,10 +363,7 @@ export function MachineDetail({
           )}
         </Card>
         <Card title="What this machine can do" testId="machines-member">
-          <p className="machines-text">
-            {row.name} is a full member of your mesh. It can see and run agents on every machine,
-            and manage their projects and files, and they can do the same on it.
-          </p>
+          <p className="machines-text">{pageWords(PAGE_WORDS.machineCanDo, { name: row.name })}</p>
         </Card>
         <Card title="About">
           <MemberFacts
@@ -470,11 +467,7 @@ export function DeviceDetail({
               ))}
             </div>
             {access.level === 'custom' && (
-              <p className="machines-text-inline">
-                {access.uniform
-                  ? 'Its access was customized.'
-                  : 'Its access differs between machines, or is limited to some projects or a time.'}
-              </p>
+              <p className="machines-text-inline">{PAGE_WORDS.customText}</p>
             )}
             {everyDevice && (
               <p className="machines-text-inline">
@@ -589,8 +582,8 @@ export function ThisPcDetail({
         <Card title="Reachable at" testId="machines-reachable">
           {addresses.length === 0 && (
             <p className="machines-text">
-              Other machines can&apos;t connect to this PC directly
-              {hub === null ? '.' : '. They go through the hub.'}
+              {pageWords(PAGE_WORDS.reachableNone)}
+              {hub !== null && !hub.isHub && ` ${PAGE_WORDS.reachableHub}`}
             </p>
           )}
           {addresses.map(({ network, address }) => (
@@ -611,7 +604,7 @@ export function ThisPcDetail({
           <Disclosure title="Hub settings" testId="machines-hub">
             <Fact
               label="Hub"
-              note="Machines and phones that can't reach each other directly go through the hub. Choose one that is always on."
+              note={PAGE_WORDS.hubText}
               action={
                 admin ? (
                   <button
@@ -626,7 +619,11 @@ export function ThisPcDetail({
                 ) : undefined
               }
             >
-              {hub === null ? 'None' : hub.isHub ? 'This PC' : hubName}
+              {hub === null
+                ? 'None'
+                : hub.isHub
+                  ? 'This PC'
+                  : `${hubName} · ${pageWords(hub.linked ? PAGE_WORDS.hubLinked : PAGE_WORDS.hubNotLinked)}`}
             </Fact>
           </Disclosure>
         </Card>
@@ -634,9 +631,7 @@ export function ThisPcDetail({
           <Fact label="Name">{roster.meshName}</Fact>
           <Fact
             label="Admins"
-            note={
-              admin ? undefined : 'Only an admin can add, rename or remove machines and devices.'
-            }
+            note={PAGE_WORDS.adminsText}
             action={
               admin ? undefined : (
                 <button type="button" className="settings-button" onClick={onBecomeAdmin}>
@@ -647,11 +642,8 @@ export function ThisPcDetail({
           >
             {adminNames.length === 0 ? 'None' : adminNames.join(', ')}
           </Fact>
-          <Fact
-            label="Recovery key"
-            note="It makes any of your machines an admin, if you lose the ones that are."
-          >
-            Shown once, when the mesh was made. PurePoint doesn&apos;t keep it.
+          <Fact label="Recovery key" note={PAGE_WORDS.recoveryKeyNote}>
+            {PAGE_WORDS.recoveryKeyText}
           </Fact>
           <Fact
             label="Leave mesh"
@@ -665,7 +657,7 @@ export function ThisPcDetail({
               </button>
             }
           >
-            This PC stops reaching the others.
+            {pageWords(PAGE_WORDS.leaveNote)}
           </Fact>
         </Card>
         <Card title="About">

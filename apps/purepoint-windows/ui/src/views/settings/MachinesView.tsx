@@ -14,7 +14,6 @@ import {
   type MeshDeviceRow,
   buildMeshDeviceCatalog,
 } from '../../model/meshDeviceCatalog.ts';
-import { meshAgo } from '../../model/meshDeviceText.ts';
 import {
   type DaemonRefusal,
   meshIsAdmin,
@@ -35,6 +34,7 @@ import {
   type PendingRow,
   deviceJoinText,
   isMachineJoin,
+  localTime,
   pendingRows,
 } from '../../model/meshDeviceJoin.ts';
 import { presentMeshError } from '../../model/meshErrors.ts';
@@ -230,7 +230,6 @@ export function MachinesView({
             : `${row.name} wants to join`
         }
         admin={admin}
-        nowSeconds={nowSeconds}
         onApprove={() => {
           open({ kind: 'approve', row });
         }}
@@ -497,7 +496,7 @@ export function MachinesView({
       )}
       {(roster !== null || state.joining !== null) && !state.live && (
         <div className="machines-notice" role="status" data-testid="machines-waiting">
-          <p>Waiting for this PC&apos;s daemon…</p>
+          <p>{pageWords(PAGE_WORDS.daemonWaiting)}</p>
         </div>
       )}
     </>
@@ -526,7 +525,7 @@ export function MachinesView({
           />
         ) : (
           <div className="machines-first" role="status">
-            Waiting for this PC&apos;s daemon…
+            {pageWords(PAGE_WORDS.daemonWaiting)}
           </div>
         )}
         {sheets()}
@@ -893,7 +892,6 @@ function ListRow({
 function PendingBanner({
   row,
   admin,
-  nowSeconds,
   onApprove,
   onRefuse,
   title,
@@ -901,7 +899,6 @@ function PendingBanner({
   row: PendingRow;
   title: string;
   admin: boolean;
-  nowSeconds: number;
   onApprove: () => void;
   onRefuse: () => void;
 }) {
@@ -914,8 +911,8 @@ function PendingBanner({
       </b>
       <small>
         {[
-          `It shows ${row.fingerprint}`,
-          meshAgo(row.at, nowSeconds),
+          pageWords(PAGE_WORDS.pendingShows, { fingerprint: row.fingerprint }),
+          deviceJoinText(MESH_DEVICE_JOIN_TEXTS.usedAt, { time: localTime(row.at) }),
           row.via === null
             ? null
             : deviceJoinText(MESH_DEVICE_JOIN_TEXTS.via, { computer: row.via }),
@@ -990,11 +987,9 @@ function FirstRun({
     return (
       <div className="machines-first" data-testid="machines-joining">
         <h2>{pageWords(PAGE_WORDS.waitingTitle)}</h2>
-        <p>
-          On the machine that gave you the code, or any admin, approve the request that shows{' '}
-          <b className="settings-mono">{joining.fingerprint}</b>. You can close this page; PurePoint
-          keeps waiting.
-        </p>
+        <p>{pageWords(PAGE_WORDS.waitingText)}</p>
+        <b className="settings-mono">{joining.fingerprint}</b>
+        <p>{pageWords(PAGE_WORDS.waitingKeeps, { time: localTime(joining.expires_at) })}</p>
         <button type="button" className="settings-button" onClick={onCancelJoin}>
           {PAGE_WORDS.waitingCancel}
         </button>
@@ -1004,36 +999,40 @@ function FirstRun({
   return (
     <div className="machines-first" data-testid="machines-first-run">
       {joining !== null && (
-        <p className="settings-error" role="alert" data-testid="machines-join-ended">
-          {joining.message ?? 'No admin approved this PC in time. Join again with a new code.'}
-        </p>
+        <div className="machines-join-ended" role="alert" data-testid="machines-join-ended">
+          <b>
+            {pageWords(
+              joining.state === 'refused'
+                ? PAGE_WORDS.joinRefusedTitle
+                : PAGE_WORDS.joinExpiredTitle,
+            )}
+          </b>
+          <p>{joining.message ?? PAGE_WORDS.joinEndedText}</p>
+        </div>
       )}
-      <h2>Use PurePoint from your other machines and your phone</h2>
-      <p>
-        Connect your machines so you can run agents on any of them from here, and add your phone to
-        watch and steer agents when you&apos;re away.
-      </p>
+      <h2>{PAGE_WORDS.firstTitle}</h2>
+      <p>{PAGE_WORDS.firstText}</p>
       <div className="machines-first-choices">
         <Choice
           icon="desktopcomputer"
-          title="Add a machine"
-          text="Another PC, Mac or Linux box. Install PurePoint there and paste a code."
+          title={PAGE_WORDS.firstMachineTitle}
+          text={pageWords(PAGE_WORDS.firstMachineText)}
           onChoose={() => {
             onAdd('computer');
           }}
         />
         <Choice
           icon="iphone"
-          title="Add a phone or tablet"
-          text="Install the PurePoint app and scan the code this PC shows."
+          title={PAGE_WORDS.firstDeviceTitle}
+          text={pageWords(PAGE_WORDS.firstDeviceText)}
           onChoose={() => {
             onAdd('device');
           }}
         />
         <Choice
           icon="arrow.right.arrow.left"
-          title="Join a mesh"
-          text="Already use PurePoint on another machine? Paste the code it shows."
+          title={PAGE_WORDS.firstJoinTitle}
+          text={PAGE_WORDS.firstJoinText}
           onChoose={onJoin}
         />
       </div>

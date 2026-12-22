@@ -18,6 +18,7 @@ export const MESH_DEVICE_JOIN_TEXTS = {
   inviteExpired: 'This code has expired. Choose New code.',
   inviteNew: 'New code',
   inviteDone: 'Done',
+  usedAt: 'Invite used at <time>',
   via: 'via <computer>',
   pendingNotAdmin: 'An admin approves it in Settings › Machines & devices on their machine.',
   approve: 'Approve…',

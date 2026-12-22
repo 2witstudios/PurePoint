@@ -279,7 +279,9 @@ describe('the list', () => {
     mesh.send(meshSnapshot({ members: [ONLINE] }));
     expect(screen.queryByTestId('machines-waiting')).toBeNull();
     mesh.streamState('retrying');
-    expect(screen.getByTestId('machines-waiting')).toHaveTextContent("this PC's daemon");
+    expect(screen.getByTestId('machines-waiting')).toHaveTextContent(
+      "PurePoint's daemon on this PC",
+    );
     expect(row('m-studio')).toHaveTextContent('Checking…');
   });
 
@@ -346,7 +348,7 @@ describe('a machine', () => {
     expect(detail).toHaveTextContent('PurePoint 0.17.2 · update available');
     expect(detail).toHaveTextContent('Version 4 · up to date');
     expect(within(detail).getByTestId('machines-member')).toHaveTextContent(
-      'studio is a full member of your mesh.',
+      'studio can see and run agents on every machine in the mesh',
     );
     expect(within(detail).queryByRole('radio')).toBeNull();
     expect(within(detail).queryByRole('button', { name: 'Customize…' })).toBeNull();
@@ -600,7 +602,9 @@ describe('a phone or tablet', () => {
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'Control' }));
     const asked = screen.getByRole('alertdialog', { name: 'Replace custom access?' });
-    expect(asked).toHaveTextContent('Its limits on projects, dates and machines are lost.');
+    expect(asked).toHaveTextContent(
+      'It gets the same access on each of its machines. Any project or date limits are lost.',
+    );
     fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
     expect(mesh.request).not.toHaveBeenCalled();
 
@@ -727,7 +731,9 @@ describe('a phone or tablet', () => {
     const mesh = grantingDaemon([grant(['status', 'read'])]);
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('d-phone');
-    expect(detail).toHaveTextContent('Its access was customized.');
+    expect(detail).toHaveTextContent(
+      'It may be different on each machine, or limited to a project or a date.',
+    );
     fireEvent.click(within(detail).getByRole('button', { name: 'Customize…' }));
     const dialog = screen.getByRole('dialog', { name: 'What phone can do' });
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'read' }));
@@ -1054,7 +1060,7 @@ describe('adding and approving (C46, V8)', () => {
     await withJoins([PHONE, TABLET]);
     const phone = screen.getByTestId(`machines-pending-${PHONE.member_id}`);
     expect(phone).toHaveTextContent("Jo's iPhone wants to join");
-    expect(phone).toHaveTextContent('It shows d-abcdef · 5 min ago');
+    expect(phone).toHaveTextContent(`It shows d-abcdef · Invite used at ${localTime(PHONE.at)}`);
     expect(phone).not.toHaveTextContent('via');
     expect(screen.getByTestId(`machines-pending-${TABLET.member_id}`)).toHaveTextContent(
       'via studio',
@@ -1219,6 +1225,7 @@ describe('first run', () => {
     const waiting = await screen.findByTestId('machines-joining');
     expect(sent(mesh).at(-1)).toEqual({ type: 'mesh_join', code: 'ABCDEF' });
     expect(waiting).toHaveTextContent('m-abcdef');
+    expect(waiting).toHaveTextContent(`The request waits until ${localTime(joining.expires_at)}.`);
     // The daemon restarts: this PC is still waiting, not back at the start.
     mesh.streamState('retrying');
     expect(screen.getByTestId('machines-joining')).toBeVisible();
@@ -1236,7 +1243,14 @@ describe('first run', () => {
     expect(screen.getByTestId('machines-join-ended')).toHaveTextContent(
       'An admin refused this machine.',
     );
+    expect(screen.getByTestId('machines-join-ended')).toHaveTextContent("This PC didn't join");
     expect(screen.getByTestId('machines-first-run')).toBeVisible();
+
+    // Nobody answered in time, and the daemon has nothing to add.
+    mesh.send({ type: 'joining', joining: { ...joining, state: 'expired' } });
+    expect(screen.getByTestId('machines-join-ended')).toHaveTextContent(
+      'The request ran out of timeGet a new code from a machine in the mesh, then try again.',
+    );
   });
 });
 

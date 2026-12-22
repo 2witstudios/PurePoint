@@ -170,7 +170,7 @@ export function policyLine(version: number, mine: number): string {
   if (version === mine) return `${text} · up to date`;
   return version < mine
     ? `${text} · version ${String(mine)} is on its way`
-    : `${text} · newer than this PC's`;
+    : pageWords(PAGE_WORDS.policyNewer, { version: String(version) });
 }
 
 /** An address this PC listens on, and which network it is on. */
@@ -357,7 +357,8 @@ export const PAGE_WORDS = {
   memberId: 'Member ID',
   devicesEmpty: "Add your phone to watch and steer agents when you're away.",
   replaceCustomTitle: 'Replace custom access?',
-  replaceCustomText: 'Its limits on projects, dates and machines are lost.',
+  replaceCustomText:
+    'It gets the same access on each of its machines. Any project or date limits are lost.',
   replaceCustomConfirm: 'Replace',
   recoveryKeyAgain: "You haven't confirmed saving this key. PurePoint shows it only until you do.",
   needsUpdate: 'Update PurePoint on that machine.',
@@ -387,6 +388,46 @@ export const PAGE_WORDS = {
     "PurePoint doesn't keep it and can't show it again. Without it, nobody can manage your machines and devices if you lose <here>.",
   quitCancel: 'Go Back',
   quitConfirm: 'Quit Anyway',
+  firstTitle: 'Use PurePoint from your other machines and your phone',
+  firstText:
+    "Connect your Macs, PCs and servers so you can run agents on any of them from here, and add your phone to watch and steer agents when you're away.",
+  firstMachineTitle: 'Add a machine',
+  firstMachineText:
+    'Another Mac, PC or Linux server. Install PurePoint there, then give it a code from <here>.',
+  firstDeviceTitle: 'Add a phone or tablet',
+  firstDeviceText: 'Install the PurePoint app there, then scan the code <here> shows.',
+  firstJoinTitle: 'Join a mesh',
+  firstJoinText: 'PurePoint already runs on your other machines? Paste a code from one of them.',
+  joinSheetText:
+    'On a machine already in the mesh, open Settings › Machines & devices, choose Add a machine and copy its code. Paste it here.',
+  joinSheetAccess:
+    'Once <here> is approved, it can use every machine in the mesh, and they can use it.',
+  waitingText:
+    'On an admin machine, open Settings › Machines & devices and approve <here>. Check that it shows the same characters.',
+  waitingKeeps:
+    '<this> joins by itself once it is approved, even if you close this page. The request waits until <time>.',
+  joinRefusedTitle: "<this> didn't join",
+  joinExpiredTitle: 'The request ran out of time',
+  joinEndedText: 'Get a new code from a machine in the mesh, then try again.',
+  pendingShows: 'It shows <fingerprint>',
+  machineCanDo:
+    '<name> can see and run agents on every machine in the mesh, and manage their projects, files and worktrees, as if you were sitting at them. Every machine in the mesh can.',
+  customText:
+    'It may be different on each machine, or limited to a project or a date. Choosing a level above replaces it.',
+  reachableNone:
+    'No address yet. Other machines reach <here> directly once it is on a network or Tailscale.',
+  reachableHub: 'Until then they go through the hub.',
+  hubText:
+    "A hub is one machine that is always on, where the others and your phones meet when they can't reach each other directly.",
+  hubLinked: '<this> is connected to it',
+  hubNotLinked: "<this> isn't connected to it",
+  adminsText: 'Admins approve what joins, and change or remove it.',
+  recoveryKeyText: 'The key you saved when you made the mesh',
+  recoveryKeyNote:
+    "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again.",
+  leaveNote: '<this> and the others stop reaching each other.',
+  daemonWaiting: "Waiting for PurePoint's daemon on <here>…",
+  policyNewer: "Version <version> · newer than <here>'s",
 } as const;
 
 /** `text` for this PC, with each `<key>` in `values` filled in. */
