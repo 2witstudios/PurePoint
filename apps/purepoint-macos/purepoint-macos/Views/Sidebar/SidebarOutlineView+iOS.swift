@@ -31,7 +31,7 @@ struct SidebarOutlineView: UIViewControllerRepresentable {
         // Rebuild tree when data changes
         vc.projectGroupRenames = appState.projectGroupRenames
         vc.rebuildNodes(
-            projects: appState.projects, machines: appState.sidebarMachines, order: appState.projectSettings.order,
+            projects: appState.projects, machines: appState.machines, order: appState.projectSettings.order,
             showsHeadings: !compact)
 
         // Handle incoming programmatic selection (e.g., pendingSelectAgentId)

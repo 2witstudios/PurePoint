@@ -121,7 +121,7 @@ struct SidebarOutlineViewControllerIOSTests {
         let (controller, window) = try makeController()
         defer { window.isHidden = true }
         let project = makeProject(root: "/tmp/example-\(UUID().uuidString)", worktreeCount: 1)
-        let machine = MachineState(machine: Machine(name: "Lab", sshHost: "lab"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "Lab", meshMemberId: "m-lab"), appState: nil, registry: nil)
         machine.replaceProjectsForTesting([project])
         machine.setStateForTesting(.connected(.running))
         controller.workspacesByProject[project.projectId] = [
@@ -164,7 +164,7 @@ struct SidebarOutlineViewControllerIOSTests {
 
     @Test func givenAMachineShouldListItByNameAboveTheProjects() throws {
         let (controller, _) = try makeController()
-        let machine = MachineState(machine: Machine(name: "studio", sshHost: "me@studio"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil)
         controller.rebuildNodes(projects: [], machines: [machine])
 
         #expect(visibleIds(controller) == [
@@ -311,7 +311,7 @@ struct SidebarOutlineViewControllerIOSTests {
     @Test func givenArrowKeysShouldMoveTheSelectionAndOpenAndCloseRows() throws {
         let (controller, _) = try makeController()
         let project = makeProject(root: "/tmp/ios-keys-\(UUID().uuidString)", worktreeCount: 1)
-        let machine = MachineState(machine: Machine(name: "m", sshHost: "m"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "m", meshMemberId: "m-m"), appState: nil, registry: nil)
         controller.rebuildNodes(projects: [project], machines: [machine])
         var reported: [SidebarSelection?] = []
         controller.onSelectionChanged = { reported.append($0) }

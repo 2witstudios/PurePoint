@@ -61,7 +61,7 @@ final class WorkspaceFilesState {
         defer { fileTree.stopWatching() }
         while !Task.isCancelled {
             #if os(macOS)
-            // Remote polling is a daemon round trip over SSH: skip it while the app is in the
+            // Remote polling is a daemon round trip over the mesh: skip it while the app is in the
             // background (like DiffState), and poll less often.
             if host.isLocal || NSApplication.shared.isActive { await refresh() }
             #else

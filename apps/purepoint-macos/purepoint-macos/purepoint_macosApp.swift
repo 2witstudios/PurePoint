@@ -23,6 +23,7 @@ struct purepoint_macosApp: App {
         // process start.
         AppPerf.beginLaunch()
         AppState.removeScheduleColors()
+        SSHMachineCleanup.run()
     }
 
     var body: some Scene {

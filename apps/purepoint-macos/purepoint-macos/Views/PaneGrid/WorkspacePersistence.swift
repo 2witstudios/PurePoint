@@ -632,7 +632,7 @@ nonisolated enum RemoteSaveOutcome: Equatable, Sendable {
 }
 
 /// Writes a remote project's layout through its host on a serial queue. Quit and disconnect
-/// wait (bounded) for the writes already queued, so closing the SSH forward cannot cut off
+/// wait (bounded) for the writes already queued, so disconnecting cannot cut off
 /// the last layout change.
 nonisolated final class RemoteLayoutSaver: @unchecked Sendable {
     private let queue = DispatchQueue(label: "purepoint.remote-layout-save")

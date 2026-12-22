@@ -5,7 +5,7 @@ import UIKit
 /// Whether the iPad app is in the background, from the scene phase `AppState` receives through
 /// `AppLifecycleHooks.scenePhaseChanged`. It replaces the Mac's `NSApplication` activity checks
 /// for background work: pollers wait in `untilForeground()` while the app is in the background
-/// instead of making SSH round trips, and refresh as soon as it returns; stream reconnect loops
+/// instead of making network round trips, and refresh as soon as it returns; stream reconnect loops
 /// wait there instead of spending their retries on a suspended network.
 @MainActor
 final class AppActivity {

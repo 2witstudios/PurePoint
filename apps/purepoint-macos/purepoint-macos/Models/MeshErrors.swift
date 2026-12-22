@@ -82,7 +82,7 @@ nonisolated enum MeshErrors {
         var messageUngrantable: String?
         /// Logged as a security event.
         var securityEvent = false
-        /// This computer left: every mesh row goes, SSH machines stay.
+        /// This computer left: every machine goes.
         var removesMeshRows = false
         /// `CERT_EXPIRED`: the message by detail.whose; any other or none keeps `message`.
         var messageWhose: WhoseMessages?

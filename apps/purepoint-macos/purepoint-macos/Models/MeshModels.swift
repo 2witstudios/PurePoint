@@ -15,10 +15,8 @@ import Foundation
 ///   machine and an agent (`ag-…`) or worktree (`wt-…`) ID. Anything else, a path or a `C:\…`
 ///   drive letter included, is not an address.
 /// - **Resolution**, in order: this computer (`local`, or its own member ID or roster name); a
-///   roster computer by member ID or roster name (exact, no case folding; never a device); an SSH
-///   machine of that name in any case, which is its raw forward when trusted, the roster computer
-///   it was enrolled as, or else `NOT_ENROLLED` (MESH-SSH); otherwise `UNKNOWN_MACHINE`, naming
-///   where it looked. A roster computer wins over an SSH machine of the same name.
+///   roster computer by member ID or roster name (exact, no case folding; never a device); otherwise
+///   `UNKNOWN_MACHINE`, naming where it looked.
 nonisolated struct MachineAddress: Equatable, Sendable {
     enum Kind: String, Sendable { case agent, worktree }
 
@@ -26,8 +24,6 @@ nonisolated struct MachineAddress: Equatable, Sendable {
     static let local = "local"
     /// The error code for a machine that resolves nowhere.
     static let unknownMachine = "UNKNOWN_MACHINE"
-    /// The error code for an SSH machine neither in the mesh nor trusted (MESH-SSH).
-    static let notEnrolled = "NOT_ENROLLED"
 
     let machine: String
     let id: String
@@ -64,42 +60,18 @@ nonisolated struct MeshRosterMember: Equatable, Sendable {
     let name: String
 }
 
-/// Where an address can lead from this computer: its mesh, when it is in one, and its
-/// registered SSH machines.
-nonisolated struct MachinePlaces: Equatable, Sendable {
-    /// This computer's place in the mesh: its member ID and the roster.
-    struct Mesh: Equatable, Sendable {
-        let me: String
-        let roster: [MeshRosterMember]
-    }
-
-    /// A registered SSH machine: the member it was enrolled as, if it was, and whether trusted SSH
-    /// (its raw forward) is on.
-    struct SSHMachine: Equatable, Sendable {
-        let name: String
-        var memberID: String?
-        var trusted = false
-    }
-
-    let mesh: Mesh?
-    let ssh: [SSHMachine]
+/// This computer's place in its mesh: its member ID and the roster.
+nonisolated struct MachineMesh: Equatable, Sendable {
+    let me: String
+    let roster: [MeshRosterMember]
 }
 
 /// The computer an address resolved to.
 nonisolated enum MachineTarget: Equatable, Sendable {
     /// This computer.
     case local
-    /// A roster computer; `shadowsSSH` when an SSH machine of the same name, another computer,
-    /// lost to it.
-    case mesh(memberID: String, name: String, shadowsSSH: Bool)
-    /// A registered SSH machine with trusted SSH on: its raw forward.
-    case ssh(name: String)
-
-    /// The one line a mesh-over-SSH tie gets.
-    var note: String? {
-        guard case let .mesh(memberID, name, true) = self else { return nil }
-        return "note: \(name) is both a mesh machine (\(memberID)) and an SSH machine that is another machine; using the mesh machine"
-    }
+    /// A roster computer.
+    case mesh(memberID: String, name: String)
 }
 
 /// Why an address resolved nowhere.
@@ -109,62 +81,27 @@ nonisolated struct MachineUnresolved: Error, Equatable, Sendable {
 }
 
 nonisolated extension MachineAddress {
-    /// Resolve `machine` in `places` (C28's order).
-    static func resolve(_ machine: String, in places: MachinePlaces) -> Result<MachineTarget, MachineUnresolved> {
+    /// Resolve `machine` (C28's order) from this computer; `mesh` is nil outside one.
+    static func resolve(_ machine: String, in mesh: MachineMesh?) -> Result<MachineTarget, MachineUnresolved> {
         if machine == local { return .success(.local) }
-        let ssh = places.ssh.first { $0.name.lowercased() == machine.lowercased() }
-        if let mesh = places.mesh {
-            let computers = mesh.roster.filter { $0.kind == .computer }
-            let byName = computers.filter { $0.name == machine }
-            let entry: MeshRosterMember?
-            if let byID = computers.first(where: { $0.id == machine }) {
-                entry = byID
-            } else if byName.count > 1 {
-                let ids = byName.map(\.id).joined(separator: ", ")
-                return .failure(MachineUnresolved(
-                    code: unknownMachine,
-                    message: "\(machine) names more than one machine in the mesh roster; use its member ID (\(ids))"))
-            } else {
-                entry = byName.first
-            }
-            if let entry {
-                // The same computer under both names is one computer (R14).
-                let shadows = ssh.map { $0.memberID != entry.id } ?? false
-                return .success(member(entry, in: mesh, shadowsSSH: shadows))
-            }
+        let computers = (mesh?.roster ?? []).filter { $0.kind == .computer }
+        let byName = computers.filter { $0.name == machine }
+        let byID = computers.first { $0.id == machine }
+        if byID == nil, byName.count > 1 {
+            let ids = byName.map(\.id).joined(separator: ", ")
+            return .failure(MachineUnresolved(
+                code: unknownMachine,
+                message: "\(machine) names more than one machine in the mesh roster; use its member ID (\(ids))"))
         }
-        if let ssh { return sshTarget(ssh, in: places.mesh) }
-        return .failure(MachineUnresolved(code: unknownMachine, message: unknownMessage(machine, places)))
-    }
-
-    private static func member(_ entry: MeshRosterMember, in mesh: MachinePlaces.Mesh, shadowsSSH: Bool) -> MachineTarget {
-        entry.id == mesh.me ? .local : .mesh(memberID: entry.id, name: entry.name, shadowsSSH: shadowsSSH)
-    }
-
-    /// An SSH machine (MESH-SSH): trusted, its raw forward; enrolled, the roster computer it is;
-    /// otherwise not reachable until it is one of them.
-    private static func sshTarget(_ machine: MachinePlaces.SSHMachine, in mesh: MachinePlaces.Mesh?)
-        -> Result<MachineTarget, MachineUnresolved> {
-        let name = machine.name
-        if machine.trusted { return .success(.ssh(name: name)) }
-        let choices = "enrol it with `pu mesh join --ssh \(name)` (its requests then run under the mesh policy), "
-            + "or turn on trusted SSH with `pu machine trust \(name)` (a raw forward with full authority)"
-        guard let memberID = machine.memberID else {
-            return .failure(MachineUnresolved(code: notEnrolled, message: "SSH machine \(name) is not in the mesh: \(choices)"))
+        guard let entry = byID ?? byName.first else {
+            let looked = mesh == nil
+                ? "no mesh (this machine is not in one)"
+                : "the mesh roster (\(computers.map(\.name).joined(separator: ", ")))"
+            return .failure(MachineUnresolved(
+                code: unknownMachine,
+                message: "no machine is called \(quoted(machine)): looked in \(looked); `\(local)` means this machine"))
         }
-        if let mesh, let entry = mesh.roster.first(where: { $0.kind == .computer && $0.id == memberID }) {
-            return .success(member(entry, in: mesh, shadowsSSH: false))
-        }
-        return .failure(MachineUnresolved(
-            code: notEnrolled,
-            message: "SSH machine \(name) was enrolled as \(memberID), which is not in this machine's mesh roster: \(choices)"))
-    }
-
-    private static func unknownMessage(_ machine: String, _ places: MachinePlaces) -> String {
-        func list(_ names: [String]) -> String { names.isEmpty ? "none" : names.joined(separator: ", ") }
-        let mesh = places.mesh.map { "the mesh roster (\(list($0.roster.filter { $0.kind == .computer }.map(\.name))))" }
-            ?? "no mesh (this machine is not in one)"
-        return "no machine is called \(quoted(machine)): looked in \(mesh) and the SSH machines (\(list(places.ssh.map(\.name)))); `\(local)` means this machine"
+        return .success(entry.id == mesh?.me ? .local : .mesh(memberID: entry.id, name: entry.name))
     }
 
     /// `text` in double quotes with `"` and `\` escaped, as the CLI's message prints it.

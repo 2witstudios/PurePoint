@@ -15,7 +15,7 @@ struct PurePointiPadApp: App {
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
 
     init() {
-        SSHMachineSupport.launch()
+        SSHMachineCleanup.run()
         MacControlAppearance.install()
         AppState.removeScheduleColors()
     }
@@ -74,7 +74,6 @@ struct PurePointiPadApp: App {
                     PointGuardCleanup.run()
                     appState.restoreSidebarSelection()
                     appState.loadMachines()
-                    SSHMachineSupport.machinesLoaded(appState: appState)
                     PushRegistrar.shared.appState = appState
                     PushRegistrar.shared.refresh()
                 }

@@ -4,10 +4,8 @@ struct SidebarFooter: View {
     @Environment(SettingsState.self) private var settingsState
     @Environment(AppState.self) private var appState
     let selection: SidebarSelection?
-    @State private var showAddDevice = false
     #if os(iOS)
-    /// Add computer opens on joining a mesh; the DEBUG Add Machine routes open it on SSH.
-    @State private var addMethod: AddDeviceSheet.Method = .primary
+    @State private var showAddDevice = false
     #endif
 
     var width: CGFloat = SidebarWidth.ideal
@@ -18,7 +16,9 @@ struct SidebarFooter: View {
             if width < 72 {
                 VStack(spacing: 4) {
                     settingsButton
+                    #if os(iOS)
                     machineButton
+                    #endif
                     openButton
                     newButton
                 }
@@ -26,7 +26,9 @@ struct SidebarFooter: View {
                 VStack(spacing: 4) {
                     HStack(spacing: 4) {
                         settingsButton
+                        #if os(iOS)
                         machineButton
+                        #endif
                     }
                     HStack(spacing: 4) {
                         openButton
@@ -36,7 +38,9 @@ struct SidebarFooter: View {
             } else {
                 HStack(spacing: 4) {
                     settingsButton
+                    #if os(iOS)
                     machineButton
+                    #endif
                     Spacer(minLength: 0)
                     openButton
                     newButton
@@ -55,30 +59,17 @@ struct SidebarFooter: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sidebar-footer")
-        .sheet(isPresented: $showAddDevice) {
-            #if os(iOS) && DEBUG
-            AddDeviceSheet(method: addMethod, sshFlow: debugAddMachine.flow)
-            #elseif os(iOS)
-            AddDeviceSheet(method: addMethod)
-            #else
-            // On the Mac this adds a computer over SSH; phones and tablets join the mesh from
-            // Settings › Devices (C47: no LANP pairing).
-            AddMachineSheet()
-            #endif
-        }
-        #if os(iOS) && DEBUG
-        // `-PUDebugAddMachine` shows the sheet it is submitting (Debug launch arguments).
-        .onChange(of: debugAddMachine.flow == nil, initial: true) { _, isNil in
-            if !isNil { addMethod = .ssh; showAddDevice = true }
-        }
-        // `-PUDebugOpen add-machine` shows it empty, as this footer's button does.
-        .onChange(of: debugAddMachine.showEmpty, initial: true) { _, show in
+        #if os(iOS)
+        .sheet(isPresented: $showAddDevice) { AddDeviceSheet() }
+        #if DEBUG
+        // `-PUDebugOpen add-machine`, as this footer's button does.
+        .onChange(of: DebugAddMachinePresenter.shared.show, initial: true) { _, show in
             if show {
-                debugAddMachine.showEmpty = false
-                addMethod = .ssh
+                DebugAddMachinePresenter.shared.show = false
                 showAddDevice = true
             }
         }
+        #endif
         #endif
     }
 
@@ -92,25 +83,17 @@ struct SidebarFooter: View {
         .accessibilityLabel("Settings")
     }
 
+    #if os(iOS)
     private var machineButton: some View {
-        #if os(iOS)
-        Button { addMethod = .primary; showAddDevice = true } label: {
+        Button { showAddDevice = true } label: {
             Image(systemName: "laptopcomputer.and.iphone")
                 .frame(maxWidth: iconOnly ? .infinity : nil)
         }
         .buttonStyle(SidebarButtonStyle(navigation: false))
         .help("Add device…")
         .accessibilityLabel("Add device")
-        #else
-        Button { showAddDevice = true } label: {
-            Image(systemName: "laptopcomputer")
-                .frame(maxWidth: iconOnly ? .infinity : nil)
-        }
-        .buttonStyle(SidebarButtonStyle(navigation: false))
-        .help("Add machine…")
-        .accessibilityLabel("Add machine")
-        #endif
     }
+    #endif
 
     private var openButton: some View {
         Button(action: openProjectWithPicker) {
@@ -143,10 +126,6 @@ struct SidebarFooter: View {
         }
         .lineLimit(1)
     }
-
-    #if os(iOS) && DEBUG
-    private var debugAddMachine: DebugAddMachinePresenter { .shared }
-    #endif
 
     /// Why New cannot act on a project row's pinned checkout, or nil.
     private var pinnedReason: String? {

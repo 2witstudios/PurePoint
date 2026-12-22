@@ -1,5 +1,5 @@
 {
-  "about": "The machine:id address (C28, MESH-ADDR; MESH-ISSUE.31). One table for every implementation of the grammar and the resolution order: pu-core's mesh::machine_address (which the CLI uses) loads it, as do the desktop and iPhone clients. `parse`: each `accept` argument is an address, split at its first colon into `machine` and `id`, with `kind` agent (ag-) or worktree (wt-); each `reject` argument is not an address and is used as it is. `resolve`: each place is this machine's member ID (`me`, null outside a mesh) and its mesh roster (null outside a mesh); each case resolves `machine` there to `local` (this machine), `mesh` (a roster machine: member_id and name), or an error with its code, parts the message must contain and parts it must not. Rules: `local` always means this machine; roster names and member IDs match exactly (no case folding); only machines are targets, never devices; a name two roster machines share is refused, naming their member IDs. `ssh` (always empty) and `shadows_ssh` (always false) are left from the removed SSH machines: only the Apple apps still read them. `flag`: --machine beside an address is allowed only when both name the same machine.",
+  "about": "The machine:id address (C28, MESH-ADDR; MESH-ISSUE.31). One table for every implementation of the grammar and the resolution order: pu-core's mesh::machine_address (which the CLI uses) loads it, as do the desktop and iPhone clients. `parse`: each `accept` argument is an address, split at its first colon into `machine` and `id`, with `kind` agent (ag-) or worktree (wt-); each `reject` argument is not an address and is used as it is. `resolve`: each place is this machine's member ID (`me`, null outside a mesh) and its mesh roster (null outside a mesh); each case resolves `machine` there to `local` (this machine), `mesh` (a roster machine: member_id and name), or an error with its code, parts the message must contain and parts it must not. Rules: `local` always means this machine; roster names and member IDs match exactly (no case folding); only machines are targets, never devices; a name two roster machines share is refused, naming their member IDs. `flag`: --machine beside an address is allowed only when both name the same machine.",
   "parse": {
     "accept": [
       { "arg": "mini:ag-9ljmf7hw", "machine": "mini", "id": "ag-9ljmf7hw", "kind": "agent" },
@@ -35,8 +35,7 @@
           { "id": "m-mini", "kind": "computer", "name": "mini" },
           { "id": "m-studio", "kind": "computer", "name": "studio" },
           { "id": "d-phone", "kind": "device", "name": "phone" }
-        ],
-        "ssh": []
+        ]
       },
       "twins": {
         "me": "m-me",
@@ -44,25 +43,24 @@
           { "id": "m-me", "kind": "computer", "name": "laptop" },
           { "id": "m-a", "kind": "computer", "name": "twin" },
           { "id": "m-b", "kind": "computer", "name": "twin" }
-        ],
-        "ssh": []
+        ]
       },
-      "nothing": { "me": null, "roster": null, "ssh": [] }
+      "nothing": { "me": null, "roster": null }
     },
     "cases": [
       { "name": "local is this machine", "places": "in_a_mesh", "machine": "local", "expect": { "target": "local" } },
       { "name": "local is this machine outside a mesh", "places": "nothing", "machine": "local", "expect": { "target": "local" } },
       { "name": "this machine's member ID", "places": "in_a_mesh", "machine": "m-me", "expect": { "target": "local" } },
       { "name": "this machine's roster name", "places": "in_a_mesh", "machine": "laptop", "expect": { "target": "local" } },
-      { "name": "a roster machine by name", "places": "in_a_mesh", "machine": "mini", "expect": { "target": "mesh", "member_id": "m-mini", "name": "mini", "shadows_ssh": false } },
-      { "name": "a roster machine by member ID", "places": "in_a_mesh", "machine": "m-mini", "expect": { "target": "mesh", "member_id": "m-mini", "name": "mini", "shadows_ssh": false } },
+      { "name": "a roster machine by name", "places": "in_a_mesh", "machine": "mini", "expect": { "target": "mesh", "member_id": "m-mini", "name": "mini" } },
+      { "name": "a roster machine by member ID", "places": "in_a_mesh", "machine": "m-mini", "expect": { "target": "mesh", "member_id": "m-mini", "name": "mini" } },
       { "name": "a roster name in another case", "places": "in_a_mesh", "machine": "Mini", "expect": { "error": "UNKNOWN_MACHINE" } },
       { "name": "a device by name is no target", "places": "in_a_mesh", "machine": "phone", "expect": { "error": "UNKNOWN_MACHINE" } },
       { "name": "a device by member ID is no target", "places": "in_a_mesh", "machine": "d-phone", "expect": { "error": "UNKNOWN_MACHINE" } },
       { "name": "an unknown name says where it looked", "places": "in_a_mesh", "machine": "nowhere", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["\"nowhere\"", "laptop, mini, studio", "`local`"], "excludes": ["phone"] } },
       { "name": "an unknown name outside a mesh", "places": "nothing", "machine": "nowhere", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["not in one"] } },
       { "name": "a name two roster machines share", "places": "twins", "machine": "twin", "expect": { "error": "UNKNOWN_MACHINE", "contains": ["m-a, m-b"] } },
-      { "name": "one of the twins by member ID", "places": "twins", "machine": "m-b", "expect": { "target": "mesh", "member_id": "m-b", "name": "twin", "shadows_ssh": false } }
+      { "name": "one of the twins by member ID", "places": "twins", "machine": "m-b", "expect": { "target": "mesh", "member_id": "m-b", "name": "twin" } }
     ]
   },
   "flag": [

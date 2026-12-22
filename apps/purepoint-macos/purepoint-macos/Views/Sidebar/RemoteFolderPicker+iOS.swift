@@ -43,7 +43,7 @@ struct RemoteFolderPicker: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .background(shortcuts)
         .task { chooseInitialMachine() }
-        .onChange(of: appState.sidebarMachines.map(\.state)) { _, _ in chooseInitialMachine() }
+        .onChange(of: appState.machines.map(\.state)) { _, _ in chooseInitialMachine() }
         .onChange(of: machineId) { _, id in
             guard let id else { return }
             openError = nil
@@ -55,22 +55,22 @@ struct RemoteFolderPicker: View {
 
     // MARK: - Machine
 
-    private var machine: MachineState? { appState.sidebarMachines.first { $0.machine.id == machineId } }
+    private var machine: MachineState? { appState.machines.first { $0.machine.id == machineId } }
 
     /// The machine owning the current project, else the first one whose daemon answers.
     private func chooseInitialMachine() {
         if let machine, machine.state.isDaemonRunning { return }
         let activeMachine = appState.activeProjectRoot.flatMap { ProjectKey(id: $0).machineId }
-        let running = appState.sidebarMachines.filter(\.state.isDaemonRunning)
+        let running = appState.machines.filter(\.state.isDaemonRunning)
         let chosen = running.first { $0.machine.id == activeMachine } ?? running.first
         if let chosen { machineId = chosen.machine.id } else if machineId == nil {
-            machineId = appState.sidebarMachines.first?.machine.id
+            machineId = appState.machines.first?.machine.id
         }
     }
 
     private var machineMenu: some View {
         Menu {
-            ForEach(appState.sidebarMachines) { candidate in
+            ForEach(appState.machines) { candidate in
                 Button {
                     machineId = candidate.machine.id
                 } label: {
@@ -99,7 +99,7 @@ struct RemoteFolderPicker: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .fixedSize()
-        .disabled(appState.sidebarMachines.isEmpty)
+        .disabled(appState.machines.isEmpty)
         .accessibilityLabel("Machine")
     }
 
@@ -107,7 +107,6 @@ struct RemoteFolderPicker: View {
     static func statusColor(_ state: MachineConnectionState) -> NSColor {
         switch state {
         case .connected(.running): .systemGreen
-        case .connected(.stopped): .systemOrange
         case .connected(.incompatible): .systemRed
         case .connecting, .waitingForNetwork: .systemYellow
         case .offline: .systemRed
@@ -234,7 +233,7 @@ struct RemoteFolderPicker: View {
     }
 
     private var unavailableMessage: String? {
-        if appState.sidebarMachines.isEmpty {
+        if appState.machines.isEmpty {
             return "No machines. Add a machine with the machine button in the sidebar footer, then open its folders."
         }
         guard let machine else { return nil }

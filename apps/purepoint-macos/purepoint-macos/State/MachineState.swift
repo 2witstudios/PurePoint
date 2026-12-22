@@ -14,9 +14,8 @@ final class MachineState: Identifiable {
     private(set) var connectionLog = MachineConnectionLog()
     private(set) var projects: [ProjectState] = []
     private(set) var homeWorkspace: ProjectState?
-    /// The latest failure of an explicit action (start daemon, project discovery).
+    /// The latest failure to list its projects.
     var actionError: String?
-    private(set) var isStartingDaemon = false
     /// Bumped when the hidden set changes so the sidebar menu re-reads the count.
     private(set) var hiddenCountRevision = 0
     /// Whether the machine has reported its project list at least once. `projects` is empty
@@ -31,22 +30,18 @@ final class MachineState: Identifiable {
     /// nil while it is not running or has not answered. Gates project placement (C5, C7).
     private(set) var daemonProtocol: Int?
     /// What this computer may call on the mesh computer by the signed policy (C43), for greying
-    /// actions; nil while unknown (an SSH machine, not read yet, an older daemon).
+    /// actions; nil while unknown (not read yet, an older daemon).
     private(set) var meshGrants: MeshGrants.Effective?
     @ObservationIgnored private var meshGrantsRevision = 0
     #if os(iOS)
-    /// The host key the last connect refused: one to confirm on first use, or one that
-    /// differs from the pin (IPAD-009). Nil once a connect passes the host-key check.
-    private(set) var hostKeyRefusal: SSHTrustError?
     /// Whether this iPad's grants on the mesh machine include push; nil until it said.
     @ObservationIgnored private(set) var allowsPush: Bool?
     #endif
 
     /// Whether this machine answers for the rows it shows: its daemon is running and has
-    /// reported its list at least once. A machine that is connecting, offline, or whose
-    /// daemon is stopped shows rows that are absent because it cannot answer, not because
-    /// they are gone — so the sidebar must not treat that as the whole tree until the
-    /// forward is back and an inventory has answered.
+    /// reported its list at least once. A machine that is connecting or offline shows rows that
+    /// are absent because it cannot answer, not because they are gone — so the sidebar must not
+    /// treat that as the whole tree until it is back and an inventory has answered.
     var reportsCompleteProjects: Bool {
         state.isDaemonRunning && hasLoadedProjects
     }
@@ -54,7 +49,7 @@ final class MachineState: Identifiable {
     @ObservationIgnored weak var appState: AppState?
     @ObservationIgnored weak var registry: WorkspaceRegistry?
     #if os(iOS)
-    typealias Connection = any MachineLink
+    typealias Connection = MeshMachineConnection
     #else
     typealias Connection = MachineConnection
     #endif
@@ -64,11 +59,11 @@ final class MachineState: Identifiable {
     /// Pushes the daemon's project list on every add or remove; the poll is the fallback.
     @ObservationIgnored private var projectsSubscription: DaemonProjectsSubscription?
     @ObservationIgnored private var hiddenRoots: Set<String>
-    /// Closing the forward after pending layout saves were flushed; a reconnect waits for it.
+    /// Disconnecting after pending layout saves were flushed; a reconnect waits for it.
     @ObservationIgnored private var disconnectTask: Task<Void, Never>?
     @ObservationIgnored private(set) var isUserDisconnecting = false
     @ObservationIgnored private let snapshots: MachineCheckoutSnapshotStore
-    /// Set by Remove Machine: nothing this computer still reports may write its snapshot back.
+    /// Set when it leaves the mesh: nothing it still reports may write its snapshot back.
     @ObservationIgnored private var isForgotten = false
 
     /// How often the project list is re-read while the daemon is up, in case a pushed
@@ -121,87 +116,33 @@ final class MachineState: Identifiable {
         snapshots.save(MachineCheckoutSnapshot(checkouts: checkouts), for: machineId)
     }
 
-    /// Update from a fresh registry read: refresh the name, and when the SSH host changed,
-    /// recreate the connection on the new host. Called by `AppState.reloadMachines()`.
+    /// Update from a fresh roster read: a member's name may have changed.
     func update(from machine: Machine) {
         guard machine.id == self.machine.id else { return }
-        let hostChanged = machine.sshHost != self.machine.sshHost
-        let routeChanged = machine.usesSSHConnection != self.machine.usesSSHConnection
         self.machine = machine
-        if routeChanged && !hostChanged {
-            // Trusted SSH turned on or off: open the forward, or close it (D-H5).
-            if machine.usesSSHConnection {
-                if !Self.isUserDisconnected(machine.id) { connect() }
-            } else {
-                disconnect(keepUnsaved: true)
-                showNotTrusted()
-            }
-            return
-        }
-        guard hostChanged else { return }
-        let wasActive = state != .disconnected
-        // Preserve unsaved projects across the host change — the user didn't initiate this.
-        disconnect(keepUnsaved: true)
-        connectionGeneration += 1
-        connection = Self.makeConnection(for: self, generation: connectionGeneration)
-        if wasActive && !Self.isUserDisconnected(machine.id) { connect() }
     }
 
     @MainActor
     private static func makeConnection(for state: MachineState, generation: Int) -> Connection {
         let owner = WeakMachineState()
-        #if os(iOS)
-        if state.machine.isMesh {
-            owner.value = state
-            return MeshMachineConnection(machine: state.machine) { newState in
-                Task { @MainActor in
-                    guard owner.value?.connectionGeneration == generation else { return }
-                    owner.value?.apply(newState)
-                }
-            }
-        }
-        let connection = MachineConnection(
-            machine: state.machine,
-            onTrust: { refusal in
-                Task { @MainActor in
-                    guard owner.value?.connectionGeneration == generation else { return }
-                    owner.value?.applyHostKeyRefusal(refusal)
-                }
-            },
-            onState: { newState in
-                Task { @MainActor in
-                    guard owner.value?.connectionGeneration == generation else { return }
-                    owner.value?.apply(newState)
-                }
-            })
-        #else
-        let connection = MachineConnection(machine: state.machine) { newState in
+        let connection = Connection(machine: state.machine) { newState in
             Task { @MainActor in
                 // Ignore callbacks from a superseded connection.
                 guard owner.value?.connectionGeneration == generation else { return }
                 owner.value?.apply(newState)
             }
         }
-        #endif
         owner.value = state
         return connection
     }
 
     var statusText: String {
-        #if os(iOS)
-        switch hostKeyRefusal {
-        case .hostKeyChanged?: return "Host key changed"
-        case .hostKeyUnconfirmed?: return "Confirm host key"
-        case nil: break
-        }
-        #endif
-        return switch state {
+        switch state {
         case .disconnected: "Disconnected"
         case .connecting: "Connecting…"
         case .waitingForNetwork: "Waiting for network"
         case .connected(.running):
             projects.isEmpty ? "Connected" : "\(projects.count) project\(projects.count == 1 ? "" : "s")"
-        case .connected(.stopped): "Daemon stopped"
         case .connected(.incompatible(let version)): "Incompatible (protocol \(version))"
         case .offline: state.offlineStatus ?? "Offline"
         }
@@ -210,14 +151,11 @@ final class MachineState: Identifiable {
     // MARK: - Connection
 
     func connect() {
-        // An SSH machine neither trusted nor enrolled has no connection of its own (D-H5); an
-        // enrolled one is its mesh computer's row (R14).
-        guard machine.isMesh || machine.usesSSHConnection else { return showNotTrusted() }
         Self.setUserDisconnected(machine.id, false)
         isUserDisconnecting = false
         isForgotten = false
         #if os(iOS)
-        if machine.isMesh { appState?.deviceMesh.retry() }
+        appState?.deviceMesh.retry()
         #endif
         let connection = self.connection!
         let pending = disconnectTask
@@ -227,21 +165,12 @@ final class MachineState: Identifiable {
         }
     }
 
-    /// Why an SSH machine without trusted SSH is not connected: the row says it in place of
-    /// "Offline", and Settings › Devices offers Enrol and Trusted SSH.
-    private func showNotTrusted() {
-        setState(.offline(
-            "Enrol it in the mesh in Settings › Devices, or turn on Trusted SSH there.",
-            cause: .other, title: "Not in the mesh"))
-    }
-
-    /// Close the SSH forward. The remote daemon and its agents keep running (MACH-004).
-    /// Layout changes still pending are written through the forward first (bounded), so
-    /// closing it cannot cut off the last save. Callers confirm discarding unsaved file tabs
+    /// Stop following the machine. Its daemon and agents keep running (MACH-004).
+    /// Layout changes still pending are written first (bounded). Callers confirm discarding unsaved file tabs
     /// (`unsavedFileNames`) before an explicit disconnect. With `keepUnsaved`, projects with
     /// open edits are retained as unavailable instead of dropped.
     /// Disconnecting stops talking to the computer; it does not forget its work: its checkouts
-    /// stay, greyed ("Disconnected"). Only `forgetting` (Remove Computer) drops them and their
+    /// stay, greyed ("Disconnected"). Only `forgetting` (it left the mesh) drops them and their
     /// snapshot.
     func disconnect(remember: Bool = false, keepUnsaved: Bool = false, forgetting: Bool = false) {
         if remember { Self.setUserDisconnected(machine.id, true) }
@@ -261,15 +190,14 @@ final class MachineState: Identifiable {
         let previous = disconnectTask
         disconnectTask = Task {
             await previous?.value
-            // No more probes or reports, but the forward stays up for the flush.
+            // No more probes or reports during the flush.
             await connection.stopSupervising()
             await Self.flush(savers, timeout: .seconds(2))
-            connection.forward.terminate()
             await connection.disconnect()
         }
     }
 
-    /// Quit: write pending layout saves synchronously (bounded), then close the forward.
+    /// Quit: write pending layout saves synchronously (bounded).
     func disconnectForTermination(deadline: DispatchTime) {
         isUserDisconnecting = true
         saveCheckoutSnapshot()
@@ -277,7 +205,6 @@ final class MachineState: Identifiable {
         for saver in removeAllProjects(keepingUnsaved: false) { saver.flush(until: deadline) }
         setState(.disconnected)
         let connection = self.connection!
-        connection.terminateForQuit()
         Task { await connection.disconnect() }
     }
 
@@ -319,25 +246,10 @@ final class MachineState: Identifiable {
         }
     }
 
-    /// Explicit user action: start the daemon on the machine over ssh (MACH-003).
-    func startDaemon() {
-        // A mesh computer's daemon is never started from here (C41, MACH-003).
-        guard !isStartingDaemon, !machine.isMesh else { return }
-        isStartingDaemon = true
-        actionError = nil
-        let connection = self.connection!
-        Task {
-            let error = await connection.startDaemon()
-            isStartingDaemon = false
-            if let error { actionError = "Could not start the daemon on \(machine.name): \(error)" }
-        }
-    }
-
     #if os(macOS)
     /// A policy apply reached this computer: a mesh computer whose refusal waits for one probes
     /// again (the fixture's `policy_apply` retry).
     func meshPolicyApplied() {
-        guard machine.isMesh else { return }
         let connection = self.connection!
         Task { await connection.policyApplied() }
         refreshMeshGrants()
@@ -346,7 +258,7 @@ final class MachineState: Identifiable {
     /// Ask this computer's daemon what it may call on the mesh computer (C43). Any failure,
     /// an older daemon's PARSE_ERROR included, leaves the grants unknown, so nothing is greyed.
     func refreshMeshGrants() {
-        guard let member = machine.meshMemberId else { return }
+        let member = machine.meshMemberId
         meshGrantsRevision += 1
         let revision = meshGrantsRevision
         Task {
@@ -359,14 +271,12 @@ final class MachineState: Identifiable {
     #else
     /// A policy may have changed what this iPad may do: probe the mesh machine again and ask it.
     func meshPolicyApplied() {
-        guard machine.isMesh else { return }
         networkChanged()
         if state.isDaemonRunning { refreshMeshGrants() }
     }
 
     /// Ask the mesh machine what this iPad may do there. A failure keeps the last answer.
     func refreshMeshGrants() {
-        guard machine.isMesh else { return }
         meshGrantsRevision += 1
         let revision = meshGrantsRevision
         let client = endpoint.makeClient()
@@ -381,11 +291,10 @@ final class MachineState: Identifiable {
     }
     #endif
 
-    /// Why `action` is greyed on this mesh computer (in `project`), nil when it is allowed, the
-    /// grants aren't known, or this is an SSH machine (C43 "Before acting": a hint only).
+    /// Why `action` is greyed on this mesh computer (in `project`), nil when it is allowed or the
+    /// grants aren't known (C43 "Before acting": a hint only).
     func meshGate(_ action: MeshGrants.Action, project: ProjectState?) -> MeshGrants.Refusal? {
-        guard machine.isMesh else { return nil }
-        return MeshGrants.gate(meshGrants, action, computerName: machine.name, project: project?.identity?.projectId)
+        MeshGrants.gate(meshGrants, action, computerName: machine.name, project: project?.identity?.projectId)
     }
 
     /// Test seam: the grants as the daemon would report them.
@@ -394,64 +303,6 @@ final class MachineState: Identifiable {
         meshGrantsRevision += 1
         meshGrants = grants
     }
-
-    #if os(iOS)
-    // MARK: - Host key (IPAD-009)
-
-    private func applyHostKeyRefusal(_ refusal: SSHTrustError?) {
-        hostKeyRefusal = refusal
-        #if DEBUG
-        if case .hostKeyUnconfirmed? = refusal, DebugLaunchArguments.current.trustHostKey {
-            confirmHostKey()
-        }
-        #endif
-    }
-
-    /// The user confirmed the host key the machine presented on first use: pin it and connect.
-    func confirmHostKey() {
-        guard case .hostKeyUnconfirmed(let key)? = hostKeyRefusal else { return }
-        do {
-            try HostKeyPinStore.shared.pin(key, machineId: machine.id)
-        } catch {
-            actionError = "Could not trust the host key of \(machine.name): \(error.localizedDescription)"
-            return
-        }
-        hostKeyRefusal = nil
-        reconnectNow()
-    }
-
-    /// Reset Host Key: forget the pin so the next connection asks for confirmation again. Only
-    /// a deliberate user action calls this; a changed key never clears its pin by itself.
-    func resetHostKey() {
-        do {
-            try HostKeyPinStore.shared.reset(machineId: machine.id)
-        } catch {
-            actionError = "Could not reset the host key of \(machine.name): \(error.localizedDescription)"
-            return
-        }
-        hostKeyRefusal = nil
-        reconnectNow()
-    }
-
-    /// Connect again at once (a trusted or reset host key, an imported identity).
-    func reconnectNow() {
-        Self.setUserDisconnected(machine.id, false)
-        isUserDisconnecting = false
-        let connection = self.connection!
-        let pending = disconnectTask
-        Task {
-            await pending?.value
-            await connection.reconnectNow()
-        }
-    }
-
-    /// Back from the background: as after a network change (MACH-016), forget the backoff and
-    /// check the SSH connection still answers, replacing it if not, or connect again now if it
-    /// is down (`MachineConnection.nudge`).
-    func checkAfterForeground() {
-        networkChanged()
-    }
-    #endif
 
     /// A wake from sleep, a network path change or the app becoming active (MACH-016): the
     /// connection skips its backoff and reconnects, or probes its link now.
@@ -465,15 +316,15 @@ final class MachineState: Identifiable {
     /// machine's streams wait on (`MachineConnectivity`) in step with `state`.
     private func setState(_ newState: MachineConnectionState) {
         // Each time a mesh computer comes up, read what this computer may do there.
-        if machine.isMesh, newState.isDaemonRunning, !state.isDaemonRunning { refreshMeshGrants() }
+        if newState.isDaemonRunning, !state.isDaemonRunning { refreshMeshGrants() }
         state = newState
         MachineConnectivity.shared.setConnected(newState.isDaemonRunning, machineId: machineId)
         let now = Date()
         switch newState {
-        case .offline(let detail, let cause, _):
-            connectionLog.recordFailure(cause: cause, message: detail, at: now)
+        case .offline(let detail, let title):
+            connectionLog.recordFailure(title: title ?? "Offline", message: detail, at: now)
         case .waitingForNetwork:
-            connectionLog.recordFailure(cause: .network, message: "No usable network path", at: now)
+            connectionLog.recordFailure(title: "Network", message: "No usable network path", at: now)
         case .connected:
             connectionLog.recordRecovery(at: now)
         case .disconnected:
@@ -488,9 +339,6 @@ final class MachineState: Identifiable {
         if isUserDisconnecting, newState != .disconnected { return }
         let wasRunning = state.isDaemonRunning
         setState(newState)
-        #if os(iOS)
-        if newState.isDaemonRunning != wasRunning { appState?.followMeshDaemon() }
-        #endif
         if newState.isDaemonRunning {
             if !wasRunning {
                 startRefreshing()
@@ -500,10 +348,9 @@ final class MachineState: Identifiable {
             }
         } else {
             stopRefreshing()
-            // An incompatible daemon gets no further requests; a stopped one (after several
-            // failed probes) has nothing to stream; a disconnected computer is not asked. Its
-            // checkouts stay, greyed with the reason, until it answers again (MESH-TREE.1: never
-            // hidden). While only the SSH link is down (connecting/offline) they stay as they are.
+            // An incompatible daemon gets no further requests and a disconnected computer is not
+            // asked. Its checkouts stay, greyed with the reason, until it answers again
+            // (MESH-TREE.1: never hidden). While it is connecting or offline they stay as they are.
             if case .connected = newState { retainAllProjects() }
             if newState == .disconnected { retainAllProjects() }
         }
@@ -587,21 +434,10 @@ final class MachineState: Identifiable {
         // Raw: the typed reply drops `machine_id`.
         let line = try? await endpoint.makeClient().sendRaw(.health)
         guard state.isDaemonRunning, revision == daemonRunRevision else { return }
-        if let line, case .health(let version, let machineId) = MeshReply.decode(line) {
+        if let line, case .health(let version, _) = MeshReply.decode(line) {
             daemonProtocol = version
-            recordMember(machineId)
         } else {
             daemonProtocol = nil
-        }
-    }
-
-    /// A trusted machine's daemon says which mesh member it is: the registry records it, the one
-    /// place R14 merges by, as an enrolment does. The watcher then reloads the machines.
-    private func recordMember(_ memberID: String?) {
-        guard let memberID, !machine.isMesh, machine.enrolledMemberId != memberID else { return }
-        let id = machine.id
-        try? MachineRegistryStore.update { machines in
-            MachineRegistryStore.setEnrolledMember(memberID, for: id, in: &machines)
         }
     }
 
@@ -748,21 +584,21 @@ final class MachineState: Identifiable {
         project.reportsLiveInventory = { [weak self, weak project] in
             guard let self, let project, !project.isUnavailable, !self.showsSnapshot else { return false }
             return Self.reportsLiveInventory(
-                online: self.state.isDaemonRunning, loaded: self.hasLoadedProjects, overSSH: self.machine.usesSSHConnection,
-                entry: self.machine.meshMemberId.flatMap { self.appState?.meshEntries[$0] })
+                online: self.state.isDaemonRunning, loaded: self.hasLoadedProjects,
+                entry: self.appState?.meshEntries[self.machine.meshMemberId])
         }
         return project
     }
 
     /// Whether a worktree missing from this machine's status is known to be gone: it is online,
-    /// its projects are loaded, and it is reached directly (trusted SSH, or the mesh's direct
+    /// its projects are loaded, and it is reached directly (the mesh's direct
     /// route). Through the hub, or by a route not known yet, nothing is. The iPad never knows: the
     /// mesh's entries are another machine's routes, not its own.
     nonisolated static func reportsLiveInventory(
-        online: Bool, loaded: Bool, overSSH: Bool, entry: MeshDeviceCatalog.Entry?
+        online: Bool, loaded: Bool, entry: MeshDeviceCatalog.Entry?
     ) -> Bool {
         #if os(macOS)
-        online && loaded && (overSSH || (entry?.state == "ok" && entry?.route == MeshDeviceCatalog.Route.direct.rawValue))
+        online && loaded && entry?.state == "ok" && entry?.route == MeshDeviceCatalog.Route.direct.rawValue
         #else
         false
         #endif
@@ -800,7 +636,7 @@ final class MachineState: Identifiable {
     }
 
     /// Drop every project, returning the savers whose queued layout writes should be flushed
-    /// before the forward closes. With `keepingUnsaved`, a project holding unsaved file tabs
+    /// before it disconnects. With `keepingUnsaved`, a project holding unsaved file tabs
     /// stays (unwatched, shown as unavailable) so its edits are not lost.
     @discardableResult
     func removeAllProjects(keepingUnsaved: Bool) -> [RemoteLayoutSaver] {

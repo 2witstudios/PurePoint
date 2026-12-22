@@ -3,11 +3,9 @@ import UIKit
 import UserNotifications
 
 /// Remote push on iPad (PUSH-4.1). The app trades its APNs token for a relay ticket, then
-/// registers the ticket and its preview key with every machine whose daemon speaks protocol
-/// 22, so the daemon can push agent questions while the app is closed: a mesh machine whose
-/// grants include push as this iPad's one mesh ID (V3.1), an SSH one as this install's own. A
-/// machine reached both ways is registered through the mesh only. Push is off until the
-/// build names a relay (`PPPushRelayURL` in Info.plist); the person's choices live in
+/// registers the ticket and its preview key, as this iPad's one mesh ID (V3.1), with every machine
+/// whose daemon speaks protocol 22 and whose grants include push, so the daemon can push agent
+/// questions while the app is closed. Push is off until the build names a relay (`PPPushRelayURL` in Info.plist); the person's choices live in
 /// `PushSettings`.
 @MainActor final class PushRegistrar {
     static let shared = PushRegistrar()
@@ -30,7 +28,7 @@ import UserNotifications
     private var working: Set<UUID> = []
     /// Machines that changed while they were being told.
     private var again: Set<UUID> = []
-    /// Mesh machines told since they last came up, or since a setting changed.
+    /// Machines told since they last came up, or since a setting changed.
     private var told: Set<UUID> = []
     /// Seconds a machine has to answer.
     private let replyLimit: Double
@@ -73,22 +71,15 @@ import UserNotifications
         syncRunningMachines()
     }
 
-    /// A machine's daemon is up (or back): register with it, or withdraw if push is off. A mesh
-    /// machine is told once it has said this iPad's grants there (`grantsRead`).
+    /// A machine's daemon is up (or back): register with it, or withdraw if push is off. It
+    /// is told once it has said this iPad's grants there (`grantsRead`).
     func machineRunning(_ machine: MachineState) {
         told.remove(machine.id)
-        // Reached through the mesh: it only has its SSH registration to forget.
-        if isMerged(machine) { appState?.settleMergedMachines(); return }
-        guard !machine.machine.isMesh || machine.allowsPush != nil else { return }
+        guard machine.allowsPush != nil else { return }
         Task { await sync(machine) }
     }
 
-    /// Whether it's an SSH machine reached through the mesh instead (R14).
-    private func isMerged(_ machine: MachineState) -> Bool {
-        appState?.mergedSSHMachinesByMember.values.contains { $0 === machine } ?? false
-    }
-
-    /// A mesh machine said what this iPad may do there: tell it if it hasn't been, or withdraw.
+    /// A machine said what this iPad may do there: tell it if it hasn't been, or withdraw.
     func grantsRead(_ machine: MachineState) {
         guard machine.allowsPush == true else {
             // Without the grant the machine drops the registration itself (C2.3).
@@ -98,22 +89,6 @@ import UserNotifications
         }
         guard !told.contains(machine.id) else { return }
         Task { await sync(machine) }
-    }
-
-    /// An SSH machine is reached through the mesh from now on: it forgets its SSH registration.
-    /// False while it still has it: it isn't up, didn't take the request, or is just being told
-    /// (`sync` settles it after).
-    func withdraw(_ machine: MachineState) async -> Bool {
-        guard !working.contains(machine.id) else { return false }
-        guard registeredMachines.contains(machine.id) else { return true }
-        guard machine.state.isDaemonRunning else { return false }
-        let client = machine.endpoint.makeClient()
-        let request = DaemonRequest.pushUnregister(deviceId: PushSettings.deviceID(defaults))
-        switch try? await ReplyDeadline.within(replyLimit, { try await client.send(request) }) {
-        case .error?, nil: return false
-        default: setRegistered(machine.id, false)
-        }
-        return true
     }
 
     /// Whether a daemon pushes this machine's events, so a local alert would be a duplicate.
@@ -130,13 +105,9 @@ import UserNotifications
         return ProjectKey(id: project).machineId == machine.id
     }
 
-    /// The machine a push is from, by the tag it was registered with: a mesh machine's member ID,
-    /// or an SSH machine's ID here.
+    /// The machine a push is from, by the tag it was registered with: its member ID.
     private func machine(tagged tag: String, in appState: AppState) -> MachineState? {
-        if let mesh = appState.machines.first(where: { $0.machine.meshMemberId == tag }) { return mesh }
-        guard let id = UUID(uuidString: tag), let ssh = appState.machines.first(where: { $0.id == id }) else { return nil }
-        // One sent before the machine was reached through the mesh.
-        return appState.machines.first { $0.machine.isMesh && $0.machine.meshMemberId == ssh.machine.enrolledMemberId } ?? ssh
+        appState.machines.first { $0.machine.meshMemberId == tag }
     }
 
     /// A tapped push: show its agent, connecting the machine first when it is not.
@@ -148,23 +119,21 @@ import UserNotifications
         guard let machine = machine(tagged: route.hostTag, in: appState) else { return }
         if !machine.isConnectedOrConnecting { machine.connect() }
         // It just pushed, so it's on: when the open session can't reach it, go to it directly.
-        if let member = machine.machine.meshMemberId {
-            let unreached = if case .offline = machine.state { true } else { false }
-            if unreached || !appState.deviceMesh.connection.isOpen { appState.deviceMesh.reach(member) }
-        }
+        let unreached = if case .offline = machine.state { true } else { false }
+        if unreached || !appState.deviceMesh.connection.isOpen { appState.deviceMesh.reach(route.hostTag) }
         appState.showSettings = false
         appState.selectWhenReady(agentId: route.agentID, machineId: machine.id)
     }
 
     private func syncRunningMachines() {
-        for machine in appState?.sidebarMachines ?? [] where machine.state.isDaemonRunning {
+        for machine in appState?.machines ?? [] where machine.state.isDaemonRunning {
             machineRunning(machine)
         }
     }
 
     private func sync(_ machine: MachineState) async {
         let id = machine.id
-        guard let config, !isMerged(machine) else { return }
+        guard let config else { return }
         guard !working.contains(id) else {
             again.insert(id)
             return
@@ -172,20 +141,10 @@ import UserNotifications
         working.insert(id)
         defer {
             working.remove(id)
-            let changed = again.remove(id) != nil
-            if isMerged(machine) {
-                appState?.settleMergedMachines()
-            } else if changed {
-                Task { await sync(machine) }
-            }
+            if again.remove(id) != nil { Task { await sync(machine) } }
         }
-        let deviceID: String
-        if machine.machine.isMesh {
-            guard machine.allowsPush == true, let member = appState?.deviceMesh.membership.membership?.memberID else { return }
-            deviceID = PushDeviceRegistration.deviceID(member: member)
-        } else {
-            deviceID = PushSettings.deviceID(defaults)
-        }
+        guard machine.allowsPush == true, let member = appState?.deviceMesh.membership.membership?.memberID else { return }
+        let deviceID = PushDeviceRegistration.deviceID(member: member)
         let settings = PushSettings.load(defaults)
         let client = machine.endpoint.makeClient()
         func ask(_ request: DaemonRequest) async -> Bool {
@@ -210,17 +169,10 @@ import UserNotifications
         let device = PushDeviceRegistration(
             deviceID: deviceID, label: UIDevice.current.name,
             relay: config.relayString, ticket: ticket, previewKey: key,
-            hostTag: machine.machine.meshMemberId ?? id.uuidString, kinds: settings.kinds, previews: settings.previews)
+            hostTag: machine.machine.meshMemberId, kinds: settings.kinds, previews: settings.previews)
         guard await ask(.pushRegister(device: device)) else { return }
         told.insert(id)
         setRegistered(id, true)
-        // The machine dropped this install's SSH registration for it: they share a ticket (V3.1).
-        if let member = machine.machine.meshMemberId, let ssh = appState?.mergedSSHMachinesByMember[member],
-            registeredMachines.contains(ssh.id)
-        {
-            setRegistered(ssh.id, false)
-            appState?.settleMergedMachines()
-        }
     }
 
     /// The relay ticket for this token: the saved one while the token is unchanged.

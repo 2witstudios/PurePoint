@@ -73,26 +73,19 @@ struct ProjectSettingsTests {
     }
 
     @Test func givenALocationShouldStoreWhatEveryClientOfTheMeshReads() {
-        let desk = UUID()
-        let ssh = UUID()
-        let member = { (id: UUID) in id == desk ? "m-desk" : nil }
-        let machines: [(id: UUID, memberId: String?)] = [(desk, "m-desk"), (ssh, nil)]
+        let desk = MeshMachines.uuid(memberId: "m-desk")
+        let machines = [(id: desk, memberId: "m-desk")]
 
-        // In a mesh, this computer is its member ID, and another client reads that as its desk.
-        let here = ProjectSettings.storedLocation(.local(name: "laptop"), thisMember: "m-laptop", memberId: member)
+        // In a mesh, this machine is its member ID, and another client reads that as its desk.
+        let here = ProjectSettings.storedLocation(memberId: nil, thisMember: "m-laptop")
         #expect(here == "m-laptop")
         #expect(ProjectSettings.pickerLocation(here, thisMember: "m-laptop", machines: machines) == "local")
+        #expect(ProjectSettings.storedLocation(memberId: "m-desk", thisMember: "m-laptop") == "m-desk")
         #expect(ProjectSettings.pickerLocation("m-desk", thisMember: "m-laptop", machines: machines) == desk.uuidString)
-        let onDesk = ProjectSettings.storedLocation(
-            CheckoutLocation(machineId: desk, name: "desk"), thisMember: "m-laptop", memberId: member)
-        #expect(onDesk == "m-desk")
 
-        // Outside a mesh, `local`; an SSH computer is its machine ID, known only to this client.
-        #expect(ProjectSettings.storedLocation(.local(name: "laptop"), thisMember: nil, memberId: member) == "local")
-        let onSSH = ProjectSettings.storedLocation(
-            CheckoutLocation(machineId: ssh, name: "box"), thisMember: nil, memberId: member)
-        #expect(onSSH == ssh.uuidString)
-        #expect(ProjectSettings.pickerLocation(onSSH, thisMember: nil, machines: machines) == ssh.uuidString)
+        // Outside a mesh, `local`.
+        #expect(ProjectSettings.storedLocation(memberId: nil, thisMember: nil) == "local")
+        #expect(ProjectSettings.pickerLocation("local", thisMember: nil, machines: machines) == "local")
         #expect(ProjectSettings.pickerLocation("m-gone", thisMember: nil, machines: machines) == nil)
         #expect(ProjectSettings.pickerLocation(nil, thisMember: nil, machines: machines) == nil)
     }
@@ -125,19 +118,6 @@ struct ProjectSettingsTests {
         #expect(app.projectSettings.order == ["p-a"])
         try await until { app.projectSettings.order == ["p-b", "p-a"] }
         #expect(app.toast != nil)
-    }
-
-    @Test func givenComputersTheIPadShouldSendAndFollowThroughTheFirstRunningMeshMember() {
-        let ssh = UUID()
-        let stopped = UUID()
-        let desk = UUID()
-        let laptop = UUID()
-        // An SSH computer that is no mesh member does not reach the hub; a stopped daemon answers nothing.
-        let machines: [(id: UUID, running: Bool, memberId: String?)] = [
-            (ssh, true, nil), (stopped, false, "m-stopped"), (desk, true, "m-desk"), (laptop, true, "m-laptop"),
-        ]
-        #expect(AppState.meshDaemonMachine(machines) == desk)
-        #expect(AppState.meshDaemonMachine([(ssh, true, nil), (stopped, false, "m-stopped")]) == nil)
     }
 
     private func until(_ done: () -> Bool) async throws {

@@ -82,8 +82,6 @@ struct PushPayloadTests {
         defaults.set(false, forKey: PushSettings.questionKey)
         defaults.set(false, forKey: PushSettings.permissionKey)
         #expect(!PushSettings.load(defaults).wantsPush)
-        let id = PushSettings.deviceID(defaults)
-        #expect(PushSettings.deviceID(defaults) == id)
     }
 
     @Test func givenInfoPlistShouldTakeOnlyASafeRelay() {

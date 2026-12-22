@@ -78,7 +78,7 @@ final class WorkspaceRegistry {
     /// Remote projects persist through their machine's daemon rather than the local disk.
     @ObservationIgnored private var remoteSavers: [String: ([Workspace], String?) -> Void] = [:]
     /// Modification time of each loaded local project's layout document as this app last read
-    /// or wrote it (nil: there was none). A Mac reaching this one over SSH writes the same
+    /// or wrote it (nil: there was none). A Mac reaching this one over the mesh writes the same
     /// file, so a different time on disk is a change to adopt, never to overwrite.
     @ObservationIgnored private var localLayoutStamps: [String: Int64?] = [:]
     /// Each project's layout document as this app last read or wrote it, in its decoded form:
@@ -204,7 +204,7 @@ final class WorkspaceRegistry {
     }
 
     /// Adopt a local project's layout document if something other than this app wrote it
-    /// since this app last read or wrote it — a Mac that opened the project over SSH. Cheap
+    /// since this app last read or wrote it — a Mac that opened the project over the mesh. Cheap
     /// when nothing changed: one `stat`. Returns whether it adopted one.
     @discardableResult
     func adoptLocalLayoutIfChanged(projectRoot: String) -> Bool {
@@ -326,7 +326,7 @@ final class WorkspaceRegistry {
         // writing load waits until the daemon confirms the project.
         if provisionalProjects.contains(projectRoot), !loadedProjects.contains(projectRoot) { return }
         do { _ = try loadProjectIfNeeded(projectRoot) } catch { return }
-        // A Mac working on this project over SSH may have just written the tab this new agent
+        // A Mac working on this project over the mesh may have just written the tab this new agent
         // was spawned for; take its layout first so the agent lands there.
         let adopted = adoptLocalLayoutIfChanged(projectRoot: projectRoot)
         // This manifest is current: an agent a document names that it lacks has exited.

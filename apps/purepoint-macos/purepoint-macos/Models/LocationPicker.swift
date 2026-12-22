@@ -150,7 +150,7 @@ enum WorktreeLocationPicker {
     /// disabled with that reason, as is one whose policy doesn't grant `spawn` (`forSpawn`); a
     /// TCC-protected checkout keeps its option with a warning. `reportKey` maps an option's `id`
     /// to its report key (`local`, or the computer's member ID); a computer with none, or one the
-    /// report doesn't name (an SSH computer), is left as it was.
+    /// report doesn't name, is left as it was.
     static func applying(
         _ report: ProjectLocationsReport, to options: [SpawnLocation], forSpawn: Bool,
         reportKey: (String) -> String?

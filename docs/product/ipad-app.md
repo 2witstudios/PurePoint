@@ -1,17 +1,17 @@
 # iPad App
 
-**Maturity: SPECIFIED** | ID Prefix: IPAD | Dependencies: `product/desktop-app.md`, `product/machines.md`, `architecture/desktop-app-integration.md`, `architecture/ipc-api.md`, `research/ipad-ssh-transport.md`
+**Maturity: SPECIFIED** | ID Prefix: IPAD | Dependencies: `product/desktop-app.md`, `product/machines.md`, `architecture/desktop-app-integration.md`, `architecture/ipc-api.md`
 
 ## Purpose
 
-The iPad app is the macOS app minus the local machine. It is the desktop app as if the desktop app could only reach remote machines over SSH. It has literal parity with the Mac app, UI shell included:
+The iPad app is the macOS app minus the local machine. It is the desktop app as if the desktop app could only reach other machines. It has literal parity with the Mac app, UI shell included:
 
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and the menu bar;
 - Settings, with the Agents hub and Triggers.
 
-Every project lives on a machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). The iPad reaches it through its mesh (IPAD-018), or over SSH. In a mesh it needs no SSH machine at all. When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
+Every project lives on a machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). The iPad reaches it through its mesh (IPAD-018). When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
 
 This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app is a drawer-based agent viewer.
 
@@ -19,40 +19,22 @@ This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app is a
 
 ```
 iPad app (target purepoint-ipad, same source groups as purepoint-macos)
-  Device identity     Ed25519 key in the Keychain → OpenSSH public key to copy
-  Host-key pins       one pinned host key per machine (TOFU, mismatch refuses)
-  Machine registry    machines.json schema in the app container (not synced)
-  Machine (SSH)       one primary SSH connection per machine (+ overflow connections, IPAD-005)
-    └─ exec channel per daemon connection: `pu daemon proxy` ⇄ remote ~/.pu/daemon.sock
-  DaemonTransport     SSHExecTransport (iPad) | UnixSocketTransport (Mac)
+  Membership          this iPad's place in one mesh, joined with an invite; its keys stay on the device
   Mesh (IPAD-018)     one pu-device/2 session to any machine of the mesh; the others through it
+  DaemonTransport     MeshMachineTransport (iPad) | UnixSocketTransport (Mac)
   Projects            always machine-backed: (machineId, projectRoot), DaemonProjectHost
 ```
 
-- **Machine** has the same meaning as in `machines.md`: a user-chosen name plus an SSH destination. On iPad the destination is always `user@host[:port]`, because iOS has no `~/.ssh/config`, ssh agent or system `ssh`.
-- **Daemon connection** means one newline-JSON stream to the machine's daemon. On the Mac it is a Unix socket, either local or `ssh -L` forwarded. On iPad it is one SSH exec channel running `pu daemon proxy`, which copies bytes between its stdio and `~/.pu/daemon.sock` on the machine. The daemon protocol is unchanged (MACH-002).
+- **Machine** has the same meaning as in `machines.md`: a member of the mesh, by its member ID and its roster name.
+- **Daemon connection** means one newline-JSON stream to the machine's daemon. On the Mac it is a Unix socket. On iPad it is one channel of the mesh session. The daemon protocol is unchanged (MACH-002).
 - **Seam, not fork.** The Mac app already models remote machines end to end: `ProjectKey.machineId`, `DaemonEndpoint.machine(id)`, `DaemonProjectHost`, `MachineState`, `RemoteLayoutSaver`, and the `usesRemoteHost` flags in the terminal and preview. The iPad keeps all of that and swaps only what cannot exist on iOS: the daemon transport, the AppKit view classes, and local-machine services.
 
 ## Research Notes
 
-**Researched: 2026-10-20.** The full spike is in `docs/research/ipad-ssh-transport.md` (IPAD-1.1). Key findings:
-
-- Citadel 0.12.1 (`SSHClient.withExec`) streams exec stdin and stdout incrementally and is 8-bit clean. It also runs concurrent exec channels on one `SSHClient`. No raw NIOSSH fallback is needed.
-- SwiftNIO SSH, both the fork Citadel pins and upstream, and Citadel itself cannot open `direct-streamlocal@openssh.com` channels. `SSHChannelType` is a closed enum of `session`, `direct-tcpip` and `forwarded-tcpip`. A Unix-socket forward like the Mac's `ssh -L` is therefore not available, and an exec relay is required.
-- OpenSSH refuses the 11th concurrent session channel on one connection (`MaxSessions`, default 10). One SSH connection per machine therefore cannot carry every daemon connection of a busy workspace.
-- `withExec` masks the remote exit status: its trailing close throws `ChannelError.alreadyClosed`. Exit codes have to be captured inside `perform`.
-- `withExec` has no stdin half-close: closing the channel is end-of-stream.
-- The exec string runs through the remote login shell with a minimal `PATH`.
-
-Mac-side facts this spec builds on:
+What this spec builds on:
 
 - Remote machines (APP-016, `machines.md`) already have full project parity through `DaemonProjectHost`, for files and git over daemon RPC (protocol ≥ 9).
 - Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach its machines over a `pu-device/2` session, under the device's mesh grants.
-
-Alternatives considered:
-
-- **A dedicated iPad agent or mTLS protocol** (as in the LAN mesh plan). Rejected for the same reason as in `machines.md`: SSH already supplies identity, encryption and reachability.
-- **Syncing the Mac's machine registry.** Rejected (DEC-8). The iPad cannot use the Mac's ssh config aliases or keys, so a synced entry would not connect anyway.
 
 ## Decisions
 
@@ -62,25 +44,15 @@ Alternatives considered:
 
 ! [IPAD-003] AppKit shims for value types, twins for views — on iOS one shim file aliases `NSColor`, `NSFont` and `NSImage` and provides `Color(nsColor:)` (DEC-5). This replaces rewriting about 42 call sites. Only AppKit view classes get real UIKit twins.
 
-! [IPAD-004] Exec-relay transport — daemon traffic goes through a `DaemonTransport` protocol (`openStream() → DaemonByteStream`). `UnixSocketTransport` keeps the Mac unchanged. `SSHExecTransport` opens one Citadel exec channel running `pu daemon proxy` per daemon connection (DEC-2, DEC-3) — `direct-streamlocal` is unavailable in SwiftNIO SSH (research note), and an exec relay works through any sshd that permits commands.
-
-! [IPAD-005] One primary SSH connection per machine, overflow on refusal. Every daemon channel opens on the machine's primary SSH connection. When the server refuses a session channel (`channelSetupRejected`, which is OpenSSH `MaxSessions`), the transport opens one additional SSH connection to the same machine, with the same identity and pinned host key, and retries there. Further refusals add further connections. An overflow connection closes once it carries no channels. Rationale: one connection is the plan's design, and it is the cheapest path. The 10-channel default cap is a server limit the app cannot change, and the Mac's attach, grid, status and fs streams can exceed it.
-
-! [IPAD-006] Relay never starts a daemon — `pu daemon proxy` exits non-zero when no daemon answers (MACH-003); the iPad shows the machine as daemon-stopped and offers an explicit Start daemon action that runs `pu health` over SSH, the Mac's start command.
-
-! [IPAD-007] Owner authority — an SSH session runs as the owner's account, so the iPad has the same full daemon authority as a Mac remote machine (DEC-4); the MESH grant model does not apply because this is the owner's own client, not a peer daemon.
-
-! [IPAD-008] Device SSH key in the Keychain. Each install generates an Ed25519 identity. The private key is stored as a generic-password Keychain item with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, and is never synchronizable or exported. The app shows the OpenSSH public key for copying, and the user can import an OpenSSH Ed25519 private key that replaces the generated one. Rationale: iOS has no ssh agent or `~/.ssh`, so unlike MACH-001 the app must hold a key. Keeping it device-only means a backup or iCloud Keychain sync never carries it off the device.
-
-! [IPAD-009] TOFU host-key pinning per machine — the first connection shows the host key's type and SHA256 fingerprint and requires explicit confirmation before authentication proceeds; the confirmed key is pinned for that machine. A different key refuses the connection and never auto-accepts; only a deliberate Reset Host Key action clears the pin, after which the next connection asks again. Rationale: there is no `known_hosts` on iOS, and silent acceptance would let a network attacker take the owner's full daemon authority.
-
-! [IPAD-010] Container registry, not synced — the iPad keeps its own registry with the `machines.json` schema in its app container, without flock or `~/.ssh/config` (DEC-8). The schema stays one format across platforms, and it is not synced, because a Mac entry's ssh alias and key would not work from the iPad.
+! [IPAD-004] One transport seam. Daemon traffic goes through a `DaemonTransport` protocol (`openStream() → DaemonByteStream`). `UnixSocketTransport` serves the Mac, `MeshMachineTransport` the iPad, so nothing above it knows which it is on.
 
 ! [IPAD-012] Machine-scoped daemon views. Agents Hub, Triggers and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine in its header, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this machine".
 
 ! [IPAD-014] Local notifications while running, pushes otherwise — agent-signal notifications and the app badge are posted with `UNUserNotificationCenter` while the app is running or suspended (DEC-10). Machines whose daemons push to this iPad ([push notifications](push-notifications.md)) reach it while the app is closed or the device is locked, and the iPad skips local alerts for those machines so nothing arrives twice (REQ-PUSH-015).
 
-! [IPAD-018] The mesh is a source of machines, like the SSH registry. While the app is in use the iPad keeps one `pu-device/2` session open (`TabletMesh`), to the machine it used last, and moves on to the next when that one can't be reached. Every other machine is called through it. Each of the mesh's machines is a sidebar machine with its projects, terminals, files and chats (`MeshMachineConnection`, `MeshMachineTransport`), under the grants this iPad has there. A machine that is also in the SSH registry is reached through the mesh only. Rationale: the Mac already shows mesh machines this way (C41), so the views need nothing new.
+! [IPAD-018] The mesh is the only source of machines. While the app is in use the iPad keeps one `pu-device/2` session open (`TabletMesh`), to the machine it used last, and moves on to the next when that one can't be reached. Every other machine is called through it. Each of the mesh's machines is a sidebar machine with its projects, terminals, files and chats (`MeshMachineConnection`, `MeshMachineTransport`), under the grants this iPad has there. Rationale: the Mac already shows mesh machines this way (C41), so the views need nothing new.
+
+IPAD-005 to IPAD-010 specified machines reached over SSH. They are retired and their numbers are not reused.
 
 ! [IPAD-015] Legacy chat guarded — `SessionListState` and `StreamAccumulator` are unused in the Mac app and are guarded `#if os(macOS)`, not ported (DEC-9). `ChatState`, `ChatAreaView`, `ChatInputView` and the views only they reached were deleted in CHAT-3.1, and `ConversationSidebarView` with Point Guard; the iPad shows chat agents in the shared `apps/shared/AgentChat` views.
 
@@ -93,7 +65,7 @@ Alternatives considered:
 ### Scope and shell
 
 - REQ-IPAD-001: Given the iPad app, should present the Mac app's shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers and Settings, all driven by the same state types as the Mac.
-- REQ-IPAD-002: Given the iPad app, should offer no local machine. Every project is machine-backed on `DaemonProjectHost`; the sidebar (APP-020) lists each registered machine by name, with its running root sessions, above the projects; a worktree or session on another machine ends in that machine's icon, in its color (no Local, D-H12). Each registered machine's connection controls are on its page in Settings › Machines & devices.
+- REQ-IPAD-002: Given the iPad app, should offer no local machine. Every project is machine-backed on `DaemonProjectHost`; the sidebar (APP-020) lists each machine by name, with its running root sessions, above the projects; a worktree or session on another machine ends in that machine's icon, in its color (no Local, D-H12). Each machine's connection controls are on its page in Settings › Machines & devices.
 - REQ-IPAD-003: Given a hardware keyboard, should deliver the Mac key bindings from `KeyBindingState` as `UIKeyCommand`s posting the same `.hotkeyAction` notifications. The app's `.commands` menus should appear in the iPadOS menu bar.
 - REQ-IPAD-004: Given an agent pane, should run an interactive terminal fed by `DaemonAttachSession`, with Ctrl, Alt, Esc and arrow keys, resize claims, scrollback scrolling, selection copied to `UIPasteboard`, and links opened with `UIApplication.open`. It should keep the Mac's remote-terminal rules from `machines.md`.
 - REQ-IPAD-041: Given an agent pane, should send photos and files to the agent's machine and type their paths into its prompt, without submitting, as a Mac drop onto a remote agent does. The pane's paperclip button offers Photos (up to 10) and Files. A pasted image (an image and no text on the clipboard) and items dragged in from other apps go the same way. Photos and dropped images are sent as JPEG with the long edge at most 2048 px; files go as they are, up to the daemon's 64 MiB limit. Uploads use daemon `attach_file` (`machines.md`). A failed upload shows an alert and types nothing.
@@ -108,38 +80,15 @@ Alternatives considered:
 
 ### Mesh machines
 
-- REQ-IPAD-043: Given a membership, should show every machine of the mesh in the sidebar, reached over one session, and follow machines that join, leave or are renamed. An SSH machine that is in the mesh shows as its mesh machine only; while it still holds unsaved edits its own row stays, disconnected, with the projects they are in.
+- REQ-IPAD-043: Given a membership, should show every machine of the mesh in the sidebar, reached over one session, and follow machines that join, leave or are renamed.
 - REQ-IPAD-044: Given a machine that can't take the session, should try each other machine at once, then go round again with the usual delays. Given that this iPad was removed or its certificate expired, should say so and try no other.
 - REQ-IPAD-045: Given the app suspended, should end the session, and reopen it in the foreground.
 
-### Exec-relay transport
-
-- REQ-IPAD-012: Given a daemon connection to a machine, should open one SSH exec channel running the relay command (Interfaces) on that machine's SSH connection, and frame newline JSON over it exactly as over a Unix socket.
-- REQ-IPAD-013: Given concurrent daemon connections to one machine, should multiplex them as channels on the machine's primary SSH connection.
-- REQ-IPAD-014: Given a channel open refused by the server's session limit, should carry that connection on an overflow SSH connection to the same machine (IPAD-005). It should close the overflow connection when it carries no channels.
-- REQ-IPAD-015: Given a dropped SSH connection, should fail the daemon streams on it with the same errors a closed Unix socket produces. It should then reconnect with backoff, and streams should resubscribe as they do after a daemon restart on the Mac.
-- REQ-IPAD-016: Given a relay that exits with the "no daemon" status, should show the machine as connected with the daemon stopped, and should offer Start daemon. It should never start a daemon automatically (MACH-003).
-- REQ-IPAD-017: Given Start daemon, should run the Mac's start command (`machines.md`) as an SSH exec with a 60 s limit, then probe health again.
-- REQ-IPAD-018: Given `pu` missing on the machine (exit 127), should report an actionable error that names the machine and says PurePoint must be installed there.
+- REQ-IPAD-015: Given a session that drops, should fail the daemon streams on it with the same errors a closed Unix socket produces, reconnect with backoff, and resubscribe the streams as after a daemon restart on the Mac.
 - REQ-IPAD-019: Given a daemon with an unsupported protocol version, should show the machine as incompatible and make no other requests (as on the Mac).
+- REQ-IPAD-046: Given state left by a version that reached machines over SSH (the device's SSH key and host-key pins in the Keychain, its `machines.json`, and the settings kept for those machines), should delete it once at launch and keep everything about mesh machines.
 
-### SSH identity and host-key pinning
-
-- REQ-IPAD-020: Given first launch, should generate an Ed25519 identity and store its private key in the Keychain as device-only and non-synchronizable.
-- REQ-IPAD-021: Given the identity, should show its OpenSSH public key (`ssh-ed25519 <base64> purepoint-ipad`) with a Copy action, in Settings and in Add Machine.
-- REQ-IPAD-022: Given an imported OpenSSH Ed25519 private key (unencrypted, or passphrase-protected with the passphrase entered once), should store the decrypted key in the Keychain in place of the generated one, and use it for every machine. The passphrase is never stored.
-- REQ-IPAD-023: Given an import of another key type or a malformed key, should refuse it with a message and keep the current identity.
-- REQ-IPAD-024: Given a first connection to a machine, should show the host key type and SHA256 fingerprint and continue only after explicit confirmation. It should then pin that key for the machine.
-- REQ-IPAD-025: Given a pinned machine that presents a different host key, should refuse before authentication and show both fingerprints. It should keep refusing until the user deliberately chooses Reset Host Key, after which the next connection asks for confirmation again.
-- REQ-IPAD-026: Given a machine removed from the registry, should delete its host-key pin.
-- REQ-IPAD-027: Given any log, error message, page or crash report, should never include private key material or a passphrase.
-
-### Machine registry
-
-- REQ-IPAD-028: Given the iPad registry, should read and write the `machines.json` schema (`machines.md`) at `Application Support/PurePoint/machines.json` in the app container. Writes are atomic (temp file plus rename), with no flock and no `~/.ssh/config`.
-- REQ-IPAD-029: Given Add Machine, should collect name, host, port (default 22) and user. It should store them as `ssh_host` `user@host` or `user@host:port`, with an IPv6 literal in brackets. Names follow the Mac's validation rules.
-- REQ-IPAD-030: Given Add Machine's first connect, should run the host-key confirmation, then a health probe. It should save the machine only after the probe succeeds, then list the machine's projects in the sidebar.
-- REQ-IPAD-031: Given a registered machine, should show the Mac machine-row states (Connecting, project count, Daemon stopped, Incompatible, Offline, Disconnected), plus Host key changed while a pin mismatch is refusing.
+REQ-IPAD-012 to REQ-IPAD-014, REQ-IPAD-016 to REQ-IPAD-018 and REQ-IPAD-020 to REQ-IPAD-031 specified machines reached over SSH. They are retired and their numbers are not reused.
 
 ### Notifications
 
@@ -151,29 +100,9 @@ Alternatives considered:
 
 ## Sum Sheet
 
-iPad = Mac − local machine. Projects ⇒ machine-backed. Daemon connection = exec channel running `pu daemon proxy`. Channels share one SSH connection per machine, with overflow connections on refusal. No daemon ⇒ explicit Start. Identity = device-only Keychain Ed25519. Host key = TOFU pin, and a mismatch ⇒ refuse until reset. Registry = container `machines.json`, unsynced. Notifications are local only.
+iPad = Mac − local machine. Projects ⇒ machine-backed. Machines = the mesh roster. Daemon connection = one channel of one mesh session. Notifications are local while the app runs, pushes otherwise.
 
 ## Interfaces
-
-### Relay command (engine)
-
-`pu daemon proxy` connects to the daemon socket the CLI would use (`~/.pu/daemon.sock`, or `--socket`). It then copies stdin to the socket and the socket to stdout, byte for byte, until either side closes, and exits 0. It performs no handshake and never starts a daemon.
-
-| Exit | Meaning |
-|---|---|
-| 0 | Either side closed after a successful connect |
-| 69 (`EX_UNAVAILABLE`) | No daemon answers on the socket (missing socket or connection refused). Nothing was started. |
-| 1 | Any other failure |
-
-Diagnostics go to stderr only. stdout carries daemon bytes only.
-
-The iPad runs it as one SSH exec string, through the same `/bin/sh` wrapper as the Mac's Start daemon command, so it works whatever the remote login shell and `PATH` are:
-
-```
-/bin/sh -c 'PATH="$HOME/.pu/bin:$HOME/.cargo/bin:$PATH"; export PATH; exec pu daemon proxy'
-```
-
-Exit 127 from this command means `pu` is not installed. Because Citadel's `withExec` masks exit codes on close, `SSHExecTransport` reads the exit status and stderr inside `perform` (research note).
 
 ### Transport seam (app)
 
@@ -191,53 +120,17 @@ protocol DaemonTransport: Sendable {
 - `DaemonClient`, `DaemonAttachSession`, `DaemonWorkspaceSubscription` and `DaemonStatusSubscription` open their connections only through `DaemonTransport`.
 - `sendBlocking` keeps its signature and timeout.
 - `DaemonEndpoint.local` and `.machine(id)` resolve to `UnixSocketTransport` on macOS, at today's paths.
-- On iOS, `.machine(id)` resolves to the injected `SSHExecTransport`, and `.local` does not exist as a reachable endpoint.
-
-### Device identity and pins (Keychain)
-
-| Item | Class | Service / account | Accessibility |
-|---|---|---|---|
-| SSH identity | generic password | `PurePoint.SSHIdentity.v1` / `default` (raw 32-byte Ed25519 private key) | `AfterFirstUnlockThisDeviceOnly`, not synchronizable |
-| Host-key pin | generic password | `PurePoint.HostKeyPin.v1` / `<machine id>` (OpenSSH public key line) | `AfterFirstUnlockThisDeviceOnly`, not synchronizable |
-
-Fingerprints are shown in OpenSSH form: `SHA256:` followed by unpadded base64 of the SHA-256 of the key blob.
-
-### Machine registry (app container)
-
-The schema is the same as `~/.pu/machines.json` (`machines.md`):
-
-```json
-{ "version": 1, "machines": [ { "id": "UUID", "name": "studio", "ssh_host": "jono@studio.local:22" } ] }
-```
-
-It lives at `<container>/Library/Application Support/PurePoint/machines.json`, with file protection `completeUntilFirstUserAuthentication`. It is not synced with any Mac.
+- On iOS, `.machine(id)` resolves to `MeshMachineTransport`, and `.local` does not exist as a reachable endpoint.
 
 ### Debug launch arguments
 
-Debug builds (`#if DEBUG`) take launch arguments that let scripts connect a simulator to a test machine without touching the UI. Each one runs the same code the UI runs. Release builds ignore them.
+Debug builds (`#if DEBUG`) take launch arguments that let scripts reach a screen in a simulator without touching the UI. Each one runs the same code the UI runs. Release builds ignore them.
 
 | Argument | Effect |
 |---|---|
-| (every launch) | Writes the device's OpenSSH public key line to `<data container>/Documents/purepoint-debug/id_ed25519.pub`. Read it with `xcrun simctl get_app_container <udid> com.2witstudios.PurePoint.ipad data`. |
-| `-PUDebugAddMachine user@host[:port][,name]` | Fills Add Machine with that destination and name (default: the host's first label, or `machine` for an IP address), shows the sheet and submits it, as if the user tapped Add. It does nothing when a machine with that destination is already registered. |
-| `-PUDebugTrustHostKey YES` | Confirms a first-use host key as if the user tapped Trust and Connect, both in Add Machine and for registered machines that ask. A changed host key is still refused (IPAD-009). |
 | `-PUDebugSelectAgent <agent id>` | Selects the workspace holding that agent once a machine's layout lists it, as if the user clicked its sidebar row, so its terminal opens. Gives up after a minute. |
 | `-PUDebugTerminalInput "<keys>"` | Types the keys into the first terminal that shows output, through the same input path as the keyboard, 1.5 s after that output. Text is typed as is; `<Enter>`, `<Esc>`, `<Tab>`, `<BS>`, `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<C-x>` (Ctrl) and `<M-x>` (Alt) are keys. |
-| `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `settings` or `settings/<section>` with `general`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it) and `worktree/<project>/<branch>` (worktree detail and review), each for the first machine project with that name; `add-machine` (the empty Add Machine sheet, as the footer button shows it); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
-
-`apps/purepoint-macos/scripts/ipad-test-sshd.sh start <worktree> [--port N] [--sim <udid>]` runs a throwaway sshd for these:
-- It is the system's `/usr/sbin/sshd` binary, run unprivileged on 127.0.0.1 only, with its own host key, `authorized_keys` and config in a temp dir. It never touches `~/.ssh` or the system sshd.
-- `pu` resolves to `<worktree>/target/debug/pu`.
-- It authorizes the simulator's key from the container file above.
-- It prints the port and user.
-
-`install-key` re-reads the key after the app's first launch. `stop` ends the sshd and removes its temp dir.
-
-Typical run:
-1. `cargo build -p pu-cli`.
-2. Install and launch the app once.
-3. `ipad-test-sshd.sh start "$PWD" --sim <udid>`.
-4. Relaunch: `xcrun simctl launch --terminate-running-process <udid> com.2witstudios.PurePoint.ipad -PUDebugAddMachine <user>@127.0.0.1:<port> -PUDebugTrustHostKey YES`.
+| `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `settings` or `settings/<section>` with `general`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it) and `worktree/<project>/<branch>` (worktree detail and review), each for the first machine project with that name; `add-machine` (the Add machine sheet, which joins a mesh); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
 
 ### Exclusion list
 
@@ -247,19 +140,11 @@ These Mac features are excluded on iPad:
 - **Installers and updates.** No CLI install (`CLIInstaller`) and no Sparkle updates (`CheckForUpdatesViewModel`, About/updates rows).
 - **Local conversation indexes.** No Claude, Codex or OpenCode indexes over `~/.claude`, `~/.codex` or `~/.local/share/opencode`, and no `ClaudeProcess`.
 - **Legacy chat (DEC-9).** `SessionListState` and `StreamAccumulator` are excluded (`ChatState`, `ChatAreaView` and `ChatInputView` were deleted in CHAT-3.1).
-- **Local-only features.** Excluded: the system ssh, ssh config aliases, the ssh agent, and the `ssh -L` forward with its `forward.lock`. Also excluded: `HotkeyMonitor` global hotkeys (replaced by `UIKeyCommand`) and Reveal in Finder (replaced by share sheet or Quick Look).
-- **Belongs to other plans.** MESH peer-daemon federation, APNs or background notifications after termination, and syncing the machine registry with a Mac.
+- **Local-only features.** Excluded: `HotkeyMonitor` global hotkeys (replaced by `UIKeyCommand`) and Reveal in Finder (replaced by share sheet or Quick Look).
+- **Belongs to other plans.** MESH peer-daemon federation.
 - **The iPhone app.** No changes to the iPhone app's UI.
 
 ## Edge Cases
 
-- **More than ten daemon streams on one machine.** The server refuses the 11th session channel (`MaxSessions`), so the stream opens on an overflow SSH connection (IPAD-005). A server with `MaxSessions 1` still works, at one SSH connection per stream.
-- **Server forbids exec** (`ForceCommand`, a restricted shell). The relay never prints a health line, so the probe times out. After two timeouts the app replaces the connection once; when the new connection times out too, the machine shows offline ("No answer from the daemon relay"), or the stderr text if the relay exited with some.
-- **Relay exits immediately with 69.** The machine shows Daemon stopped (IPAD-006). The status is read inside `perform`, because `withExec` reports `alreadyClosed` (research note).
-- **Login shell prints a banner or MOTD on exec.** Exec sessions get no PTY, and OpenSSH does not print the MOTD for them. A `.bashrc` that writes to stdout would corrupt the stream, so a health response that does not parse is reported as "unexpected output from the login shell" naming the machine.
-- **Host key rotated legitimately.** The connection is refused, as for an attack. The user compares the fingerprints, chooses Reset Host Key, and confirms the new key.
-- **Same host added twice under different names.** These are two machines with separate pins and connections. Project identity is `(machineId, root)` (MACH-005), so they are distinct projects.
-- **Device restored from backup or migrated.** Device-only Keychain items do not restore. The app generates a new identity, which must be authorized on each machine again, and every machine asks for host-key confirmation again. The container registry may restore, so the machines appear, but connecting them needs the new key.
-- **Key import while machines are connected.** Existing SSH connections keep running. New connections use the imported key, and the app reconnects machines that fail authentication with it.
-- **App suspended with streams open.** iOS may drop the TCP connection. On foreground the app probes each connected machine at once; a probe that times out replaces the connection, and the streams resubscribe (REQ-IPAD-011, REQ-IPAD-015). Remote agents keep running (MACH-004).
-- **Connection dies without closing** (a NAT drop, a network change). TCP keepalive (30 s idle, then 3 probes 10 s apart) fails the connection within about a minute. Before that, two health probes in a row that time out (a "no daemon" answer does not count) replace it through the reconnect backoff, so the machine never reads as Daemon stopped because of a dead connection.
+- **App suspended with streams open.** The app ends the session (REQ-IPAD-045). In the foreground it opens a new one and the streams resubscribe (REQ-IPAD-011, REQ-IPAD-015). Remote agents keep running (MACH-004).
+- **Connection dies without closing** (a NAT drop, a network change). A health probe that times out shows the machine as offline, and it is probed again with the reconnect backoff, so it never reads as connected on a dead session.

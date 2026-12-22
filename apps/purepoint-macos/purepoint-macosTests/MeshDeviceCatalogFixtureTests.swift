@@ -18,11 +18,6 @@ struct MeshDeviceCatalogFixtureTests {
                 id: $0["id"] as? String ?? "", kind: $0["kind"] as? String ?? "", name: $0["name"] as? String ?? "",
                 admin: $0["admin"] as? Bool ?? false, certNotAfter: ($0["cert_not_after"] as? NSNumber)?.int64Value)
         }
-        let ssh = (input["ssh"] as? [[String: Any]] ?? []).map {
-            MeshDeviceCatalog.SSHMachine(
-                id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", host: $0["host"] as? String ?? "",
-                machineId: $0["machineId"] as? String)
-        }
         var entries: [String: MeshDeviceCatalog.Entry] = [:]
         for message in input["stream"] as? [Any] ?? [] {
             let decoded = try JSONDecoder().decode(
@@ -31,7 +26,7 @@ struct MeshDeviceCatalogFixtureTests {
         }
         return MeshDeviceCatalog.build(
             thisMember: input["thisMember"] as? String, thisName: input["thisName"] as? String ?? "",
-            roster: roster, ssh: ssh, entries: entries)
+            roster: roster, entries: entries)
     }
 
     static func json(_ catalog: MeshDeviceCatalog.Catalog) -> [String: Any] {
@@ -48,7 +43,7 @@ struct MeshDeviceCatalogFixtureTests {
                         ["candidate": $0.candidate, "skipped": $0.skipped, "route": value($0.route?.rawValue)]
                     },
                     "error": value(row.error.map { ["code": $0.code, "message": $0.message] }),
-                    "offline": row.offline, "sshHost": value(row.sshHost),
+                    "offline": row.offline,
                 ]
             },
             "devices": catalog.devices.map { row -> [String: Any] in

@@ -271,8 +271,7 @@ private final class CannedStream: DaemonByteStream, @unchecked Sendable {
 
 @MainActor
 struct MachineOpenProjectTests {
-    private let machine = Machine(
-        id: UUID(uuidString: "6F1C2B3A-1111-4222-8333-944455556666")!, name: "studio", sshHost: "me@studio")
+    private let machine = Machine(name: "studio", meshMemberId: "m-studio")
 
     @Test func givenAFolderShouldRegisterItWithTheMachineDaemonAndMakeItActive() async throws {
         let appState = AppState(startProject: { _ in })
@@ -335,8 +334,7 @@ struct MachineOpenProjectTests {
 
 @MainActor
 struct MachineRemoveProjectTests {
-    private let machine = Machine(
-        id: UUID(uuidString: "6F1C2B3A-1111-4222-8333-944455556667")!, name: "studio", sshHost: "me@studio")
+    private let machine = Machine(name: "studio", meshMemberId: "m-studio")
 
     @Test func givenAProjectShouldAskTheMachineDaemonToForgetItAndSuspendItsAgents() async throws {
         let state = MachineState(machine: machine, appState: nil, registry: nil)

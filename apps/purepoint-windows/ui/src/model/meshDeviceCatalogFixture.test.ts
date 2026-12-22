@@ -37,13 +37,8 @@ describe('mesh devices (docs/reference/fixtures/mesh-devices)', () => {
         new Map(),
       );
       const { text, ...expected } = fixtureCase.expect;
-      // `sshHost` is the Apple apps' (always null); this app has no SSH machines.
-      const computers = expected.computers.map((row) =>
-        Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'sshHost')),
-      );
-      const catalog = { ...expected, computers };
       const built = buildMeshDeviceCatalog({ ...fixtureCase, entries });
-      expect(built).toEqual(catalog);
+      expect(built).toEqual(expected);
       // What each machine is said to be doing, from the same table.
       expect(
         built.computers.map((row) => ({

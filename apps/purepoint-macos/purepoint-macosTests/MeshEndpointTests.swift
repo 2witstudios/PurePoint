@@ -12,18 +12,9 @@ struct MeshEndpointTests {
         let endpoint = DaemonEndpoint.machine(id)
         #expect(endpoint.socketPath == MachinePaths.puDirectory + "/mesh/machines/m-endpoint/daemon.sock")
         #expect(endpoint.machineId == id)
-        #expect(endpoint.isMesh)
         #expect(!endpoint.isLocal)
         #expect(DaemonEndpoint(socketPath: endpoint.socketPath).machineId == id)
         #expect(endpoint.makeClient().machineId == id)
-    }
-
-    @Test func givenAnSSHMachineShouldKeepItsForwardSocket() {
-        let id = UUID()
-        let endpoint = DaemonEndpoint.machine(id)
-        #expect(endpoint.socketPath == MachinePaths.machinesDirectory + "/" + id.uuidString.lowercased() + "/daemon.sock")
-        #expect(!endpoint.isMesh)
-        #expect(DaemonEndpoint(socketPath: endpoint.socketPath).machineId == id)
     }
 
     @Test func givenADeviceMemberShouldGiveItNoEndpoint() {

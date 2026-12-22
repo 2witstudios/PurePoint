@@ -96,7 +96,7 @@ private func machine(
     protocol version: Int? = DaemonProtocol.projectPlacementProtocol, meshMemberId: String? = nil
 ) -> MachineState {
     let machine = MachineState(
-        machine: Machine(name: name, sshHost: name, meshMemberId: meshMemberId), appState: nil, registry: nil,
+        machine: Machine(name: name, meshMemberId: meshMemberId ?? "m-\(name)"), appState: nil, registry: nil,
         snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)
@@ -323,8 +323,8 @@ struct LocationPickerTests {
         await waitUntil { !studioTransport.requests.isEmpty }
         #expect(studioTransport.requests == ["create_worktree"])
         #expect(localTransport.requests.isEmpty)
-        // An SSH computer is stored as the machine ID only this client knows.
-        #expect(app.projectSettings.lastLocations[notes.projectId!] == studio.machine.id.uuidString)
+        // It is stored as its member ID, which every client of the mesh reads.
+        #expect(app.projectSettings.lastLocations[notes.projectId!] == studio.machine.meshMemberId)
     }
 
     @Test func givenAChildWorktreeShouldStayWithItsParentWhateverTheLocation() async throws {
@@ -564,9 +564,4 @@ struct LocationPickerTests {
         #expect(swarm["base_commit"] as? String == localHead)
     }
     #endif
-
-    @Test func givenAnSSHComputerShouldPinNothing() throws {
-        let (app, _, studio, _) = threeLocations()
-        #expect(app.pinnedBaseCommit(at: try #require(studio.projects.first)) == nil)
-    }
 }

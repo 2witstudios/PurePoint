@@ -62,7 +62,7 @@ enum BrowserLinks {
 /// One browser pane's live view of one of the project's tabs in its machine's browser.
 ///
 /// The browser runs on the project's daemon's machine; this holds a `browser_attach` stream to
-/// that daemon (local, or a machine's over SSH), draws its frames, and sends the person's
+/// that daemon (local, or a machine's over the mesh), draws its frames, and sends the person's
 /// input on the same stream. A pane opened without a tab opens one first. A tab keeps its id
 /// and its stream through a sign-in; one that is gone (the browser stopped or the daemon
 /// restarted) is reopened on its last page.

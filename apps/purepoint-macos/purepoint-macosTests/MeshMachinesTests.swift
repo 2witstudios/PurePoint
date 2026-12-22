@@ -13,7 +13,7 @@ struct MeshMachinesTests {
         let first = MeshMachines.uuid(memberId: "m-abc")
         #expect(first == MeshMachines.uuid(memberId: "m-abc"))
         #expect(first != MeshMachines.uuid(memberId: "m-abd"))
-        // Version 8 (custom), RFC 4122 variant: never a random (version 4) SSH machine ID.
+        // Version 8 (custom), RFC 4122 variant: never a random (version 4) ID.
         #expect(first.uuidString.lowercased().dropFirst(14).first == "8")
         #expect(["8", "9", "a", "b"].contains(first.uuidString.lowercased().dropFirst(19).first.map(String.init)))
     }
@@ -29,19 +29,12 @@ struct MeshMachinesTests {
         #expect(MeshMachines.memberId(socketPath: "/Users/me/.pu/mesh/machines//daemon.sock", puDirectory: pu) == nil)
     }
 
-    @Test func givenARosterComputerShouldMakeAMeshMachineWithNoSSHHost() {
+    @Test func givenARosterComputerShouldMakeAMachine() {
         let machine = MeshMachines.machine(
             for: MeshDeviceCatalog.RosterMember(id: "m-abc", kind: "computer", name: "studio", admin: false))
         #expect(machine.id == MeshMachines.uuid(memberId: "m-abc"))
         #expect(machine.name == "studio")
-        #expect(machine.isMesh)
-        #expect(machine.sshHost.isEmpty)
-    }
-
-    @Test func givenAMeshMachineShouldNeverWriteItsMemberIntoMachinesJson() throws {
-        let machine = Machine(name: "studio", sshHost: "", meshMemberId: "m-abc")
-        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(machine)) as? [String: Any]
-        #expect(json?.keys.sorted() == ["id", "name", "ssh_host"])
+        #expect(machine.meshMemberId == "m-abc")
     }
 
     // MARK: - Roster
@@ -199,24 +192,7 @@ struct MeshMachinesTests {
         #expect(!unboundOnly.isPolicyApply(after: roster))
     }
 
-    // MARK: - Merge and messages
-
-    @Test func givenAnSSHMachineThatIsAMeshMemberShouldMergeItAndNoOther() {
-        let same = UUID(), other = UUID(), older = UUID()
-        let merged = MeshMachines.mergedSSHMachines(
-            sshMachineIds: [same: "m-b", other: "m-x"], meshMemberIds: ["m-b", "m-c"])
-        #expect(merged == [same])
-        #expect(MeshMachines.mergedSSHMachines(sshMachineIds: [older: "m-b"], meshMemberIds: []).isEmpty)
-    }
-
-    @Test func givenAMergedSSHMachineShouldBeRemovableFromItsMeshRow() {
-        let same = UUID(), other = UUID()
-        #expect(MeshMachines.mergedSSHMachinesByMember(
-            sshMachineIds: [same: "m-b", other: "m-x"], meshMemberIds: ["m-b"]) == ["m-b": same])
-        let mesh = MeshMachines.machine(for: .init(id: "m-b", kind: "computer", name: "box", admin: false))
-        #expect(MeshMachines.isMachineId(mesh.id))
-        #expect(!MeshMachines.isMachineId(same))
-    }
+    // MARK: - Messages
 
     @Test func givenAMeshRefusalShouldDescribeItByTheTableAndTheMembersName() {
         MeshMachines.register([MeshDeviceCatalog.RosterMember(id: "m-named", kind: "computer", name: "studio", admin: false)])
@@ -235,7 +211,7 @@ struct MeshMachinesTests {
         MeshDeviceCatalog.ComputerRow(
             id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil, state: state,
             route: route, address: route == .direct ? "10.0.0.2:7443" : nil, rttMs: route == nil ? nil : 4,
-            lastSeen: lastSeen, daemonVersion: "0.9.0", policyVersion: 3, tried: tried, error: error, sshHost: nil)
+            lastSeen: lastSeen, daemonVersion: "0.9.0", policyVersion: 3, tried: tried, error: error)
     }
 
     @Test func givenAMeshRowShouldSayItsStateInTheTablesWords() {
@@ -288,7 +264,7 @@ struct MeshMachinesTests {
             thisMember: "m-a", thisName: "desk",
             roster: [.init(id: "m-a", kind: "computer", name: "desk", admin: false),
                      .init(id: "m-b", kind: "computer", name: "studio", admin: false)],
-            ssh: [], entries: entries)
+            entries: entries)
         let studio = try #require(catalog.computers.first { $0.id == "m-b" })
         #expect(studio.tried == [
             .init(candidate: "10.0.0.2:7443", skipped: "version", route: .direct),

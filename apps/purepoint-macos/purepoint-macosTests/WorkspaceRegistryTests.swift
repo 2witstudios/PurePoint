@@ -299,7 +299,7 @@ struct WorkspaceRegistryTests {
 
     // MARK: - Layout written by another Mac
 
-    /// Write `workspaces` as another Mac reaching this project over SSH would.
+    /// Write `workspaces` as another Mac reaching this project over the mesh would.
     private func writeLayoutFromAnotherMac(_ workspaces: [Workspace], projectRoot: String) throws {
         let path = WorkspacePersistence.filePath(projectRoot: projectRoot)
         try FileManager.default.createDirectory(

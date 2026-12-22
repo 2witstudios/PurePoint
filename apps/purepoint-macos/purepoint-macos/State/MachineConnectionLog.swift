@@ -1,11 +1,12 @@
 import Foundation
 
-/// One failure in a machine's connection log: when it happened, its cause and ssh's words, and
+/// One failure in a machine's connection log: when it happened, its short name, the reason, and
 /// how long the machine took to connect again (MACH-018).
 nonisolated struct MachineConnectionLogEntry: Identifiable, Equatable, Sendable {
     let id: Int
     let time: Date
-    let cause: SSHFailureCause
+    /// The mesh table's title (C43), "Offline" or "Network".
+    let title: String
     let message: String
     /// The same failure again, before the machine recovered.
     var repeats = 0
@@ -17,8 +18,8 @@ nonisolated struct MachineConnectionLogEntry: Identifiable, Equatable, Sendable 
 }
 
 /// A machine's in-memory connection log: the last 50 failures and their recoveries, oldest
-/// first (MACH-018). Each distinct failure of an outage is an entry (a dropped link, then the
-/// server refusing the reconnects, say); the same failure repeated only counts again.
+/// first (MACH-018). Each distinct failure of an outage is an entry (a dropped link, then a
+/// refusal, say); the same failure repeated only counts again.
 nonisolated struct MachineConnectionLog: Equatable, Sendable {
     static let capacity = 50
 
@@ -31,15 +32,15 @@ nonisolated struct MachineConnectionLog: Equatable, Sendable {
     var isDown: Bool { entries.last?.isOpen == true }
 
     /// A failed attempt or a dropped connection.
-    mutating func recordFailure(cause: SSHFailureCause, message: String, at time: Date) {
-        if let last = entries.indices.last, entries[last].isOpen, entries[last].cause == cause,
+    mutating func recordFailure(title: String, message: String, at time: Date) {
+        if let last = entries.indices.last, entries[last].isOpen, entries[last].title == title,
             entries[last].message == message
         {
             entries[last].repeats += 1
             return
         }
         nextId += 1
-        entries.append(MachineConnectionLogEntry(id: nextId, time: time, cause: cause, message: message))
+        entries.append(MachineConnectionLogEntry(id: nextId, time: time, title: title, message: message))
         if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
     }
 

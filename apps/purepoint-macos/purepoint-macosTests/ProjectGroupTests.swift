@@ -37,9 +37,9 @@ private func checkout(
 @MainActor
 private func snapshotMachine(_ name: String) throws -> MachineState {
     let store = MachineCheckoutSnapshotStore(defaults: nil)
-    let id = UUID()
+    let id = MeshMachines.uuid(memberId: "m-\(name)")
     store.save(MachineCheckoutSnapshot(checkouts: [.init(root: "/srv/pp", identity: repo, worktrees: [])]), for: id)
-    return MachineState(machine: Machine(id: id, name: name, sshHost: name), appState: nil, registry: nil, snapshots: store)
+    return MachineState(machine: Machine(name: name, meshMemberId: "m-\(name)"), appState: nil, registry: nil, snapshots: store)
 }
 
 @MainActor
@@ -47,7 +47,7 @@ private func machine(_ name: String, state: MachineConnectionState = .connected(
     -> MachineState
 {
     let machine = MachineState(
-        machine: Machine(name: name, sshHost: name), appState: nil, registry: nil,
+        machine: Machine(name: name, meshMemberId: "m-\(name)"), appState: nil, registry: nil,
         snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)
@@ -131,7 +131,7 @@ struct ProjectGroupTests {
     // MARK: - Grouping (MESH-PROJ.2)
 
     @Test func givenOneRepositoryOnTwoComputersShouldMergeIntoOneProjectWithTwoCheckouts() {
-        let studioId = UUID()
+        let studioId = MeshMachines.uuid(memberId: "m-studio")
         let local = checkout("/Users/me/pp")
         let remote = checkout("/srv/pp", machine: studioId)
         let groups = ProjectGrouping.groups([
@@ -279,11 +279,8 @@ struct ProjectGroupTests {
 
     // MARK: - Offline is never hidden (MESH-TREE.1, #449 ruling)
 
-    @Test func givenAStoppedOrOutdatedDaemonShouldKeepItsCheckoutsGreyedWithTheReason() throws {
-        for (state, reason) in [
-            (MachineConnectionState.connected(.stopped), "Daemon stopped"),
-            (.connected(.incompatible(1)), "Needs update"),
-        ] {
+    @Test func givenAnOutdatedDaemonShouldKeepItsCheckoutsGreyedWithTheReason() throws {
+        for (state, reason) in [(MachineConnectionState.connected(.incompatible(1)), "Needs update")] {
             let remote = checkout("/srv/pp", machine: UUID())
             let studio = machine("studio", projects: [remote])
             studio.applyForTesting(state)
@@ -322,7 +319,7 @@ struct ProjectGroupTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = MachineCheckoutSnapshotStore(defaults: defaults)
-        let studioId = UUID()
+        let studioId = MeshMachines.uuid(memberId: "m-studio")
         store.save(MachineCheckoutSnapshot(checkouts: [
             .init(root: "/srv/pp", identity: repo, worktrees: [
                 .init(id: "wt-1", branch: "feature/ios", parentWorktreeId: nil, path: "/srv/pp/.wt/wt-1"),
@@ -330,7 +327,7 @@ struct ProjectGroupTests {
         ]), for: studioId)
 
         let studio = MachineState(
-            machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil, snapshots: store)
+            machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil, snapshots: store)
         studio.setStateForTesting(.offline("Connection refused"))
         #expect(studio.showsSnapshot)
         #expect(studio.projects.map(\.projectRoot) == ["/srv/pp"])
@@ -346,13 +343,13 @@ struct ProjectGroupTests {
         #expect(row.accessibilityLabel.contains("studio: Not connected yet"))
     }
 
-    @Test func givenARelaunchShouldShowWhatTheComputerLastReportedAndForgetItOnRemove() throws {
+    @Test func givenARelaunchShouldShowWhatTheComputerLastReportedAndForgetItWhenItLeaves() throws {
         let suite = "pp-machine-relaunch-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let studioId = UUID()
+        let studioId = MeshMachines.uuid(memberId: "m-studio")
         let first = MachineState(
-            machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil,
+            machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil,
             snapshots: MachineCheckoutSnapshotStore(defaults: defaults))
         let live = checkout("/srv/pp", machine: studioId, worktrees: [("wt-1", "feature/ios")])
         first.replaceProjectsForTesting([live])
@@ -361,7 +358,7 @@ struct ProjectGroupTests {
         // Relaunch: a new store reads what was written.
         let relaunchedStore = MachineCheckoutSnapshotStore(defaults: defaults)
         let relaunched = MachineState(
-            machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil,
+            machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil,
             snapshots: relaunchedStore)
         #expect(relaunched.projects.map(\.projectRoot) == ["/srv/pp"])
         // Only what the rows need is kept: never the remote URL.
@@ -369,7 +366,7 @@ struct ProjectGroupTests {
             projectId: repo.projectId, remoteKey: repo.remoteKey, currentBranch: repo.currentBranch, head: repo.head))
         #expect(relaunched.projects.first?.worktrees.map(\.branch) == ["feature/ios"])
         #expect(relaunched.projects.first?.worktrees.first?.agents.isEmpty == true)
-        // Remove Computer forgets it.
+        // Leaving the mesh forgets it.
         relaunchedStore.remove(studioId)
         #expect(MachineCheckoutSnapshotStore(defaults: defaults).snapshot(for: studioId) == nil)
     }
@@ -397,7 +394,6 @@ struct ProjectGroupTests {
             (.waitingForNetwork, "studio is connecting", "studio: Not connected yet"),
             (.offline("Connection refused"), "studio is offline: Connection refused", "studio: Not connected yet"),
             (.connected(.running), nil, "studio: Not connected yet"),
-            (.connected(.stopped), "studio: Daemon stopped", "studio: Daemon stopped"),
             (.connected(.incompatible(1)), "studio: Needs update", "studio: Needs update"),
             (.disconnected, "studio: Disconnected", "studio: Disconnected"),
         ]
@@ -414,17 +410,17 @@ struct ProjectGroupTests {
     @Test func givenAProjectRowSelectionShouldKeepItsCheckoutThroughOfflineAndRegroupOnIPad() throws {
         // No Local (the iPad): alpha sorts first, so it is the primary when the row is selected.
         let app = AppState(service: GroupTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
-        let alphaId = UUID()
-        let zetaId = UUID()
+        let alphaId = MeshMachines.uuid(memberId: "m-alpha")
+        let zetaId = MeshMachines.uuid(memberId: "m-zeta")
         let alphaCheckout = checkout("/srv/pp", machine: alphaId)
         let zetaCheckout = checkout("/home/pp", machine: zetaId)
         let alpha = MachineState(
-            machine: Machine(id: alphaId, name: "alpha", sshHost: "a"), appState: nil, registry: nil,
+            machine: Machine(name: "alpha", meshMemberId: "m-alpha"), appState: nil, registry: nil,
             snapshots: MachineCheckoutSnapshotStore(defaults: nil))
         alpha.replaceProjectsForTesting([alphaCheckout])
         alpha.setStateForTesting(.connected(.running))
         let zeta = MachineState(
-            machine: Machine(id: zetaId, name: "zeta", sshHost: "z"), appState: nil, registry: nil,
+            machine: Machine(name: "zeta", meshMemberId: "m-zeta"), appState: nil, registry: nil,
             snapshots: MachineCheckoutSnapshotStore(defaults: nil))
         zeta.replaceProjectsForTesting([zetaCheckout])
         zeta.setStateForTesting(.connected(.running))
@@ -537,31 +533,15 @@ struct ProjectGroupTests {
         #expect(store.snapshot(for: gone) == nil)
     }
 
-    @Test func givenTheRosterNotReadYetShouldKeepMeshComputersSnapshots() {
-        let store = MachineCheckoutSnapshotStore(defaults: nil)
-        let ssh = UUID()
-        let mesh = MeshMachines.uuid(memberId: "m-studio")
-        let snapshot = MachineCheckoutSnapshot(checkouts: [.init(root: "/a", identity: nil, worktrees: [])])
-        store.save(snapshot, for: ssh)
-        store.save(snapshot, for: mesh)
-        // Launch: machines.json lists no mesh computer, and the roster hasn't answered.
-        store.retain(machineIds: [], keepingMesh: true)
-        #expect(store.snapshot(for: mesh) == snapshot)
-        #expect(store.snapshot(for: ssh) == nil)
-        // The roster answered without it: it left, so its snapshot goes.
-        store.retain(machineIds: [], keepingMesh: false)
-        #expect(store.snapshot(for: mesh) == nil)
-    }
-
     // MARK: - Tree (MESH-TREE.1)
 
     @Test func givenTheMockShouldShowComputersThenProjectsWithEveryRowNamingItsComputer() throws {
-        let studioId = UUID()
+        let studioId = MeshMachines.uuid(memberId: "m-studio")
         let local = checkout("/Users/me/pp", worktrees: [("wt-acp", "feature/acp")])
         let remote = checkout("/srv/pp", machine: studioId, worktrees: [("wt-ios", "feature/ios")])
         let localAgent = Workspace.adopting(agentId: "here", container: .projectRoot)
         let remoteAgent = Workspace.adopting(agentId: "there", container: .projectRoot)
-        let studio = MachineState(machine: Machine(id: studioId, name: "Remote Mac", sshHost: "rm"), appState: nil, registry: nil)
+        let studio = MachineState(machine: Machine(name: "Remote Mac", meshMemberId: "m-studio"), appState: nil, registry: nil)
         studio.replaceProjectsForTesting([remote])
         studio.setStateForTesting(.connected(.running))
         let nodes = SidebarTree.build(
@@ -691,10 +671,10 @@ struct ProjectGroupTests {
     }
 
     @Test func givenAnOfflineComputerShouldKeepItsWorktreesGreyedNamingIt() throws {
-        let studioId = UUID()
+        let studioId = MeshMachines.uuid(memberId: "m-studio")
         let local = checkout("/Users/me/pp", worktrees: [("wt-1", "feature/x")])
         let remote = checkout("/srv/pp", machine: studioId, worktrees: [("wt-2", "feature/y")])
-        let studio = MachineState(machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil)
+        let studio = MachineState(machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil)
         studio.replaceProjectsForTesting([remote])
         studio.setStateForTesting(.offline(""))
         let nodes = SidebarTree.build(projects: [local], machines: [studio], workspacesByProject: [:], localName: "Mac")

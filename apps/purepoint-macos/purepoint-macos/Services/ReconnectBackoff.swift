@@ -2,9 +2,9 @@ import Foundation
 
 /// Reconnect pacing after failed connects, on the Mac and the iPad alike (MACH-016): 1, 2, 4,
 /// 8, then every 15 s, each step scaled by a uniformly random factor in [0.5, 1] (equal
-/// jitter), so clients that lost the same link do not all log in again at the same moment. A
+/// jitter), so clients that lost the same link do not all connect again at the same moment. A
 /// success resets it, and so do a wake, a network path change and a return to the foreground.
-nonisolated struct SSHReconnectBackoff: Sendable {
+nonisolated struct ReconnectBackoff: Sendable {
     static let schedule: [TimeInterval] = [1, 2, 4, 8, 15]
     /// Each delay is its step times a factor in this range.
     static let jitterRange: ClosedRange<Double> = 0.5...1

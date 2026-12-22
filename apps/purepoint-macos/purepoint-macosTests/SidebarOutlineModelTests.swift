@@ -42,7 +42,7 @@ struct SidebarOutlineModelTests {
     // MARK: - Tree
 
     @Test func givenAMachineAndNoProjectsShouldShowItAndAddProject() {
-        let machine = MachineState(machine: Machine(name: "studio", sshHost: "me@studio"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil)
         let nodes = SidebarTree.build(projects: [], machines: [machine], workspacesByProject: [:])
 
         #expect(nodes.map(\.id) == [SidebarNode.computerID(machine.id), "add-project"])
@@ -104,7 +104,7 @@ struct SidebarOutlineModelTests {
     @Test func givenComputersShouldListEachByNameAboveTheProjectsHoldingItsRootSessions() throws {
         let home = makeProject(root: "/tmp/home-here", worktreeCount: 0)
         let here = Workspace.adopting(agentId: "home-here", container: .projectRoot)
-        let studio = MachineState(machine: Machine(name: "studio", sshHost: "studio"), appState: nil, registry: nil)
+        let studio = MachineState(machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil)
         let project = makeProject(root: "/tmp/app", worktreeCount: 0)
         let nodes = SidebarTree.build(
             projects: [project], machines: [studio], workspacesByProject: [home.projectId: [here]],
@@ -130,13 +130,13 @@ struct SidebarOutlineModelTests {
     }
 
     @Test func givenNoLocalComputerShouldListOnlyTheOthers() {
-        let studio = MachineState(machine: Machine(name: "studio", sshHost: "studio"), appState: nil, registry: nil)
+        let studio = MachineState(machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil)
         let nodes = SidebarTree.build(projects: [], machines: [studio], workspacesByProject: [:])
         #expect(nodes.map(\.id) == [SidebarNode.computerID(studio.id), "add-project"])
     }
 
     @Test func givenHeadingsShouldHeadTheMachinesAndTheProjects() throws {
-        let studio = MachineState(machine: Machine(name: "studio", sshHost: "studio"), appState: nil, registry: nil)
+        let studio = MachineState(machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil)
         let project = makeProject(root: "/tmp/headed", worktreeCount: 0)
         let nodes = SidebarTree.build(
             projects: [project], machines: [studio], workspacesByProject: [:], localName: "Mac", showsHeadings: true)
@@ -196,7 +196,7 @@ struct SidebarOutlineModelTests {
     @Test func givenARowShouldReportTheSelectionTheMacReports() {
         let project = makeProject(root: "/tmp/select", worktreeCount: 1)
         let workspace = Workspace.adopting(agentId: "agent-0", container: .worktree("wt-0"))
-        let machine = MachineState(machine: Machine(name: "m", sshHost: "m"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "m", meshMemberId: "m-m"), appState: nil, registry: nil)
         let nodes = SidebarTree.build(
             projects: [project], machines: [machine], workspacesByProject: [project.projectId: [workspace]])
         let group = nodes[1]
