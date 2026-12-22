@@ -10,7 +10,7 @@ struct ReviewChangesView: View {
                     Text("Uncommitted").tag(DiffTab.unstaged)
                     Text("Commits").tag(DiffTab.commits)
                     Text("PR Diffs").tag(DiffTab.prDiffs)
-                }.pickerStyle(.segmented).frame(maxWidth: 520)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 520)
                 Spacer(minLength: 8)
                 if state.activeTab == .branch || state.activeTab == .commits {
                     Menu {
