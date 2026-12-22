@@ -635,6 +635,51 @@ async fn given_an_admin_behind_should_sign_v017_grants_after_it_catches_up() {
     }
 }
 
+/// With no other machine to ask (one machine alone, or one and a phone),
+/// the grants are signed again at once, not at the limit: a phone never
+/// says where a policy stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_no_other_machine_should_sign_v017_grants_at_once() {
+    use pu_core::identity::MachineIdentity as _;
+    use pu_core::mesh::join::MeshJoinRequest;
+    use pu_core::mesh::root::MemberKind;
+    for with_phone in [false, true] {
+        let a = MeshComputer::create();
+        if with_phone {
+            let key = crate::test_helpers::TestKey::generate();
+            let spki = key.public_key_spki();
+            let request = MeshJoinRequest::new(MemberKind::Device, "phone", spki, unix_now())
+                .unwrap()
+                .sign(|bytes| key.sign(bytes))
+                .unwrap();
+            a.store
+                .approve_device(&request, Vec::new(), unix_now())
+                .unwrap();
+        }
+        a.store
+            .grant(
+                pu_core::mesh::policy::Grant {
+                    from: "d-phone".into(),
+                    to: a.member_id.clone(),
+                    ops: v017_view(),
+                    projects: None,
+                    expires_at: None,
+                },
+                unix_now(),
+            )
+            .unwrap();
+        a.engine.invalidate_mesh_edge();
+        let before = a.engine.mesh_policy().unwrap();
+        assert_eq!(before.members.len(), 1 + usize::from(with_phone));
+        assert_eq!(upgraded(&a), Some(false));
+
+        // The real limit is minutes away: this is not it.
+        tokio::spawn(run(Arc::downgrade(&a.engine)));
+        until("it signs", || upgraded(&a) == Some(true)).await;
+        assert_eq!(standing(&a).rank.version, before.version + 1);
+    }
+}
+
 /// Machines that are gone don't hold the signature up for ever: nobody
 /// answers, or one that said it holds a newer policy never sends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
