@@ -488,6 +488,7 @@ impl PtyHandle for RevocablePty {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
     use super::*;
@@ -498,10 +499,25 @@ mod tests {
         writes: Mutex<Vec<Vec<u8>>>,
         resizes: Mutex<Vec<(u16, u16)>>,
         delay: Mutex<Option<Duration>>,
+        /// Writes that have reached the terminal, finished or not.
+        started: AtomicUsize,
+    }
+
+    impl Recorder {
+        /// Wait until a write has reached the terminal: whatever is sent
+        /// after this is queued behind it.
+        fn wait_for_a_write(&self) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while self.started.load(Ordering::Acquire) == 0 {
+                assert!(Instant::now() < deadline, "no write reached the terminal");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     impl PtyHandle for Recorder {
         fn write(&self, data: &[u8]) -> io::Result<()> {
+            self.started.fetch_add(1, Ordering::AcqRel);
             if let Some(delay) = *self.delay.lock().unwrap() {
                 std::thread::sleep(delay);
             }
@@ -574,11 +590,11 @@ mod tests {
             let pty = Arc::clone(&pty);
             std::thread::spawn(move || pty.write(b"first").unwrap())
         };
-        std::thread::sleep(Duration::from_millis(20));
+        recorder.wait_for_a_write();
         pty.resize(100, 40).unwrap();
-        writer.join().unwrap();
         // The resize waited for the write queued before it.
         assert_eq!(recorder.writes.lock().unwrap().len(), 1);
+        writer.join().unwrap();
         assert_eq!(*recorder.resizes.lock().unwrap(), vec![(100, 40)]);
         assert_eq!(pty.size(), Some((80, 24)));
         assert_eq!(pty.pid(), 42);
@@ -592,7 +608,7 @@ mod tests {
             let pty = Arc::clone(&pty);
             std::thread::spawn(move || pty.write(b"slow"))
         };
-        std::thread::sleep(Duration::from_millis(50));
+        recorder.wait_for_a_write();
         let started = Instant::now();
         let error = pty.write(b"queued").unwrap_err();
         assert!(started.elapsed() < CHUNK_TIMEOUT + Duration::from_millis(500));
@@ -651,7 +667,7 @@ mod tests {
             let (pty, old) = (Arc::clone(&pty), old.clone());
             std::thread::spawn(move || pty.write_fenced(b"blocked", &old))
         };
-        std::thread::sleep(Duration::from_millis(50));
+        recorder.wait_for_a_write();
         // The takeover's barrier times out behind the blocked write.
         assert!(!pty.fence("r-1", 2), "the barrier timed out");
         let _ = blocked.join().unwrap();
@@ -683,7 +699,7 @@ mod tests {
             let pty = Arc::clone(&pty);
             std::thread::spawn(move || pty.write(b"before").unwrap())
         };
-        std::thread::sleep(Duration::from_millis(20));
+        recorder.wait_for_a_write();
         assert!(pty.barrier());
         assert_eq!(recorder.writes.lock().unwrap().len(), 1, "drained first");
         writer.join().unwrap();
