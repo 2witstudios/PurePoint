@@ -26,11 +26,11 @@ export type BrowserTabInfo = {
    * A sign-in window is open on this machine (`SignIn`). This tab is in it, or waits
    * with its last frame until it closes; agents get `BROWSER_SIGNING_IN` meanwhile.
    */
-  sign_in?: boolean | null;
+  sign_in?: boolean;
   /**
    * With `sign_in`: this tab's project started it, so it can end it (`done`).
    */
-  sign_in_owner?: boolean | null;
+  sign_in_owner?: boolean;
   /**
    * The page can only be signed in to in the sign-in window. Panes offer it.
    * Cleared when the tab leaves that site.
