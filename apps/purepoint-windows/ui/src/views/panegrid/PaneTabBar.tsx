@@ -5,22 +5,20 @@
 // to it and the pane actions never hide behind a hover. Like the Mac's, the strip is always dark.
 //
 // Differences from Swift: drag and drop is HTML5 (tabDrag.ts); `TabCloseConfirmation` is
-// tabCloseConfirmation.tsx; the Point Guard pane controls come with the Point Guard chat (WIN-9.x).
+// tabCloseConfirmation.tsx.
 import { type DragEvent, createContext, useContext, useState, useSyncExternalStore } from 'react';
 import { useStore } from 'zustand';
 import { isAgentStatusAlive } from '../../model/agentStatus.ts';
 import { browserTabTitle } from '../../model/browser.ts';
 import { canSplit, topTrailingLeafId } from '../../model/paneSplit.ts';
 import { agentDisplayName, type AgentModel } from '../../model/workspaceModel.ts';
-import { contentAgentId, paneActiveTab, paneCount, type Surface } from '../../model/workspace.ts';
+import { contentAgentId, paneCount, type Surface } from '../../model/workspace.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts';
-import { pointGuardSessionFor } from '../../state/pointGuardSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import type { SfSymbolName } from '../../theme/icons.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { WorkspaceSidebarToggle } from '../detail/WorkspaceFilesSidebar.tsx';
-import { PointGuardPaneControls } from '../chat/PointGuardPaneControls.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { terminalHost } from '../terminal/terminals.ts';
 import { closeConfirmationSource, confirmTabClose } from './tabCloseConfirmation.tsx';
@@ -98,7 +96,6 @@ export function PaneTabBar({ workspaceId, leafId, isFocused, registry }: PaneTab
 
   if (workspace === null || pane === undefined) return null;
   const splittable = canSplit(workspace.root);
-  const isPointGuard = paneActiveTab(pane)?.content.kind === 'pointGuard';
 
   const split = (axis: 'vertical' | 'horizontal') => {
     registry.setFocus(workspaceId, leafId);
@@ -114,7 +111,6 @@ export function PaneTabBar({ workspaceId, leafId, isFocused, registry }: PaneTab
       data-testid="pane-tab-bar"
       data-leaf-id={leafId}
       data-drop-targeted={strip.targeted}
-      data-point-guard={isPointGuard}
       style={{ height: PANE_TAB_BAR_HEIGHT }}
     >
       <div className="pane-tab-strip" role="tablist" aria-label="Tabs" {...strip.handlers}>
@@ -139,7 +135,6 @@ export function PaneTabBar({ workspaceId, leafId, isFocused, registry }: PaneTab
       <div className="pane-tab-bar-spacer" />
       <div className="pane-tab-bar-divider" />
       <div className="pane-tab-bar-actions">
-        {isPointGuard && <PointGuardPaneControls session={pointGuardSessionFor(app)} />}
         {splittable && (
           <TabBarButton
             icon="rectangle.split.2x1"
@@ -198,8 +193,6 @@ function tabIcon(
       if (agent !== null && !alive) return ['xmark.circle', 'red'];
       return ['purePoint'];
     }
-    case 'pointGuard':
-      return ['bubble.left.and.bubble.right', 'secondary'];
     case 'file':
       return ['doc.text', 'secondary'];
     case 'browser':
@@ -214,8 +207,6 @@ export function tabTitle(surface: Surface, agent: AgentModel | null): string {
   switch (surface.content.kind) {
     case 'agent':
       return agent === null ? surface.content.agentId : agentDisplayName(agent);
-    case 'pointGuard':
-      return 'Point Guard';
     case 'file': {
       const path = surface.content.path;
       if (path === null) return 'Files';

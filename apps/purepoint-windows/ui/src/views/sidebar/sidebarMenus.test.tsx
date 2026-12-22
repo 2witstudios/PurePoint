@@ -222,11 +222,10 @@ describe('sidebar context menus', () => {
     // Move Up and Down move the whole project, by its ID.
     openMenu(projectRowKey(first));
     choose('Move Down');
-    const shown = [first.projectId, second.projectId];
-    expect(callbacks.onStepProjectGroup).toHaveBeenCalledWith(first.projectId, 1, shown);
+    expect(callbacks.onStepProjectGroup).toHaveBeenCalledWith(first.projectId, 1);
     openMenu(projectRowKey(second));
     choose('Move Up');
-    expect(callbacks.onStepProjectGroup).toHaveBeenLastCalledWith(second.projectId, -1, shown);
+    expect(callbacks.onStepProjectGroup).toHaveBeenLastCalledWith(second.projectId, -1);
 
     openMenu(projectRowKey(first));
     choose('Remove Project…');

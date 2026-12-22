@@ -65,8 +65,6 @@ export function containersEqual(a: WorkspaceContainer, b: WorkspaceContainer): b
 export type SurfaceContent =
   /** A tab waiting for the palette: spawn an agent, open a file, or stay empty. */
   | { readonly kind: 'empty' }
-  /** The shared Point Guard chat. */
-  | { readonly kind: 'pointGuard' }
   | { readonly kind: 'agent'; readonly agentId: string }
   /** The file navigator/editor. `path` is the absolute file to show; `null` opens the navigator alone. */
   | { readonly kind: 'file'; readonly path: string | null }
@@ -78,7 +76,6 @@ export type SurfaceContent =
   | { readonly kind: 'browser'; readonly tabId: string | null; readonly url: string | null };
 
 export const EMPTY_CONTENT: SurfaceContent = { kind: 'empty' };
-export const POINT_GUARD_CONTENT: SurfaceContent = { kind: 'pointGuard' };
 
 export function agentContent(agentId: string): SurfaceContent {
   return { kind: 'agent', agentId };
@@ -215,39 +212,6 @@ export function adoptingWorkspace(
   });
 }
 
-const POINT_GUARD_PREFIX = 'ws-point-guard:';
-
-/** The Point Guard navigation item owns a root workspace for each open project. */
-export function isPointGuard(workspace: Pick<Workspace, 'id'>): boolean {
-  return workspace.id.startsWith(POINT_GUARD_PREFIX);
-}
-
-export function pointGuardId(projectRoot: string): string {
-  return POINT_GUARD_PREFIX + projectRoot;
-}
-
-export function pointGuardWorkspace(projectRoot: string): Workspace {
-  return makeWorkspace({
-    id: pointGuardId(projectRoot),
-    container: PROJECT_ROOT,
-    root: leaf(0),
-    panes: { 0: { tabs: [{ id: 0, content: POINT_GUARD_CONTENT }], activeTabId: 0 } },
-    focusedLeafId: 0,
-    nextLeafId: 1,
-    nextSurfaceId: 1,
-  });
-}
-
-/**
- * Closing the final tab returns the built-in workspace to chat. Counters keep growing so an
- * outstanding spawn can never bind to a newly created tab with a recycled ID.
- */
-export function resetToPointGuard(workspace: Workspace): Workspace {
-  const d = toDraft(workspace);
-  draftResetToPointGuard(d);
-  return fromDraft(d);
-}
-
 // MARK: - Queries
 
 export interface LocatedSurface {
@@ -307,7 +271,6 @@ export function containsAgent(workspace: Workspace, agentId: string): boolean {
  * which the caller knows and this type does not.
  */
 export function isGhost(workspace: Workspace): boolean {
-  if (isPointGuard(workspace)) return false;
   return !workspaceSurfaces(workspace).some(({ surface }) => surface.content.kind !== 'empty');
 }
 
@@ -588,7 +551,7 @@ export function setSurfaceContent(
 
 /**
  * Remove every tab matching `predicate`, collapsing panes left empty. `survived` is `false` when
- * no pane survives, in which case the workspace must be dropped (or, for Point Guard, reset).
+ * no pane survives, in which case the workspace must be dropped.
  */
 export function removeSurfaces(
   workspace: Workspace,
@@ -690,16 +653,6 @@ function draftMakeSurface(d: Draft, content: SurfaceContent): Surface {
   return surface;
 }
 
-function draftResetToPointGuard(d: Draft): void {
-  const leafId = d.nextLeafId;
-  d.nextLeafId += 1;
-  d.root = leaf(leafId);
-  const surface = draftMakeSurface(d, POINT_GUARD_CONTENT);
-  d.panes = new Map([[leafId, { tabs: [surface], activeTabId: surface.id }]]);
-  d.focusedLeafId = leafId;
-  d.container = PROJECT_ROOT;
-}
-
 function draftSplit(
   d: Draft,
   leafId: number,
@@ -794,7 +747,6 @@ function draftRemoveSurfaces(d: Draft, predicate: (surface: Surface) => boolean)
 }
 
 function draftNormalize(d: Draft): void {
-  if (isPointGuard(d)) d.container = PROJECT_ROOT;
   const ids = allLeafIds(d.root);
   const live = new Set(ids);
   for (const leafId of [...d.panes.keys()]) {
@@ -854,21 +806,6 @@ export function liveAgent(
   placement: SpawnPlacement | null = null,
 ): LiveAgent {
   return { id, container, placement };
-}
-
-/**
- * A Point Guard workspace's ID embeds the project key of the app that made it, and every app
- * re-keys it to its own on load. A placement another machine recorded names that machine's ID, so
- * it is re-keyed the same way.
- */
-export function placementRekeyed(agent: LiveAgent, projectRoot: string): LiveAgent {
-  if (agent.placement === null || !agent.placement.workspace.startsWith(POINT_GUARD_PREFIX)) {
-    return agent;
-  }
-  return {
-    ...agent,
-    placement: { workspace: pointGuardId(projectRoot), surface: agent.placement.surface },
-  };
 }
 
 /**
@@ -993,7 +930,6 @@ export function reconcileWorkspaces(
     if (seenWorkspaceIds.has(original.id)) continue;
     seenWorkspaceIds.add(original.id);
     const d = toDraft(original);
-    const pointGuard = isPointGuard(d);
 
     // Drop tabs whose agent died, and tabs claiming an agent another tab already holds. Empty and
     // file tabs are deliberate and stay.
@@ -1002,11 +938,7 @@ export function reconcileWorkspaces(
       const agentId = contentAgentId(surface.content);
       if (agentId === null) continue;
       const container = containerByAgent.get(agentId);
-      if (
-        container === undefined ||
-        (pointGuard && container.kind !== 'projectRoot') ||
-        claimed.has(agentId)
-      ) {
+      if (container === undefined || claimed.has(agentId)) {
         staleSurfaceIds.add(surface.id);
       } else {
         claimed.add(agentId);
@@ -1014,8 +946,7 @@ export function reconcileWorkspaces(
     }
 
     if (staleSurfaceIds.size > 0 && !draftRemoveSurfaces(d, (s) => staleSurfaceIds.has(s.id))) {
-      if (!pointGuard) continue; // every pane went away; the workspace goes with it
-      draftResetToPointGuard(d);
+      continue; // every pane went away; the workspace goes with it
     }
 
     if (placementWorkspaceIds.has(d.id)) {
@@ -1025,7 +956,6 @@ export function reconcileWorkspaces(
         if (agent === undefined || claimed.has(agent.id)) continue;
         const agentIds = draftAgentIds(d);
         if (agentIds.length > 0 && !containersEqual(d.container, agent.container)) continue;
-        if (pointGuard && agent.container.kind !== 'projectRoot') continue;
         draftSetContent(d, agentContent(agent.id), surface.id);
         claimed.add(agent.id);
       }

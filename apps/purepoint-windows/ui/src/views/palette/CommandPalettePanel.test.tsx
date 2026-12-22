@@ -347,7 +347,7 @@ describe('CommandPalettePanel keyboard', () => {
 });
 
 describe('CommandPalettePanel naming', () => {
-  it('asks for a name first when Point Guard does not name agents', () => {
+  it('asks for a name first when new agents are not named automatically', () => {
     const { onSelect } = setup({ usePointGuardNames: false });
     key(search(), 'Enter');
     expect(screen.getByTestId('command-palette')).toHaveAttribute('data-phase', 'naming');
@@ -568,7 +568,7 @@ describe('CommandPaletteHost', () => {
     },
   );
 
-  it('uses local Home for New Agent when no workspace or environment is selected', async () => {
+  it('uses local Home for New Agent when no project is open', async () => {
     const app = new AppState({
       client: {
         send(request): Promise<Response> {
@@ -586,8 +586,6 @@ describe('CommandPaletteHost', () => {
       startProject: () => {},
       storage: null,
     });
-    app.openProject('/fixture/project');
-    app.updateActiveProject(null);
     render(<CommandPaletteHost />);
 
     showNewAgentPalette(app);
@@ -596,6 +594,22 @@ describe('CommandPaletteHost', () => {
     expect(screen.getByText('Terminal', { exact: true })).toBeInTheDocument();
     expect(screen.getByText('Add Project…')).toBeInTheDocument();
     expect(screen.queryByText('Worktree', { exact: true })).toBeNull();
+  });
+
+  it('opens New Agent for the open project when nothing is selected', async () => {
+    const app = new AppState({
+      client: { send: (): Promise<Response> => Promise.resolve({ type: 'ok' }) },
+      startProject: () => {},
+      storage: null,
+    });
+    app.openProject('/fixture/project');
+    app.updateActiveProject(null);
+    render(<CommandPaletteHost />);
+
+    showNewAgentPalette(app);
+
+    expect(await screen.findByText('Create in project')).toBeInTheDocument();
+    expect(screen.queryByText(/This machine/)).toBeNull();
   });
 
   it('says where each worktree action creates, from the selection it opened with', async () => {

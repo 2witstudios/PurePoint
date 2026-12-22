@@ -162,10 +162,6 @@ async function dismissPalette(): Promise<void> {
   await expect(palette()).not.toBeExisting({ wait: 10_000 });
 }
 
-async function navCurrent(item: 'dashboard' | 'agents'): Promise<boolean> {
-  return (await $(`[data-testid="sidebar-nav-${item}"]`).getAttribute('aria-current')) === 'page';
-}
-
 describe('Hotkeys', () => {
   const fixture = DaemonFixture.existing();
   const log = join(fixture.root, 'hotkeys-echo.log');
@@ -278,16 +274,12 @@ describe('Hotkeys', () => {
     );
   });
 
-  it('navigation: the nav items, the sidebars and focus', async () => {
+  it('navigation: the Agents settings, the sidebars and focus', async () => {
     await focus('main.detail-column');
     await press('Alt', 'Shift', '2');
-    await browser.waitUntil(() => navCurrent('agents'), { timeoutMsg: 'Alt+Shift+2' });
-    await press('Alt', 'Shift', '1');
-    await browser.waitUntil(
-      async () =>
-        (await $('[data-testid="sidebar-nav-dashboard"]').getAttribute('aria-current')) === 'page',
-      { timeoutMsg: 'Alt+Shift+1' },
-    );
+    await expect($('[data-testid="settings-agents"]')).toBeDisplayed({ wait: 10_000 });
+    await press('Escape');
+    await expect($('[data-testid="settings-view"]')).not.toBeExisting({ wait: 10_000 });
 
     await press('Control', 'Shift', '\\');
     await expect($('aside.sidebar-column')).not.toBeExisting({ wait: 5000 });

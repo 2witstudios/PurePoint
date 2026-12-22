@@ -202,8 +202,8 @@ export class CachedWorkspacePersistence implements WorkspacePersistence {
     return documentText(workspaces, activeWorkspaceId);
   }
 
-  workspaces(data: LayoutDocumentData, projectId: string): Workspace[] {
-    return workspacesFromText(data, projectId);
+  workspaces(data: LayoutDocumentData): Workspace[] {
+    return workspacesFromText(data);
   }
 
   isNewerThanSupported(data: LayoutDocumentData): boolean {

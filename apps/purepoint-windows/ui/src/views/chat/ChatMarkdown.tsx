@@ -26,7 +26,7 @@ export type ChatMarkdownCodeRenderer = (language: string, code: string) => React
 
 const CodeRendererContext = createContext<ChatMarkdownCodeRenderer | null>(null);
 
-/** Selectable Point Guard chat Markdown with the shared ChatMarkdown rules. */
+/** Selectable chat Markdown with the shared ChatMarkdown rules. */
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   renderCode,

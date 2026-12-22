@@ -1802,8 +1802,7 @@ button.agent-chat-tool-line:focus-visible {
   flex: none;
 }
 
-.agent-chat-toolbar > .agent-chat-spacer,
-.agent-chat-toolbar > .pg-spacer {
+.agent-chat-toolbar > .agent-chat-spacer {
   flex: 1 1 0;
 }
 

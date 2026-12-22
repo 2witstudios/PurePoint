@@ -1,20 +1,16 @@
-// Port of apps/purepoint-macos/purepoint-macos/Services/PiAttachmentImport.swift (WIN-9.7):
-// prepares a picked, dropped or pasted file for the Point Guard composer with the iOS
-// composer's limits. Images are re-encoded as JPEG within 256 KiB (longest side 1600, 1200
-// or 800 px; quality 0.8, 0.6 or 0.4); text files must be UTF-8 within 32 KiB.
+// Port of the image half of apps/purepoint-macos/purepoint-macos/Services/PiAttachmentImport.swift
+// (WIN-9.7): prepares a picked, dropped or pasted image for the agent chat composer. It is
+// re-encoded as JPEG within 256 KiB (longest side 1600, 1200 or 800 px; quality 0.8, 0.6 or 0.4).
 //
 // Windows: the image pipeline is `createImageBitmap` and a canvas (behind `ImagePreparer`,
-// which tests replace). PDFs are refused: the Mac extracts their text with PDFKit, and
-// WebView2 has no text extraction short of bundling pdf.js.
+// which tests replace).
 import {
   bytesToBase64,
   ComposerError,
-  prefixCharacters,
   type ComposerAttachment,
 } from '../model/composerAttachment.ts';
 
 export const FILE_LIMIT = 20 * 1024 * 1024;
-export const TEXT_LIMIT = 32 * 1024;
 export const IMAGE_LIMIT = 256 * 1024;
 const DIMENSIONS = [1600, 1200, 800];
 const QUALITIES = [0.8, 0.6, 0.4];
@@ -67,10 +63,6 @@ export function isImageFile(file: { name: string; type: string }): boolean {
   return file.type.startsWith('image/') || (file.type === '' && IMAGE_NAME.test(file.name));
 }
 
-export function isPdfFile(file: { name: string; type: string }): boolean {
-  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-}
-
 /** Re-encode an image as a JPEG composer attachment within 256 KiB. */
 export async function importImage(
   data: Blob,
@@ -96,51 +88,4 @@ export async function importImage(
     image.close();
   }
   throw new ComposerError('This image could not be prepared. Choose a smaller image.');
-}
-
-/** Prepare a picked, dropped or pasted file for the composer. */
-export async function importAttachment(
-  file: File,
-  prepare: ImagePreparer = canvasImagePreparer,
-  uuid: () => string = () => crypto.randomUUID(),
-): Promise<ComposerAttachment> {
-  if (file.size > FILE_LIMIT) throw new ComposerError('Choose a file smaller than 20 MB.');
-  const name = prefixCharacters(file.name, 120);
-  if (isImageFile(file)) return importImage(file, name, prepare, uuid);
-  if (isPdfFile(file))
-    throw new ComposerError(
-      'PDF attachments are not supported on Windows yet. Attach the text as a .txt file, or the pages as images.',
-    );
-  const failure = 'Choose a UTF-8 text file smaller than 32 KiB.';
-  if (file.size > TEXT_LIMIT) throw new ComposerError(failure);
-  let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-  } catch {
-    throw new ComposerError(failure);
-  }
-  if (text.includes('\0')) throw new ComposerError(failure);
-  const bytes = new TextEncoder().encode(text);
-  if (bytes.length > TEXT_LIMIT)
-    throw new ComposerError('The extracted text exceeds 32 KiB. Choose a shorter document.');
-  return { id: uuid(), name, mimeType: 'text/plain', data: bytesToBase64(bytes) };
-}
-
-/**
- * Attach picked, dropped or pasted files to the composer: each is prepared and added in
- * order; the first failure is reported and stops the rest.
- */
-export async function attachToComposer(
-  files: readonly File[],
-  composer: { addAttachment(file: ComposerAttachment): void; error: string | null },
-  prepare: ImagePreparer = canvasImagePreparer,
-): Promise<void> {
-  for (const file of files) {
-    try {
-      composer.addAttachment(await importAttachment(file, prepare));
-    } catch (error) {
-      composer.error = error instanceof Error ? error.message : String(error);
-      return;
-    }
-  }
 }

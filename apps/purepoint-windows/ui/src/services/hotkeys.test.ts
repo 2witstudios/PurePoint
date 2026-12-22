@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { onToggleChatSidebar } from '../views/chat/chatSidebarEvents.ts';
 import {
   HOTKEY_ACTIONS,
   type HotkeyAction,
@@ -84,9 +83,7 @@ describe('hotkeyActionFor', () => {
     for (const code of ['KeyR', 'KeyC', 'KeyD', 'KeyL', 'KeyZ', 'KeyW', 'KeyN', 'KeyP', 'KeyF']) {
       expect(hotkeyActionFor(chord(code, { ctrl: true }, textarea), bindings)).toBeNull();
     }
-    expect(hotkeyActionFor(eventFor('toggleChatSidebar', textarea), bindings)).toBe(
-      'toggleChatSidebar',
-    );
+    expect(hotkeyActionFor(eventFor('toggleSidebar', textarea), bindings)).toBe('toggleSidebar');
     expect(hotkeyActionFor(eventFor('focusLeft', textarea), bindings)).toBe('focusLeft');
   });
 
@@ -204,16 +201,13 @@ describe('startHotkeyMonitor', () => {
 });
 
 describe('every hotkey action', () => {
-  it('given its chord, should reach the shell, the pane grid or the chat sidebar', () => {
-    // Toggle Chat Sidebar is posted to the Point Guard surfaces on screen (WIN-9.5).
-    const chatSidebar = vi.fn();
-    const stopChatSidebar = onToggleChatSidebar(chatSidebar);
+  it('given its chord, should reach the shell or the pane grid', () => {
     const pane = Object.fromEntries(PANE_COMMANDS.map((command) => [command, vi.fn()])) as Record<
       (typeof PANE_COMMANDS)[number],
       ReturnType<typeof vi.fn>
     >;
     const deps = {
-      selectNav: vi.fn(),
+      showAgents: vi.fn(),
       toggleSidebar: vi.fn(),
       showSettings: vi.fn(),
       openProject: vi.fn(),
@@ -228,7 +222,6 @@ describe('every hotkey action', () => {
     const spies = [
       ...Object.values(deps).filter((v) => typeof v === 'function'),
       ...Object.values(pane),
-      chatSidebar,
     ];
     const bindings = createKeyBindingStore(null).getState();
     const pending: string[] = [];
@@ -240,7 +233,6 @@ describe('every hotkey action', () => {
       if (chosen !== null) actions[chosen]();
       if (calls() === before) pending.push(action);
     }
-    stopChatSidebar();
     expect(pending).toEqual(Object.keys(PENDING_ACTIONS));
     expect(pending).toEqual([]);
   });

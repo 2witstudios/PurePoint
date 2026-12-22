@@ -18,8 +18,6 @@ import { SettingsDevicesView } from './SettingsDevicesView.tsx';
 import { SettingsDisplayView } from './SettingsDisplayView.tsx';
 import { SettingsGeneralView } from './SettingsGeneralView.tsx';
 import { SettingsHotkeysView } from './SettingsHotkeysView.tsx';
-import { SettingsPointGuardView } from './SettingsPointGuardView.tsx';
-import { pointGuardSessionFor } from '../../state/pointGuardSession.ts';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import './settings.css';
 
@@ -32,8 +30,8 @@ export function SettingsView({
   initialSection?: SettingsSection;
   loadVersion?: () => Promise<string>;
 }) {
-  // Links such as Point Guard's Open Devices ask for a section, open or not: shown as it
-  // arrives (adjusted during render), then cleared.
+  // A link or a shortcut (Agents) asks for a section, open or not: shown as it arrives (adjusted
+  // during render), then cleared.
   const requested = useStore(app.store, (state) => state.requestedSettingsSection);
   const [section, setSection] = useState<SettingsSection>(() => requested ?? initialSection);
   const [lastRequested, setLastRequested] = useState(requested);
@@ -46,9 +44,6 @@ export function SettingsView({
   }, [app, requested]);
   const version = useAppVersion(loadVersion);
   const config = agentConfigStateFor(app);
-  const openDevices = () => {
-    setSection('devices');
-  };
 
   return (
     <div className="settings-view" data-testid="settings-view">
@@ -75,17 +70,7 @@ export function SettingsView({
       <div className="settings-content">
         <QuietScrollLayer axis="y" />
         {section === 'general' && <SettingsGeneralView app={app} />}
-        {section === 'devices' && (
-          <SettingsDevicesView app={app} service={pointGuardSessionFor(app).service} />
-        )}
-        {section === 'pointGuard' && (
-          <SettingsPointGuardView
-            config={config}
-            service={pointGuardSessionFor(app).service}
-            chat={pointGuardSessionFor(app).chat}
-            onOpenDevices={openDevices}
-          />
-        )}
+        {section === 'devices' && <SettingsDevicesView app={app} />}
         {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
         {section === 'hotkeys' && <SettingsHotkeysView />}
         {section === 'display' && <SettingsDisplayView />}

@@ -19,8 +19,6 @@ import {
   displayString,
   isHotkeyAction,
 } from '../../model/keyBinding.ts';
-import type { SidebarNavItem } from '../../model/sidebarItem.ts';
-import { postToggleChatSidebar } from '../chat/chatSidebarEvents.ts';
 
 /** Every menu command: the hotkey actions plus the menu-only ones. */
 export type AppCommand = HotkeyAction | 'exit' | 'checkForUpdates';
@@ -43,7 +41,7 @@ export const APP_MENUS: readonly AppMenu[] = [
   {
     id: 'view',
     title: 'View',
-    entries: ['toggleSidebar', 'toggleWorkspaceSidebar', 'toggleChatSidebar'],
+    entries: ['toggleSidebar', 'toggleWorkspaceSidebar'],
   },
   {
     id: 'navigation',
@@ -52,7 +50,6 @@ export const APP_MENUS: readonly AppMenu[] = [
       'focusSidebar',
       'focusContent',
       MENU_SEPARATOR,
-      'navDashboard',
       'navAgents',
       MENU_SEPARATOR,
       'closeAgent',
@@ -139,7 +136,8 @@ export type AppActions = Readonly<Record<AppCommand, () => void>>;
 
 /** What the shell can do today; ContentView supplies these. */
 export interface AppActionDeps {
-  selectNav: (item: SidebarNavItem) => void;
+  /** Agents: Settings › Agents, where the skills, prompts, agents and swarms live. */
+  showAgents: () => void;
   /** Toggles a sidebar by its hotkey action (`toggleSidebar`, `toggleWorkspaceSidebar`). */
   toggleSidebar: (action: HotkeyAction) => void;
   showSettings: () => void;
@@ -217,21 +215,14 @@ export function createAppActions(deps: AppActionDeps): AppActions {
     toggleWorkspaceSidebar: () => {
       deps.toggleSidebar('toggleWorkspaceSidebar');
     },
-    // The Swift `.toggleChatSidebar` notification: the Point Guard chat on screen toggles its rail.
-    toggleChatSidebar: () => {
-      postToggleChatSidebar();
-    },
     focusSidebar: () => {
       deps.focusSidebar();
     },
     focusContent: () => {
       deps.focusContent();
     },
-    navDashboard: () => {
-      deps.selectNav('dashboard');
-    },
     navAgents: () => {
-      deps.selectNav('agents');
+      deps.showAgents();
     },
   };
 }

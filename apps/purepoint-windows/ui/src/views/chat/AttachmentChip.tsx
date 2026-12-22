@@ -1,5 +1,5 @@
 // A composer attachment's chip: an image thumbnail or a file icon, the name and Remove. Used by
-// the agent chat composer and the Point Guard composer.
+// the agent chat composer.
 import { attachmentThumbnailSrc, type ComposerAttachment } from '../../model/composerAttachment.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import './attachmentChip.css';

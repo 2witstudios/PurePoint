@@ -53,10 +53,9 @@ function renderTriggers() {
   app.openProject('C:\\repos\\demo');
   render(
     <AppStateContext.Provider value={app}>
-      <AgentsHubView />
+      <AgentsHubView tab="triggers" />
     </AppStateContext.Provider>,
   );
-  fireEvent.click(screen.getByRole('tab', { name: 'Triggers' }));
 }
 
 beforeEach(() => {

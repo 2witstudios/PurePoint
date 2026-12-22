@@ -426,8 +426,9 @@
 .settings-panel {
   display: flex;
   flex-direction: column;
-  width: var(--pp-settings-width);
-  height: var(--pp-settings-height);
+  /* Room for Settings › Agents' lists beside their details. */
+  width: calc(var(--pp-settings-width) + 240px);
+  height: calc(var(--pp-settings-height) + 160px);
   max-width: calc(100% - 32px);
   max-height: calc(100% - 32px);
   border-radius: 12px;

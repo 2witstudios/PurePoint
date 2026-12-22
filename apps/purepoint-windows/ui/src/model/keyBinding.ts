@@ -6,7 +6,7 @@
 
 // MARK: - HotkeyCategory
 
-export const HOTKEY_CATEGORIES = ['application', 'navigation', 'panes', 'tabs', 'chat'] as const;
+export const HOTKEY_CATEGORIES = ['application', 'navigation', 'panes', 'tabs'] as const;
 export type HotkeyCategory = (typeof HOTKEY_CATEGORIES)[number];
 
 export const CATEGORY_DISPLAY_NAMES: Record<HotkeyCategory, string> = {
@@ -14,7 +14,6 @@ export const CATEGORY_DISPLAY_NAMES: Record<HotkeyCategory, string> = {
   navigation: 'Navigation',
   panes: 'Panes',
   tabs: 'Tabs',
-  chat: 'Chat',
 };
 
 // MARK: - HotkeyAction
@@ -31,7 +30,6 @@ export const HOTKEY_ACTIONS = [
   'focusContent',
   'toggleSidebar',
   'toggleWorkspaceSidebar',
-  'navDashboard',
   'navAgents',
   // Panes
   'splitBelow',
@@ -55,8 +53,6 @@ export const HOTKEY_ACTIONS = [
   'selectTab8',
   'selectLastTab',
   'breakTab',
-  // Chat
-  'toggleChatSidebar',
 ] as const;
 export type HotkeyAction = (typeof HOTKEY_ACTIONS)[number];
 
@@ -90,7 +86,6 @@ const DISPLAY_NAMES: Record<HotkeyAction, string> = {
   focusContent: 'Focus Content',
   toggleSidebar: 'Toggle Sidebar',
   toggleWorkspaceSidebar: 'Toggle Workspace Sidebar',
-  navDashboard: 'Dashboard',
   navAgents: 'Agents',
   splitBelow: 'Split Below',
   splitRight: 'Split Right',
@@ -112,7 +107,6 @@ const DISPLAY_NAMES: Record<HotkeyAction, string> = {
   selectTab8: 'Go to Tab 8',
   selectLastTab: 'Go to Last Tab',
   breakTab: 'Move Tab to New Pane',
-  toggleChatSidebar: 'Toggle Chat Sidebar',
 };
 
 export function actionDisplayName(action: HotkeyAction): string {
@@ -128,7 +122,6 @@ const CATEGORIES: Record<HotkeyAction, HotkeyCategory> = {
   focusContent: 'navigation',
   toggleSidebar: 'navigation',
   toggleWorkspaceSidebar: 'navigation',
-  navDashboard: 'navigation',
   navAgents: 'navigation',
   splitBelow: 'panes',
   splitRight: 'panes',
@@ -150,7 +143,6 @@ const CATEGORIES: Record<HotkeyAction, HotkeyCategory> = {
   selectTab8: 'tabs',
   selectLastTab: 'tabs',
   breakTab: 'tabs',
-  toggleChatSidebar: 'chat',
 };
 
 export function actionCategory(action: HotkeyAction): HotkeyCategory {
@@ -172,9 +164,7 @@ export function isMonitorHandled(action: HotkeyAction): boolean {
     case 'focusContent':
     case 'toggleSidebar':
     case 'toggleWorkspaceSidebar':
-    case 'navDashboard':
     case 'navAgents':
-    case 'toggleChatSidebar':
       return true;
     default:
       return false;
@@ -309,7 +299,6 @@ const DEFAULT_BINDINGS: Record<HotkeyAction, KeyBinding> = {
   focusContent: keyBinding('BracketRight', 'ctrl', 'shift'),
   toggleSidebar: keyBinding('Backslash', 'ctrl', 'shift'),
   toggleWorkspaceSidebar: keyBinding('Backslash', 'alt', 'shift'),
-  navDashboard: keyBinding('Digit1', 'alt', 'shift'),
   navAgents: keyBinding('Digit2', 'alt', 'shift'),
   splitBelow: keyBinding('Minus', 'alt', 'shift'),
   splitRight: keyBinding('Equal', 'alt', 'shift'),
@@ -331,7 +320,6 @@ const DEFAULT_BINDINGS: Record<HotkeyAction, KeyBinding> = {
   selectTab8: keyBinding('Digit8', 'ctrl', 'shift'),
   selectLastTab: keyBinding('Digit9', 'ctrl', 'shift'),
   breakTab: keyBinding('KeyD', 'alt', 'shift'),
-  toggleChatSidebar: keyBinding('KeyS', 'ctrl', 'shift'),
 };
 
 export function defaultBinding(action: HotkeyAction): KeyBinding {

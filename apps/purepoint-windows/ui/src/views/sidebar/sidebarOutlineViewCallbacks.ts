@@ -149,8 +149,8 @@ export function wireCallbacks(
       app.projectState(projectId)?.retryRemoteLayout();
     },
 
-    onStepProjectGroup: (groupId, step, shown) => {
-      app.stepProjectGroup(groupId, step, shown);
+    onStepProjectGroup: (groupId, step) => {
+      app.stepProjectGroup(groupId, step);
     },
 
     onDropProjectGroup: (groupId, before) => {

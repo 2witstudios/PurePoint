@@ -9,7 +9,7 @@ import { browserStorage } from './storage.ts';
 
 /** The machines and projects outline on the left. */
 export const SIDEBAR_KEY = 'purepoint.sidebar.shown.v1';
-/** The workspace's Changes/Files/Point Guard panel on the right. */
+/** The workspace's Changes/Files panel on the right. */
 export const WORKSPACE_SIDEBAR_KEY = 'purepoint.workspaceSidebar.shown.v1';
 
 export type SidebarVisibilityKey = typeof SIDEBAR_KEY | typeof WORKSPACE_SIDEBAR_KEY;

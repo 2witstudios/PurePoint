@@ -29,7 +29,7 @@ export class CommandPalettePreferences {
     this.order = readOrder(storage.getItem(COMMAND_PALETTE_ORDER_KEY));
   }
 
-  /** Point Guard names new agents; off asks for a name first. Defaults to on. */
+  /** New agents are named automatically; off asks for a name first. Defaults to on. */
   get usePointGuardNames(): boolean {
     return this.pointGuardNames;
   }

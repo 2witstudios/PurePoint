@@ -19,14 +19,13 @@ import {
 } from '../services/git';
 import { FileTreeState } from './fileTreeState';
 
-export const WORKSPACE_FILES_MODES = ['changes', 'files', 'pointGuard'] as const;
+export const WORKSPACE_FILES_MODES = ['changes', 'files'] as const;
 export type WorkspaceFilesMode = (typeof WORKSPACE_FILES_MODES)[number];
 
 /** Swift `Mode.rawValue`: what the mode bar shows. */
 export const WORKSPACE_FILES_MODE_TITLES: Readonly<Record<WorkspaceFilesMode, string>> = {
   changes: 'Changes',
   files: 'Files',
-  pointGuard: 'Point Guard',
 };
 
 /** The git calls the sidebar makes; tests script them. */

@@ -106,7 +106,7 @@ describe('AppState project management', () => {
   it('opens a project once, starts it and makes it active if none is', () => {
     const { app, started } = setup();
     expect(app.isLoaded).toBe(false);
-    expect(app.activeSidebarSelection).toEqual({ kind: 'nav', item: 'dashboard' });
+    expect(app.activeSidebarSelection).toBeNull();
     app.openProject('C:\\a');
     app.openProject('C:\\a');
     app.openProject('C:\\b');
@@ -128,18 +128,6 @@ describe('AppState project management', () => {
     expect(app.closeProject('C:\\missing')).toBe(false);
   });
 
-  it('keeps a Point Guard folder followed after it leaves the sidebar', () => {
-    const { app } = setup();
-    app.updatePointGuardRoot('C:\\pg\\.\\sub\\..');
-    expect(app.pointGuardRoot).toBe('C:\\pg');
-    app.openProject('C:\\pg');
-    expect(app.isPointGuardFolder('C:\\pg')).toBe(true);
-    expect(app.closeProject('C:\\pg')).toBe(false);
-    expect(app.projectState('C:\\pg')).not.toBeNull();
-    app.updatePointGuardRoot('');
-    expect(app.pointGuardRoot).toBeNull();
-  });
-
   it('removes a project through the daemon', async () => {
     const { app, requests } = setup(() => ({
       type: 'project_removed',
@@ -148,7 +136,6 @@ describe('AppState project management', () => {
       suspended: [],
       killed: [],
     }));
-    app.updatePointGuardRoot('C:\\a');
     app.openProject('C:\\a');
     const project = app.projects[0] as ProjectState;
     await app.removeProject(project);
@@ -156,7 +143,7 @@ describe('AppState project management', () => {
       { type: 'remove_project', project_root: 'C:\\a', suspend_agents: true },
     ]);
     expect(app.projects).toEqual([]);
-    expect(app.projectState(project.projectRoot)).toBe(project);
+    expect(app.projectState(project.projectRoot)).toBeNull();
   });
 
   it('shows a local removal failure from the sidebar action', async () => {
@@ -525,9 +512,9 @@ describe('AppState routing and selection', () => {
     registry.reconcile('C:\\b', [agent('ag-1')], []);
     app.updateActiveProject({ kind: 'workspace', id: 'ws-ag-1' });
     expect(app.activeProjectRoot).toBe('C:\\b');
-    app.updateActiveProject({ kind: 'nav', item: 'agents' });
+    app.updateActiveProject(null);
     expect(app.activeProjectRoot).toBe('C:\\b');
-    expect(app.activeSidebarSelection).toEqual({ kind: 'nav', item: 'agents' });
+    expect(app.activeSidebarSelection).toBeNull();
     app.updateActiveProject({ kind: 'project', id: 'C:\\a' });
     expect(app.activeProjectRoot).toBe('C:\\a');
   });

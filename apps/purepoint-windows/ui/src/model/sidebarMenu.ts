@@ -97,18 +97,13 @@ const SEPARATOR: SidebarMenuEntry = { type: 'separator' };
 /**
  * What the menus read from `AppState` beyond the row itself. Every member is optional: an absent
  * one behaves as the Mac does with no `AppState` attached (no sibling order, the machine called
- * "Machine", no Point Guard folders, nothing unsaved).
+ * "Machine", nothing unsaved).
  */
 export interface SidebarMenuContext {
-  /**
-   * The IDs of the projects the sidebar shows, in this client's order: Move Up/Down step among
-   * these, so a project the location filter hides is not a place to step to.
-   */
+  /** The IDs of the projects in this client's order: Move Up/Down step among these. */
   readonly projectGroupIds?: () => readonly string[];
   /** The name of the machine a remote project lives on. */
   readonly machineName?: (project: ProjectSnapshot) => string | null;
-  /** `AppState.isPointGuardFolder(_:)`. */
-  readonly isPointGuardFolder?: (root: string) => boolean;
   /** `MachineState.unsavedFileNames(in:)` for a remote project. */
   readonly unsavedFileNames?: (project: ProjectSnapshot) => readonly string[];
   /**

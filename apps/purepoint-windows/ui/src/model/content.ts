@@ -9,28 +9,12 @@ export type ChatRole = 'user' | 'assistant';
 /** `ToolUseStatus`. */
 export type ToolUseStatus = 'running' | 'completed' | 'failed';
 
-/** `PulseEvent`. */
-export interface PulseEvent {
-  readonly agent: string;
-  readonly event: string;
-}
-
-/** `PulseSummary`. */
-export interface PulseSummary {
-  readonly activeAgents: number;
-  readonly recentEvents: readonly PulseEvent[];
-}
-
 /** `ContentBlock`; every case carries its `id`. */
 export type ContentBlock =
   | { type: 'text'; id: string; text: string }
   | { type: 'codeBlock'; id: string; language: string | null; code: string }
   | { type: 'toolUse'; id: string; name: string; input: string; status: ToolUseStatus }
-  | { type: 'toolResult'; id: string; toolUseId: string; output: string; isError: boolean }
-  | { type: 'pulse'; id: string; summary: PulseSummary };
-
-/** `ContentBlock` as a transcript yields it: never a Point Guard `pulse`. */
-export type TranscriptContentBlock = Exclude<ContentBlock, { type: 'pulse' }>;
+  | { type: 'toolResult'; id: string; toolUseId: string; output: string; isError: boolean };
 
 /** `ChatMessage`. */
 export interface ChatMessage {
