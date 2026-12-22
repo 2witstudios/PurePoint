@@ -910,4 +910,43 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
     };
     assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
     assert!(!mine.info().sign_in);
+
+    // B4: with the tab in the sign-in window, the device can neither act on the page the
+    // person is typing in, nor end the sign-in by closing it.
+    let window = crate::browser::tab::page_for_test(true);
+    mine.begin_sign_in(&a);
+    mine.bind(window.clone());
+    let on_mine = |op: &str| Request::Browser {
+        project_root: a.clone(),
+        op: serde_json::from_str(&op.replace("TAB", &mine.id)).unwrap(),
+    };
+    let close = on_mine(r#"{"action":"close","tab_id":"TAB"}"#);
+    let refused = channel(&engine, &open.id).call(&close).await;
+    assert_eq!(code(&refused), Some("BROWSER_SIGNING_IN"), "{refused:?}");
+    for op in [
+        on_mine(r#"{"action":"click","tab_id":"TAB","ref":"e1"}"#),
+        on_mine(r#"{"action":"type","tab_id":"TAB","text":"x"}"#),
+        on_mine(r#"{"action":"navigate","tab_id":"TAB","url":"https://example.com"}"#),
+        on_mine(r#"{"action":"eval","tab_id":"TAB","expression":"1"}"#),
+        on_mine(r#"{"action":"input","tab_id":"TAB","event":{"kind":"text","text":"x"}}"#),
+        close,
+    ] {
+        pane.send(&op).await;
+        let refused = loop {
+            match pane.next().await.expect("the stream stays open") {
+                Response::BrowserTabState { .. } => {}
+                reply => break reply,
+            }
+        };
+        assert_eq!(
+            code(&refused),
+            Some("BROWSER_SIGNING_IN"),
+            "{op:?}: {refused:?}"
+        );
+    }
+    assert!(!mine.is_closed());
+    assert!(
+        mine.page().is_some_and(|page| Arc::ptr_eq(&page, &window)),
+        "still in the window"
+    );
 }

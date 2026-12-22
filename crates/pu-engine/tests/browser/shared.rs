@@ -178,8 +178,7 @@ async fn given_panes_in_two_projects_should_both_stay_live() {
                 "document.body.append(' more'); document.visibilityState",
             )
             .await;
-            assert_eq!(value(changed), "visible", "{project}");
-            newest(pane) > seen
+            value(changed) == "visible" && newest(pane) > seen
         })
         .await;
     }
@@ -533,5 +532,215 @@ async fn given_the_window_closed_by_hand_should_put_every_tab_back() {
         })
         .await;
     }
+    manager.shutdown().await;
+}
+
+/// Runs `expression` in the tab's page itself, as no op could while others wait.
+async fn look(tab: &pu_engine::browser::tab::Tab, expression: &str) -> serde_json::Value {
+    let page = tab.page().expect("a page");
+    let reply = page
+        .call(
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "returnByValue": true }),
+        )
+        .await
+        .unwrap();
+    reply["result"]["value"].clone()
+}
+
+// BSI-6: the window ends with its last page, so only the person may close one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sign_in_should_let_nobody_else_close_or_drive_the_window() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    let a = open_in(&manager, A, &url).await;
+    let b = open_in(&manager, B, &url).await;
+    manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
+        .await;
+
+    // The window's only page, and a tab waiting outside it.
+    for (project, tab) in [(A, &a), (B, &b)] {
+        for caller in [Caller::Agent, Caller::Viewer, Caller::RemoteViewer] {
+            let refused = manager.handle(project, close(tab), caller).await;
+            assert_eq!(code(&refused), "BROWSER_SIGNING_IN", "{project} {caller:?}");
+        }
+    }
+    // From another machine the window can be watched, not used: its pane's ops
+    // (`RemoteViewer`), and plain requests, which count as an agent's.
+    let tab_id = Some(a.tab_id.clone());
+    let drives = [
+        BrowserOp::Click {
+            tab_id: tab_id.clone(),
+            element: "e1".into(),
+        },
+        BrowserOp::Type {
+            tab_id: tab_id.clone(),
+            element: None,
+            text: "x".into(),
+            submit: true,
+        },
+        BrowserOp::Navigate {
+            tab_id: tab_id.clone(),
+            url: format!("http://{url}/second"),
+        },
+        BrowserOp::Input {
+            tab_id: tab_id.clone(),
+            event: BrowserInputEvent::Text { text: "x".into() },
+        },
+        BrowserOp::Eval {
+            tab_id,
+            expression: "1".into(),
+        },
+    ];
+    for op in drives {
+        for caller in [Caller::RemoteViewer, Caller::Agent] {
+            let refused = manager.handle(A, op.clone(), caller).await;
+            assert_eq!(code(&refused), "BROWSER_SIGNING_IN", "{caller:?}: {op:?}");
+        }
+    }
+    let address = eval(
+        &manager,
+        (A, Caller::Viewer),
+        Some(&a.tab_id),
+        "location.pathname",
+    )
+    .await;
+    assert_eq!(value(address), "/", "nobody moved the person's page");
+    // Longer than a closed window takes to be noticed.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let typing = eval(&manager, (A, Caller::Viewer), Some(&a.tab_id), "1 + 1").await;
+    assert_eq!(value(typing), 2, "the person's page is still there");
+
+    manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    for (project, tab) in [(A, &a), (B, &b)] {
+        let closed = manager.handle(project, close(tab), Caller::Agent).await;
+        assert!(matches!(closed, Response::Ok), "{closed:?}");
+    }
+    manager.shutdown().await;
+}
+
+// BSI-6: panes offer Done from the moment the sign-in starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_done_before_the_window_is_open_should_still_end_the_sign_in() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    let a = open_in(&manager, A, &url).await;
+    let start = manager.handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer);
+    let done = async {
+        eventually("signing in", async || tabs(&manager, A).await[0].sign_in).await;
+        manager
+            .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+            .await
+    };
+    let (_, done) = tokio::join!(start, done);
+    assert!(matches!(done, Response::Ok), "{done:?}");
+    let back = tabs(&manager, A).await;
+    assert!(
+        back.len() == 1 && back[0].tab_id == a.tab_id && !back[0].sign_in,
+        "{back:?}"
+    );
+    manager.shutdown().await;
+}
+
+/// A page that loads once, and never answers again.
+async fn serve_once() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        let mut served = false;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut line = String::new();
+            let mut reader = BufReader::new(&mut socket);
+            // Chromium also opens spare connections it sends nothing on.
+            let asked =
+                tokio::time::timeout(Duration::from_millis(500), reader.read_line(&mut line)).await;
+            if asked.is_ok() && line.starts_with("GET / ") && !served {
+                served = true;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nonce")
+                    .await;
+            } else {
+                open.push(socket);
+            }
+        }
+    });
+    addr.to_string()
+}
+
+// BSI-6: a slow page in one project holds the end of the sign-in back; a pane resized
+// meanwhile must not keep the wrong size.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_resize_while_tabs_come_back_should_reach_the_page() {
+    let _permit = browser_or_skip!();
+    let slow = serve_once().await;
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    open_in(&manager, A, &slow).await;
+    let b = open_in(&manager, B, &url).await;
+    let pane = manager.attach(B, Some(&b.tab_id)).await.unwrap();
+    pane.add_viewer();
+    manager
+        .handle(B, sign_in_op(Some(&b.tab_id), None, false), Caller::Viewer)
+        .await;
+    let done = manager.handle(B, sign_in_op(None, None, true), Caller::Viewer);
+    let resize = async {
+        eventually("B's tab is back", async || {
+            !tabs(&manager, B).await[0].sign_in
+        })
+        .await;
+        let held = eval(&manager, (B, Caller::Agent), Some(&b.tab_id), "1").await;
+        assert_eq!(
+            code(&held),
+            "BROWSER_SIGNING_IN",
+            "A's page is still loading"
+        );
+        let op = BrowserOp::Resize {
+            tab_id: Some(b.tab_id.clone()),
+            width: 640,
+            height: 480,
+            scale: 1.0,
+        };
+        manager.handle(B, op, Caller::Viewer).await
+    };
+    let (_, resized) = tokio::join!(done, resize);
+    assert!(matches!(resized, Response::Ok), "{resized:?}");
+    eventually("the page has the pane's size", async || {
+        look(&pane, "innerWidth").await == 640
+    })
+    .await;
+    pane.remove_viewer();
+    manager.shutdown().await;
+}
+
+// REQ-BROWSER-047: a page behind the others draws while a pane shows it, and only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_tab_without_a_pane_should_rest_behind_the_others() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    let tab = open_in(&manager, A, &url).await;
+    open_in(&manager, B, &url).await; // in front
+    let pane = manager.attach(A, Some(&tab.tab_id)).await.unwrap();
+    let becomes = async |state: &str| {
+        eventually(state, async || {
+            look(&pane, "document.visibilityState").await == state
+        })
+        .await;
+    };
+    becomes("hidden").await;
+    pane.add_viewer();
+    becomes("visible").await;
+    pane.remove_viewer();
+    becomes("hidden").await;
     manager.shutdown().await;
 }

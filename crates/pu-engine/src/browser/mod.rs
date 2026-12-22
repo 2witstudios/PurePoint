@@ -80,6 +80,9 @@ const IDLE_CHECK: Duration = Duration::from_secs(60);
 pub enum Caller {
     Agent,
     Viewer,
+    /// A person at a pane on another machine or a device: as `Viewer`, but the sign-in
+    /// window is on this machine's screen, and only watched from there.
+    RemoteViewer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,6 +393,7 @@ impl Instance {
                 cdp: self.cdp.clone(),
                 target_id: target_id.to_string(),
                 session_id: session_id.to_string(),
+                window: self.sign_in.is_some(),
             });
             // Registered before enabling domains, so their first events are routed.
             tab.bind(page.clone());
@@ -421,14 +425,6 @@ impl Instance {
             return Ok(());
         }
         refuse_passkeys(page).await;
-        // Chromium hides, and stops drawing, every tab but the front one. All projects'
-        // tabs share one window here, so a pane or an agent in one would freeze whenever
-        // another opened a tab. With this each page behaves as the one in front.
-        page.call(
-            "Emulation.setFocusEmulationEnabled",
-            json!({ "enabled": true }),
-        )
-        .await?;
         let _resizing = tab.lock_resize().await;
         let viewport = tab.viewport();
         apply_viewport(page, viewport).await?;
@@ -1013,6 +1009,11 @@ impl Shared {
     /// (MESH-ISSUE.75).
     async fn retire(&self, instance: &Arc<Instance>, closing: Option<&str>) -> bool {
         let _starting = self.startup.lock().await;
+        self.retire_locked(instance, closing).await
+    }
+
+    /// [`Shared::retire`] for a caller that holds the startup lock.
+    async fn retire_locked(&self, instance: &Arc<Instance>, closing: Option<&str>) -> bool {
         let retired = {
             let mut browser = self.browser.lock().await;
             let same = browser
@@ -1233,6 +1234,8 @@ impl Shared {
             loading.detach_all(); // a slow page goes on loading
         }
         self.set_signing_in(None);
+        // None may be left, if none could be shown.
+        self.retire_locked(&instance, None).await;
     }
 
     /// There is no browser to put the waiting tabs in: close them, so panes offer to
@@ -1509,9 +1512,12 @@ impl Shared {
                         ));
                     }
                     Some(_) => {
+                        // Panes offer Done from the start: a window still opening is
+                        // waited for, then closed.
+                        let _starting = self.startup.lock().await;
                         let window = self.browser.lock().await.clone();
                         if let Some(window) = window.filter(|browser| browser.sign_in.is_some()) {
-                            self.end_sign_in(&window).await;
+                            self.close_window(&window).await;
                         }
                     }
                     None => {}
@@ -1524,11 +1530,27 @@ impl Shared {
             BrowserOp::Open { url, opener } => return self.open(project, url, opener).await,
             BrowserOp::Close { tab_id } => {
                 let tab = self.tabs.resolve(project, tab_id.as_deref())?;
-                let Some(page) = tab.page() else {
-                    self.tabs.close(&tab); // waiting for a sign-in to finish
-                    return Ok(Response::Ok);
+                // Whoever asks: the window ends with its last page, and the person may be
+                // typing there.
+                if self.signing_in().is_some() {
+                    return Err(signing_in_error());
+                }
+                let (page, instance) = {
+                    // Not while the tab moves into a sign-in window.
+                    let _starting = self.startup.lock().await;
+                    if self.signing_in().is_some() {
+                        return Err(signing_in_error());
+                    }
+                    match tab.page() {
+                        Some(page) if page.window => return Err(signing_in_error()),
+                        Some(page) => (page, self.running().await),
+                        None => {
+                            self.tabs.close(&tab);
+                            return Ok(Response::Ok);
+                        }
+                    }
                 };
-                let Some(instance) = self.running().await else {
+                let Some(instance) = instance else {
                     self.tabs.close(&tab);
                     return Ok(Response::Ok);
                 };
@@ -1559,32 +1581,35 @@ impl Shared {
                 "a person is driving this tab; wait for them to hand it back",
             ));
         }
-        if signing_in {
-            match op {
-                // The window sets its pages' size. The pane's is applied when the tab is
-                // back in the headless browser.
-                BrowserOp::Resize {
-                    width,
-                    height,
-                    scale,
-                    ..
-                } => {
-                    tab.set_viewport(viewer_viewport(width, height, scale));
-                    return Ok(Response::Ok);
-                }
-                // There is no page to type into; saying so for every key would not help.
-                BrowserOp::Input { .. } if tab.page().is_none() => return Ok(Response::Ok),
-                _ => {}
-            }
+        if let BrowserOp::Resize {
+            width,
+            height,
+            scale,
+            ..
+        } = op
+        {
+            return resize(&tab, viewer_viewport(width, height, scale), ended).await;
         }
-        let Some(page) = tab.page() else {
+        let page = tab.page();
+        // The window is on this machine's screen: only the person there drives it.
+        if caller == Caller::RemoteViewer
+            && (signing_in || page.as_ref().is_some_and(|page| page.window))
+        {
             return Err(signing_in_error());
+        }
+        let Some(page) = page else {
+            return match op {
+                // Saying so for every key would not help.
+                BrowserOp::Input { .. } => Ok(Response::Ok),
+                _ => Err(signing_in_error()),
+            };
         };
         let page = &*page;
         match op {
             BrowserOp::Open { .. }
             | BrowserOp::List
             | BrowserOp::Close { .. }
+            | BrowserOp::Resize { .. }
             | BrowserOp::SignIn { .. } => unreachable!(),
             BrowserOp::Navigate { url, .. } => {
                 navigate(page, &tab, &url).await?;
@@ -1732,37 +1757,6 @@ impl Shared {
                 dispatch_input(page, &event);
                 Ok(Response::Ok)
             }
-            BrowserOp::Resize {
-                width,
-                height,
-                scale,
-                ..
-            } => {
-                let viewport = viewer_viewport(width, height, scale);
-                // One resize at a time per tab, across all its viewers: check, apply
-                // and record as one step, so the record matches what Chromium uses.
-                let _resizing = tab.lock_resize().await;
-                if ended.is_some_and(|ended| ended.load(std::sync::atomic::Ordering::SeqCst)) {
-                    return Ok(Response::Ok);
-                }
-                if !tab.viewport_is(viewport) {
-                    // Recorded only once Chromium accepts it, so a failed resize is retried.
-                    // A failure may still have applied part of it (a timeout after Chromium
-                    // got the command): the record is then marked unknown, so the next
-                    // request for any size, the recorded one included, is applied.
-                    if let Err(error) = apply_viewport(page, viewport).await {
-                        tab.viewport_unknown();
-                        return Err(error);
-                    }
-                    tab.set_viewport(viewport);
-                    if tab.has_viewers() {
-                        // New frame bounds take effect on a fresh screencast.
-                        page.send("Page.stopScreencast", json!({}));
-                        tab.start_screencast();
-                    }
-                }
-                Ok(Response::Ok)
-            }
             BrowserOp::FrameAck { .. } => Err(BrowserError::new(
                 "ATTACH_REQUIRED",
                 "frame_ack is only meaningful on a browser_attach stream",
@@ -1853,6 +1847,43 @@ impl Shared {
             reused: false,
         })
     }
+}
+
+/// Gives the tab's page the size a pane asks for. One resize at a time per tab, across all
+/// its viewers: check, apply and record as one step, so the record matches what Chromium
+/// uses.
+async fn resize(
+    tab: &Tab,
+    viewport: Viewport,
+    ended: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Response> {
+    let _resizing = tab.lock_resize().await;
+    if ended.is_some_and(|ended| ended.load(std::sync::atomic::Ordering::SeqCst)) {
+        return Ok(Response::Ok);
+    }
+    let Some(page) = tab.page().filter(|page| !page.window) else {
+        // The sign-in window sets its pages' size, and a waiting tab has no page: this
+        // size is applied when the tab is back in the headless browser.
+        tab.set_viewport(viewport);
+        return Ok(Response::Ok);
+    };
+    if !tab.viewport_is(viewport) {
+        // Recorded only once Chromium accepts it, so a failed resize is retried.
+        // A failure may still have applied part of it (a timeout after Chromium
+        // got the command): the record is then marked unknown, so the next
+        // request for any size, the recorded one included, is applied.
+        if let Err(error) = apply_viewport(&page, viewport).await {
+            tab.viewport_unknown();
+            return Err(error);
+        }
+        tab.set_viewport(viewport);
+        if tab.has_viewers() {
+            // New frame bounds take effect on a fresh screencast.
+            page.send("Page.stopScreencast", json!({}));
+            tab.start_screencast();
+        }
+    }
+    Ok(Response::Ok)
 }
 
 /// The page size a pane asks for, within what Chromium can show.
@@ -2633,6 +2664,7 @@ mod tests {
             cdp: Cdp::start(client_in, client_out),
             target_id: "T1".into(),
             session_id: "S1".into(),
+            window: false,
         };
         let (events, mut receiver) = tokio::sync::broadcast::channel(16);
         // A new tab's about:blank finishes loading after the navigation began.

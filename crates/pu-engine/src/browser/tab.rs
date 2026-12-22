@@ -61,6 +61,8 @@ pub struct Page {
     pub cdp: Arc<Cdp>,
     pub target_id: String,
     pub session_id: String,
+    /// In the sign-in window, where a person at this machine may be typing.
+    pub window: bool,
 }
 
 impl Page {
@@ -661,6 +663,9 @@ impl Tab {
         if *viewers == 0 {
             if let Some(page) = self.page() {
                 page.send("Page.stopScreencast", json!({}));
+                if !page.window {
+                    show_behind_others(&page, false);
+                }
             }
             // The last frame of the ended cast is stale by the time anyone attaches
             // again: the next viewer waits for the new cast's first frame instead.
@@ -690,6 +695,9 @@ impl Tab {
         let Some(page) = self.page() else {
             return; // starts with the tab's next page (`bind`)
         };
+        if !page.window {
+            show_behind_others(&page, true);
+        }
         let viewport = self.viewport();
         let max_width = (f64::from(viewport.width) * viewport.scale).min(MAX_FRAME_EDGE);
         let max_height = (f64::from(viewport.height) * viewport.scale).min(MAX_FRAME_EDGE);
@@ -810,6 +818,17 @@ impl Tab {
     }
 }
 
+/// Chromium hides, and stops drawing, every tab but the front one, and all projects' tabs
+/// share one window: a page with a pane on it is told to behave as if it were in front, or
+/// the pane would freeze whenever another tab opened. Only then, so that forgotten tabs do
+/// not keep animating and polling.
+fn show_behind_others(page: &Page, shown: bool) {
+    page.send(
+        "Emulation.setFocusEmulationEnabled",
+        json!({ "enabled": shown }),
+    );
+}
+
 /// A console argument as text: strings bare, other values as Chromium describes them.
 fn remote_object_text(object: &Value) -> String {
     match object.get("value") {
@@ -831,10 +850,22 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// A page with no browser behind it.
+#[cfg(test)]
+pub(crate) fn page_for_test(window: bool) -> Arc<Page> {
+    let (client_out, _browser_in) = tokio::io::duplex(1 << 16);
+    let (_browser_out, client_in) = tokio::io::duplex(1 << 16);
+    Arc::new(Page {
+        cdp: Cdp::start(client_in, client_out),
+        target_id: "T1".into(),
+        session_id: "S1".into(),
+        window,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::duplex;
 
     fn tab() -> Tab {
         Tab::new(
@@ -856,13 +887,7 @@ mod tests {
     }
 
     fn page() -> Arc<Page> {
-        let (client_out, _browser_in) = duplex(1 << 16);
-        let (_browser_out, client_in) = duplex(1 << 16);
-        Arc::new(Page {
-            cdp: Cdp::start(client_in, client_out),
-            target_id: "T1".into(),
-            session_id: "S1".into(),
-        })
+        page_for_test(false)
     }
 
     fn navigated(url: &str) -> CdpEvent {
