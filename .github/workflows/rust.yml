@@ -194,7 +194,7 @@ jobs:
           persist-credentials: false
       # Install the same audit version from verified release binaries, avoiding
       # Docker Hub's unauthenticated image-pull limit.
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-deny@0.20.2
       - run: cargo deny --all-features check advisories licenses bans sources
