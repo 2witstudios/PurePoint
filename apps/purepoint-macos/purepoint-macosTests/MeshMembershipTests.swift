@@ -763,7 +763,7 @@ final class DeviceMeshTests: XCTestCase {
     private nonisolated static func answer(_ request: MuxDaemon.Frame, _ channel: MuxDaemon.Channel) {
         let request = request["request"] as? MuxDaemon.Frame ?? request
         switch request["type"] as? String {
-        case "health": channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": 24, "agent_count": 0])
+        case "health": channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": DaemonProtocol.version, "agent_count": 0])
         case "device_grants": channel.reply(MuxDaemon.control)
         case "inventory": channel.reply(["type": "inventory", "complete": true, "projects": [Any](), "agents": [Any](), "worktrees": [Any]()])
         default: channel.reply(["type": "error", "code": "PARSE_ERROR", "message": "Unsupported"])

@@ -365,7 +365,7 @@ private nonisolated final class LoopbackDeviceServer: @unchecked Sendable {
         let daemon = MuxDaemon(out: { connection.send(content: $0, completion: .contentProcessed { _ in }) }) { [hello] request, channel in
             switch request["type"] as? String {
             case "device_hello": if let hello { channel.reply(hello) }
-            case "health": channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": 24, "agent_count": 3])
+            case "health": channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": DaemonProtocol.version, "agent_count": 3])
             default: break
             }
         }
