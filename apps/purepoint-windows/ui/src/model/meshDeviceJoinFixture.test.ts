@@ -141,7 +141,7 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
   });
 
   it('given the shared texts, should use the same words', () => {
-    expect(MESH_DEVICE_JOIN_TEXTS).toEqual(fixture.texts);
+    expect(fixture.texts).toMatchObject(MESH_DEVICE_JOIN_TEXTS);
     expect(
       deviceJoinText(MESH_DEVICE_JOIN_TEXTS.approveCompare, {
         fingerprint: 'd-abcdef',

@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Models/MeshGrants.swift: what this computer may do on
 // a mesh computer before it asks (C43 "Before acting"), a preset's grant requests (C42) and a
-// member's grants as Settings › Devices lists them (C44 actions). One contract for both apps:
+// member's grants as Settings › Machines & devices lists them (C44 actions). One contract for both apps:
 // docs/reference/fixtures/mesh-grants/grants.json.
 
 import type { Grant, Request, Response } from '../protocol';
@@ -103,7 +103,7 @@ export const MESH_GROUP_OPS: readonly string[] = [
 const PRESET_TITLES: Readonly<Record<MeshPreset, string>> = {
   view: 'View',
   control: 'Control',
-  manage: 'Manage',
+  manage: 'Full access',
 };
 
 // MARK: - Greying
@@ -158,7 +158,7 @@ export interface MeshEffectiveGrants {
 }
 
 /**
- * Whether `op` is granted on the whole computer (an admin holds every op): Restart Daemon…,
+ * Whether `op` is granted on the whole computer (an admin holds every op): Restart PurePoint…,
  * Update… and Wake need `daemon_restart`, `daemon_update` and `wake` by name (MESH-ADMIN).
  */
 export function allowsOnComputer(
@@ -218,38 +218,6 @@ export function meshActionGate(
   return shown === null ? null : { title: shown.title, message: shown.message };
 }
 
-// MARK: - Grant requests
-
-/**
- * Granting `preset` to `from` on `to` (a member ID or `*computers`), as `pu mesh grant --preset`
- * does: one `mesh_grant` request, limited to `projects` when given, and with projects, the group ops
- * in a second, unscoped grant (ruling 11).
- */
-export function meshGrantRequests(
-  preset: MeshPreset,
-  from: string,
-  to: string,
-  projects: readonly string[] | null,
-): Request[] {
-  const expanded = MESH_PRESETS[preset];
-  const scoped = projects !== null;
-  const groups = expanded.filter((op) => scoped && MESH_GROUP_OPS.includes(op));
-  const rest = expanded.filter((op) => !groups.includes(op));
-  const grants: Grant[] = [
-    {
-      from,
-      to,
-      ops: [...rest],
-      projects: projects === null ? null : [...projects],
-      expires_at: null,
-    },
-  ];
-  if (groups.length > 0) {
-    grants.push({ from, to, ops: groups, projects: null, expires_at: null });
-  }
-  return grants.map((grant) => ({ type: 'mesh_grant', grant }));
-}
-
 // MARK: - A member's grants
 
 /** One of a member's grants as Devices lists it. */
@@ -273,7 +241,7 @@ export type MeshUngrantRequest = Extract<Request, { type: 'mesh_ungrant' }>;
 
 /** The code a row's Revoke… gets when its grant had already changed (ruling 19). */
 export const MESH_GRANT_NOT_FOUND = 'MESH_GRANT_NOT_FOUND';
-/** Revoking an admin without the paper key (MESH-ISSUE.23): Devices asks for it. */
+/** Revoking an admin without the recovery key (MESH-ISSUE.23): Devices asks for it. */
 export const RECOVERY_KEY_NEEDED = 'RECOVERY_KEY_NEEDED';
 
 /** A policy grant as `mesh_status` sends it (`expires_at` may be left out). */
@@ -386,44 +354,32 @@ export function meshGrantDraftTexts(
 
 // MARK: - Words
 
-/** The Devices admin actions' words (the fixture's `texts`). `<name>` is the member. */
+/** The admin actions' words, from the fixture's `texts`. `<name>` is the member. */
 export const MESH_ADMIN_TEXTS = {
   grant: 'Grant…',
-  grantTitle: 'Grant <name> access',
-  grantTarget: 'On',
   everyComputer: 'Every machine',
-  presets: {
-    view: 'View: read everything, change nothing.',
-    control: 'Control: View, plus driving agents and terminals.',
-    manage: "Manage: Control, plus the machine's projects, files, git and shells.",
-  },
-  revokeGrant: 'Revoke…',
-  revokeGrantTitle: 'Revoke <grant> from <name>?',
-  revokeGrantMessage:
-    '<name> can no longer do these on <target> once the new policy is signed. Its other grants stay.',
-  revokeGrantConfirm: 'Revoke',
   draftTitle: 'Allow <op> on <name>?',
   draftMessage: 'This signs a new mesh policy that lets this machine run <op> on <name><projects>.',
   draftProjects: ' in <projects>',
   draftConfirm: 'Grant',
-  remove: 'Remove from Mesh…',
+  remove: 'Remove from mesh…',
   removeTitle: 'Remove <name> from the mesh?',
   removeMessage:
     '<name> is revoked at once: no machine in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.',
   removeConfirm: 'Remove',
-  recoveryTitle: 'Enter the paper key to remove <name>',
+  recoveryTitle: 'Enter the recovery key to remove <name>',
   recoveryMessage:
-    "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it.",
-  recoveryField: 'Paper key',
+    "<name> is an admin. Removing an admin takes the mesh's recovery key, shown once when the mesh was created. PurePoint doesn't keep it.",
+  recoveryField: 'Recovery key',
   recoveryConfirm: 'Remove',
-  restart: 'Restart Daemon…',
-  restartTitle: 'Restart the daemon on <name>?',
-  restartMessage: 'Its agents stop, and can be resumed once the daemon is back in a few seconds.',
+  restart: 'Restart PurePoint…',
+  restartTitle: 'Restart PurePoint on <name>?',
+  restartMessage: 'Its agents stop, and can be resumed once PurePoint is back in a few seconds.',
   restartConfirm: 'Restart',
   update: 'Update…',
   updateTitle: 'Update PurePoint on <name>?',
   updateMessage:
-    '<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back.',
+    '<name> installs the latest release, then restarts. Its agents stop, and can be resumed once it is back.',
   updateConfirm: 'Update',
   wake: 'Wake',
   rename: 'Rename…',
@@ -437,7 +393,7 @@ export const MESH_ADMIN_TEXTS = {
   nameColon: "A name can't contain “:”.",
   nameReserved: '“local” always means this machine. Choose another name.',
   nameTaken: '<name> already has this name.',
-  notAdmin: 'Only an admin can change grants or remove members. Ask an admin.',
+  notAdmin: 'Only an admin can change access or remove a machine or device. Ask an admin.',
 } as const;
 
 /** `text` with `<name>` (and any of `fill`'s other `<key>`s) filled in. */

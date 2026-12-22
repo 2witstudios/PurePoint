@@ -1,0 +1,172 @@
+// The pieces Settings › Machines & devices is built from: a titled card with label and value rows,
+// a disclosure, a Copy button, and the dialog frame its sheets share.
+import { type ReactNode, useEffect, useState } from 'react';
+
+export function Card({
+  title,
+  action,
+  children,
+  testId,
+}: {
+  title: string;
+  /** A link at the title's right (Customize…). */
+  action?: ReactNode;
+  children: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <section className="machines-card" aria-label={title} data-testid={testId}>
+      <h3 className="machines-card-title">
+        <span>{title}</span>
+        {action}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+/** A card's row: a label, its value with an optional small line, and a button. */
+export function Fact({
+  label,
+  children,
+  note,
+  mono = false,
+  action,
+}: {
+  label: string;
+  children: ReactNode;
+  note?: string | undefined;
+  mono?: boolean;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="machines-fact">
+      <span className="machines-fact-label">{label}</span>
+      <div className="machines-fact-value">
+        <span className={mono ? 'settings-mono' : undefined}>{children}</span>
+        {note !== undefined && <small>{note}</small>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+/** Folded detail (HTML `details`). */
+export function Disclosure({
+  title,
+  children,
+  testId,
+}: {
+  title: string;
+  children: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <details className="machines-disclosure" data-testid={testId}>
+      <summary>{title}</summary>
+      {children}
+    </details>
+  );
+}
+
+export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => {
+      setCopied(false);
+    }, 2000);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      className="settings-button"
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(
+          () => {
+            setCopied(true);
+          },
+          (error: unknown) => {
+            console.error('PurePoint: copying failed', error);
+          },
+        );
+      }}
+    >
+      {copied ? 'Copied' : label}
+    </button>
+  );
+}
+
+/** A small modal: its title, its body and its buttons. Escape and a click outside cancel it. */
+export function Dialog({
+  title,
+  testId,
+  onCancel,
+  children,
+}: {
+  title: string;
+  testId: string;
+  /** Null when it can only be finished (the recovery key is on screen). */
+  onCancel: (() => void) | null;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className="sidebar-confirm-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onCancel?.();
+      }}
+    >
+      <div
+        className="sidebar-confirm machines-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-testid={testId}
+        tabIndex={-1}
+        ref={(dialog) => {
+          // A field with autoFocus keeps it; else the dialog takes it, so Escape reaches it.
+          if (dialog !== null && !dialog.contains(document.activeElement)) dialog.focus();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            onCancel?.();
+          }
+        }}
+      >
+        <h2 className="sidebar-confirm-title">{title}</h2>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** A dialog's Cancel and its default button. */
+export function DialogButtons({
+  confirm,
+  disabled = false,
+  onConfirm,
+  onCancel,
+}: {
+  confirm: string;
+  disabled?: boolean;
+  onConfirm: () => void;
+  onCancel: (() => void) | null;
+}) {
+  return (
+    <div className="sidebar-confirm-buttons">
+      {onCancel !== null && (
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      )}
+      <button type="button" data-default="true" disabled={disabled} onClick={onConfirm}>
+        {confirm}
+      </button>
+    </div>
+  );
+}

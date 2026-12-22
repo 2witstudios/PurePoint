@@ -1,0 +1,538 @@
+// What Settings › Machines & devices says (V5): one line and a status per machine, phone and
+// tablet, what a device may do in plain words, and the requests its access card sends. Pure, so it
+// is tested without a view. Machines are full members with no presets (V5.1); only phones and
+// tablets have an access level.
+
+import type { Grant, Request } from '../protocol';
+import type { MeshComputerRow } from './meshDeviceCatalog.ts';
+import { meshAgo, meshRowProblem, meshRowState, skipReasonWords } from './meshDeviceText.ts';
+import {
+  MESH_PRESETS,
+  type MeshPolicyGrant,
+  type MeshPreset,
+  meshMemberGrants,
+} from './meshGrants.ts';
+
+// MARK: - Machines
+
+/** The status dot and pill: working, needs attention, failed, or simply not connected. */
+export type StatusTone = 'ok' | 'warn' | 'error' | 'off';
+
+export interface MachineStatus {
+  readonly label: string;
+  readonly tone: StatusTone;
+}
+
+/** A machine's status in a word or two; `disconnected` when the person disconnected it here. */
+export function machineStatus(row: MeshComputerRow, disconnected: boolean): MachineStatus {
+  if (disconnected) return { label: 'Disconnected', tone: 'off' };
+  switch (row.state) {
+    case null:
+      return { label: 'Checking…', tone: 'off' };
+    case 'self':
+      return { label: 'This PC', tone: 'ok' };
+    case 'ok':
+      return { label: 'Connected', tone: 'ok' };
+    case 'unreachable':
+    case 'timeout':
+      return { label: "Can't reach", tone: 'error' };
+    case 'not_listed':
+      return { label: 'Getting ready', tone: 'warn' };
+    case 'not_granted':
+      return { label: 'Not allowed', tone: 'warn' };
+    case 'version':
+      return { label: 'Needs an update', tone: 'warn' };
+    case 'identity':
+      return { label: 'Wrong identity', tone: 'error' };
+    case 'expired':
+      return { label: 'Certificate expired', tone: 'error' };
+    case 'revoked':
+      return { label: 'Removed', tone: 'off' };
+    case 'error':
+      return { label: 'Problem', tone: 'error' };
+  }
+}
+
+/** The list's line under a machine's name: "Connected · 10 ms", "Can't reach · last seen 5 h ago". */
+export function machineLine(
+  row: MeshComputerRow,
+  disconnected: boolean,
+  nowSeconds: number,
+): string {
+  const { label } = machineStatus(row, disconnected);
+  if (disconnected) return label;
+  if (row.state === 'ok') {
+    if (row.route === 'hub') return `${label} · through the hub`;
+    return row.rttMs === null ? label : `${label} · ${String(row.rttMs)} ms`;
+  }
+  return row.offline && row.lastSeen !== null
+    ? `${label} · last seen ${meshAgo(row.lastSeen, nowSeconds)}`
+    : label;
+}
+
+/** Why a machine isn't working and what to do about it. */
+export interface MachineHelp {
+  readonly title: string;
+  readonly text: string;
+  readonly steps: readonly string[];
+}
+
+/** What to say of a state the daemon gave no error for. */
+const HELP_WITHOUT_ERROR: Readonly<Record<string, string>> = {
+  version: 'It needs a newer PurePoint to work with this PC.',
+  identity: 'Another machine may have its address now. PurePoint keeps looking for it.',
+  not_granted: "The mesh doesn't let this PC use it. Ask an admin.",
+  not_listed: 'It will answer once it gets the mesh policy that added this PC.',
+};
+
+/** Null while the machine works or hasn't been checked yet. */
+export function machineHelp(row: MeshComputerRow): MachineHelp | null {
+  if (row.state === null || row.state === 'ok' || row.state === 'self') return null;
+  if (row.state === 'unreachable' || row.state === 'timeout') {
+    return {
+      title: `PurePoint couldn't reach ${row.name}.`,
+      text: "It's most likely asleep or off.",
+      steps: [
+        'Wake it, or open PurePoint on it.',
+        "If it's on, check that it's connected to Tailscale or your network.",
+      ],
+    };
+  }
+  return {
+    title: `${meshRowState(row) ?? 'Something went wrong'}.`,
+    text: meshRowProblem(row) ?? HELP_WITHOUT_ERROR[row.state] ?? "PurePoint can't use it for now.",
+    steps: refusedSteps(row),
+  };
+}
+
+/** What to do about a machine that answered and refused. */
+function refusedSteps(row: MeshComputerRow): string[] {
+  switch (row.state) {
+    // The two share no protocol, so an update can't be asked for from here.
+    case 'version':
+      return [PAGE_WORDS.needsUpdate];
+    case 'identity':
+      return [pageWords(PAGE_WORDS.identityStep, { name: row.name })];
+    case 'expired':
+      return [PAGE_WORDS.expiredDateStep, PAGE_WORDS.expiredAddStep];
+    case 'revoked':
+      return [PAGE_WORDS.revokedStep];
+    default:
+      return [];
+  }
+}
+
+/** One address PurePoint dialled, and how it went. */
+export interface DialledAddress {
+  readonly address: string;
+  readonly result: string;
+  readonly ok: boolean;
+}
+
+/** The address in use first, then each one that was skipped and why. */
+export function dialledAddresses(row: MeshComputerRow): DialledAddress[] {
+  const used: DialledAddress[] =
+    row.state === 'ok' && row.address !== null
+      ? [
+          {
+            address: row.address,
+            result: row.rttMs === null ? 'direct' : `direct · ${String(row.rttMs)} ms`,
+            ok: true,
+          },
+        ]
+      : [];
+  return [
+    ...used,
+    ...row.tried.map((tried) => ({
+      address: tried.candidate,
+      result: `${tried.route === 'hub' ? 'through the hub · ' : ''}${skipReasonWords(tried.skipped)}`,
+      ok: false,
+    })),
+  ];
+}
+
+/** Whether `version` is an older release than `mine`; false when either can't be read. */
+export function isOlderVersion(version: string | null, mine: string): boolean {
+  const parse = (text: string) => /^v?(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number);
+  const theirs = version === null ? undefined : parse(version);
+  const ours = parse(mine);
+  if (theirs === undefined || ours === undefined) return false;
+  for (let i = 0; i < 3; i += 1) {
+    const difference = (theirs[i] ?? 0) - (ours[i] ?? 0);
+    if (difference !== 0) return difference < 0;
+  }
+  return false;
+}
+
+/** "Version 8 · up to date", against the policy version this PC holds. */
+export function policyLine(version: number, mine: number): string {
+  const text = `Version ${String(version)}`;
+  if (version === mine) return `${text} · up to date`;
+  return version < mine
+    ? `${text} · version ${String(mine)} is on its way`
+    : pageWords(PAGE_WORDS.policyNewer, { version: String(version) });
+}
+
+/** An address this PC listens on, and which network it is on. */
+export interface ReachableAddress {
+  readonly network: string;
+  readonly address: string;
+}
+
+function networkOf(address: string): string {
+  const host = address
+    .replace(/:\d+$/, '')
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
+  if (host === '0.0.0.0' || host === '::') return 'Every network';
+  if (host.startsWith('fd7a:115c:a1e0:')) return 'Tailscale';
+  if (host === '::1' || host.startsWith('127.')) return 'This machine only';
+  if (/^(fe[89ab]|f[cd])/.test(host)) return 'Local network';
+  const [a = NaN, b = NaN] = host.split('.').map(Number);
+  if (a === 100 && b >= 64 && b < 128) return 'Tailscale';
+  if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b < 32)) {
+    return 'Local network';
+  }
+  return a === 169 && b === 254 ? 'Local network' : 'Address';
+}
+
+export function reachableAddresses(listening: readonly string[]): ReachableAddress[] {
+  return listening.map((address) => ({ network: networkOf(address), address }));
+}
+
+/** The page's subtitle: "4 machines · 1 phone or tablet". */
+export function countLine(machines: number, devices: number): string {
+  const parts = [`${String(machines)} ${machines === 1 ? 'machine' : 'machines'}`];
+  if (devices > 0) {
+    parts.push(`${String(devices)} ${devices === 1 ? 'phone or tablet' : 'phones and tablets'}`);
+  }
+  return parts.join(' · ');
+}
+
+// MARK: - A phone's or tablet's access
+
+/** The mesh word for every machine, as a grant's target. */
+export const EVERY_MACHINE = '*computers';
+
+/** The mesh word for every phone and tablet, as who a grant is for. */
+export const EVERY_DEVICE = '*devices';
+
+export const PRESETS: readonly MeshPreset[] = ['view', 'control', 'manage'];
+
+export const PRESET_NAMES: Readonly<Record<MeshPreset, string>> = {
+  view: 'View',
+  control: 'Control',
+  manage: 'Full access',
+};
+
+export interface DeviceAccess {
+  /** `custom`: none of the presets, or not the same on each machine. */
+  readonly level: MeshPreset | 'custom' | 'none';
+  /** Every op some machine allows it. */
+  readonly ops: ReadonlySet<string>;
+  /** `EVERY_MACHINE`, or the machines it may use. */
+  readonly targets: readonly string[];
+  /** Whether it is the same on each of `targets`, with no project or end date limiting it. */
+  readonly uniform: boolean;
+}
+
+function sameOps(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  return a.size === b.size && [...a].every((op) => b.has(op));
+}
+
+/** What `member` may do now, from its grants and every device's: ended and redundant ones left out. */
+export function deviceAccess(
+  grants: readonly MeshPolicyGrant[],
+  member: string,
+  nowSeconds: number,
+): DeviceAccess {
+  const live = grants
+    .filter((grant) => grant.from === member || grant.from === EVERY_DEVICE)
+    .filter((grant) => grant.expires_at == null || grant.expires_at > nowSeconds)
+    .map((grant) => ({
+      to: grant.to,
+      ops: new Set(grant.ops),
+      limited: grant.projects != null || grant.expires_at != null,
+    }))
+    .filter((grant) => grant.ops.size > 0);
+  // One that another covers entirely (View beside Control) changes nothing.
+  const kept = live.filter(
+    (grant, index) =>
+      !live.some((other, at) => {
+        if (at === index || other.limited) return false;
+        if (other.to !== EVERY_MACHINE && other.to !== grant.to) return false;
+        if (![...grant.ops].every((op) => other.ops.has(op))) return false;
+        const equal = !grant.limited && other.to === grant.to && sameOps(other.ops, grant.ops);
+        return !equal || at < index;
+      }),
+  );
+  const [first] = kept;
+  if (first === undefined) return { level: 'none', ops: new Set(), targets: [], uniform: true };
+  const uniform = kept.every((grant) => !grant.limited && sameOps(grant.ops, first.ops));
+  const targets = kept.some((grant) => grant.to === EVERY_MACHINE)
+    ? [EVERY_MACHINE]
+    : [...new Set(kept.map((grant) => grant.to))];
+  const preset = PRESETS.find((name) => sameOps(first.ops, new Set(MESH_PRESETS[name])));
+  return {
+    level: uniform ? (preset ?? 'custom') : 'custom',
+    ops: new Set(kept.flatMap((grant) => [...grant.ops])),
+    targets,
+    uniform,
+  };
+}
+
+const LEVEL_WORDS: Readonly<Record<DeviceAccess['level'], string>> = {
+  view: 'Can view',
+  control: 'Can control',
+  manage: 'Full access',
+  custom: 'Custom access',
+  none: 'No access',
+};
+
+/**
+ * What a device still has when changing it failed: "phone still has Full access on every machine."
+ * Not `certain` when the roster could not be read afterwards.
+ */
+export function accessInForce(
+  name: string,
+  access: DeviceAccess,
+  machineName: (id: string) => string,
+  certain = true,
+): string {
+  if (access.level === 'none') return pageWords(PAGE_WORDS.accessGone, { name });
+  const can = capabilities(access.ops)
+    .filter(({ allowed }) => allowed)
+    .map(({ text }) => text.toLowerCase())
+    .join('; ');
+  const words =
+    access.level === 'manage'
+      ? PRESET_NAMES.manage
+      : access.level !== 'custom'
+        ? pageWords(PAGE_WORDS.accessLevel, { level: PRESET_NAMES[access.level] })
+        : can === ''
+          ? PAGE_WORDS.accessCustom.replace(' (<can>)', '')
+          : pageWords(PAGE_WORDS.accessCustom, { can });
+  const where = access.targets.includes(EVERY_MACHINE)
+    ? PAGE_WORDS.accessEverywhere
+    : access.targets.map(machineName).join(', ');
+  return pageWords(certain ? PAGE_WORDS.accessKept : PAGE_WORDS.accessMaybeKept, {
+    name,
+    access: words,
+    where,
+  });
+}
+
+// MARK: - Words
+
+/** The page's words, the same in the Apple apps (docs/reference/fixtures/machines-page, `words`). */
+export const PAGE_WORDS = {
+  hubMakeOpen: 'Make It the Hub…',
+  hubMakeTitle: 'Make <here> the hub?',
+  hubMakeText:
+    'The other machines and your phones connect through <here>. Keep it on, and on a network they can all reach.',
+  hubMakeReplaces: 'It replaces <hub>.',
+  hubMakeConfirm: 'Make It the Hub',
+  hubStopOpen: 'Stop Being the Hub…',
+  hubStopTitle: 'Stop using <here> as the hub?',
+  hubStopText:
+    "The other machines and your phones lose it. Those that can't reach each other directly lose touch until another machine is the hub.",
+  hubStopConfirm: 'Stop Being the Hub',
+  adminOpen: 'Make <here> an admin…',
+  adminConfirm: 'Make Admin',
+  waitingTitle: 'Waiting for an admin to approve <here>',
+  waitingCancel: 'Cancel Request',
+  joinWorking: 'Contacting the other machine…',
+  joinArrived: '<name> wants to join. Compare the characters it shows, then approve it.',
+  deviceAccessTitle: 'What this device can do',
+  memberId: 'Member ID',
+  devicesEmpty: "Add your phone to watch and steer agents when you're away.",
+  replaceCustomTitle: 'Replace custom access?',
+  replaceCustomText:
+    'It gets the same access on each of its machines. Any project or date limits are lost.',
+  replaceCustomConfirm: 'Replace',
+  recoveryKeyAgain:
+    "You haven't confirmed saving this key. PurePoint can't show it again after you do, or after it quits.",
+  needsUpdate: 'Update PurePoint on that machine.',
+  leaveTitle: 'Leave the mesh on <here>?',
+  leaveText:
+    '<this> stops reaching the other machines, and your phones stop reaching it. Its own agents and projects stay. Coming back takes a new code.',
+  leaveHub:
+    "It is the mesh's hub. Machines and phones that meet through it lose touch until another machine is the hub.",
+  leaveOnlyAdmin:
+    "It is the mesh's only admin. Without the recovery key, nobody can approve, change or remove anything in the mesh after this.",
+  leaveConfirm: 'Leave',
+  accessKept: '<name> still has <access> on <where>.',
+  accessMaybeKept: '<name> may still have <access> on <where>.',
+  accessGone: '<name> has no access now.',
+  accessLevel: '<level> access',
+  accessCustom: 'custom access (<can>)',
+  accessEverywhere: 'every machine',
+  accessNotRemoved: 'The old access could not be removed.',
+  accessChanged: 'The access changed on another machine at the same time. Try again.',
+  identityStep:
+    'If PurePoint was set up again on <name>, remove it from the mesh and add it with a new code.',
+  expiredDateStep: 'Check that the date is right on both machines.',
+  expiredAddStep:
+    'If it is, leave the mesh on the machine whose certificate expired, then add it again with a new code.',
+  revokedStep: 'Leave the mesh on the removed machine, then add it again with a new code.',
+  quitTitle: 'Quit without saving the recovery key?',
+  quitText:
+    "PurePoint doesn't keep it and can't show it again. Without it, nobody can manage your machines and devices if you lose <here>.",
+  quitCancel: 'Go Back',
+  quitConfirm: 'Quit Anyway',
+  firstTitle: 'Use PurePoint from your other machines and your phone',
+  firstText:
+    "Connect your Macs, PCs and servers so you can run agents on any of them from here, and add your phone to watch and steer agents when you're away.",
+  firstMachineTitle: 'Add a machine',
+  firstMachineText:
+    'Another Mac, PC or Linux server. Install PurePoint there, then give it a code from <here>.',
+  firstDeviceTitle: 'Add a phone or tablet',
+  firstDeviceText: 'Install the PurePoint app there, then scan the code <here> shows.',
+  firstJoinTitle: 'Join a mesh',
+  firstJoinText: 'PurePoint already runs on your other machines? Paste a code from one of them.',
+  joinSheetText:
+    'On a machine already in the mesh, open Settings › Machines & devices, choose Add a machine and copy its code. Paste it here.',
+  joinSheetAccess:
+    'Once <here> is approved, it can use every machine in the mesh, and they can use it.',
+  waitingText:
+    'On an admin machine, open Settings › Machines & devices and approve <here>. Check that it shows the same characters.',
+  waitingKeeps:
+    '<this> joins by itself once it is approved, even if you close this page. The request waits until <time>.',
+  joinRefusedTitle: "<this> didn't join",
+  joinExpiredTitle: 'The request ran out of time',
+  joinEndedText: 'Get a new code from a machine in the mesh, then try again.',
+  pendingShows: 'It shows <fingerprint>',
+  machineCanDo:
+    '<name> can see and run agents on every machine in the mesh, and manage their projects, files and worktrees, as if you were sitting at them. Every machine in the mesh can.',
+  customText:
+    'It may be different on each machine, or limited to a project or a date. Choosing a level above replaces it.',
+  reachableNone:
+    'No address yet. Other machines reach <here> directly once it is on a network or Tailscale.',
+  reachableHub: 'Until then they go through the hub.',
+  hubText:
+    "A hub is one machine that is always on, where the others and your phones meet when they can't reach each other directly.",
+  hubLinked: '<this> is connected to it',
+  hubNotLinked: "<this> isn't connected to it",
+  adminsText: 'Admins approve what joins, and change or remove it.',
+  recoveryKeyText: 'The key you saved when you made the mesh',
+  recoveryKeyNote:
+    "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again.",
+  leaveNote: '<this> and the others stop reaching each other.',
+  daemonWaiting: "Waiting for PurePoint's daemon on <here>…",
+  policyNewer: "Version <version> · newer than <here>'s",
+  daemonSilent: "This machine's PurePoint daemon didn't answer.",
+  helpView: 'See agents, terminals, chats and files.',
+  helpControl: 'Also type, send prompts, and start and stop agents.',
+  helpManage:
+    'Also open a terminal anywhere on the machine, change files, projects and worktrees, and get notifications.',
+} as const;
+
+/** What each preset means, where one is chosen. */
+export const PRESET_HELP: Readonly<Record<MeshPreset, string>> = {
+  view: PAGE_WORDS.helpView,
+  control: PAGE_WORDS.helpControl,
+  manage: PAGE_WORDS.helpManage,
+};
+
+/** `text` for this PC, with each `<key>` in `values` filled in. */
+export function pageWords(text: string, values: Readonly<Record<string, string>> = {}): string {
+  const all: Readonly<Record<string, string>> = { this: 'This PC', here: 'this PC', ...values };
+  return text.replace(/<(\w+)>/g, (placeholder, key: string) => all[key] ?? placeholder);
+}
+
+/** The list's line under a device's name: "Can control · active now". */
+export function deviceLine(access: DeviceAccess, active: boolean): string {
+  const words = LEVEL_WORDS[access.level];
+  return active ? `${words} · active now` : words;
+}
+
+const CAPABILITIES: readonly { readonly text: string; readonly ops: readonly string[] }[] = [
+  {
+    text: 'See agents, terminals and chats',
+    ops: ['status', 'attach', 'conversation_subscribe'],
+  },
+  { text: 'Read files and changes', ops: ['fs_read', 'diff'] },
+  { text: 'Type into terminals and send prompts', ops: ['input', 'conversation_send'] },
+  { text: 'Start, stop and rename agents', ops: ['spawn', 'kill', 'rename'] },
+  { text: 'Watch and drive browsers', ops: ['browser_attach', 'browser'] },
+  { text: 'Get notifications', ops: ['push_register'] },
+  { text: 'Change files and use git', ops: ['fs_write', 'git_exec'] },
+  { text: 'Create or delete worktrees', ops: ['create_worktree', 'delete_worktree'] },
+  { text: 'Add or remove projects', ops: ['projects'] },
+  { text: 'Open a terminal anywhere on the machine', ops: ['machine_home'] },
+];
+
+export interface Capability {
+  readonly text: string;
+  readonly allowed: boolean;
+}
+
+/** What `ops` allow, in plain words: each allowed only when all of it is. */
+export function capabilities(ops: ReadonlySet<string>): Capability[] {
+  return CAPABILITIES.map(({ text, ops: needed }) => ({
+    text,
+    allowed: needed.every((op) => ops.has(op)),
+  }));
+}
+
+/** Customize…'s op list: each preset's own ops, the machine-wide ones, then any other it holds. */
+export function customizeGroups(
+  held: ReadonlySet<string>,
+): readonly { readonly name: string; readonly ops: readonly string[] }[] {
+  const seen = new Set<string>();
+  const take = (ops: Iterable<string>) => {
+    const fresh = [...ops].filter((op) => !seen.has(op));
+    for (const op of fresh) seen.add(op);
+    return fresh;
+  };
+  return [
+    ...PRESETS.map((preset) => ({ name: PRESET_NAMES[preset], ops: take(MESH_PRESETS[preset]) })),
+    { name: 'The machine itself', ops: take(['daemon_restart', 'daemon_update', 'wake']) },
+    { name: 'Other', ops: take(held) },
+  ].filter((group) => group.ops.length > 0);
+}
+
+/**
+ * The requests that leave `member` with exactly `ops` on `targets`: the new grants first, so it is
+ * never cut off in between, then each other one it has removed. Nothing to change sends nothing.
+ */
+export function setAccessRequests(
+  grants: readonly MeshPolicyGrant[],
+  member: string,
+  ops: readonly string[],
+  targets: readonly string[],
+): Request[] {
+  const wanted: Grant[] =
+    ops.length === 0
+      ? []
+      : targets.map((to) => ({
+          from: member,
+          to,
+          ops: [...ops],
+          projects: null,
+          expires_at: null,
+        }));
+  const matches = (a: MeshPolicyGrant, b: MeshPolicyGrant) =>
+    a.to === b.to &&
+    a.projects == null &&
+    a.expires_at == null &&
+    sameOps(new Set(a.ops), new Set(b.ops));
+  const held = grants.filter((grant) => grant.from === member);
+  const added = wanted.filter((want) => !held.some((grant) => matches(grant, want)));
+  const stale = held.filter((grant) => !wanted.some((want) => matches(grant, want)));
+  // Equal grants are asked for once: the daemon removes one at a time, and `setAccess` asks again.
+  const removals = new Map(
+    meshMemberGrants(stale, member, {}).map(({ ungrant }) => [JSON.stringify(ungrant), ungrant]),
+  );
+  return [...added.map((grant): Request => ({ type: 'mesh_grant', grant })), ...removals.values()];
+}
+
+// MARK: - Joining
+
+/** The code in what was pasted: the bare code, or the whole `pu mesh join <code>` line. */
+export function joinCodeFrom(pasted: string): string {
+  return pasted
+    .trim()
+    .replace(/^pu\s+mesh\s+join\s+/i, '')
+    .replace(/\s+/g, '');
+}

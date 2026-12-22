@@ -57,7 +57,7 @@ Windows has no `launchd` or `systemd`. Autostart uses your user's Run key, and a
 
 ## Remote machines
 
-A Windows PC works with the other machines in its mesh, whether they run Linux, macOS or Windows. Their projects appear in the sidebar, and `pu --machine <name>` runs a command on one of them. Your PC's own daemon holds the connections, so it has to be running. Settings › Devices lists the machines and shows why one can't be reached.
+A Windows PC works with the other machines in its mesh, whether they run Linux, macOS or Windows. Their projects appear in the sidebar, and `pu --machine <name>` runs a command on one of them. Your PC's own daemon holds the connections, so it has to be running. Settings › Machines & devices lists them, says why one can't be reached and what to do about it, and adds another with a code.
 
 If a machine goes offline more often than your network does, see [Reliable machine connections](reliable-machine-connections.md).
 

@@ -79,6 +79,10 @@ export const SYSTEM_COLORS: Readonly<
 export const EXCLUDED_SWIFT_TOKENS: Readonly<Record<string, string>> = {
   'PurePointTheme.iPadWindowMinWidth':
     'iOS only (`#if os(iOS)`): the iPad split-view minimum has no Windows window.',
+  'PurePointTheme.settingsWidth': 'Settings is a page here, not a dialog.',
+  'PurePointTheme.settingsHeight': 'Settings is a page here, not a dialog.',
+  'PurePointTheme.settingsSidebarWidth':
+    "Settings is a page here; its sidebar has the page's width.",
 };
 
 const ENUM_PREFIX: Readonly<Record<string, string>> = {
@@ -155,8 +159,6 @@ export const TOKEN_NAMES = [
   'window-min-height',
   'window-default-width',
   'window-default-height',
-  'settings-width',
-  'settings-height',
   'settings-sidebar-width',
   'chat-content-width',
   'chat-horizontal-padding',

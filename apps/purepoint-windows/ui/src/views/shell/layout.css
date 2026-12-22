@@ -412,31 +412,6 @@
   font: 12px var(--pp-font-mono);
 }
 
-/* Settings overlay. */
-.settings-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 30;
-  display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  place-items: center;
-  background: rgba(0, 0, 0, 0.3);
-}
-
-.settings-panel {
-  display: flex;
-  flex-direction: column;
-  /* Room for Settings › Agents' lists beside their details. */
-  width: calc(var(--pp-settings-width) + 240px);
-  height: calc(var(--pp-settings-height) + 160px);
-  max-width: calc(100% - 32px);
-  max-height: calc(100% - 32px);
-  border-radius: 12px;
-  background: var(--pp-app-background);
-  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.3);
-  outline: none;
-}
-
 /* The update dialog (WIN-10.3): Sparkle's update window as a modal over the app. */
 .update-dialog-backdrop {
   position: absolute;

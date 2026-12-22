@@ -43,14 +43,12 @@ describe('Another machine in the mesh', () => {
   });
 
   it('given its folder picker, should open a project there', async () => {
-    await browser.keys(['Control', ',']);
-    const settings = $('[data-testid="settings-view"]');
-    await expect(settings).toBeDisplayed();
-    await $('[data-testid="settings-section-devices"]').click();
-    const home = $(`[data-testid="devices-home-${member}"]`);
-    await expect(home).toBeEnabled({ wait: 60_000 });
-    await home.click();
-    await settings.waitForExist({ reverse: true });
+    // The machine's + in the sidebar opens its Home launcher, once it is connected.
+    const machine = $(`[id="sidebar-row-computer_${member}"]`);
+    const add = machine.$('button[aria-label^="New Session on"]');
+    await expect(add).toBeExisting({ wait: 60_000 });
+    await machine.moveTo();
+    await add.click();
 
     const palette = $('[data-testid="command-palette"]');
     await expect(palette).toBeDisplayed({ wait: 30_000 });
@@ -65,6 +63,19 @@ describe('Another machine in the mesh', () => {
 
     expect(existsSync(join(remote.projectRoot, '.pu', 'manifest-v2.json'))).toBe(true);
     await expect(projectRow('remote-project')).toBeDisplayed({ wait: 30_000 });
+  });
+
+  it('given Settings › Machines & devices, should show it connected', async () => {
+    await browser.keys(['Control', ',']);
+    const settings = $('[data-testid="settings-view"]');
+    await expect(settings).toBeDisplayed();
+    await $('[data-testid="settings-section-machines"]').click();
+    const row = $(`[data-testid="machines-row-${member}"]`);
+    await expect(row).toHaveText(/Connected/, { wait: 60_000 });
+    await row.click();
+    await expect($(`[data-testid="machines-detail-${member}"]`)).toBeDisplayed();
+    await $('[data-testid="settings-back"]').click();
+    await settings.waitForExist({ reverse: true });
   });
 
   it('given a terminal there, should show its output and send it what is typed', async () => {

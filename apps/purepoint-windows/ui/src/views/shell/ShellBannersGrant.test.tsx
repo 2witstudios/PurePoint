@@ -31,6 +31,10 @@ function roster(admin: boolean): MeshRoster {
     policyVersion: 1,
     unboundSockets: [],
     devices: null,
+    meshName: 'Home',
+    listening: [],
+    hub: null,
+    conflict: null,
     grants: [],
   };
 }
@@ -47,6 +51,7 @@ function renderBanners(admin: boolean, refused: { code: string; message: string 
       grants: new Map(),
       pending: null,
       joining: null,
+      recoveryKey: null,
       sessions: null,
       projectSettings: EMPTY_PROJECT_SETTINGS,
     })),

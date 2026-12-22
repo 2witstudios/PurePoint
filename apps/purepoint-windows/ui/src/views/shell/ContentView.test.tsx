@@ -1,7 +1,10 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { sharedMeshFollower } from '../../services/meshStream.ts';
+import * as windowChrome from '../../services/windowChrome.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts';
+import { useUpdaterStore } from '../../state/updaterStore.ts';
 import { AppStateContext } from './appContext.ts';
 import { ContentView, SidebarResizer } from './ContentView.tsx';
 import {
@@ -192,9 +195,166 @@ describe('ContentView', () => {
     // Ctrl+, opens Settings; Escape closes it.
     fireEvent.keyDown(window, { code: 'Comma', ctrlKey: true });
     expect(app.store.getState().showSettings).toBe(true);
-    const dialog = screen.getByRole('dialog', { name: 'Settings' });
-    fireEvent.keyDown(dialog, { key: 'Escape' });
+    const page = screen.getByRole('region', { name: 'Settings' });
+    // The workspace stays mounted under the page, out of reach.
+    expect(document.querySelector('main.detail-column')).toHaveAttribute('inert');
+    fireEvent.keyDown(page, { key: 'Escape' });
     expect(app.store.getState().showSettings).toBe(false);
+  });
+
+  describe("a new mesh's recovery key", () => {
+    const mesh = sharedMeshFollower();
+    const key = () => screen.queryByTestId('machines-recovery-key');
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      act(() => {
+        mesh.recoveryKeySaved();
+      });
+    });
+
+    /** Settings › Machines & devices in no mesh; `answer` sends the daemon's reply to making one. */
+    function creating() {
+      vi.spyOn(mesh, 'start').mockReturnValue();
+      vi.spyOn(mesh, 'refreshRoster').mockResolvedValue(true);
+      let answer = () => {};
+      vi.spyOn(mesh as unknown as { send: () => Promise<unknown> }, 'send').mockReturnValue(
+        new Promise((resolve) => {
+          answer = () => {
+            resolve({
+              response: { type: 'mesh_result', mesh: null, recovery_key: 'paper-key' },
+              refusal: null,
+            });
+          };
+        }),
+      );
+      const app = renderShell();
+      act(() => {
+        mesh.store.setState({ roster: null, loaded: true, live: true });
+        app.openSettings('machines');
+      });
+      fireEvent.click(screen.getByRole('button', { name: /^Add a machine/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      return {
+        app,
+        land: async () => {
+          await act(async () => {
+            answer();
+            await Promise.resolve();
+          });
+          await waitFor(() => {
+            expect(key()).toHaveTextContent('paper-key');
+          });
+        },
+      };
+    }
+
+    it('should stay up through Escape and anything that closes Settings, until saved', async () => {
+      const { app, land } = creating();
+      await land();
+      const dialog = screen.getByRole('dialog', { name: 'Save your recovery key' });
+      expect(screen.getByTestId('settings-view')).toHaveAttribute('inert');
+      fireEvent.pointerDown(dialog.parentElement as HTMLElement);
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      // Escape with focus outside the dialog.
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(key()).toBeVisible();
+      act(() => {
+        app.openSettings('agents');
+      });
+      expect(key()).toBeVisible();
+      act(() => {
+        app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
+      });
+      expect(app.store.getState().showSettings).toBe(false);
+      expect(key()).toBeVisible();
+      expect(document.querySelector('main.detail-column')).toHaveAttribute('inert');
+
+      const next = within(dialog).getByRole('button', { name: 'Continue' });
+      expect(next).toBeDisabled();
+      fireEvent.click(within(dialog).getByRole('checkbox'));
+      fireEvent.click(next);
+      expect(key()).toBeNull();
+      expect(document.querySelector('main.detail-column')).not.toHaveAttribute('inert');
+    });
+
+    it('given PurePoint is closed before it is saved, should ask first', async () => {
+      let close = () => {};
+      const stop = vi.fn();
+      const quit = vi.spyOn(windowChrome, 'quitWindow').mockReturnValue();
+      vi.spyOn(windowChrome, 'onCloseHeld').mockImplementation((handler) => {
+        close = handler;
+        return Promise.resolve(stop);
+      });
+      const { land } = creating();
+      expect(windowChrome.onCloseHeld).not.toHaveBeenCalled();
+      await land();
+      act(() => {
+        close();
+      });
+      const asked = screen.getByRole('dialog', { name: 'Quit without saving the recovery key?' });
+      const goBack = within(asked).getByRole('button', { name: 'Go Back' });
+      expect(goBack).toHaveFocus();
+      fireEvent.click(goBack);
+      expect(quit).not.toHaveBeenCalled();
+      expect(key()).toHaveTextContent('paper-key');
+      expect(screen.getByTestId('machines-recovery')).toHaveTextContent(
+        "You haven't confirmed saving this key.",
+      );
+      act(() => {
+        close();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Quit Anyway' }));
+      expect(quit).toHaveBeenCalledOnce();
+
+      // Once saved, closing no longer asks.
+      act(() => {
+        mesh.recoveryKeySaved();
+      });
+      await waitFor(() => {
+        expect(stop).toHaveBeenCalledOnce();
+      });
+    });
+
+    it('given an update ready to install, which quits, should hide it until the key is saved', async () => {
+      const update = () => screen.queryByRole('dialog', { name: 'Software Update' });
+      const { land } = creating();
+      act(() => {
+        useUpdaterStore.setState({
+          status: { state: 'readyToRestart', version: '9.9.9' },
+          dialogOpen: true,
+        });
+      });
+      expect(update()).toBeVisible();
+      await land();
+      expect(update()).toBeNull();
+      act(() => {
+        mesh.recoveryKeySaved();
+      });
+      expect(update()).toBeVisible();
+      act(() => {
+        useUpdaterStore.setState(useUpdaterStore.getInitialState());
+      });
+    });
+
+    it('given Settings closes while the mesh is being made, should still show', async () => {
+      const { app, land } = creating();
+      act(() => {
+        app.setShowSettings(false);
+      });
+      expect(screen.queryByTestId('machines-create')).toBeNull();
+      await land();
+    });
+  });
+
+  it('given a new worktree to show, should close Settings and show it', () => {
+    const app = renderShell();
+    act(() => {
+      app.setShowSettings(true);
+      app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
+    });
+    expect(app.store.getState().showSettings).toBe(false);
+    expect(app.store.getState().pendingWorktreeDestination).toBeNull();
   });
 
   it('follows rebound accelerators', () => {

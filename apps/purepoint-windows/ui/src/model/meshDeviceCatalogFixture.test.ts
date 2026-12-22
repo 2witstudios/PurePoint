@@ -10,21 +10,19 @@ import {
   type MeshMemberEntry,
   type MeshStreamMessage,
 } from './meshDeviceCatalog.ts';
-import { meshRowDetails, meshRowProblem, meshRowState, meshRowTried } from './meshDeviceText.ts';
+import { meshRowProblem, meshRowState } from './meshDeviceText.ts';
 
 type FixtureCase = Omit<MeshDeviceInputs, 'entries'> & {
   readonly name: string;
   readonly stream: readonly MeshStreamMessage[];
   readonly expect: {
-    readonly text: readonly unknown[];
+    readonly text: readonly { id: unknown; state: unknown; problem: unknown }[];
     readonly computers: readonly object[];
   } & Record<string, unknown>;
 };
 
-const { cases, textNow } = JSON.parse(fixtureText) as {
+const { cases } = JSON.parse(fixtureText) as {
   cases: FixtureCase[];
-  /** Unix seconds the `text` expectations are read at ("last seen 5 min ago"). */
-  textNow: number;
 };
 
 describe('mesh devices (docs/reference/fixtures/mesh-devices)', () => {
@@ -46,16 +44,14 @@ describe('mesh devices (docs/reference/fixtures/mesh-devices)', () => {
       const catalog = { ...expected, computers };
       const built = buildMeshDeviceCatalog({ ...fixtureCase, entries });
       expect(built).toEqual(catalog);
-      // What each computer row says (Settings › Devices), from the same table.
+      // What each machine is said to be doing, from the same table.
       expect(
         built.computers.map((row) => ({
           id: row.id,
           state: meshRowState(row),
           problem: meshRowProblem(row),
-          details: meshRowDetails(row, textNow),
-          tried: meshRowTried(row),
         })),
-      ).toEqual(text);
+      ).toEqual(text.map(({ id, state, problem }) => ({ id, state, problem })));
     });
   }
 

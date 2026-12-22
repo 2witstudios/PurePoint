@@ -1,7 +1,7 @@
 // This computer's mesh, followed (C41, C44): the roster from the local daemon's `mesh_status`,
 // and each computer's state from its `SubscribeMesh` stream (`src-tauri/src/subscriptions/mesh.rs`,
 // the `mesh-changed` event). The machines list takes its mesh computers from the roster; Settings ›
-// Devices builds its rows from both (`model/meshDeviceCatalog.ts`).
+// Machines & devices builds its rows from both (`model/meshDeviceCatalog.ts`).
 //
 // The roster is read when following starts, on every snapshot, and on an event for a member the
 // roster doesn't list. The daemon sends a snapshot when the stream opens, after a lag, after a
@@ -10,7 +10,7 @@
 // last roster, so a busy daemon never drops a mesh computer from the sidebar.
 //
 // While the stream is down (`subscription-state` retrying, daemon_lost or failed) the entries are
-// cleared and `live` is false: Devices then waits for this computer's daemon rather than showing
+// cleared and `live` is false: the page then waits for this computer's daemon rather than showing
 // states it can no longer vouch for.
 //
 // What this computer may do on each mesh computer (`mesh_effective_grants`, C43 "Before acting")
@@ -18,7 +18,7 @@
 // version change, and when a mesh computer's daemon comes up. An error (an older daemon's
 // PARSE_ERROR included) leaves that computer's grants unknown, and nothing is greyed for it.
 //
-// Devices' admin actions (grant, revoke a grant, remove a member; Grant… on a refusal) go to the
+// The page's admin actions (grant, revoke a grant, remove a member; Grant… on a refusal) go to the
 // local daemon through `adminRequests`, which reads the roster again afterwards.
 //
 // Device joins (C46, ruling 31): `invite` asks for a new QR. The joins waiting for an admin come
@@ -33,7 +33,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { MeshJoining, PendingMember, Request, Response } from '../protocol';
+import type { MemberKind, MeshJoining, PendingMember, Request, Response } from '../protocol';
 import {
   EMPTY_PROJECT_SETTINGS,
   type ProjectSettings,
@@ -65,11 +65,12 @@ import {
   refuseRequest,
   sessionsFromFrame,
 } from '../model/meshDeviceJoin';
-import type { MeshPreset } from '../model/meshGrants';
+import { MESH_GRANT_NOT_FOUND, type MeshPreset } from '../model/meshGrants';
+import { PAGE_WORDS, setAccessRequests } from '../model/machinesPage';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
-/** What Devices' admin actions send. */
+/** What the page's admin actions send. */
 export type MeshAdminRequest = Request;
 
 /** Raised by the backend with each `SubscribeMesh` frame. */
@@ -159,6 +160,11 @@ export interface MeshFollowState {
   readonly pending: readonly PendingMember[] | null;
   /** This machine's own join (V8), from the stream; null when there is none. */
   readonly joining: MeshJoining | null;
+  /**
+   * The recovery key of a mesh just made here, until the person says they saved it. The daemon
+   * sends it once and never keeps it, so it lives here, not in a sheet that can close.
+   */
+  readonly recoveryKey: string | null;
   /** This computer's device sessions (C45, ruling 33), from the stream; null when not known. */
   readonly sessions: readonly DeviceSession[] | null;
   /** The hub-side project settings (MESH-PROJ.6) as shown: the daemon's, with a change in flight. */
@@ -171,13 +177,24 @@ function machineIds(roster: MeshRoster | null): string {
     .join('\n');
 }
 
+/** Why a device's access could not be changed. */
+export interface AccessRefusal extends DaemonRefusal {
+  /** False when the roster could not be read after asking, so what it shows may be old. */
+  readonly certain: boolean;
+}
+
+const DAEMON_SILENT: DaemonRefusal = {
+  code: '',
+  message: PAGE_WORDS.daemonSilent,
+};
+
 export class MeshFollower {
   readonly store: StoreApi<MeshFollowState>;
   private readonly backend: MeshBackend;
   private readonly rosterListeners = new Set<() => void>();
   private readonly policyListeners = new Set<() => void>();
   private stopListening: (() => void) | null = null;
-  private reading: Promise<void> | null = null;
+  private reading: Promise<boolean> | null = null;
 
   constructor(backend: MeshBackend = tauriMeshBackend) {
     this.backend = backend;
@@ -189,6 +206,7 @@ export class MeshFollower {
       grants: new Map(),
       pending: null,
       joining: null,
+      recoveryKey: null,
       sessions: null,
       projectSettings: EMPTY_PROJECT_SETTINGS,
     }));
@@ -210,20 +228,96 @@ export class MeshFollower {
     return refusal;
   }
 
-  /** A new device invite (C46): the QR's payload and expiry, or why not. */
-  async invite(): Promise<MeshDeviceInvite | DaemonRefusal> {
-    const reply = await this.send({ type: 'mesh_invite', for: 'device' });
+  /** A new invite (C46, V8): a phone's QR payload or a machine's code, or why not. */
+  async invite(kind: MemberKind): Promise<MeshDeviceInvite | DaemonRefusal> {
+    const reply = await this.send({ type: 'mesh_invite', for: kind });
     if (reply.refusal !== null) return reply.refusal;
     return inviteFrom(reply.response) ?? { code: '', message: 'The daemon sent no invite.' };
   }
 
-  /** Approve… : sign the device in with `preset` on `to`; the stream then drops it from the list. */
-  approveDevice(member: string, preset: MeshPreset, to: string): Promise<DaemonRefusal | null> {
+  /**
+   * Make a mesh with this computer as its first admin, or say why not. Its recovery key, which the
+   * daemon sends this once, stays in `recoveryKey` until `recoveryKeySaved`, whatever closed since.
+   */
+  async create(): Promise<DaemonRefusal | null> {
+    const { response, refusal } = await this.send({ type: 'mesh_create' });
+    if (refusal !== null) return refusal;
+    const recoveryKey = response.type === 'mesh_result' ? response.recovery_key : undefined;
+    if (recoveryKey !== undefined) this.store.setState({ recoveryKey });
+    await this.rereadRoster();
+    return recoveryKey === undefined
+      ? { code: '', message: 'The daemon sent no recovery key.' }
+      : null;
+  }
+
+  /** The person saved the new mesh's recovery key: forget it. */
+  recoveryKeySaved(): void {
+    this.store.setState({ recoveryKey: null });
+  }
+
+  /**
+   * Leave `member` with exactly `ops` on `targets`: the new grants first, so it is never cut off in
+   * between, then the ones it no longer needs. Each signature can rewrite the grants it carries
+   * over (v0.17's presets become today's), so what to remove is read again before each removal.
+   * Null when the roster says so, else why not.
+   */
+  async setAccess(
+    member: string,
+    ops: readonly string[],
+    targets: readonly string[],
+  ): Promise<AccessRefusal | null> {
+    const plan = () => {
+      const requests = setAccessRequests(this.roster?.grants ?? [], member, ops, targets);
+      return {
+        missing: requests.filter((request) => request.type === 'mesh_grant'),
+        stale: requests.filter((request) => request.type === 'mesh_ungrant'),
+      };
+    };
+    let { missing, stale } = plan();
+    // Every grant it has: two equal ones are one request, so `stale` alone can't show one went.
+    const held = () =>
+      JSON.stringify((this.roster?.grants ?? []).filter((grant) => grant.from === member));
+    if (missing.length > 0) {
+      const { refusal, read } = await this.sendAll(missing);
+      if (refusal !== null) return { ...refusal, certain: read };
+      if (!read) return { ...DAEMON_SILENT, certain: false };
+      ({ missing, stale } = plan());
+    }
+    while (missing.length === 0) {
+      const [next] = stale;
+      if (next === undefined) return null;
+      const before = held();
+      const reply = await this.sendAll([next]);
+      // Gone, or rewritten since the roster was read: reading it again says which.
+      const refusal = reply.refusal?.code === MESH_GRANT_NOT_FOUND ? null : reply.refusal;
+      if (!reply.read) return { ...(refusal ?? DAEMON_SILENT), certain: false };
+      ({ missing, stale } = plan());
+      if (stale.length === 0) continue;
+      if (refusal !== null) return { ...refusal, certain: true };
+      if (held() === before) {
+        return { code: '', message: PAGE_WORDS.accessNotRemoved, certain: true };
+      }
+    }
+    // Another admin's change took the new access away meanwhile: the old one stays.
+    return { code: '', message: PAGE_WORDS.accessChanged, certain: true };
+  }
+
+  /** Join a mesh with a code (V8); the daemon then waits for an admin (`joining`). */
+  async join(code: string): Promise<DaemonRefusal | null> {
+    const { response, refusal } = await this.send({ type: 'mesh_join', code });
+    if (refusal !== null) return refusal;
+    if (response.type === 'mesh_join_result') this.store.setState({ joining: response.joining });
+    await this.rereadRoster();
+    return null;
+  }
+
+  /** Approve… : sign the member in, a device with `preset` on `to`; the stream then drops it from the list. */
+  approve(member: string, preset: MeshPreset, to: string): Promise<DaemonRefusal | null> {
     return this.adminRequests([approveRequest(member, preset, to)]);
   }
 
-  /** Refuse… : the phone is told; the stream then drops it from the list. */
-  async refuseDevice(member: string): Promise<DaemonRefusal | null> {
+  /** Refuse… : the member is told; the stream then drops it from the list. */
+  async refuse(member: string): Promise<DaemonRefusal | null> {
     return (await this.send(refuseRequest(member))).refusal;
   }
 
@@ -284,31 +378,25 @@ export class MeshFollower {
    * the roster again. Returns that refusal (a failed send reads as one with no code), or null.
    */
   async adminRequests(requests: readonly MeshAdminRequest[]): Promise<DaemonRefusal | null> {
-    const send = this.backend.request?.bind(this.backend);
+    return (await this.sendAll(requests)).refusal;
+  }
+
+  /** `adminRequests`, and whether the roster could be read afterwards. */
+  private async sendAll(
+    requests: readonly MeshAdminRequest[],
+  ): Promise<{ refusal: DaemonRefusal | null; read: boolean }> {
     let refusal: DaemonRefusal | null = null;
-    if (send === undefined) {
-      refusal = { code: '', message: 'This machine cannot change the mesh.' };
-    } else {
-      for (const request of requests) {
-        try {
-          const response = await send(request);
-          if (response.type === 'error') {
-            refusal = {
-              code: response.code,
-              message: response.message,
-              ...(response.detail == null ? {} : { detail: response.detail }),
-            };
-          }
-        } catch (error) {
-          refusal = { code: '', message: error instanceof Error ? error.message : String(error) };
-        }
-        if (refusal !== null) break;
-      }
+    for (const request of requests) {
+      ({ refusal } = await this.send(request));
+      if (refusal !== null) break;
     }
-    // A read already under way may predate the change: wait for it, then read again.
+    return { refusal, read: await this.rereadRoster() };
+  }
+
+  /** Read the roster after a change: a read already under way may predate it, so wait for it first. */
+  private async rereadRoster(): Promise<boolean> {
     await this.reading;
-    await this.refreshRoster();
-    return refusal;
+    return await this.refreshRoster();
   }
 
   get roster(): MeshRoster | null {
@@ -381,27 +469,30 @@ export class MeshFollower {
     };
   }
 
-  /** Read the roster again (one read at a time; a call during a read waits for it). */
-  refreshRoster(): Promise<void> {
+  /**
+   * Read the roster again (one read at a time; a call during a read waits for it). False when the
+   * daemon didn't give it: the last one stays.
+   */
+  refreshRoster(): Promise<boolean> {
     this.reading ??= this.readRoster().finally(() => {
       this.reading = null;
     });
     return this.reading;
   }
 
-  private async readRoster(): Promise<void> {
+  private async readRoster(): Promise<boolean> {
     let response: Response;
     try {
       response = await this.backend.status();
     } catch (error) {
       // Keep the last roster: a busy or restarting daemon must not drop a computer.
       console.warn('PurePoint: could not read the mesh roster', error);
-      return;
+      return false;
     }
     const before = this.store.getState();
     // BUSY and other transient refusals keep the last roster too; an answer naming no mesh, or
     // NOT_IN_MESH (this computer left: every mesh row goes, C43), clears it.
-    if (response.type === 'error' && response.code !== 'NOT_IN_MESH' && before.loaded) return;
+    if (response.type === 'error' && response.code !== 'NOT_IN_MESH' && before.loaded) return false;
     const roster = meshRosterFrom(response);
     this.store.setState({ roster, loaded: true });
     const computersChanged = !before.loaded || machineIds(before.roster) !== machineIds(roster);
@@ -419,9 +510,13 @@ export class MeshFollower {
       this.store.setState({ grants: kept });
       void this.refreshGrants();
     }
+    return true;
   }
 
-  /** The mesh stream's state (exposed for tests): down clears the entries and the waiting joins. */
+  /**
+   * The mesh stream's state (exposed for tests): down clears the entries and the waiting joins.
+   * This machine's own join stays: it is still waiting, and the next snapshot replaces it.
+   */
   handleStreamState(state: SubscriptionStateEvent['state']): void {
     if (state === 'subscribed') {
       this.store.setState({ live: true });
@@ -431,7 +526,6 @@ export class MeshFollower {
       entries: new Map(),
       live: false,
       pending: null,
-      joining: null,
       sessions: null,
     });
   }
@@ -443,7 +537,12 @@ export class MeshFollower {
     const pending = pendingFromFrame(message);
     if (pending !== undefined) this.store.setState({ pending });
     const joining = joiningFromFrame(message);
-    if (joining !== undefined) this.store.setState({ joining });
+    if (joining !== undefined) {
+      const ended = joining === null && this.store.getState().joining !== null;
+      this.store.setState({ joining });
+      // Approved: this machine is in the mesh now, so there is a roster to read.
+      if (ended && message.type !== 'snapshot') void this.rereadRoster();
+    }
     // So do this computer's device sessions (ruling 33).
     const sessions = sessionsFromFrame(message);
     if (sessions !== undefined) this.store.setState({ sessions });

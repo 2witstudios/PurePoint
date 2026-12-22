@@ -1,11 +1,12 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Settings/SettingsSection.swift (WIN-8.11).
 // About is the Mac build's (it holds the update check), so it is always present on Windows.
-// Devices lists, adds and gives access to every computer, phone and tablet (C44-C46; mesh only, C47).
+// Machines & devices lists, adds and gives access to every machine, phone and tablet (V5); Agents
+// includes the hub's skills, prompts, swarms and triggers.
 import type { SfSymbolName } from '../../theme/icons.ts';
 
 export const SETTINGS_SECTIONS = [
   'general',
-  'devices',
+  'machines',
   'agents',
   'hotkeys',
   'display',
@@ -15,7 +16,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export const SECTION_TITLES: Record<SettingsSection, string> = {
   general: 'General',
-  devices: 'Devices',
+  machines: 'Machines & devices',
   agents: 'Agents',
   hotkeys: 'Hotkeys',
   display: 'Display',
@@ -24,7 +25,7 @@ export const SECTION_TITLES: Record<SettingsSection, string> = {
 
 export const SECTION_ICONS: Record<SettingsSection, SfSymbolName> = {
   general: 'gear',
-  devices: 'laptopcomputer.and.iphone',
+  machines: 'laptopcomputer.and.iphone',
   agents: 'cpu',
   hotkeys: 'keyboard',
   display: 'paintbrush',

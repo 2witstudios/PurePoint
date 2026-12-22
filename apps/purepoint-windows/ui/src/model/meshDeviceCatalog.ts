@@ -1,5 +1,5 @@
 // Port of apps/purepoint-macos/purepoint-macos/Models/MeshDeviceCatalog.swift (C44, plan §9 P5
-// block, Rev 2.8.1, ruling 8): the deviceCatalog's mesh rows for Settings › Devices, from the roster, the
+// block, Rev 2.8.1, ruling 8): the deviceCatalog's mesh rows for Settings › Machines & devices, from the roster, the
 // SubscribeMesh stream. Pure: no daemon yet. Shared fixture:
 // docs/reference/fixtures/mesh-devices/devices.json.
 
@@ -168,7 +168,7 @@ const UNPROBED = {
   error: null,
 } as const;
 
-/** Settings › Devices' mesh rows (C44, ruling 8). */
+/** Settings › Machines & devices' mesh rows (C44, ruling 8). */
 export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCatalog {
   const { thisMember, roster, entries } = inputs;
   const me = thisMember === null ? undefined : roster.find((member) => member.id === thisMember);

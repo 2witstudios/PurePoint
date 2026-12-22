@@ -3,7 +3,7 @@
 // socket, `src-tauri/src/daemon/mesh.rs`). Its id is the member ID (`m-…`).
 // Pure: the roster comes from the local daemon's `mesh_status`.
 
-import type { Response } from '../protocol';
+import type { MeshPolicyConflict, Response } from '../protocol';
 import type { Machine } from './machine.ts';
 import type { MeshRosterMember, MeshStreamMessage } from './meshDeviceCatalog.ts';
 import { type MeshDeviceAccessState, deviceAccessFrom } from './meshDeviceJoin.ts';
@@ -31,6 +31,22 @@ export interface MeshRoster {
   readonly grants: readonly MeshPolicyGrant[];
   /** Whether phones and tablets can connect here (C45, ruling 26); null from an older daemon. */
   readonly devices: MeshDeviceAccessState | null;
+  /** The mesh's name. */
+  readonly meshName: string;
+  /** The addresses this computer's mesh listener is bound to, `address:port`. */
+  readonly listening: readonly string[];
+  /** The hub (C35); null when the mesh has none. */
+  readonly hub: MeshHubState | null;
+  /** Another admin's policy that conflicts with the one in force here (V9); null when none does. */
+  readonly conflict: MeshPolicyConflict | null;
+}
+
+/** The mesh's hub, as this computer sees it. */
+export interface MeshHubState {
+  readonly memberId: string;
+  readonly isHub: boolean;
+  /** This computer's link to it is up (always false on the hub itself). */
+  readonly linked: boolean;
 }
 
 /**
@@ -60,6 +76,17 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
       (policy?.revoked ?? []).flatMap((entry) => (entry.id === null ? [] : [entry.id])),
     ),
     grants: policy?.grants ?? [],
+    meshName: response.mesh.name,
+    listening: response.listening ?? [],
+    hub:
+      response.hub === undefined
+        ? null
+        : {
+            memberId: response.hub.member_id,
+            isHub: response.hub.is_hub,
+            linked: response.hub.linked,
+          },
+    conflict: response.policy_conflict ?? null,
   };
 }
 
