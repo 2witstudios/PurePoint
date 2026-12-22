@@ -4,11 +4,13 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 
 ## Upgrading from v0.17
 
-- **Update every machine, iPhone and iPad together**, each with its app, CLI and daemon. An iPhone or iPad on v0.17 can't connect to a machine on v0.18, or the other way round. Devices already in your mesh stay in it: there is nothing to pair again. Between machines and desktop apps the daemon protocol is still version 24, so a mix of versions isn't refused up front, but it isn't supported.
+- **Update every machine, iPhone and iPad together**, each with its app, CLI and daemon. An iPhone or iPad on v0.17 can't connect to a machine on v0.18, or the other way round. Devices already in your mesh stay in it: there is nothing to pair again. Machines on v0.17 and v0.18 don't talk to each other over the mesh either: the older one is told to update. The daemon protocol is now version 25.
 - **Point Guard is gone.** To have one agent direct others, start any agent and give it the `pu-orchestrate` skill. If you use Pi, install it yourself and add it like any other agent, with the command `pi`, in Settings › Agents. PurePoint doesn't touch your own Pi's sign-ins and conversations in `~/.pi/agent`. Point Guard tabs disappear from your saved layouts, and other tabs and agents stay.
 - **`pu phone` is gone, and phones need nothing in its place.** The daemon serves iPhones and iPads itself. If you set up phone access, the daemon removes its service and files on its first start after the update, on every platform. That includes the `pu-pointguard.service` unit on Linux and the `PurePoint Point Guard` sign-in entry on Windows. If the old phone service is still running on Windows, the files it has open are deleted the first time the daemon starts after you next sign in. Take `pu phone`, `PU_WITH_PHONE` and `PU_PHONE_ARCHIVE` out of your scripts: the installer now ignores both settings.
 - **The Agents hub is in Settings › Agents**, on the Mac, iPad and Windows. Its shortcut still opens it (⌃2, or Alt+Shift+2 on Windows).
 - **The sidebar's location filter is gone.** The sidebar always shows every machine and project.
+- **Machines over SSH are gone.** PurePoint reaches other machines only through the mesh, so a machine you added over SSH has to join it: run `pu mesh invite` on a machine in the mesh, then the `pu mesh join <code>` it prints on the new one. On their first start after the update, the daemon deletes the old list of SSH machines (`~/.pu/machines.json` and `~/.pu/machines/`) and the apps forget their saved entries for them. The iPad also deletes the SSH key it made and the host keys it trusted; you can remove that key's line (it ends in `purepoint-ipad`) from `~/.ssh/authorized_keys` on your machines. PurePoint never touches your `~/.ssh`. If an old SSH tunnel lingers on your Mac, restart the Mac once.
+- **Your projects' browser sign-ins become one.** On its first start after the update, the daemon keeps the sign-ins of the project whose browser you signed in with last, for every project on that machine, and deletes the other projects' browser profiles. Sign in again to any site you had signed in to only in another project.
 
 ## Upgrading from v0.16
 
@@ -58,29 +60,29 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
-### Added
-
-- **Rename a machine.** An admin can rename any machine in the mesh from Settings › Devices or with `pu mesh rename`. Every machine shows the new name, and each app now calls itself by its mesh name too, so a Windows PC no longer shows as "Windows" on itself and as `DESKTOP-…` everywhere else.
-- **The iPad works over your mesh, with no SSH machines needed.** Every machine in the mesh is in its sidebar, with its projects, terminals, files and chats, as far as each machine lets this iPad. The iPad keeps one session open and reaches the other machines through it. When that machine can't be reached, it moves to the next one by itself.
-- **Mesh machines push to the iPad**, as they do to the iPhone, when they allow it. Tapping a notification opens the agent on its own machine, also when the tap launches the app. A machine you also reach over SSH pushes once.
-
-### Changed
-
-- An iPhone or iPad can have 128 requests open at once on the machine it's connected to, up from 32. A machine it reaches through that one still allows 32.
-
-### Fixed
-
-- The iPhone no longer shows a "Browser" row when no browser is open. It lists a browser only while its tab is open on the machine, and never one left behind by a removed worktree. A device allowed only to view agents and terminals can now list a project's open browser tabs, and still can't drive one. That needs this version on the machine too; until then, a view-only iPhone keeps showing a closed browser's row.
-- Removing a worktree also removes the file and browser tabs left open in it from the project's saved layout, on the Mac and Windows. Before, they stayed saved with no sidebar row to show or close them. This happens only when the machine that owns the project is online, is reached directly rather than through the hub, and has just reported that the worktree is gone. Tabs with unsaved edits are kept.
-
 ## [0.18.0] — 2026-12-22
 
 ### Added
 
 - **Any machine in your mesh can serve your iPhone and iPad with nothing extra installed.** The daemon does it itself, so the desktop app doesn't need to be open, and a Linux server no longer needs the separate phone access download, or the glibc 2.28 and `libatomic` that came with it.
+- **A machine joins your mesh with a code.** Add it from Settings, or run `pu mesh invite` on any machine in the mesh and the `pu mesh join <code>` it prints on the new one, then approve it on an admin. The code works once, for 15 minutes. A machine you removed can join again: it gets a new key by itself.
+- **Manage your mesh from Settings**, on the Mac, iPad and Windows: choose what a phone or tablet can do and on which machines, at any time. On the Mac and Windows you can also make a mesh, choose its hub, become an admin with the recovery key, and leave. When two admins' changes conflict, a notice offers a way to settle it.
+- **Rename a machine.** An admin can rename any machine in the mesh from Settings › Machines & devices or with `pu mesh rename`. Every machine shows the new name, and each app now calls itself by its mesh name too, so a Windows PC no longer shows as "Windows" on itself and as `DESKTOP-…` everywhere else.
+- **The iPad works over your mesh.** Every machine in the mesh is in its sidebar, with its projects, terminals, files and chats, as far as each machine lets this iPad. The iPad keeps one session open and reaches the other machines through it. When that machine can't be reached, it moves to the next one by itself.
+- **Mesh machines push to the iPad**, as they do to the iPhone, when they allow it. Tapping a notification opens the agent on its own machine, also when the tap launches the app.
+- **Sign In… in the browser pane.** When a page asks for a passkey or sends you to Google, which don't work in the pane, the pane says so and offers **Sign In…**: a browser window opens on that page. Click Done when you're finished, and the pane is signed in. On the iPhone, the iPad and panes of another machine, it says which machine to sign in on.
+- **`pu status --mesh` shows each machine's load**: CPU load against its cores, memory, free disk, running agents, and whether it is building or on battery (`stats` in `--json`). A machine that doesn't report shows "—". The `pu` and `pu-orchestrate` skills explain how to choose a machine for heavy work.
 
 ### Changed
 
+- **Settings is a page** in the main window, with Back to workspace, instead of a dialog. **Machines & devices** replaces Devices: your machines, phones and tablets in one list, each with its own page.
+- **Hundreds of conversations at once between machines.** One connection between two machines, or between a phone or iPad and a machine, now carries hundreds of growing conversations. A memory budget replaces the fixed limits on how many could be open: when it is full, new ones wait instead of being refused. Long conversations, files and diffs arrive in pieces, so a terminal beside them stays responsive.
+- **Changes to your mesh reach every machine by themselves.** When an admin adds, removes or renames a machine or changes what one may do, the machines pass the new policy to each other, with or without a hub, and keep trying those that are offline.
+- **Two admins changing the mesh at the same time no longer goes unnoticed.** Everything either admin revoked is refused at once. An admin's next change settles the conflict; check your grants afterwards, since only one admin's are kept.
+- Turning the hub on, off or moving it works while the current hub is unreachable.
+- **Sign in to a site once per machine.** Every project's browser panes and agents now share one browser and its sign-ins, so an agent in any project on that machine can use a site as you once you have signed in. Tabs still belong to their project: no other project can see or use them. Dev servers on `localhost` now share cookies between projects, as in any browser.
+- While you sign in, every project's browser pauses, and its agents are told to wait. When you're finished, all your pages come back by themselves. Agents are told to ask you to use Sign In… rather than for a password.
+- Only the machine itself can start or end its sign-in. A request from another machine, an iPhone or an iPad is refused, whatever it is allowed to do there.
 - **The iPhone and iPad talk to your machines' daemons directly.** A device opens one session to a machine and reaches every other machine through it, each with this device's own grants there. A dropped session reopens by itself.
 - An iPhone or iPad that can't connect says why, and what to do. One that was removed from the mesh, or whose certificate expired, stops trying and says how to add it again. One that a machine doesn't know yet says to let that machine sync, then try again. It also says when a machine is busy or restarting, or needs a PurePoint update.
 - The iPhone registers for push with every machine in the mesh whose grants include it, not only those the open machine knows.
@@ -88,6 +90,9 @@ relaunch. If recovery already ran, you're done.
 - **The Agents hub moved into Settings › Agents**, on the Mac, iPad and Windows, together with the agent settings that were already there, now under **General**. The other tabs are Skills (Mac and Windows), Prompts, Agents, Swarms and Triggers. The Settings window can be larger to fit them.
 - On the iPad, a row's + shows only under the pointer or on the selected row, as on the Mac. **New Agent…** is also in the row's menu.
 - The "Use point guard names" setting is now called **Name agents automatically**. It keeps the value you chose.
+- `--machine` takes `local` or a machine in your mesh, and `--project` is then the project's folder on that machine. `pu --machine <name> --project <folder> spawn` starts a new worktree at the commit that machine's checkout is on, or at a full commit ID given with `--base`.
+- `pu mesh device invite`, `pending`, `approve` and `refuse` are now `pu mesh invite --phone`, `pu mesh pending`, `pu mesh approve` and `pu mesh refuse`, for machines, phones and tablets alike.
+- The View access level includes reading a machine's load. An admin updates View, Control and Full access given under v0.17 once, by itself.
 
 ### Removed
 
@@ -95,9 +100,19 @@ relaunch. If recovery already ran, you're done.
 - **`pu phone`**, and the installer's `PU_WITH_PHONE` and `PU_PHONE_ARCHIVE` settings. The daemon serves phones itself.
 - **The phone access downloads.** Releases no longer include `purepoint-pointguard-<version>-x86_64-linux-gnu.tar.gz` and `purepoint-pointguard-<version>-aarch64-linux-gnu.tar.gz` (with their `.sha256` and `.minisig` files) or `purepoint-<version>-point-guard-npm.cdx.json`, and the Linux archives no longer contain `pu-point-guard-lock`.
 - The sidebar's location filter (All Locations, Local or one machine), on the Mac, iPad and Windows.
+- **SSH machines**: `pu machine`, `pu daemon proxy`, `pu mesh join --ssh` and `--stdio`, `pu mesh relay`, `--push-ssh`, `pu doctor --machine`, and SSH names in `--machine` and `--at`. In the apps: adding a machine over SSH, Enrol, Trusted SSH and Start Daemon.
+- `pu mesh sign`, `pu mesh join --request` and `--bundle`, `pu mesh policy push` and `pu mesh policy apply`. Machines join with a code, and policies spread by themselves.
+- The Home button on each machine in Settings. Use the machine's + in the sidebar.
 
 ### Fixed
 
+- Your messages no longer cover the context and compaction bar under the chat header as they scroll past (Mac, iPad and iPhone).
+- With the experimental virtual transcript on, the compaction divider says what the compaction freed (Mac).
+- On the Mac, a change to a project's worktrees or layout made just as the project opens is no longer missed, and the Review tabs' label no longer wraps onto several lines.
+- A project's ahead and behind counts come back by themselves after a slow read. Before, they could stay missing until the next commit or fetch.
+- `pu status --mesh` and the apps say when another machine doesn't know a new one yet, instead of an error.
+- The iPhone no longer shows a "Browser" row when no browser is open. It lists a browser only while its tab is open on the machine, and never one left behind by a removed worktree. A device allowed only to view agents and terminals can now list a project's open browser tabs, and still can't drive one. That needs this version on the machine too; until then, a view-only iPhone keeps showing a closed browser's row.
+- Removing a worktree also removes the file and browser tabs left open in it from the project's saved layout, on the Mac and Windows. Before, they stayed saved with no sidebar row to show or close them. This happens only when the machine that owns the project is online, is reached directly rather than through the hub, and has just reported that the worktree is gone. Tabs with unsaved edits are kept.
 - Withdrawing a phone's or tablet's push permission stops its notifications from that machine. Before, they kept coming, and the device couldn't remove its own registration; now it always can.
 - On Windows, a laptop with a touchscreen no longer shows + on every sidebar row. A row's + shows on hover, on keyboard focus or when the row is selected.
 
