@@ -838,47 +838,6 @@ pub(crate) enum Origin {
     /// Spliced by the hub `hub` for a client at `source` (C34). C25 counts
     /// it by `source`, never the hub's address (ruling 7).
     Hub { hub: String },
-    /// Carried by `pu mesh relay` under this computer's SSH login (the SSH
-    /// route, MESH-SSH). C25 counts every relay under one source.
-    Ssh,
-}
-
-/// The address an SSH-relayed session is audited and rate-limited under.
-pub(crate) const SSH_RELAY_ADDRESS: SocketAddr =
-    SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
-
-/// Bytes a relayed edge connection buffers each way.
-const RELAY_BUFFER: usize = 64 * 1024;
-
-/// The far end of the SSH route (MESH-SSH): a connection that carries this
-/// computer's edge for `pu mesh relay`. Admitted under the same C25 caps as
-/// an accepted TCP connection; the returned stream is the dialler's side,
-/// which the caller copies to and from the relay.
-pub(crate) fn serve_relayed(
-    engine: Arc<crate::engine::Engine>,
-) -> Result<tokio::io::DuplexStream, &'static str> {
-    let shared = engine.mesh_accepting();
-    if engine.mesh_sessions().inbound() >= shared.limits.sessions {
-        shared.refused_before_tls(SSH_RELAY_ADDRESS, "error:PEER_BUSY:sessions:ssh");
-        return Err("sessions");
-    }
-    if !shared.per_ip.allow("ssh") {
-        shared.refused_before_tls(SSH_RELAY_ADDRESS, "error:PEER_BUSY:rate:ssh");
-        return Err("rate");
-    }
-    let Ok(handshake) = shared.handshakes.clone().try_acquire_owned() else {
-        shared.refused_before_tls(SSH_RELAY_ADDRESS, "error:PEER_BUSY:handshakes:ssh");
-        return Err("handshakes");
-    };
-    let (near, far) = tokio::io::duplex(RELAY_BUFFER);
-    tokio::spawn(serve_tls(
-        far,
-        SSH_RELAY_ADDRESS,
-        Origin::Ssh,
-        shared,
-        handshake,
-    ));
-    Ok(near)
 }
 
 /// How long the front door waits for a connection's first message (C34).
@@ -1098,7 +1057,7 @@ async fn serve_tls<S>(
         drop(handshake);
         let via_hub = match origin {
             Origin::Hub { hub } => Some(hub),
-            Origin::Direct | Origin::Ssh => None,
+            Origin::Direct => None,
         };
         super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot), hint).await;
         return;
@@ -1148,7 +1107,6 @@ async fn serve_tls<S>(
     let via = match &origin {
         Origin::Direct => String::new(),
         Origin::Hub { hub } => format!(" via_hub={}", super::ingress::field(hub)),
-        Origin::Ssh => " via=ssh".to_string(),
     };
     let audit = |session: &str, outcome: &str| {
         engine.mesh_audit(format!(
@@ -1287,9 +1245,6 @@ async fn serve_tls<S>(
                 Origin::Hub { .. } => engine
                     .mesh_sessions()
                     .set_route(guard.id, super::sessions::RouteKind::Hub),
-                Origin::Ssh => engine
-                    .mesh_sessions()
-                    .set_route(guard.id, super::sessions::RouteKind::Ssh),
                 Origin::Direct => {}
             }
             // Step 6, the hello, runs inside the session.
@@ -1415,12 +1370,6 @@ async fn serve_device<S>(
                 .mesh_sessions()
                 .set_route(guard.id, super::sessions::RouteKind::Hub);
             Some(hub)
-        }
-        Origin::Ssh => {
-            engine
-                .mesh_sessions()
-                .set_route(guard.id, super::sessions::RouteKind::Ssh);
-            None
         }
         Origin::Direct => None,
     };

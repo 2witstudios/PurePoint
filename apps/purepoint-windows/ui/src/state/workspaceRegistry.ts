@@ -7,7 +7,7 @@
 // that list.
 //
 // Projects are keyed by their project key: the bare root for local projects,
-// `machine:<uuid>:<root>` for remote ones.
+// `machine:m-…:<root>` for remote ones.
 //
 // Shape: the observable state (what Swift's `@Observable` publishes) lives in a Zustand store,
 // `registry.store`, that views subscribe to with `useStore`. Everything else Swift marks
@@ -19,7 +19,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { WorkspaceAnswer } from '../protocol';
 import type { PaneAxis } from '../model/paneSplit';
-import { isMachineId } from '../model/projectKey';
+import { isMemberId } from '../model/projectKey';
 import { allLeafIds } from '../model/paneSplit';
 import {
   EMPTY_CONTENT,
@@ -118,14 +118,14 @@ export interface SurfaceReservation {
 const REMOTE_PREFIX = 'machine:';
 
 /**
- * Swift `ProjectKey(id:).isRemote`: a well-formed `machine:<uuid>:<root>` key, or a mesh
- * computer's `machine:m-…:<root>` (C41).
+ * Swift `ProjectKey(id:).isRemote`: a well-formed
+ * `machine:m-…:<root>` key (C41).
  */
 export function isRemoteProjectKey(id: string): boolean {
   if (!id.startsWith(REMOTE_PREFIX)) return false;
   const rest = id.slice(REMOTE_PREFIX.length);
   const colon = rest.indexOf(':');
-  return colon !== -1 && isMachineId(rest.slice(0, colon));
+  return colon !== -1 && isMemberId(rest.slice(0, colon));
 }
 
 function containerKey(container: WorkspaceContainer): string {
@@ -312,7 +312,7 @@ export class WorkspaceRegistry {
   private readonly remoteSavers = new Map<string, RemoteSaver>();
   /**
    * Modification time of each loaded local project's layout document as this app last read or
-   * wrote it (`null`: there was none). Another machine reaching this one over SSH writes the same
+   * wrote it (`null`: there was none). Another machine reaching this one over the mesh writes the same
    * file, so a different time on disk is a change to adopt, never to overwrite.
    */
   private readonly localLayoutStamps = new Map<string, number | null>();
@@ -501,7 +501,7 @@ export class WorkspaceRegistry {
 
   /**
    * Adopt a local project's layout document if something other than this app wrote it since this
-   * app last read or wrote it: a machine that opened the project over SSH. Cheap when nothing
+   * app last read or wrote it: a machine that opened the project over the mesh. Cheap when nothing
    * changed: one stat. Returns whether it adopted one.
    */
   adoptLocalLayoutIfChanged(projectRoot: string): boolean {
@@ -631,7 +631,7 @@ export class WorkspaceRegistry {
     } catch {
       return;
     }
-    // A machine working on this project over SSH may have just written the tab this new agent was
+    // A machine working on this project over the mesh may have just written the tab this new agent was
     // spawned for; take its layout first so the agent lands there.
     const adopted = this.adoptLocalLayoutIfChanged(projectRoot);
     // This manifest is current: an agent a document names that it lacks has exited.

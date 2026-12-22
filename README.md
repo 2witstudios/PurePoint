@@ -49,10 +49,10 @@ $ pu browser show http://localhost:3000/pricing
 
 ## Run anywhere, steer from anywhere.
 
-Add a Mac, Windows PC or Linux box over SSH and its projects, worktrees, agents, terminals, files and git changes appear in your sidebar next to your local ones. Agents run on the machine that holds the code, so they keep working when you close the laptop and leave.
+Put your Macs, Windows PCs and Linux boxes in one mesh, and each machine's projects, worktrees, agents, terminals, files and git changes appear in your sidebar next to your local ones. Agents run on the machine that holds the code, so they keep working when you close the laptop and leave.
 
 - **Where you work:** Mac, Windows PC, iPad, iPhone and the `pu` command line.
-- **How they connect:** over the SSH access you already have, with no hosted relay. Phones pair with a one-time code.
+- **How they connect:** directly, with every session encrypted end to end between the two machines. When they can't reach each other, one of your own machines can be the [hub](docs/guide/mesh-hub.md). There is no hosted relay. Phones pair with a one-time code.
 - **Where agents run:** this machine, your other Macs and Windows PCs, and Linux servers that keep going while your laptop sleeps.
 - **While you're away:** agents and swarms keep running on the machine that holds the code. Watch, approve and answer them from your phone.
 
@@ -97,7 +97,7 @@ curl -fsSL https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/
 pu daemon install --now
 ```
 
-Then add it from your Mac or PC with `pu machine add server me@server.example.com`, or from the sidebar. See [Run PurePoint on a Linux server](docs/guide/linux-server.md).
+Once the server is in your mesh, its projects appear in your sidebar. See [Run PurePoint on a Linux server](docs/guide/linux-server.md).
 
 <details>
 <summary>Build from source</summary>
@@ -171,7 +171,7 @@ Run `pu --help` for full usage.
 | [Templates & Definitions](https://purepoint.dev/docs/guide/workflows/templates-and-definitions) | Prompts, agent defs, swarm defs |
 | [Triggers](https://purepoint.dev/docs/guide/workflows/triggers) | Idle triggers, gates, git hooks |
 | [Linux Server](https://purepoint.dev/docs/guide/linux-server) | Run the daemon on a headless Linux server |
-| [Reliable Machine Connections](docs/guide/reliable-machine-connections.md) | Stable addresses, sshd and firewall settings, `pu doctor --machine` |
+| [Reliable Machine Connections](docs/guide/reliable-machine-connections.md) | Stable addresses, the mesh port, hubs and sleep settings |
 | [Windows](docs/guide/windows.md) | Install, daemon autostart, agents and troubleshooting on Windows |
 | [Troubleshooting](https://purepoint.dev/docs/guide/troubleshooting) | Common issues and solutions |
 | [Contributing](https://purepoint.dev/docs/contributing/overview) | Build, test, code style, architecture |

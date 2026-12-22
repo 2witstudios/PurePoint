@@ -3,14 +3,12 @@
 // and stages the app first.
 //
 // Every spec file gets its own worker, daemon fixture (temp HOME, git repo, `pu init`, a
-// `terminal` agent) and tauri-driver, all torn down in `afterSession`. The machines spec also
-// gets a second daemon in its own temp HOME standing in for a remote machine, reached through a
-// fake `ssh.cmd` (`PU_SSH`; fixtures/fakeSsh.ts).
+// `terminal` agent) and tauri-driver, all torn down in `afterSession`. The machines spec also gets
+// a second daemon in its own temp HOME, another machine in one mesh with the first.
 
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { DaemonFixture } from './fixtures/daemon.ts';
-import { writeFakeSsh } from './fixtures/fakeSsh.ts';
 import { waitForAppPage } from './fixtures/appPage.ts';
 import { workspace } from './fixtures/paths.ts';
 import { TauriDriver } from './fixtures/tauriDriver.ts';
@@ -18,7 +16,7 @@ import { TauriDriver } from './fixtures/tauriDriver.ts';
 const runRoot = process.env.PU_E2E_RUN_ROOT;
 
 let fixture: DaemonFixture | null = null;
-/** The machines spec's "remote" daemon. */
+/** The machines spec's other machine. */
 let remote: DaemonFixture | null = null;
 let driver: TauriDriver | null = null;
 let specName = 'spec';
@@ -90,24 +88,28 @@ export const config: WebdriverIO.Config = {
     }
     specName = basename(specs[0] ?? 'spec').replace(/\.e2e\.ts$/, '');
     try {
-      fixture = await DaemonFixture.create({ root: join(runRoot, specName) });
+      const mesh = specName === 'machines';
+      fixture = await DaemonFixture.create({
+        root: join(runRoot, specName),
+        ...(mesh ? { machineName: 'e2e-local' } : {}),
+      });
       await fixture.startDaemon();
       await fixture.init();
       await fixture.spawnTerminal();
       process.env.PU_E2E_ROOT = fixture.root;
       process.env.PU_E2E_HOME = fixture.home;
       process.env.PU_E2E_PROJECT_ROOT = fixture.projectRoot;
-      let appEnv = fixture.env;
-      if (specName === 'machines') {
+      if (mesh) {
         remote = await DaemonFixture.create({
           root: join(runRoot, 'machines-remote'),
           projectName: 'remote-project',
+          machineName: 'e2e-remote',
         });
         await remote.startDaemon();
+        process.env.PU_E2E_REMOTE_MEMBER = await fixture.joinMeshOf(remote);
         process.env.PU_E2E_REMOTE_ROOT = remote.root;
-        appEnv = { ...appEnv, ...writeFakeSsh(join(runRoot, 'fake-ssh'), remote.socket) };
       }
-      driver = await TauriDriver.start(appEnv, join(specArtifacts(), 'tauri-driver.log'));
+      driver = await TauriDriver.start(fixture.env, join(specArtifacts(), 'tauri-driver.log'));
       sessionConfig.port = driver.port;
     } catch (error) {
       await teardown();

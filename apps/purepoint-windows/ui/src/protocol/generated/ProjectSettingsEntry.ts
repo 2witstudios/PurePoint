@@ -5,8 +5,7 @@
  */
 export type ProjectSettingsEntry = {
   /**
-   * Where New worktree last placed one (D-H13): a mesh member ID, or a
-   * location only the client that chose it knows (an SSH computer).
+   * Where New worktree last placed one (D-H13): a mesh member ID.
    * None is Local's default: no history.
    */
   last_location?: string;

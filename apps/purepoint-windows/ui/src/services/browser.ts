@@ -1,7 +1,7 @@
 // Front end of the browser pane sessions: `src-tauri/src/browser/`, the stream half of
 // State/BrowserSession.swift. Each browser pane opens one session, which holds its own
-// `browser_attach` stream to the project's daemon (this PC's, or a machine's over the same ssh
-// relay as its terminals). Every message is a JSON {@link BrowserStreamEvent}, in stream order;
+// `browser_attach` stream to the project's daemon (this PC's, or a mesh machine's, reached as
+// its terminals are). Every message is a JSON {@link BrowserStreamEvent}, in stream order;
 // frames carry the daemon's base64 JPEG unchanged.
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { BrowserOp, BrowserTabInfo } from '../protocol';

@@ -11,7 +11,6 @@ import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
 import { localMachineName } from '../../model/meshName.ts';
 import { hostNameStore } from '../../services/hostName.ts';
-import { sidebarMachines } from '../../model/meshMachines.ts';
 import { meshActionGate } from '../../model/meshGrants.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
 import type { WorkspaceRegistryState } from '../../state/workspaceRegistry.ts';
@@ -70,22 +69,18 @@ export function SidebarOutlineView({
   const local: MachineSnapshot = {
     id: 'local',
     name: localMachineName(meshRoster, hostName),
-    sshHost: '',
     isLocal: true,
     localHealth,
     state: { kind: 'connected', daemon: { kind: 'running' } },
     statusText: 'This machine',
     actionError: null,
-    isStartingDaemon: false,
     hiddenProjectCount: 0,
     hiddenCountRevision: 0,
     hasLoadedProjects: true,
     projects: projectSnapshots,
     home: app.localHome?.snapshot() ?? null,
   };
-  // R14: an SSH machine that is a listed mesh computer shows once, as the mesh computer.
-  const shown = sidebarMachines(machines);
-  const machineSnapshots = [local, ...shown.map((machine) => machine.snapshot())];
+  const machineSnapshots = [local, ...machines.map((machine) => machine.snapshot())];
 
   const callbacks = useMemo(
     () => wireCallbacks(app, { select: onSelectionChange }),
@@ -102,7 +97,7 @@ export function SidebarOutlineView({
       projectGroupIds: () => app.projectGroups.map((group) => group.id),
       meshActionGate: (machineId, action, projectKey) => {
         const machine = machines.find((candidate) => candidate.machine.id === machineId);
-        if (machine?.machine.kind !== 'mesh') return null;
+        if (machine === undefined) return null;
         const identity =
           projectKey === null ? null : (app.projectState(projectKey)?.snapshot().identity ?? null);
         return meshActionGate(

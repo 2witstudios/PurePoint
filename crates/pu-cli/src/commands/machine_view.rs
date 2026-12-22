@@ -365,7 +365,7 @@ pub(crate) async fn print_machine_definitions(
 /// no --project, no PU_PROJECT_ROOT, no remote machine. Only then can the
 /// folder plausibly be somewhere the daemon does not serve.
 pub(crate) fn root_is_cwd_fallback() -> bool {
-    if crate::commands::explicit_project().is_some() || crate::machine_target::is_remote() {
+    if crate::commands::explicit_project().is_some() || crate::address::is_remote() {
         return false;
     }
     std::env::var_os("PU_PROJECT_ROOT").is_none_or(|value| value.is_empty())

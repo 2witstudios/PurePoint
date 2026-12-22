@@ -8,7 +8,6 @@ import type { Workspace } from './workspace.ts';
 import { tabCount, workspaceAgentIds } from './workspace.ts';
 import { type AgentModel, type WorktreeModel, isAgentAlive } from './workspaceModel.ts';
 import {
-  type MachineSnapshot,
   type ProjectSnapshot,
   type SidebarNode,
   projectAllAgents,
@@ -448,17 +447,6 @@ export function worktreeConversionNotice(
 }
 
 export const sidebarConfirmation = {
-  /** `unsaved` is `MachineState.unsavedFileNames` across the machine's projects. */
-  removeMachine(machine: MachineSnapshot, unsaved: readonly string[] = []): SidebarConfirmation {
-    return confirmation(
-      `Remove ${machine.name}?`,
-      'PurePoint will close its connection and forget it. The daemon, projects and agents on ' +
-        `${machine.name} keep running and are not changed.` +
-        unsavedWarning(unsaved),
-      'Remove',
-    );
-  },
-
   closeWorkspace(agentCount: number): SidebarConfirmation {
     return confirmation(
       'Close this workspace?',

@@ -1,19 +1,12 @@
 {
-  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (machines.json entries, `machineId` being the Health.machine_id its daemon answered, null when not known); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID), then SSH machines not merged, in order. An SSH machine whose machineId is a roster computer is that computer's row, with its `sshHost` (C41, ruling R14: mesh first). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name (C47: no LANP phones). Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
+  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (always empty, as `sshHost` is always null: left from the removed SSH machines, only the Apple apps still read them); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name (C47: no LANP phones). Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
   "cases": [
     {
-      "name": "outside a mesh: this computer, SSH machines",
+      "name": "outside a mesh: this machine alone",
       "thisMember": null,
       "thisName": "Desk",
       "roster": [],
-      "ssh": [
-        {
-          "id": "u-1",
-          "name": "Build box",
-          "host": "build.local",
-          "machineId": null
-        }
-      ],
+      "ssh": [],
       "stream": [],
       "expect": {
         "computers": [
@@ -37,27 +30,6 @@
             "error": null,
             "offline": false,
             "sshHost": null
-          },
-          {
-            "id": "u-1",
-            "memberId": null,
-            "name": "Build box",
-            "source": "ssh",
-            "admin": false,
-            "certNotAfter": null,
-            "state": null,
-            "checking": false,
-            "route": null,
-            "address": null,
-            "rttMs": null,
-            "since": null,
-            "lastSeen": null,
-            "daemonVersion": null,
-            "policyVersion": null,
-            "tried": [],
-            "error": null,
-            "offline": false,
-            "sshHost": "build.local"
           }
         ],
         "devices": [],
@@ -65,13 +37,6 @@
           {
             "id": "this-computer",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
-          },
-          {
-            "id": "u-1",
-            "state": null,
             "problem": null,
             "details": [],
             "tried": null
@@ -272,7 +237,9 @@
           "type": "snapshot",
           "pending": [],
           "device_sessions": [],
-          "project_settings": { "version": 0 },
+          "project_settings": {
+            "version": 0
+          },
           "members": [
             {
               "member_id": "m-studio",
@@ -510,7 +477,9 @@
           "type": "snapshot",
           "pending": [],
           "device_sessions": [],
-          "project_settings": { "version": 0 },
+          "project_settings": {
+            "version": 0
+          },
           "members": [
             {
               "member_id": "m-studio",
@@ -635,229 +604,6 @@
       }
     },
     {
-      "name": "an SSH machine whose daemon is a roster computer is one row, the mesh one",
-      "thisMember": "m-this",
-      "thisName": "",
-      "roster": [
-        {
-          "id": "m-this",
-          "kind": "computer",
-          "name": "Desk",
-          "admin": true,
-          "cert_not_after": 1797000000
-        },
-        {
-          "id": "m-studio",
-          "kind": "computer",
-          "name": "studio",
-          "admin": false
-        },
-        {
-          "id": "m-attic",
-          "kind": "computer",
-          "name": "Attic",
-          "admin": true,
-          "cert_not_after": 1798000000
-        },
-        {
-          "id": "d-phone",
-          "kind": "device",
-          "name": "iPhone",
-          "admin": false,
-          "cert_not_after": 1799000000
-        },
-        {
-          "id": "d-ipad",
-          "kind": "device",
-          "name": "Couch iPad",
-          "admin": false
-        }
-      ],
-      "ssh": [
-        {
-          "id": "u-1",
-          "name": "Studio over SSH",
-          "host": "studio.local",
-          "machineId": "m-studio"
-        },
-        {
-          "id": "u-2",
-          "name": "Build box",
-          "host": "build.local",
-          "machineId": null
-        },
-        {
-          "id": "u-3",
-          "name": "Elsewhere",
-          "host": "10.0.0.9",
-          "machineId": "m-unknown"
-        }
-      ],
-      "stream": [],
-      "expect": {
-        "computers": [
-          {
-            "id": "m-this",
-            "memberId": "m-this",
-            "name": "Desk",
-            "source": "this",
-            "admin": true,
-            "certNotAfter": 1797000000,
-            "state": "self",
-            "checking": false,
-            "route": null,
-            "address": null,
-            "rttMs": null,
-            "since": null,
-            "lastSeen": null,
-            "daemonVersion": null,
-            "policyVersion": null,
-            "tried": [],
-            "error": null,
-            "offline": false,
-            "sshHost": null
-          },
-          {
-            "id": "m-attic",
-            "memberId": "m-attic",
-            "name": "Attic",
-            "source": "mesh",
-            "admin": true,
-            "certNotAfter": 1798000000,
-            "state": null,
-            "checking": true,
-            "route": null,
-            "address": null,
-            "rttMs": null,
-            "since": null,
-            "lastSeen": null,
-            "daemonVersion": null,
-            "policyVersion": null,
-            "tried": [],
-            "error": null,
-            "offline": false,
-            "sshHost": null
-          },
-          {
-            "id": "m-studio",
-            "memberId": "m-studio",
-            "name": "studio",
-            "source": "mesh",
-            "admin": false,
-            "certNotAfter": null,
-            "state": null,
-            "checking": true,
-            "route": null,
-            "address": null,
-            "rttMs": null,
-            "since": null,
-            "lastSeen": null,
-            "daemonVersion": null,
-            "policyVersion": null,
-            "tried": [],
-            "error": null,
-            "offline": false,
-            "sshHost": "studio.local"
-          },
-          {
-            "id": "u-2",
-            "memberId": null,
-            "name": "Build box",
-            "source": "ssh",
-            "admin": false,
-            "certNotAfter": null,
-            "state": null,
-            "checking": false,
-            "route": null,
-            "address": null,
-            "rttMs": null,
-            "since": null,
-            "lastSeen": null,
-            "daemonVersion": null,
-            "policyVersion": null,
-            "tried": [],
-            "error": null,
-            "offline": false,
-            "sshHost": "build.local"
-          },
-          {
-            "id": "u-3",
-            "memberId": null,
-            "name": "Elsewhere",
-            "source": "ssh",
-            "admin": false,
-            "certNotAfter": null,
-            "state": null,
-            "checking": false,
-            "route": null,
-            "address": null,
-            "rttMs": null,
-            "since": null,
-            "lastSeen": null,
-            "daemonVersion": null,
-            "policyVersion": null,
-            "tried": [],
-            "error": null,
-            "offline": false,
-            "sshHost": "10.0.0.9"
-          }
-        ],
-        "devices": [
-          {
-            "id": "d-ipad",
-            "memberId": "d-ipad",
-            "name": "Couch iPad",
-            "admin": false,
-            "certNotAfter": null
-          },
-          {
-            "id": "d-phone",
-            "memberId": "d-phone",
-            "name": "iPhone",
-            "admin": false,
-            "certNotAfter": 1799000000
-          }
-        ],
-        "text": [
-          {
-            "id": "m-this",
-            "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
-          },
-          {
-            "id": "m-attic",
-            "state": "Checking…",
-            "problem": null,
-            "details": [],
-            "tried": null
-          },
-          {
-            "id": "m-studio",
-            "state": "Checking…",
-            "problem": null,
-            "details": [],
-            "tried": null
-          },
-          {
-            "id": "u-2",
-            "state": null,
-            "problem": null,
-            "details": [],
-            "tried": null
-          },
-          {
-            "id": "u-3",
-            "state": null,
-            "problem": null,
-            "details": [],
-            "tried": null
-          }
-        ]
-      }
-    },
-    {
       "name": "entries for this computer, devices, unknown members, unknown states and routes are ignored",
       "thisMember": "m-this",
       "thisName": "",
@@ -902,7 +648,9 @@
           "type": "snapshot",
           "pending": [],
           "device_sessions": [],
-          "project_settings": { "version": 0 },
+          "project_settings": {
+            "version": 0
+          },
           "members": [
             {
               "member_id": "m-this",
@@ -1028,7 +776,9 @@
             "id": "m-attic",
             "state": "Connected",
             "problem": null,
-            "details": ["9 ms"],
+            "details": [
+              "9 ms"
+            ],
             "tried": null
           },
           {
@@ -1096,7 +846,9 @@
           "type": "snapshot",
           "pending": [],
           "device_sessions": [],
-          "project_settings": { "version": 0 },
+          "project_settings": {
+            "version": 0
+          },
           "members": [
             {
               "member_id": "m-expired",
@@ -1336,18 +1088,11 @@
       }
     },
     {
-      "name": "after leaving the mesh the roster is empty: SSH machines stay",
+      "name": "after leaving the mesh the roster is empty: this machine alone",
       "thisMember": null,
       "thisName": "Desk",
       "roster": [],
-      "ssh": [
-        {
-          "id": "u-1",
-          "name": "Studio over SSH",
-          "host": "studio.local",
-          "machineId": "m-studio"
-        }
-      ],
+      "ssh": [],
       "stream": [
         {
           "type": "event",
@@ -1378,27 +1123,6 @@
             "error": null,
             "offline": false,
             "sshHost": null
-          },
-          {
-            "id": "u-1",
-            "memberId": null,
-            "name": "Studio over SSH",
-            "source": "ssh",
-            "admin": false,
-            "certNotAfter": null,
-            "state": null,
-            "checking": false,
-            "route": null,
-            "address": null,
-            "rttMs": null,
-            "since": null,
-            "lastSeen": null,
-            "daemonVersion": null,
-            "policyVersion": null,
-            "tried": [],
-            "error": null,
-            "offline": false,
-            "sshHost": "studio.local"
           }
         ],
         "devices": [],
@@ -1406,13 +1130,6 @@
           {
             "id": "this-computer",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
-          },
-          {
-            "id": "u-1",
-            "state": null,
             "problem": null,
             "details": [],
             "tried": null
@@ -1452,7 +1169,9 @@
           "type": "snapshot",
           "pending": [],
           "device_sessions": [],
-          "project_settings": { "version": 0 },
+          "project_settings": {
+            "version": 0
+          },
           "members": [
             {
               "member_id": "m-studio",
@@ -1555,7 +1274,9 @@
             "id": "m-studio",
             "state": "Connected",
             "problem": null,
-            "details": ["Through the hub"],
+            "details": [
+              "Through the hub"
+            ],
             "tried": null
           }
         ]
@@ -1604,7 +1325,9 @@
           "type": "snapshot",
           "pending": [],
           "device_sessions": [],
-          "project_settings": { "version": 0 },
+          "project_settings": {
+            "version": 0
+          },
           "members": [
             {
               "member_id": "m-busy",
@@ -1828,7 +1551,9 @@
           "type": "snapshot",
           "pending": [],
           "device_sessions": [],
-          "project_settings": { "version": 0 },
+          "project_settings": {
+            "version": 0
+          },
           "members": [
             {
               "member_id": "m-studio",
@@ -1981,7 +1706,11 @@
             "id": "m-attic",
             "state": "Can't reach Attic",
             "problem": "No route to Attic answered.",
-            "details": ["PurePoint 0.15.1", "Policy 6", "Last seen 2 h ago"],
+            "details": [
+              "PurePoint 0.15.1",
+              "Policy 6",
+              "Last seen 2 h ago"
+            ],
             "tried": "Tried 10.0.0.9:7743 (timed out), attic.local:7743 (wrong identity), 10.0.0.9:7744 (no common protocol), 203.0.113.5:7743 through the hub (unreachable)"
           },
           {

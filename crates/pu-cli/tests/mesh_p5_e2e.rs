@@ -457,8 +457,22 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
         audit_ops(&before, "mesh_status")
     );
 
+    // Choosing a folder there (an app's Open Project): refused without
+    // `fs_list`, and with it only the folders are listed.
+    let browse = json!({"type": "fs_list", "path": "~", "directories_only": true});
+    std::fs::create_dir_all(a.home.join("code")).unwrap();
+    std::fs::write(a.home.join("a-file"), "x").unwrap();
+    let refused = machine.send(browse.clone()).await;
+    assert_eq!(refused["code"], "not_granted", "{refused}");
+    assert_eq!(refused["detail"]["op"], "fs_list", "{refused}");
+
     // View (C42): status streams and attach; input still refused.
     grant(&a, &b_id, &a_id, &["--preset", "view"]).await;
+    let listed = machine.send(browse).await;
+    assert_eq!(listed["type"], "fs_list_result", "{listed}");
+    let listed = listed["entries"].to_string();
+    assert!(listed.contains("code"), "{listed}");
+    assert!(!listed.contains("a-file"), "{listed}");
     let mut status = Machine::connect(&to_a).await;
     let subscribed = status
         .send(json!({"type": "subscribe_status", "project_root": root}))
@@ -571,11 +585,6 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
         "registered on A: {inventory}"
     );
 
-    // Driving A never made it one of B's registered machines (ruling 6).
-    assert!(
-        !b.home.join(".pu/machines.json").exists(),
-        "never registered as a machine (ruling 6)"
-    );
     drop((machine, status, attach, workspace));
 
     // Rev 2.8.2 ruling 11: Manage limited to a project signs its group

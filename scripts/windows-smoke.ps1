@@ -58,7 +58,6 @@ $csvPath = Join-Path $workspace 'docs\reference\cli-commands-map.csv'
 $SkippedRows = [ordered]@{
     'pu attach'           = 'interactive: puts the console in raw mode and relays keystrokes to the PTY until detach'
     'pu watch'            = 'interactive: full-screen dashboard that redraws until Ctrl-C'
-    'pu machine'          = 'needs an sshd on a remote machine'
     'pu push test'        = 'needs a device registered by the iOS app and a deployed push relay'
     'pu daemon install'   = 'writes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'
     'pu daemon uninstall' = 'deletes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'
@@ -379,32 +378,6 @@ function Invoke-Scenario {
         Assert ($r.daemon.running -eq $true) 'daemon should be running'
         Assert ([int]$r.daemon.pid -eq $s.daemonPid) "pid $($r.daemon.pid) != health pid $($s.daemonPid)"
         Assert ($null -ne $r.service) 'service section missing for the default socket'
-    }
-
-    Step 'pu daemon proxy' {
-        # A relay for SSH exec channels: it stays open until the daemon hangs
-        # up (a named pipe has no half-close), so read one reply, then stop it.
-        $psi = [System.Diagnostics.ProcessStartInfo]::new($PuPath)
-        foreach ($a in @('daemon', 'proxy')) { $psi.ArgumentList.Add($a) }
-        $psi.WorkingDirectory = $Repo
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardInput = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $p = [System.Diagnostics.Process]::Start($psi)
-        try {
-            [void]$TrackedPids.Add($p.Id)
-            $p.StandardInput.Write('{"type":"health"}' + "`n")
-            $p.StandardInput.Flush()
-            $lineTask = $p.StandardOutput.ReadLineAsync()
-            Assert ($lineTask.Wait(20000)) 'no reply through the proxy within 20s'
-            $resp = $lineTask.Result | ConvertFrom-Json
-            Assert ($resp.type -eq 'health_report') "proxy relayed $($lineTask.Result)"
-            Assert ([int]$resp.pid -eq $s.daemonPid) 'proxy reached a different daemon'
-        } finally {
-            if (-not $p.HasExited) { $p.Kill($true); [void]$p.WaitForExit(10000) }
-            $p.Dispose()
-        }
     }
 
     Step 'pu projects add' {

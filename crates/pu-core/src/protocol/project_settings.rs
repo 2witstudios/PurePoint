@@ -40,8 +40,7 @@ pub struct ProjectSettings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ProjectSettingsEntry {
-    /// Where New worktree last placed one (D-H13): a mesh member ID, or a
-    /// location only the client that chose it knows (an SSH computer).
+    /// Where New worktree last placed one (D-H13): a mesh member ID.
     /// None is Local's default: no history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

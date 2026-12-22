@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import type { Response } from '../protocol';
-import type { Machine } from './machine.ts';
 import { applyMeshStream } from './meshDeviceCatalog';
 import {
   actionErrorMessage,
@@ -9,11 +8,9 @@ import {
   meshOfflineState,
   meshRosterFrom,
   meshStreamChangesRoster,
-  mergeMachineLists,
   meshRefusalMessage,
   refusalMessage,
   rosterName,
-  sshMachinesMergedIntoMesh,
 } from './meshMachines.ts';
 import { meshSnapshot } from '../test/meshSnapshot.ts';
 
@@ -82,9 +79,7 @@ describe('mesh computers as machines (C41)', () => {
     const roster = meshRosterFrom(meshResult());
     expect(roster?.thisMember).toBe('m-this');
     expect(roster?.members.find((member) => member.id === 'm-gone')?.cert_not_after).toBe(9);
-    expect(meshMachinesFrom(roster)).toEqual([
-      { id: 'm-studio', name: 'studio', sshHost: '', kind: 'mesh' },
-    ]);
+    expect(meshMachinesFrom(roster)).toEqual([{ id: 'm-studio', name: 'studio' }]);
   });
 
   it('given no mesh or another reply, should list none', () => {
@@ -93,33 +88,10 @@ describe('mesh computers as machines (C41)', () => {
     expect(meshMachinesFrom(null)).toEqual([]);
   });
 
-  it('given registered and mesh machines, should list the registered first, each id once', () => {
-    const ssh: Machine = { id: '6f1c2b3a-1111-4222-8333-944455556666', name: 'box', sshHost: 'b' };
-    const mesh: Machine = { id: 'm-studio', name: 'studio', sshHost: '', kind: 'mesh' };
-    expect(mergeMachineLists([ssh], [mesh, mesh])).toEqual([ssh, mesh]);
-  });
-
   it('given member IDs and UUIDs, should tell them apart', () => {
     expect(isMemberId('m-abcdefghijklmnop')).toBe(true);
     expect(isMemberId('6f1c2b3a-1111-4222-8333-944455556666')).toBe(false);
     expect(isMemberId('d-phone')).toBe(false);
-  });
-});
-
-describe('one computer, two ways in (R14)', () => {
-  it('given an SSH machine the registry names as a listed mesh computer, should merge it into that one', () => {
-    const merged = sshMachinesMergedIntoMesh([
-      { id: 'ssh-1', memberId: 'M-STUDIO' },
-      { id: 'ssh-2', memberId: 'm-elsewhere' },
-      { id: 'ssh-3', memberId: null },
-      { id: 'ssh-4' },
-      { id: 'm-studio', kind: 'mesh' },
-    ]);
-    expect([...merged]).toEqual(['ssh-1']);
-  });
-
-  it('given no listed mesh computer, should merge nothing', () => {
-    expect(sshMachinesMergedIntoMesh([{ id: 'ssh-1', memberId: 'm-studio' }]).size).toBe(0);
   });
 });
 

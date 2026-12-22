@@ -104,7 +104,7 @@ pub fn run() {
         .manage(git::commands::GitState::default())
         .manage(attach::AttachState::default())
         .manage(browser::BrowserState::default())
-        // Each machine's daemon client over the ssh relay (WIN-8.14).
+        // Each machine's daemon client (WIN-8.14).
         .manage(daemon::machine::MachineClients::default())
         .invoke_handler(tauri::generate_handler![
             files::index::file_index,
@@ -137,18 +137,10 @@ pub fn run() {
             daemon::host_name,
             daemon::daemon_status,
             daemon::home_folder,
-            daemon::machine::machines_load,
-            daemon::machine::machines_add,
-            daemon::machine::machines_set_trusted,
-            daemon::machine::machines_set_member,
-            daemon::machine::machines_remove,
-            daemon::machine::machines_ssh_config,
             daemon::machine::machine_request,
             daemon::stream::machine_stream_request,
             daemon::machine::machine_probe,
             daemon::machine::machine_set_reachable,
-            daemon::machine::machine_start_daemon,
-            daemon::machine::machine_test_connection,
             installer::installer_status,
             installer::installer_run,
             updater::updater_status,
@@ -176,7 +168,6 @@ pub fn run() {
             watchers::commands::watch_manifest,
             watchers::commands::watch_worktree,
             watchers::commands::watch_file_tree,
-            watchers::commands::watch_machines,
             watchers::commands::unwatch,
             watchers::commands::watchers_release,
             watchers::commands::watchers_restore,

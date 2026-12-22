@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
   CONNECTION_LOG_LIMIT,
   type ConnectionLogEntry,
-  causeLabel,
   dropOf,
   formatRecovery,
   isReachable,
@@ -17,13 +16,12 @@ import {
 import type { MachineConnectionState } from './sidebarItem';
 
 const RUNNING: MachineConnectionState = { kind: 'connected', daemon: { kind: 'running' } };
-const STOPPED: MachineConnectionState = { kind: 'connected', daemon: { kind: 'stopped' } };
-const REFUSED: MachineConnectionState = {
+const REFUSED = {
   kind: 'offline',
-  reason: 'kex_exchange_identification: Connection closed by remote host',
-  cause: 'server_refused',
-};
-const NETWORK: MachineConnectionState = { kind: 'offline', reason: 'timed out', cause: 'network' };
+  reason: 'studio is at its limit.',
+  label: 'studio is busy',
+} as const satisfies MachineConnectionState;
+const NETWORK = { kind: 'offline', reason: 'timed out' } as const satisfies MachineConnectionState;
 
 describe('reconnectDelayMs', () => {
   it('given consecutive failures, should step 1, 2, 4, 8, then 15 s', () => {
@@ -83,7 +81,6 @@ describe('device events', () => {
 
   it('given a state, should open the gate only while the daemon runs', () => {
     expect(isReachable(RUNNING)).toBe(true);
-    expect(isReachable(STOPPED)).toBe(false);
     expect(isReachable({ kind: 'connected', daemon: { kind: 'incompatible', version: 2 } })).toBe(
       false,
     );
@@ -97,12 +94,12 @@ describe('connection log', () => {
   it('given a drop and a recovery, should record the cause, message and time to recover', () => {
     let log: readonly ConnectionLogEntry[] = [];
     log = nextConnectionLog(log, RUNNING, REFUSED, 1_000);
-    expect(log).toEqual([{ at: 1_000, cause: 'server_refused', message: REFUSED.reason }]);
+    expect(log).toEqual([{ at: 1_000, cause: 'studio is busy', message: REFUSED.reason }]);
     // Down for the same cause: no new entry.
     expect(nextConnectionLog(log, REFUSED, { ...REFUSED, reason: 'again' }, 2_000)).toBe(log);
     // Down for another cause: a new drop.
     log = nextConnectionLog(log, REFUSED, NETWORK, 3_000);
-    expect(log.map((entry) => entry.cause)).toEqual(['server_refused', 'network']);
+    expect(log.map((entry) => entry.cause)).toEqual(['studio is busy', 'Offline']);
     log = nextConnectionLog(log, NETWORK, RUNNING, 5_500);
     expect(log[1]?.recoveredAfterMs).toBe(2_500);
     expect(log[0]?.recoveredAfterMs).toBeUndefined();
@@ -110,12 +107,11 @@ describe('connection log', () => {
     expect(nextConnectionLog(log, NETWORK, RUNNING, 9_000)).toBe(log);
   });
 
-  it('given a stopped daemon or no network, should log them as drops', () => {
-    expect(dropOf(STOPPED)).toMatchObject({ cause: 'daemon_stopped' });
-    expect(
-      dropOf({ kind: 'offline', reason: 'x', cause: 'other', waitingForNetwork: true }),
-    ).toMatchObject({ cause: 'network' });
-    expect(dropOf({ kind: 'offline', reason: 'x' })).toEqual({ cause: 'other', message: 'x' });
+  it('given no network or a machine that does not answer, should log them as drops', () => {
+    expect(dropOf({ kind: 'offline', reason: 'x', waitingForNetwork: true })).toMatchObject({
+      cause: 'Network',
+    });
+    expect(dropOf({ kind: 'offline', reason: 'x' })).toEqual({ cause: 'Offline', message: 'x' });
     expect(dropOf(RUNNING)).toBeNull();
     expect(dropOf({ kind: 'connecting' })).toBeNull();
   });
@@ -135,12 +131,10 @@ describe('connection log', () => {
     expect(log[0]?.at).toBe(5);
   });
 
-  it('given durations and causes, should describe them', () => {
+  it('given durations, should describe them', () => {
     expect(formatRecovery(2_340)).toBe('2.3 s');
     expect(formatRecovery(42_000)).toBe('42 s');
     expect(formatRecovery(250_000)).toBe('4 min 10 s');
     expect(formatRecovery(3_900_000)).toBe('1 h 5 min');
-    expect(causeLabel('server_refused')).toBe('Login refused');
-    expect(causeLabel('pu_missing')).toBe('PurePoint not installed');
   });
 });

@@ -8,7 +8,7 @@
 //!
 //! A [`Connector`] opens the byte stream: [`LocalConnector`] is this user's daemon over
 //! `pu-transport` (a private named pipe on Windows, verified before any byte is sent);
-//! [`super::relay::SshRelayConnector`] is a machine's daemon over `ssh.exe … pu daemon proxy`.
+//! [`super::mesh::MeshConnector`] is another machine's daemon, through this one's.
 //! Replies parse as [`pu_core::protocol::Response`]; `BUSY` replies and lines that do not
 //! parse become typed [`DaemonError`]s.
 
@@ -218,7 +218,7 @@ impl Connector for LocalConnector {
 
 /// The longest reply line read. The largest reply the daemon sends is `git_exec` with its
 /// 8 MiB stdout and stderr caps, base64 (about 22 MiB of JSON); a longer line means a broken
-/// or hostile peer (a machine's daemon is reached over ssh), and is refused instead of
+/// or hostile peer (another machine's daemon), and is refused instead of
 /// growing the buffer without bound.
 pub const MAX_REPLY_LINE: usize = 32 * 1024 * 1024;
 
@@ -506,7 +506,7 @@ pub(crate) mod tests {
         server.abort();
     }
 
-    /// A local daemon behind a machine gate, as `SshRelayConnector` gates a machine's
+    /// A local daemon behind a machine gate, as `MeshConnector` gates a machine's
     /// (MACH-014): a closed gate refuses without connecting. `connects` counts attempts that
     /// reached the endpoint.
     pub(crate) struct GatedLocal {

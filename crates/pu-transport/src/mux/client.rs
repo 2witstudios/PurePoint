@@ -69,7 +69,7 @@ impl std::error::Error for HandshakeError {}
 /// Why a session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseReason {
-    /// The relay's output ended (ssh exited, or the relay did).
+    /// The relay's output ended.
     Eof,
     /// The relay stopped answering pings.
     PingTimeout,
@@ -120,8 +120,7 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-/// One multiplexed session, typically over one `ssh.exe` running
-/// `pu daemon proxy --mux`.
+/// One multiplexed session over one byte stream.
 ///
 /// A cheap, cloneable handle (`Send + Sync`). Each [`open`](Self::open) gives
 /// a fresh channel that behaves like one daemon connection. When the session
@@ -216,13 +215,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl MuxClient {
-    /// Run the client side of the handshake over a fresh relay stream (the
-    /// relay's stdout as `read`, its stdin as `write`) and start the session.
+    /// Run the client side of the handshake over a fresh stream and start
+    /// the session.
     ///
     /// Reads the relay's hello, then writes `PUMUX 1\n`. There is no timeout
-    /// here; wrap the call in one (ssh's own connect timeout normally bounds
-    /// it). On [`HandshakeError::Unsupported`], fall back to the
-    /// per-connection relay.
+    /// here; wrap the call in one.
     pub async fn handshake<R, W>(
         read: R,
         write: W,

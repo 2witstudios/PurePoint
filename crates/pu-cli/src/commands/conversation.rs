@@ -550,7 +550,7 @@ pub async fn answer(
 
 /// `pu doctor`: what a quick, passive look at each agent's program finds.
 pub async fn doctor(socket: &Path, json: bool) -> Result<(), CliError> {
-    use crate::commands::doctor::lockfiles;
+    use crate::commands::lockfiles;
     let project_root = crate::commands::project_root_string()?;
     let response = request(
         socket,
@@ -563,7 +563,7 @@ pub async fn doctor(socket: &Path, json: bool) -> Result<(), CliError> {
     // The lockfile check reads this machine's folders, so it is skipped when
     // the daemon is on another machine.
     let found = match &response {
-        Response::AgentHealthReport { .. } if !crate::machine_target::is_remote() => {
+        Response::AgentHealthReport { .. } if !crate::address::is_remote() => {
             Some(lockfiles::check(Path::new(&project_root)))
         }
         _ => None,

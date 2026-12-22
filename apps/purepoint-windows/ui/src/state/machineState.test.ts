@@ -1,8 +1,8 @@
 // MachineState and MachineConnection (WIN-8.14): what MachinesTests.swift checks of a machine's
-// live state, plus the Windows relay's probe verdicts.
+// live state, plus the probe verdicts.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from '../protocol';
-import { type HealthProbe, type Machine, NOT_IN_MESH_STATE } from '../model/machine';
+import type { HealthProbe, Machine } from '../model/machine';
 import type { MachineConnectionState } from '../model/sidebarItem';
 import { MachineConnection, WAITING_FOR_NETWORK, type MachineBackend } from '../services/machines';
 import type { NetworkEvent } from '../model/machineConnectionPolicy';
@@ -25,11 +25,12 @@ import {
 import { WorkspaceRegistry } from './workspaceRegistry';
 import { ManualScheduler, MemoryWorkspacePersistence } from './workspaceRegistry.fixtures';
 
-const MACHINE: Machine = { id: 'm1', name: 'studio', sshHost: 'studio-mac' };
-/** Relayed over SSH: trusted (MESH-SSH, D-H5). */
-const TRUSTED: Machine = { ...MACHINE, trusted: true };
+const MACHINE: Machine = { id: 'm1', name: 'studio' };
 const RUNNING: MachineConnectionState = { kind: 'connected', daemon: { kind: 'running' } };
-const STOPPED: MachineConnectionState = { kind: 'connected', daemon: { kind: 'stopped' } };
+const OUTDATED: MachineConnectionState = {
+  kind: 'connected',
+  daemon: { kind: 'incompatible', version: 1 },
+};
 
 function inventory(roots: string[]): Response {
   return {
@@ -58,7 +59,6 @@ class FakeDaemon {
   partialInventory: string[] | null = null;
   healthAvailable = true;
   protocol = 18;
-  machineId: string | null = null;
   heldInventory: ((reply: Response) => void) | null = null;
   holdNextInventory = false;
   /** While set, file requests (layout saves) wait until released. */
@@ -99,7 +99,6 @@ class FakeDaemon {
                 protocol_version: this.protocol,
                 projects: this.roots,
                 agent_count: 0,
-                ...(this.machineId === null ? {} : { machine_id: this.machineId }),
               }
             : { type: 'error', code: 'BUSY', message: 'full' },
         );
@@ -130,7 +129,6 @@ class FakeConnection implements MachineConnectionLike {
   connects = 0;
   disconnects = 0;
   closeGateAfter: Promise<unknown> | undefined;
-  startError: string | null = null;
   onState: (state: MachineConnectionState) => void = () => {};
   connect() {
     this.connects += 1;
@@ -138,10 +136,6 @@ class FakeConnection implements MachineConnectionLike {
   disconnect(options: { readonly closeGateAfter?: Promise<unknown> } = {}) {
     this.disconnects += 1;
     this.closeGateAfter = options.closeGateAfter;
-  }
-  refreshNow() {}
-  startDaemon() {
-    return Promise.resolve(this.startError);
   }
 }
 
@@ -166,27 +160,20 @@ function owner(): MachineStateOwner & { followed: Set<ProjectState>; active: str
   return self;
 }
 
-function setup(from: Machine = MACHINE) {
+function setup() {
   const daemon = new FakeDaemon();
   const connection = new FakeConnection();
-  const members: string[] = [];
-  const connections: string[] = [];
   const storage = new MemoryStorage();
   const appState = owner();
   const subscriptions: string[] = [];
   const projectsStream: string[] = [];
   const machine = new LiveMachineState({
-    machine: from,
+    machine: MACHINE,
     owner: appState,
     storage,
     snapshots: new MachineCheckoutSnapshotStore(storage),
     makeClient: () => ({ send: daemon.send }),
-    recordMember: (machineId, memberId) => {
-      members.push(`${machineId}:${memberId}`);
-      return Promise.resolve();
-    },
-    makeConnection: (machine, onState) => {
-      connections.push(machine.id);
+    makeConnection: (_machine, onState) => {
       connection.onState = onState;
       return connection;
     },
@@ -220,8 +207,6 @@ function setup(from: Machine = MACHINE) {
     appState,
     subscriptions,
     projectsStream,
-    members,
-    connections,
   };
 }
 
@@ -238,43 +223,6 @@ async function settle() {
 }
 
 describe('LiveMachineState', () => {
-  it('given its daemon reports a machine id the registry lacks, should record it as its member (R14)', async () => {
-    const t = setup();
-    live.push(t.machine);
-    t.daemon.machineId = 'M-STUDIO';
-    t.machine.connect();
-    await settle();
-    t.connection.onState(RUNNING);
-    await settle();
-    expect(t.members).toEqual(['m1:m-studio']);
-  });
-
-  it('given the registry already names the member its daemon reports, should not write it again', async () => {
-    const t = setup({ ...MACHINE, memberId: 'm-studio', trusted: true });
-    live.push(t.machine);
-    t.daemon.machineId = 'M-Studio';
-    t.machine.connect();
-    await settle();
-    t.connection.onState(RUNNING);
-    await settle();
-    expect(t.members).toEqual([]);
-  });
-
-  it('given trusted SSH turns off, should reconnect so the relay stops (D-H5)', async () => {
-    const t = setup({ ...MACHINE, trusted: true });
-    live.push(t.machine);
-    t.machine.connect();
-    await settle();
-    const before = t.connections.length;
-    // A rename alone keeps the connection.
-    t.machine.update({ ...MACHINE, name: 'Studio', trusted: true });
-    await settle();
-    expect(t.connections.length).toBe(before);
-    t.machine.update({ ...MACHINE, name: 'Studio' });
-    await settle();
-    expect(t.connections.length).toBe(before + 1);
-  });
-
   it('given its daemon pushes an identity change, should show the new upstream divergence at once (C16)', async () => {
     const t = setup();
     live.push(t.machine);
@@ -375,7 +323,7 @@ describe('LiveMachineState', () => {
     t.connection.onState(RUNNING);
     await settle();
     for (let flap = 0; flap < 3; flap++) {
-      t.connection.onState({ kind: 'offline', reason: 'ssh dropped' });
+      t.connection.onState({ kind: 'offline', reason: 'link dropped' });
       // While down, a late push is ignored.
       t.machine.handleProjectsChanged({ machineId: 'm1', projects: [], identities: [] });
       expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/pp']);
@@ -438,25 +386,25 @@ describe('LiveMachineState', () => {
     t.connection.onState(RUNNING);
     await settle();
     expect(t.machine.daemonProtocol).toBe(18);
-    t.connection.onState(STOPPED);
+    t.connection.onState(OUTDATED);
     expect(t.machine.daemonProtocol).toBeNull();
   });
 
-  it('given a stopped daemon, should keep its projects greyed; offline keeps them too', async () => {
+  it('given an outdated daemon, should keep its projects greyed; offline keeps them too', async () => {
     const t = setup();
     live.push(t.machine);
     t.daemon.roots = ['/srv/app'];
     t.machine.connect();
     t.connection.onState(RUNNING);
     await settle();
-    t.connection.onState({ kind: 'offline', reason: 'ssh: timeout' });
+    t.connection.onState({ kind: 'offline', reason: 'timeout' });
     expect(t.machine.projects).toHaveLength(1);
     expect(t.machine.snapshot().statusText).toBe('Offline');
-    t.connection.onState(STOPPED);
+    t.connection.onState(OUTDATED);
     // MESH-TREE.1: never hidden. Kept, unwatched and unavailable, until the daemon is back.
     expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/srv/app']);
     expect(t.machine.projects[0]?.isUnavailable).toBe(true);
-    expect(t.machine.statusText).toBe('Daemon stopped');
+    expect(t.machine.statusText).toBe('Incompatible (protocol 1)');
     t.connection.onState(RUNNING);
     await settle();
     expect(t.machine.projects[0]?.isUnavailable).toBe(false);
@@ -714,21 +662,6 @@ describe('LiveMachineState', () => {
     expect(t.machine.actionRefusal).toBeNull();
   });
 
-  it('given start daemon failing, should report it as the action error', async () => {
-    const t = setup();
-    live.push(t.machine);
-    t.connection.startError = 'ssh exited with status 1';
-    t.machine.startDaemon();
-    expect(t.machine.isStartingDaemon).toBe(true);
-    await settle();
-    expect(t.machine.isStartingDaemon).toBe(false);
-    expect(t.machine.actionError).toBe(
-      'Could not start the daemon on studio: ssh exited with status 1',
-    );
-    t.machine.dismissError();
-    expect(t.machine.actionError).toBeNull();
-  });
-
   it('given drops and recoveries, should keep a connection log', async () => {
     const t = setup();
     live.push(t.machine);
@@ -739,19 +672,19 @@ describe('LiveMachineState', () => {
     clock.now = 2_000;
     t.connection.onState({
       kind: 'offline',
-      reason: 'Connection closed by 10.0.0.5 port 22',
-      cause: 'server_refused',
+      reason: 'studio is at its limit.',
+      label: 'studio is busy',
     });
     clock.now = 3_000;
     // Still down for the same cause: the same drop.
-    t.connection.onState({ kind: 'offline', reason: 'again', cause: 'server_refused' });
+    t.connection.onState({ kind: 'offline', reason: 'again', label: 'studio is busy' });
     clock.now = 6_500;
     t.connection.onState(RUNNING);
     expect(t.machine.connectionLog).toEqual([
       {
         at: 2_000,
-        cause: 'server_refused',
-        message: 'Connection closed by 10.0.0.5 port 22',
+        cause: 'studio is busy',
+        message: 'studio is at its limit.',
         recoveredAfterMs: 4_500,
       },
     ]);
@@ -861,28 +794,16 @@ class FakeNetwork implements NetworkMonitor {
 }
 
 describe('MachineConnection', () => {
-  it('given an untrusted SSH machine, should say it is not in the mesh and never probe it (D-H5)', async () => {
-    const c = connection([], { machine: MACHINE });
-    c.subject.connect();
-    await settle();
-    expect(c.states).toEqual([NOT_IN_MESH_STATE]);
-    expect(c.probes()).toBe(0);
-    c.subject.disconnect();
-  });
+  const MESH: Machine = { id: 'm-abcd', name: 'studio' };
 
-  it('given an enrolled but untrusted SSH machine, should still not relay it (D-H5)', async () => {
-    const c = connection([], { machine: { ...MACHINE, memberId: 'm-studio' } });
-    c.subject.connect();
-    await settle();
-    expect(c.states).toEqual([NOT_IN_MESH_STATE]);
-    expect(c.probes()).toBe(0);
-    c.subject.disconnect();
+  const refused = (code: string): HealthProbe => ({
+    kind: 'mesh',
+    outcome: { kind: 'refused', code, detail: { member_id: 'm-abcd' } },
   });
+  const noAnswer: HealthProbe = { kind: 'mesh', outcome: { kind: 'no_answer' } };
+  const unreachable = refused('PEER_UNREACHABLE');
 
-  function connection(
-    probes: HealthProbe[],
-    options: { random?: () => number; machine?: Machine } = {},
-  ) {
+  function connection(probes: HealthProbe[], options: { random?: () => number } = {}) {
     const states: MachineConnectionState[] = [];
     const delays: number[] = [];
     const gate: boolean[] = [];
@@ -896,7 +817,6 @@ describe('MachineConnection', () => {
         probeCount += 1;
         return Promise.resolve(probes.shift() ?? { kind: 'running' });
       },
-      startDaemon: () => Promise.resolve(null),
       setReachable: (_id, reachable) => {
         gate.push(reachable);
         return Promise.resolve();
@@ -910,7 +830,7 @@ describe('MachineConnection', () => {
     };
     const network = new FakeNetwork();
     const subject = new MachineConnection(
-      options.machine ?? TRUSTED,
+      MESH,
       (state) => {
         states.push(state);
       },
@@ -961,34 +881,37 @@ describe('MachineConnection', () => {
     };
   }
 
-  it('given relay verdicts, should report connecting, then each state, and back off offline', async () => {
-    const offline: HealthProbe = {
-      kind: 'offline',
-      reason: 'kex_exchange_identification: Connection closed by remote host',
-      cause: 'server_refused',
-      summary: 'The server refused the login.',
-    };
-    const c = connection([offline, offline, { kind: 'stopped' }, { kind: 'running' }]);
+  it('given verdicts, should report connecting, then each state, and back off offline', async () => {
+    const c = connection([
+      unreachable,
+      unreachable,
+      { kind: 'incompatible', version: 1 },
+      { kind: 'running' },
+    ]);
     c.subject.connect();
     await c.step();
     await c.step();
     await c.step();
     await settle();
-    expect(c.states).toEqual([{ kind: 'connecting' }, offline, STOPPED, RUNNING]);
+    expect(c.states).toEqual([
+      { kind: 'connecting' },
+      expect.objectContaining({ kind: 'offline', label: "Can't reach studio" }),
+      OUTDATED,
+      RUNNING,
+    ]);
     expect(c.delays.slice(0, 4)).toEqual([1_000, 2_000, 10_000, 10_000]);
     c.subject.disconnect();
     expect(c.states.at(-1)).toEqual({ kind: 'disconnected' });
   });
 
   it('given consecutive offline probes, should wait 1, 2, 4, 8, then 15 s with equal jitter', async () => {
-    const offline: HealthProbe = { kind: 'offline', reason: 'ssh: timed out', cause: 'network' };
-    const full = connection(Array<HealthProbe>(7).fill(offline));
+    const full = connection(Array<HealthProbe>(7).fill(unreachable));
     full.subject.connect();
     for (let i = 0; i < 6; i++) await full.step();
     expect(full.delays.slice(0, 6)).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000]);
     full.subject.disconnect();
 
-    const half = connection(Array<HealthProbe>(3).fill(offline), { random: () => 0 });
+    const half = connection(Array<HealthProbe>(3).fill(unreachable), { random: () => 0 });
     half.subject.connect();
     for (let i = 0; i < 2; i++) await half.step();
     expect(half.delays.slice(0, 3)).toEqual([500, 1_000, 2_000]);
@@ -996,11 +919,7 @@ describe('MachineConnection', () => {
   });
 
   it('given the machine reachable, should open the backend gate before reporting it', async () => {
-    const c = connection([
-      { kind: 'running' },
-      { kind: 'offline', reason: 'x', cause: 'network' },
-      { kind: 'running' },
-    ]);
+    const c = connection([{ kind: 'running' }, unreachable, { kind: 'running' }]);
     c.subject.connect();
     await settle();
     // Connecting closes the gate (whatever a reloaded page left), running opens it first.
@@ -1057,8 +976,7 @@ describe('MachineConnection', () => {
   });
 
   it('given a network change, should reset the backoff and probe at once', async () => {
-    const offline: HealthProbe = { kind: 'offline', reason: 'x', cause: 'network' };
-    const c = connection([offline, offline, offline, offline]);
+    const c = connection([unreachable, unreachable, unreachable, unreachable]);
     c.subject.connect();
     await c.step();
     await c.step();
@@ -1075,17 +993,15 @@ describe('MachineConnection', () => {
   });
 
   it('given a network change during a probe, should probe again at once with the backoff reset', async () => {
-    const offline: HealthProbe = { kind: 'offline', reason: 'x', cause: 'network' };
     const pending: ((probe: HealthProbe) => void)[] = [];
     const delays: number[] = [];
     const network = new FakeNetwork();
-    const subject = new MachineConnection(TRUSTED, () => {}, {
+    const subject = new MachineConnection(MESH, () => {}, {
       backend: {
         probe: () =>
           new Promise<HealthProbe>((resolve) => {
             pending.push(resolve);
           }),
-        startDaemon: () => Promise.resolve(null),
       },
       network,
       random: () => 1,
@@ -1102,23 +1018,23 @@ describe('MachineConnection', () => {
     subject.connect();
     await settle();
     // Two failures: the backoff is at 2 s.
-    pending.shift()?.(offline);
+    pending.shift()?.(unreachable);
     await settle();
     subject.refreshNow();
     await settle();
-    pending.shift()?.(offline);
+    pending.shift()?.(unreachable);
     await settle();
     expect(delays).toEqual([1_000, 2_000]);
     subject.refreshNow();
     await settle();
     // The network changes while the third probe is in flight.
     network.emit({ kind: 'trigger', trigger: 'network-change' });
-    pending.shift()?.(offline);
+    pending.shift()?.(unreachable);
     await settle();
     // No 4 s pause: the next probe is already out.
     expect(delays).toEqual([1_000, 2_000]);
     expect(pending.length).toBe(1);
-    pending.shift()?.(offline);
+    pending.shift()?.(unreachable);
     await settle();
     // Paced from a reset backoff (second failure since the change), not the sixth.
     expect(delays).toEqual([1_000, 2_000, 2_000]);
@@ -1175,31 +1091,8 @@ describe('MachineConnection', () => {
     c.subject.disconnect();
   });
 
-  it('given failed probes, should keep the last state until three in a row', async () => {
-    const c = connection([
-      { kind: 'running' },
-      { kind: 'failed', reason: 'x' },
-      { kind: 'busy' },
-      { kind: 'failed', reason: 'x' },
-      { kind: 'failed', reason: 'x' },
-    ]);
-    c.subject.connect();
-    for (let i = 0; i < 5; i++) await c.step();
-    expect(c.states.slice(0, 3)).toEqual([{ kind: 'connecting' }, RUNNING, STOPPED]);
-    expect(c.delays.slice(0, 5)).toEqual([10_000, 2_000, 2_000, 2_000, 10_000]);
-    c.subject.disconnect();
-  });
-
-  const MESH: Machine = { id: 'm-abcd', name: 'studio', sshHost: '', kind: 'mesh' };
-
-  const refused = (code: string): HealthProbe => ({
-    kind: 'mesh',
-    outcome: { kind: 'refused', code, detail: { member_id: 'm-abcd' } },
-  });
-  const noAnswer: HealthProbe = { kind: 'mesh', outcome: { kind: 'no_answer' } };
-
   it('given a mesh refusal, should report offline with the table title and message (C43)', async () => {
-    const c = connection([refused('PEER_UNREACHABLE')], { machine: MESH });
+    const c = connection([refused('PEER_UNREACHABLE')]);
     c.subject.connect();
     await c.step();
     expect(c.states[1]).toEqual({
@@ -1215,9 +1108,7 @@ describe('MachineConnection', () => {
   });
 
   it('given a refusal the table keeps online while connected, should keep the state and back off', async () => {
-    const c = connection([{ kind: 'running' }, refused('PEER_BUSY'), refused('PEER_BUSY')], {
-      machine: MESH,
-    });
+    const c = connection([{ kind: 'running' }, refused('PEER_BUSY'), refused('PEER_BUSY')]);
     c.subject.connect();
     for (let i = 0; i < 3; i++) await c.step();
     expect(c.states).toEqual([{ kind: 'connecting' }, RUNNING]);
@@ -1227,7 +1118,7 @@ describe('MachineConnection', () => {
   });
 
   it('given an online-row refusal on the first probe, should show the table words, not connecting', async () => {
-    const c = connection([refused('HUB_UNREACHABLE')], { machine: MESH });
+    const c = connection([refused('HUB_UNREACHABLE')]);
     c.subject.connect();
     await c.step();
     expect(c.states[1]).toMatchObject({ kind: 'offline', label: "Can't reach the hub" });
@@ -1235,7 +1126,7 @@ describe('MachineConnection', () => {
   });
 
   it('given no answer, should strike twice quietly, then go offline with the text on the third', async () => {
-    const c = connection([{ kind: 'running' }, noAnswer, noAnswer, noAnswer], { machine: MESH });
+    const c = connection([{ kind: 'running' }, noAnswer, noAnswer, noAnswer]);
     c.subject.connect();
     for (let i = 0; i < 4; i++) await c.step();
     expect(c.states.slice(0, 3)).toEqual([
@@ -1248,13 +1139,12 @@ describe('MachineConnection', () => {
       },
     ]);
     expect(c.delays.slice(0, 4)).toEqual([10_000, 2_000, 2_000, 1_000]);
-    expect(c.states).not.toContainEqual(STOPPED);
     c.subject.disconnect();
   });
 
   it('given a socket that cannot be opened, should never read as the member offline at once', async () => {
     const local: HealthProbe = { kind: 'mesh', outcome: { kind: 'local', localDaemon: 'stopped' } };
-    const c = connection([{ kind: 'running' }, local, local, local], { machine: MESH });
+    const c = connection([{ kind: 'running' }, local, local, local]);
     c.subject.connect();
     await c.step();
     await c.step();
@@ -1270,9 +1160,7 @@ describe('MachineConnection', () => {
   });
 
   it('given a refusal no retry fixes, should probe no more until a policy applies or the user connects', async () => {
-    const c = connection([refused('REVOKED'), refused('REVOKED'), { kind: 'running' }], {
-      machine: MESH,
-    });
+    const c = connection([refused('REVOKED'), refused('REVOKED'), { kind: 'running' }]);
     c.subject.connect();
     await settle();
     expect(c.probes()).toBe(1);
@@ -1297,15 +1185,12 @@ describe('MachineConnection', () => {
   });
 
   it('given an answer after a backoff, should probe at the normal interval with the backoff reset', async () => {
-    const c = connection(
-      [
-        refused('PEER_UNREACHABLE'),
-        refused('PEER_UNREACHABLE'),
-        { kind: 'running' },
-        refused('PEER_UNREACHABLE'),
-      ],
-      { machine: MESH },
-    );
+    const c = connection([
+      refused('PEER_UNREACHABLE'),
+      refused('PEER_UNREACHABLE'),
+      { kind: 'running' },
+      refused('PEER_UNREACHABLE'),
+    ]);
     c.subject.connect();
     for (let i = 0; i < 4; i++) await c.step();
     expect(c.delays.slice(0, 4)).toEqual([1_000, 2_000, 10_000, 1_000]);
@@ -1315,10 +1200,9 @@ describe('MachineConnection', () => {
   it('given a probe that throws, should count it as a failure', async () => {
     const backend: MachineBackend = {
       probe: vi.fn(() => Promise.reject(new Error('invoke failed'))),
-      startDaemon: () => Promise.resolve('no ssh'),
     };
     const states: MachineConnectionState[] = [];
-    const subject = new MachineConnection(TRUSTED, (s) => states.push(s), {
+    const subject = new MachineConnection(MESH, (s) => states.push(s), {
       backend,
       network: new FakeNetwork(),
       sleep: () => new Promise(() => {}),
@@ -1326,19 +1210,17 @@ describe('MachineConnection', () => {
     subject.connect();
     await settle();
     expect(states).toEqual([{ kind: 'connecting' }]);
-    await expect(subject.startDaemon()).resolves.toBe('no ssh');
     subject.disconnect();
   });
 });
 
 // Dropping a saved workspace can't be undone, so only its machine's live inventory may.
 describe('a browser left open in a worktree the status does not list', () => {
-  const MESH: Machine = { id: 'm-studio', name: 'studio', sshHost: '', kind: 'mesh' };
+  const MESH: Machine = { id: 'm-studio', name: 'studio' };
   const OFFLINE: MachineConnectionState = { kind: 'offline', label: 'Offline', reason: '' };
 
   async function keptAfterStatus(
     options: {
-      machine?: Machine;
       route?: string;
       entryState?: string;
       before?: (connection: FakeConnection) => void;
@@ -1353,7 +1235,7 @@ describe('a browser left open in a worktree the status does not list', () => {
       scheduler: new ManualScheduler(),
     });
     const machine = new LiveMachineState({
-      machine: options.machine ?? MESH,
+      machine: MESH,
       owner: { ...owner(), registry },
       storage,
       snapshots: new MachineCheckoutSnapshotStore(storage),
@@ -1398,11 +1280,10 @@ describe('a browser left open in a worktree the status does not list', () => {
 
   it('is dropped once its machine is online, loaded and reached directly', async () => {
     expect(await keptAfterStatus({ route: 'direct' })).toBe(false);
-    expect(await keptAfterStatus({ machine: TRUSTED })).toBe(false);
   });
 
   it('is kept while its machine is offline or loading', async () => {
-    for (const state of [OFFLINE, STOPPED, { kind: 'connecting' } as const]) {
+    for (const state of [OFFLINE, OUTDATED, { kind: 'connecting' } as const]) {
       const before = (connection: FakeConnection) => {
         connection.onState(state);
       };
@@ -1418,18 +1299,12 @@ describe('a browser left open in a worktree the status does not list', () => {
 });
 
 describe('mesh computer effective grants (C43 greying)', () => {
-  function meshState(kind: Machine['kind']) {
+  function meshState() {
     const connection = new FakeConnection();
     const storage = new MemoryStorage();
     const refreshGrants = vi.fn(() => Promise.resolve());
-    const id = kind === 'mesh' ? 'm-studio' : 'm1';
     const machine = new LiveMachineState({
-      machine: {
-        id,
-        name: 'studio',
-        sshHost: kind === 'mesh' ? '' : 'studio-mac',
-        ...(kind === undefined ? {} : { kind }),
-      },
+      machine: { id: 'm-studio', name: 'studio' },
       owner: owner(),
       storage,
       snapshots: new MachineCheckoutSnapshotStore(storage),
@@ -1446,7 +1321,7 @@ describe('mesh computer effective grants (C43 greying)', () => {
   }
 
   it('given a mesh computer whose daemon comes up, should read what this computer may do there', () => {
-    const { connection, refreshGrants } = meshState('mesh');
+    const { connection, refreshGrants } = meshState();
     connection.onState({ kind: 'connecting' });
     expect(refreshGrants).not.toHaveBeenCalled();
     connection.onState(RUNNING);
@@ -1454,11 +1329,5 @@ describe('mesh computer effective grants (C43 greying)', () => {
     // Still up: no second read.
     connection.onState(RUNNING);
     expect(refreshGrants).toHaveBeenCalledTimes(1);
-  });
-
-  it('given an SSH machine, should never ask (an SSH machine holds owner authority)', () => {
-    const { connection, refreshGrants } = meshState(undefined);
-    connection.onState(RUNNING);
-    expect(refreshGrants).not.toHaveBeenCalled();
   });
 });

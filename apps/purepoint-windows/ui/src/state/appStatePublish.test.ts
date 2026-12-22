@@ -81,16 +81,14 @@ function studioWithCheckout(): MachineState {
     gitIdentityError: null,
   });
   return {
-    machine: { id: 's1', name: 'studio', sshHost: 'studio' },
+    machine: { id: 's1', name: 'studio' },
     projects: [remote],
     snapshot: () => ({
       id: 's1',
       name: 'studio',
-      sshHost: 'studio',
       state: { kind: 'connected', daemon: { kind: 'running' } },
       statusText: '',
       actionError: null,
-      isStartingDaemon: false,
       hiddenProjectCount: 0,
       hiddenCountRevision: 0,
       hasLoadedProjects: true,
@@ -102,7 +100,6 @@ function studioWithCheckout(): MachineState {
     hideProject: () => {},
     removeProject: () => Promise.resolve(),
     client: { send },
-    startDaemon: () => {},
     showHiddenProjects: () => {},
     dismissError: () => {},
     openProject: () => Promise.resolve(),

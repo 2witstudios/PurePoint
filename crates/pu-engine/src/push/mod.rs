@@ -163,6 +163,20 @@ impl PushService {
         }
     }
 
+    /// Drop the registrations no mesh member made
+    /// ([`Registry::drop_unowned`]). One that can't be saved is still gone
+    /// from memory, and dropped again at the next start.
+    pub fn drop_unowned(&self) -> usize {
+        match self.with_state(|s| s.registry.drop_unowned()) {
+            Some(Ok(dropped)) => dropped,
+            Some(Err(error)) => {
+                tracing::warn!(%error, "could not save the push devices without those registered over SSH");
+                0
+            }
+            None => 0,
+        }
+    }
+
     pub fn devices(&self) -> Vec<PushDeviceSummary> {
         self.with_state(|s| s.registry.devices().iter().map(Device::summary).collect())
             .unwrap_or_default()

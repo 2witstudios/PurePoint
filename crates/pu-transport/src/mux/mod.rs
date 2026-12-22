@@ -1,8 +1,7 @@
 //! Multiplexed relay: many daemon connections as channels over one byte
-//! stream (`pu daemon proxy --mux` over one long-lived `ssh.exe`).
+//! stream (one mesh session).
 //!
-//! The wire contract is `docs/product/machines.md`, "Multiplexed relay
-//! (MACH-013)". In short:
+//! The wire contract (MACH-013), in short:
 //!
 //! - **Handshake.** The relay writes `PUMUX 1\n`; the client checks it and
 //!   writes `PUMUX 1\n` back. Frames follow in both directions.

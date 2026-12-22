@@ -248,7 +248,6 @@ async fn daemon_run() {
 
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
-    server.engine().start_push_dispatcher();
 
     // Refresh managed Git hooks and evaluate idle triggers
     server
@@ -257,11 +256,16 @@ async fn daemon_run() {
     server.engine().start_chat_recovery();
     // Delete the removed project channel's files
     server.engine().start_channel_removal();
-    // Delete what Point Guard and its bridge left. Only the daemon that owns
-    // this home does: a development daemon on its own socket leaves it alone.
+    // Delete what Point Guard, its bridge and SSH machines left. Only the
+    // daemon that owns this home does: a development daemon on its own socket
+    // leaves it alone.
     if let Some(dir) = global_dir.filter(|dir| socket.parent() == Some(dir.as_path())) {
-        server.engine().start_point_guard_removal(dir);
+        server.engine().start_point_guard_removal(dir.clone());
+        server.engine().start_ssh_removal(dir);
     }
+    // After the SSH removal: its first look pushes the questions still open,
+    // and a device registered over SSH must not get them.
+    server.engine().start_push_dispatcher();
     // The first spawn should not wait on the login shell or agent probes.
     server.engine().start_probe_warmup();
 

@@ -202,7 +202,7 @@ export function hoverInput(input: PointerInput, view: Size, page: Size): Browser
   };
 }
 
-/** Hover only needs to keep up with the eye; over ssh every line costs (Swift: 30 a second). */
+/** Hover only needs to keep up with the eye; over the mesh every line costs (Swift: 30 a second). */
 export const HOVER_INTERVAL_MS = 1000 / 30;
 
 export interface WheelInput extends ModifierKeys {

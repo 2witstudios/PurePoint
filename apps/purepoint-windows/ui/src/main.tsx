@@ -6,11 +6,13 @@ import './styles.css';
 import { createAppState, removeScheduleColors, startApp } from './views/shell/bootstrap.ts';
 import { removeChannelStorage } from './state/channelStorageRemoval.ts';
 import { removePointGuardStorage } from './state/pointGuardStorageRemoval.ts';
+import { removeSshMachineStorage } from './state/sshMachineStorageRemoval.ts';
 import { browserStorage } from './state/storage.ts';
 
 removeScheduleColors(localStorage);
 removeChannelStorage(browserStorage());
 removePointGuardStorage(browserStorage());
+removeSshMachineStorage(browserStorage());
 const app = createAppState();
 startApp(app);
 

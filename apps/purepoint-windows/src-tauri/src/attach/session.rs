@@ -8,7 +8,7 @@
 //!
 //! Retries (MACH-015: a pane never gives up while its agent lives):
 //! - the daemon closing an attached stream means the agent exited ([`AttachEvent::Exited`]);
-//!   no reattach, since every attach replays the whole buffer again. On a machine, ssh dropping
+//!   no reattach, since every attach replays the whole buffer again. On a machine, the link dropping
 //!   the link is not that close: the relay reports it as an error (`relay_eof_error`);
 //! - `AGENT_NOT_FOUND` means the agent is gone ([`AttachEvent::Gone`]);
 //! - any other failure reconnects with [`Backoff::SWIFT`] (5 tries 100 ms apart, then 2 s,

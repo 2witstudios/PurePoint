@@ -13,9 +13,7 @@
 //!   removal. Open connections to a removed endpoint end with one last
 //!   `Error` line: `REVOKED` when the member (or this computer) is
 //!   revoked, else `NOT_IN_MESH`.
-//! - A virtual socket never starts a daemon and is never written to
-//!   `machines.json` (ruling 6): it lives under `~/.pu/mesh`, apart from
-//!   SSH machines' forwards.
+//! - A virtual socket never starts a daemon.
 //! - A request is never forwarded as bytes: the line is parsed and relayed
 //!   as an operation. Admin requests, `MeshPeerCall` and every `Mesh*`
 //!   request are refused here before any dial.

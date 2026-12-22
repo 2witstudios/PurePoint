@@ -36,7 +36,10 @@ impl Engine {
                 ) {
                     return;
                 }
-                remove(&state_dir(std::env::var_os("XDG_STATE_HOME"), &home));
+                remove(
+                    &state_dir(std::env::var_os("XDG_STATE_HOME"), &home),
+                    "Point Guard",
+                );
             }
             #[cfg(windows)]
             {
@@ -48,11 +51,14 @@ impl Engine {
                     }
                 }
                 if let Ok(home) = pu_core::paths::home_dir() {
-                    remove(&windows_state_dir(std::env::var_os("LOCALAPPDATA"), &home));
+                    remove(
+                        &windows_state_dir(std::env::var_os("LOCALAPPDATA"), &home),
+                        "Point Guard",
+                    );
                 }
             }
             for path in leftovers(&pu_dir) {
-                remove(&path);
+                remove(&path, "Point Guard");
             }
         });
     }
@@ -68,23 +74,39 @@ fn leftovers(pu_dir: &Path) -> [PathBuf; 4] {
     ]
 }
 
-/// Delete `path`, a file or a whole folder; a link goes, never its target.
-fn remove(path: &Path) {
+/// Delete `path`, a file or a whole folder that `owner` left; a link goes,
+/// never its target.
+pub(super) fn remove(path: &Path, owner: &str) {
     let removed = std::fs::symlink_metadata(path).and_then(|meta| {
         if meta.is_dir() {
             std::fs::remove_dir_all(path)
+        } else if is_directory_link(&meta) {
+            std::fs::remove_dir(path)
         } else {
             std::fs::remove_file(path)
         }
     });
     match removed {
-        Ok(()) => tracing::info!(path = %path.display(), "removed what Point Guard left"),
+        Ok(()) => tracing::info!(path = %path.display(), owner, "removed a leftover"),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         // Tried again at the next start.
         Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "could not remove what Point Guard left");
+            tracing::warn!(path = %path.display(), owner, %error, "could not remove a leftover");
         }
     }
+}
+
+/// A directory symlink or junction on Windows, which only `remove_dir`
+/// takes away; elsewhere a link is removed as a file.
+#[cfg(windows)]
+fn is_directory_link(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::FileTypeExt as _;
+    meta.file_type().is_symlink_dir()
+}
+
+#[cfg(not(windows))]
+fn is_directory_link(_meta: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// `$XDG_STATE_HOME` (`~/.local/state`) as the bridge read it: a relative
@@ -142,7 +164,7 @@ fn remove_unit(config: &Path, cgroup: &Path, systemctl: &dyn Fn(&[&str]) -> bool
     if !systemctl(&["disable", "--now", UNIT]) {
         return false;
     }
-    remove(&unit);
+    remove(&unit, "Point Guard");
     systemctl(&["daemon-reload"]);
     true
 }
@@ -236,7 +258,7 @@ mod tests {
         // The next start finds nothing to do.
         for _ in 0..2 {
             for path in leftovers(&pu) {
-                remove(&path);
+                remove(&path, "Point Guard");
             }
         }
 
@@ -255,7 +277,7 @@ mod tests {
         let link = dir.path().join("pointguard");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        remove(&link);
+        remove(&link, "Point Guard");
 
         assert_eq!(names(dir.path()), ["target"]);
         assert_eq!(names(&target), ["keep"]);
@@ -420,7 +442,7 @@ mod tests {
         std::fs::write(local.join("PurePoint/pu.exe"), "").unwrap();
 
         for _ in 0..2 {
-            remove(&ours);
+            remove(&ours, "Point Guard");
             assert_eq!(names(&local.join("PurePoint")), ["pu.exe"]);
         }
     }

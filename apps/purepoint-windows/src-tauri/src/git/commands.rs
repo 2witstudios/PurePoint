@@ -4,7 +4,7 @@
 //! Each host has one service, so its caches and patch snapshots outlive single calls (a
 //! review page reads the snapshot an earlier call created). Calls run on the blocking pool.
 //! `machine_id` picks a remote machine's host, whose git runs through that machine's daemon
-//! (`git_exec` over `ssh.exe … pu daemon proxy`, WIN-5.3).
+//! (`git_exec`, WIN-5.3).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

@@ -9,7 +9,6 @@
 // Difference from Swift: a seeded worktree's status is `active`; the wire's `WorktreeStatus` has
 // no neutral value, and the seeded row is greyed and unwatched either way.
 import { type ProjectIdentity, identityFromWire } from '../model/projectGroup';
-import { isMemberId } from '../model/projectKey';
 import type { WorktreeModel } from '../model/workspaceModel';
 import type { AppStorage } from './appState';
 
@@ -259,25 +258,16 @@ export class MachineCheckoutSnapshotStore {
     this.write();
   }
 
-  /**
-   * Forgets the computers no longer registered (removed here, by the CLI or elsewhere). With
-   * `keepMeshComputers`, every mesh computer (`m-…`) is kept: the roster isn't read yet, so none is
-   * known gone.
-   */
-  retain(
-    machineIds: Iterable<string>,
-    options: { readonly keepMeshComputers?: boolean } = {},
-  ): void {
+  /** Forgets the machines not in `machineIds`: they left the mesh. */
+  retain(machineIds: Iterable<string>): void {
     const kept = new Set([...machineIds].map((id) => id.toLowerCase()));
-    const keep = (id: string) =>
-      kept.has(id) || (options.keepMeshComputers === true && isMemberId(id));
-    const next = Object.fromEntries(Object.entries(this.machines).filter(([id]) => keep(id)));
+    const next = Object.fromEntries(Object.entries(this.machines).filter(([id]) => kept.has(id)));
     if (Object.keys(next).length === Object.keys(this.machines).length) return;
     this.machines = next;
     this.write();
   }
 
-  /** Remove Computer forgets what it last reported. */
+  /** A machine that left the mesh: forget what it last reported. */
   remove(machineId: string): void {
     const id = machineId.toLowerCase();
     if (!(id in this.machines)) return;

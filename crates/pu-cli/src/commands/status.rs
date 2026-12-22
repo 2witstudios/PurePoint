@@ -52,7 +52,7 @@ async fn single_project(socket: &Path, json: bool) -> Result<(), CliError> {
     let resp = output::check_response(resp, json)?;
     // The machine this project is on (C9). The local enrolment record adds its
     // key store, but never to a remote daemon's ID.
-    let pu_dir = if crate::machine_target::is_remote() {
+    let pu_dir = if crate::address::is_remote() {
         None
     } else {
         socket.parent()

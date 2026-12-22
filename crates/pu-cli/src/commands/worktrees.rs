@@ -19,8 +19,7 @@ pub(super) fn local_project() -> Result<String, CliError> {
 }
 
 fn project_from(route: String) -> Result<String, CliError> {
-    if crate::machine_target::is_remote()
-        || commands::explicit_project().is_some()
+    if commands::explicit_project().is_some()
         || std::env::var_os("PU_PROJECT_ROOT").is_some_and(|value| !value.is_empty())
     {
         return Ok(route);
@@ -81,7 +80,7 @@ pub async fn base(
     verify_pr: Option<u64>,
     json: bool,
 ) -> Result<(), CliError> {
-    if verify_pr.is_some() && crate::machine_target::is_remote() {
+    if verify_pr.is_some() && crate::address::is_remote() {
         return Err(CliError::Other(
             "run --verify-pr on the host that owns the checkout".into(),
         ));
@@ -91,7 +90,7 @@ pub async fn base(
         .map_err(std::io::Error::other)??;
     let (worktree_id, checked_out_ref) = match worktree {
         Some(id) => (id, None),
-        None if crate::machine_target::is_remote() => {
+        None if crate::address::is_remote() => {
             return Err(CliError::Other(
                 "pass --worktree ID to query a worktree on another machine".into(),
             ));
@@ -367,14 +366,7 @@ fn migration_applied() {
 /// that machine's projects (`--project`), run by its daemon. The daemon
 /// says whether its startup recovery skipped any of the project's agents.
 pub async fn migrate_on_daemon(socket: &Path, apply: bool, json: bool) -> Result<(), CliError> {
-    let project_root = match (
-        commands::explicit_project(),
-        crate::machine_target::remote_machine(),
-    ) {
-        (Some(root), _) => root,
-        (None, Some(machine)) => return Err(commands::remote_project_required(machine)),
-        (None, None) => commands::project_root_string()?,
-    };
+    let project_root = commands::project_root_string()?;
     daemon_ctrl::ensure_daemon(socket).await?;
     let response = client::send_request(
         socket,

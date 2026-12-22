@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Models/MeshDeviceCatalog.swift (C44, plan §9 P5
 // block, Rev 2.8.1, ruling 8): the deviceCatalog's mesh rows for Settings › Devices, from the roster, the
-// SubscribeMesh stream, SSH machines and legacy LANP phones. Pure: no daemon yet. Shared fixture:
+// SubscribeMesh stream. Pure: no daemon yet. Shared fixture:
 // docs/reference/fixtures/mesh-devices/devices.json.
 
 import type { MeshFrame, MeshMemberState } from '../protocol';
@@ -78,21 +78,12 @@ export type MeshMemberEntry = MeshMemberState;
  */
 export type MeshStreamMessage = MeshFrame;
 
-export interface MeshSshMachine {
-  readonly id: string;
-  readonly name: string;
-  readonly host: string;
-  /** The `Health.machine_id` its daemon answered; null when not known. */
-  readonly machineId: string | null;
-}
-
 export interface MeshDeviceInputs {
   /** This computer's member ID; null outside a mesh. */
   readonly thisMember: string | null;
   /** This computer's name when the roster doesn't hold it. */
   readonly thisName: string;
   readonly roster: readonly MeshRosterMember[];
-  readonly ssh: readonly MeshSshMachine[];
   /** Entries by member ID, from `applyMeshStream`. */
   readonly entries: ReadonlyMap<string, MeshMemberEntry>;
 }
@@ -101,10 +92,10 @@ export interface MeshComputerRow {
   readonly id: string;
   readonly memberId: string | null;
   readonly name: string;
-  readonly source: 'this' | 'mesh' | 'ssh';
+  readonly source: 'this' | 'mesh';
   readonly admin: boolean;
   readonly certNotAfter: number | null;
-  /** `self` for this computer; null before the first probe or for an SSH-only machine. */
+  /** `self` for this computer; null before the first probe. */
   readonly state: MeshComputerState | 'self' | null;
   /** A mesh computer not probed yet: the row shows "Checking…". */
   readonly checking: boolean;
@@ -120,8 +111,6 @@ export interface MeshComputerRow {
   readonly tried: readonly MeshTriedRoute[];
   readonly error: { readonly code: string; readonly message: string } | null;
   readonly offline: boolean;
-  /** The SSH host of a machines.json entry that is this computer. */
-  readonly sshHost: string | null;
 }
 
 export interface MeshDeviceRow {
@@ -179,7 +168,7 @@ const UNPROBED = {
 
 /** Settings › Devices' mesh rows (C44, ruling 8). */
 export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCatalog {
-  const { thisMember, roster, ssh, entries } = inputs;
+  const { thisMember, roster, entries } = inputs;
   const me = thisMember === null ? undefined : roster.find((member) => member.id === thisMember);
   const thisName = me?.name ?? inputs.thisName;
   const computers: MeshComputerRow[] = [
@@ -194,10 +183,8 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       checking: false,
       ...UNPROBED,
       offline: false,
-      sshHost: null,
     },
   ];
-  const merged = new Set<string>();
   const others = roster
     .filter((member) => member.kind === 'computer' && member.id !== thisMember)
     .sort(byName);
@@ -207,10 +194,6 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       entry?.state != null && STATES.has(entry.state) ? (entry.state as MeshComputerState) : null;
     const known = state === null ? undefined : entry;
     const route = known?.route === 'direct' || known?.route === 'hub' ? known.route : null;
-    const machine = ssh.find(
-      (candidate) => candidate.machineId === member.id && !merged.has(candidate.id),
-    );
-    if (machine !== undefined) merged.add(machine.id);
     computers.push({
       id: member.id,
       memberId: member.id,
@@ -234,23 +217,6 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       })),
       error: known?.error ?? null,
       offline: isOffline(state),
-      sshHost: machine?.host ?? null,
-    });
-  }
-  for (const machine of ssh) {
-    if (merged.has(machine.id)) continue;
-    computers.push({
-      id: machine.id,
-      memberId: null,
-      name: machine.name,
-      source: 'ssh',
-      admin: false,
-      certNotAfter: null,
-      state: null,
-      checking: false,
-      ...UNPROBED,
-      offline: false,
-      sshHost: machine.host,
     });
   }
   // Phones and tablets are roster devices only (C47: no LANP phones).

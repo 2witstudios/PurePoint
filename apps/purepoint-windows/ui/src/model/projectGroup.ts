@@ -143,7 +143,7 @@ export type CheckoutHealth =
   /** The user disconnected it: its last-known checkouts stay, greyed, with a Connect action. */
   | { readonly kind: 'disconnected' }
   /**
-   * Reachable over SSH but not answering for its checkouts: "Daemon stopped", "Needs update", or
+   * Reachable but not answering for its checkouts: "Daemon stopped", "Needs update", or
    * "Not connected yet" (shown from its last snapshot since launch).
    */
   | { readonly kind: 'unavailable'; readonly reason: string };
@@ -263,14 +263,11 @@ export function machineLocation(machine: MachineSnapshot): CheckoutLocation {
 
 /**
  * Each state its own reason. Rows seeded from the last snapshot read "Not connected yet" until
- * the computer's first live inventory, whatever the link is doing meanwhile; a stopped or
- * outdated daemon and a user disconnect keep their own reasons.
+ * the computer's first live inventory, whatever the link is doing meanwhile; an outdated daemon and
+ * a user disconnect keep their own reasons.
  */
 function machineHealth(machine: MachineSnapshot): CheckoutHealth {
   const { state } = machine;
-  if (state.kind === 'connected' && state.daemon.kind === 'stopped') {
-    return { kind: 'unavailable', reason: 'Daemon stopped' };
-  }
   if (state.kind === 'connected' && state.daemon.kind === 'incompatible') {
     return { kind: 'unavailable', reason: 'Needs update' };
   }

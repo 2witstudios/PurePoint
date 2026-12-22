@@ -2,7 +2,7 @@
 //! (WIN-8.4: `read_document`).
 //!
 //! `.pu/workspaces.json` is written by this app and the Mac app working on the same project
-//! over SSH. The front end's cached persistence adapter reads it with its modification
+//! on another machine. The front end's cached persistence adapter reads it with its modification
 //! time and writes it only if the file still has the time it last saw, so another writer's change
 //! comes back as a conflict to merge instead of being overwritten (Swift's `saveLocal` over
 //! `LocalProjectHost`). Remote projects never come here: they go through their daemon's `fs_*`

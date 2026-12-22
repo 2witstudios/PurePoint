@@ -12,7 +12,7 @@ pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> 
         }
         ProjectsAction::Add { path, json } => {
             let root = resolve(path, RootDefault::Init)?;
-            if crate::machine_target::remote_machine().is_none() {
+            if !crate::address::is_remote() {
                 // Locally, adding is `pu init`: it also writes the agent context file.
                 return crate::commands::init::run_at(socket, root, json).await;
             }
@@ -156,13 +156,15 @@ fn resolve(path: Option<String>, default: RootDefault) -> Result<String, CliErro
         (None, RootDefault::Init) => crate::commands::project_root_string()?,
         (None, RootDefault::Explicit) => match crate::commands::explicit_project() {
             Some(root) => root,
-            None => match crate::machine_target::remote_machine() {
-                Some(machine) => return Err(crate::commands::remote_project_required(machine)),
+            None => match crate::address::routed_member() {
+                Some((_, machine)) => {
+                    return Err(crate::commands::remote_project_required(machine));
+                }
                 None => crate::commands::cwd_string()?,
             },
         },
     };
-    if crate::machine_target::remote_machine().is_some() {
+    if crate::address::is_remote() {
         if !Path::new(&path).is_absolute() {
             return Err(CliError::Other(format!(
                 "{path} must be an absolute path on the machine"

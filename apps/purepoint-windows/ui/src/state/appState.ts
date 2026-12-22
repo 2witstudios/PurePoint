@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/State/AppState.swift (WIN-6.0).
 //
-// The multi-project container: one ProjectState per open project, the machines reachable over
-// SSH, the active project and sidebar selection, pending selections and the
+// The multi-project container: one ProjectState per open project, the mesh's other
+// machines, the active project and sidebar selection, pending selections and the
 // daemon error banner. It follows the local daemon's registered projects, and owns the app-wide
 // listeners for the backend's events, forwarding each to the project it names.
 //
@@ -186,7 +186,7 @@ export interface MachineState {
   readonly daemonProtocol?: number | null;
   discoverHome?(): Promise<ProjectState>;
   addGitProject?(root: string, scope: string): Promise<void>;
-  /** The machine's daemon, through the backend's ssh relay. */
+  /** The machine's daemon, through this one's. */
   readonly client: DaemonRequester;
   snapshot(): MachineSnapshot;
   update(from: Machine): void;
@@ -198,7 +198,6 @@ export interface MachineState {
     readonly remember?: boolean;
     readonly forgetting?: boolean;
   }): void;
-  startDaemon(): void;
   showHiddenProjects(): void;
   dismissError(): void;
   /** Register a folder on the machine as a project (`init`); rejects with the daemon's refusal. */
@@ -220,17 +219,12 @@ export interface WorktreeMigrationOutcome {
   readonly recoveryNeeded: boolean;
 }
 
-/** The machine registry and how machine states are made (Swift `MachineRegistryStore`). */
+/** The mesh's machines and how machine states are made. */
 export interface MachineDirectory {
-  readonly displayPath: string;
   load(): Promise<Machine[]>;
-  add(name: string, sshHost: string, id?: string): Promise<Machine>;
-  remove(id: string): Promise<void>;
-  /** Turn trusted SSH on or off (D-H5): only a trusted machine is relayed over SSH. */
-  setTrusted(id: string, trusted: boolean): Promise<Machine>;
   isUserDisconnected(id: string): boolean;
   makeState(machine: Machine, appState: AppState): MachineState;
-  /** Watch the registry file; returns the stop function. */
+  /** Watch the roster; returns the stop function. */
   watch?(onChange: () => void): () => void;
   /** Forget the checkout snapshots of every computer not in `ids` (Swift `retain(machineIds:)`). */
   retainSnapshots?(ids: ReadonlySet<string>): void;
@@ -241,7 +235,7 @@ export interface MachineDirectory {
 export interface AppStateFields {
   /** Local projects, in sidebar order. Remote projects belong to their machine. */
   readonly projects: readonly ProjectState[];
-  /** Machines reachable over SSH, each with the projects its daemon has registered. */
+  /** The mesh's other machines, each with the projects its daemon has registered. */
   readonly machines: readonly MachineState[];
   /** The active project's key (`ProjectKey` id): its root for local projects. */
   readonly activeProjectRoot: string | null;
@@ -1358,7 +1352,7 @@ export class AppState implements ProjectStateOwner {
    * The exact commit a new top-level worktree in checkout `projectId` starts at, when the checkout
    * is on a mesh computer (MESH-BRIDGE R2): that daemon takes the app as a peer, which must pin it.
    * As `pu spawn --at` does, it is this computer's checkout's HEAD, else (no checkout here) that
-   * checkout's own HEAD. Null on this computer or an SSH one, or with no HEAD to name.
+   * checkout's own HEAD. Null on this computer, or with no HEAD to name.
    */
   pinnedBaseCommit(projectId: string): string | null {
     return this.pinSource(projectId)?.commit ?? null;
@@ -1384,7 +1378,7 @@ export class AppState implements ProjectStateOwner {
     const project = this.projectState(projectId);
     if (project?.machineId == null) return null;
     const machine = this.machines.find((candidate) => candidate.machine.id === project.machineId);
-    if (machine?.machine.kind !== 'mesh') return null;
+    if (machine === undefined) return null;
     const here = this.groupContaining(projectId)?.checkouts.find((checkout) =>
       isLocalLocation(checkout.location),
     );
@@ -1605,7 +1599,7 @@ export class AppState implements ProjectStateOwner {
 
   // MARK: Machines
 
-  /** Read the machine registry, connect every machine not disconnected, and watch the file. */
+  /** Read the machines, connect every one not disconnected, and watch the roster. */
   async loadMachines(): Promise<void> {
     await this.reloadMachines();
     const directory = this.machineDirectory;
@@ -1617,8 +1611,8 @@ export class AppState implements ProjectStateOwner {
   }
 
   /**
-   * Re-read the registry and diff against the current machines: connect new ones, update changed
-   * ones, and remove any no longer registered.
+   * Re-read the roster and diff against the current machines: connect new ones, update changed
+   * ones, and remove any no longer in it.
    */
   async reloadMachines(): Promise<void> {
     const directory = this.machineDirectory;
@@ -1627,7 +1621,7 @@ export class AppState implements ProjectStateOwner {
     try {
       registered = await directory.load();
     } catch (error) {
-      this.reportBackground(error, `reading machines from ${directory.displayPath}`);
+      this.reportBackground(error, 'reading the machines in the mesh');
       return;
     }
     let machines = [...this.machines];
@@ -1641,7 +1635,7 @@ export class AppState implements ProjectStateOwner {
         if (!directory.isUserDisconnected(machine.id)) state.connect();
       }
     }
-    // Remove machines no longer in the registry; unsaved tabs keep their projects unavailable.
+    // Remove machines no longer in the mesh; unsaved tabs keep their projects unavailable.
     const ids = new Set(registered.map((machine) => machine.id));
     // A computer removed anywhere (here, the CLI, another instance) leaves no snapshot behind.
     directory.retainSnapshots?.(ids);
@@ -1654,58 +1648,6 @@ export class AppState implements ProjectStateOwner {
       }
     }
     this.store.setState({ machines });
-  }
-
-  async addMachine(name: string, sshHost: string, id?: string): Promise<MachineState | null> {
-    const directory = this.machineDirectory;
-    if (directory === null) return null;
-    const machine = await directory.add(name, sshHost, id);
-    // The watcher may have reloaded meanwhile and added it already: reuse that state.
-    const existing = this.machines.find((state) => state.machine.id === machine.id);
-    if (existing !== undefined) {
-      existing.update(machine);
-      if (!directory.isUserDisconnected(machine.id)) existing.connect();
-      return existing;
-    }
-    const state = directory.makeState(machine, this);
-    this.store.setState({ machines: [...this.machines, state] });
-    state.connect();
-    return state;
-  }
-
-  /**
-   * Trusted SSH on or off (MESH-SSH, D-H5): the registry keeps it, and the machine reconnects
-   * (relayed over SSH when trusted; otherwise only as its mesh computer).
-   */
-  async setMachineTrusted(state: MachineState, trusted: boolean): Promise<void> {
-    const directory = this.machineDirectory;
-    if (directory === null) return;
-    try {
-      state.update(await directory.setTrusted(state.machine.id, trusted));
-    } catch (error) {
-      this.showError(
-        `Could not ${trusted ? 'trust' : 'stop trusting'} ${state.machine.name} for SSH: ${errorMessage(error)}`,
-      );
-    }
-  }
-
-  /** Forget a machine: its forward closes and it leaves the registry; its daemon is untouched. */
-  removeMachine(state: MachineState): void {
-    state.disconnect({ forgetting: true });
-    this.store.setState({ machines: this.machines.filter((candidate) => candidate !== state) });
-    const { id, name } = state.machine;
-    const directory = this.machineDirectory;
-    if (directory !== null) {
-      void directory.remove(id).catch((error: unknown) => {
-        this.showError(
-          `Could not remove ${name} from ${directory.displayPath}: ${errorMessage(error)}`,
-        );
-      });
-    }
-    const active = this.activeProjectRoot;
-    if (active !== null && parseProjectKey(active).machineId === id) {
-      this.activeProjectRoot = this.projects[0]?.projectRoot ?? null;
-    }
   }
 
   // MARK: Active project routing

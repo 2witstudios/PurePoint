@@ -26,7 +26,6 @@ pub mod route;
 #[cfg(test)]
 mod session_tests;
 pub mod sessions;
-pub mod ssh_route;
 pub mod verify;
 pub mod wake;
 

@@ -62,8 +62,7 @@ export function storedLastLocation(settings: ProjectSettings, projectId: string)
 }
 
 /**
- * The value a picker location (`locationKey`: `local`, a mesh member ID, or an SSH machine's ID)
- * is stored as, so every client of the mesh reads it the same way: this computer is its member ID
+ * The value a picker location (`locationKey`: `local` or a member ID) is stored as, so every client of the mesh reads it the same way: this computer is its member ID
  * in a mesh (`local` outside one); the others are stored as they are.
  */
 export function storedLocation(locationKey: string, thisMember: string | null): string {

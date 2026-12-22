@@ -1,12 +1,6 @@
 //! `pu mesh`: the mesh root, joining, grants and revocation (MESH-ROOT,
 //! C17–C20). Every command talks to this machine's daemon on its admin
-//! surface; enrolments and policy pushes reach a member over SSH, where
-//! `pu mesh join --stdio` and `pu mesh policy apply --stdin` answer.
-//!
-//! MESH-SSH: `pu mesh join --ssh <machine>` runs on an admin and enrols a
-//! registered SSH machine, the SSH login standing as proof of control; the
-//! machine then records its member ID (R14). `pu mesh relay` is the far end
-//! of the mesh's SSH route.
+//! surface.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -43,32 +37,18 @@ pub enum MeshAction {
         /// The request file from `pu mesh join --request`
         request: PathBuf,
     },
-    /// Join a mesh. On an admin, `--ssh <machine>` enrols a registered SSH
-    /// machine (`ssh <host> pu mesh join --stdio`); offline, a machine
-    /// prints a request (`--request`) and joins with the bundle an admin
-    /// signed (`--bundle`)
+    /// Join a mesh: print a request (`--request`), then join with the
+    /// bundle an admin signed (`--bundle`)
     Join {
-        /// On an admin: enrol this registered SSH machine (`pu machine add`)
-        #[arg(long, conflicts_with_all = ["request", "bundle", "stdio"])]
-        ssh: Option<String>,
         /// Print this machine's signed join request
-        #[arg(long, conflicts_with_all = ["bundle", "stdio"])]
+        #[arg(long, conflicts_with = "bundle", required_unless_present = "bundle")]
         request: bool,
         /// Join with the bundle an admin signed
-        #[arg(long, conflicts_with = "stdio")]
+        #[arg(long)]
         bundle: Option<PathBuf>,
-        /// The far end of `--ssh`: print the request, read the bundle from
-        /// stdin, join
-        #[arg(long, hide = true)]
-        stdio: bool,
         #[arg(long)]
         json: bool,
     },
-    /// The far end of the mesh's SSH route: carry this machine's mesh edge
-    /// on stdin and stdout (`ssh <host> pu mesh relay`). Never starts a
-    /// daemon
-    #[command(hide = true)]
-    Relay,
     /// Leave the mesh (keeps the machine key)
     Leave {
         /// This machine holds the mesh root: forget it too
@@ -126,9 +106,6 @@ pub enum MeshAction {
         member: String,
         #[arg(long)]
         reason: Option<String>,
-        /// Push the new policy to these members over SSH
-        #[arg(long = "push-ssh")]
-        push_ssh: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -140,7 +117,7 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
-    /// Distribute or apply a signed policy
+    /// Apply a signed policy
     Policy {
         #[command(subcommand)]
         action: PolicyAction,
@@ -269,15 +246,6 @@ pub enum PeerAction {
 
 #[derive(Subcommand)]
 pub enum PolicyAction {
-    /// Send this machine's policy to members over SSH
-    Push {
-        /// Members reachable over SSH
-        #[arg(long = "ssh", required = true)]
-        hosts: Vec<String>,
-        /// Report each member on stderr
-        #[arg(long)]
-        json: bool,
-    },
     /// Apply a signed policy (a file, or stdin with --stdin)
     Apply {
         file: Option<PathBuf>,
@@ -355,12 +323,8 @@ fn admin_line(op: &str, member: &str, via: Option<&str>) -> String {
 }
 
 pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
-    if let MeshAction::Relay = action {
-        return relay(socket).await;
-    }
     daemon_ctrl::ensure_daemon(socket).await?;
     match action {
-        MeshAction::Relay => unreachable!("served above, with no daemon started"),
         MeshAction::Create { name, json } => {
             let reply = send(socket, Request::MeshCreate { name }, json).await?;
             if json {
@@ -466,38 +430,16 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
         }
         MeshAction::Join {
-            ssh,
-            request,
+            request: _,
             bundle,
-            stdio,
             json,
         } => {
-            if request {
+            let Some(path) = bundle else {
                 let request = join_request(socket).await?;
                 println!("{}", serde_json::to_string_pretty(&request)?);
                 return Ok(());
-            }
-            if let Some(machine) = ssh {
-                return enrol_over_ssh(socket, &machine, json).await;
-            }
-            let bundle: JoinBundle = match (bundle, stdio) {
-                (Some(path), false) => serde_json::from_str(&std::fs::read_to_string(path)?)?,
-                (None, true) => {
-                    // One line each way: the request out, the bundle in.
-                    let request = join_request(socket).await?;
-                    println!("{}", serde_json::to_string(&request)?);
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line)?;
-                    serde_json::from_str(line.trim()).map_err(|e| {
-                        CliError::Other(format!("the admin's reply is not a join bundle: {e}"))
-                    })?
-                }
-                _ => {
-                    return Err(CliError::Other(
-                        "give --ssh <machine>, --request or --bundle <file>".into(),
-                    ));
-                }
             };
+            let bundle: JoinBundle = serde_json::from_str(&std::fs::read_to_string(path)?)?;
             let reply = send(
                 socket,
                 Request::MeshJoin {
@@ -604,7 +546,6 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         MeshAction::Revoke {
             member,
             reason,
-            push_ssh,
             json,
         } => {
             let request = |recovery_key| Request::MeshRevoke {
@@ -623,11 +564,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 }
                 other => output::check_response(other, json)?,
             };
-            print_policy(&reply, json)?;
-            if let Response::MeshPolicyResult { envelope, .. } = &reply {
-                push(envelope, &push_ssh, json).await?;
-            }
-            Ok(())
+            print_policy(&reply, json)
         }
         MeshAction::Rename { member, name, json } => {
             let request = Request::MeshRename {
@@ -644,15 +581,6 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
         }
         MeshAction::Policy { action } => match action {
-            PolicyAction::Push { hosts, json } => {
-                // Through the daemon, never from disk (MESH-ISSUE.24).
-                match send(socket, Request::MeshPolicyGet, json).await? {
-                    Response::MeshPolicyResult { envelope, .. } => {
-                        push(&envelope, &hosts, json).await
-                    }
-                    other => unexpected(other),
-                }
-            }
             PolicyAction::Apply { file, stdin } => {
                 let text = match (file, stdin) {
                     (Some(path), false) => std::fs::read_to_string(path)?,
@@ -946,139 +874,6 @@ async fn join_request(socket: &Path) -> Result<SignedJoinRequest, CliError> {
         Response::MeshJoinRequestResult { request } => Ok(request),
         other => unexpected(other),
     }
-}
-
-/// Send the policy to each host over SSH, reporting each (on stderr with
-/// `--json`, so stdout stays one JSON document).
-async fn push(envelope: &Envelope, hosts: &[String], json: bool) -> Result<(), CliError> {
-    let body = serde_json::to_vec(envelope)?;
-    let mut failed = 0;
-    for host in hosts {
-        match ssh_exchange(host, &["mesh", "policy", "apply", "--stdin"], &body).await {
-            Ok(_) if json => eprintln!("{host}: policy applied"),
-            Ok(_) => println!("{host}: policy applied"),
-            Err(error) => {
-                failed += 1;
-                eprintln!("{host}: {error}");
-            }
-        }
-    }
-    if failed > 0 {
-        return Err(CliError::Other(format!(
-            "{failed} of {} members did not take the policy",
-            hosts.len()
-        )));
-    }
-    Ok(())
-}
-
-/// `pu mesh join --ssh <machine>` (MESH-SSH): on an admin, enrol a
-/// registered SSH machine. The daemon does it (`MeshJoinSsh`), as it does
-/// for the apps' Enrol.
-async fn enrol_over_ssh(socket: &Path, name: &str, json: bool) -> Result<(), CliError> {
-    let reply = send(
-        socket,
-        Request::MeshJoinSsh {
-            machine: name.to_string(),
-        },
-        json,
-    )
-    .await?;
-    if json {
-        return print_json(&reply);
-    }
-    match reply {
-        Response::MeshEnrolled {
-            machine,
-            member_id,
-            name,
-        } => {
-            println!(
-                "Enrolled {machine} as {member_id} ({name}): --machine {machine} now uses mesh sessions, with SSH as one route"
-            );
-            Ok(())
-        }
-        other => unexpected(other),
-    }
-}
-
-/// `pu mesh relay`: hand this connection to the daemon's mesh edge and
-/// copy stdin and stdout to and from it. Stdout carries only edge bytes;
-/// a refusal goes to stderr, with exit 69 when no daemon answers.
-async fn relay(socket: &Path) -> Result<(), CliError> {
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
-    let stream = match crate::client::connect(socket).await {
-        Ok(stream) => stream,
-        Err(e) => {
-            eprintln!("error: no daemon at {} ({e})", socket.display());
-            std::process::exit(super::daemon_proxy::EXIT_NO_DAEMON);
-        }
-    };
-    let (read, mut write) = stream.into_split();
-    let mut line = serde_json::to_vec(&Request::MeshRelay)?;
-    line.push(b'\n');
-    write.write_all(&line).await?;
-    let mut read = tokio::io::BufReader::new(read);
-    let mut reply = String::new();
-    read.read_line(&mut reply).await?;
-    match serde_json::from_str::<Response>(reply.trim()) {
-        Ok(Response::Ok) => {}
-        Ok(Response::Error { code, message, .. }) => {
-            return Err(CliError::DaemonError {
-                code,
-                message,
-                detail: None,
-            });
-        }
-        _ => {
-            return Err(CliError::Other(format!(
-                "unexpected reply: {}",
-                reply.trim()
-            )));
-        }
-    }
-    let mut stdout = tokio::io::stdout();
-    if !read.buffer().is_empty() {
-        stdout.write_all(read.buffer()).await?;
-    }
-    let mut read = read.into_inner();
-    let upload = tokio::spawn(async move {
-        tokio::io::copy(&mut tokio::io::stdin(), &mut write).await?;
-        write.shutdown().await
-    });
-    tokio::io::copy(&mut read, &mut stdout).await?;
-    stdout.flush().await?;
-    upload.abort();
-    Ok(())
-}
-
-/// Run `pu <args>` on `host` over SSH with `input` on its stdin; its stdout.
-async fn ssh_exchange(host: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CliError> {
-    use tokio::io::AsyncWriteExt as _;
-    let mut child = tokio::process::Command::from(pu_core::process::command("ssh"))
-        .arg("-T")
-        // The host is never an option, whatever it starts with.
-        .arg("--")
-        .arg(host)
-        .arg("pu")
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
-        .spawn()
-        .map_err(|e| CliError::Other(format!("could not run ssh: {e}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input).await?;
-    }
-    let out = child.wait_with_output().await?;
-    if !out.status.success() {
-        return Err(CliError::Other(format!(
-            "`ssh {host} pu {}` failed ({})",
-            args.join(" "),
-            out.status
-        )));
-    }
-    Ok(out.stdout)
 }
 
 fn read_stdin() -> Result<String, CliError> {

@@ -39,8 +39,7 @@ fn state_of(code: &str) -> &'static str {
 }
 
 /// The picker's key for the stored `last_location`: this computer's member
-/// ID is `local`; a computer that has left the roster, or a location only
-/// some other client knows (an SSH computer), is no default here.
+/// ID is `local`; a machine that has left the roster is no default here.
 fn default_location(
     stored: Option<String>,
     me: Option<&str>,

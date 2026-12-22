@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Give agents and the person directing them one shared web browser per project, running on the machine where the project's agents run. Agents use it to check the pages they build (a dev server on `localhost:3000`) and to do web tasks; the person watches the same tab live in a browser pane and can take over at any moment. Because the browser runs on the project's own machine, `localhost` means the same thing to the agent and to the pane, and a pane works the same whether the project is on this machine or on a machine reached over SSH.
+Give agents and the person directing them one shared web browser per project, running on the machine where the project's agents run. Agents use it to check the pages they build (a dev server on `localhost:3000`) and to do web tasks; the person watches the same tab live in a browser pane and can take over at any moment. Because the browser runs on the project's own machine, `localhost` means the same thing to the agent and to the pane, and a pane works the same whether the project is on this machine or on another machine in the mesh.
 
 ## Conceptual Model
 
@@ -20,7 +20,7 @@ agent in a worktree ── pu browser click e3 ──┐
                                                ├─► machine's pu-engine ──DevTools pipe──► headless Chromium
 browser pane (Mac / iPad / Windows) ──────────┤        ▲
 iPhone ── mesh device session ── browser_attach ┘        │                                              (profile per project)
-   └── over the machine's existing daemon connection (local socket, ssh -L forward, or ssh relay)
+   └── over the machine's existing daemon connection (its own socket, or a mesh machine's)
 ```
 
 ## Research Notes

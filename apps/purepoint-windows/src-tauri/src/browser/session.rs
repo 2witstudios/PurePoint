@@ -2,7 +2,7 @@
 //! the project's browser.
 //!
 //! The browser runs on the project's daemon's machine (this PC's daemon, or a machine's over the
-//! ssh relay: the session is handed that daemon's [`DaemonClient`], exactly as a terminal's
+//! virtual machine socket: the session is handed that daemon's [`DaemonClient`], exactly as a terminal's
 //! attach session is). A session holds one `browser_attach` stream, forwards what the daemon
 //! streams to a [`BrowserSink`], and writes the pane's ops on the same connection.
 //!

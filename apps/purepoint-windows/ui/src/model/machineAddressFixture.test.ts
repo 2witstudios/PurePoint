@@ -4,11 +4,9 @@
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/machine-address/addresses.json?raw';
 import {
-  type MachinePlaces,
+  type MachineMesh,
   type MeshRosterMember,
-  type SshMachinePlace,
   machineFlagConflict,
-  machineTargetNote,
   meshMemberNameProblem,
   parseMachineAddress,
   resolveMachine,
@@ -17,7 +15,6 @@ import {
 interface FixturePlace {
   me: string | null;
   roster: MeshRosterMember[] | null;
-  ssh: SshMachinePlace[];
 }
 
 const fixture = JSON.parse(fixtureText) as {
@@ -37,10 +34,8 @@ const fixture = JSON.parse(fixtureText) as {
   flag: { flag: string; address: string; ok: boolean }[];
 };
 
-const places = (place: FixturePlace): MachinePlaces => ({
-  mesh: place.me === null ? null : { me: place.me, roster: place.roster ?? [] },
-  ssh: place.ssh,
-});
+const meshOf = (place: FixturePlace): MachineMesh | null =>
+  place.me === null ? null : { me: place.me, roster: place.roster ?? [] };
 
 describe('machine addresses (docs/reference/fixtures/machine-address)', () => {
   it('has cases', () => {
@@ -70,8 +65,10 @@ describe('machine addresses (docs/reference/fixtures/machine-address)', () => {
     it(row.name, () => {
       const place = fixture.resolve.places[row.places];
       if (place === undefined) throw new Error(`no place ${row.places}`);
-      const result = resolveMachine(row.machine, places(place));
+      const result = resolveMachine(row.machine, meshOf(place));
       const { contains = [], excludes = [], error, ...target } = row.expect;
+      // The Apple apps' SSH machines; gone with them.
+      delete target.shadows_ssh;
       if (error !== undefined) {
         expect('error' in result && result.error).toBe(error);
         const message = 'message' in result ? result.message : '';
@@ -93,29 +90,19 @@ describe('machine addresses (docs/reference/fixtures/machine-address)', () => {
 });
 
 describe('what the table leaves to each client', () => {
-  const mesh: MachinePlaces = {
-    mesh: {
-      me: 'm-me',
-      roster: [
-        { id: 'm-me', kind: 'computer', name: 'laptop' },
-        { id: 'm-studio', kind: 'computer', name: 'studio' },
-      ],
-    },
-    ssh: [{ name: 'studio' }],
+  const mesh: MachineMesh = {
+    me: 'm-me',
+    roster: [
+      { id: 'm-me', kind: 'computer', name: 'laptop' },
+      { id: 'm-studio', kind: 'computer', name: 'studio' },
+    ],
   };
-
-  it('given a mesh computer that shadows an SSH machine, should say so once', () => {
-    const target = resolveMachine('studio', mesh);
-    expect('target' in target && machineTargetNote(target)).toBe(
-      'note: studio is both a mesh machine (m-studio) and an SSH machine that is another machine; using the mesh machine',
-    );
-  });
 
   it('given an unknown name, should name every place it looked, as the CLI does', () => {
     expect(resolveMachine('nowhere', mesh)).toEqual({
       error: 'UNKNOWN_MACHINE',
       message:
-        'no machine is called "nowhere": looked in the mesh roster (laptop, studio) and the SSH machines (studio); `local` means this machine',
+        'no machine is called "nowhere": looked in the mesh roster (laptop, studio); `local` means this machine',
     });
   });
 

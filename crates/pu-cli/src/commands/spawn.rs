@@ -40,13 +40,21 @@ pub async fn run(
     trigger: Option<String>,
     mode: Option<pu_core::types::AgentMode>,
     home: bool,
+    // `--at`: the project is this machine's checkout, mapped to that
+    // machine's. With `--machine` it is already that machine's root.
+    at: bool,
     fetch_base: FetchBase,
     op_id: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
-    // `--at <machine>` in the mesh (MESH-PLACE): requests go through the
-    // local daemon's router to it.
+    // A mesh machine (`--at`, `--machine`): requests go through the local
+    // daemon's router to it.
     let at_member = client::mesh_member().map(str::to_owned);
+    if op_id.is_some() && !at && at_member.is_none() {
+        return Err(CliError::Other(
+            "--op-id repeats a spawn on another machine: give its --at or --machine too".into(),
+        ));
+    }
     daemon_ctrl::ensure_daemon(socket).await?;
     if fetch_base.fetch || fetch_base.allow_local_base {
         daemon_ctrl::ensure_protocol(
@@ -67,13 +75,10 @@ pub async fn run(
         && worktree.is_none()
         && !top_level
         && base.is_none()
-        && !crate::machine_target::is_remote()
         && at_member.is_none();
-    let mesh = at_member.is_some();
     let (project_root, inferred_parent) = tokio::task::spawn_blocking(move || {
-        // At a mesh machine, `place()` maps this machine's checkout to
-        // that one's.
-        let root = if mesh {
+        // With `--at`, `place()` maps this machine's checkout to that one's.
+        let root = if at {
             commands::worktrees::local_project()?
         } else {
             commands::worktrees::project()?
@@ -92,27 +97,45 @@ pub async fn run(
     }
     // At a mesh machine: its checkout of this project, and for a new
     // worktree the exact commit to start from (MESH-BRIDGE).
+    let new_worktree = !root && worktree.is_none() && parent_worktree.is_none();
+    let remote_root = at_member.is_some() && !at && !home;
     let placed = match &at_member {
-        Some(_) if !home => Some(
+        Some(_) if home => None,
+        Some(_) if at => Some(
             place(
                 socket,
                 &project_root,
                 base.clone(),
-                !root && worktree.is_none() && parent_worktree.is_none(),
+                new_worktree,
                 fetch_base,
             )
             .await?,
         ),
-        _ => None,
+        Some(_) => {
+            let (base, commit) = if new_worktree {
+                refuse_fetch_flags(fetch_base)?;
+                let (base, commit) = remote_start(socket, &project_root, base.clone()).await?;
+                (base, Some(commit))
+            } else {
+                (base.clone(), None)
+            };
+            Some(Placed {
+                root: project_root.clone(),
+                base,
+                commit,
+            })
+        }
+        None => None,
     };
     let project_root_path = std::path::PathBuf::from(&project_root);
 
     // Parse --var KEY=VALUE pairs
     let var_map = commands::parse_vars(&vars)?;
 
-    // A machine's templates live on that machine, so ask its daemon.
+    // Home's templates, and a project's given by its root on another
+    // machine, live on that machine: ask its daemon.
     let remote_template = match &template_name {
-        Some(name) if home || crate::machine_target::is_remote() => {
+        Some(name) if home || remote_root => {
             Some(fetch_template(socket, &project_root, name).await?)
         }
         _ => None,
@@ -318,12 +341,7 @@ async fn place(
     }
     // R2: a worktree on another machine starts at an exact commit, never
     // at a branch tip that machine fetches by name.
-    if fetch_base.fetch || fetch_base.allow_local_base {
-        return Err(CliError::Other(format!(
-            "a worktree at {name} starts at the exact commit named here: drop --fetch and \
-             --allow-local-base"
-        )));
-    }
+    refuse_fetch_flags(fetch_base)?;
     // A full commit ID is the start itself (a repeat's `--base <sha>`);
     // anything else names a branch here, pinned to its commit.
     let (base, rev, commit) = match base {
@@ -350,6 +368,67 @@ async fn place(
         base,
         commit: Some(commit),
     })
+}
+
+/// A worktree on another machine starts at an exact commit, so the flags
+/// that choose between a fetched and a local branch tip don't apply (R2).
+fn refuse_fetch_flags(fetch_base: FetchBase) -> Result<(), CliError> {
+    if !fetch_base.fetch && !fetch_base.allow_local_base {
+        return Ok(());
+    }
+    Err(CliError::Other(
+        "a worktree on another machine starts at an exact commit: drop --fetch and \
+         --allow-local-base"
+            .into(),
+    ))
+}
+
+/// Where a new worktree starts in the project at `root` on the routed
+/// machine: the base to record and the exact commit (R2). That is `base`,
+/// which must be a full commit ID since its branches can't be read from
+/// here, else the commit that machine's checkout is at now.
+pub(super) async fn remote_start(
+    socket: &Path,
+    root: &str,
+    base: Option<String>,
+) -> Result<(Option<String>, String), CliError> {
+    use pu_core::protocol::InventoryKind;
+    let name = crate::address::routed_member().map_or("that machine", |(_, name)| name);
+    match base {
+        Some(sha) if is_full_commit(&sha) => return Ok((None, sha)),
+        Some(base) => {
+            return Err(CliError::Other(format!(
+                "--base {base}: with --machine the base must be a full commit ID; without \
+                 --base, the worktree starts where {name}'s checkout is"
+            )));
+        }
+        None => {}
+    }
+    let there = client::send_request(
+        socket,
+        &Request::Inventory {
+            project_root: Some(root.to_owned()),
+            kind: InventoryKind::Projects,
+            state: None,
+        },
+    )
+    .await?;
+    let identity = match output::check_response(there, false)? {
+        Response::Inventory(report) => report.projects.into_iter().next().map(|p| p.identity),
+        other => {
+            return Err(CliError::Other(format!(
+                "unexpected inventory answer: {other:?}"
+            )));
+        }
+    }
+    .unwrap_or_default();
+    match identity.head {
+        Some(head) => Ok((identity.current_branch, head)),
+        None => Err(CliError::Other(format!(
+            "{name} reports no commit for {root}: name the one to start from with \
+             --base <full commit ID>"
+        ))),
+    }
 }
 
 /// The flags that repeat `request` exactly: its operation ID, and the

@@ -526,8 +526,6 @@ export type Request =
   | { type: 'as_device'; device: string; request: Request }
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
-  | { type: 'mesh_join_ssh'; machine: string }
-  | { type: 'mesh_relay' }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
   | { type: 'pulse'; project_root: string }
   | {

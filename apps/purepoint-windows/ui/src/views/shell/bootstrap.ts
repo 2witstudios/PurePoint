@@ -2,7 +2,7 @@
 // opens — the theme following Windows, AppState's backend listeners (daemon state into the
 // banner), the first daemon status, the projects subscription, the installer's state, and the
 // updater's state (WIN-10.3), and the
-// machines in `machines.json` (WIN-8.14), whose agents' terminals attach through their machine.
+// mesh's other machines (WIN-8.14), whose agents' terminals attach through their machine.
 import { daemonStatus, type DaemonConnectionState } from '../../services/daemon.ts';
 import {
   installerStatus,
@@ -35,7 +35,7 @@ export interface StartAppDeps {
   startAgentSignals?(app: AppState): () => void;
   /** Follows `updater-state` into the updater store (WIN-10.3); returns its stop. */
   startUpdater?(): () => void;
-  /** The machines in `machines.json` and where remote agents' terminals attach (WIN-8.14). */
+  /** The mesh's other machines and where remote agents' terminals attach (WIN-8.14). */
   loadMachines?(app: AppState): void;
   /** `%USERPROFILE%`, which is too broad a folder to open as a project. */
   homeFolder?(): Promise<string | null>;

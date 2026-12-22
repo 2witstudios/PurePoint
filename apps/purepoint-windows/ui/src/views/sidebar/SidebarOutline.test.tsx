@@ -372,8 +372,8 @@ describe('SidebarOutlineViewControllerTests', () => {
     };
 
     // Two machines hosting a project at the same root: the same rows, two rows each.
-    const first = projectNode(at('11111111-1111-4111-8111-111111111111'));
-    const second = projectNode(at('22222222-2222-4222-8222-222222222222'));
+    const first = projectNode(at('m-one'));
+    const second = projectNode(at('m-two'));
 
     const firstKeys = keys(first);
     expect([...keys(second)].some((key) => firstKeys.has(key))).toBe(false);
@@ -1057,20 +1057,18 @@ describe('SidebarOutlineViewController project-first tree', () => {
 });
 
 describe('SidebarView machines', () => {
-  it('given an SSH machine merged into a mesh computer, should list the computer once (R14)', () => {
+  it('given mesh machines, should list them by name after this PC', () => {
     const app = makeTestApp();
-    const fakeMachine = (id: string, name: string, kind: 'ssh' | 'mesh', memberId: string | null) =>
+    const fakeMachine = (id: string, name: string) =>
       ({
-        machine: { id, name, sshHost: kind === 'mesh' ? '' : name, kind, memberId },
+        machine: { id, name },
         projects: [],
         snapshot: () => ({
           id,
           name,
-          sshHost: '',
           state: { kind: 'connected', daemon: { kind: 'running' } },
           statusText: 'Connected',
           actionError: null,
-          isStartingDaemon: false,
           hiddenProjectCount: 0,
           hiddenCountRevision: 0,
           hasLoadedProjects: true,
@@ -1078,11 +1076,7 @@ describe('SidebarView machines', () => {
         }),
       }) as unknown as MachineState;
     app.store.setState({
-      machines: [
-        fakeMachine('m-studio', 'studio', 'mesh', null),
-        fakeMachine('11111111-1111-4111-8111-111111111111', 'studio-ssh', 'ssh', 'm-studio'),
-        fakeMachine('22222222-2222-4222-8222-222222222222', 'attic', 'ssh', null),
-      ],
+      machines: [fakeMachine('m-studio', 'studio'), fakeMachine('m-attic', 'attic')],
     });
     render(
       <AppStateContext.Provider value={app}>
@@ -1159,16 +1153,6 @@ describe('SidebarView', () => {
     const app = renderShell();
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(app.store.getState().showSettings).toBe(true);
-  });
-
-  it('opens Add Machine from the footer, with no LANP pairing (C47)', () => {
-    renderShell();
-    fireEvent.click(screen.getByRole('button', { name: 'Add machine' }));
-    const sheet = screen.getByTestId('add-machine-sheet');
-    expect(sheet).toBeVisible();
-    expect(screen.queryByRole('radio', { name: 'Phone or tablet' })).toBeNull();
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByTestId('add-machine-sheet')).toBeNull();
   });
 
   it('opens the command palette for the selected project from the footer', () => {

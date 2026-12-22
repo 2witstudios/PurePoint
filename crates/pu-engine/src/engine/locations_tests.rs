@@ -49,8 +49,6 @@ fn given_a_stored_last_location_should_default_to_it_only_while_it_is_a_location
     assert_eq!(pick(Some("m-me")), LOCAL_LOCATION);
     assert_eq!(pick(Some("m-studio")), "m-studio");
     assert_eq!(pick(Some("M-STUDIO")), "m-studio");
-    // A computer gone from the roster, or an SSH machine only another
-    // client knows, is no default.
+    // A machine gone from the roster is no default.
     assert_eq!(pick(Some("m-gone")), LOCAL_LOCATION);
-    assert_eq!(pick(Some("ssh-box")), LOCAL_LOCATION);
 }

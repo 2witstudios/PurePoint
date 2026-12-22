@@ -115,8 +115,8 @@ export type SubscriptionStateEvent = EventSource & {
   );
 
 /**
- * Starts (or restarts) a project's status and workspace subscriptions: on its machine's daemon (over
- * the ssh relay) when `machineId` is given, else on the local daemon.
+ * Starts (or restarts) a project's status and workspace subscriptions: on its machine's daemon
+ * when `machineId` is given, else on the local daemon.
  */
 export async function startProjectSubscriptions(
   projectRoot: string,

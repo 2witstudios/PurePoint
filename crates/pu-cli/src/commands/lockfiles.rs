@@ -13,7 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::{Finding, Status};
+use owo_colors::OwoColorize;
+use serde::Serialize;
 
 pub const NEXT_ROOT_LOCKFILES: [&str; 5] = [
     "pnpm-lock.yaml",
@@ -26,6 +27,56 @@ pub const NEXT_ROOT_LOCKFILES: [&str; 5] = [
 const CHECK: &str = "lockfile above";
 const FIX: &str = "remove the stray lockfile, or pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in next.config";
 const LAYOUT_FIX: &str = "set `worktrees.dir` in .pu/config.yaml to a folder outside the checkout (or remove it for ~/.pu/worktrees), or pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in each Next.js app's next.config";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Ok,
+    Warn,
+    /// Worth knowing, but nothing to fix on its own.
+    Note,
+}
+
+impl Status {
+    fn label(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Warn => "warn",
+            Status::Note => "note",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    pub check: String,
+    pub status: Status,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+impl Finding {
+    fn new(check: &str, status: Status, detail: impl Into<String>) -> Self {
+        Finding {
+            check: check.to_string(),
+            status,
+            detail: detail.into(),
+            fix: None,
+        }
+    }
+
+    fn ok(check: &str, detail: impl Into<String>) -> Self {
+        Self::new(check, Status::Ok, detail)
+    }
+
+    fn warn(check: &str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
+        Finding {
+            fix: Some(fix.into()),
+            ..Self::new(check, Status::Warn, detail)
+        }
+    }
+}
 
 /// Every lockfile path in a folder above `checkout`, nearest first. A lockfile
 /// in the checkout itself is not one of them.
@@ -123,8 +174,34 @@ pub fn project_of(path: &Path) -> PathBuf {
 pub fn render(findings: &[Finding], color: bool) -> String {
     format!(
         "Lockfiles above the project (Next.js takes the highest folder with one as its root):\n{}",
-        super::render_findings(findings, color)
+        render_findings(findings, color)
     )
+}
+
+/// One finding per line, its fix beneath it.
+fn render_findings(findings: &[Finding], color: bool) -> String {
+    let mut out = String::new();
+    let width = findings.iter().map(|f| f.check.len()).max().unwrap_or(0);
+    for finding in findings {
+        let label = format!("{:<4}", finding.status.label());
+        let label = if color {
+            match finding.status {
+                Status::Ok => label.green().to_string(),
+                Status::Warn => label.yellow().to_string(),
+                Status::Note => label.cyan().to_string(),
+            }
+        } else {
+            label
+        };
+        out.push_str(&format!(
+            "  {label}  {:<width$}  {}\n",
+            finding.check, finding.detail
+        ));
+        if let Some(fix) = &finding.fix {
+            out.push_str(&format!("        {:<width$}  fix: {fix}\n", ""));
+        }
+    }
+    out
 }
 
 /// Look on disk: the project that holds `path`, its worktrees from the

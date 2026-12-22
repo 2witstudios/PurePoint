@@ -22,7 +22,6 @@ mod machine_identity;
 mod mesh;
 mod mesh_admin;
 mod mesh_devices;
-mod mesh_ssh;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 mod point_guard_removal;
@@ -30,6 +29,7 @@ mod project_settings;
 mod projects_push;
 mod pty_operations;
 mod push;
+mod ssh_removal;
 pub(crate) mod workspace_context;
 pub(crate) use launch_runs::RunLauncher;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
@@ -1078,7 +1078,6 @@ impl Engine {
             | Request::DaemonUpdate { .. }
             | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
-            Request::MeshJoinSsh { machine } => self.mesh_join_ssh(&machine).await,
             request @ (Request::MeshDeviceInvite
             | Request::MeshDevicePending
             | Request::MeshDeviceApprove { .. }
@@ -1133,11 +1132,6 @@ impl Engine {
                 message: "MeshPeerCall is relayed over a daemon connection".into(),
                 detail: None,
             },
-            // The connection that sent it becomes the edge (ipc_server).
-            Request::MeshRelay => Response::error(
-                "INVALID_ARGUMENT",
-                "MeshRelay is served over a daemon connection",
-            ),
             Request::RecoverRun {
                 agent_id,
                 mark_interrupted,

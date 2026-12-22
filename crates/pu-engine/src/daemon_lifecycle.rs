@@ -106,7 +106,7 @@ pub fn prepare_socket_dir(socket_path: &Path, global_dir: Option<&Path>) -> std:
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    pu_core::machines::ensure_private_dir(dir).map_err(std::io::Error::other)
+    pu_core::private_fs::create_private_dir(dir)
 }
 
 /// Take the daemon lock for `socket_path` without blocking.
