@@ -412,7 +412,7 @@ async fn given_an_attach_stream_should_authorize_every_frame_and_own_the_client_
 }
 
 /// Approval point 5: a device registers and removes push only as
-/// `phone-<its member ID>`, and only with `push_register`.
+/// `device-<its member ID>` (V3.1), and only with `push_register`.
 #[tokio::test]
 async fn given_push_registration_should_take_only_the_devices_own_id() {
     let a = MeshComputer::create();
@@ -426,11 +426,14 @@ async fn given_push_registration_should_take_only_the_devices_own_id() {
 
     let ungranted = phone.call(&register(own.clone())).await;
     grant(&a, &device, &["push_register"]);
-    let other = phone.call(&register("phone-d-someoneelse".into())).await;
+    let other = phone.call(&register("device-d-someoneelse".into())).await;
+    let former = phone
+        .call(&register(format!("phone-{}", device.member_id)))
+        .await;
     let mine = phone.call(&register(own.clone())).await;
     let remove_other = phone
         .call(&Request::PushUnregister {
-            device_id: "phone-d-someoneelse".into(),
+            device_id: "device-d-someoneelse".into(),
         })
         .await;
     let remove_mine = phone
@@ -439,6 +442,7 @@ async fn given_push_registration_should_take_only_the_devices_own_id() {
 
     assert_eq!(code(&ungranted), Some(NOT_GRANTED), "{ungranted:?}");
     assert_eq!(code(&other), Some(NOT_GRANTED), "{other:?}");
+    assert_eq!(code(&former), Some(NOT_GRANTED), "{former:?}");
     assert!(matches!(mine, Response::PushDevices { .. }), "{mine:?}");
     assert_eq!(code(&remove_other), Some(NOT_GRANTED), "{remove_other:?}");
     assert!(

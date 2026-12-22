@@ -36,7 +36,7 @@ Agents never run local app build phases. Full app/XCTest and temporary ad-hoc ar
 
 ## Push notifications
 
-With push on (the default), a machine's agents can reach this iPhone while PurePoint is closed or the phone is locked. A question or permission request pushes by default; finished turns and errors are opt-in. Choose them under **Devices › Notifications**. The phone registers with every machine in the mesh whose grants include push, over the device session, as the one device `phone-<its member ID>`. Previews are encrypted on the machine for this phone; the Notification Service Extension decrypts them. See the [push notifications guide](../../docs/guide/push-notifications.md) and [spec](../../docs/product/push-notifications.md).
+With push on (the default), a machine's agents can reach this iPhone while PurePoint is closed or the phone is locked. A question or permission request pushes by default; finished turns and errors are opt-in. Choose them under **Devices › Notifications**. The phone registers with every machine in the mesh whose grants include push, over the device session, as the one device `device-<its member ID>`. Previews are encrypted on the machine for this phone; the Notification Service Extension decrypts them. See the [push notifications guide](../../docs/guide/push-notifications.md) and [spec](../../docs/product/push-notifications.md).
 
 Push is available only in builds that name a relay. Owner setup in Xcode:
 
