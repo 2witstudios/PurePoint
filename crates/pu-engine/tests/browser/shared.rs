@@ -2,6 +2,9 @@
 //! sign-in that puts everything back. The sign-in window runs headless here, so these
 //! tests need no display; the one that opens a real window is in the parent module.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use pu_core::protocol::BrowserTabInfo;
 use pu_engine::browser::{BrowserManager, Caller};
 
@@ -649,23 +652,27 @@ async fn given_done_before_the_window_is_open_should_still_end_the_sign_in() {
 async fn serve_once() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let served = Arc::new(AtomicBool::new(false));
     tokio::spawn(async move {
-        let mut open = Vec::new();
-        let mut served = false;
         while let Ok((mut socket, _)) = listener.accept().await {
-            let mut line = String::new();
-            let mut reader = BufReader::new(&mut socket);
-            // Chromium also opens spare connections it sends nothing on.
-            let asked =
-                tokio::time::timeout(Duration::from_millis(500), reader.read_line(&mut line)).await;
-            if asked.is_ok() && line.starts_with("GET / ") && !served {
-                served = true;
-                let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nonce")
-                    .await;
-            } else {
-                open.push(socket);
-            }
+            let served = served.clone();
+            // Each on its own: Chromium opens spare connections, and may send the page's
+            // request on one of them much later.
+            tokio::spawn(async move {
+                let mut line = String::new();
+                let read = BufReader::new(&mut socket).read_line(&mut line).await;
+                if read.is_ok()
+                    && line.starts_with("GET / ")
+                    && !served.swap(true, Ordering::SeqCst)
+                {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nonce")
+                        .await;
+                } else {
+                    // Never answered, and kept open.
+                    std::future::pending::<()>().await;
+                }
+            });
         }
     });
     addr.to_string()
