@@ -13,7 +13,6 @@ use std::sync::Arc;
 use tokio::sync::{Notify, watch};
 
 use super::{IpcReader, IpcServer, IpcWriter, read_frame, write_response};
-
 use crate::engine::Engine;
 use crate::engine_state::codes::REVOKED;
 use crate::mesh::device::Bound;
@@ -237,6 +236,16 @@ async fn serve_requests(
         {
             writer.restart_head();
             let principal = Principal::Peer(peer);
+            // A device revoked here dials nothing, even before its session
+            // has closed.
+            if let Err(refusal) = engine.refuse_revoked(&principal) {
+                audit(engine, &principal, request.as_ref(), &refusal, 0);
+                drop(permit);
+                if write_response(writer, &refusal).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             let step = tokio::select! {
                 more = super::relay::relay(
                     reader,
