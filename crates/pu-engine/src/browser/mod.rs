@@ -1537,10 +1537,13 @@ impl Shared {
                     }
                     Some(_) => {
                         // Panes offer Done from the start: a window still opening is
-                        // waited for, then closed.
+                        // waited for, then closed. Another project's sign-in may have
+                        // begun during the wait, and that window stays.
                         let _starting = self.startup.lock().await;
                         let window = self.browser.lock().await.clone();
-                        if let Some(window) = window.filter(|browser| browser.sign_in.is_some()) {
+                        if let Some(window) =
+                            window.filter(|browser| browser.sign_in.as_deref() == Some(project))
+                        {
                             self.close_window(&window).await;
                         }
                     }
