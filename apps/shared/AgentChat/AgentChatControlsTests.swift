@@ -2135,4 +2135,55 @@ final class AgentChatComposerChipsNarrowLayoutTests: XCTestCase {
         XCTAssertEqual(order, [.mode, .effort, .model])
     }
 }
+
+/// The context line hangs over the header's bottom edge, on top of the transcript: a user bubble
+/// scrolled up against the header must not hide it.
+@MainActor
+final class AgentChatContextLineLayeringTests: XCTestCase {
+    private static let width = 200
+    private static let headerHeight = 40
+
+    /// The pane's pixels, 4 bytes (RGBA) each, with an opaque magenta transcript.
+    private func pixels() throws -> [UInt8] {
+        var usage = ConversationUsage()
+        usage.reportedContextUsed = 110_000
+        usage.contextWindow = 200_000
+        usage.compactAt = 167_000
+        let line = try XCTUnwrap(AgentChatContextLine(usage: usage))
+        let height = 120
+        let pane = AgentChatView(isEmpty: false) {
+            Color.black.frame(height: CGFloat(Self.headerHeight))
+                .overlay(alignment: .bottom) { AgentChatContextLineView(line: line) }
+        } transcript: {
+            Color(.sRGB, red: 1, green: 0, blue: 1)
+        } composer: {
+            EmptyView()
+        }
+        .frame(width: CGFloat(Self.width), height: CGFloat(height))
+        let image = try XCTUnwrap(ImageRenderer(content: pane).cgImage)
+        var bytes = [UInt8](repeating: 0, count: Self.width * height * 4)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(
+                data: buffer.baseAddress, width: Self.width, height: height, bitsPerComponent: 8,
+                bytesPerRow: Self.width * 4, space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: Self.width, height: height))
+        }
+        return bytes
+    }
+
+    func testGivenAnOpaqueRowUnderTheHeaderShouldStillDrawTheContextLineAndItsMark() throws {
+        let bytes = try pixels()
+        func isTranscript(x: Int, belowHeader y: Int) -> Bool {
+            let at = ((Self.headerHeight + y) * Self.width + x) * 4
+            return bytes[at] > 200 && bytes[at + 1] < 60 && bytes[at + 2] > 200
+        }
+        XCTAssertTrue(isTranscript(x: 50, belowHeader: 12), "the transcript is drawn under the header")
+        XCTAssertFalse(isTranscript(x: 50, belowHeader: 2), "the fill (55% of the width)")
+        XCTAssertFalse(isTranscript(x: 190, belowHeader: 2), "the track past the fill")
+        // The mark is at 83.5% of the width and hangs below the track.
+        XCTAssertFalse(isTranscript(x: 166, belowHeader: 5), "the compaction mark")
+        XCTAssertTrue(isTranscript(x: 50, belowHeader: 5), "only the mark hangs below the track")
+    }
+}
 #endif
