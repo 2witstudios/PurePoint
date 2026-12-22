@@ -1,0 +1,400 @@
+//! A machine joins a mesh with a code (V8), over real `pu-engine` daemons on
+//! loopback and driven by the real `pu` CLI, as a person does it.
+//!
+//! - H is the hub and an admin. A, not an admin, makes the code with its
+//!   listener off (`PU_MESH_LISTEN=off`), so the hub is the only way to it.
+//! - The daemons are the `pu-engine` binary beside `pu` (see
+//!   `mesh_p3_e2e.rs`).
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use pu_core::mesh::join_code::JoinCode;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+#[path = "../../pu-engine/tests/support/mesh_join.rs"]
+mod mesh_join;
+
+use mesh_join::{ask, ask_until, code, join};
+
+struct Daemon {
+    name: String,
+    home: PathBuf,
+    socket: PathBuf,
+    listens: bool,
+    child: Option<tokio::process::Child>,
+    _dir: TempDir,
+}
+
+impl Daemon {
+    async fn start(name: &str, port: u16, listens: bool) -> Self {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_path_buf();
+        std::fs::create_dir_all(home.join(".pu")).unwrap();
+        std::fs::write(
+            home.join(".pu/agent-settings.yaml"),
+            format!("meshPort: {port}\n"),
+        )
+        .unwrap();
+        let mut daemon = Self {
+            name: name.into(),
+            socket: home.join(".pu/daemon.sock"),
+            home,
+            listens,
+            child: None,
+            _dir: dir,
+        };
+        daemon.launch().await;
+        daemon
+    }
+
+    /// Start (or start again) this machine's daemon in its home.
+    async fn launch(&mut self) {
+        let engine = Path::new(env!("CARGO_BIN_EXE_pu")).with_file_name("pu-engine");
+        assert!(
+            engine.exists(),
+            "{} is missing: run `cargo build -p pu-engine`",
+            engine.display()
+        );
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.home.join("daemon.log"))
+            .unwrap();
+        let mut command = tokio::process::Command::new(engine);
+        command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+            .arg("--socket")
+            .arg(&self.socket)
+            .env("HOME", &self.home)
+            .env("PU_MACHINE_KEY", "file")
+            .env("PU_MESH_HOSTS", "127.0.0.1")
+            .env("PU_MESH_DISCOVERY", "off")
+            .env("PU_COMPUTER_NAME", &self.name)
+            .env_remove("PU_MESH_PEER_VERSIONS")
+            .env_remove("PU_MESH_LISTEN")
+            .env_remove("PU_MESH_HUB_ADDRESSES")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .kill_on_drop(true);
+        if !self.listens {
+            command.env("PU_MESH_LISTEN", "off");
+        }
+        self.child = Some(command.spawn().unwrap());
+        let endpoint = pu_transport::Endpoint::for_socket(&self.socket).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while pu_transport::connect(&endpoint).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the daemon never answered");
+    }
+
+    /// Kill the daemon outright.
+    async fn kill(&mut self) {
+        let mut child = self.child.take().unwrap();
+        child.start_kill().unwrap();
+        child.wait().await.unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
+        command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+            .arg("--socket")
+            .arg(&self.socket)
+            .args(args)
+            .env("HOME", &self.home)
+            .env_remove("PU_AGENT_ID")
+            .env_remove("PU_PROJECT_ROOT")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+
+    /// `pu <args>` on this machine: its output when it succeeds.
+    async fn pu(&self, args: &[&str]) -> Result<String, String> {
+        let output = self.command(args).output().await.unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        if output.status.success() {
+            Ok(text(&output.stdout))
+        } else {
+            Err(text(&output.stderr))
+        }
+    }
+
+    async fn status(&self) -> Value {
+        ask(&self.socket, json!({"type": "mesh_status"})).await
+    }
+
+    /// Try `code` here: the error code it is refused with, and the words.
+    async fn refusal(&self, code: &str) -> (String, String) {
+        let reply = ask(&self.socket, json!({"type": "mesh_join", "code": code})).await;
+        assert_eq!(reply["type"], "error", "{reply}");
+        let text = |field: &str| reply[field].as_str().unwrap().to_string();
+        (text("code"), text("message"))
+    }
+
+    fn audit(&self) -> String {
+        std::fs::read_to_string(self.home.join(".pu/mesh/audit.log")).unwrap_or_default()
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The code in what `pu mesh invite` prints.
+fn printed_code(output: &str) -> String {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("pu mesh join "))
+        .unwrap_or_else(|| panic!("no code: {output}"))
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_code_from_behind_the_hub_should_join_once_an_admin_approves() {
+    let port = free_port();
+    let h = Daemon::start("hotel", port, true).await;
+    let a = Daemon::start("alpha", 0, false).await;
+    ask(&h.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    let a_id = join(&h.socket, &a.socket).await;
+    h.pu(&[
+        "mesh",
+        "hub",
+        "on",
+        "--address",
+        &format!("127.0.0.1:{port}"),
+    ])
+    .await
+    .unwrap();
+    let policy = ask(&h.socket, json!({"type": "mesh_policy_get"})).await;
+    ask(
+        &a.socket,
+        json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}),
+    )
+    .await;
+    ask_until(&a.socket, json!({"type": "mesh_status"}), |status| {
+        status["hub"]["linked"] == true
+    })
+    .await;
+
+    // A makes the code; it names the hub, A having no address of its own.
+    let code = printed_code(&a.pu(&["mesh", "invite"]).await.unwrap());
+    let parsed = JoinCode::parse(&code, now()).unwrap();
+    assert_eq!(parsed.computer, a_id);
+    assert!(parsed.endpoints.is_empty(), "{parsed:?}");
+    assert_eq!(parsed.hub, vec![format!("127.0.0.1:{port}")]);
+
+    // B pastes it, and waits.
+    let mut b = Daemon::start("bravo", 0, true).await;
+    let mut joining = b
+        .command(&["mesh", "join", &code])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(joining.stdout.take().unwrap()).lines();
+    let first = said.next_line().await.unwrap().unwrap();
+    let shown = first
+        .strip_prefix("Waiting for an admin to approve ")
+        .unwrap_or_else(|| panic!("{first}"))
+        .to_string();
+    assert!(b.pu(&["mesh", "status"]).await.unwrap().contains(&shown));
+    assert!(b.status().await["mesh"].is_null(), "not a member yet");
+
+    // B's daemon dies and comes back: the join still waits, and so does the
+    // command.
+    b.kill().await;
+    b.launch().await;
+    assert_eq!(b.status().await["joining"]["state"], "waiting");
+
+    // Only an admin decides. H hears of it from A, and names it by what B
+    // shows.
+    let refused = a.pu(&["mesh", "approve", &shown]).await.unwrap_err();
+    assert!(refused.contains("admin"), "{refused}");
+    ask_until(&h.socket, json!({"type": "mesh_pending"}), |reply| {
+        reply["pending"][0]["fingerprint"] == shown.as_str()
+    })
+    .await;
+    let listed = h.pu(&["mesh", "pending"]).await.unwrap();
+    assert!(
+        listed.contains("bravo  machine") && listed.contains(&a_id),
+        "{listed}"
+    );
+    h.pu(&["mesh", "approve", &shown]).await.unwrap();
+
+    // B is in, by its own certificate, and says so.
+    let ended = tokio::time::timeout(Duration::from_secs(60), joining.wait())
+        .await
+        .expect("the command never ended")
+        .unwrap();
+    assert!(ended.success());
+    let mut rest = Vec::new();
+    while let Some(line) = said.next_line().await.unwrap() {
+        rest.push(line);
+    }
+    assert!(rest.iter().any(|line| line == "Joined"), "{rest:?}");
+    let status = b.status().await;
+    let b_id = status["mesh"]["member_id"].as_str().unwrap().to_string();
+    assert_eq!(b_id[..8], shown);
+    assert!(status.get("joining").is_none_or(Value::is_null));
+    ask_until(&b.socket, json!({"type": "mesh_status"}), |status| {
+        status["hub"]["linked"] == true
+    })
+    .await;
+    // The mesh's machines may use it: A sees it through the hub.
+    ask_until(
+        &a.socket,
+        json!({"type": "mesh_peer_call", "member": b_id, "request": {"type": "health"}}),
+        |reply| reply["type"] == "health_report",
+    )
+    .await;
+    // Nothing stays pending, and the code is spent.
+    ask_until(&h.socket, json!({"type": "mesh_pending"}), |reply| {
+        reply["pending"] == json!([])
+    })
+    .await;
+    let audit = a.audit();
+    assert!(audit.contains("event=enrol") && !audit.contains(&parsed.token));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_code_that_does_not_work_should_say_why() {
+    let a = Daemon::start("alpha", 0, true).await;
+    let b = Daemon::start("bravo", 0, true).await;
+    ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    let first = code(&a.socket).await;
+    let parsed = JoinCode::parse(&first, now()).unwrap();
+
+    // Read here, before anything is dialled.
+    assert_eq!(b.refusal("hello").await.0, "JOIN_NOT_A_CODE");
+    assert_eq!(
+        b.refusal(&first[..first.len() - 9]).await.0,
+        "JOIN_INCOMPLETE"
+    );
+    let old = JoinCode {
+        expires_at: now() - 60,
+        ..parsed.clone()
+    };
+    assert_eq!(b.refusal(&old.encode().unwrap()).await.0, "JOIN_EXPIRED");
+    // A closed port: each address, and what to do.
+    let port = free_port();
+    let gone = JoinCode {
+        endpoints: vec![format!("127.0.0.1:{port}")],
+        hub: Vec::new(),
+        ..parsed.clone()
+    };
+    let (refused, message) = b.refusal(&gone.encode().unwrap()).await;
+    assert_eq!(refused, "JOIN_UNREACHABLE");
+    assert!(message.contains(&format!("127.0.0.1:{port}")), "{message}");
+    // Another mesh's root: never told the token.
+    let other = JoinCode {
+        root_sha256: [7; 32],
+        ..parsed.clone()
+    };
+    let (refused, message) = b.refusal(&other.encode().unwrap()).await;
+    assert_eq!(refused, "JOIN_UNREACHABLE");
+    assert!(message.contains("another mesh"), "{message}");
+
+    // Answered by A: replaced, never made there, used. A takes five a
+    // minute from one source (C48), the other mesh's among them.
+    let second = code(&a.socket).await;
+    assert_eq!(b.refusal(&first).await.0, "JOIN_REPLACED");
+    let forged = JoinCode {
+        token: pu_core::mesh::invite::new_token(),
+        ..parsed
+    };
+    let forged = forged.encode().unwrap();
+    assert_eq!(b.refusal(&forged).await.0, "JOIN_UNKNOWN_CODE");
+    let held = ask(&b.socket, json!({"type": "mesh_join", "code": second})).await;
+    assert_eq!(held["joining"]["state"], "waiting", "{held}");
+    let again = ask(&b.socket, json!({"type": "mesh_join", "code": second})).await;
+    assert_eq!(again["joining"], held["joining"], "the same join");
+    let c = Daemon::start("charlie", 0, true).await;
+    assert_eq!(c.refusal(&second).await.0, "JOIN_USED");
+    let third = code(&a.socket).await;
+    // A wrong code is turned away before it counts, so one more is the
+    // fifth, and the next is refused before TLS with nothing spent.
+    assert_eq!(c.refusal(&second).await.0, "JOIN_USED");
+    assert_eq!(c.refusal(&third).await.0, "JOIN_BUSY");
+
+    // An admin's no, in words, on the machine that asked.
+    let member = held["joining"]["member_id"].as_str().unwrap();
+    a.pu(&["mesh", "refuse", member]).await.unwrap();
+    let ended = ask_until(&b.socket, json!({"type": "mesh_status"}), |status| {
+        status["joining"]["state"] != "waiting"
+    })
+    .await;
+    assert_eq!(ended["joining"]["reason"], "JOIN_REFUSED", "{ended}");
+    assert!(ended["mesh"].is_null());
+    assert!(
+        b.pu(&["mesh", "status"])
+            .await
+            .unwrap()
+            .contains("an admin refused this machine")
+    );
+
+    // A machine in a mesh leaves it first.
+    let (refused, message) = a.refusal(&third).await;
+    assert_eq!(refused, "ALREADY_IN_MESH");
+    assert!(message.contains("pu mesh leave"), "{message}");
+}
+
+/// Remove, then add again: the removed machine's key is barred for good, so
+/// it gets a new one. Whether it knew it was removed or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_removed_machine_should_join_again_with_a_new_key() {
+    let a = Daemon::start("alpha", 0, true).await;
+    let b = Daemon::start("bravo", 0, true).await;
+    ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    let first = join(&a.socket, &b.socket).await;
+
+    // B hears it was removed: `pu mesh join` leaves the old membership
+    // itself.
+    let revoked = ask(&a.socket, json!({"type": "mesh_revoke", "member": first})).await;
+    ask(
+        &b.socket,
+        json!({"type": "mesh_policy_apply", "envelope": revoked["envelope"]}),
+    )
+    .await;
+    let second = join(&a.socket, &b.socket).await;
+    assert_ne!(second, first, "a new key");
+
+    // B left before it was removed, so it only hears of it from A.
+    b.pu(&["mesh", "leave"]).await.unwrap();
+    ask(&a.socket, json!({"type": "mesh_revoke", "member": second})).await;
+    let third = join(&a.socket, &b.socket).await;
+    assert!(third != second && third != first, "a new key");
+
+    // A machine that only left keeps its key, and its place.
+    b.pu(&["mesh", "leave"]).await.unwrap();
+    assert_eq!(join(&a.socket, &b.socket).await, third);
+    let policy = ask(&a.socket, json!({"type": "mesh_policy_get"})).await;
+    let members: Vec<&Value> = policy["envelope"]["policy"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|member| member["name"] == "bravo")
+        .collect();
+    assert_eq!(members.len(), 1, "{policy}");
+    assert_eq!(members[0]["id"], third.as_str());
+}

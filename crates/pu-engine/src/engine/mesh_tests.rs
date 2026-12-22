@@ -62,12 +62,16 @@ async fn given_a_revoking_policy_should_fence_the_peer_and_take_its_agent_which_
         .with_key(pu_core::identity::MemoryKey::generate());
     admin.create("admin", None, now()).unwrap();
     let this = key();
-    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    let (bundle, _) = admin
+        .approve_member(&this.request("this"), Vec::new(), now())
+        .unwrap();
     MeshStore::new(&home)
         .join(&bundle, &this.spki, now())
         .unwrap();
     let peer = key();
-    let (_, peer_entry) = admin.sign_join(&peer.request("peer"), now()).unwrap();
+    let (_, peer_entry) = admin
+        .approve_member(&peer.request("peer"), Vec::new(), now())
+        .unwrap();
     let peer_id = peer_entry.id;
     let peer_key = crate::principal::peer_key(&peer_id);
 
@@ -213,11 +217,15 @@ async fn given_a_policy_with_a_revocation_should_refuse_the_member_after_a_resta
         .with_key(pu_core::identity::MemoryKey::generate());
     admin.create("admin", None, now()).unwrap();
     let this = key();
-    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    let (bundle, _) = admin
+        .approve_member(&this.request("this"), Vec::new(), now())
+        .unwrap();
     let store = MeshStore::new(&home);
     store.join(&bundle, &this.spki, now()).unwrap();
     let peer = key();
-    let (_, entry) = admin.sign_join(&peer.request("peer"), now()).unwrap();
+    let (_, entry) = admin
+        .approve_member(&peer.request("peer"), Vec::new(), now())
+        .unwrap();
     let (revoking, _) = admin.revoke(&entry.id, "lost", None, now()).unwrap();
     store.apply(&revoking).unwrap();
 
@@ -239,10 +247,14 @@ async fn given_a_revocation_written_before_a_crash_should_fence_at_the_next_star
         .with_key(pu_core::identity::MemoryKey::generate());
     admin.create("admin", None, now()).unwrap();
     let this = key();
-    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    let (bundle, _) = admin
+        .approve_member(&this.request("this"), Vec::new(), now())
+        .unwrap();
     let store = MeshStore::new(&home);
     store.join(&bundle, &this.spki, now()).unwrap();
-    let (_, entry) = admin.sign_join(&key().request("peer"), now()).unwrap();
+    let (_, entry) = admin
+        .approve_member(&key().request("peer"), Vec::new(), now())
+        .unwrap();
     let peer = crate::principal::peer_key(&entry.id);
 
     // Before the crash: the peer controls an agent and has an accepted
@@ -284,11 +296,15 @@ async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
         .with_key(pu_core::identity::MemoryKey::generate());
     admin.create("admin", None, now()).unwrap();
     let this = key();
-    let (bundle, _) = admin.sign_join(&this.request("this"), now()).unwrap();
+    let (bundle, _) = admin
+        .approve_member(&this.request("this"), Vec::new(), now())
+        .unwrap();
     MeshStore::new(&home)
         .join(&bundle, &this.spki, now())
         .unwrap();
-    let (_, entry) = admin.sign_join(&key().request("peer"), now()).unwrap();
+    let (_, entry) = admin
+        .approve_member(&key().request("peer"), Vec::new(), now())
+        .unwrap();
     let engine = Engine::new();
     engine.init_mesh(&home);
     engine

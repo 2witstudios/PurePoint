@@ -38,7 +38,10 @@ fn device_of(a: &MeshComputer, name: &str) -> Credentials {
         .unwrap()
         .sign(|bytes| key.sign(bytes))
         .unwrap();
-    let (bundle, entry) = a.store.sign_join(&request, unix_now()).unwrap();
+    let (bundle, entry) = a
+        .store
+        .approve_member(&request, Vec::new(), unix_now())
+        .unwrap();
     Credentials {
         cert_der: pu_core::mesh::root::from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap(),
         member_id: entry.id,
@@ -59,7 +62,7 @@ fn b2_device_of(a: &MeshComputer, name: &str) -> (Credentials, Arc<TestKey>) {
         .unwrap();
     let (bundle, entry) = a
         .store
-        .approve_device(&request, vec![], unix_now())
+        .approve_member(&request, vec![], unix_now())
         .unwrap();
     let credentials = Credentials {
         cert_der: pu_core::mesh::root::from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap(),

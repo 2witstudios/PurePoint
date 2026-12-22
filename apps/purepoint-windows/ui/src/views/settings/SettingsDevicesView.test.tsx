@@ -730,6 +730,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       at: USED,
       expires_at: USED + 86_400,
       via,
+      kind: 'device' as const,
       fingerprint: member.slice(0, 8),
     });
     // The joins come only from the stream (ruling 31): a snapshot's `pending`.
@@ -746,8 +747,8 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         reply ??
           ((request) =>
             Promise.resolve(
-              (request.type === 'mesh_device_invite'
-                ? { type: 'mesh_device_invite_result', payload: INVITE, expires_at: EXPIRES }
+              (request.type === 'mesh_invite'
+                ? { type: 'mesh_invite_result', payload: INVITE, expires_at: EXPIRES }
                 : { type: 'ok' }) as Response,
             )),
       );
@@ -769,7 +770,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         `Expires at ${localTime(EXPIRES)}`,
       );
       expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
-        { type: 'mesh_device_invite' },
+        { type: 'mesh_invite', for: 'device' },
       ]);
     });
 
@@ -784,8 +785,8 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         expect(mesh.request).toHaveBeenCalledTimes(2);
       });
       expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
-        { type: 'mesh_device_invite' },
-        { type: 'mesh_device_invite' },
+        { type: 'mesh_invite', for: 'device' },
+        { type: 'mesh_invite', for: 'device' },
       ]);
     });
 
@@ -891,7 +892,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       ]);
     });
 
-    it('given Refuse…, should ask first and send mesh_device_refuse only on confirm', async () => {
+    it('given Refuse…, should ask first and send mesh_refuse only on confirm', async () => {
       const mesh = joinsFollower(true);
       await withJoins(mesh);
       fireEvent.click(screen.getByRole('button', { name: 'Refuse… iPad' }));
@@ -908,7 +909,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       );
       await waitFor(() => {
         expect(mesh.request).toHaveBeenCalledWith({
-          type: 'mesh_device_refuse',
+          type: 'mesh_refuse',
           member: TABLET.member_id,
         });
       });

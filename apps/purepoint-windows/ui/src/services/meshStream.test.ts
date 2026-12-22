@@ -370,6 +370,7 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     at: 1900000000,
     expires_at: 1900086400,
     via: 'm-studio',
+    kind: 'device' as const,
     fingerprint: member.slice(0, 8),
   });
   // A snapshot's `pending`, and a `pending` frame.
@@ -536,7 +537,7 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
   it('given an invite, should return its payload and expiry, or the refusal', async () => {
     const { subject, request } = withJoins(() =>
       Promise.resolve({
-        type: 'mesh_device_invite_result',
+        type: 'mesh_invite_result',
         payload: '{"type":"pu-mesh-invite"}',
         expires_at: 1900000300,
       } as Response),
@@ -545,7 +546,7 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
       payload: '{"type":"pu-mesh-invite"}',
       expiresAt: 1900000300,
     });
-    expect(request).toHaveBeenCalledWith({ type: 'mesh_device_invite' });
+    expect(request).toHaveBeenCalledWith({ type: 'mesh_invite', for: 'device' });
     const refused = withJoins(() =>
       Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'no mesh' } as Response),
     );
@@ -556,20 +557,20 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     const { subject, request, status } = withJoins();
     expect(await subject.approveDevice('d-aaaaaaaa', 'control', 'm-studio')).toBeNull();
     expect(request.mock.calls.map(([sent]) => sent)).toEqual([
-      { type: 'mesh_device_approve', member: 'd-aaaaaaaa', preset: 'control', to: 'm-studio' },
+      { type: 'mesh_approve', member: 'd-aaaaaaaa', preset: 'control', to: 'm-studio' },
     ]);
     expect(status).toHaveBeenCalledTimes(1);
   });
 
   it('given Refuse, should send the member and leave the list to the stream; refused, say why', async () => {
     const { subject, request, send } = withJoins(() =>
-      Promise.resolve({ type: 'mesh_device_pending_result', pending: [] } as Response),
+      Promise.resolve({ type: 'mesh_pending_result', pending: [] } as Response),
     );
     subject.start();
     send(snapshotWith('d-aaaaaaaa'));
     expect(await subject.refuseDevice('d-aaaaaaaa')).toBeNull();
     expect(request.mock.calls.map(([sent]) => sent)).toEqual([
-      { type: 'mesh_device_refuse', member: 'd-aaaaaaaa' },
+      { type: 'mesh_refuse', member: 'd-aaaaaaaa' },
     ]);
     expect(ids(subject)).toEqual(['d-aaaaaaaa']);
     send(pendingFrame());

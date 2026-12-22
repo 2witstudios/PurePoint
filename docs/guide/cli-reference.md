@@ -311,14 +311,17 @@ pu recover <agent-id> [--mark-interrupted] [--json]
 
 ## mesh
 
-A mesh is your machines and devices, admitted by one root key. `pu mesh create` makes the root on this machine, makes it the first admin, and prints a paper recovery key once: write it down and keep it offline. Admins sign the mesh policy with their own machine's key; the recovery key decides who the admins are. Joining is the one approval on the joining machine: it pins the mesh root and prints the mesh ID and the root's fingerprint. A machine belongs to one mesh at a time.
+A mesh is your machines and devices, admitted by one root key. `pu mesh create` makes the root on this machine, makes it the first admin, and prints a paper recovery key once: write it down and keep it offline. Admins sign the mesh policy with their own machine's key; the recovery key decides who the admins are. A machine joins with a code from a machine already in the mesh, and an admin approves it. A machine belongs to one mesh at a time.
 
 ```sh
 pu mesh create [--name <mesh name>] [--json]
 pu mesh status [--json]
-pu mesh join --request > req.json        # offline: on the admin, `pu mesh sign req.json > bundle.json`
-pu mesh join --bundle bundle.json
-pu mesh leave [--forget-root]
+pu mesh invite [--phone] [--json]        # a code for another machine to join with; --phone: a QR for a phone or tablet
+pu mesh join <code> [--json]             # on the new machine: join, and wait for an admin
+pu mesh pending [--json]                 # the machines, phones and tablets waiting for an admin
+pu mesh approve <code shown|member> [--preset view|control|manage | --ops <list>] [--to <member>] [--json]
+pu mesh refuse <code shown|member> [--json]
+pu mesh leave [--forget-root]            # also cancels a join that is waiting
 pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
 pu mesh revoke <member> [--reason <text>] [--json]
 pu mesh rename <member> <name> [--json]   # on an admin: the name every machine shows
@@ -327,6 +330,14 @@ pu mesh restart <member> [--json]        # restart its daemon (an admin)
 pu mesh update <member> [--version <v>] [--json]
 pu mesh wake <member> [--via <member>] [--json]
 ```
+
+**Add a machine.** On any machine in the mesh, run `pu mesh invite`. It prints the whole command to run on the new machine, `pu mesh join <code>`. The code works once, for 15 minutes, and making another replaces it. It holds no key: what it proves is which mesh the new machine is joining, so nobody can send it to another one. The new machine then shows a short code such as `m-abc123` and waits. On an admin, `pu mesh pending` lists what is waiting: compare the short code, then `pu mesh approve m-abc123` or `pu mesh refuse m-abc123`. The join waits up to a day in the daemon, so you can stop the command or restart the machine. `pu mesh status` shows where it stands.
+
+The two machines need to reach each other: on one network, or through the mesh's hub. The new machine gets what every machine in the mesh has, and those machines may use it the same way. Give `--preset` or `--ops` when approving to add more. A refused join says why, for example that the code expired, was used already, or was replaced by a newer one.
+
+To add back a machine you removed with `pu mesh revoke`, use a new code. A removed machine's key is refused for good, so it makes a new one by itself and joins as a new member. A machine that only left keeps its key and its member ID.
+
+**Add a phone or tablet.** `pu mesh invite --phone` shows a QR code to scan in the app within 5 minutes. Approve it the same way; without `--preset` it gets `manage`.
 
 `pu status --mesh` shows a session's route as `direct` or `hub`.
 

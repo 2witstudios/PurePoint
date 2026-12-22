@@ -1,11 +1,11 @@
-// C46 device join on the desktop (Rev 2.8.5 rulings 17, 23 and 28): Settings › Devices shows an
-// invite (`mesh_device_invite`) as a QR, lists the joins waiting for an admin
-// (`mesh_device_pending`), and on an admin approves one with a preset on every computer or one
-// (`mesh_device_approve`) or refuses it (`mesh_device_refuse`). The words and cases are the shared
+// C46 joins on the desktop (Rev 2.8.5 rulings 17, 23 and 28; V8): Settings › Devices shows an
+// invite (`mesh_invite`) as a QR, lists the joins waiting for an admin
+// (`mesh_pending`), and on an admin approves one with a preset on every computer or one
+// (`mesh_approve`) or refuses it (`mesh_refuse`). The words and cases are the shared
 // fixture's (`docs/reference/fixtures/mesh-device-join/join.json`), which the macOS tests
 // (MeshDeviceJoinFixtureTests) load too.
 
-import type { PendingDevice, Request, Response } from '../protocol';
+import type { MeshJoining, PendingMember, Request, Response } from '../protocol';
 import type { MeshPreset } from './meshGrants.ts';
 
 /** The fixture's `texts`. */
@@ -100,7 +100,7 @@ export interface PendingRow {
 }
 
 export function pendingRows(
-  pending: readonly PendingDevice[],
+  pending: readonly PendingMember[],
   thisMember: string | null,
   names: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
 ): PendingRow[] {
@@ -121,12 +121,12 @@ export function pendingRows(
 
 /** Approve… : the device in, with `preset` on `to` (`*computers` or one computer; ruling 17). */
 export function approveRequest(member: string, preset: MeshPreset, to: string): Request {
-  return { type: 'mesh_device_approve', member, preset, to };
+  return { type: 'mesh_approve', member, preset, to };
 }
 
 /** Refuse… : the phone is told its request was refused. */
 export function refuseRequest(member: string): Request {
-  return { type: 'mesh_device_refuse', member };
+  return { type: 'mesh_refuse', member };
 }
 
 /** A device invite: the QR's payload and when it stops working (Unix seconds). */
@@ -135,9 +135,9 @@ export interface MeshDeviceInvite {
   readonly expiresAt: number;
 }
 
-/** `mesh_device_invite_result`, or null for any other reply. */
+/** `mesh_invite_result`, or null for any other reply. */
 export function inviteFrom(response: Response): MeshDeviceInvite | null {
-  if (response.type !== 'mesh_device_invite_result') return null;
+  if (response.type !== 'mesh_invite_result') return null;
   return { payload: response.payload, expiresAt: response.expires_at };
 }
 
@@ -146,12 +146,12 @@ export function inviteFrom(response: Response): MeshDeviceInvite | null {
  * `{type: 'pending', pending}` frame's full list; a snapshot always carries them. Undefined for any
  * other frame: the list stays as it was.
  */
-export function pendingFromFrame(frame: unknown): PendingDevice[] | undefined {
+export function pendingFromFrame(frame: unknown): PendingMember[] | undefined {
   if (typeof frame !== 'object' || frame === null) return undefined;
   const { type, pending } = frame as { type?: unknown; pending?: unknown };
   if ((type !== 'snapshot' && type !== 'pending') || !Array.isArray(pending)) return undefined;
   // An older daemon leaves the fingerprint out: work it out from the member ID.
-  return pending.filter(isPendingDevice).map((device) => ({
+  return pending.filter(isPendingMember).map((device) => ({
     ...device,
     fingerprint:
       typeof device.fingerprint === 'string' && device.fingerprint !== ''
@@ -160,10 +160,10 @@ export function pendingFromFrame(frame: unknown): PendingDevice[] | undefined {
   }));
 }
 
-/** Whether `value` reads as a `PendingDevice` (anything else in the list is skipped). */
-function isPendingDevice(
+/** Whether `value` reads as a `PendingMember` (anything else in the list is skipped). */
+function isPendingMember(
   value: unknown,
-): value is Omit<PendingDevice, 'fingerprint'> & { fingerprint?: unknown } {
+): value is Omit<PendingMember, 'fingerprint'> & { fingerprint?: unknown } {
   if (typeof value !== 'object' || value === null) return false;
   const device = value as Record<string, unknown>;
   return (
@@ -173,6 +173,20 @@ function isPendingDevice(
     typeof device.expires_at === 'number' &&
     typeof device.via === 'string'
   );
+}
+
+/**
+ * This machine's own join as a `SubscribeMesh` frame carries it (V8): a snapshot's or a
+ * `{type: 'joining', joining}` frame's; null when there is none. Undefined for any other frame.
+ */
+export function joiningFromFrame(frame: unknown): MeshJoining | null | undefined {
+  if (typeof frame !== 'object' || frame === null) return undefined;
+  const { type, joining } = frame as { type?: unknown; joining?: unknown };
+  if (type !== 'snapshot' && type !== 'joining') return undefined;
+  if (typeof joining !== 'object' || joining === null) return null;
+  const { fingerprint, state } = joining as Record<string, unknown>;
+  const known = state === 'waiting' || state === 'refused' || state === 'expired';
+  return typeof fingerprint === 'string' && known ? (joining as MeshJoining) : null;
 }
 
 /** Whether a raw `SubscribeMesh` frame is a `pending` frame: no member entry, no roster change. */

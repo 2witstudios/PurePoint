@@ -4,7 +4,7 @@ import Foundation
 /// waiting for an admin, and the words, all from the shared table
 /// `docs/reference/fixtures/mesh-device-join/join.json` (Windows: `meshDeviceJoin.ts`).
 nonisolated enum MeshDeviceJoin {
-    /// `mesh_device_invite_result`: the QR's compact JSON and when it stops working.
+    /// `mesh_invite_result`: the QR's compact JSON and when it stops working.
     struct Invite: Equatable, Sendable {
         let payload: String
         /// Unix seconds.
@@ -12,7 +12,7 @@ nonisolated enum MeshDeviceJoin {
 
         static func decode(_ line: Data) -> Invite? {
             guard let reply = try? JSONDecoder().decode(InviteReply.self, from: line),
-                reply.type == "mesh_device_invite_result"
+                reply.type == "mesh_invite_result"
             else { return nil }
             return Invite(payload: reply.payload, expiresAt: reply.expires_at)
         }
@@ -24,7 +24,7 @@ nonisolated enum MeshDeviceJoin {
         }
     }
 
-    /// A device join waiting for an admin (`PendingDevice`).
+    /// A join waiting for an admin (`PendingMember`).
     struct Pending: Equatable, Sendable, Decodable, Identifiable {
         let memberId: String
         /// What the device shows (`pu_core::mesh::join::fingerprint`); nil from an older daemon.
@@ -49,9 +49,42 @@ nonisolated enum MeshDeviceJoin {
     /// source). A snapshot or a pending frame replaces the list; any other frame keeps it.
     static func pending(after frame: MeshDeviceCatalog.StreamMessage, current: [Pending]) -> [Pending] {
         switch frame {
-        case .snapshot(_, let pending, _, _): pending
+        case .snapshot(_, let pending, _, _, _): pending
         case .pending(let pending): pending
-        case .event, .deviceSessions, .projectSettings: current
+        case .event, .deviceSessions, .projectSettings, .joining: current
+        }
+    }
+
+    /// This machine's own join, until it is in the mesh (`MeshJoining`, V8).
+    struct Joining: Equatable, Sendable, Decodable {
+        enum State: String, Sendable, Decodable { case waiting, refused, expired }
+
+        let memberId: String
+        /// What the admin compares before approving.
+        let fingerprint: String
+        /// The machine that made the code.
+        let via: String
+        let state: State
+        /// Why it ended: the refusal's code, and the words to show as they are.
+        var reason: String? = nil
+        var message: String? = nil
+        /// Unix seconds.
+        let expiresAt: Int64
+
+        private enum CodingKeys: String, CodingKey {
+            case fingerprint, via, state, reason, message
+            case memberId = "member_id"
+            case expiresAt = "expires_at"
+        }
+    }
+
+    /// This machine's own join after one SubscribeMesh frame: a snapshot or a joining frame
+    /// replaces it; any other frame keeps it.
+    static func joining(after frame: MeshDeviceCatalog.StreamMessage, current: Joining?) -> Joining? {
+        switch frame {
+        case .snapshot(_, _, _, _, let joining): joining
+        case .joining(let joining): joining
+        case .event, .pending, .deviceSessions, .projectSettings: current
         }
     }
 
@@ -97,9 +130,9 @@ nonisolated enum MeshDeviceJoin {
     /// frame keeps it.
     static func sessions(after frame: MeshDeviceCatalog.StreamMessage, current: [Session]) -> [Session] {
         switch frame {
-        case .snapshot(_, _, let sessions, _): sessions
+        case .snapshot(_, _, let sessions, _, _): sessions
         case .deviceSessions(let sessions): sessions
-        case .event, .pending, .projectSettings: current
+        case .event, .pending, .projectSettings, .joining: current
         }
     }
 

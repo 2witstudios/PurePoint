@@ -391,7 +391,7 @@ extension AppState {
     /// A new phone or tablet invite (C46), replacing the last one.
     func meshDeviceInvite() async -> MeshInviteOutcome {
         #if os(macOS)
-        guard let line = await meshAdminLine(.meshDeviceInvite) else { return .failure(Self.meshDaemonSilent) }
+        guard let line = await meshAdminLine(.meshInvite(for: .device)) else { return .failure(Self.meshDaemonSilent) }
         if let invite = MeshDeviceJoin.Invite.decode(line) { return .invite(invite) }
         return .failure(Self.meshAdminFailure(DaemonClient.parse(line)) ?? Self.meshDaemonSilent)
         #else
@@ -403,7 +403,7 @@ extension AppState {
     /// joined, else why not. The pending list follows the stream (ruling 31).
     func meshApproveDevice(_ member: String, preset: MeshGrants.Preset, target: String) async -> String? {
         #if os(macOS)
-        if let failure = await meshAdminRequest(.meshDeviceApprove(member: member, preset: preset, to: target)) {
+        if let failure = await meshAdminRequest(.meshApprove(member: member, preset: preset, to: target)) {
             return failure
         }
         await meshAdminDone()
@@ -415,7 +415,7 @@ extension AppState {
     /// follows the stream (ruling 31), not this reply.
     func meshRefuseDevice(_ member: String) async -> String? {
         #if os(macOS)
-        return await meshAdminRequest(.meshDeviceRefuse(member: member))
+        return await meshAdminRequest(.meshRefuse(member: member))
         #else
         return nil
         #endif
@@ -473,6 +473,7 @@ extension AppState {
             meshStreamLive = false
             meshEntries = [:]
             meshPendingDevices = []
+            meshJoining = nil
             meshDeviceSessions = []
             return
         }
@@ -480,6 +481,8 @@ extension AppState {
         meshEntries = MeshDeviceCatalog.apply(frame, to: meshEntries)
         let pending = MeshDeviceJoin.pending(after: frame, current: meshPendingDevices)
         if pending != meshPendingDevices { meshPendingDevices = pending }
+        let joining = MeshDeviceJoin.joining(after: frame, current: meshJoining)
+        if joining != meshJoining { meshJoining = joining }
         let sessions = MeshDeviceJoin.sessions(after: frame, current: meshDeviceSessions)
         if sessions != meshDeviceSessions { meshDeviceSessions = sessions }
         // Only the frames that carry the document replace it: an unrelated frame must not undo

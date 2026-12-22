@@ -27,6 +27,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+#[path = "support/mesh_join.rs"]
+mod mesh_join;
+
 /// A terminal command that echoes what it is sent.
 #[cfg(unix)]
 const ECHO_COMMAND: &str = "/bin/cat";
@@ -269,34 +272,14 @@ fn sample_status(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_two_daemons_should_meet_c27() {
-    // 1. A makes the mesh; B joins offline with a bundle. Both listen.
+    // 1. A makes the mesh; B joins with a code. Both listen.
     let a = Daemon::start(fresh_home(), &[("PU_COMPUTER_NAME", "a")]).await;
     let b = Daemon::start(fresh_home(), &[("PU_COMPUTER_NAME", "b")]).await;
     let a_id = mesh_member(
         &a.send_json(json!({"type": "mesh_create", "name": "a"}))
             .await,
     );
-    let request = match b.send_json(json!({"type": "mesh_join"})).await {
-        Response::MeshJoinRequestResult { request } => request,
-        other => panic!("{other:?}"),
-    };
-    let (bundle, b_id) = match a
-        .send(&Request::MeshSign {
-            request: request.clone(),
-        })
-        .await
-    {
-        Response::MeshSigned {
-            bundle, member_id, ..
-        } => (bundle, member_id),
-        other => panic!("{other:?}"),
-    };
-    let joined = b
-        .send(&Request::MeshJoin {
-            bundle: Some(bundle),
-        })
-        .await;
-    assert_eq!(mesh_member(&joined), b_id);
+    let b_id = mesh_join::join(&a.socket, &b.socket).await;
     let a_address = a.listening().await;
     b.listening().await;
 

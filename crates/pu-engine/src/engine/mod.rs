@@ -25,6 +25,7 @@ mod mesh_admin;
 mod mesh_devices;
 mod placement;
 pub use machine_identity::MachineIdentityState;
+pub(crate) use mesh::computer_name;
 mod point_guard_removal;
 mod project_settings;
 mod projects_push;
@@ -140,7 +141,10 @@ pub(crate) const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Engine {
     /// Opened once at startup (MESH-ID); unset when there is none.
-    machine_identity: std::sync::OnceLock<MachineIdentityState>,
+    /// Replaced only when a removed machine joins a mesh again (V8).
+    machine_identity: std::sync::RwLock<Option<MachineIdentityState>>,
+    /// The `.pu` directory that identity is kept in.
+    machine_identity_home: std::sync::OnceLock<std::path::PathBuf>,
     /// The person's skill folders, when this daemon keeps them (the default
     /// socket's); see `init_skills`.
     skill_home: std::sync::OnceLock<pu_core::skills::SkillHome>,
@@ -207,6 +211,8 @@ pub struct Engine {
     mesh_port: std::sync::OnceLock<u16>,
     /// Device invites, enrolment caps and joins announced here (C46).
     mesh_enrolment: crate::mesh::enroll::Enrolment,
+    /// This machine's own join, while it waits (V8).
+    mesh_join_wait: crate::mesh::join::JoinWait,
     /// How many times call candidates were resolved (tests).
     #[cfg(test)]
     pub(crate) mesh_resolutions: std::sync::atomic::AtomicUsize,
@@ -443,7 +449,8 @@ impl Engine {
         crate::test_isolation::isolate_worktrees();
         let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
         Self {
-            machine_identity: std::sync::OnceLock::new(),
+            machine_identity: Default::default(),
+            machine_identity_home: Default::default(),
             skill_home: std::sync::OnceLock::new(),
             skills_lock: Arc::default(),
             mesh: std::sync::OnceLock::new(),
@@ -475,6 +482,7 @@ impl Engine {
             mesh_dial_back: std::sync::OnceLock::new(),
             mesh_port: std::sync::OnceLock::new(),
             mesh_enrolment: Default::default(),
+            mesh_join_wait: Default::default(),
             #[cfg(test)]
             mesh_resolutions: Default::default(),
             engine_state: std::sync::OnceLock::new(),
@@ -1070,10 +1078,9 @@ impl Engine {
                     .await
             }
             Request::CancelClone { request_id } => self.cancel_clone(principal, &request_id),
+            Request::MeshJoin { code } => self.mesh_join(code).await,
             request @ (Request::MeshCreate { .. }
             | Request::MeshStatus
-            | Request::MeshSign { .. }
-            | Request::MeshJoin { .. }
             | Request::MeshLeave { .. }
             | Request::MeshGrant { .. }
             | Request::MeshUngrant { .. }
@@ -1093,10 +1100,10 @@ impl Engine {
             | Request::DaemonUpdate { .. }
             | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
-            request @ (Request::MeshDeviceInvite
-            | Request::MeshDevicePending
-            | Request::MeshDeviceApprove { .. }
-            | Request::MeshDeviceRefuse { .. }
+            request @ (Request::MeshInvite { .. }
+            | Request::MeshPending
+            | Request::MeshApprove { .. }
+            | Request::MeshRefuse { .. }
             | Request::MeshJoinAnnounce { .. }
             | Request::MeshJoinClaim { .. }
             | Request::MeshJoinDeliver { .. }) => {
@@ -1787,7 +1794,7 @@ impl Engine {
         let sessions = self.sessions.lock().await;
         let (machine_id, machine_identity_error) = match self.machine_identity() {
             Some(Ok(key)) => (Some(key.machine_id()), None),
-            Some(Err(error)) => (None, Some(error.clone())),
+            Some(Err(error)) => (None, Some(error)),
             None => (None, None),
         };
         Response::HealthReport {

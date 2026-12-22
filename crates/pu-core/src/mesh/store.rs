@@ -36,6 +36,9 @@ use crate::private_fs::{
     create_private_dir, open_private_file, replace_file, sync_dir, write_private_file,
 };
 
+#[path = "store_joining.rs"]
+mod joining;
+pub use joining::{JoinEnded, Joining};
 #[path = "store_pending.rs"]
 mod pending;
 pub use pending::{
@@ -141,7 +144,9 @@ pub struct Applied {
 pub struct MeshStore {
     dir: PathBuf,
     /// This computer's machine key: it signs policies on an admin.
-    key: Option<std::sync::Arc<dyn MachineIdentity>>,
+    /// Shared by every copy of the store: a removed machine that joins again
+    /// has a new one (V8).
+    key: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn MachineIdentity>>>>,
     /// What was last read and verified, keyed by the files' stat stamps
     /// (Rev 2.5 A4, MESH-ISSUE.29): a peer request stats the files and
     /// reads, parses or verifies one only when it changed. Only successes
@@ -264,7 +269,7 @@ impl MeshStore {
     pub fn new(pu_dir: &Path) -> Self {
         Self {
             dir: mesh_dir(pu_dir),
-            key: None,
+            key: Default::default(),
             verified: Default::default(),
             #[cfg(test)]
             reads: Default::default(),
@@ -272,14 +277,24 @@ impl MeshStore {
     }
 
     /// This store, signing with `key` (this computer's machine key).
-    pub fn with_key(mut self, key: std::sync::Arc<dyn MachineIdentity>) -> Self {
-        self.key = Some(key);
+    pub fn with_key(self, key: std::sync::Arc<dyn MachineIdentity>) -> Self {
+        self.set_key(key);
         self
     }
 
-    fn key(&self) -> Result<&dyn MachineIdentity, MeshError> {
+    /// Sign with `key` from now on: this computer has a new machine key.
+    pub fn set_key(&self, key: std::sync::Arc<dyn MachineIdentity>) {
+        *self
+            .key
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
+    }
+
+    fn key(&self) -> Result<std::sync::Arc<dyn MachineIdentity>, MeshError> {
         self.key
-            .as_deref()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
             .ok_or_else(|| MeshError::Key("this machine has no machine key".into()))
     }
 
@@ -676,13 +691,14 @@ impl MeshStore {
             },
             now,
         );
-        let envelope = policy.sign(key, &admins)?;
+        let envelope = policy.sign(key.as_ref(), &admins)?;
         self.commit(&[
             ("root.key", seal(root.pkcs8())?),
             ("member.pem", pem("CERTIFICATE", &cert).into_bytes()),
             ("policy.json", envelope_bytes(&envelope)?),
             ("root.pem", root.cert_pem().into_bytes()),
         ])?;
+        self.remove(joining::JOINING)?;
         self.audit(
             now,
             &format!("create mesh={} admin={}", root.mesh_id(), member.member_id),
@@ -710,49 +726,26 @@ impl MeshStore {
         self.write("policy.json", &envelope_bytes(envelope)?)
     }
 
-    /// `pu mesh sign` on an admin: check the request, issue the certificate,
-    /// add the member to the roster and sign the next policy.
-    pub fn sign_join(
-        &self,
-        request: &SignedJoinRequest,
-        now: i64,
-    ) -> Result<(JoinBundle, RosterEntry), MeshError> {
-        let (request, spki) = request.verify(now)?;
-        self.sign_join_with(request, spki, Vec::new(), now)
-    }
-
-    /// C46 on an admin: sign a device's certificate and add it to the
-    /// roster with `grants` (its preset, each `from` the device), in one
-    /// policy version. The request's proof is checked here, whoever held it.
-    pub fn approve_device(
+    /// C46 and V8 on an admin: sign a joining member's certificate and add it
+    /// to the roster with `grants` (each `from` the member; none leaves a
+    /// machine with the mesh's machine default), in one policy version. The
+    /// request's proof is checked here, whoever held it.
+    pub fn approve_member(
         &self,
         request: &SignedJoinRequest,
         grants: Vec<Grant>,
         now: i64,
     ) -> Result<(JoinBundle, RosterEntry), MeshError> {
-        if request.request.kind != MemberKind::Device {
-            return Err(MeshError::Request("only a device is approved here".into()));
-        }
         for grant in &grants {
             if grant.from != request.request.member_id {
                 return Err(MeshError::Request(
-                    "a device's grants are from the device".into(),
+                    "a joining member's grants are from that member".into(),
                 ));
             }
             super::policy::check_grant(grant)?;
         }
         // Its clock was checked when it arrived; it may wait a day (C46).
         let (request, spki) = request.verify_key()?;
-        self.sign_join_with(request, spki, grants, now)
-    }
-
-    fn sign_join_with(
-        &self,
-        request: super::join::MeshJoinRequest,
-        spki: Vec<u8>,
-        grants: Vec<Grant>,
-        now: i64,
-    ) -> Result<(JoinBundle, RosterEntry), MeshError> {
         let _lock = self.lock()?;
         let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
@@ -984,7 +977,7 @@ impl MeshStore {
     /// in force, applied nowhere (an admin handing a policy on by hand, and
     /// tests).
     pub fn sign(&self, policy: &Policy) -> Result<Envelope, MeshError> {
-        policy.sign(self.key()?, &self.admins()?)
+        policy.sign(self.key()?.as_ref(), &self.admins()?)
     }
 
     /// Sign `policy` with this computer's machine key under the admin set
@@ -1016,7 +1009,7 @@ impl MeshStore {
         if !upgraded.is_empty() {
             self.audit(now, &format!("upgrade v0.17 preset grants {upgraded:?}"));
         }
-        let envelope = policy.sign(self.key()?, admins)?;
+        let envelope = policy.sign(self.key()?.as_ref(), admins)?;
         self.write_envelope(&envelope)?;
         Ok(envelope)
     }
@@ -1046,6 +1039,7 @@ impl MeshStore {
             ("policy.json", envelope_bytes(&bundle.policy_envelope)?),
             ("root.pem", pem("CERTIFICATE", &root).into_bytes()),
         ])?;
+        self.remove(joining::JOINING)?;
         self.audit(
             now,
             &format!("join mesh={mesh_id} member={}", member.member_id),
@@ -1073,6 +1067,7 @@ impl MeshStore {
             "local.json",
             "peers.json",
             "root.pem",
+            joining::JOINING,
         ] {
             self.remove(name)?;
         }
@@ -1239,7 +1234,7 @@ impl MeshStore {
 
     /// This computer's member ID, from its machine key.
     pub fn own_member_id(&self) -> Option<String> {
-        self.key.as_deref().map(member_id_of)
+        self.key().ok().map(|key| member_id_of(key.as_ref()))
     }
 
     /// On an admin holding the newest policy (the daemon decides when): the
@@ -1275,36 +1270,40 @@ impl MeshStore {
         self.publish(current.next(current.issued_at), now).map(Some)
     }
 
-    /// `pu mesh ungrant` on an admin: the next policy without the matching
-    /// grants (`policy::ungrant`), applied here. The roster and the
-    /// revocation list are never touched. Nothing matching is a no-op: the
-    /// current policy, not re-signed.
-    /// Take back a device approval that never reached its holder (#578
-    /// code review 3): the roster entry with certificate `serial` and every
-    /// grant from the device go in the next policy. `None` when the roster
-    /// no longer holds that certificate (a newer approval, or a revoke):
-    /// nothing is signed. Not a revocation, so the device may enrol again.
-    pub fn withdraw_device(
+    /// Take back an approval that never reached its holder (#578 code review
+    /// 3): `member_id` goes back to what it was in `before`, the policy the
+    /// approval was signed over (a machine that came back keeps its roster
+    /// entry and grants; a new member goes). Only while the roster still has
+    /// `serial`; `None` when it doesn't.
+    pub fn withdraw_member(
         &self,
         member_id: &str,
         serial: &str,
+        before: &Policy,
         now: i64,
     ) -> Result<Option<Envelope>, MeshError> {
         let _lock = self.lock()?;
         let current = self.current_policy()?;
-        let held = current
+        if current
             .member(member_id)
-            .is_some_and(|entry| entry.kind == MemberKind::Device && entry.cert_serial == serial);
-        if !held {
+            .is_none_or(|entry| entry.cert_serial != serial)
+        {
             return Ok(None);
         }
         let mut policy = current.next(now);
         policy.members.retain(|entry| entry.id != member_id);
-        policy.grants.retain(|grant| grant.from != member_id);
+        policy.members.extend(before.member(member_id).cloned());
+        policy
+            .grants
+            .retain(|grant| grant.from != member_id || before.grants.contains(grant));
         self.audit(now, &format!("withdraw member={member_id} serial={serial}"));
         self.publish(policy, now).map(Some)
     }
 
+    /// `pu mesh ungrant` on an admin: the next policy without the matching
+    /// grants (`policy::ungrant`), applied here. The roster and the
+    /// revocation list are never touched. Nothing matching is a no-op: the
+    /// current policy, not re-signed.
     pub fn ungrant(
         &self,
         from: &str,
@@ -1677,7 +1676,7 @@ mod dpapi {
 
 /// The member other than `member_id` that already holds `name`, in any
 /// case: one name is one member, for joins and renames alike (MESH-NAME).
-fn name_holder<'a>(policy: &'a Policy, name: &str, member_id: &str) -> Option<&'a RosterEntry> {
+pub fn name_holder<'a>(policy: &'a Policy, name: &str, member_id: &str) -> Option<&'a RosterEntry> {
     policy
         .members
         .iter()

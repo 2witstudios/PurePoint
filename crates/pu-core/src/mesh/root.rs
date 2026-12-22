@@ -672,6 +672,12 @@ pub fn mesh_id_of_root(root_der: &[u8]) -> Result<String, MeshError> {
     Ok(mesh_id_from_spki(cert.public_key().raw))
 }
 
+/// A certificate's serial, as rosters and revocations name it.
+pub fn serial_of(cert_der: &[u8]) -> Result<String, MeshError> {
+    let (_, cert) = x509_parser::parse_x509_certificate(cert_der).map_err(cert_error)?;
+    Ok(hex(cert.raw_serial()))
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

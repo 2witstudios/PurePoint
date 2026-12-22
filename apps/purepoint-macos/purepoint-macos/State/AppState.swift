@@ -23,6 +23,8 @@ final class AppState {
     var meshRoster: MeshRoster = .none
     /// The phone and tablet joins waiting for an admin, held here or announced to it (C46).
     var meshPendingDevices: [MeshDeviceJoin.Pending] = []
+    /// This machine's own join, until an admin decides (V8), from SubscribeMesh.
+    var meshJoining: MeshDeviceJoin.Joining?
     /// The phone and tablet sessions open on this computer (C45, ruling 33), from SubscribeMesh.
     var meshDeviceSessions: [MeshDeviceJoin.Session] = []
     /// The SubscribeMesh entries by member (C44).

@@ -333,7 +333,6 @@ request_classes! {
         // The mesh root, membership and policy (MESH-ROOT C17–C20).
         MeshCreate,
         MeshStatus,
-        MeshSign,
         MeshJoin,
         MeshLeave,
         MeshGrant,
@@ -366,10 +365,10 @@ request_classes! {
         // computer's own repository, sent on by its own daemon.
         MirrorPublish,
         // Device sign-in (C46): invites and an admin's decisions.
-        MeshDeviceInvite,
-        MeshDevicePending,
-        MeshDeviceApprove,
-        MeshDeviceRefuse,
+        MeshInvite,
+        MeshPending,
+        MeshApprove,
+        MeshRefuse,
         // A grant check, answered only on a device's own connection (C45).
         CheckGrant,
         AsDevice,

@@ -8,7 +8,7 @@ Install the PurePoint Mac app. It starts the daemon, which the phone talks to; e
 
 ### Joining the mesh
 
-The iPhone reaches its machines over its mesh device session (`pu-device/2`, C45). There is no separate phone pairing (C47). On a machine in your mesh, open **Devices** and show an invite, or run `pu mesh device invite`. In the iPhone app, open **Devices**, tap **Scan invite** (or copy the invite and tap **Paste invite**) and wait for the machine to approve the join. The phone's device key stays in its Secure Enclave; the mesh's signed policy decides its grants on every machine.
+The iPhone reaches its machines over its mesh device session (`pu-device/2`, C45). There is no separate phone pairing (C47). On a machine in your mesh, open **Devices** and show an invite, or run `pu mesh invite --phone`. In the iPhone app, open **Devices**, tap **Scan invite** (or copy the invite and tap **Paste invite**) and wait for the machine to approve the join. The phone's device key stays in its Secure Enclave; the mesh's signed policy decides its grants on every machine.
 
 Devices then lists the mesh's machines. Opening one starts a device session to it, over its hub or a direct route, and the app shows every machine in the mesh through it: each one authorizes the phone itself. The session is the daemon's own protocol: mutual TLS, then the MACH-013 mux, whose channels each carry one daemon connection (`Services/DeviceMux.swift` and `Services/MeshDeviceSession.swift` in the Mac app's folder, [DAEMON-020](../../docs/architecture/daemon-engine.md)). The app reopens the last machine at launch, closes the session in the background, and opens it again by itself when it drops. When the versions differ it asks you to update PurePoint.
 

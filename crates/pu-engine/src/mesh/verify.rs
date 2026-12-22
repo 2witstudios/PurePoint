@@ -49,7 +49,7 @@ impl Trust {
 
 /// Check a TLS 1.3 handshake signature: P-256 SHA-256 by the certificate's
 /// key, nothing else.
-fn verify_signature(
+pub(super) fn verify_signature(
     message: &[u8],
     cert: &CertificateDer<'_>,
     dss: &DigitallySignedStruct,

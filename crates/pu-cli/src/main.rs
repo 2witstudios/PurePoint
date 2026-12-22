@@ -1840,25 +1840,23 @@ mod tests {
         );
     }
 
-    /// C46: `pu mesh device approve` takes a preset or ops, not both.
+    /// C46, V8: `pu mesh approve` takes a preset or ops, not both.
     #[test]
-    fn given_mesh_device_approve_should_take_a_preset_or_ops() {
-        use commands::mesh::{DeviceAction, MeshAction};
+    fn given_mesh_approve_should_take_a_preset_or_ops() {
+        use commands::mesh::MeshAction;
         let approve = |args: &[&str]| {
-            let mut argv = vec!["pu", "mesh", "device", "approve", "d-x"];
+            let mut argv = vec!["pu", "mesh", "approve", "m-x"];
             argv.extend_from_slice(args);
             Cli::try_parse_from(argv)
         };
         assert!(matches!(
             approve(&[]).unwrap().command,
             Commands::Mesh {
-                action: MeshAction::Device {
-                    action: DeviceAction::Approve {
-                        preset: None,
-                        ops: None,
-                        to: None,
-                        ..
-                    }
+                action: MeshAction::Approve {
+                    preset: None,
+                    ops: None,
+                    to: None,
+                    ..
                 }
             }
         ));
@@ -1866,9 +1864,7 @@ mod tests {
         assert!(matches!(
             cli.command,
             Commands::Mesh {
-                action: MeshAction::Device {
-                    action: DeviceAction::Approve { ref ops, ref to, .. }
-                }
+                action: MeshAction::Approve { ref ops, ref to, .. }
             } if ops.as_deref() == Some(&["status".to_string(), "attach".to_string()][..])
                 && to.as_deref() == Some("m-a")
         ));
@@ -1876,9 +1872,20 @@ mod tests {
         assert!(approve(&["--preset", "admin"]).is_err(), "not a preset");
         assert!(approve(&["--preset", "view", "--ops", "status"]).is_err());
         for verb in ["invite", "pending"] {
-            assert!(Cli::try_parse_from(["pu", "mesh", "device", verb, "--json"]).is_ok());
+            assert!(Cli::try_parse_from(["pu", "mesh", verb, "--json"]).is_ok());
         }
-        assert!(Cli::try_parse_from(["pu", "mesh", "device", "refuse", "d-x"]).is_ok());
+        assert!(Cli::try_parse_from(["pu", "mesh", "refuse", "m-x"]).is_ok());
+    }
+
+    /// V8: a code a terminal or a chat broke over lines still joins.
+    #[test]
+    fn given_mesh_join_should_take_a_code_in_pieces() {
+        use commands::mesh::MeshAction;
+        let cli = Cli::try_parse_from(["pu", "mesh", "join", "pu-abc", "def"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Mesh { action: MeshAction::Join { ref code, .. } } if code.concat() == "pu-abcdef"
+        ));
     }
 
     #[test]

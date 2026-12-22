@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/mesh-device-join/join.json?raw';
-import type { PendingDevice, Response } from '../protocol';
+import type { PendingMember, Response } from '../protocol';
 import type { MeshPreset } from './meshGrants.ts';
 import { meshRosterFrom } from './meshMachines.ts';
 import {
@@ -17,6 +17,7 @@ import {
   deviceJoinText,
   inviteFrom,
   isPendingFrame,
+  joiningFromFrame,
   localTime,
   pendingFromFrame,
   pendingRows,
@@ -30,7 +31,7 @@ const fixture = JSON.parse(fixtureText) as {
   thisMember: string;
   pendingCases: {
     name: string;
-    pending: PendingDevice;
+    pending: PendingMember;
     expect: { memberId: string; name: string; fingerprint: string; via: string | null };
   }[];
   approveCases: { name: string; member: string; preset: string; to: string; expect: unknown }[];
@@ -41,6 +42,7 @@ const fixture = JSON.parse(fixtureText) as {
     sessions: unknown[];
     expect: { session: string; since: number; text: string }[];
   }[];
+  joiningCases: { name: string; frame: unknown; expect: Record<string, unknown> | null }[];
   texts: Record<string, string>;
 };
 
@@ -79,7 +81,7 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
 
   it('given a refusal, should send the member', () => {
     expect(refuseRequest('d-abcdefgh23456712')).toEqual({
-      type: 'mesh_device_refuse',
+      type: 'mesh_refuse',
       member: 'd-abcdefgh23456712',
     });
   });
@@ -133,15 +135,24 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
   });
 
   it('given the invite reply, should read it and nothing else', () => {
-    expect(
-      inviteFrom({ type: 'mesh_device_invite_result', payload: '{"x":1}', expires_at: 7 }),
-    ).toEqual({ payload: '{"x":1}', expiresAt: 7 });
+    expect(inviteFrom({ type: 'mesh_invite_result', payload: '{"x":1}', expires_at: 7 })).toEqual({
+      payload: '{"x":1}',
+      expiresAt: 7,
+    });
     expect(inviteFrom({ type: 'ok' })).toBeNull();
   });
 
   it('given stream frames, should read the joins from a snapshot or a pending frame only', () => {
-    const pending: PendingDevice[] = [
-      { member_id: 'd-a', fingerprint: 'd-a', name: 'A', at: 1, expires_at: 2, via: 'm-x' },
+    const pending: PendingMember[] = [
+      {
+        member_id: 'd-a',
+        kind: 'device',
+        fingerprint: 'd-a',
+        name: 'A',
+        at: 1,
+        expires_at: 2,
+        via: 'm-x',
+      },
     ];
     expect(pendingFromFrame(meshSnapshot({ members: [], pending }))).toEqual(pending);
     expect(pendingFromFrame({ type: 'pending', pending: [] })).toEqual([]);
@@ -162,6 +173,14 @@ describe('mesh device join fixture (C46, rulings 28 and 31)', () => {
     ).toEqual(['d-kzvwo7']);
     expect(isPendingFrame({ type: 'pending', pending })).toBe(true);
     expect(isPendingFrame(meshSnapshot({ members: [], pending }))).toBe(false);
+  });
+
+  it("given this machine's own join, should read it from its frame or a snapshot (V8)", () => {
+    expect(fixture.joiningCases.length).toBeGreaterThan(0);
+    for (const test of fixture.joiningCases) {
+      expect(joiningFromFrame(test.frame), test.name).toEqual(test.expect);
+    }
+    expect(joiningFromFrame({ type: 'pending', pending: [] })).toBeUndefined();
   });
 
   it('given Unix seconds, should say the local time as HH:MM', () => {

@@ -131,7 +131,7 @@ async fn given_a_device_should_neither_get_mesh_join_nor_announce() {
     hold(&a, &request);
     let approved = a
         .engine
-        .handle_request(Request::MeshDeviceApprove {
+        .handle_request(Request::MeshApprove {
             member: member.clone(),
             preset: None,
             ops: Some(vec!["status".into(), "mesh_join".into()]),
@@ -186,22 +186,22 @@ async fn given_a_delivered_approval_should_hold_only_for_the_pinned_root_and_thi
     let elsewhere = MeshComputer::create();
     let (foreign, _) = elsewhere
         .store
-        .approve_device(&request, Vec::new(), now())
+        .approve_member(&request, Vec::new(), now())
         .unwrap();
     refused(&ask(&b, &a, deliver(&member, Some(foreign))).await);
 
     let (other, _) = a
         .store
-        .approve_device(&named(&TestKey::generate(), "tablet"), Vec::new(), now())
+        .approve_member(&named(&TestKey::generate(), "tablet"), Vec::new(), now())
         .unwrap();
     refused(&ask(&b, &a, deliver(&member, Some(other))).await);
 
-    let (mut stale, _) = a.store.approve_device(&request, Vec::new(), now()).unwrap();
+    let (mut stale, _) = a.store.approve_member(&request, Vec::new(), now()).unwrap();
     stale.policy_envelope = b.store.envelope().unwrap().unwrap();
     refused(&ask(&b, &a, deliver(&member, Some(stale))).await);
     assert_eq!(outcome(&b, &member), None, "still open");
 
-    let (bundle, _) = a.store.approve_device(&request, Vec::new(), now()).unwrap();
+    let (bundle, _) = a.store.approve_member(&request, Vec::new(), now()).unwrap();
     ok(&ask(&b, &a, deliver(&member, Some(bundle.clone()))).await);
     assert_eq!(
         outcome(&b, &member),
@@ -227,9 +227,9 @@ async fn given_an_announcement_should_be_kept_on_an_admin_only() {
     };
     ok(&ask(&a, &b, announce()).await);
     assert_ne!(code(&ask(&b, &a, announce()).await), "");
-    let listed = a.engine.handle_request(Request::MeshDevicePending).await;
+    let listed = a.engine.handle_request(Request::MeshPending).await;
     assert!(
-        matches!(&listed, Response::MeshDevicePendingResult { pending }
+        matches!(&listed, Response::MeshPendingResult { pending }
             if pending.len() == 1 && pending[0].via == b.member_id),
         "{listed:?}"
     );
@@ -254,8 +254,13 @@ async fn given_an_invite_should_name_this_computer_and_its_root() {
     let address = listener.bound().await[0];
     a.engine.set_mesh_listener_for_test(listener);
     assert!(!a.engine.mesh_enrolment().invite_live(now()));
-    let reply = a.engine.handle_request(Request::MeshDeviceInvite).await;
-    let Response::MeshDeviceInviteResult {
+    let reply = a
+        .engine
+        .handle_request(Request::MeshInvite {
+            r#for: MemberKind::Device,
+        })
+        .await;
+    let Response::MeshInviteResult {
         payload,
         expires_at,
     } = reply
@@ -272,7 +277,37 @@ async fn given_an_invite_should_name_this_computer_and_its_root() {
         pu_core::mesh::invite::root_sha256(&a.store.pinned_root().unwrap().unwrap())
     );
     assert!(a.engine.mesh_enrolment().invite_live(now()));
-    assert!(a.engine.mesh_enrolment().spend(&invite.token, now()));
+    assert_eq!(
+        a.engine.mesh_enrolment().spend(&invite.token, now()),
+        Ok(MemberKind::Device)
+    );
+
+    // V8: for a machine, a code instead of a QR.
+    let reply = a
+        .engine
+        .handle_request(Request::MeshInvite {
+            r#for: MemberKind::Computer,
+        })
+        .await;
+    let Response::MeshInviteResult {
+        payload,
+        expires_at,
+    } = reply
+    else {
+        panic!("{reply:?}");
+    };
+    let code = pu_core::mesh::join_code::JoinCode::parse(&payload, now()).unwrap();
+    assert_eq!(code.computer, a.member_id);
+    assert_eq!(code.endpoints, vec![address.to_string()]);
+    assert_eq!(code.expires_at, expires_at);
+    assert_eq!(
+        pu_core::mesh::root::hex(&code.root_sha256),
+        invite.root_sha256
+    );
+    assert_eq!(
+        a.engine.mesh_enrolment().spend(&code.token, now()),
+        Ok(MemberKind::Computer)
+    );
 }
 
 /// #578 code review 3: a refused or never-sent delivery takes the approval
@@ -318,7 +353,7 @@ async fn given_an_approval_carrying_a_revocation_should_act_on_it() {
     hold(&b, &request);
     // B never hears of the revocation, only of the approval after it.
     a.store.revoke(&c.member_id, "lost", None, now()).unwrap();
-    let (bundle, _) = a.store.approve_device(&request, Vec::new(), now()).unwrap();
+    let (bundle, _) = a.store.approve_member(&request, Vec::new(), now()).unwrap();
 
     ok(&ask(&b, &a, deliver(&member, Some(bundle))).await);
 
@@ -343,23 +378,23 @@ async fn given_a_join_decided_elsewhere_should_leave_the_pending_list() {
             .join_announced(&member, "phone", now(), now() + 600, &b.member_id)
     );
     let listed = |response: Response| match response {
-        Response::MeshDevicePendingResult { pending } => pending.len(),
+        Response::MeshPendingResult { pending } => pending.len(),
         other => panic!("{other:?}"),
     };
     assert_eq!(
-        listed(a.engine.handle_request(Request::MeshDevicePending).await),
+        listed(a.engine.handle_request(Request::MeshPending).await),
         1
     );
     // Another admin signed it in (the same root, so the same roster).
-    a.store.approve_device(&request, Vec::new(), now()).unwrap();
+    a.store.approve_member(&request, Vec::new(), now()).unwrap();
     a.engine.invalidate_mesh_edge();
     assert_eq!(
-        listed(a.engine.handle_request(Request::MeshDevicePending).await),
+        listed(a.engine.handle_request(Request::MeshPending).await),
         0
     );
     let approved = a
         .engine
-        .handle_request(Request::MeshDeviceApprove {
+        .handle_request(Request::MeshApprove {
             member,
             preset: None,
             ops: None,
@@ -382,7 +417,7 @@ async fn given_two_approvals_of_one_join_should_sign_it_once() {
         let member = member.clone();
         tokio::spawn(async move {
             engine
-                .handle_request(Request::MeshDeviceApprove {
+                .handle_request(Request::MeshApprove {
                     member,
                     preset: None,
                     ops: None,

@@ -2,10 +2,9 @@
 //! C17–C20). Every command talks to this machine's daemon on its admin
 //! surface.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clap::Subcommand;
-use pu_core::mesh::join::{JoinBundle, SignedJoinRequest};
 use pu_core::mesh::policy::Grant;
 use pu_core::mesh::store::MeshSummary;
 use pu_core::protocol::{Request, Response};
@@ -31,20 +30,13 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
-    /// On an admin: sign a join request file (`pu mesh join --request`)
-    Sign {
-        /// The request file from `pu mesh join --request`
-        request: PathBuf,
-    },
-    /// Join a mesh: print a request (`--request`), then join with the
-    /// bundle an admin signed (`--bundle`)
+    /// Join a mesh with a code from `pu mesh invite`, and wait for an admin
+    /// to approve
     Join {
-        /// Print this machine's signed join request
-        #[arg(long, conflicts_with = "bundle", required_unless_present = "bundle")]
-        request: bool,
-        /// Join with the bundle an admin signed
-        #[arg(long)]
-        bundle: Option<PathBuf>,
+        /// The code from `pu mesh invite` on a machine in the mesh. The
+        /// mesh's machines may then use this one
+        #[arg(num_args = 1.., required = true)]
+        code: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -116,10 +108,43 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
-    /// Phones and tablets: invites and an admin's approvals (C46)
-    Device {
-        #[command(subcommand)]
-        action: DeviceAction,
+    /// Let another machine join: print the code to run there. It works once,
+    /// for 15 minutes, and an admin approves the join
+    Invite {
+        /// For a phone or tablet instead: show the QR to scan (5 minutes)
+        #[arg(long)]
+        phone: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The machines, phones and tablets waiting for an admin
+    Pending {
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: let a waiting machine, phone or tablet in
+    Approve {
+        /// The code it shows (`m-abc123`), or its whole member ID
+        member: String,
+        /// What it may do: view, control or manage. Without it a machine gets
+        /// what every machine in the mesh has, and a phone or tablet manage
+        #[arg(long, value_parser = ["view", "control", "manage"], conflicts_with = "ops")]
+        preset: Option<String>,
+        /// Operation names instead of a preset, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        ops: Option<Vec<String>>,
+        /// The machine it may use (a member ID); every machine by default
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// On an admin: turn a waiting machine, phone or tablet away
+    Refuse {
+        /// The code it shows (`m-abc123`), or its whole member ID
+        member: String,
+        #[arg(long)]
+        json: bool,
     },
     /// Become an admin from the paper recovery key (one line on stdin, not
     /// echoed on a terminal)
@@ -238,42 +263,6 @@ pub enum PeerAction {
     },
 }
 
-#[derive(Subcommand)]
-pub enum DeviceAction {
-    /// Show a single-use invite for a phone or tablet to scan (5 minutes)
-    Invite {
-        #[arg(long)]
-        json: bool,
-    },
-    /// The device joins waiting for an admin
-    Pending {
-        #[arg(long)]
-        json: bool,
-    },
-    /// On an admin: add a pending device to the mesh
-    Approve {
-        /// The device's member ID (`d-…`)
-        member: String,
-        /// What it may do: view (the default), control or manage
-        #[arg(long, value_parser = ["view", "control", "manage"], conflicts_with = "ops")]
-        preset: Option<String>,
-        /// Operation names instead of a preset, comma-separated
-        #[arg(long, value_delimiter = ',')]
-        ops: Option<Vec<String>>,
-        /// The machine it may use (a member ID); every machine by default
-        #[arg(long)]
-        to: Option<String>,
-        #[arg(long)]
-        json: bool,
-    },
-    /// On an admin: refuse a pending device
-    Refuse {
-        member: String,
-        #[arg(long)]
-        json: bool,
-    },
-}
-
 /// The daemon's code for a revoke that needs the paper recovery key.
 const RECOVERY_KEY_NEEDED: &str = "RECOVERY_KEY_NEEDED";
 
@@ -342,6 +331,11 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
             match &reply {
                 Response::MeshResult {
+                    mesh: None,
+                    joining: Some(joining),
+                    ..
+                } => println!("{}", joining_line(joining)),
+                Response::MeshResult {
                     mesh: Some(mesh),
                     policy,
                     sessions,
@@ -401,53 +395,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             }
             Ok(())
         }
-        MeshAction::Sign { request } => {
-            let request: SignedJoinRequest =
-                serde_json::from_str(&std::fs::read_to_string(&request)?)?;
-            match send(socket, Request::MeshSign { request }, false).await? {
-                Response::MeshSigned {
-                    bundle,
-                    member_id,
-                    name,
-                } => {
-                    eprintln!("Signed {member_id} ({name})");
-                    println!("{}", serde_json::to_string(&bundle)?);
-                    Ok(())
-                }
-                other => unexpected(other),
-            }
-        }
-        MeshAction::Join {
-            request: _,
-            bundle,
-            json,
-        } => {
-            let Some(path) = bundle else {
-                let request = join_request(socket).await?;
-                println!("{}", serde_json::to_string_pretty(&request)?);
-                return Ok(());
-            };
-            let bundle: JoinBundle = serde_json::from_str(&std::fs::read_to_string(path)?)?;
-            let reply = send(
-                socket,
-                Request::MeshJoin {
-                    bundle: Some(bundle),
-                },
-                json,
-            )
-            .await?;
-            if json {
-                return print_json(&reply);
-            }
-            if let Response::MeshResult {
-                mesh: Some(mesh), ..
-            } = &reply
-            {
-                println!("Joined; this machine now trusts this mesh root:");
-                print_summary(mesh);
-            }
-            Ok(())
-        }
+        MeshAction::Join { code, json } => join_with_code(socket, code.concat(), json).await,
         MeshAction::Leave { forget_root } => {
             send(socket, Request::MeshLeave { forget_root }, false).await?;
             println!("Left the mesh (the machine key is kept)");
@@ -568,7 +516,32 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 _ => print_policy(&reply, json),
             }
         }
-        MeshAction::Device { action } => device(socket, action).await,
+        MeshAction::Invite { phone, json } => invite(socket, phone, json).await,
+        MeshAction::Pending { json } => {
+            let reply = send(socket, Request::MeshPending, json).await?;
+            print_pending(&reply, json)
+        }
+        MeshAction::Approve {
+            member,
+            preset,
+            ops,
+            to,
+            json,
+        } => {
+            let member = waiting_member(socket, member).await?;
+            let request = Request::MeshApprove {
+                member,
+                preset,
+                ops,
+                to,
+            };
+            print_policy(&send(socket, request, json).await?, json)
+        }
+        MeshAction::Refuse { member, json } => {
+            let member = waiting_member(socket, member).await?;
+            let reply = send(socket, Request::MeshRefuse { member }, json).await?;
+            print_pending(&reply, json)
+        }
         MeshAction::Peer { action } => {
             let (request, json) = match action {
                 PeerAction::Add {
@@ -845,13 +818,6 @@ async fn send(socket: &Path, request: Request, json: bool) -> Result<Response, C
     output::check_response(reply, json)
 }
 
-async fn join_request(socket: &Path) -> Result<SignedJoinRequest, CliError> {
-    match send(socket, Request::MeshJoin { bundle: None }, false).await? {
-        Response::MeshJoinRequestResult { request } => Ok(request),
-        other => unexpected(other),
-    }
-}
-
 fn print_summary(mesh: &MeshSummary) {
     println!("Mesh {} ({})", mesh.mesh_id, mesh.name);
     println!("  root fingerprint  {}", mesh.root_fingerprint);
@@ -863,85 +829,151 @@ fn print_summary(mesh: &MeshSummary) {
     println!("  policy version    {}", mesh.policy_version);
 }
 
-/// One held join as `pu mesh device pending` lists it (Rev 2.8.6 ruling
-/// 28): the code the phone shows, its name, when the invite was used and
-/// where, and the ID to approve.
-fn pending_line(device: &pu_core::protocol::PendingDevice) -> String {
-    let used = chrono::DateTime::from_timestamp(device.at, 0)
-        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
-        .unwrap_or_else(|| "--:--".into());
-    format!(
-        "{}  {}  invite used at {used}  via {}  ({})",
-        device.fingerprint, device.name, device.via, device.member_id
-    )
-}
-
-async fn device(socket: &Path, action: DeviceAction) -> Result<(), CliError> {
-    let print_pending = |reply: &Response, json: bool| -> Result<(), CliError> {
-        if json {
-            return print_json(reply);
-        }
-        match reply {
-            Response::MeshDevicePendingResult { pending } if pending.is_empty() => {
-                println!("No device is waiting");
-            }
-            Response::MeshDevicePendingResult { pending } => {
-                for device in pending {
-                    println!("{}", pending_line(device));
-                }
-                println!(
-                    "Compare the code with the one on the phone before approving. If the phone \
-                     says someone else used the invite, refuse."
-                );
-            }
-            other => return unexpected(other.clone()),
-        }
-        Ok(())
+/// `pu mesh join <code>`: the daemon joins; this waits with it, and
+/// stopping it doesn't stop the join.
+async fn join_with_code(socket: &Path, code: String, json: bool) -> Result<(), CliError> {
+    let request = Request::MeshJoin { code };
+    let Response::MeshJoinResult { joining } = send(socket, request, json).await? else {
+        return Err(CliError::Other("unexpected reply to the join".into()));
     };
-    match action {
-        DeviceAction::Invite { json } => {
-            let reply = send(socket, Request::MeshDeviceInvite, json).await?;
+    if !json {
+        println!("Waiting for an admin to approve {}", joining.fingerprint);
+        println!(
+            "  on an admin machine:  pu mesh approve {}",
+            joining.fingerprint
+        );
+        println!("Ctrl-C stops this command, not the join; `pu mesh leave` cancels it.");
+    }
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        // A daemon that restarts meanwhile takes the join up again.
+        let reply = match client::send_request(socket, &Request::MeshStatus).await {
+            Ok(reply @ Response::MeshResult { .. }) => reply,
+            _ => continue,
+        };
+        let Response::MeshResult { mesh, joining, .. } = &reply else {
+            continue;
+        };
+        if let Some(mesh) = mesh {
             if json {
                 return print_json(&reply);
             }
-            let Response::MeshDeviceInviteResult { payload, .. } = reply else {
-                return unexpected(reply);
-            };
-            let (qr, _) = crate::tty::render_qr(&payload)?;
-            println!("{qr}");
-            println!("Scan it in PurePoint on the phone or tablet within 5 minutes.");
-            println!("Then approve it on an admin: pu mesh device approve <d-…>");
-            Ok(())
+            println!("Joined");
+            print_summary(mesh);
+            return Ok(());
         }
-        DeviceAction::Pending { json } => {
-            let reply = send(socket, Request::MeshDevicePending, json).await?;
-            print_pending(&reply, json)
-        }
-        DeviceAction::Approve {
-            member,
-            preset,
-            ops,
-            to,
-            json,
-        } => {
-            let reply = send(
-                socket,
-                Request::MeshDeviceApprove {
-                    member,
-                    preset,
-                    ops,
-                    to,
-                },
-                json,
-            )
-            .await?;
-            print_policy(&reply, json)
-        }
-        DeviceAction::Refuse { member, json } => {
-            let reply = send(socket, Request::MeshDeviceRefuse { member }, json).await?;
-            print_pending(&reply, json)
+        match joining {
+            None => return Err(CliError::Other("the join was cancelled".into())),
+            Some(joining) => {
+                if let (Some(code), Some(message)) = (&joining.reason, &joining.message) {
+                    let ended = Response::error(code, message.clone());
+                    return output::check_response(ended, json).map(|_| ());
+                }
+            }
         }
     }
+}
+
+/// This machine's own join, as `pu mesh status` shows it.
+fn joining_line(joining: &pu_core::protocol::MeshJoining) -> String {
+    match &joining.message {
+        Some(message) => format!("The last join ended: {message}"),
+        None => format!("Waiting for an admin to approve {}", joining.fingerprint),
+    }
+}
+
+async fn invite(socket: &Path, phone: bool, json: bool) -> Result<(), CliError> {
+    use pu_core::mesh::root::MemberKind;
+    let r#for = if phone {
+        MemberKind::Device
+    } else {
+        MemberKind::Computer
+    };
+    let reply = send(socket, Request::MeshInvite { r#for }, json).await?;
+    if json {
+        return print_json(&reply);
+    }
+    let Response::MeshInviteResult { payload, .. } = reply else {
+        return unexpected(reply);
+    };
+    if phone {
+        let (qr, _) = crate::tty::render_qr(&payload)?;
+        println!("{qr}");
+        println!("Scan it in PurePoint on the phone or tablet within 5 minutes.");
+    } else {
+        println!("On the new machine, within 15 minutes:");
+        println!();
+        println!("pu mesh join {payload}");
+        println!();
+        println!("The code works once.");
+    }
+    println!(
+        "Then approve it on an admin: `pu mesh pending`, then `pu mesh approve <code it shows>`"
+    );
+    Ok(())
+}
+
+/// The member ID of the waiting join `named` by its fingerprint or ID;
+/// `named` itself when none matches, for the daemon to refuse.
+async fn waiting_member(socket: &Path, named: String) -> Result<String, CliError> {
+    let pending = match send(socket, Request::MeshPending, false).await? {
+        Response::MeshPendingResult { pending } => pending,
+        other => return unexpected(other),
+    };
+    match_waiting(&pending, named).map_err(CliError::Other)
+}
+
+fn match_waiting(
+    pending: &[pu_core::protocol::PendingMember],
+    named: String,
+) -> Result<String, String> {
+    let mut shown = pending.iter().filter(|p| p.fingerprint == named);
+    match (shown.next(), shown.next()) {
+        (Some(one), None) => Ok(one.member_id.clone()),
+        (Some(_), Some(_)) => Err(format!(
+            "two joins show {named}: name the whole member ID from `pu mesh pending`"
+        )),
+        _ => Ok(named),
+    }
+}
+
+/// One held join as `pu mesh pending` lists it (Rev 2.8.6 ruling 28): the
+/// code it shows, its name, when the invite was used and where, and its ID.
+fn pending_line(member: &pu_core::protocol::PendingMember) -> String {
+    use pu_core::mesh::root::MemberKind;
+    let used = chrono::DateTime::from_timestamp(member.at, 0)
+        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_else(|| "--:--".into());
+    let kind = match member.kind {
+        MemberKind::Computer => "machine",
+        MemberKind::Device => "phone or tablet",
+    };
+    format!(
+        "{}  {}  {kind}  invite used at {used}  via {}  ({})",
+        member.fingerprint, member.name, member.via, member.member_id
+    )
+}
+
+fn print_pending(reply: &Response, json: bool) -> Result<(), CliError> {
+    if json {
+        return print_json(reply);
+    }
+    match reply {
+        Response::MeshPendingResult { pending } if pending.is_empty() => {
+            println!("Nothing is waiting to join");
+        }
+        Response::MeshPendingResult { pending } => {
+            for member in pending {
+                println!("{}", pending_line(member));
+            }
+            println!(
+                "Compare the code with the one it shows before approving. If it says someone \
+                 else used the invite, refuse."
+            );
+        }
+        other => return unexpected(other.clone()),
+    }
+    Ok(())
 }
 
 fn print_policy(reply: &Response, json: bool) -> Result<(), CliError> {
@@ -1065,7 +1097,8 @@ mod tests {
             .and_local_timezone(chrono::Local)
             .unwrap()
             .timestamp();
-        let line = super::pending_line(&pu_core::protocol::PendingDevice {
+        let line = super::pending_line(&pu_core::protocol::PendingMember {
+            kind: pu_core::mesh::root::MemberKind::Device,
             member_id: "d-abcdefghijklmnop".into(),
             fingerprint: pu_core::mesh::join::fingerprint("d-abcdefghijklmnop"),
             name: "phone".into(),
@@ -1074,10 +1107,30 @@ mod tests {
             via: "m-holder".into(),
         });
         assert!(
-            line.starts_with("d-abcdef  phone  invite used at 09:41"),
+            line.starts_with("d-abcdef  phone  phone or tablet  invite used at 09:41"),
             "{line}"
         );
         assert!(line.contains("d-abcdefghijklmnop"), "{line}");
+    }
+
+    #[test]
+    fn given_the_code_a_machine_shows_should_name_its_join() {
+        let waiting = |member_id: &str| pu_core::protocol::PendingMember {
+            member_id: member_id.into(),
+            kind: pu_core::mesh::root::MemberKind::Computer,
+            fingerprint: pu_core::mesh::join::fingerprint(member_id),
+            name: "box".into(),
+            at: 0,
+            expires_at: 0,
+            via: "m-holder".into(),
+        };
+        let one = [waiting("m-abcdefgh"), waiting("m-zzzzzzgh")];
+        let named = |pending: &[_], name: &str| super::match_waiting(pending, name.into());
+        assert_eq!(named(&one, "m-abcdef"), Ok("m-abcdefgh".into()));
+        assert_eq!(named(&one, "m-abcdefgh"), Ok("m-abcdefgh".into()));
+        assert_eq!(named(&one, "m-other"), Ok("m-other".into()));
+        let two = [waiting("m-abcdefgh"), waiting("m-abcdefij")];
+        assert!(named(&two, "m-abcdef").is_err());
     }
 
     /// Ruling 11 (Rev 2.8.2): a preset limited to projects grants its group

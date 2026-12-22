@@ -1,6 +1,6 @@
 // Settings › Devices, C46 device join (Rev 2.8.5 rulings 17, 23 and 28): "Add a phone or tablet…"
-// shows a single-use invite as a QR (`mesh_device_invite`, valid 5 minutes) on any computer in the
-// mesh; "Waiting to join" lists the joins an admin can approve (`mesh_device_pending`), each with
+// shows a single-use invite as a QR (`mesh_invite`, valid 5 minutes) on any computer in the
+// mesh; "Waiting to join" lists the joins an admin can approve (`mesh_pending`), each with
 // the 8 characters the phone shows and when its invite was used. Approve… asks the admin to compare
 // those characters with the phone, with a preset on every computer or one; Refuse… asks first.
 // The words are the shared fixture's (`docs/reference/fixtures/mesh-device-join`).

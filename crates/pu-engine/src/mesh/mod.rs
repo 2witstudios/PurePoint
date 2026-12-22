@@ -14,6 +14,7 @@ pub mod hub;
 pub mod ingress;
 #[cfg(test)]
 mod ingress_tests;
+pub mod join;
 pub mod link;
 pub mod monitor;
 #[cfg(test)]

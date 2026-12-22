@@ -68,10 +68,10 @@ struct MeshDeviceJoinStateTests {
         var sent: [DaemonRequest] = []
         app.meshAdminSendForTesting = { request in
             sent.append(request)
-            return Data(#"{"type":"mesh_device_invite_result","payload":"QR","expires_at":1900000300}"#.utf8)
+            return Data(#"{"type":"mesh_invite_result","payload":"QR","expires_at":1900000300}"#.utf8)
         }
         #expect(await app.meshDeviceInvite() == .invite(.init(payload: "QR", expiresAt: 1_900_000_300)))
-        if case .meshDeviceInvite? = sent.first {} else { Issue.record("sent \(sent)") }
+        if case .meshInvite(for: .device)? = sent.first {} else { Issue.record("sent \(sent)") }
         app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"NOT_IN_MESH","message":"not in a mesh"}"#.utf8) }
         if case .failure = await app.meshDeviceInvite() {} else { Issue.record("expected a failure") }
         app.meshAdminSendForTesting = { _ in nil }
@@ -104,7 +104,7 @@ struct MeshDeviceJoinStateTests {
         }
         #expect(await app.meshApproveDevice("d-abcdefgh23456712", preset: .control, target: "m-studio") == nil)
         #expect(sent.count == 1)
-        guard case .meshDeviceApprove(let member, let preset, let to)? = sent.first else {
+        guard case .meshApprove(let member, let preset, let to)? = sent.first else {
             Issue.record("sent \(sent)")
             return
         }
@@ -131,11 +131,11 @@ struct MeshDeviceJoinStateTests {
         var sent: [DaemonRequest] = []
         app.meshAdminSendForTesting = { request in
             sent.append(request)
-            return Data(#"{"type":"mesh_device_pending_result","pending":[]}"#.utf8)
+            return Data(#"{"type":"mesh_pending_result","pending":[]}"#.utf8)
         }
         #expect(await app.meshRefuseDevice("d-abcdefgh23456712") == nil)
         #expect(app.meshPendingDevices == [Self.ipad])
-        guard case .meshDeviceRefuse(let member)? = sent.first, sent.count == 1 else {
+        guard case .meshRefuse(let member)? = sent.first, sent.count == 1 else {
             Issue.record("sent \(sent)")
             return
         }

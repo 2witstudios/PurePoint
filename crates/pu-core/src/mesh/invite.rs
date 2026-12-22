@@ -242,13 +242,18 @@ impl Invite {
 }
 
 /// `prefix` and 16 lowercase base32 characters (C9, C17).
-fn is_id(id: &str, prefix: &str) -> bool {
+pub(super) fn is_id(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix).is_some_and(|rest| {
         rest.len() == 16
             && rest
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
     })
+}
+
+/// Whether `address` is `host:port` ([`host_of`]).
+pub(super) fn is_host_port(address: &str) -> bool {
+    host_of(address).is_some()
 }
 
 /// The host of `host:port` (`[v6]:port` for IPv6), when the port is a

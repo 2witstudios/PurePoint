@@ -3141,6 +3141,7 @@ fn given_device_sessions_frames_should_have_ruling_33s_wire() {
             pending: vec![],
             device_sessions: vec![],
             project_settings: Default::default(),
+            joining: None,
         }
     );
     for field in ["pending", "device_sessions", "project_settings"] {
@@ -3156,6 +3157,7 @@ fn given_device_sessions_frames_should_have_ruling_33s_wire() {
         pending: vec![],
         device_sessions: vec![row(false)],
         project_settings: Default::default(),
+        joining: None,
     };
     assert_eq!(
         serde_json::to_value(&snapshot).unwrap()["device_sessions"][0]["member_id"],
@@ -3225,4 +3227,46 @@ fn given_machine_stats_response_should_round_trip_with_flat_fields() {
             other => panic!("expected MachineStats, got {other:?}"),
         }
     }
+}
+
+/// V8: what a machine's join is on the wire, and that an invite says what
+/// it is for.
+#[test]
+fn given_a_join_with_a_code_should_have_v8s_wire() {
+    use crate::mesh::root::MemberKind;
+    assert_eq!(
+        serde_json::to_value(Request::MeshInvite {
+            r#for: MemberKind::Computer
+        })
+        .unwrap(),
+        serde_json::json!({"type": "mesh_invite", "for": "computer"})
+    );
+    assert!(
+        serde_json::from_value::<Request>(serde_json::json!({"type": "mesh_invite"})).is_err(),
+        "never a guess"
+    );
+    let joining = MeshJoining {
+        member_id: "m-abcdefghijklmnop".into(),
+        fingerprint: "m-abcdef".into(),
+        via: "m-holder".into(),
+        state: JoiningState::Refused,
+        reason: Some("JOIN_REFUSED".into()),
+        message: Some("an admin refused this machine".into()),
+        expires_at: 7,
+    };
+    let wire = serde_json::json!({
+        "member_id": "m-abcdefghijklmnop", "fingerprint": "m-abcdef", "via": "m-holder",
+        "state": "refused", "reason": "JOIN_REFUSED",
+        "message": "an admin refused this machine", "expires_at": 7});
+    assert_eq!(
+        serde_json::to_value(MeshFrame::Joining {
+            joining: Some(joining.clone())
+        })
+        .unwrap(),
+        serde_json::json!({"type": "joining", "joining": wire})
+    );
+    assert_eq!(
+        serde_json::from_value::<MeshJoining>(wire).unwrap(),
+        joining
+    );
 }

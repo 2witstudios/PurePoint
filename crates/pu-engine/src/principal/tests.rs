@@ -105,10 +105,7 @@ fn admin_samples() -> Vec<Request> {
         // Mesh membership and policy (MESH-ROOT): local admin only.
         json!({"type": "mesh_create", "name": "home"}),
         json!({"type": "mesh_status"}),
-        json!({"type": "mesh_sign", "request": {"request": {
-            "member_id": "m-x", "kind": "computer", "name": "n", "spki_der_b64": "",
-            "nonce": "n", "issued_at": 0}, "sig": ""}}),
-        json!({"type": "mesh_join"}),
+        json!({"type": "mesh_join", "code": "pu-x"}),
         json!({"type": "mesh_leave"}),
         json!({"type": "mesh_grant", "grant": {"from": "m-x", "to": "m-y", "ops": ["status"]}}),
         json!({"type": "mesh_ungrant", "from": "m-x", "to": "m-y"}),
@@ -125,11 +122,11 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_restart", "member": "m-x"}),
         json!({"type": "mesh_update", "member": "m-x"}),
         json!({"type": "mesh_wake", "member": "m-x"}),
-        // Device enrolment (C46): an admin's own invites and approvals.
-        json!({"type": "mesh_device_invite"}),
-        json!({"type": "mesh_device_pending"}),
-        json!({"type": "mesh_device_approve", "member": "d-x"}),
-        json!({"type": "mesh_device_refuse", "member": "d-x"}),
+        // Enrolment (C46, V8): invites and an admin's approvals.
+        json!({"type": "mesh_invite", "for": "computer"}),
+        json!({"type": "mesh_pending"}),
+        json!({"type": "mesh_approve", "member": "d-x"}),
+        json!({"type": "mesh_refuse", "member": "d-x"}),
         json!({"type": "check_grant", "op": "status"}),
         json!({"type": "device_hello", "protocol_version": 24}),
         json!({"type": "device_grants", "subscribe": true}),
