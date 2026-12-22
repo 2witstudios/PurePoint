@@ -387,23 +387,6 @@ describe('WorkspaceRegistryTests', () => {
     expect(registry.hasPendingSave(project)).toBe(false);
   });
 
-  it('givenAgentSpawnedIntoPointGuardOnAnotherMacShouldLandInThisMacsPointGuard', () => {
-    const project = root + '-pg';
-    const registry = makeRegistry(project, []);
-    const pointGuard = registry.ensurePointGuardWorkspace(project);
-    registry.split(pointGuard, 0, 'vertical');
-    const tab = required(focusedSurface(ws(registry, pointGuard))).id;
-
-    const spawned = {
-      ...agent('ag-new'),
-      placement: { workspace: 'ws-point-guard:machine:other:' + project, surface: tab },
-    };
-    registry.reconcile(project, [spawned], []);
-
-    expect(surfaceById(ws(registry, pointGuard), tab)?.content).toEqual(agentContent('ag-new'));
-    expect(registry.workspaceIdForAgent('ag-new')).toBe(pointGuard);
-  });
-
   it('givenOwnSavesShouldNotBeMistakenForAnotherMacs', () => {
     const project = root + '-own';
     const registry = makeRegistry(project, ['ag-a']);
@@ -494,9 +477,9 @@ describe('WorkspaceRegistry store', () => {
     expect(registry.workspaces(root)).toEqual([]);
 
     fail = false;
-    expect(registry.ensurePointGuardWorkspace(root)).toBe('ws-point-guard:' + root);
+    registry.reconcile(root, [agent('ag-a')], []);
     expect(registry.layoutErrorsByProject[root]).toBeUndefined();
-    expect(ids(registry)).toEqual(['ws-ag-a', 'ws-point-guard:' + root]);
+    expect(ids(registry)).toEqual(['ws-ag-a']);
   });
 });
 

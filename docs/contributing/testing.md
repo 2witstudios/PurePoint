@@ -99,7 +99,6 @@ struct TestHarness {
 
 | File | What it tests |
 |---|---|
-| `ChatStateTests.swift` | Point Guard conversation state |
 | `DaemonClientParseTests.swift` | NDJSON response parsing |
 | `TranscriptParserTests.swift` | Agent transcript extraction |
 | `HexEncodingTests.swift` | Hex byte encoding/decoding |

@@ -1,30 +1,11 @@
 import SwiftUI
 
-enum SidebarNavItem: String, CaseIterable, Identifiable {
-    case dashboard
-    case agents
-
-    var id: String { rawValue }
-
-    var title: String {
-        rawValue.capitalized
-    }
-
-    var icon: String {
-        switch self {
-        case .dashboard: "bubble.left.and.bubble.right.fill"
-        case .agents: "cpu"
-        }
-    }
-}
-
 /// What the sidebar can have selected.
 ///
 /// Note there is no `.agent` case. Agents are not addressable from the sidebar — they live
 /// in panes, and panes live in workspaces. Removing the case is what makes it impossible for
 /// a pane to reappear as its own row: there is no representation for such a row.
 enum SidebarSelection: Hashable {
-    case nav(SidebarNavItem)
     case environment(UUID?)  // nil for the local machine
     case workspace(String)
     case worktree(String, projectId: String? = nil)
@@ -89,7 +70,7 @@ class SidebarNode {
     /// Where a row under a project or a computer lives. Nil for project rows.
     private(set) var location: CheckoutLocation?
     /// For a project row: the project rows shown beside it, in order, so Move Up and Move
-    /// Down step past the projects the location filter shows rather than hidden ones.
+    /// Down step past the shown projects rather than any the sidebar leaves out.
     var shownGroupIds: [String] = []
     /// Every row under a project names its computer (MESH-FOUNDATION): the badge. A computer's
     /// own sessions don't.
@@ -210,7 +191,6 @@ extension SidebarNode {
         }
 
         let sessions = (workspacesByContainer[.projectRoot] ?? [])
-            .filter { !$0.isPointGuard }
             .map { workspaceNode($0, under: checkoutKey) }
         for session in sessions { session.namesComputer = true }
         return (sessions, (worktreesByParent[nil] ?? []).map(worktreeNode))

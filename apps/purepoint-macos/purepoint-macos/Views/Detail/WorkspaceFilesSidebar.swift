@@ -7,12 +7,8 @@ import SwiftUI
 /// A file's body expands in place in the same scroll view as its filename.
 struct WorkspaceFilesSidebar: View {
     @Bindable var state: WorkspaceFilesState
-    @Environment(AppState.self) private var appState
-    @State private var showConversations = false
 
-    private var surfaceColor: Color {
-        Color(nsColor: state.mode == .pointGuard ? Theme.chatBackground : Theme.cardBackground)
-    }
+    private let surfaceColor = Color(nsColor: Theme.cardBackground)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,17 +30,8 @@ struct WorkspaceFilesSidebar: View {
                 .zIndex(1)
             #endif
             Divider()
-            if state.mode == .pointGuard {
-                PiPointGuardChatView(
-                    model: appState.pointGuardChat, showSidebar: $showConversations, isFocused: false, compact: true)
-                    .onReceive(NotificationCenter.default.publisher(for: .toggleChatSidebar)) { _ in
-                        showConversations.toggle()
-                    }
-            } else {
-                fileContent
-            }
+            fileContent
         }
-        // Point Guard's composer is raised against the chat surface; on the card color it would vanish.
         .background(surfaceColor)
         .task { await state.observe() }
     }

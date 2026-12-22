@@ -172,7 +172,7 @@ describe('Pane grid', () => {
     const document = decodeWorkspaceDocument(text);
     if (document === null) throw new Error(`.pu/workspaces.json does not decode: ${text}`);
     expect(document.version).toBe(CURRENT_DOCUMENT_VERSION);
-    return workspacesFromText(text, fixture.projectRoot).find((w) => w.id === workspaceId) ?? null;
+    return workspacesFromText(text).find((w) => w.id === workspaceId) ?? null;
   }
 
   async function waitForSavedLeaves(count: number): Promise<Workspace> {

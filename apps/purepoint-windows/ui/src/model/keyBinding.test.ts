@@ -42,7 +42,6 @@ const DEC8_TABLE: Record<HotkeyAction, string> = {
   focusContent: 'Ctrl+Shift+]',
   toggleSidebar: 'Ctrl+Shift+\\',
   toggleWorkspaceSidebar: 'Alt+Shift+\\',
-  navDashboard: 'Alt+Shift+1',
   navAgents: 'Alt+Shift+2',
   splitBelow: 'Alt+Shift+-',
   splitRight: 'Alt+Shift+=',
@@ -64,16 +63,14 @@ const DEC8_TABLE: Record<HotkeyAction, string> = {
   selectTab8: 'Ctrl+Shift+8',
   selectLastTab: 'Ctrl+Shift+9',
   breakTab: 'Alt+Shift+D',
-  toggleChatSidebar: 'Ctrl+Shift+S',
 };
 
 describe('HotkeyAction', () => {
-  it('has the 31 Mac actions in five categories', () => {
-    expect(HOTKEY_ACTIONS).toHaveLength(31);
-    expect(HOTKEY_CATEGORIES).toEqual(['application', 'navigation', 'panes', 'tabs', 'chat']);
+  it('has the 29 Mac actions in four categories', () => {
+    expect(HOTKEY_ACTIONS).toHaveLength(29);
+    expect(HOTKEY_CATEGORIES).toEqual(['application', 'navigation', 'panes', 'tabs']);
     expect(HOTKEY_CATEGORIES.flatMap(actionsFor).sort()).toEqual([...HOTKEY_ACTIONS].sort());
     expect(actionCategory('closeAgent')).toBe('tabs');
-    expect(actionsFor('chat')).toEqual(['toggleChatSidebar']);
   });
 
   it('names the tab actions by position', () => {

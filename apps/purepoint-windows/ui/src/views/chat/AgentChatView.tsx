@@ -57,7 +57,7 @@ import {
   meshPeerMachines,
   steeringActionLabel,
 } from '../../model/conversation.ts';
-import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
+import { base64ToBytes, type ComposerAttachment } from '../../model/composerAttachment.ts';
 import { fileContent } from '../../model/workspace.ts';
 import { CODEX_AFTER_TURN } from '../../model/agentChatComposer.ts';
 import { plural } from '../../model/agentChatFormat.ts';
@@ -141,7 +141,7 @@ export interface AgentChatHost {
   readonly reminders?: ChatReminders;
   readonly allowRetry?: boolean;
   /** Prepare an attached image (tests replace the canvas pipeline). */
-  readonly prepareImage?: (file: File) => Promise<PiComposerAttachment>;
+  readonly prepareImage?: (file: File) => Promise<ComposerAttachment>;
   /** Open an agent's chat as a new tab in this worktree (a forked or reopened session). */
   readonly openAgent?: (agentId: string) => void;
   /** Open a URL in the browser (an MCP server's sign-in page). */
@@ -163,13 +163,6 @@ function joinPath(root: string, path: string): string {
   if (/^([a-z]:[\\/]|[\\/])/i.test(path)) return path;
   const separator = root.includes('\\') && !root.includes('/') ? '\\' : '/';
   return `${root.replace(/[\\/]+$/, '')}${separator}${path}`;
-}
-
-function base64ToBytes(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
 }
 
 /** The pane as the grid mounts it: the agent, its daemon and its place come from the app state. */

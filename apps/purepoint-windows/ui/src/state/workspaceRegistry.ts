@@ -23,7 +23,6 @@ import { isMachineId } from '../model/projectKey';
 import { allLeafIds } from '../model/paneSplit';
 import {
   EMPTY_CONTENT,
-  POINT_GUARD_CONTENT,
   agentContent,
   breakTab,
   browserContent,
@@ -36,7 +35,6 @@ import {
   fileContent,
   focusedAgentId,
   isGhost,
-  isPointGuard,
   leafIdOfSurface,
   liveAgent,
   liveAgents,
@@ -47,12 +45,8 @@ import {
   newTab,
   normalizeWorkspace,
   paneActiveTab,
-  placementRekeyed,
-  pointGuardId,
-  pointGuardWorkspace,
   reconcileWorkspaces,
   removeSurfaces,
-  resetToPointGuard,
   selectLastTab,
   selectTab,
   selectTabAt,
@@ -446,11 +440,11 @@ export class WorkspaceRegistry {
     const live = this.liveByProject.get(projectId);
     const merged = mergeWorkspaceLayouts(
       base,
-      this.decoded(this.workspaces(projectId), projectId),
+      this.decoded(this.workspaces(projectId)),
       workspaces,
       live === undefined
         ? null
-        : this.decoded(reconcileWorkspaces(base, this.withUnconfirmed(live, projectId)), projectId),
+        : this.decoded(reconcileWorkspaces(base, this.withUnconfirmed(live, projectId))),
     );
     if (live !== undefined) {
       const known = new Set(live.map((agent) => agent.id));
@@ -467,7 +461,7 @@ export class WorkspaceRegistry {
     this.setWorkspaces(projectId, merged);
     this.pruneActiveSelection();
     if (live !== undefined) this.publish(projectId, merged, live);
-    if (!structurallyEqual(this.decoded(this.workspaces(projectId), projectId), workspaces)) {
+    if (!structurallyEqual(this.decoded(this.workspaces(projectId)), workspaces)) {
       this.scheduleSave(projectId);
     }
   }
@@ -475,7 +469,7 @@ export class WorkspaceRegistry {
   /** A save of `workspaces` through the project's machine succeeded: it is now the base. */
   layoutWritten(projectId: string, workspaces: Workspace[]): void {
     if (!this.isLoaded(projectId)) return;
-    this.layoutBases.set(projectId, this.decoded(workspaces, projectId));
+    this.layoutBases.set(projectId, this.decoded(workspaces));
   }
 
   /** Whether the last confirmed layout contains the empty tab a remote spawn will target. */
@@ -487,10 +481,10 @@ export class WorkspaceRegistry {
   }
 
   /** `workspaces` as a document read back would give them, so they compare with one. */
-  private decoded(workspaces: readonly Workspace[], projectId: string): Workspace[] {
+  private decoded(workspaces: readonly Workspace[]): Workspace[] {
     const data = this.persistence.documentData(workspaces, null);
     if (data === null) return [...workspaces];
-    return this.persistence.workspaces(data, projectId);
+    return this.persistence.workspaces(data);
   }
 
   /**
@@ -526,7 +520,7 @@ export class WorkspaceRegistry {
     }
     if (read.truncated || this.persistence.isNewerThanSupported(read.data)) return;
     this.localLayoutStamps.set(projectRoot, read.modifiedMs);
-    this.adoptExternalLayout(projectRoot, this.persistence.workspaces(read.data, projectRoot));
+    this.adoptExternalLayout(projectRoot, this.persistence.workspaces(read.data));
   }
 
   /** Names of file tabs in this project's workspaces holding unsaved edits. */
@@ -541,9 +535,9 @@ export class WorkspaceRegistry {
     );
   }
 
-  /** Load a local project's layout on first sight. `true` when it loaded now. */
-  private loadProjectIfNeeded(projectRoot: string): boolean {
-    if (this.isLoaded(projectRoot)) return false;
+  /** Load a local project's layout on first sight. */
+  private loadProjectIfNeeded(projectRoot: string): void {
+    if (this.isLoaded(projectRoot)) return;
     if (isRemoteProjectKey(projectRoot)) throw new RemoteLayoutPending();
     try {
       // Stamped before the read: a write landing in between then shows as a change.
@@ -554,7 +548,6 @@ export class WorkspaceRegistry {
       this.localLayoutStamps.set(projectRoot, stamp);
       this.layoutBases.set(projectRoot, restored);
       this.setLayoutError(projectRoot, null);
-      return true;
     } catch (error) {
       this.setLayoutError(
         projectRoot,
@@ -600,35 +593,6 @@ export class WorkspaceRegistry {
     return id === null ? null : this.workspace(id);
   }
 
-  /**
-   * The project's Point Guard workspace, created when missing. Uses the same registry and
-   * persistence as agent workspaces; the navigation item is this workspace's sidebar entry, so it
-   * does not also appear under the project. Throws when the layout cannot be restored.
-   */
-  ensurePointGuardWorkspace(projectRoot: string): string {
-    const didLoad = this.loadProjectIfNeeded(projectRoot);
-    // Restore/retry must apply the retained manifest. Ordinary visits must not replay a snapshot
-    // that can predate a spawn response already bound to one of these tabs.
-    const live = this.liveByProject.get(projectRoot);
-    if (didLoad && live !== undefined) {
-      this.publish(projectRoot, this.workspaces(projectRoot), live);
-    }
-    const id = pointGuardId(projectRoot);
-    const existing = this.workspaces(projectRoot).find((workspace) => workspace.id === id);
-    if (existing !== undefined) {
-      if (
-        !workspaceSurfaces(existing).some(({ surface }) => surface.content.kind === 'pointGuard')
-      ) {
-        this.mutate(existing.id, (w) => newTab(w, w.focusedLeafId, POINT_GUARD_CONTENT).workspace);
-      }
-      return existing.id;
-    }
-    const workspace = pointGuardWorkspace(projectRoot);
-    this.setWorkspaces(projectRoot, [...this.workspaces(projectRoot), workspace]);
-    this.scheduleSave(projectRoot);
-    return workspace.id;
-  }
-
   // MARK: Reconcile
 
   /**
@@ -640,9 +604,7 @@ export class WorkspaceRegistry {
     rootAgents: readonly AgentModel[],
     worktrees: readonly WorktreeModel[],
   ): void {
-    const live = liveAgents(rootAgents, worktrees).map((agent) =>
-      placementRekeyed(agent, projectRoot),
-    );
+    const live = liveAgents(rootAgents, worktrees);
     this.agentNames.set(
       projectRoot,
       new Map(
@@ -806,7 +768,7 @@ export class WorkspaceRegistry {
   activate(workspaceId: string): void {
     this.activeWorkspaceId = workspaceId;
     const target = this.workspace(workspaceId);
-    if (target === null || isPointGuard(target) || focusedAgentId(target) !== null) return;
+    if (target === null || focusedAgentId(target) !== null) return;
     const leafId = allLeafIds(target.root).find((id) => {
       const pane = target.panes[id];
       const tab = pane === undefined ? null : paneActiveTab(pane);
@@ -948,11 +910,6 @@ export class WorkspaceRegistry {
     const target = list.find((workspace) => workspace.id === workspaceId);
     if (target === undefined || leafIdOfSurface(target, surfaceId) === null) return;
 
-    const known = this.liveByProject.get(projectRoot)?.find((agent) => agent.id === agentId);
-    if (isPointGuard(target) && known !== undefined && known.container.kind !== 'projectRoot') {
-      return;
-    }
-
     const stored = bindingAgent(list, agentId, workspaceId, surfaceId);
     // The spawn response can beat the manifest; the agent is real even if the retained list has
     // not seen it yet, so it must not be pruned as dead.
@@ -984,12 +941,8 @@ export class WorkspaceRegistry {
     const browserTabs = browserTabIds(
       workspaceSurfaces(original).filter(({ surface }) => closing.has(surface.id)),
     );
-    const { workspace: changed, killed } = body(original);
-    let workspace = changed;
+    const { workspace, killed } = body(original);
     for (const surfaceId of surfaceIds) this.dropReservation(projectRoot, workspaceId, surfaceId);
-    if (isPointGuard(workspace) && Object.keys(workspace.panes).length === 0) {
-      workspace = resetToPointGuard(workspace);
-    }
     if (isGhost(workspace) && !this.reservedWorkspaceIds(projectRoot).has(workspaceId)) {
       list.splice(index, 1);
       if (this.activeWorkspaceId === workspaceId) this.activeWorkspaceId = null;
@@ -1176,14 +1129,11 @@ export class WorkspaceRegistry {
     switch (outcome.kind) {
       case 'written':
         this.localLayoutStamps.set(projectRoot, outcome.modifiedMs);
-        this.layoutBases.set(projectRoot, this.decoded(workspaces, projectRoot));
+        this.layoutBases.set(projectRoot, this.decoded(workspaces));
         return;
       case 'conflict': {
         this.localLayoutStamps.set(projectRoot, outcome.modifiedMs);
-        this.adoptExternalLayout(
-          projectRoot,
-          this.persistence.workspaces(outcome.document, projectRoot),
-        );
+        this.adoptExternalLayout(projectRoot, this.persistence.workspaces(outcome.document));
         // Write the merge now rather than after the debounce: the caller may be a spawn that
         // needs its tab on disk, or quit.
         if (!retryAfterConflict || !this.pendingSaves.delete(projectRoot)) return;
@@ -1253,7 +1203,7 @@ export interface PendingWorkspaceResolution {
   readonly selectedId: string | null;
   /** The pending ID after this call: cleared once it resolves or can no longer resolve. */
   readonly pendingId: string | null;
-  /** The project to make active, when the resolved workspace is not Point Guard. */
+  /** The project to make active, when the workspace resolved. */
   readonly activeProjectRoot: string | null;
 }
 
@@ -1271,9 +1221,7 @@ export function resolvePendingWorkspaceSelection(
   if (pendingId === null) return { selectedId: null, pendingId: null, activeProjectRoot: null };
   const root = registry.projectRoot(pendingId);
   if (root !== null) {
-    const workspace = registry.workspace(pendingId);
-    const pointGuard = workspace !== null && isPointGuard(workspace);
-    return { selectedId: pendingId, pendingId: null, activeProjectRoot: pointGuard ? null : root };
+    return { selectedId: pendingId, pendingId: null, activeProjectRoot: root };
   }
   const allReconciled =
     !pending.awaitingLocalProjects &&

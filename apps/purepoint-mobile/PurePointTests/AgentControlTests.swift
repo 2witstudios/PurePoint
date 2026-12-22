@@ -328,7 +328,7 @@ extension AgentControlTests {
 }
 
 extension AgentControlTests {
-    func testGivenMissingScopedAgentShouldShowIdentityFallbackWithoutPointGuardStatus() {
+    func testGivenMissingScopedAgentShouldShowIdentityFallback() {
         let context = AgentDestinationContext.resolve(scope: AgentScope(host: "bridge", machine: "remote", agent: "worker"), machines: [], connected: true)
         XCTAssertEqual(context.agentName, "worker")
         XCTAssertEqual(context.machineName, "remote")

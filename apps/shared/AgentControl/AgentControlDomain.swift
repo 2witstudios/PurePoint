@@ -5,9 +5,6 @@ import Foundation
 nonisolated enum DeviceFeature {
     /// The agent list and their terminals (`permissions`, `agents`, `terminal.*`, `agent.*`).
     static let terminals = "terminals"
-    /// The computer's Point Guard chat (`sync`, `send`, `stop`, `sessions`, `history`, `new`,
-    /// `resume`, `answer`, `point_guard_*`) and its snapshot and editor events.
-    static let pointGuard = "point_guard"
     /// Chat agents' conversations (`conversation_*`).
     static let conversations = "conversations"
     /// Workspace management (`workspace.*`).
@@ -20,7 +17,7 @@ nonisolated enum DeviceFeature {
     static let policy = "policy"
     /// `mesh.presence`, where the hub hears each computer (C47's routes).
     static let presence = "presence"
-    static let all: Set<String> = [terminals, pointGuard, conversations, workspaces, browser, push, policy, presence]
+    static let all: Set<String> = [terminals, conversations, workspaces, browser, push, policy, presence]
 }
 
 nonisolated enum AgentTerminalPermission: String, Decodable, Sendable {

@@ -243,7 +243,6 @@ with tempfile.TemporaryDirectory(prefix="virtual-transcript-proof-") as folder:
     sources = [
         markdown / "ChatMarkdown.swift",
         markdown / "ChatMarkdownView.swift",
-        markdown / "ChatBubble.swift",
         source / "Models/Conversation.swift",
         *[f for f in sorted(agent_chat.glob("*.swift")) if not f.name.endswith("Tests.swift")],
         main_file,

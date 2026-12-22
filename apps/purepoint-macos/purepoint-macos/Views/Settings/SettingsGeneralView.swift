@@ -38,7 +38,7 @@ struct SettingsGeneralView: View {
 
                 Divider()
 
-                Toggle("Use point guard names", isOn: $settings.usePointGuardNames)
+                Toggle("Name agents automatically", isOn: $settings.usePointGuardNames)
                     .padding(.vertical, 8)
 
                 Text("Turn off to name each agent or terminal before launching it.")
@@ -123,7 +123,7 @@ struct SettingsGeneralView: View {
             .groupBoxStyle(SettingsGroupBoxStyle())
 
             Text(
-                "Use the arrows to change the order in ⌘N. The first entry is selected by default. Custom commands enabled in the Agents Hub appear here too."
+                "Use the arrows to change the order in ⌘N. The first entry is selected by default. Custom commands from Settings › Agents appear here too."
             )
             .font(.caption)
             .foregroundStyle(.secondary)

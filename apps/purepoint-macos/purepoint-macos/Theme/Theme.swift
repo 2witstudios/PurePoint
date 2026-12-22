@@ -18,15 +18,7 @@ nonisolated enum Theme {
     /// (`systemBackground`) is pure black and reads as a bar between the sidebars.
     static let statusBarBand = darkOnly((0.08, 0.08, 0.09), light: .windowBackgroundColor)
 
-    // MARK: - Point Guard Chat
-    /// In dark mode the chat sits on the terminal's color so its active tab reads as attached,
-    /// with the history rail a step darker like the tab strip. Light mode keeps system surfaces.
-    static let chatBackground = darkOnly((0.11, 0.11, 0.12), light: .windowBackgroundColor)
-    static let chatRailBackground = darkOnly((0.08, 0.08, 0.09), light: .controlBackgroundColor)
-    static let composerBackground = darkOnly((0.137, 0.137, 0.153), light: NSColor.black.withAlphaComponent(0.045))
-    static let composerShadow = darkOnly((0, 0, 0), alpha: 0.3, light: .clear)
-    static let userBubbleBackground = darkOnly((0.149, 0.149, 0.165), light: NSColor.black.withAlphaComponent(0.055))
-    /// The court's ball orange; deeper in light mode so lit play labels keep 4.5:1 on white.
+    /// PurePoint's orange; deeper in light mode so small marks keep 4.5:1 on white.
     static let pointGuardAccent = adaptive(dark: (1.0, 0.478, 0.102, 1.0), light: (0.74, 0.31, 0.0, 1.0))
 
     // MARK: - App Sidebar
@@ -45,11 +37,11 @@ nonisolated enum Theme {
     // Keep small trailing status words at 4.5:1 even over the light selected row.
     static let sidebarAccentText = adaptive(dark: (1.0, 0.478, 0.102, 1), light: (0.620, 0.251, 0, 1))
     static let sidebarErrorText = adaptive(dark: (0.941, 0.514, 0.482, 1), light: (0.667, 0.188, 0.157, 1))
-    // A Point Guard orange wash for selected destinations and a quieter amber for project folders.
+    // An orange wash for selected destinations and a quieter amber for project folders.
     static let sidebarDestinationSelection = adaptive(dark: (1.0, 0.478, 0.102, 0.18), light: (0.74, 0.31, 0, 0.14))
     static let sidebarProjectIcon = adaptive(dark: (0.839, 0.541, 0.278, 1), light: (0.565, 0.325, 0.176, 1))
     // Each computer's color, by `CheckoutLocation.hue` (`computerColor(_:)`): its icon on its row and
-    // on the rows running on it. Never orange or red, which mean Point Guard and errors.
+    // on the rows running on it. Never orange or red, which mean PurePoint and errors.
     static let computerBlue = adaptive(dark: (0.353, 0.612, 0.941, 1), light: (0.184, 0.435, 0.769, 1))
     static let computerTeal = adaptive(dark: (0.310, 0.761, 0.682, 1), light: (0.137, 0.537, 0.478, 1))
     static let computerPurple = adaptive(dark: (0.714, 0.494, 0.922, 1), light: (0.522, 0.278, 0.761, 1))

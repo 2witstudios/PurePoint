@@ -1,7 +1,7 @@
 // Front end of the in-place updater (WIN-10.3, REQ-WINAPP-076): `src-tauri/src/updater.rs`, the
 // port of Services/CheckForUpdatesViewModel.swift (Sparkle → tauri-plugin-updater). The backend
 // checks the signed `latest-windows.json` feed, downloads and verifies the update, and installs
-// it after stopping Point Guard and the daemon; it reports every change as `updater-state`.
+// it after stopping the daemon; it reports every change as `updater-state`.
 // The texts are Sparkle's standard update driver's, which the Mac shows.
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -43,7 +43,7 @@ export function updaterDownload(): Promise<UpdaterState> {
   return invoke<UpdaterState>('updater_download');
 }
 
-/** Stop Point Guard and the daemon, run the installer and quit (Install and Relaunch). */
+/** Stop the daemon, run the installer and quit (Install and Relaunch). */
 export function updaterInstall(): Promise<UpdaterState> {
   return invoke<UpdaterState>('updater_install');
 }

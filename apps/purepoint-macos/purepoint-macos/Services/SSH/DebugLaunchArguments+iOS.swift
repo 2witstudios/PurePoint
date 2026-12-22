@@ -13,13 +13,11 @@ import Observation
 /// - `-PUDebugTrustHostKey YES` confirms a first-use host key as if the user tapped Trust.
 /// - `-PUDebugSelectAgent <agent id>` selects the workspace holding that agent, as if the
 ///   user clicked its sidebar row.
-/// - `-PUDebugPointGuardSetup YES` opens Point Guard setup from the pane controls.
 /// - `-PUDebugOpen <route>` opens a screen through the navigation the UI uses (`DebugOpenRoute`).
 struct DebugLaunchArguments {
     var addMachine: (sshHost: String, name: String?)?
     var trustHostKey = false
     var selectAgent: String?
-    var pointGuardSetup = false
     var open: DebugOpenRoute?
 
     static let current = DebugLaunchArguments(defaults: .standard)
@@ -39,7 +37,6 @@ struct DebugLaunchArguments {
         if let value = defaults.string(forKey: "PUDebugSelectAgent"), !value.isEmpty {
             selectAgent = value
         }
-        pointGuardSetup = defaults.bool(forKey: "PUDebugPointGuardSetup")
         if let value = defaults.string(forKey: "PUDebugOpen"), !value.isEmpty {
             open = DebugOpenRoute(value)
             if open == nil { print("[Debug] -PUDebugOpen: unknown route \(value)") }
@@ -113,8 +110,7 @@ struct DebugLaunchArguments {
 ///
 /// | Route | Opens |
 /// |---|---|
-/// | `dashboard`, `agents` | the sidebar nav row |
-/// | `settings[/<section>]` | Settings, at `general`, `pointGuard`, `agents`, `hotkeys` or `display` |
+/// | `settings[/<section>]` | Settings, at a `SettingsSection` by its raw value (`agents`, `hotkeys`, …) |
 /// | `project/<name>` | the project's detail (first project with that name) |
 ///
 /// No route selects a workspace: that attaches its terminals, which claims their size for
@@ -123,7 +119,6 @@ struct DebugLaunchArguments {
 /// | `add-machine` | the Add Machine sheet |
 /// | `open-project` | the Open Project remote folder picker |
 enum DebugOpenRoute: Equatable, CustomStringConvertible {
-    case nav(SidebarNavItem)
     case settings(SettingsSection?)
     case project(String)
     case worktree(project: String, branch: String)
@@ -138,8 +133,6 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
     init?(_ value: String) {
         let parts = value.split(separator: "/", maxSplits: 2).map(String.init)
         switch (parts.first, parts.count) {
-        case ("dashboard", 1): self = .nav(.dashboard)
-        case ("agents", 1): self = .nav(.agents)
         case ("settings", 1): self = .settings(nil)
         case ("settings", 2):
             guard let section = SettingsSection(rawValue: parts[1]) else { return nil }
@@ -167,8 +160,6 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
             appState.remoteProjects.first { $0.projectName == name }
         }
         switch self {
-        case .nav(let item):
-            return .select(.nav(item))
         case .settings:
             return .run { appState.showSettings = true }
         case .project(let name):

@@ -7,7 +7,10 @@ enum LaunchLog {
 }
 @main struct PurePointApp: App {
     @UIApplicationDelegateAdaptor(PhonePushAppDelegate.self) private var pushDelegate
-    init() { LaunchLog.logger.notice("SwiftUI App initialized") }
+    init() {
+        LaunchLog.logger.notice("SwiftUI App initialized")
+        PointGuardCleanup.run()
+    }
     var body: some Scene {
         WindowGroup {
             root.tint(Theme.accentText).preferredColorScheme(.dark)
@@ -24,10 +27,10 @@ enum LaunchLog {
             ManagedChatAcceptanceFixture(
                 mode: mode, width: environment["PUREPOINT_MANAGED_CHAT_WIDTH"] == "320" ? 320 : nil, session: session)
         } else {
-            ChatView()
+            PhoneRootView()
         }
         #else
-        ChatView()
+        PhoneRootView()
         #endif
     }
 }

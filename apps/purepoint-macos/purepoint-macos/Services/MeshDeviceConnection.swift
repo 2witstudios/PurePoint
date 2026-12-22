@@ -4,8 +4,7 @@ import Foundation
 // One `pu-device/1` session at a time from an iPhone or iPad to a computer in its mesh (C45;
 // MESH-PHONE): opening it over the membership's routes, its state for the screens, the
 // newer-policy notice, and closing it when the app goes to the background or the membership goes.
-// What runs over the session is the owner's: the agent model on both, and the iPhone's Point Guard
-// chat, each part only where the computer's hello names it. Both compile this.
+// What runs over the session is the owner's agent model, where the computer's hello names it. Both compile this.
 
 @MainActor final class MeshDeviceConnection: ObservableObject {
     enum Status: Equatable {

@@ -119,13 +119,6 @@ nonisolated enum MeshMachines {
         }
         return byMember
     }
-
-    /// The machines a phone's "Home on <machine>" grants are kept for: every SSH machine, merged
-    /// into a mesh computer or not, so a grant on a merged one can still be turned off. A mesh
-    /// computer's home is C42's `machine_home`, not a Point Guard grant.
-    static func homeGrantMachines(_ machines: [Machine]) -> [Machine] {
-        machines.filter { !$0.isMesh }
-    }
 }
 
 /// This computer's mesh as `mesh_status` reports it: who it is and the signed roster.

@@ -8,7 +8,7 @@
 // Windows: the Mac's Command-only paste check is Ctrl-only (`isCtrlOnly`); Caps Lock is not a
 // modifier on a KeyboardEvent, so only Shift, Alt and the Win key disqualify it.
 import type { Request, Response } from '../protocol';
-import { bytesToBase64 } from '../model/piChatDomain';
+import { bytesToBase64 } from '../model/composerAttachment.ts';
 import { shellEscape } from '../model/shellEscape';
 import { daemonRequest } from './daemon';
 

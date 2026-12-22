@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response, SwarmDefInfo, TemplateInfo, AgentDefInfo } from '../../protocol';
 import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
+import type { AgentsHubTab } from '../../model/agentsHubModels.ts';
 import { AgentsHubView } from './AgentsHubView.tsx';
 
 const sent: Request[] = [];
@@ -95,12 +96,12 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }));
 
-function renderHub() {
+function renderHub(tab: AgentsHubTab) {
   const app = makeTestApp();
   app.openProject('C:\\repos\\demo');
   render(
     <AppStateContext.Provider value={app}>
-      <AgentsHubView />
+      <AgentsHubView tab={tab} />
     </AppStateContext.Provider>,
   );
   return app;
@@ -123,10 +124,9 @@ describe('AgentsHubView', () => {
     const app = makeTestApp();
     render(
       <AppStateContext.Provider value={app}>
-        <AgentsHubView />
+        <AgentsHubView tab="prompts" />
       </AppStateContext.Provider>,
     );
-    fireEvent.click(screen.getByRole('tab', { name: 'Prompts' }));
     fireEvent.click(await screen.findByRole('button', { name: 'New prompt' }));
     act(() => {
       app.openProject('C:\\repos\\demo');
@@ -149,8 +149,7 @@ describe('AgentsHubView', () => {
   });
 
   it('creates a project prompt and spawns from it', async () => {
-    renderHub();
-    fireEvent.click(screen.getByRole('tab', { name: 'Prompts' }));
+    renderHub('prompts');
     fireEvent.click(await screen.findByRole('button', { name: 'New prompt' }));
     const dialog = within(sheet());
     fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'greet' } });
@@ -185,8 +184,7 @@ describe('AgentsHubView', () => {
   });
 
   it('hides the prompt source for a terminal agent and sends its command', async () => {
-    renderHub();
-    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }));
+    renderHub('agents');
     fireEvent.click(await screen.findByRole('button', { name: 'New agent' }));
     const dialog = within(sheet());
     fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'term' } });
@@ -209,8 +207,7 @@ describe('AgentsHubView', () => {
   });
 
   it('needs a roster to create a swarm, then runs it', async () => {
-    renderHub();
-    fireEvent.click(screen.getByRole('tab', { name: 'Swarms' }));
+    renderHub('swarms');
     fireEvent.click(await screen.findByRole('button', { name: 'New swarm' }));
     const dialog = within(sheet());
     fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'pair' } });
@@ -234,8 +231,7 @@ describe('AgentsHubView', () => {
   });
 
   it('shows a daemon error in the banner until dismissed', async () => {
-    renderHub();
-    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }));
+    renderHub('agents');
     fireEvent.click(await screen.findByRole('button', { name: 'New agent' }));
     templates = [];
     const dialog = within(sheet());

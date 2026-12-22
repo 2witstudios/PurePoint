@@ -22,6 +22,8 @@ extension View {
 
 // MARK: - AgentsHubView
 
+/// Settings › Agents: how agents launch and are tracked (General), then a tab each for skills,
+/// prompts, custom agents, swarms and triggers.
 struct AgentsHubView: View {
     @Environment(AppState.self) private var appState
 
@@ -33,11 +35,7 @@ struct AgentsHubView: View {
         appState.triggersState
     }
 
-    #if os(macOS)
-    @State private var activeTab: AgentsHubTab = .skills
-    #else
-    @State private var activeTab: AgentsHubTab = .agents
-    #endif
+    @State private var activeTab: AgentsHubTab = .general
     @State private var promptDraft = ""
     @State private var promptScope: PromptScopeChoice = .project
     @State private var promptAgent = ""
@@ -57,8 +55,6 @@ struct AgentsHubView: View {
             LibraryMachineBar()
             Divider()
             #endif
-            header
-            Divider()
             tabBar
             Divider()
             content
@@ -110,31 +106,6 @@ struct AgentsHubView: View {
         }
     }
 
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "cpu")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Agents")
-                    .font(.system(size: 15, weight: .semibold))
-
-                Text("Reusable prompts, command-dialog agents, and multi-worktree swarms.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            MockBadge(text: "Hub", tint: .blue)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-    }
-
     // MARK: - Tab Bar
 
     private var tabBar: some View {
@@ -153,7 +124,13 @@ struct AgentsHubView: View {
 
     @ViewBuilder
     private var content: some View {
-        if hubState.isLoading {
+        if activeTab == .general {
+            ScrollView {
+                SettingsAgentsView()
+                    .padding(24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else if hubState.isLoading {
             VStack {
                 Spacer()
                 ProgressView("Loading...")
@@ -169,6 +146,8 @@ struct AgentsHubView: View {
                 }
 
                 switch activeTab {
+                case .general:
+                    EmptyView()
                 case .skills:
                     #if os(macOS)
                     SkillsTabView(state: appState.skillsState, projectRoots: projectRoots)
@@ -709,6 +688,8 @@ struct AgentsHubView: View {
 // MARK: - Tab Enum
 
 enum AgentsHubTab: String, CaseIterable, Identifiable {
+    /// Status tracking, opening as chat, and launch commands.
+    case general
     /// The skills every agent gets (the Mac's; the iPad's library has no skills yet).
     case skills
     case prompts
@@ -718,9 +699,9 @@ enum AgentsHubTab: String, CaseIterable, Identifiable {
 
     static var allCases: [AgentsHubTab] {
         #if os(macOS)
-        [.skills, .prompts, .agents, .swarms, .triggers]
+        [.general, .skills, .prompts, .agents, .swarms, .triggers]
         #else
-        [.prompts, .agents, .swarms, .triggers]
+        [.general, .prompts, .agents, .swarms, .triggers]
         #endif
     }
 

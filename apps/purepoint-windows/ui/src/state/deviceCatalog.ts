@@ -16,7 +16,7 @@ export const ROUTE_SYMBOLS: Record<DeviceRoute, SfSymbolName> = {
   ssh: 'terminal',
 };
 
-/** What a computer is: this PC hosts Point Guard; SSH computers run agents. */
+/** What a computer is: this PC, or a computer added over SSH. */
 export type DeviceKind = 'thisComputer' | 'sshComputer';
 
 /** One computer in Settings › Devices. */

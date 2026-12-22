@@ -2,18 +2,15 @@
 //
 // Routes the sidebar selection to its screen. The screens are later leaves; until each lands its
 // slot renders a placeholder naming the view that will fill it (the leaf is in the parity matrix).
-// WIN-8.2 fills the project, worktree and workspace files screens; WIN-8.13 the Point Guard one.
+// WIN-8.2 fills the project, worktree and workspace files screens.
 import { useStore } from 'zustand';
-import { isPointGuard } from '../../model/workspace.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import type { ProjectState } from '../../state/projectState.ts';
 import { useAppState } from '../shell/appContext.ts';
 import { useTitlebarClearance } from '../shell/TitlebarClearance.tsx';
-import { AgentsHubView } from '../agents/AgentsHubView.tsx';
 import { PaneGridView } from '../panegrid/PaneGridView.tsx';
 import { ShowsWorkspaceSidebarToggleContext } from '../panegrid/PaneTabBar.tsx';
 import { ScreenPlaceholder } from './placeholders.tsx';
-import { PointGuardView } from '../chat/PointGuardView.tsx';
 import { ProjectDetailView } from './ProjectDetailView.tsx';
 import { WorkspaceFilesLayout } from './WorkspaceFilesLayout.tsx';
 import { WorktreeDetailView } from './WorktreeDetailView.tsx';
@@ -59,7 +56,6 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
       if (workspace === null) {
         return <ScreenPlaceholder icon="rectangle.split.2x2" title="Workspace not found" />;
       }
-      if (isPointGuard(workspace)) return <PointGuardView />;
       const rootPath = app.fileRoot(selection.id);
       const paneGrid = (
         <PaneGridView key={selection.id} workspaceId={selection.id} registry={registry} />
@@ -78,14 +74,6 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
         </WorkspaceFilesLayout>
       );
     }
-    case 'nav':
-      switch (selection.item) {
-        case 'dashboard':
-          return <PointGuardView />;
-        case 'agents':
-          return <AgentsHubView />;
-      }
-      break;
     case 'worktree': {
       const project = app.projectStateForWorktree(selection.id, selection.projectId);
       return project === null ? (
@@ -137,7 +125,7 @@ export function DetailView({ selection }: DetailViewProps) {
   const clearance = useTitlebarClearance();
   return (
     // The title bar is a band across the whole window on Windows, so every screen starts below
-    // it (the Mac's dashboard and workspaces draw their tab strip in the band instead).
+    // it (the Mac's workspaces draw their tab strip in the band instead).
     <div className="detail-view" style={{ paddingTop: clearance.height }}>
       {selection === null ? (
         <ScreenPlaceholder icon="sidebar.left" title="Select an item" />

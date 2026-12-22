@@ -13,8 +13,7 @@ pub mod files;
 pub mod git;
 pub mod installer;
 pub mod navigation;
-pub mod pointguard;
-pub mod secrets;
+mod point_guard_cleanup;
 pub mod subscriptions;
 pub mod taskbar;
 pub mod updater;
@@ -40,9 +39,9 @@ pub fn protocol_version() -> u32 {
 
 /// The main window's page started loading (a reload, or the renderer restarted after a crash):
 /// nothing on the old page reads its channels or will close what it opened, so the backend
-/// drops it all before the new page starts its own. Terminal and browser sessions and chat
-/// sockets close, watchers stop (and release tokens are forgotten), and subscriptions stop. Also
-/// runs on the first load, when everything is still empty.
+/// drops it all before the new page starts its own. Terminal and browser sessions close, watchers
+/// stop (and release tokens are forgotten), and subscriptions stop. Also runs on the first load,
+/// when everything is still empty.
 /// Build the main window from its `tauri.conf.json` declaration, with the WebDriver switches
 /// a debug build under tauri-driver needs ([`automation::browser_args`]).
 fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
@@ -73,9 +72,6 @@ fn reset_for_page_load<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
     if let Some(browser) = app.try_state::<browser::BrowserState>() {
         browser.clear();
-    }
-    if let Some(sockets) = app.try_state::<pointguard::chat::ChatSockets>() {
-        sockets.clear();
     }
     if let Some(watchers) = app.try_state::<watchers::commands::WatcherState>() {
         watchers.reset();
@@ -110,8 +106,6 @@ pub fn run() {
         .manage(browser::BrowserState::default())
         // Each machine's daemon client over the ssh relay (WIN-8.14).
         .manage(daemon::machine::MachineClients::default())
-        .manage(pointguard::chat::ChatSockets::default())
-        .manage(secrets::chat::ChatSecrets::default())
         .invoke_handler(tauri::generate_handler![
             files::index::file_index,
             files::open::open_in_default_app,
@@ -141,6 +135,7 @@ pub fn run() {
             daemon::stream::daemon_stream_request,
             daemon::daemon_health,
             daemon::daemon_status,
+            daemon::home_folder,
             daemon::machine::machines_load,
             daemon::machine::machines_add,
             daemon::machine::machines_set_trusted,
@@ -187,36 +182,14 @@ pub fn run() {
             watchers::commands::watchers_discard,
             chrome::chrome_set_layout,
             taskbar::taskbar_set_badge,
-            pointguard::pointguard_status,
-            pointguard::pointguard_start,
-            pointguard::pointguard_stop,
-            pointguard::pointguard_restart,
-            pointguard::pointguard_request,
-            pointguard::pointguard_chat_connection,
-            pointguard::pointguard_validate_folder,
-            pointguard::pointguard_home,
-            pointguard::chat::pointguard_chat_open,
-            pointguard::chat::pointguard_chat_send,
-            pointguard::chat::pointguard_chat_close,
-            pointguard::recovery::pointguard_recovery_load,
-            pointguard::recovery::pointguard_recovery_save,
-            secrets::chat::pointguard_chat_secret_has,
         ])
         .on_window_event(|window, event| {
             if window.label() == MAIN_WINDOW
-                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && let tauri::WindowEvent::CloseRequested { .. } = event
             {
                 use tauri::Manager;
                 let dir = window.app_handle().path().app_data_dir().ok();
                 window_state::persist(window, dir.as_deref());
-                // Quit waits for the owned Point Guard runtime (WIN-9.3).
-                if let Some(pointguard) = window
-                    .app_handle()
-                    .try_state::<pointguard::PointGuardState>()
-                    && pointguard.intercept_close(window.app_handle())
-                {
-                    api.prevent_close();
-                }
             }
         })
         .setup(|app| {
@@ -238,10 +211,8 @@ pub fn run() {
                 app.manage(subscriptions::Subscriptions::for_app(app.handle().clone()));
                 app.manage(watchers::commands::WatcherState::new(app.handle().clone()));
                 installer::start(app.handle(), startup_done);
-                let pointguard = pointguard::PointGuardState::for_app(app.handle());
-                pointguard.start_at_launch();
-                app.manage(pointguard);
                 updater::manage(app.handle());
+                point_guard_cleanup::start(app.handle());
             }
             #[cfg(windows)]
             {
@@ -259,16 +230,8 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("error while building PurePoint")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                use tauri::Manager;
-                if let Some(pointguard) = app.try_state::<pointguard::PointGuardState>() {
-                    pointguard.stop_for_termination();
-                }
-            }
-        });
+        .run(tauri::generate_context!())
+        .expect("error while running PurePoint");
 }
 
 #[cfg(test)]

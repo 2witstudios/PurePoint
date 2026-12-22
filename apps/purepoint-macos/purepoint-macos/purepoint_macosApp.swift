@@ -4,7 +4,7 @@ import SwiftUI
 
 @main
 struct purepoint_macosApp: App {
-    @NSApplicationDelegateAdaptor(PointGuardApplicationDelegate.self) private var applicationDelegate
+    @NSApplicationDelegateAdaptor(PurePointApplicationDelegate.self) private var applicationDelegate
     @State private var appState = AppState()
     @State private var settingsState = SettingsState()
     @State private var viewCache = TerminalViewCache()
@@ -99,13 +99,9 @@ struct purepoint_macosApp: App {
                     hotkeyMonitor.keyBindingState = keyBindingState
                     hotkeyMonitor.start()
                     AppState.removeChannelDefaults()
+                    PointGuardCleanup.run()
                     openProjectFromArguments()
                     appState.loadMachines()
-                    appState.pointGuardService.launchRestored = { [weak appState] in
-                        await appState?.untilLastSessionShown()
-                    }
-                    appState.pointGuardService.start(chat: appState.pointGuardChat)
-                    applicationDelegate.pointGuardService = appState.pointGuardService
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     #if DEBUG

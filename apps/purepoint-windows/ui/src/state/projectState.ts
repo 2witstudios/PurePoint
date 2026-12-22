@@ -549,11 +549,11 @@ export class ProjectState {
     let attempt = 0;
     while (!isCancelled()) {
       try {
-        const layout = await loadRemoteLayout(host, projectRoot, projectId);
+        const layout = await loadRemoteLayout(host, projectRoot);
         if (isCancelled()) return;
         saver.loaded(layout.modifiedMs);
         saver.onConflict((document, modified) => {
-          registry.adoptExternalLayout(projectId, workspacesFromText(document, projectId));
+          registry.adoptExternalLayout(projectId, workspacesFromText(document));
           saver.loaded(modified);
         });
         registry.registerRemoteProject(projectId, layout.workspaces, (workspaces, active) => {

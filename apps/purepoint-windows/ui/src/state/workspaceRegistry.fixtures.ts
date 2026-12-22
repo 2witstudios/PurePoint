@@ -3,7 +3,7 @@
 // rules as Swift's `WorkspacePersistence.saveLocal`. The document is the workspaces as JSON; the
 // real file format is WIN-6.3's.
 
-import { normalizeWorkspace, pointGuardId, type Workspace } from '../model/workspace';
+import { normalizeWorkspace, type Workspace } from '../model/workspace';
 import type {
   HostFileData,
   LayoutDocumentData,
@@ -51,7 +51,7 @@ export class MemoryWorkspacePersistence implements WorkspacePersistence {
 
   loadForRegistry(projectRoot: string): Workspace[] {
     const file = this.files.get(this.filePath(projectRoot));
-    return file === undefined ? [] : this.workspaces(file.data, projectRoot);
+    return file === undefined ? [] : this.workspaces(file.data);
   }
 
   documentData(
@@ -66,15 +66,10 @@ export class MemoryWorkspacePersistence implements WorkspacePersistence {
     return JSON.stringify(document, null, 2);
   }
 
-  workspaces(data: LayoutDocumentData, projectId: string): Workspace[] {
+  workspaces(data: LayoutDocumentData): Workspace[] {
     const document = parseDocument(data);
     if (document === null) return [];
-    return document.workspaces.map((workspace) =>
-      normalizeWorkspace({
-        ...workspace,
-        id: workspace.id.startsWith('ws-point-guard:') ? pointGuardId(projectId) : workspace.id,
-      }),
-    );
+    return document.workspaces.map(normalizeWorkspace);
   }
 
   isNewerThanSupported(data: LayoutDocumentData): boolean {

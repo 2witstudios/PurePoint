@@ -124,7 +124,6 @@ extension SidebarOutlineView {
                     }
                     return
                 }
-                // Point Guard may still own a local folder; its terminal views stay attached.
                 guard appState.projectState(forRoot: project.projectId) == nil else { return }
                 dropTerminalViews(project)
             }

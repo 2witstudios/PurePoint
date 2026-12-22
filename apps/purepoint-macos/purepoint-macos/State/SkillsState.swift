@@ -23,7 +23,7 @@ nonisolated struct SkillGroup: Identifiable, Equatable {
     }
 }
 
-/// The Agents hub's Skills tab: the skills every agent gets, whatever its harness, grouped
+/// Settings › Agents' Skills tab: the skills every agent gets, whatever its harness, grouped
 /// PurePoint / Yours / each project; the conflicts the merge of the harness folders left; and
 /// the create, duplicate, import, delete and resolve actions. The selected skill opens in the
 /// file editor, whose session per skill lives here so switching back finds it as it was left.

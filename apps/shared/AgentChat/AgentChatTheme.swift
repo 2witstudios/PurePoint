@@ -71,7 +71,7 @@ nonisolated enum AgentChatTheme {
 
     // MARK: - Status
 
-    /// The court's ball orange: the same values as `Theme.pointGuardAccent`.
+    /// PurePoint's orange: the same values as `Theme.pointGuardAccent`.
     static let accent: Color = adaptive(dark: (1.0, 0.478, 0.102, 1.0), light: (0.74, 0.31, 0.0, 1.0))
     static let addText: Color = adaptive(dark: (0.3373, 0.8275, 0.3922, 1.0), light: (0.10, 0.42, 0.10, 1.0))
     static let addBackground: Color = adaptive(dark: (0.3373, 0.8275, 0.3922, 0.1), light: (0.82, 0.93, 0.84, 1.0))

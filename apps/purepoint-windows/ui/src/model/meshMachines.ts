@@ -134,7 +134,7 @@ export interface SidebarMachineCandidate {
 }
 
 /**
- * The machines the sidebar shows, in the outline and in the location filter alike: every machine
+ * The machines the sidebar shows, in the outline: every machine
  * but an SSH machine merged into a listed mesh computer (R14), which shows once, as that computer.
  */
 export function sidebarMachines<T extends SidebarMachineCandidate>(machines: readonly T[]): T[] {

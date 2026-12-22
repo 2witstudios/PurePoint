@@ -4,7 +4,7 @@ import Testing
 @testable import PurePoint
 
 // Projects keyed by project ID (MESH-PROJ.2), the project-first tree (MESH-TREE.1) and the
-// Computers section with its location filter (MESH-TREE.2). Pure model: runs in both targets.
+// computers above the projects (MESH-ONE). Pure model: runs in both targets.
 
 private struct GroupTestWorkspaceService: WorkspaceService {
     func loadWorkspace(projectRoot: String) async throws -> WorkspaceSnapshot {
@@ -238,8 +238,8 @@ struct ProjectGroupTests {
         #expect(project.groupKey == repo.projectId)
     }
 
-    @Test func givenALocationFilterShouldMoveUpAndDownPastTheShownNeighbourOnly() {
-        // Full order a, hidden, b, c; the filter shows a, b, c.
+    @Test func givenAProjectTheSidebarLeavesOutShouldMoveUpAndDownPastTheShownNeighbourOnly() {
+        // Full order a, hidden, b, c; the sidebar shows a, b, c.
         let all = ["p-a", "p-hidden", "p-b", "p-c"]
         let shown = ["p-a", "p-b", "p-c"]
         typealias P = ProjectGrouping.Placement
@@ -667,7 +667,7 @@ struct ProjectGroupTests {
         #expect(rows.map { $0.badge?.name } == [nil, "alpha", "zeta"])
     }
 
-    // MARK: - No Computers section (MESH-ONE); the location filter (MESH-TREE.2)
+    // MARK: - No Computers section (MESH-ONE)
 
     @Test func givenComputersShouldListEachAboveTheProjectsEvenWithNothingOnThem() {
         let machines = [machine("zeta", projects: []), machine("alpha", state: .disconnected, projects: [])]
@@ -712,40 +712,6 @@ struct ProjectGroupTests {
     @Test func givenComputerNamesShouldGiveEachItsPlaceAmongThemCaseIgnored() {
         #expect(CheckoutLocation.hues(names: ["Studio", "2014mini", "desktop", "studio"])
             == ["2014mini": 0, "desktop": 1, "studio": 2])
-    }
-
-    @Test func givenALocationFilterShouldShowOnlyCheckoutsThereAndHideEmptyProjects() throws {
-        let studioId = UUID()
-        let shared = checkout("/Users/me/pp", worktrees: [("wt-here", "a")])
-        let sharedRemote = checkout("/srv/pp", machine: studioId, worktrees: [("wt-there", "b")])
-        let localOnly = checkout("/Users/me/notes", identity: ProjectIdentity(projectId: "p-notes", remoteKey: "h/notes"))
-        let studio = MachineState(machine: Machine(id: studioId, name: "studio", sshHost: "s"), appState: nil, registry: nil)
-        studio.replaceProjectsForTesting([sharedRemote])
-        studio.setStateForTesting(.offline(""))
-        let build = { (filter: SidebarLocationFilter) in
-            SidebarTree.build(
-                projects: [shared, localOnly], machines: [studio], workspacesByProject: [:], localName: "Mac",
-                filter: filter)
-        }
-
-        let onStudio = build(.machine(studioId))
-        #expect(onStudio.computerRows.map(\.id) == [SidebarNode.computerID(studioId)])
-        #expect(onStudio.projectRows.first?.children.map(\.id) == ["wt-there"])
-        // Offline inside the filter: kept, greyed, naming studio.
-        #expect(onStudio.projectRows.first?.children.first?.presentation(isExpanded: true).isDimmed == true)
-        #expect(onStudio.projectRows.first?.children.first?.presentation(isExpanded: true).badge?.name == "studio")
-        #expect(!onStudio.contains { $0.id == SidebarNode.projectGroupID("p-notes") })
-
-        let local = build(.local)
-        #expect(local.map(\.id) == [
-            SidebarNode.computerID(nil), SidebarNode.projectGroupID(repo.projectId!), SidebarNode.projectGroupID("p-notes"),
-        ])
-        #expect(local.projectRows.first?.children.map(\.id) == ["wt-here"])
-
-        // A filter naming a computer that was removed shows everything.
-        #expect(build(.machine(UUID())).projectRows.first?.children.count == 2)
-        #expect(SidebarLocationFilter(rawValue: SidebarLocationFilter.machine(studioId).rawValue) == .machine(studioId))
-        #expect(SidebarLocationFilter(rawValue: "garbage") == .all)
     }
 
     // MARK: - Expansion migration

@@ -46,17 +46,8 @@ tauri-plugin-notification = "~2.4"
 # (2.13 needs Tauri 2.12 and Rust 1.90). NSIS updates need neither `zip` nor rustls: the
 # installer is downloaded as-is and Windows TLS (schannel) fetches the feed.
 tauri-plugin-updater = { version = "~2.12", default-features = false, features = ["native-tls"] }
-# Point Guard runtime seal: SHA-256 of every bundled file (WIN-9.3); the version pu-core uses.
+# Whether the running daemon is the bundled one, by contents; the version pu-core uses.
 sha2 = "0.11"
-# Point Guard chat (WIN-9.4): the bridge authenticates the v1 WebSocket by request headers a
-# page cannot set, so the backend holds the socket. Plain `ws://` to loopback only: no TLS.
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-# Pairing secret in Credential Manager (WIN-9.7, REQ-WINAPP-075). MIT OR Apache-2.0; 3.x keeps
-# the plain `Entry` API on the Rust 1.89 toolchain (4.x moved to keyring-core stores).
-keyring = { version = "3.6", features = ["windows-native"] }
-# Pairing addresses (WIN-9.7); the version Tauri already locks.
-url = "2.5"
 # The update's publish date as RFC 3339 (WIN-10.3); the version the updater plugin locks.
 time = { version = "0.3", features = ["formatting"] }
 
@@ -70,14 +61,11 @@ windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell", 
 # Daemon lifecycle: find, wait on and stop the running `pu-engine.exe` (WIN-5.3).
 # Installer (WIN-10.1): the user PATH in HKCU\Environment and the WM_SETTINGCHANGE broadcast.
 # Window chrome and placement (WIN-7.1): the caption sink, subclassing, regions and monitors.
-# Point Guard (WIN-9.3): adapter addresses for the tailnet check, the Quit prompt; this PC's
-# DNS host name for the bridge's `.local` name (LANP-7).
+# Credential Manager: deleting what the removed Point Guard chat saved.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
-    "Win32_NetworkManagement_IpHelper",
-    "Win32_NetworkManagement_Ndis",
-    "Win32_Networking_WinSock",
+    "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
@@ -86,7 +74,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_System_Environment",
     "Win32_System_Registry",
-    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -103,7 +90,7 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# The Point Guard seal hashes the whole ~230 MB runtime before each launch (WIN-9.3); unoptimized
-# SHA-256 takes minutes, so debug builds and tests optimize it.
+# Comparing the bundled and running daemons hashes both files; unoptimized SHA-256 is slow on
+# them, so debug builds and tests optimize it.
 [profile.dev.package.sha2]
 opt-level = 3

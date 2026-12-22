@@ -1,5 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Settings/SettingsAgentsView.swift (WIN-8.11):
-// agent status tracking, then each agent's launch command and arguments for all projects
+// a tab row over the general agent settings and the Agents hub (`AgentsHubView`: skills, prompts,
+// agents, swarms, triggers). General is agent status tracking, then each agent's launch command and arguments for all projects
 // (`update_global_agent_settings`, ~/.pu/agent-settings.yaml) and for the open project
 // (`update_agent_config`, .pu/config.yaml), through state/agentConfigState.ts and the daemon.
 import { useEffect, useRef, useState } from 'react';
@@ -9,6 +10,11 @@ import {
   opensAgentsAsChat,
   setOpensAgentsAsChat,
 } from '../../model/conversation.ts';
+import {
+  AGENTS_HUB_TABS,
+  type AgentsHubTab,
+  agentsHubTabTitle,
+} from '../../model/agentsHubModels.ts';
 import type { AgentConfigInfo, AgentHealth } from '../../protocol';
 import type { AppState } from '../../state/appState.ts';
 import {
@@ -17,6 +23,7 @@ import {
   agentTypeOf,
 } from '../../state/agentConfigState.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { AgentsHubView } from '../agents/AgentsHubView.tsx';
 import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
 
 /** One agent in a launch table: what is stored at this level, and what runs when it is empty. */
@@ -315,7 +322,7 @@ function ProjectAgents({ config, projectRoot }: { config: AgentConfigState; proj
   );
 }
 
-export function SettingsAgentsView({ app, config }: { app: AppState; config: AgentConfigState }) {
+function GeneralAgentSettings({ app, config }: { app: AppState; config: AgentConfigState }) {
   const state = useStore(config.store);
   const projectRoot = useStore(app.store, () => app.activeLocalProjectRoot);
   useEffect(() => {
@@ -333,7 +340,7 @@ export function SettingsAgentsView({ app, config }: { app: AppState; config: Age
   }));
 
   return (
-    <div className="settings-pane" data-testid="settings-agents">
+    <div className="settings-pane">
       <SettingsGroup
         label={
           <span className="settings-label-icon">
@@ -348,9 +355,8 @@ export function SettingsAgentsView({ app, config }: { app: AppState; config: Age
           onChange={(enabled) => void config.updateAgentStatusTracking(enabled)}
         />
         <SettingsCaption>
-          Show whether Claude Code, Codex, OpenCode and Point Guard agents are working, idle or
-          waiting on you. Works with any version of those tools. Applies to new and resumed
-          sessions.
+          Show whether Claude Code, Codex, OpenCode and Pi agents are working, idle or waiting on
+          you. Works with any version of those tools. Applies to new and resumed sessions.
         </SettingsCaption>
         {state.globalError !== null && (
           <div className="settings-error-row">
@@ -404,6 +410,39 @@ export function SettingsAgentsView({ app, config }: { app: AppState; config: Age
           <strong>No Project Open</strong>
           <span className="settings-secondary">Open a project to set its agents.</span>
         </div>
+      )}
+    </div>
+  );
+}
+
+/** The tabs of Settings › Agents: the agent settings, then the hub's. */
+type AgentsTab = 'general' | AgentsHubTab;
+const AGENTS_TABS: readonly AgentsTab[] = ['general', ...AGENTS_HUB_TABS];
+
+export function SettingsAgentsView({ app, config }: { app: AppState; config: AgentConfigState }) {
+  const [tab, setTab] = useState<AgentsTab>('general');
+  return (
+    <div className="settings-agents" data-testid="settings-agents">
+      <div className="hub-segmented hub-tabs" role="tablist" aria-label="Agents sections">
+        {AGENTS_TABS.map((candidate) => (
+          <button
+            key={candidate}
+            type="button"
+            role="tab"
+            aria-selected={candidate === tab}
+            className={candidate === tab ? 'hub-segment hub-segment-on' : 'hub-segment'}
+            onClick={() => {
+              setTab(candidate);
+            }}
+          >
+            {candidate === 'general' ? 'General' : agentsHubTabTitle(candidate)}
+          </button>
+        ))}
+      </div>
+      {tab === 'general' ? (
+        <GeneralAgentSettings app={app} config={config} />
+      ) : (
+        <AgentsHubView tab={tab} />
       )}
     </div>
   );

@@ -1,15 +1,14 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Agents/AgentsHubView.swift (WIN-8.7).
 //
-// The Agents hub: tabs for the prompt library, agent definitions, swarms and triggers, each a
-// list beside the selected item's detail. The Mac starts agents and swarms from the command
+// The Agents hub, inside Settings › Agents (`SettingsAgentsView`, whose tab row picks the one
+// shown): skills, the prompt library, agent definitions, swarms and triggers, each a list beside
+// the selected item's detail. The Mac starts agents and swarms from the command
 // palette; this hub can also spawn a prompt or an agent definition directly (as a root agent of
 // the item's project) until the palette (WIN-7.x) lands.
 import { useEffect, useState, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import {
-  AGENTS_HUB_TABS,
   AgentTypes,
-  agentsHubTabTitle,
   PROMPT_SCOPE_CHOICES,
   PromptScope,
   scopeBadge,
@@ -60,7 +59,7 @@ interface HubContext {
   anyProjectRoot: string;
 }
 
-export function AgentsHubView() {
+export function AgentsHubView({ tab }: { tab: AgentsHubTab }) {
   const app = useAppState();
   const hub = agentsHubStateFor(app);
   const triggers = triggersStateFor(app);
@@ -71,7 +70,6 @@ export function AgentsHubView() {
   const showingCreatePrompt = useStore(hub.store, (s) => s.showingCreatePrompt);
   const showingCreateAgent = useStore(hub.store, (s) => s.showingCreateAgent);
   const showingCreateSwarm = useStore(hub.store, (s) => s.showingCreateSwarm);
-  const [activeTab, setActiveTab] = useState<AgentsHubTab>('skills');
 
   const projectRoots = app.libraryProjectRoots;
   const context: HubContext = {
@@ -92,7 +90,7 @@ export function AgentsHubView() {
   }, [hub, triggers, skills, rootsKey, projectCount]);
 
   let content: ReactNode;
-  switch (activeTab) {
+  switch (tab) {
     case 'skills':
       content = <SkillsTab state={skills} projectRoots={projectRoots} />;
       break;
@@ -112,34 +110,6 @@ export function AgentsHubView() {
 
   return (
     <div className="agents-hub" data-testid="agents-hub">
-      <header className="hub-header">
-        <Icon name="cpu" size={15} className="hub-secondary" />
-        <div className="hub-header-text">
-          <h2 className="hub-header-title">Agents</h2>
-          <p className="hub-header-subtitle">
-            Reusable prompts, command-dialog agents, and multi-worktree swarms.
-          </p>
-        </div>
-        <Badge text="Hub" tint="blue" />
-      </header>
-      <div className="hub-tab-bar">
-        <div className="hub-segmented hub-tabs" role="tablist" aria-label="Agents hub sections">
-          {AGENTS_HUB_TABS.map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              aria-selected={tab === activeTab}
-              className={tab === activeTab ? 'hub-segment hub-segment-on' : 'hub-segment'}
-              onClick={() => {
-                setActiveTab(tab);
-              }}
-            >
-              {agentsHubTabTitle(tab)}
-            </button>
-          ))}
-        </div>
-      </div>
       {isLoading ? (
         <div className="hub-empty hub-empty-detail" role="status">
           Loading...

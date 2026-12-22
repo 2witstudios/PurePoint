@@ -2,16 +2,16 @@
 // (`img-src 'self' data: https:`) allows; blob: URLs would be blocked.
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { attachmentThumbnailSrc, type PiComposerAttachment } from '../../model/piChatDomain.ts';
-import { AttachmentChip } from './PiPointGuardChatView.tsx';
+import { attachmentThumbnailSrc, type ComposerAttachment } from '../../model/composerAttachment.ts';
+import { AttachmentChip } from './AttachmentChip.tsx';
 
-const png: PiComposerAttachment = {
+const png: ComposerAttachment = {
   id: 'a',
   name: 'shot.png',
   mimeType: 'image/png',
   data: 'iVBORw0KGgo=',
 };
-const notes: PiComposerAttachment = {
+const notes: ComposerAttachment = {
   id: 'b',
   name: 'notes.txt',
   mimeType: 'text/plain',
@@ -21,7 +21,7 @@ const notes: PiComposerAttachment = {
 describe('AttachmentChip', () => {
   it('given an image should show a data: URL thumbnail built from its base64', () => {
     const { container } = render(<AttachmentChip file={png} onRemove={() => {}} />);
-    const img = container.querySelector('img.pg-attachment-thumb');
+    const img = container.querySelector('img.attachment-chip-thumb');
     expect(img?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
     expect(img?.getAttribute('src')).not.toMatch(/^blob:/);
   });

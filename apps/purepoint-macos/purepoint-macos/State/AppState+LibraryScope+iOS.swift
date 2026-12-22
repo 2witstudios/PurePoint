@@ -2,8 +2,8 @@
 import Foundation
 import SwiftUI
 
-/// The library screens' daemon on iPad (IPAD-012). On the Mac, Agents Hub, Triggers and agent
-/// settings talk to the local daemon. The iPad has none, so they talk to the daemon
+/// The library screens' daemon on iPad (IPAD-012). On the Mac, Settings › Agents
+/// talks to the local daemon. The iPad has none, so they talk to the daemon
 /// of the machine that owns the current selection, or, with no machine project selected, to
 /// the machine the user picked (the first running machine until they pick one). The state
 /// types are the Mac's, one set per machine, built on that machine's endpoint.
@@ -69,7 +69,7 @@ nonisolated struct NoMachineTransport: DaemonTransport {
     }
 }
 
-/// Names the library machine above Agents Hub and agent settings, with a picker
+/// Names the library machine above Settings › Agents, with a picker
 /// when the selection names no machine (IPAD-012). The Mac's screens need neither: they only
 /// ever show the local daemon.
 struct LibraryMachineBar: View {

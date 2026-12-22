@@ -15,7 +15,6 @@ import {
   moveTab,
   newTab,
   normalizeWorkspace,
-  pointGuardWorkspace,
   reconcileWorkspaces,
   selectTab,
   splitPane,
@@ -90,8 +89,6 @@ function randomWorkspace(gen: Gen, index: number): Workspace {
   let workspace: Workspace;
   if (roll < 5) {
     workspace = adoptingWorkspace(gen.pick(AGENT_POOL), gen.pick(CONTAINERS));
-  } else if (roll < 6) {
-    workspace = pointGuardWorkspace('/p');
   } else {
     workspace = makeWorkspace({
       id: `ws-custom-${String(index)}`,

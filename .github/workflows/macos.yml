@@ -155,36 +155,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26.13.0'
-          cache: npm
-          cache-dependency-path: apps/purepoint-mobile/package-lock.json
-      - run: npm ci --ignore-scripts
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: "1.91"
-      - name: Build isolated lock helper for actual trust fixtures
-        run: |
-          printf 'CARGO_TARGET_DIR=%s/mobile-lock-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/mobile-lock-cargo" cargo build --locked -p pu-cli --bin pu-point-guard-lock
-          printf 'POINT_GUARD_LOCK_HELPER_PATH=%s/mobile-lock-cargo/debug/pu-point-guard-lock\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Shared chat Markdown parser tests
         run: python3 ../shared/ChatMarkdown/check-markdown.py
       - name: Shared agent chat tests (composer, highlighter, tokens)
         run: python3 ../shared/AgentChat/check-agent-chat.py
       - name: Shared push sources (preview decryption, registration, extension typecheck)
         run: sh ../shared/Notifications/check-push.sh
-      - name: Swift domain and recovery checks
+      - name: Swift agent control and navigation checks
         run: |
-          swiftc PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift verification/LogicChecks.swift -o "$RUNNER_TEMP/mobile-logic"
-          "$RUNNER_TEMP/mobile-logic"
-          swiftc PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift verification/ResponsivenessChecks.swift -o "$RUNNER_TEMP/mobile-responsiveness"
-          "$RUNNER_TEMP/mobile-responsiveness"
-          sh verification/check-recovery.sh
           sh verification/check-agent-control.sh
           sh verification/check-navigation.sh
-          swiftc -typecheck -strict-concurrency=complete -warnings-as-errors PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift ../shared/AgentControl/AgentControlDomain.swift ../purepoint-macos/purepoint-macos/Models/AgentSignalSnapshot.swift ../shared/AgentControl/AgentControlModel.swift ../shared/AgentControl/PhoneConversation.swift ../shared/AgentChat/AgentConversationControls.swift ../shared/AgentChat/AgentChatReviewModel.swift ../purepoint-macos/purepoint-macos/Models/Conversation.swift PurePoint/ChatModel.swift
           swiftc -frontend -parse PurePoint/*.swift ../shared/AgentControl/*.swift PurePointTests/*.swift
           plutil -lint PurePoint.xcodeproj/project.pbxproj PurePoint/Info.plist
       - name: Prepare pinned iPhone tree-sitter grammars
@@ -246,14 +226,6 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/mobile-derived" \
             -resultBundlePath "$RUNNER_TEMP/mobile-diagnostics/tests.xcresult" \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=""
-      - name: Export Point Guard comparison images
-        run: |
-          diagnostics="$RUNNER_TEMP/mobile-diagnostics"
-          xcrun xcresulttool export attachments \
-            --path "$diagnostics/tests.xcresult" \
-            --test-id 'ChatDomainTests' \
-            --output-path "$diagnostics/point-guard-previews"
-          test "$(find "$diagnostics/point-guard-previews" -type f -name '*.png' | wc -l)" -eq 3
       - name: Export managed chat acceptance screenshots
         if: always()
         continue-on-error: true
@@ -335,21 +307,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.0'
-      - name: Prepare actual shared bridge dependencies and isolated helper
-        run: |
-          npm ci --ignore-scripts --prefix apps/purepoint-mobile
-          cargo build --locked -p pu-cli --bin pu-point-guard-lock
-          printf 'POINT_GUARD_LOCK_HELPER_PATH=%s/debug/pu-point-guard-lock\n' "$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
-      - name: Check shared actual phone and desktop Point Guard integration
-        run: python3 apps/purepoint-macos/verification/check-point-guard.py
-      - name: Check managed Point Guard service model
-        run: python3 apps/purepoint-macos/verification/check-point-guard-service.py
-      - name: Check pane-local Point Guard conversation sidebar
+      - name: Check the workspace files sidebar
         env:
           PP_WORKSPACE_FILES_EVIDENCE: ${{ runner.temp }}/macos-diagnostics/sidebar/fixture
         run: |
           mkdir -p "$(dirname "$PP_WORKSPACE_FILES_EVIDENCE")"
-          python3 apps/purepoint-macos/verification/check-point-guard-sidebar.py
+          python3 apps/purepoint-macos/verification/check-workspace-files-sidebar.py
       - name: Check app bundle seal before bridge launch
         run: python3 apps/purepoint-macos/verification/check-bundle-seal.py
       - name: Check native agent signal policy, wire and routing
@@ -404,14 +367,6 @@ jobs:
             "$RUNNER_TEMP/macos-diagnostics/tests.xcresult" \
             "$RUNNER_TEMP/macos-diagnostics/test/xcode.log"
 
-      - name: Export Point Guard comparison images
-        run: |
-          diagnostics="$RUNNER_TEMP/macos-diagnostics"
-          xcrun xcresulttool export attachments \
-            --path "$diagnostics/tests.xcresult" \
-            --test-id 'PointGuardPresentationTests' \
-            --output-path "$diagnostics/point-guard-previews"
-          test "$(find "$diagnostics/point-guard-previews" -type f -name '*.png' | wc -l)" -eq 2
       - name: Retain macOS failure diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -450,28 +405,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/ipad-derived" \
             CODE_SIGNING_ALLOWED=NO \
             DEVELOPMENT_TEAM=""
-      - name: Capture iPad Point Guard and ordinary chat
-        run: |
-          xcrun simctl list devices available --json > "$RUNNER_TEMP/ipad-simulators.json"
-          simulator_id=$(python3 -c 'import json, os; data = json.load(open(os.environ["RUNNER_TEMP"] + "/ipad-simulators.json")); print(next(device["udid"] for runtime, devices in sorted(data["devices"].items(), reverse=True) if "iOS" in runtime for device in devices if device["name"].startswith("iPad") and device["isAvailable"]))')
-          xcodebuild test-without-building \
-            -project apps/purepoint-macos/purepoint-macos.xcodeproj \
-            -scheme purepoint-ipad \
-            -destination "platform=iOS Simulator,id=$simulator_id" \
-            -derivedDataPath "$RUNNER_TEMP/ipad-derived" \
-            -resultBundlePath "$RUNNER_TEMP/ipad-diagnostics/point-guard.xcresult" \
-            -only-testing:purepoint-ipadTests/PointGuardPresentationTests \
-            CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM=""
-      - name: Export Point Guard comparison images
-        run: |
-          diagnostics="$RUNNER_TEMP/ipad-diagnostics"
-          xcrun xcresulttool export attachments \
-            --path "$diagnostics/point-guard.xcresult" \
-            --test-id 'PointGuardPresentationTests' \
-            --output-path "$diagnostics/point-guard-previews"
-          test "$(find "$diagnostics/point-guard-previews" -type f -name '*.png' | wc -l)" -eq 4
-      - name: Retain iPad test and build diagnostics
+      - name: Retain iPad build diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

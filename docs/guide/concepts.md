@@ -37,9 +37,9 @@ Agents have exactly three states:
 
 Most agents live inside a worktree. A **root agent** runs in the project root without creating a worktree. Use root agents for read-only tasks, research, or orchestration.
 
-### Point Guard
+### Point guard
 
-Point Guard is a native Pi chat for directing work, delegating tasks and coordinating agents. Rich responses and tool activity appear in the transcript, with native Pi conversation history in the sidebar. Its Shell mode retains the configurable root terminal for interactive command-line work.
+A **point guard** is an agent that directs the others: it hands out work, reads results and coordinates. Any agent can be one; the `pu-orchestrate` skill is its manual. Start it as a root agent.
 
 ## Agent def
 

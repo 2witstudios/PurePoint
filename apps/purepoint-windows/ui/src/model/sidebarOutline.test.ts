@@ -189,7 +189,7 @@ describe('SidebarOutlineModelTests', () => {
     // The project row is its main checkout: a checkout's selection lands on it.
     expect(selectionMatches(groupRow, selection.project(project.projectId))).toBe(true);
     expect(selectionMatches(computer, selection.environment(machine.id))).toBe(true);
-    expect(targetId(selection.nav('agents'))).toBeNull();
+    expect(targetId(null)).toBeNull();
     expect(targetId(selection.projectGroup(project.projectId, project.projectId))).toBe(
       projectGroupNodeId(project.projectId),
     );
@@ -435,15 +435,6 @@ describe('ActiveProjectRoutingTests', () => {
     });
 
     expect(state.activeProjectRoot).toBe('/b');
-  });
-
-  it('navSelectionKeepsExistingActiveProject', () => {
-    const state = updateActiveProject(at('/a'), selection.nav('dashboard'), {
-      projects: [],
-      workspacesByProject: {},
-    });
-
-    expect(state.activeProjectRoot).toBe('/a');
   });
 
   it('nilSelectionKeepsExistingActiveProject', () => {

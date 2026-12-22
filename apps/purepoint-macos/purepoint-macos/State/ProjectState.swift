@@ -406,7 +406,7 @@ final class ProjectState: Identifiable {
         while !Task.isCancelled {
             do {
                 let layout = try await HostIO.run {
-                    try WorkspacePersistence.loadRemote(projectRoot: projectRoot, projectId: projectId, host: host)
+                    try WorkspacePersistence.loadRemote(projectRoot: projectRoot, host: host)
                 }
                 guard !Task.isCancelled else { return }
                 saver.loaded(modifiedMs: layout.modifiedMs)
@@ -416,7 +416,7 @@ final class ProjectState: Identifiable {
                 saver.onConflict { document, modified in
                     Task { @MainActor in
                         target.value?.adoptExternalLayout(
-                            projectId, workspaces: WorkspacePersistence.workspaces(from: document, projectId: projectId))
+                            projectId, workspaces: WorkspacePersistence.workspaces(from: document))
                         weakSaver.value?.loaded(modifiedMs: modified)
                     }
                 }
@@ -1070,7 +1070,6 @@ final class ProjectState: Identifiable {
 
         // Spawns the snapshot lists and kills it has dropped are done.
         let live = WorkspaceReconciler.liveAgents(rootAgents: incoming, worktrees: incomingWorktrees)
-            .map { $0.placementRekeyed(projectRoot: projectId) }
         var next = optimistic
         let settled = next.reconcile(live: live)
         if next != optimistic { optimistic = next }

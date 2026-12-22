@@ -7,8 +7,7 @@
 // Mac's Auto Layout helper (Services/NSView+Constraints.swift).
 //
 // Differences from Swift:
-// - Point Guard's working directory (`pointGuardService`) is WIN-9.x, and the session's workspace
-//   restore (`pendingSelectWorkspaceId`) is not selected here yet. A spawn's workspace is selected
+// - The session's workspace restore (`pendingSelectWorkspaceId`) is not selected here yet. A spawn's workspace is selected
 //   once the manifest delivers it (`pendingSelectAgentId`), as on the Mac.
 // - Agent signals (WIN-7.7) are projected by `startAgentSignals` (bootstrap), not a view task;
 //   the shell only consumes `pendingSignalDestination`.
@@ -17,7 +16,6 @@
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { type SidebarSelection, selection as sidebarSelection } from '../../model/sidebarItem.ts';
-import { isPointGuard } from '../../model/workspace.ts';
 import type { AppState } from '../../state/appState.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { SIDEBAR_KEY, useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts';
@@ -80,12 +78,9 @@ function capturePointer(element: Element, pointerId: number, capture: boolean): 
 function followSelection(app: AppState, selection: SidebarSelection | null): void {
   app.updateActiveProject(selection);
   const registry = app.registry;
-  if (selection?.kind === 'nav' && selection.item === 'dashboard') {
-    app.activatePointGuardWorkspace();
-  } else if (registry !== null) {
-    if (selection?.kind === 'workspace') registry.activate(selection.id);
-    else registry.activeWorkspaceId = null;
-  }
+  if (registry === null) return;
+  if (selection?.kind === 'workspace') registry.activate(selection.id);
+  else registry.activeWorkspaceId = null;
 }
 
 /** The drag handle between the sidebar and the detail. */
@@ -252,9 +247,7 @@ export function ContentView() {
   }, []);
   const showSettings = useStore(app.store, (state) => state.showSettings);
   const updatesCanCheck = useUpdaterStore((state) => canCheckForUpdates(state.status));
-  const [selection, setSelection] = useState<SidebarSelection | null>(() =>
-    sidebarSelection.nav('dashboard'),
-  );
+  const [selection, setSelection] = useState<SidebarSelection | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const detailRef = useRef<HTMLElement>(null);
   /** A focus request that arrived while the sidebar was hidden. */
@@ -312,13 +305,13 @@ export function ContentView() {
     [app],
   );
 
-  // A workspace that closed (its last tab went) falls back to the dashboard, as the Mac's
+  // A workspace that closed (its last tab went) leaves nothing selected, as the Mac's
   // `workspacesByProject` observer does.
   useEffect(() => {
     const registry = app.registry;
     if (registry === null || selection?.kind !== 'workspace') return;
     const check = () => {
-      if (registry.workspace(selection.id) === null) select(sidebarSelection.nav('dashboard'));
+      if (registry.workspace(selection.id) === null) select(null);
     };
     return registry.store.subscribe(check);
   }, [app, select, selection]);
@@ -348,12 +341,7 @@ export function ContentView() {
       if (workspaceId === null) return;
       app.setPendingSelectAgentId(null);
       app.setPendingFocusAgentId(agentId);
-      const workspace = registry.workspace(workspaceId);
-      select(
-        workspace !== null && isPointGuard(workspace)
-          ? sidebarSelection.nav('dashboard')
-          : sidebarSelection.workspace(workspaceId),
-      );
+      select(sidebarSelection.workspace(workspaceId));
       clearTimeout(clearFocus);
       clearFocus = setTimeout(() => {
         app.setPendingFocusAgentId(null);
@@ -376,13 +364,8 @@ export function ContentView() {
         if (state.pendingSignalDestination === null) return;
         const target = app.takeSignalDestination();
         if (target === null) return;
-        const workspace = app.registry?.workspace(target.workspaceId) ?? null;
-        const next =
-          workspace !== null && isPointGuard(workspace)
-            ? sidebarSelection.nav('dashboard')
-            : sidebarSelection.workspace(target.workspaceId);
         // takeSignalDestination already selected the agent's tab and focused its pane.
-        select(next);
+        select(sidebarSelection.workspace(target.workspaceId));
       }),
     [app, select],
   );
@@ -390,8 +373,8 @@ export function ContentView() {
   const runCommand = useCallback(
     (command: AppCommand) => {
       const actions = createAppActions({
-        selectNav: (item) => {
-          select(sidebarSelection.nav(item));
+        showAgents: () => {
+          app.openSettings('agents');
         },
         toggleSidebar: (action) => {
           useSidebarVisibilityStore.getState().toggleFor(action);
@@ -428,7 +411,7 @@ export function ContentView() {
       });
       actions[command]();
     },
-    [app, focusSidebar, select],
+    [app, focusSidebar],
   );
 
   // Every shortcut, from the key binding store (Swift `HotkeyMonitor`, services/hotkeys.ts).

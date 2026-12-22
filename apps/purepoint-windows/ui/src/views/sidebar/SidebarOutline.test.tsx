@@ -39,6 +39,7 @@ import { DetailView } from '../detail/DetailView.tsx';
 import { ContentView } from '../shell/ContentView.tsx';
 import { makeTestApp } from '../shell/testApp.ts';
 import type { MachineState } from '../../state/appState.ts';
+import { dismissPalette, isPaletteVisible } from '../palette/paletteStore.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
 import {
   SIDEBAR_ROW_HEIGHT,
@@ -47,8 +48,7 @@ import {
   sidebarKeyCommand,
   visibleRows,
 } from './SidebarOutlineViewController.tsx';
-import { SidebarView, locationFilterOptions } from './SidebarView.tsx';
-import { createSidebarLocationFilterStore } from '../../state/sidebarLocationFilterStore.ts';
+import { SidebarView } from './SidebarView.tsx';
 
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
 
@@ -578,8 +578,8 @@ describe('SidebarOutlineViewController', () => {
       'true',
     );
 
-    // A nav selection clears the outline's.
-    view.update({ selection: sidebarSelection.nav('agents') });
+    // No selection clears the outline's.
+    view.update({ selection: null });
     expect(rows().some((row) => row.getAttribute('aria-selected') === 'true')).toBe(false);
   });
 
@@ -965,32 +965,6 @@ describe('SidebarOutlineViewController project-first tree', () => {
     expect(reason).toBeDisabled();
   });
 
-  it('keeps the closed state of rows the location filter hides', () => {
-    const storage = new MemoryStorage();
-    const remote = makeProject('/s/hidden', { worktreeCount: 0, hasLoadedWorktrees: true });
-    const studio = makeMachine('studio', {
-      state: { kind: 'connected', daemon: { kind: 'running' } },
-      hasLoadedProjects: true,
-      projects: [remote],
-    });
-    const hiddenKey = projectKey(remote);
-    createSidebarExpansionStore(storage).getState().setExpanded(hiddenKey, false);
-    const store = createSidebarExpansionStore(storage);
-    const here = makeSidebarProject('/here', 0, { hasLoadedWorktrees: true });
-    const view = renderOutline({
-      projects: [here],
-      machines: [studio],
-      expansionStore: store,
-      filter: { kind: 'local' },
-    });
-    expect(rowFor(hiddenKey)).toBeNull();
-    // Filtered, the tree is not the whole tree: nothing it leaves out is forgotten.
-    expect(store.getState().closedRowKeys.has(hiddenKey)).toBe(true);
-
-    view.update({ filter: { kind: 'all' } });
-    expect(isExpanded(hiddenKey)).toBe(false);
-  });
-
   it('lists this computer by name above the projects, with its sessions; + starts one', () => {
     const onShowMachinePalette = vi.fn();
     const home = makeProject('/home/me', { machineId: null });
@@ -1082,29 +1056,7 @@ describe('SidebarOutlineViewController project-first tree', () => {
   });
 });
 
-describe('Sidebar location filter', () => {
-  it('lists every location, Local, then each computer by name', () => {
-    expect(
-      locationFilterOptions([
-        { id: 'b', name: 'zed' },
-        { id: 'a', name: 'alpha' },
-      ]).map((option) => option.title),
-    ).toEqual(['All Locations', 'Local', 'alpha', 'zed']);
-  });
-
-  it('keeps the chosen location across launches', () => {
-    const storage = new MemoryStorage();
-    const id = '11111111-1111-4111-8111-111111111111';
-    createSidebarLocationFilterStore(storage).getState().setFilter({ kind: 'machine', id });
-    expect(createSidebarLocationFilterStore(storage).getState().filter).toEqual({
-      kind: 'machine',
-      id,
-    });
-    expect(createSidebarLocationFilterStore(new MemoryStorage()).getState().filter).toEqual({
-      kind: 'all',
-    });
-  });
-
+describe('SidebarView machines', () => {
   it('given an SSH machine merged into a mesh computer, should list the computer once (R14)', () => {
     const app = makeTestApp();
     const fakeMachine = (id: string, name: string, kind: 'ssh' | 'mesh', memberId: string | null) =>
@@ -1137,22 +1089,14 @@ describe('Sidebar location filter', () => {
         <SidebarView selection={null} onSelectionChange={vi.fn()} />
       </AppStateContext.Provider>,
     );
-    const options = within(screen.getByTestId('sidebar-location-filter')).getAllByRole('option');
-    expect(options.map((option) => option.textContent)).toEqual([
-      'All Locations',
-      'Local',
-      'attic',
-      'studio',
-    ]);
-  });
-
-  it('is not shown while this is the only computer', () => {
-    render(
-      <AppStateContext.Provider value={makeTestApp()}>
-        <SidebarView selection={null} onSelectionChange={vi.fn()} />
-      </AppStateContext.Provider>,
+    const machines = within(screen.getByRole('group', { name: 'Machines' })).getAllByRole(
+      'treeitem',
     );
-    expect(screen.queryByTestId('sidebar-location-filter')).toBeNull();
+    expect(machines.map((row) => row.dataset.testid)).toEqual([
+      'sidebar-row-computer-Windows',
+      'sidebar-row-computer-attic',
+      'sidebar-row-computer-studio',
+    ]);
   });
 });
 
@@ -1168,25 +1112,19 @@ describe('SidebarView', () => {
     return app;
   }
 
-  it('brands the Point Guard button with a decorative 16px PurePoint logo for both themes', () => {
+  it('starts with the Machines heading: no navigation rows or filter above it', () => {
     render(
       <AppStateContext.Provider value={makeTestApp()}>
         <SidebarView selection={null} onSelectionChange={vi.fn()} />
       </AppStateContext.Provider>,
     );
 
-    const button = screen.getByRole('button', { name: 'Point Guard' });
-    const logos = Array.from(button.querySelectorAll('img'));
-    expect(logos.map((logo) => logo.getAttribute('src'))).toEqual([
-      expect.stringContaining('PurePointLogo-Dark.png'),
-      expect.stringContaining('PurePointLogo.png'),
-    ]);
-    for (const logo of logos) {
-      expect(logo).toHaveAttribute('width', '16');
-      expect(logo).toHaveAttribute('height', '16');
-      expect(logo).toHaveAttribute('alt', '');
+    const sidebar = screen.getByRole('navigation', { name: 'Sidebar' });
+    expect(sidebar.firstElementChild).toContainElement(screen.getByRole('tree'));
+    expect(within(sidebar).queryByRole('combobox')).toBeNull();
+    for (const name of ['Point Guard', 'Agents']) {
+      expect(within(sidebar).queryByRole('button', { name })).toBeNull();
     }
-    expect(within(button).queryByRole('img')).not.toBeInTheDocument();
   });
 
   it('shows no Computers section, and the project at the top level with no main row', () => {
@@ -1205,7 +1143,7 @@ describe('SidebarView', () => {
     expect(screen.queryByRole('treeitem', { name: 'purepoint' })).not.toBeInTheDocument();
   });
 
-  it('changes the detail as a project is selected, and back to a nav screen', () => {
+  it('changes the detail as a project is selected', () => {
     const app = renderShell();
     act(() => {
       app.openProject('C:\\work\\purepoint');
@@ -1215,13 +1153,6 @@ describe('SidebarView', () => {
     });
     expect(screen.getByText('purepoint', { selector: '.detail-title' })).toBeInTheDocument();
     expect(app.activeProjectRoot).toBe('C:\\work\\purepoint');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Point Guard' }));
-    expect(screen.getByTestId('point-guard-view')).toBeInTheDocument();
-    expect(screen.getByRole('treeitem', { name: 'purepoint, project' })).toHaveAttribute(
-      'aria-selected',
-      'false',
-    );
   });
 
   it('opens Settings from the footer gear', () => {
@@ -1258,6 +1189,27 @@ describe('SidebarView', () => {
       projectId: 'C:\\work\\purepoint',
       selection,
       includeWorktree: true,
+    });
+  });
+
+  it('given nothing selected, New should do what File › New Agent… does', async () => {
+    const app = makeTestApp();
+    act(() => {
+      app.openProject('C:\\work\\purepoint');
+    });
+    const openPalette = vi.fn();
+    render(
+      <AppStateContext.Provider value={app}>
+        <SidebarFooter selection={null} openPalette={openPalette} />
+      </AppStateContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'New' }));
+    await vi.waitFor(() => {
+      expect(isPaletteVisible()).toBe(true);
+    });
+    expect(openPalette).not.toHaveBeenCalled();
+    act(() => {
+      dismissPalette();
     });
   });
 
@@ -1321,13 +1273,13 @@ describe('SidebarView', () => {
     first.markWorktreesLoadedForTesting();
     second.isUnavailable = true;
     renderShell(app);
-    expect(screen.getByTestId('point-guard-view')).toBeInTheDocument();
+    expect(screen.getByText('Select an item')).toBeInTheDocument();
     expect(screen.queryByText('pu/first-feature')).toBeNull();
 
     act(() => {
       second.isUnavailable = false;
     });
-    expect(screen.getByTestId('point-guard-view')).toBeInTheDocument();
+    expect(screen.getByText('Select an item')).toBeInTheDocument();
     act(() => {
       second.markWorktreesLoadedForTesting();
     });

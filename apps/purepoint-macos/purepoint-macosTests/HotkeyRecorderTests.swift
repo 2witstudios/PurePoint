@@ -70,10 +70,10 @@ import UIKit
             Issue.record("expected a binding")
             return
         }
-        #expect(state.detectConflict(binding, excluding: .toggleChatSidebar) == nil)
-        state.setBinding(binding, for: .toggleChatSidebar)
+        #expect(state.detectConflict(binding, excluding: .toggleWorkspaceSidebar) == nil)
+        state.setBinding(binding, for: .toggleWorkspaceSidebar)
 
-        #expect(KeyBindingState().binding(for: .toggleChatSidebar) == binding)
+        #expect(KeyBindingState().binding(for: .toggleWorkspaceSidebar) == binding)
     }
 }
 #endif

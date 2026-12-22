@@ -53,8 +53,6 @@ function labels(workspace: Workspace, leafId: number): string[] {
         return surface.content.path ?? 'files';
       case 'empty':
         return '+';
-      case 'pointGuard':
-        return 'Point Guard';
       case 'browser':
         return surface.content.url ?? 'browser';
     }

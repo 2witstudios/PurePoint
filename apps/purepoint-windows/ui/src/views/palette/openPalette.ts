@@ -28,7 +28,7 @@ import {
 import type { AgentDefinition, SwarmDefinition } from '../../model/agentsHubModels.ts';
 import { canOpenProjectBrowser } from '../../model/browser.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
-import { isPointGuard, leafIdOfSurface } from '../../model/workspace.ts';
+import { leafIdOfSurface } from '../../model/workspace.ts';
 import type { AgentDefInfo, SwarmDefInfo } from '../../protocol';
 import { entriesFromListing, fileIndex, remoteListingLimit } from '../../services/fileIndex.ts';
 import { type AgentsHubState, agentsHubStateFor } from '../../state/agentsHubState.ts';
@@ -265,7 +265,6 @@ function showForProject(
 
 /** Swift `showNewAgentPalette()` (File › New Agent…). */
 export function showNewAgentPalette(app: AppState): void {
-  const workspace = app.registry?.activeWorkspace ?? null;
   const selection = app.activeSidebarSelection;
   if (selection?.kind === 'environment') {
     showMachinePalette(app, selection.id);
@@ -275,15 +274,6 @@ export function showNewAgentPalette(app: AppState): void {
     selection?.kind === 'workspace' ? app.projectStateForWorkspace(selection.id) : null;
   if (selectedProject?.isMachineHome === true) {
     showMachinePalette(app, selectedProject.machineId ?? 'local');
-    return;
-  }
-  const onDashboard = selection?.kind === 'nav' && selection.item === 'dashboard';
-  if ((workspace !== null && isPointGuard(workspace)) || (onDashboard && app.projects.length > 0)) {
-    app.newPointGuardTab();
-    return;
-  }
-  if (selection === null && workspace === null) {
-    showMachinePalette(app, 'local');
     return;
   }
   const projectId =

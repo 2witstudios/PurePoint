@@ -4,7 +4,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case general
     /// Every computer, phone and tablet: listing, adding and access (LANP-12/13).
     case devices
-    case pointGuard
+    /// Agent settings, and the skills, prompts, agents, swarms and triggers they use.
     case agents
     case hotkeys
     case display
@@ -19,7 +19,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "General"
         case .devices: "Devices"
-        case .pointGuard: "Point Guard"
         case .agents: "Agents"
         case .hotkeys: "Hotkeys"
         case .display: "Display"
@@ -33,7 +32,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gear"
         case .devices: "laptopcomputer.and.iphone"
-        case .pointGuard: "terminal"
         case .agents: "cpu"
         case .hotkeys: "keyboard"
         case .display: "paintbrush"

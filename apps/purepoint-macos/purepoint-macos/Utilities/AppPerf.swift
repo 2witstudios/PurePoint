@@ -29,7 +29,6 @@ nonisolated enum AppPerf {
         case sidebarReload = "sidebar.reload"
         case launchSidebar = "launch.sidebar"
         case launchFirstTerminal = "launch.firstTerminal"
-        case launchPointGuard = "launch.pointGuard"
         case launchDaemonHealthy = "launch.daemonHealthy"
 
         /// `OSSignposter` takes only static strings.
@@ -46,13 +45,12 @@ nonisolated enum AppPerf {
             case .sidebarReload: "sidebar.reload"
             case .launchSidebar: "launch.sidebar"
             case .launchFirstTerminal: "launch.firstTerminal"
-            case .launchPointGuard: "launch.pointGuard"
             case .launchDaemonHealthy: "launch.daemonHealthy"
             }
         }
 
         /// Measured from process start rather than from a call site.
-        static let launchMilestones: [Name] = [.launchSidebar, .launchFirstTerminal, .launchPointGuard]
+        static let launchMilestones: [Name] = [.launchSidebar, .launchFirstTerminal]
     }
 
     static let signpostsEnabled: Bool = {

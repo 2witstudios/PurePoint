@@ -1,14 +1,11 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Detail/WorkspaceFilesSidebar.swift (WIN-8.2).
 //
 // The workspace's right-hand sidebar: Changes (the working tree's changed files, each expanding
-// in place to its diff, with a pinned header that collapses it), Files and Point Guard, plus the
+// in place to its diff, with a pinned header that collapses it) and Files, plus the
 // button that hides the sidebar. Polls the working tree while mounted (WorkspaceFilesState).
 //
 // Files (WIN-8.4) is the root's tree inline: a folder expands in place, a file expands to a
 // read-only preview of its text (`InlineFilePreview`), polled while it is open.
-//
-// Difference from Swift, until its leaf lands: Point Guard's compact chat is PiPointGuardChatView
-// (WIN-9.x) and shows a placeholder.
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import type { FileNode } from '../../model/fileNode.ts';
@@ -26,7 +23,6 @@ import {
 } from '../../state/sidebarVisibilityStore.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { InlineCodeView } from '../diff/InlineCodeView.tsx';
-import { CompactPointGuardChat } from '../chat/PiPointGuardChatView.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import './detail.css';
 
@@ -280,14 +276,10 @@ export function WorkspaceFilesSidebar({ state }: { state: WorkspaceFilesState })
         <span className="detail-spacer" />
         <WorkspaceSidebarToggle />
       </div>
-      {mode === 'pointGuard' ? (
-        <CompactPointGuardChat />
-      ) : (
-        <div className="workspace-files-scroll">
-          <QuietScrollLayer axis="y" />
-          {mode === 'files' ? <Files state={state} /> : <Changes state={state} />}
-        </div>
-      )}
+      <div className="workspace-files-scroll">
+        <QuietScrollLayer axis="y" />
+        {mode === 'files' ? <Files state={state} /> : <Changes state={state} />}
+      </div>
     </div>
   );
 }

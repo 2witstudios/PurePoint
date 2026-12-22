@@ -50,10 +50,10 @@ nonisolated enum DeviceRoute: String, CaseIterable, Sendable {
         return routes.isEmpty ? nil : routes.map(\.title).joined(separator: " · ")
     }
 
-    /// Labels follow the shared address rule (`PiConnectionAddress.hostClass`, tested against
+    /// Labels follow the shared address rule (`MeshAddressRule.hostClass`, tested against
     /// `address-rule/vectors.json`), so routes cannot drift from what the apps accept.
     private static func of(host: String) -> DeviceRoute? {
-        switch PiConnectionAddress.hostClass(host) {
+        switch MeshAddressRule.hostClass(host) {
         case .tailnet: .tailscale
         case .privateNetwork, .local: .wifi
         case .loopback, nil: nil
@@ -64,7 +64,7 @@ nonisolated enum DeviceRoute: String, CaseIterable, Sendable {
 /// One entry in Settings › Devices.
 nonisolated struct DeviceEntry: Identifiable, Equatable, Sendable {
     nonisolated enum Kind: Equatable, Sendable {
-        /// The Mac this app runs on, which hosts Point Guard.
+        /// The Mac this app runs on.
         case thisComputer
         /// A computer added over SSH (`~/.pu/machines.json`).
         case sshComputer

@@ -2,7 +2,7 @@
 import AppKit
 import SwiftUI
 
-/// The Agents hub's Skills tab: every skill an agent gets, whatever its harness, grouped
+/// Settings › Agents' Skills tab: every skill an agent gets, whatever its harness, grouped
 /// PurePoint / Yours / each project, beside the selected skill open in the file editor.
 /// PurePoint's built-ins open read-only; "Duplicate to edit" makes the person's own copy.
 struct SkillsTabView: View {

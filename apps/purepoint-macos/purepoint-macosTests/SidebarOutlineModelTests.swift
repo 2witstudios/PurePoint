@@ -135,14 +135,6 @@ struct SidebarOutlineModelTests {
         #expect(nodes.map(\.id) == [SidebarNode.computerID(studio.id), "add-project"])
     }
 
-    @Test func givenALocationFilterShouldListOnlyThatComputer() {
-        let studio = MachineState(machine: Machine(name: "studio", sshHost: "studio"), appState: nil, registry: nil)
-        let nodes = SidebarTree.build(
-            projects: [], machines: [studio], workspacesByProject: [:], localName: "Mac", filter: .machine(studio.id))
-        #expect(nodes.first?.id == SidebarNode.computerID(studio.id))
-        #expect(!nodes.contains { $0.id == SidebarNode.computerID(nil) })
-    }
-
     @Test func givenHeadingsShouldHeadTheMachinesAndTheProjects() throws {
         let studio = MachineState(machine: Machine(name: "studio", sshHost: "studio"), appState: nil, registry: nil)
         let project = makeProject(root: "/tmp/headed", worktreeCount: 0)
@@ -218,7 +210,7 @@ struct SidebarOutlineModelTests {
         #expect(SidebarTree.selection(for: worktree.children[0]) == .workspace(workspace.id))
         #expect(nodes.count == 2)
         #expect(SidebarTree.targetId(for: .environment(machine.id)) == SidebarNode.computerID(machine.id))
-        #expect(SidebarTree.targetId(for: .nav(.agents)) == nil)
+        #expect(SidebarTree.targetId(for: nil) == nil)
         #expect(SidebarTree.ancestors(where: { $0.id == workspace.id }, in: nodes).map(\.id)
             == [SidebarNode.projectGroupID(project.groupKey), "wt-0"])
         #expect(SidebarTree.worktreeNode(id: "wt-0", in: nodes) === worktree)

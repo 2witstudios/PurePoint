@@ -16,8 +16,6 @@ nonisolated enum WorkspaceContainer: Equatable, Hashable, Sendable {
 nonisolated enum SurfaceContent: Equatable, Sendable {
     /// A tab waiting for the palette: spawn an agent, open a file, or stay empty.
     case empty
-    /// The shared Point Guard chat, retained by AppState while this tab is hidden.
-    case pointGuard
     case agent(String)
     /// The file navigator/editor. `path` is the absolute file to show; `nil` opens the navigator alone.
     case file(path: String?)
@@ -140,32 +138,6 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
         return "\(base)-\(suffix)"
     }
 
-    /// The Point Guard navigation item owns a root workspace for each open project.
-    var isPointGuard: Bool { id.hasPrefix("ws-point-guard:") }
-
-    static func pointGuardId(projectRoot: String) -> String {
-        "ws-point-guard:" + projectRoot
-    }
-
-    static func pointGuard(projectRoot: String) -> Workspace {
-        Workspace(
-            id: pointGuardId(projectRoot: projectRoot), container: .projectRoot, root: .leaf(id: 0),
-            panes: [0: Pane(tabs: [Surface(id: 0, content: .pointGuard)], activeTabId: 0)],
-            focusedLeafId: 0, nextLeafId: 1, nextSurfaceId: 1)
-    }
-
-    /// Closing the final tab returns the built-in workspace to chat. Keep counters growing
-    /// so an outstanding spawn can never bind to a newly created tab with a recycled ID.
-    mutating func resetToPointGuard() {
-        let leafId = nextLeafId
-        nextLeafId += 1
-        root = .leaf(id: leafId)
-        let surface = makeSurface(.pointGuard)
-        panes = [leafId: Pane(tabs: [surface], activeTabId: surface.id)]
-        focusedLeafId = leafId
-        container = .projectRoot
-    }
-
     // MARK: - Queries
 
     var paneCount: Int { root.leafCount }
@@ -197,10 +169,9 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
     /// none). Such a workspace is a ghost row and goes away — unless a spawn is pending into
     /// one of its empty tabs, which the caller knows and this type does not.
     var isGhost: Bool {
-        if isPointGuard { return false }
-        return !surfaces.contains { surface in
+        !surfaces.contains { surface in
             switch surface.surface.content {
-            case .agent, .file, .pointGuard, .browser: true
+            case .agent, .file, .browser: true
             case .empty: false
             }
         }
@@ -416,7 +387,6 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
 
     /// Re-establish internal consistency after any structural edit.
     mutating func normalize() {
-        if isPointGuard { container = .projectRoot }
         let ids = root.allLeafIds
         let live = Set(ids)
         panes = panes.filter { live.contains($0.key) }
@@ -476,17 +446,6 @@ nonisolated struct LiveAgent: Equatable, Sendable {
     let id: String
     let container: WorkspaceContainer
     var placement: SpawnPlacement? = nil
-
-    /// A Point Guard workspace's ID embeds the project key of the app that made it, and every
-    /// app re-keys it to its own on load (see `WorkspacePersistence`). A placement another Mac
-    /// recorded names that Mac's ID, so it is re-keyed the same way.
-    func placementRekeyed(projectRoot: String) -> LiveAgent {
-        guard let placement, placement.workspace.hasPrefix("ws-point-guard:") else { return self }
-        var agent = self
-        agent.placement = SpawnPlacement(
-            workspace: Workspace.pointGuardId(projectRoot: projectRoot), surface: placement.surface)
-        return agent
-    }
 }
 
 /// Folds a layout document another Mac wrote into this app's layout, one workspace at a time.
@@ -561,7 +520,6 @@ nonisolated enum WorkspaceReconciler {
             for (_, surface) in workspace.surfaces {
                 guard let agentId = surface.content.agentId else { continue }
                 if containerByAgent[agentId] == nil
-                    || (workspace.isPointGuard && containerByAgent[agentId] != .projectRoot)
                     || !claimed.insert(agentId).inserted
                 {
                     staleSurfaceIds.insert(surface.id)
@@ -570,11 +528,7 @@ nonisolated enum WorkspaceReconciler {
 
             if !staleSurfaceIds.isEmpty {
                 if !workspace.removeSurfaces(where: { staleSurfaceIds.contains($0.id) }) {
-                    if workspace.isPointGuard {
-                        workspace.resetToPointGuard()
-                    } else {
-                        continue  // every pane went away — the workspace goes with it
-                    }
+                    continue  // every pane went away — the workspace goes with it
                 }
             }
 
@@ -582,8 +536,7 @@ nonisolated enum WorkspaceReconciler {
                 for (_, surface) in workspace.surfaces where surface.content == .empty {
                     let placement = SpawnPlacement(workspace: workspace.id, surface: surface.id)
                     guard let agent = agentByPlacement[placement], !claimed.contains(agent.id),
-                        workspace.agentIds.isEmpty || workspace.container == agent.container,
-                        !workspace.isPointGuard || agent.container == .projectRoot
+                        workspace.agentIds.isEmpty || workspace.container == agent.container
                     else { continue }
                     workspace.setContent(.agent(agent.id), forSurface: surface.id)
                     claimed.insert(agent.id)

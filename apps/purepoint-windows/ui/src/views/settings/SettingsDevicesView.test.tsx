@@ -2,13 +2,7 @@
 // Phones and tablets are mesh devices only; LANP phone pairing is gone (C47).
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  JsonObject,
-  PointGuardBackend,
-  PointGuardSnapshot,
-} from '../../services/pointguard.ts';
 import type { MachineState } from '../../state/appState.ts';
-import { PointGuardServiceState } from '../../state/pointGuardService.ts';
 import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
 import { MeshInviteSheet } from './MeshDeviceJoin.tsx';
@@ -31,53 +25,6 @@ vi.mock('../palette/openPalette.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../palette/openPalette.ts')>()),
   ...palette,
 }));
-
-const STOPPED: PointGuardSnapshot = {
-  phase: 'Stopped',
-  error: null,
-  ready: false,
-  running: false,
-  instanceId: null,
-  layout: null,
-  restarts: 0,
-};
-
-const READY: PointGuardSnapshot = {
-  ...STOPPED,
-  phase: 'Point Guard ready',
-  ready: true,
-  running: true,
-  instanceId: 'run-1',
-  layout: 'bundled',
-};
-
-function fake() {
-  const sent: { operation: string; fields: JsonObject }[] = [];
-  const restart = vi.fn(() => Promise.resolve());
-  const start = vi.fn(() => Promise.resolve());
-  const backend: PointGuardBackend = {
-    status: () => Promise.resolve(STOPPED),
-    start,
-    stop: () => Promise.resolve(),
-    restart,
-    request: (operation, fields = {}) => {
-      sent.push({ operation, fields });
-      switch (operation) {
-        case 'status':
-          return Promise.resolve({ cwd: 'C:\\work', hostLabel: 'STUDIO-PC' });
-        case 'providers':
-          return Promise.resolve({ providers: [] });
-        default:
-          return Promise.resolve({});
-      }
-    },
-    chatConnection: () => Promise.reject(new Error('unused')),
-    validateFolder: (path) => Promise.resolve(path),
-    onState: () => Promise.resolve(() => undefined),
-  };
-  const service = new PointGuardServiceState({ backend, sleep: () => Promise.resolve() });
-  return { service, sent, start };
-}
 
 function machine(id: string, name: string, sshHost: string): MachineState {
   return {
@@ -143,31 +90,20 @@ function meshFollower(
   };
 }
 
-async function renderDevices(
-  snapshot: PointGuardSnapshot = READY,
-  {
-    mesh = meshFollower().follower,
-    machines,
-  }: { mesh?: MeshFollower; machines?: MachineState[] } = {},
-) {
+function renderDevices({
+  mesh = meshFollower().follower,
+  machines,
+}: { mesh?: MeshFollower; machines?: MachineState[] } = {}) {
   const app = makeTestApp();
   const box = machine('m-1', 'linux-box', 'jono@box');
   app.store.setState({ machines: machines ?? [box] });
   const removeMachine = vi.spyOn(app, 'removeMachine').mockImplementation(() => undefined);
-  const backend = fake();
-  act(() => {
-    backend.service.apply(snapshot);
-  });
   render(
     <AppStateContext.Provider value={app}>
-      <SettingsDevicesView app={app} service={backend.service} mesh={mesh} now={() => 1_000} />
+      <SettingsDevicesView app={app} mesh={mesh} now={() => 1_000} />
     </AppStateContext.Provider>,
   );
-  if (snapshot.ready)
-    await waitFor(() => {
-      expect(backend.service.store.getState().hostLabel).toBe('STUDIO-PC');
-    });
-  return { app, removeMachine, ...backend };
+  return { app, removeMachine };
 }
 
 afterEach(() => {
@@ -227,7 +163,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
       dismissError,
       snapshot: () => ({ ...machine('m-studio', 'studio', '').snapshot(), actionError }),
     } as unknown as MachineState;
-    await renderDevices(READY, { mesh: mesh.follower, machines: [studio] });
+    renderDevices({ mesh: mesh.follower, machines: [studio] });
     const error = await screen.findByTestId('devices-machine-error-m-studio');
     expect(error).toHaveTextContent('inventory needs a grant from an admin.');
     fireEvent.click(within(error).getByRole('button', { name: 'Grant…' }));
@@ -254,7 +190,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
 
   it('given the roster and the stream, should list every computer with its state, once', async () => {
     const mesh = meshFollower(ROSTER);
-    await renderDevices(READY, {
+    renderDevices({
       mesh: mesh.follower,
       machines: [
         // The same computer over SSH: shown once, as the mesh computer (R14).
@@ -315,7 +251,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
           })
         : Promise.resolve({ type: 'ok' } as Response),
     );
-    const { app } = await renderDevices(READY, {
+    const { app } = renderDevices({
       mesh: mesh.follower,
       machines: [meshMachine('ssh-other', 'other-box', null)],
     });
@@ -351,7 +287,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
           : { type: 'ok' }) as Response,
       ),
     );
-    await renderDevices(READY, {
+    renderDevices({
       mesh: mesh.follower,
       machines: [meshMachine('ssh-other', 'other-box', null)],
     });
@@ -371,7 +307,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
       mesh: { ...(ROSTER as { mesh: object }).mesh, member_id: 'm-studio', admin: false },
     } as Response;
     const mesh = meshFollower(notAdmin);
-    await renderDevices(READY, {
+    renderDevices({
       mesh: mesh.follower,
       machines: [meshMachine('ssh-other', 'other-box', null)],
     });
@@ -382,7 +318,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
 
   it('given Trusted SSH is switched, should save it for that machine, here and on its mesh computer (D-H5)', async () => {
     const mesh = meshFollower(ROSTER);
-    const { app } = await renderDevices(READY, {
+    const { app } = renderDevices({
       mesh: mesh.follower,
       machines: [
         meshMachine('ssh-other', 'other-box', null),
@@ -406,7 +342,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
 
   it('given the mesh stream drops, should clear the states and wait for the daemon', async () => {
     const mesh = meshFollower(ROSTER);
-    await renderDevices(READY, { mesh: mesh.follower, machines: [] });
+    renderDevices({ mesh: mesh.follower, machines: [] });
     await waitFor(() => {
       expect(screen.getByTestId('devices-mesh-computer-m-studio')).toBeVisible();
     });
@@ -427,7 +363,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
 
   it('given an SSH machine merged into a mesh computer, should still offer to remove its SSH entry', async () => {
     const mesh = meshFollower(ROSTER);
-    const { removeMachine } = await renderDevices(READY, {
+    const { removeMachine } = renderDevices({
       mesh: mesh.follower,
       machines: [meshMachine('ssh-studio', 'studio-ssh', 'm-studio')],
     });
@@ -453,7 +389,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
         { member_id: 'm-ghost', error: 'in use' },
       ],
     } as Response);
-    await renderDevices(READY, { mesh: mesh.follower, machines: [] });
+    renderDevices({ mesh: mesh.follower, machines: [] });
     expect(await screen.findByTestId('devices-mesh-unbound-m-attic')).toHaveTextContent(
       "Can't open the mesh endpoint for attic: access denied",
     );
@@ -464,7 +400,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
 
   it("given a phone's sessions on this computer, should list them under its row (C45, ruling 33)", async () => {
     const mesh = meshFollower(ROSTER);
-    await renderDevices(READY, { mesh: mesh.follower, machines: [] });
+    renderDevices({ mesh: mesh.follower, machines: [] });
     const phone = await screen.findByTestId('devices-mesh-device-d-phone');
     act(() => {
       mesh.send(
@@ -515,7 +451,7 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
       ...ROSTER,
       devices: { offered: false, reason: 'no device bridge for 0.9.0', sessions: 0 },
     } as unknown as Response);
-    await renderDevices(READY, { mesh: mesh.follower, machines: [] });
+    renderDevices({ mesh: mesh.follower, machines: [] });
     expect(await screen.findByTestId('devices-mesh-device-access')).toHaveTextContent(
       "Phones and tablets can't connect to this machine: no device bridge for 0.9.0",
     );
@@ -526,13 +462,13 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
       ...ROSTER,
       devices: { offered: true, sessions: 1 },
     } as unknown as Response);
-    await renderDevices(READY, { mesh: mesh.follower, machines: [] });
+    renderDevices({ mesh: mesh.follower, machines: [] });
     await screen.findByTestId('devices-mesh-devices');
     expect(screen.queryByTestId('devices-mesh-device-access')).toBeNull();
   });
 
-  it('given no mesh, should list SSH computers as before and no mesh devices', async () => {
-    await renderDevices();
+  it('given no mesh, should list SSH computers as before and no mesh devices', () => {
+    renderDevices();
     expect(screen.getByTestId('devices-computer-m-1')).toBeVisible();
     expect(screen.queryByTestId('devices-mesh-devices')).toBeNull();
   });
@@ -574,7 +510,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
   }
 
   async function studioRow(mesh: ReturnType<typeof meshFollower>) {
-    await renderDevices(READY, { mesh: mesh.follower, machines: [] });
+    renderDevices({ mesh: mesh.follower, machines: [] });
     return screen.findByTestId('devices-mesh-computer-m-studio');
   }
 
@@ -1094,12 +1030,12 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
 });
 
 describe('SettingsDevicesView', () => {
-  it('given a ready Point Guard, should list this PC and SSH computers', async () => {
-    const { removeMachine } = await renderDevices();
+  it('given this PC and an SSH computer, should list this PC and SSH computers', () => {
+    const { removeMachine } = renderDevices();
     const computers = screen.getByTestId('devices-computers');
     const thisPc = within(computers).getByTestId('devices-this-pc');
-    expect(thisPc).toHaveTextContent('STUDIO-PC');
-    expect(thisPc).toHaveTextContent('This PC · runs Point Guard');
+    // Outside a mesh its name says it already, so there is no caption.
+    expect(within(thisPc).getAllByText('This PC')).toHaveLength(1);
     expect(within(thisPc).queryByRole('img', { name: /^Reached over/ })).toBeNull();
     const box = within(computers).getByTestId('devices-computer-m-1');
     expect(box).toHaveTextContent('linux-box');
@@ -1114,16 +1050,15 @@ describe('SettingsDevicesView', () => {
     expect(removeMachine).toHaveBeenCalledTimes(1);
   });
 
-  it('given C47, should offer no LANP pairing, phone rows or phone-network setting', async () => {
-    const { sent } = await renderDevices();
+  it('given C47, should offer no LANP pairing, phone rows or phone-network setting', () => {
+    renderDevices();
     expect(screen.queryByTestId('devices-phones')).toBeNull();
     expect(screen.queryByTestId('devices-add')).toBeNull();
     expect(screen.queryByRole('switch', { name: 'Allow phones on this network' })).toBeNull();
     expect(screen.queryByText('Retry pending pairing revocations')).toBeNull();
-    expect(sent.map((r) => r.operation)).not.toContain('devices.list');
   });
 
-  it("given a computer row, Home… should close Settings and open that computer's Home launcher (MESH-ONE)", async () => {
+  it("given a computer row, Home… should close Settings and open that computer's Home launcher (MESH-ONE)", () => {
     const box = machine('m-1', 'linux-box', 'jono@box');
     const stopped = {
       ...machine('m-2', 'attic', 'jono@attic'),
@@ -1139,7 +1074,7 @@ describe('SettingsDevicesView', () => {
         state: { kind: 'connected', daemon: { kind: 'stopped' } },
       }),
     });
-    const { app } = await renderDevices(READY, { machines: [reachable, stopped] });
+    const { app } = renderDevices({ machines: [reachable, stopped] });
     const hide = vi.spyOn(app, 'setShowSettings');
 
     fireEvent.click(
@@ -1158,7 +1093,7 @@ describe('SettingsDevicesView', () => {
     ).toBeDisabled();
   });
 
-  it("given an SSH computer, should offer the sidebar's computer controls on its row (MESH-ONE)", async () => {
+  it("given an SSH computer, should offer the sidebar's computer controls on its row (MESH-ONE)", () => {
     const base = machine('m-1', 'linux-box', 'jono@box');
     let state: { kind: string; daemon?: { kind: string } } = {
       kind: 'connected',
@@ -1178,7 +1113,7 @@ describe('SettingsDevicesView', () => {
       connectionLog: [],
       snapshot: () => ({ ...base.snapshot(), state, actionError, hiddenProjectCount: 2 }),
     } as unknown as MachineState;
-    const { app } = await renderDevices(READY, { machines: [box] });
+    const { app } = renderDevices({ machines: [box] });
     const rerender = () => {
       act(() => {
         app.store.setState((current) => ({ projectRevision: current.projectRevision + 1 }));
@@ -1209,15 +1144,6 @@ describe('SettingsDevicesView', () => {
     fireEvent.click(within(after).getByRole('button', { name: 'Connect' }));
     expect(calls.connect).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('devices-machine-error-m-1')).toBeNull();
-  });
-
-  it('given a stopped Point Guard, should offer Start / Retry instead of starting it', async () => {
-    const { start } = await renderDevices(STOPPED);
-    expect(start).not.toHaveBeenCalled();
-    fireEvent.click(
-      within(screen.getByTestId('devices-this-pc')).getByRole('button', { name: 'Start / Retry' }),
-    );
-    expect(start).toHaveBeenCalledTimes(1);
   });
 });
 

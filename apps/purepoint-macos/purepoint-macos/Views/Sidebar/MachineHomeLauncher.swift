@@ -118,10 +118,7 @@ extension AppState {
             }
             machine = self.machine(for: home)
             if home.isRemote && machine == nil { return true }
-        case nil:
-            guard registry?.activeWorkspace?.isPointGuard != true else { return false }
-            machine = nil
-        case .nav(.dashboard) where registry?.activeWorkspace?.isPointGuard != true && projects.isEmpty:
+        case nil where projects.isEmpty:
             machine = nil
         default:
             return false

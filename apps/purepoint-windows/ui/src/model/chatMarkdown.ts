@@ -1,6 +1,6 @@
 // Port of apps/shared/ChatMarkdown/ChatMarkdown.swift (WIN-9.6).
 //
-// Presentation blocks for Point Guard chat. Parsing is independent of React and
+// Presentation blocks for chat. Parsing is independent of React and
 // tolerates unfinished fences while a reply streams. Raw HTML remains text. The
 // block parser mirrors the Swift one line for line so both apps agree on every
 // reply; the inline parser stands in for Foundation's

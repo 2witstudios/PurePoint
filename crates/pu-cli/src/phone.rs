@@ -663,41 +663,6 @@ pub fn prunable(name: &str, keep: &Path) -> bool {
     matches!((parse_version(name), kept), (Some(v), Some(k)) if v < k)
 }
 
-/// Render a QR as terminal text: explicit black-on-white so dark themes don't
-/// invert it, a 4-module quiet zone, and two modules per character row.
-pub fn render_qr(payload: &str) -> Result<(String, usize), CliError> {
-    let code = qrcode::QrCode::with_error_correction_level(payload, qrcode::EcLevel::M)
-        .map_err(|e| CliError::Other(format!("cannot encode QR: {e}")))?;
-    let width = code.width();
-    let colors = code.to_colors();
-    let quiet = 4usize;
-    let size = width + 2 * quiet;
-    let dark = |x: usize, y: usize| -> bool {
-        if x < quiet || y < quiet || x >= width + quiet || y >= width + quiet {
-            return false;
-        }
-        colors[(y - quiet) * width + (x - quiet)] == qrcode::Color::Dark
-    };
-    let mut out = String::new();
-    let mut y = 0;
-    while y < size {
-        out.push_str("\x1b[30;107m");
-        for x in 0..size {
-            let top = dark(x, y);
-            let bottom = y + 1 < size && dark(x, y + 1);
-            out.push(match (top, bottom) {
-                (true, true) => '█',
-                (true, false) => '▀',
-                (false, true) => '▄',
-                (false, false) => ' ',
-            });
-        }
-        out.push_str("\x1b[0m\n");
-        y += 2;
-    }
-    Ok((out, size))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -914,26 +879,6 @@ mod tests {
     #[test]
     fn given_specials_should_escape_systemd_words() {
         assert_eq!(systemd_quote(r#"a"b\c%d"#), r#""a\"b\\c%%d""#);
-    }
-
-    #[test]
-    fn given_payload_should_render_scannable_sized_black_on_white_qr() {
-        let payload = r#"{"type":"pi-mobile-pairing","version":1,"endpoint":"wss://100.101.102.103:8787/v1","hostId":"6f1c2c1e-4a5b-4c6d-8e9f-0a1b2c3d4e5f","certificateSHA256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","enrollmentToken":"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCd","expiresAt":1790000000000}"#;
-        let (text, size) = render_qr(payload).unwrap();
-        assert!(size <= 80, "fits an 80-column terminal: {size}");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), size.div_ceil(2));
-        assert!(
-            lines
-                .iter()
-                .all(|l| l.starts_with("\x1b[30;107m") && l.ends_with("\x1b[0m"))
-        );
-        // Quiet zone: the first character row is blank.
-        assert!(
-            lines[0]
-                .trim_start_matches("\x1b[30;107m")
-                .starts_with("    ")
-        );
     }
 
     #[cfg(unix)]

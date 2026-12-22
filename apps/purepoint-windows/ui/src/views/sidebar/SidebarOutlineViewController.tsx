@@ -55,13 +55,7 @@ import {
   type WorktreeMigrationPreview,
   contextMenu,
 } from '../../model/sidebarMenu.ts';
-import {
-  ALL_LOCATIONS,
-  type SidebarLocationFilter,
-  groupPrimary,
-  isReachable,
-  resolvedLocationFilter,
-} from '../../model/projectGroup.ts';
+import { groupPrimary, isReachable } from '../../model/projectGroup.ts';
 import {
   hasDisclosure,
   type WorkspacesByProject,
@@ -200,11 +194,8 @@ export interface SidebarOutlineCallbacks {
   /** Hide on This PC: a remote project leaves this PC's sidebar only. */
   readonly onHideProject?: (projectId: string) => void;
   readonly onRetryLayout?: (projectId: string) => void;
-  /**
-   * Move Up (`step` -1) / Move Down (+1): a whole project, by project ID, one place among the
-   * projects `shown` (the ones the location filter leaves).
-   */
-  readonly onStepProjectGroup?: (groupId: string, step: number, shown: readonly string[]) => void;
+  /** Move Up (`step` -1) / Move Down (+1): a whole project, by project ID, one place. */
+  readonly onStepProjectGroup?: (groupId: string, step: number) => void;
   /** A drag dropped a project just before another (null: at the end), by project ID. */
   readonly onDropProjectGroup?: (groupId: string, before: string | null) => void;
   readonly onConnectMachine?: (machineId: string) => void;
@@ -226,12 +217,10 @@ export interface SidebarOutlineViewControllerProps extends SidebarOutlineCallbac
   /** The shell's selection; the row it names is selected (programmatic selection). */
   readonly selection?: SidebarSelection | null;
   readonly expansionStore?: SidebarExpansionStoreApi;
-  /** What the confirmations read beyond the row (machine names, Point Guard folders). */
+  /** What the confirmations read beyond the row (machine names, unsaved files). */
   readonly menuContext?: SidebarMenuContext;
   /** Project order by project ID on this client (D-H18). */
   readonly order?: readonly string[];
-  /** The sidebar header's location filter. */
-  readonly filter?: SidebarLocationFilter;
 }
 
 /** One visible row. */
@@ -576,7 +565,6 @@ export function SidebarOutlineViewController({
   expansionStore = useSidebarExpansionStore,
   menuContext,
   order = EMPTY_ORDER,
-  filter = ALL_LOCATIONS,
   ...callbacks
 }: SidebarOutlineViewControllerProps) {
   // Rebuild the tree only when what the rows show has changed (Swift `lastRenderState`), so an
@@ -590,24 +578,16 @@ export function SidebarOutlineViewController({
     activeWorkspaceId,
     now,
     order,
-    filter,
   );
   const [tree, setTree] = useState<TreeCache>(() => ({
     renderState,
-    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order, filter),
+    nodes: buildSidebarTree(projects, machines, workspacesByProject, now, order),
   }));
   let nodes = tree.nodes;
   if (!structurallyEqual(tree.renderState, renderState)) {
-    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order, filter);
+    nodes = buildSidebarTree(projects, machines, workspacesByProject, now, order);
     setTree({ renderState, nodes });
   }
-  // While the location filter hides rows, the tree is not the whole tree: their closed state is
-  // kept rather than pruned.
-  const isFiltered =
-    resolvedLocationFilter(
-      filter,
-      machines.filter((machine) => machine.isLocal !== true).map((machine) => machine.id),
-    ).kind !== 'all';
 
   const closedRowKeys = useStore(expansionStore, (state) => state.closedRowKeys);
   const rows = visibleRows(nodes, closedRowKeys);
@@ -659,10 +639,10 @@ export function SidebarOutlineViewController({
   useEffect(() => {
     // Rows the machine-first tree saved closed stay closed under their new keys.
     expansionStore.getState().migrate(migrationRows(nodes));
-    if (!isSettled(nodes) || !computersSettled || isFiltered) return;
+    if (!isSettled(nodes) || !computersSettled) return;
     const store = expansionStore.getState();
     store.record(sidebarExpansion(nodes, store.closedRowKeys).closed);
-  }, [nodes, computersSettled, expansionStore, isFiltered]);
+  }, [nodes, computersSettled, expansionStore]);
 
   // A row inside a closed row has no row of its own yet, so its ancestors are opened first.
   useEffect(() => {

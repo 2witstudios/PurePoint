@@ -189,7 +189,6 @@ nonisolated enum WorkspaceTabContent: String, Codable, Equatable, Sendable {
     case agent
     case page
     case file
-    case pointGuard = "point_guard"
     case empty
 }
 

@@ -1,0 +1,57 @@
+/* A modal sheet with a title and Done (ModalSheet.tsx). */
+
+.modal-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.modal-sheet {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 64px);
+  border-radius: 10px;
+  background: var(--pp-chat-background);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+  color: var(--pp-app-text);
+  outline: none;
+}
+
+.modal-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--pp-app-text) 10%, transparent);
+}
+
+.modal-sheet-header h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.modal-sheet-body {
+  overflow: auto;
+  padding: 20px 24px;
+}
+
+.modal-sheet-done {
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--pp-app-text) 16%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--pp-app-text) 5%, transparent);
+  color: var(--pp-app-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.modal-sheet-done:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pp-app-text) 10%, transparent);
+}

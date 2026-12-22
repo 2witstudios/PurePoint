@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Theme
 
-/// Dark workspace palette shared with the desktop Point Guard surfaces.
+/// The dark workspace palette.
 enum Theme {
     static let ground = AgentControlTheme.ground
     static let chrome = AgentControlTheme.chrome
@@ -152,7 +152,7 @@ struct StatusDot: View {
     var body: some View { Circle().fill(color).frame(width: size, height: size).accessibilityHidden(true) }
 }
 
-/// The ringed PurePoint mark used on the Point Guard and Devices heroes.
+/// The ringed PurePoint mark on the Devices hero.
 struct LogoRing: View {
     var size: CGFloat = 64
     var body: some View {
@@ -853,14 +853,9 @@ struct ProjectOrderSheet: View {
 struct HomeView: View {
     @ObservedObject var model: AgentControlModel
     @ObservedObject var actions: WorkspaceActions
-    let pointGuardStatus: String
-    let pointGuardTone: Color
-    let openPointGuard: () -> Void
     let openAgent: (AgentMachine, ControlledAgent) -> Void
     var openBrowser: (PhoneBrowserRoute) -> Void = { _ in }
     let openConnections: () -> Void
-    /// Whether the open computer serves Point Guard (`DeviceFeature.pointGuard`).
-    var showsPointGuard = true
     /// A connection problem with the device session, shown with the other notices.
     var connectionNotice: AnyView? = nil
     /// A computer whose Home to launch in, set from Devices' Home (MESH-ONE).
@@ -878,7 +873,6 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if showsPointGuard { pointGuardRow }
                 if let connectionNotice { connectionNotice }
                 notices
                 if model.permission != .off {
@@ -980,18 +974,6 @@ struct HomeView: View {
 
     // MARK: Rows
 
-    private var pointGuardRow: some View {
-        Button(action: openPointGuard) {
-            HStack(spacing: 10) {
-                Image("PurePointLogo").resizable().scaledToFit().frame(width: 22, height: 22).accessibilityHidden(true)
-                Text("Point Guard").font(.system(size: 16, weight: .semibold))
-                Spacer()
-                HStack(spacing: 5) { StatusDot(color: pointGuardTone, size: 6); Text(pointGuardStatus) }
-                    .font(.caption).foregroundStyle(Theme.muted)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
-            }.padding(.horizontal, 10).frame(minHeight: 46).contentShape(Rectangle())
-        }.buttonStyle(WorkspaceSidebarButtonStyle()).accessibilityHint("Open Point Guard chat")
-    }
     @ViewBuilder private var notices: some View {
         if !model.connected {
             NoticeBanner(text: "Not connected to a machine. Agents below are cached and can't be opened.", systemImage: "wifi.slash").padding(.horizontal, 4).padding(.top, 6)
@@ -1582,7 +1564,6 @@ struct AgentScreen: View {
         case "file":
             guard let path = tab.path, !path.isEmpty else { return "File" }
             return full ? path : URL(fileURLWithPath: path).lastPathComponent
-        case "point_guard": return "Point Guard"
         case "browser":
             guard let url = tab.url, !url.isEmpty else { return "Browser" }
             return full ? url : PhoneBrowserAddress.host(of: url)

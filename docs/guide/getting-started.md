@@ -72,8 +72,7 @@ Press `Ctrl+C` to detach without killing the agent.
 
 Open PurePoint from Applications. Add your project directory. You'll see:
 
-- **Point Guard**: The home screen — native Pi chat with rich responses, tool activity and conversation history. Connect your Pi bridge in Settings → Point Guard. Switch to Shell for your configured command-line agent or an ordinary terminal.
-- **Sidebar**: All worktrees and agents with live status indicators
+- **Sidebar**: Your machines, then your projects with all worktrees and agents with live status indicators
 - **Terminal**: Click any agent to view its terminal
 - **Command palette** (`Cmd+N`): Spawn new agents or swarms
 - **New Tab** (`Cmd+T`): Open the pane's create dialog to choose an agent, Terminal, Files or Browser
