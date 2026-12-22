@@ -11,7 +11,7 @@ The iPad app is the macOS app minus the local machine. It is the desktop app as 
 - command palette, hotkeys and the menu bar;
 - Settings, with the Agents hub and Triggers.
 
-Every project lives on an SSH-reachable machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
+Every project lives on a machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). The iPad reaches it through its mesh (IPAD-016), or over SSH. In a mesh it needs no SSH machine at all. When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
 
 This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app is a drawer-based agent viewer.
 
@@ -25,6 +25,7 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
   Machine (SSH)       one primary SSH connection per machine (+ overflow connections, IPAD-005)
     └─ exec channel per daemon connection: `pu daemon proxy` ⇄ remote ~/.pu/daemon.sock
   DaemonTransport     SSHExecTransport (iPad) | UnixSocketTransport (Mac)
+  Mesh (IPAD-016)     one pu-device/2 session to any machine of the mesh; the others through it
   Projects            always machine-backed: (machineId, projectRoot), DaemonProjectHost
 ```
 
@@ -46,7 +47,7 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
 Mac-side facts this spec builds on:
 
 - Remote machines (APP-016, `machines.md`) already have full project parity through `DaemonProjectHost`, for files and git over daemon RPC (protocol ≥ 9).
-- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach a machine's agents over its `pu-device/2` session (`apps/shared/AgentControl/MeshAgentControl.swift`), under the device's mesh grants.
+- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach its machines over a `pu-device/2` session, under the device's mesh grants.
 
 Alternatives considered:
 
@@ -79,6 +80,8 @@ Alternatives considered:
 
 ! [IPAD-014] Local notifications while running, pushes otherwise — agent-signal notifications and the app badge are posted with `UNUserNotificationCenter` while the app is running or suspended (DEC-10). Machines whose daemons push to this iPad ([push notifications](push-notifications.md)) reach it while the app is closed or the device is locked, and the iPad skips local alerts for those machines so nothing arrives twice (REQ-PUSH-015).
 
+! [IPAD-016] The mesh is a source of machines, like the SSH registry. While the app is in use the iPad keeps one `pu-device/2` session open (`TabletMesh`), to the machine it used last, and moves on to the next when that one can't be reached. Every other machine is called through it. Each of the mesh's machines is a sidebar machine with its projects, terminals, files and chats (`MeshMachineConnection`, `MeshMachineTransport`), under the grants this iPad has there. A machine that is also in the SSH registry is reached through the mesh only. Rationale: the Mac already shows mesh machines this way (C41), so the views need nothing new.
+
 ! [IPAD-015] Legacy chat guarded — `SessionListState` and `StreamAccumulator` are unused in the Mac app and are guarded `#if os(macOS)`, not ported (DEC-9). `ChatState`, `ChatAreaView`, `ChatInputView` and the views only they reached were deleted in CHAT-3.1, and `ConversationSidebarView` with Point Guard; the iPad shows chat agents in the shared `apps/shared/AgentChat` views.
 
 ! [IPAD-016] iPadOS 26 minimum, multiple scenes — matches the macOS 26.1 baseline for the menu bar, windowing and SwiftUI parity (DEC-7); each window gets its own shell like the Mac `WindowGroup`.
@@ -102,6 +105,12 @@ Alternatives considered:
 - REQ-IPAD-042: Given Remove Project, should unregister the project on its machine for every connected device. The checkout, Git data, worktrees, layouts and `.pu/` are kept for explicit Open Project. Refresh and reconnect follow the machine's registry and keep unrelated projects when metadata is partial. The local Hide action is independent.
 - REQ-IPAD-010: Given Agents Hub, Triggers or agent settings, should act on the daemon of the machine that owns the current selection and name that machine (IPAD-012).
 - REQ-IPAD-011: Given the app moving to the background, should pause polling and save the workspace layouts and selection a Mac quit saves, since iOS may end a suspended app without notice. Given it returning to the foreground, should refresh state and resume streams. Stream reconnect loops wait for the foreground rather than spend their retries while suspended.
+
+### Mesh machines
+
+- REQ-IPAD-043: Given a membership, should show every machine of the mesh in the sidebar, reached over one session, and follow machines that join, leave or are renamed.
+- REQ-IPAD-044: Given a machine that can't take the session, should try each other machine at once, then go round again with the usual delays. Given that this iPad was removed or its certificate expired, should say so and try no other.
+- REQ-IPAD-045: Given the app suspended, should end the session, and reopen it in the foreground.
 
 ### Exec-relay transport
 

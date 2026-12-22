@@ -114,7 +114,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/WorkspaceModel.swift` | 73 | `ui/src/model/workspaceModel.ts` | WIN-6.1 | ported | — |
 | `Models/WorktreePlacement.swift` | 76 | `ui/src/model/locationPicker.ts` (the C6 flags and `worktree_fetch_failed` shapes in `ui/src/services/subscriptions.ts`, decoded by `ui/src/services/daemonConnection.ts`; the per-project default from the hub-side settings in `ui/src/model/projectSettings.ts`; the picker, fetch-first create and failure in `AppState.beginNewWorktree`, `showWorktreeFetchFailure` and `ProjectState.createWorktreeFetchFirst`) | WIN-6.5 | ported | MESH-PLACE: a failed base fetch and a project's checkouts by machine. Split from `LocationPicker.swift` so the iPhone compiles it. |
 | `PerfFixture.swift` | 294 | — | — | excluded | Debug-only macOS perf UI-test fixture (PERF-MEASURE-2); Windows has its own perf marks and test fixtures. |
-| `Platform/AppActivity+iOS.swift` | 97 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Platform/AppActivity+iOS.swift` | 104 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Platform/AppKitShims+iOS.swift` | 81 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Platform/AppLifecycleHooks.swift` | 27 | `ui/src/services/appLifecycle.ts` (Open Project defaults to the folder picker, `ui/src/services/dialog.ts`; reveal and open-in-default-app are `ui/src/services/opener.ts`; `scenePhaseChanged` and `presentPalette` are iPad-only) | WIN-8.15 | ported | — |
 | `Platform/HSplitView+iOS.swift` | 25 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -143,7 +143,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/DaemonProjectsSubscription.swift` | 69 | `src-tauri/src/subscriptions/projects.rs`, `ui/src/services/subscriptions.ts` | WIN-5.5 | ported | 0.5 s doubling to 10 s, never gives up; `projects-changed {projects}`; `subscriptions_start_projects` ensures the daemon first (`followLocalProjects`) |
 | `Services/MeshDeviceSession.swift` | 425 | — | — | excluded | The phone's `pu-device/2` dialer over Network.framework (C45, C47 route race) and its Secure Enclave keychain. Windows is a machine and never dials as a `d-` device (C45/C46). |
 | `Services/DeviceMux.swift` | 551 | — | — | excluded | The device's side of the `pu-device/2` mux (MACH-013). The mesh's own links multiplex in Rust (`crates/pu-transport`), and Windows never dials as a `d-` device (C45/C46). |
-| `Services/MeshDeviceConnection.swift` | 353 | — | — | excluded | The phone's and tablet's one `pu-device/2` session at a time: open, reopen, state, grants, newer-policy notice, background close. Windows never dials as a `d-` device (C45/C46). |
+| `Services/MeshDeviceConnection.swift` | 367 | — | — | excluded | The phone's and tablet's one `pu-device/2` session at a time: open, reopen, state, grants, newer-policy notice, background close. Windows never dials as a `d-` device (C45/C46). |
 | `Services/MeshEnrollClient.swift` | 476 | — | — | excluded | The phone's pu-enroll/1 client over Network.framework (C46, C47 route race). Windows is a machine and never enrols as a `d-` device (C45/C46). |
 | `Services/MeshMembershipModel.swift` | 210 | — | — | excluded | The phone's and tablet's join (scan, pending with fingerprint, resume, leave) and session opening (C46, rulings 20 and 28). Windows is a machine and never enrols as a `d-` device (C45/C46). |
 | `Services/MeshSubscription.swift` | 65 | `src-tauri/src/subscriptions/mesh.rs`, `ui/src/services/meshStream.ts` | WIN-9.5 | ported | MESH-APP (C44): raw `MeshFrame` lines, `mesh-changed`; followed for the app's lifetime (R18: one stream, no polling) |
@@ -167,12 +167,14 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/MachineRegistryWatcher.swift` | 146 | `src-tauri/src/watchers/machine_registry.rs` | WIN-5.6 | ported | Watches the parent dir by name (no re-open after rename), 1 s retry while absent; `machines-changed` |
 | `Services/ManifestWatcher.swift` | 116 | `src-tauri/src/watchers/manifest.rs` | WIN-5.6 | ported | Watches `.pu` by name, 50 ms debounce, one event per rename burst; `manifest-changed {projectRoot}`; WIN-3.13 release in `watchers/mod.rs` |
 | `Services/MarkdownHTMLRenderer.swift` | 245 | `ui/src/services/markdownHtml.ts` (page adds a no-script CSP) | WIN-8.6 | ported | — |
+| `Services/MeshMachineConnection+iOS.swift` | 172 | — | — | excluded | `+iOS` file: a mesh machine's row over the iPad's own mesh session. Windows reaches mesh machines through its daemon. |
+| `Services/MeshMachineSessions+iOS.swift` | 57 | — | — | excluded | `+iOS` file: the iPad's one mesh session, shared by everything that reaches a mesh machine |
 | `Services/NSView+Constraints+iOS.swift` | 18 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/NSView+Constraints.swift` | 18 | `ui/src/views/shell/layout.css` (CSS layout replaces Auto Layout pinning) | WIN-7.1 | ported | — |
 | `Services/OpenCodeConversationIndex.swift` | 116 | `src-tauri/src/conversations/opencode.rs` | WIN-8.12 | ported | — |
 | `Services/ProjectHost.swift` | 719 | `src-tauri/src/git/host.rs` (`GitExec` daemon client wired by WIN-5.3; directory watchers live with `watchers/` and `subscriptions/`) | WIN-8.1 | ported | — |
 | `Services/PurePointApplicationDelegate.swift` | 17 | — | — | excluded | macOS application delegate: installs the notification responder and the CLI before the first window; Windows does both in its Tauri setup. |
-| `Services/PushRegistrar+iOS.swift` | 146 | — | — | excluded | `+iOS` file (iPad push registration, PUSH-4.1) |
+| `Services/PushRegistrar+iOS.swift` | 230 | — | — | excluded | `+iOS` file (iPad push registration, PUSH-4.1) |
 | `Services/SSH/CitadelSSH.swift` | 257 | — | — | excluded | Whole-file `#if os(iOS)`; Citadel SSH, replaced by system `ssh.exe` (DEC-5, DEC-11) |
 | `Services/SSH/DebugLaunchArguments+iOS.swift` | 214 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/SSH/HostKeyPinStore.swift` | 142 | — | — | excluded | Whole-file `#if os(iOS)`; Citadel SSH, replaced by system `ssh.exe` (DEC-5, DEC-11) |
@@ -224,6 +226,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/SkillsState.swift` | 248 | `ui/src/state/skillsState.ts` | WIN-8.7 | ported | — |
 | `State/SpawnTargetResolver.swift` | 31 | `ui/src/state/spawnTargetResolver.ts` | WIN-6.6 | ported | — |
 | `State/StreamAccumulator.swift` | 193 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
+| `State/TabletMesh+iOS.swift` | 147 | — | — | excluded | `+iOS` file: keeps the iPad's one mesh session open and moves it between machines. Windows never dials as a `d-` device (C45/C46). |
 | `State/TriggersState.swift` | 93 | `ui/src/state/triggersState.ts` (plus `assign_trigger`) | WIN-8.9 | ported | — |
 | `State/WorkspaceFilesState.swift` | 139 | `ui/src/state/workspaceFilesState.ts` (Files half: `fileTree`, `expandedFolders`, `expandedPreviews`; inline tree and previews in `ui/src/views/detail/WorkspaceFilesSidebar.tsx`) | WIN-8.4 | ported | — |
 | `State/WorkspaceCommandSupport.swift` | 131 | `ui/src/state/workspaceCommands.ts` | WIN-6.4 | ported | Pane regions, reading order, the split guard and the snapshot. |
@@ -470,6 +473,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `StreamAccumulatorTests.swift` | all | `ui/src/state/streamAccumulator.test.ts` | WIN-8.16 | ported | Timer cases use fake timers |
 | `StreamEventTests.swift` | all | `src-tauri/src/conversations/stream_event.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
 | `TabCloseConfirmationIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
+| `TabletMeshTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `TerminalFeedTests.swift` | all | — | — | excluded | Tests `Services/TerminalFeed.swift` (excluded: SwiftTerm feed buffering; xterm.js batches writes itself) |
 | `TerminalOutputFilterTests.swift` | all | `ui/src/views/terminal/outputFilter.test.ts` | WIN-7.3 | ported | No filter ported: xterm.js implements DEC 2026 synchronized output and clamps cursor-up itself; the test runs the Swift inputs through `@xterm/headless` |
 | `TerminalPrewarmTests.swift` | all | — | — | excluded | Tests `Views/Terminal/TerminalPrewarm.swift` (excluded: Mac-only hover prewarm) |

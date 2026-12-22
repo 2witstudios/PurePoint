@@ -34,13 +34,19 @@ import UserNotifications
     private var told: Set<UUID> = []
     /// Seconds a machine has to answer.
     private let replyLimit: Double
+    /// The key previews are sealed to; tests replace it, having no keychain to rely on.
+    private let previewKey: (String?) -> String?
 
     private static let ticketKey = "PP_push_ticket"
     private static let ticketTokenKey = "PP_push_ticket_token"
     private static let registeredKey = "PP_push_registered_machines"
 
-    init(defaults: UserDefaults = .standard, config: PushConfig? = .main, replyLimit: Double = 10) {
+    init(
+        defaults: UserDefaults = .standard, config: PushConfig? = .main, replyLimit: Double = 10,
+        previewKey: @escaping (String?) -> String? = { PushKeys.previewKey(accessGroup: $0).map(PushKeys.publicKeyBase64) }
+    ) {
         self.defaults = defaults
+        self.previewKey = previewKey
         self.replyLimit = replyLimit
         self.config = config
         registeredMachines = Set((defaults.stringArray(forKey: Self.registeredKey) ?? []).compactMap(UUID.init))
@@ -178,13 +184,13 @@ import UserNotifications
             return
         }
         guard let token, let ticket = await ticket(for: token, config: config),
-            let key = PushKeys.previewKey(accessGroup: config.keychainGroup),
+            let key = previewKey(config.keychainGroup),
             case .healthReport(_, _, let version, _)? = try? await ReplyDeadline.within(replyLimit, { try await client.send(.health) }),
             DaemonProtocol.supportsPush(version)
         else { return }
         let device = PushDeviceRegistration(
             deviceID: deviceID, label: UIDevice.current.name,
-            relay: config.relayString, ticket: ticket, previewKey: PushKeys.publicKeyBase64(key),
+            relay: config.relayString, ticket: ticket, previewKey: key,
             hostTag: machine.machine.meshMemberId ?? id.uuidString, kinds: settings.kinds, previews: settings.previews)
         guard await ask(.pushRegister(device: device)) else { return }
         told.insert(id)

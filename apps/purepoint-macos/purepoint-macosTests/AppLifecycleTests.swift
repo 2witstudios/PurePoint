@@ -85,6 +85,23 @@ struct AppActivityTests {
         #expect(tasks.ended == [UIBackgroundTaskIdentifier(rawValue: 1)])
     }
 
+    /// The mesh session ends with the grace, not before: what is still being saved needs it.
+    @Test func givenTheGraceEndsShouldSuspendOnceAndNeverInTheForeground() {
+        let tasks = FakeBackgroundTasks()
+        let activity = AppActivity(backgroundTasks: tasks)
+        var suspended = 0
+        activity.onSuspend = { suspended += 1 }
+        activity.apply(.background)
+        #expect(suspended == 0)
+        activity.apply(.active)
+        #expect(suspended == 0)
+        activity.apply(.background)
+        tasks.expire()
+        #expect(suspended == 1)
+        activity.apply(.active)
+        #expect(suspended == 1)
+    }
+
     @Test func givenTheSceneHookShouldReachAppState() {
         let appState = AppState(startProject: { _ in })
         #expect(AppLifecycleHooks.scenePhaseChanged != nil)
