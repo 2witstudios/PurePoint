@@ -38,6 +38,7 @@ use tokio::sync::Mutex;
 
 use cdp::{Cdp, CdpError, CdpEvent};
 use launch::platform;
+use session_cookies::{Kept, NotKept};
 use tab::{Page, Tab, Viewport};
 
 /// How long `open`, `navigate` and history moves wait for the page to load.
@@ -240,8 +241,10 @@ struct Instance {
     closing: std::sync::atomic::AtomicBool,
     /// The browser's profile directory, where its session cookies are kept between runs.
     profile: PathBuf,
-    /// Why the last restore or save of its session cookies lost some.
-    not_kept: std::sync::Mutex<Option<session_cookies::NotKept>>,
+    /// How long it may take to close ([`GRACEFUL_EXIT`]).
+    graceful_exit: Duration,
+    /// Why its start or close may have lost sign-ins.
+    not_kept: std::sync::Mutex<Option<NotKept>>,
     /// The project that started the sign-in, when this is the visible sign-in window
     /// (`launch::Mode::SignIn`) rather than the headless browser.
     sign_in: Option<String>,
@@ -258,18 +261,26 @@ impl Instance {
     /// Returns whether the exit is confirmed; if not, this instance keeps owning
     /// the process (and its profile), so the caller must not start another on it.
     async fn stop_and_wait(&self, wait: Duration) -> bool {
-        self.stop_pages_and_wait(&self.page_sessions(), wait).await
+        self.stop_pages_and_wait(&self.page_sessions(), wait, Kept::Session)
+            .await
     }
 
-    /// [`Instance::stop_and_wait`] for a caller that has already taken its tabs off `pages`.
-    async fn stop_pages_and_wait(&self, pages: &[String], wait: Duration) -> bool {
+    /// [`Instance::stop_and_wait`] for a caller that has already taken its tabs off `pages`,
+    /// or keeps more cookies.
+    async fn stop_pages_and_wait(&self, pages: &[String], wait: Duration, kept: Kept) -> bool {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.release_tabs();
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let save = self.save_session_cookies(pages);
-        match close_child(&self.cdp, child, wait, save).await {
-            Ok(()) => true,
+        let save = self.save_cookies(pages, kept);
+        match close_child(&self.cdp, child, wait, self.graceful_exit, save).await {
+            Ok(Exit::Closed) => true,
+            Ok(Exit::Killed) => {
+                if self.not_kept().is_none() {
+                    self.note_kept(Err(NotKept::Killed));
+                }
+                true
+            }
             Err(child) => {
                 *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
                 false
@@ -284,24 +295,24 @@ impl Instance {
         pages.map(|page| page.session_id.clone()).collect()
     }
 
-    /// Saves its session cookies (see `session_cookies`), noting a failure.
-    async fn save_session_cookies(&self, pages: &[String]) {
-        let saved = session_cookies::save(&self.cdp, &self.profile, pages).await;
+    /// Saves its cookies (see `session_cookies`), noting a failure.
+    async fn save_cookies(&self, pages: &[String], kept: Kept) {
+        let saved = session_cookies::save(&self.cdp, &self.profile, pages, kept).await;
         self.note_kept(saved);
     }
 
-    fn note_kept(&self, kept: std::result::Result<(), session_cookies::NotKept>) {
+    fn note_kept(&self, kept: std::result::Result<(), NotKept>) {
         let mut last = self.not_kept.lock().unwrap_or_else(|e| e.into_inner());
         // Once per failure: an open sign-in window saves every second.
         if let Err(error) = &kept
             && last.as_ref() != Some(error)
         {
-            tracing::warn!(pid = self.pid, "session cookies were lost: {error}");
+            tracing::warn!(pid = self.pid, "sign-ins may be lost: {error}");
         }
         *last = kept.err();
     }
 
-    fn not_kept(&self) -> Option<session_cookies::NotKept> {
+    fn not_kept(&self) -> Option<NotKept> {
         self.not_kept
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -649,7 +660,7 @@ async fn refuse_passkeys(page: &Page) {
 }
 
 /// Runs `save` (its session cookies, see `session_cookies`), then asks the browser to
-/// close (`Browser.close`), so it writes its cookies and storage to the profile, and waits up to `GRACEFUL_EXIT` for it to exit; a
+/// close (`Browser.close`), so it writes its cookies and storage to the profile, and waits up to `graceful` for it to exit; a
 /// browser that does not is stopped as `stop_child` does. One whose pipe has
 /// already closed is usually exiting, so it gets the same time before a kill.
 /// A zero `wait` skips all this, as `stop_child` never confirms an exit then.
@@ -657,13 +668,14 @@ async fn close_child(
     cdp: &Cdp,
     child: Option<platform::Child>,
     wait: Duration,
+    graceful: Duration,
     save: impl Future<Output = ()>,
-) -> std::result::Result<(), platform::Child> {
+) -> std::result::Result<Exit, platform::Child> {
     if !wait.is_zero() && cdp.is_alive() {
         save.await;
     }
     let Some(mut child) = child else {
-        return Ok(()); // already reaped
+        return Ok(Exit::Closed); // already reaped
     };
     if !wait.is_zero() && track_exit(&child) {
         if cdp.is_alive() {
@@ -672,15 +684,22 @@ async fn close_child(
                 .call_within(CLOSE_CALL, None, "Browser.close", json!({}))
                 .await;
         }
-        if let Ok(Ok(())) = tokio::time::timeout(GRACEFUL_EXIT, child.wait()).await {
-            return Ok(());
+        if let Ok(Ok(())) = tokio::time::timeout(graceful, child.wait()).await {
+            return Ok(Exit::Closed);
         }
         tracing::warn!(
             pid = child.id(),
-            "browser did not close within {GRACEFUL_EXIT:?}; stopping it, which may lose what it had not yet saved"
+            "browser did not close within {graceful:?}; stopping it, which may lose what it had not yet saved"
         );
     }
-    stop_child(Some(child), wait).await
+    stop_child(Some(child), wait).await.map(|()| Exit::Killed)
+}
+
+/// How a browser that is gone went.
+enum Exit {
+    Closed,
+    /// It may not have written its last cookies and storage.
+    Killed,
 }
 
 /// Before a browser exits on its own, Windows needs its processes tracked so the
@@ -789,7 +808,7 @@ struct Shared {
     /// window may have been closed by hand before it.
     sign_in_failure: std::sync::Mutex<Option<(String, BrowserError)>>,
     /// Session cookies lost since this sign-in began: as it switched to the window or back.
-    sign_in_lost: std::sync::Mutex<Option<session_cookies::NotKept>>,
+    sign_in_lost: std::sync::Mutex<Option<NotKept>>,
     /// Set once shutdown starts: no startup may publish a browser after it.
     closing: std::sync::atomic::AtomicBool,
     base_dir: Option<PathBuf>,
@@ -806,6 +825,8 @@ struct Shared {
     rest_after: Duration,
     /// How long a stopped browser may take to exit before it counts as still running.
     exit_wait: Duration,
+    /// How long a browser asked to close may take before it is killed ([`GRACEFUL_EXIT`]).
+    graceful_exit: Duration,
 }
 
 impl Default for BrowserManager {
@@ -840,6 +861,7 @@ impl BrowserManager {
                 idle_stop: IDLE_STOP,
                 rest_after: REST_AFTER,
                 exit_wait: EXIT_WAIT,
+                graceful_exit: GRACEFUL_EXIT,
             }),
         }
     }
@@ -870,6 +892,12 @@ impl BrowserManager {
     #[doc(hidden)]
     pub fn with_exit_wait(self, wait: Duration) -> Self {
         self.configure(|shared| shared.exit_wait = wait)
+    }
+
+    /// How long a browser asked to close may take before it is killed (20 s).
+    #[doc(hidden)]
+    pub fn with_graceful_exit(self, wait: Duration) -> Self {
+        self.configure(|shared| shared.graceful_exit = wait)
     }
 
     /// Run `executable` instead of the browser found on this machine, without
@@ -1239,7 +1267,7 @@ impl Shared {
         }
         if let Some(current) = current {
             let exited = current
-                .stop_pages_and_wait(&pages.unwrap_or_default(), self.exit_wait)
+                .stop_pages_and_wait(&pages.unwrap_or_default(), self.exit_wait, Kept::All)
                 .await;
             self.note_lost(&current);
             if !exited {
@@ -1277,7 +1305,7 @@ impl Shared {
         if let Ok(_starting) = self.startup.try_lock()
             && window.is_usable()
         {
-            window.save_session_cookies(&[]).await;
+            window.save_cookies(&[], Kept::Session).await;
         }
     }
 
@@ -1310,7 +1338,11 @@ impl Shared {
                 tab.set_kept(true);
             }
         }
-        if !window.stop_and_wait(self.exit_wait).await {
+        let pages = window.page_sessions();
+        if !window
+            .stop_pages_and_wait(&pages, self.exit_wait, Kept::All)
+            .await
+        {
             *self.browser.lock().await = Some(window.clone());
             return self.abandon_tabs(BrowserError::new(
                 "BROWSER_LAUNCH_FAILED",
@@ -1321,7 +1353,7 @@ impl Shared {
         self.reopen_tabs().await
     }
 
-    /// Whether the session cookies all made it through the sign-in.
+    /// Whether the sign-ins all made it through.
     fn sign_ins_kept(&self) -> Result<()> {
         let lost = self
             .sign_in_lost
@@ -1332,9 +1364,7 @@ impl Shared {
             None => Ok(()),
             Some(lost) => Err(BrowserError::new(
                 "BROWSER_SIGN_IN_NOT_KEPT",
-                format!(
-                    "the sign-in ended, but some sites may ask to sign in again, because not every session cookie was kept: {lost}"
-                ),
+                format!("the sign-in ended, but some sites may ask to sign in again: {lost}"),
             )),
         }
     }
@@ -1550,6 +1580,7 @@ impl Shared {
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
             closing: std::sync::atomic::AtomicBool::new(false),
             profile,
+            graceful_exit: self.graceful_exit,
             not_kept: std::sync::Mutex::new(None),
             sign_in: sign_in.map(str::to_string),
         });
@@ -2175,7 +2206,7 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration, rest_after: Du
                 .as_ref()
                 .is_some_and(track_exit);
             if tracked {
-                instance.save_session_cookies(&pages).await;
+                instance.save_cookies(&pages, Kept::Session).await;
                 let _ = instance
                     .cdp
                     .call_within(CLOSE_CALL, None, "Browser.close", json!({}))
@@ -2814,6 +2845,7 @@ mod tests {
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
             closing: std::sync::atomic::AtomicBool::new(false),
             profile,
+            graceful_exit: GRACEFUL_EXIT,
             not_kept: std::sync::Mutex::new(None),
             sign_in: Some("/a".into()),
         })

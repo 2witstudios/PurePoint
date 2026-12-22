@@ -741,6 +741,38 @@ async fn given_session_cookies_that_cannot_be_kept_should_tell_done_and_still_br
     manager.shutdown().await;
 }
 
+// Killed before it could write its cookies: Done says so, and they are kept all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sign_in_browser_that_has_to_be_killed_should_tell_done_and_keep_the_cookies() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp).with_graceful_exit(Duration::ZERO);
+    let a = open_in(&manager, A, &url).await;
+    manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
+        .await;
+    let set = "document.cookie = 'pu_kept=1; max-age=86400; path=/'; \
+               document.cookie = 'pu_sid=1; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Viewer), Some(&a.tab_id), set).await);
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert_eq!(code(&done), "BROWSER_SIGN_IN_NOT_KEPT", "{done:?}");
+    let kept = eval(
+        &manager,
+        (A, Caller::Agent),
+        Some(&a.tab_id),
+        "document.cookie",
+    );
+    let kept = value(kept.await).to_string();
+    assert!(
+        kept.contains("pu_kept=1") && kept.contains("pu_sid=1"),
+        "{kept}"
+    );
+    manager.shutdown().await;
+}
+
 // Closed by hand, so nobody was told: the Done that comes after it says so, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_window_closed_by_hand_that_does_not_exit_should_tell_the_next_done() {
