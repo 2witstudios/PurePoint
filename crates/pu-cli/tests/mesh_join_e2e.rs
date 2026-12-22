@@ -459,16 +459,16 @@ async fn given_a_machine_that_has_not_heard_of_the_new_one_should_say_so_until_i
     let before = row().await;
     assert_eq!(before["state"], "not_listed", "{before}");
 
+    // Waited for on B, not by asking C again and again: B takes 20 sessions
+    // a minute from one address, and one it refuses counts.
     b.can_dial(&a).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let after = row().await;
-        if after["state"] == "ok" {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "still {after}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let latest = a.status().await["mesh"]["policy_version"].clone();
+    ask_until(&b.socket, json!({"type": "mesh_status"}), |status| {
+        status["mesh"]["policy_version"] == latest
+    })
+    .await;
+    let after = row().await;
+    assert_eq!(after["state"], "ok", "{after}");
 }
 
 /// Whether the TLS records in `sent` have reached an encrypted one (type 23,
