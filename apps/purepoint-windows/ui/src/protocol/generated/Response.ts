@@ -23,6 +23,7 @@ import type { InventoryReport } from './InventoryReport';
 import type { JoinBundle } from './JoinBundle';
 import type { MeshDeviceAccess } from './MeshDeviceAccess';
 import type { MeshHubStatus } from './MeshHubStatus';
+import type { MeshPolicyConflict } from './MeshPolicyConflict';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
 import type { PeerHint } from './PeerHint';
@@ -429,6 +430,11 @@ export type Response =
        * C45, ruling 26).
        */
       devices?: MeshDeviceAccess;
+      /**
+       * Another admin's policy conflicts with the one in force here
+       * (`MeshStatus` only, V9); left out when none does.
+       */
+      policy_conflict?: MeshPolicyConflict;
     }
   | { type: 'mesh_device_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_device_pending_result'; pending: Array<PendingDevice> }

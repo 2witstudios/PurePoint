@@ -52,7 +52,7 @@ const TICK: Duration = Duration::from_secs(5);
 pub const HANDOVER_GRACE: Duration = Duration::from_secs(2);
 
 /// The splice key of one link.
-use pu_core::mesh::policy::Rank;
+use pu_core::mesh::policy::{Rank, Standing};
 
 pub type SpliceKey = [u8; 32];
 
@@ -66,7 +66,7 @@ pub enum Control {
         member_id: String,
         mesh_id: String,
         /// Where the sender's policy stands (MESH-ISSUE.23).
-        policy: Rank,
+        policy: Standing,
     },
     /// Member to hub: its bound edge addresses (C36), and the interfaces
     /// it can be woken on (C51).
@@ -79,7 +79,7 @@ pub enum Control {
     Presence { members: Vec<PresenceEntry> },
     /// Either way: a newer policy is here, ranked by admin epoch then
     /// version (MESH-ISSUE.23).
-    PolicyAvailable { policy: Rank },
+    PolicyAvailable { policy: Standing },
     /// Either way: send me your policy.
     PolicyGet,
     /// Either way: a policy envelope, checked by the receiver (C19).
@@ -121,7 +121,7 @@ impl Control {
 
 /// Check the other side's `hub_hello` against its certificate (C22's
 /// rules): the identity echoes TLS, and a version is in common.
-fn agree(ours: &Control, theirs: &Control, peer: &MemberCert) -> Result<Rank, PeerError> {
+fn agree(ours: &Control, theirs: &Control, peer: &MemberCert) -> Result<Standing, PeerError> {
     let as_hello = |control: &Control| match control {
         Control::HubHello {
             versions,
@@ -134,7 +134,7 @@ fn agree(ours: &Control, theirs: &Control, peer: &MemberCert) -> Result<Rank, Pe
             features: features.clone(),
             member_id: member_id.clone(),
             mesh_id: mesh_id.clone(),
-            policy: *policy,
+            policy: policy.clone(),
         }),
         _ => None,
     };
@@ -452,7 +452,8 @@ struct Opened {
     address: SocketAddr,
     lines: mpsc::Receiver<String>,
     write: pu_transport::mux::MuxWriter,
-    hub_rank: Rank,
+    /// Where the hub's policy stands, from its hello.
+    hub_policy: Standing,
 }
 
 async fn open(
@@ -518,18 +519,18 @@ async fn open(
             .ok_or_else(|| PeerError::new(PEER_UNREACHABLE, "the hub sent no hello"))?;
         let theirs: Control = serde_json::from_str(theirs.trim())
             .map_err(|e| PeerError::new(PEER_VERSION, format!("not a hub hello: {e}")))?;
-        let hub_rank = agree(&ours, &theirs, &cert)?;
-        Ok::<_, PeerError>((lines, write, hub_rank))
+        let hub_policy = agree(&ours, &theirs, &cert)?;
+        Ok::<_, PeerError>((lines, write, hub_policy))
     };
     match setup.await {
-        Ok((lines, write, hub_rank)) => Ok(Opened {
+        Ok((lines, write, hub_policy)) => Ok(Opened {
             mux,
             hub: cert,
             key,
             address,
             lines,
             write,
-            hub_rank,
+            hub_policy,
         }),
         Err(error) => {
             mux.close();
@@ -542,18 +543,20 @@ async fn open(
 /// never lost to another `select!` branch winning mid-line (P4 gate). The
 /// channel closes at the end of the stream, on an error, or on a line over
 /// [`LINE_LIMIT`].
-fn read_lines<R: AsyncRead + Unpin + Send + 'static>(read: R) -> mpsc::Receiver<String> {
+pub(super) fn read_lines<R: AsyncRead + Unpin + Send + 'static>(read: R) -> mpsc::Receiver<String> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt};
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
         let mut read = BufReader::new(read);
         loop {
             let mut line = Vec::new();
-            match (&mut read)
-                .take(LINE_LIMIT)
-                .read_until(b'\n', &mut line)
-                .await
-            {
+            let mut limited = (&mut read).take(LINE_LIMIT);
+            let read = tokio::select! {
+                read = limited.read_until(b'\n', &mut line) => read,
+                // Nobody is listening: let go of the stream.
+                () = tx.closed() => return,
+            };
+            match read {
                 Ok(0) | Err(_) => return,
                 Ok(_) if line.last() != Some(&b'\n') => return,
                 Ok(_) => {}
@@ -586,13 +589,14 @@ async fn serve_member(
         address,
         mut lines,
         mut write,
-        hub_rank,
+        hub_policy,
     } = link;
     let unreachable = |e: &dyn std::fmt::Display| PeerError::new(PEER_UNREACHABLE, e.to_string());
     let (tx, mut rx) = mpsc::channel::<Control>(64);
     engine
         .mesh_link()
-        .up(&hub.member_id, address, key, tx, hub_rank);
+        .up(&hub.member_id, address, key, tx, hub_policy.rank);
+    engine.mesh_spread().note(&hub.member_id, hub_policy.rank);
     tracing::info!(hub = %hub.member_id, "linked to the mesh hub");
     // Joins held here reach admins linked now (ruling 23), once the link
     // has stood a moment: a computer that is no longer the hub answers a
@@ -617,17 +621,8 @@ async fn serve_member(
     }
     let mut changed = engine.mesh_changes();
     let mut reported = (Vec::new(), Vec::new());
-    let my_rank = |engine: &Engine| engine.mesh_policy_rank();
     // Hand on whichever policy is newer.
-    let first = if hub_rank > my_rank(engine) {
-        Some(Control::PolicyGet)
-    } else if hub_rank < my_rank(engine) {
-        Some(Control::PolicyAvailable {
-            policy: my_rank(engine),
-        })
-    } else {
-        None
-    };
+    let first = super::spread::greeting(engine, &hub_policy);
     if let Some(first) = first {
         write_json(&mut write, &first)
             .await
@@ -678,7 +673,7 @@ async fn serve_member(
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     break;
                 }
-                let ok = write_json(&mut write, &Control::PolicyAvailable { policy: my_rank(engine) }).await;
+                let ok = write_json(&mut write, &Control::PolicyAvailable { policy: engine.mesh_standing() }).await;
                 ok.map_err(|e| unreachable(&e))?;
             }
             _ = tick.tick() => {
@@ -755,16 +750,16 @@ pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Op
             None
         }
         Control::PolicyAvailable { policy } => {
-            engine.mesh_link().heard(policy);
-            (policy > engine.mesh_policy_rank()).then_some(Control::PolicyGet)
+            engine.mesh_link().heard(policy.rank);
+            if let Some((hub, _)) = engine.mesh_link().linked() {
+                engine.mesh_spread().note(&hub, policy.rank);
+            }
+            super::spread::wanted(engine, &policy).then_some(Control::PolicyGet)
         }
         Control::PolicyGet => engine
             .mesh_envelope()
             .map(|envelope| Control::Policy { envelope }),
-        Control::Policy { envelope } => {
-            apply(engine, &envelope).await;
-            None
-        }
+        Control::Policy { envelope } => super::spread::take(engine, envelope).await.1,
         Control::DialBack { splice, source } => {
             engine.dial_back(splice, source);
             None
@@ -784,16 +779,6 @@ pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Op
         | Control::PresenceUpdate { .. }
         | Control::DialBackRefused { .. }
         | Control::NotTheHub { .. } => None,
-    }
-}
-
-/// Apply a policy that came over a link: C19's checks decide, and a stale
-/// or forged one is refused like any other.
-async fn apply(engine: &Engine, envelope: &Envelope) {
-    let from = engine.mesh_policy_rank();
-    match engine.apply_mesh_policy(envelope).await {
-        Ok(_) => tracing::info!(%from, "applied a mesh policy from the link"),
-        Err(refusal) => tracing::debug!(?refusal, "refused a mesh policy from the link"),
     }
 }
 
@@ -893,9 +878,10 @@ async fn refusal_control(
     let Ok(theirs) = serde_json::from_str::<Control>(line.trim()) else {
         return Exchange::None;
     };
-    let Ok(member_rank) = agree(&ours, &theirs, cert) else {
+    let Ok(theirs) = agree(&ours, &theirs, cert) else {
         return Exchange::None;
     };
+    let member_rank = theirs.rank;
     let mine = engine.mesh_policy_rank();
     let said = async {
         write_json(&mut write, &ours).await?;
@@ -903,7 +889,8 @@ async fn refusal_control(
         if member_rank > mine {
             write_json(&mut write, &Control::PolicyGet).await?;
         } else if member_rank < mine {
-            write_json(&mut write, &Control::PolicyAvailable { policy: mine }).await?;
+            let policy = engine.mesh_standing();
+            write_json(&mut write, &Control::PolicyAvailable { policy }).await?;
         }
         Ok::<_, std::io::Error>(())
     };
@@ -937,12 +924,9 @@ async fn refusal_control(
         budget -= 1;
         match control {
             Control::Policy { envelope } if member_rank > mine => {
-                return match engine.apply_mesh_policy(&envelope).await {
-                    Ok(_) => Exchange::Learned(engine.mesh_policy_rank()),
-                    Err(refusal) => {
-                        tracing::debug!(?refusal, "refused a mesh policy from a refused link");
-                        Exchange::Refused
-                    }
+                return match super::spread::take(engine, envelope).await.0 {
+                    super::spread::Learned::Applied => Exchange::Learned(engine.mesh_policy_rank()),
+                    _ => Exchange::Refused,
                 };
             }
             Control::PolicyGet if member_rank < mine => {
@@ -1244,8 +1228,8 @@ async fn serve_hub_control(
     let Ok(theirs) = serde_json::from_str::<Control>(line.trim()) else {
         return;
     };
-    let member_rank = match agree(&ours, &theirs, &cert) {
-        Ok(version) => version,
+    let member_policy = match agree(&ours, &theirs, &cert) {
+        Ok(policy) => policy,
         Err(_) => return,
     };
     if write_json(&mut write, &ours).await.is_err() {
@@ -1264,14 +1248,8 @@ async fn serve_hub_control(
         super::ingress::field(&member),
         super::ingress::field(&address.to_string()),
     ));
-    let hub_rank = engine.mesh_policy_rank();
-    let first = if member_rank > hub_rank {
-        Some(Control::PolicyGet)
-    } else if member_rank < hub_rank {
-        Some(Control::PolicyAvailable { policy: hub_rank })
-    } else {
-        None
-    };
+    engine.mesh_spread().note(&member, member_policy.rank);
+    let first = super::spread::greeting(&engine, &member_policy);
     let mut ok = true;
     if let Some(first) = first {
         ok = write_json(&mut write, &first).await.is_ok();
@@ -1305,12 +1283,10 @@ async fn serve_hub_control(
                     }
                     Control::PolicyGet => engine.mesh_envelope().map(|envelope| Control::Policy { envelope }),
                     Control::PolicyAvailable { policy } => {
-                        (policy > engine.mesh_policy_rank()).then_some(Control::PolicyGet)
+                        engine.mesh_spread().note(&member, policy.rank);
+                        super::spread::wanted(&engine, &policy).then_some(Control::PolicyGet)
                     }
-                    Control::Policy { envelope } => {
-                        apply(&engine, &envelope).await;
-                        None
-                    }
+                    Control::Policy { envelope } => super::spread::take(&engine, envelope).await.1,
                     Control::DialBackRefused { splice, code } => {
                         engine.splice_refused(&splice, &code);
                         None
@@ -1351,7 +1327,7 @@ async fn serve_hub_control(
                 if changed_ok.is_err() {
                     break;
                 }
-                let policy = engine.mesh_policy_rank();
+                let policy = engine.mesh_standing();
                 ok = write_json(&mut write, &Control::PolicyAvailable { policy }).await.is_ok();
             }
             _ = closed.changed() => break,

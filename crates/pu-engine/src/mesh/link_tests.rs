@@ -35,7 +35,7 @@ pub(super) async fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 /// `admin` names `hub` the hub at `address`, and every computer in
-/// `members` gets the policy (as `pu mesh policy apply` would).
+/// `members` gets the policy.
 pub(super) async fn set_hub(
     admin: &MeshComputer,
     hub: &MeshComputer,
@@ -732,10 +732,10 @@ async fn given_a_non_hub_admin_moving_or_ending_the_hub_should_reach_everyone() 
     assert!(a.engine.mesh_policy().unwrap().hub.is_none());
 }
 
-/// Ruling a: with a hub and no link to it, a hub change is signed and
-/// applied here only, and says HUB_UNREACHABLE.
+/// With a hub and no link to it, a hub change is still signed and applied:
+/// it spreads over the machines' own sessions (V9).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn given_no_link_to_the_hub_should_say_hub_unreachable() {
+async fn given_no_link_to_the_hub_should_still_change_it() {
     let x = MeshComputer::create();
     let hub = MeshComputer::join(&x, "hotel");
     let hub_address = listen(&hub).await;
@@ -747,10 +747,8 @@ async fn given_no_link_to_the_hub_should_say_hub_unreachable() {
             addresses: vec![],
         })
         .await;
-    assert!(
-        matches!(&off, Response::Error { code, .. } if code == crate::engine_state::codes::HUB_UNREACHABLE),
-        "{off:?}"
-    );
+    assert!(matches!(off, Response::MeshPolicyResult { .. }), "{off:?}");
+    assert!(x.engine.mesh_policy().unwrap().hub.is_none());
 }
 
 /// C40 step 7, with real splices: 32 sessions spliced through the hub at

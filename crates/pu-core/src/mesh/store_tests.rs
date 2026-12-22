@@ -1499,3 +1499,119 @@ fn given_a_rename_on_a_member_should_refuse_and_keep_the_policy() {
     let audit = std::fs::read_to_string(member.store.dir.join("audit.log")).unwrap_or_default();
     assert!(!audit.contains("rename"), "{audit}");
 }
+
+/// An admin, a second admin and a plain member, all at one policy.
+fn two_admins() -> (Computer, Computer, Computer) {
+    let (first, second, paper) = mesh();
+    let member = join_third(&first, &[&second], "member");
+    let recovered = second.store.recover(&paper, now()).unwrap();
+    first.store.apply(&recovered).unwrap();
+    member.store.apply(&recovered).unwrap();
+    (first, second, member)
+}
+
+fn id_of(computer: &Computer) -> String {
+    computer.store.own_member(now()).unwrap().unwrap().member_id
+}
+
+/// V9: two admins revoke different members from the same version. Each
+/// side enforces both revocations, and whichever admin signs next replaces
+/// both policies, everywhere.
+#[test]
+fn given_two_admins_signing_at_once_should_keep_both_revocations() {
+    let (first, second, member) = two_admins();
+    let (x, y) = (
+        join_third(&first, &[&second, &member], "x"),
+        join_third(&first, &[&second, &member], "y"),
+    );
+    // `y`'s join is the newest: everyone holds it.
+    let (x_id, y_id) = (id_of(&x), id_of(&y));
+    let (one, _) = first.store.revoke(&x_id, "lost", None, now()).unwrap();
+    let (two, _) = second.store.revoke(&y_id, "lost", None, now()).unwrap();
+    member.store.apply(&two).unwrap();
+    assert!(first.store.apply(&two).is_err() && member.store.apply(&one).is_err());
+    assert_ne!(one.digest().unwrap(), two.digest().unwrap());
+
+    let new = first.store.note_conflict(&two).unwrap().unwrap();
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].id.as_deref(), Some(y_id.as_str()));
+    assert!(first.store.note_conflict(&two).unwrap().is_none(), "once");
+    member.store.note_conflict(&one).unwrap().unwrap();
+    for store in [&first.store, &member.store] {
+        let policy = store.policy().unwrap().unwrap();
+        assert!(policy.is_revoked(&x_id, "-") && policy.is_revoked(&y_id, "-"));
+    }
+    let known = first.store.conflict().unwrap().unwrap();
+    assert_eq!(known.signer, id_of(&second));
+    assert!(!known.recovery);
+
+    // The same name signs again while the conflict stands, and no more
+    // once it is settled.
+    let id = id_of(&first);
+    let union = first.store.rename(&id, "admin", now()).unwrap();
+    assert!(first.store.conflict().unwrap().is_none());
+    assert_eq!(first.store.rename(&id, "admin", now()).unwrap(), union);
+    let policy = first.store.policy().unwrap().unwrap();
+    assert!(policy.member(&x_id).is_none() && policy.member(&y_id).is_none());
+    second.store.apply(&union).unwrap();
+    member.store.apply(&union).unwrap();
+    assert!(member.store.conflict().unwrap().is_none());
+}
+
+/// V9: the forks need not be level. The one behind can't take a higher
+/// version that drops its revocation; signing there replaces both.
+#[test]
+fn given_a_fork_at_a_higher_version_should_sign_past_it() {
+    let (first, second, member) = two_admins();
+    let x = join_third(&first, &[&second, &member], "x");
+    let x_id = id_of(&x);
+    let (behind, _) = first.store.revoke(&x_id, "lost", None, now()).unwrap();
+    let id = id_of(&second);
+    second.store.rename(&id, "studio", now()).unwrap();
+    let ahead = second.store.rename(&id, "attic", now()).unwrap();
+    assert!(first.store.apply(&ahead).is_err());
+    assert!(first.store.note_conflict(&ahead).unwrap().is_some());
+    let new = second.store.note_conflict(&behind).unwrap().unwrap();
+    assert_eq!(new[0].id.as_deref(), Some(x_id.as_str()));
+
+    let union = first.store.rename(&id_of(&first), "admin", now()).unwrap();
+    second.store.apply(&union).unwrap();
+    member.store.apply(&union).unwrap();
+    assert!(
+        second
+            .store
+            .policy()
+            .unwrap()
+            .unwrap()
+            .is_revoked(&x_id, "-")
+    );
+}
+
+/// An older policy this one grew from, a forged one and another mesh's are
+/// no conflict, and leaving the mesh forgets one that was noted.
+#[test]
+fn given_an_ancestor_or_a_forgery_should_note_no_conflict() {
+    let (first, second, member) = two_admins();
+    let old = first.store.envelope().unwrap().unwrap();
+    let id = id_of(&first);
+    let one = first.store.rename(&id, "studio", now()).unwrap();
+    assert!(first.store.note_conflict(&old).unwrap().is_none());
+    assert!(
+        first.store.note_conflict(&one).unwrap().is_none(),
+        "its own"
+    );
+
+    let two = second.store.rename(&id, "attic", now()).unwrap();
+    let mut forged = two.clone();
+    forged.policy["name"] = "mine".into();
+    assert!(first.store.note_conflict(&forged).is_err());
+    let (other, _, _) = mesh();
+    let foreign = other.store.envelope().unwrap().unwrap();
+    assert!(first.store.note_conflict(&foreign).is_err());
+    assert!(first.store.conflict().unwrap().is_none());
+
+    member.store.apply(&one).unwrap();
+    assert!(member.store.note_conflict(&two).unwrap().is_some());
+    member.store.leave(false, now()).unwrap();
+    assert!(member.store.conflict().unwrap().is_none());
+}

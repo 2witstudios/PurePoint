@@ -79,7 +79,15 @@ async fn over_memory_to(
             Caps::default(),
         )
         .unwrap();
-    let outbound = Outbound::start(client_io, server, hello, b_guard, Duration::from_secs(5)).await;
+    let outbound = Outbound::start(
+        std::sync::Arc::downgrade(&b.engine),
+        client_io,
+        server,
+        hello,
+        b_guard,
+        Duration::from_secs(5),
+    )
+    .await;
     (outbound, served)
 }
 

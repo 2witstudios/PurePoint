@@ -91,6 +91,7 @@ export type * from './MeshHubStatus';
 export type * from './MeshJoinRequest';
 export type * from './MeshMemberError';
 export type * from './MeshMemberState';
+export type * from './MeshPolicyConflict';
 export type * from './MeshSession';
 export type * from './MeshSummary';
 export type * from './ModeOption';

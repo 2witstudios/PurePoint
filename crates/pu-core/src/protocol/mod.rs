@@ -880,11 +880,6 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         forget_root: bool,
     },
-    /// Apply a signed policy (newer than the cached one); new revocations
-    /// take effect at once (C20).
-    MeshPolicyApply {
-        envelope: crate::mesh::policy::Envelope,
-    },
     /// On an admin: add a grant and re-sign.
     MeshGrant {
         grant: crate::mesh::policy::Grant,
@@ -930,7 +925,7 @@ pub enum Request {
     MeshRecover {
         recovery_key: String,
     },
-    /// The signed policy in force here, as an envelope to distribute
+    /// The signed policy in force here, as an envelope
     /// (answered by `MeshPolicyResult`).
     MeshPolicyGet,
     /// Keep an address for a member (its ID or roster name) to dial:
@@ -1309,6 +1304,23 @@ pub struct MeshHubStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub since: Option<i64>,
+}
+
+/// Another admin's policy conflicts with the one in force here (V9), in
+/// `MeshStatus`: neither replaces the other until an admin signs again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshPolicyConflict {
+    /// The admin machine that signed the other policy.
+    pub signer: String,
+    /// The other policy's version.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub version: u64,
+    /// Settling it takes the recovery key (`pu mesh recover`), not just an
+    /// admin's next change.
+    pub recovery: bool,
+    /// What happened and what to do, to show as it is.
+    pub message: String,
 }
 
 /// A `SubscribeMesh` frame (C44, Rev 2.8.1 ruling 8): the first is a
@@ -2039,6 +2051,11 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         devices: Option<MeshDeviceAccess>,
+        /// Another admin's policy conflicts with the one in force here
+        /// (`MeshStatus` only, V9); left out when none does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        policy_conflict: Option<MeshPolicyConflict>,
     },
     /// A device invite (C46): `payload` is the QR's compact JSON.
     MeshDeviceInviteResult {

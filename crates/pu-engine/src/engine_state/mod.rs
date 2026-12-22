@@ -61,6 +61,8 @@ pub mod codes {
     pub const PEER_UNREACHABLE: &str = "PEER_UNREACHABLE";
     /// The peer is not the member expected (C25).
     pub const PEER_IDENTITY: &str = "PEER_IDENTITY";
+    /// The machine called has no policy that lists the caller yet (V9).
+    pub const NOT_IN_ROSTER: &str = "NOT_IN_ROSTER";
     /// A mesh certificate expired (C25).
     pub const CERT_EXPIRED: &str = "CERT_EXPIRED";
     /// This computer is not in a mesh: no listener, no route (C25).

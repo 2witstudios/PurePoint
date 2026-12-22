@@ -320,6 +320,57 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Where the signed policy stands, and which one it is (V9).
+    pub(crate) fn mesh_standing(&self) -> pu_core::mesh::policy::Standing {
+        self.mesh_edge_state()
+            .map(|state| state.identity.policy)
+            .unwrap_or_default()
+    }
+
+    /// Which policy each machine is known to hold (V9).
+    pub(crate) fn mesh_spread(&self) -> &crate::mesh::spread::Spread {
+        &self.mesh_spread
+    }
+
+    /// Whether the policy with `digest` is the conflicting one already
+    /// noted here (V9).
+    pub(crate) fn is_noted_conflict(&self, digest: &str) -> bool {
+        self.mesh
+            .get()
+            .and_then(|store| store.conflict().ok().flatten())
+            .is_some_and(|known| known.digest == digest)
+    }
+
+    /// The policy conflict `pu mesh status` and the apps show (V9).
+    fn mesh_policy_conflict(&self) -> Option<pu_core::protocol::MeshPolicyConflict> {
+        let conflict = self.mesh.get()?.conflict().ok()??;
+        let policy = self.mesh_policy()?;
+        let signer = policy
+            .member(&conflict.signer)
+            .map_or(conflict.signer.as_str(), |member| member.name.as_str());
+        let what = format!(
+            "{signer} signed a mesh policy (version {}) that conflicts with the one in force here (version {}): two admins changed the mesh at the same time. The machines either one removed are refused here.",
+            conflict.rank.version, policy.version
+        );
+        let fix = if conflict.recovery {
+            "Run `pu mesh recover` on one admin machine to settle it.".to_string()
+        } else {
+            let admin = policy.members.iter().find(|member| member.admin);
+            let (id, name) = admin.map_or(("<machine>", "<its name>"), |admin| {
+                (admin.id.as_str(), admin.name.as_str())
+            });
+            format!(
+                "On one admin machine, make the change that is missing again. If nothing is missing, sign again with `pu mesh rename {id} {name:?}`."
+            )
+        };
+        Some(pu_core::protocol::MeshPolicyConflict {
+            signer: conflict.signer,
+            version: conflict.rank.version,
+            recovery: conflict.recovery,
+            message: format!("{what} {fix}"),
+        })
+    }
+
     /// Start the mesh listener if this computer is in a mesh (daemon start;
     /// create and join start it too, leave stops it).
     pub fn start_mesh_edge(self: &Arc<Self>) {
@@ -1048,6 +1099,7 @@ impl Engine {
                 ));
         }
         tokio::spawn(crate::mesh::link::run(Arc::downgrade(self)));
+        tokio::spawn(crate::mesh::spread::run(Arc::downgrade(self)));
         tokio::spawn(crate::mesh::enroll::upkeep(Arc::downgrade(self)));
         tokio::spawn(super::mirror::upkeep(Arc::downgrade(self)));
         // A hub that stops being the hub hands its links the new policy,
@@ -1090,6 +1142,16 @@ impl Engine {
             .own_member(now())
             .map_err(mesh_error_box)?
             .ok_or_else(not_in_mesh)?;
+        // The signed policy's own rank and digest: revocations carried
+        // beside it are this machine's alone.
+        let signed = store
+            .envelope()
+            .map_err(mesh_error_box)?
+            .ok_or_else(not_in_mesh)?;
+        let standing = pu_core::mesh::policy::Standing {
+            rank: policy.rank(),
+            digest: signed.digest().map_err(mesh_error_box)?,
+        };
         Ok((
             crate::mesh::Identity {
                 trust: crate::mesh::verify::Trust {
@@ -1101,7 +1163,7 @@ impl Engine {
                     member_id: me.member_id,
                     key: self.member_key()?,
                 },
-                policy: policy.rank(),
+                policy: standing,
             },
             me.expires_at,
             Arc::new(policy),
@@ -1671,6 +1733,7 @@ impl Engine {
                     hub: None,
                     unbound_machine_sockets: None,
                     devices: None,
+                    policy_conflict: None,
                 }
             }
             Request::MeshStatus => {
@@ -1688,6 +1751,7 @@ impl Engine {
                     unbound_machine_sockets: Some(self.unbound_machine_sockets())
                         .filter(|unbound| !unbound.is_empty()),
                     devices: Some(self.mesh_device_access()),
+                    policy_conflict: self.mesh_policy_conflict(),
                 }
             }
             Request::MeshPresence => {
@@ -1725,26 +1789,15 @@ impl Engine {
                     .set_hub(member.as_deref(), addresses, now)
                     .map_err(mesh_error)?;
                 tracing::info!(hub = ?member, "signed a new hub");
-                // The change reaches members through the current hub
-                // (rulings 11 and a): the hub itself hands it to its links;
-                // a member sends it up its link now (and again, flushed, as
-                // the link ends for the move). With a hub and no link to it,
-                // it was signed and applied here only: HUB_UNREACHABLE.
+                // The change reaches members through the current hub (rulings
+                // 11 and a): the hub itself hands it to its links; a member
+                // sends it up its link now (and again, flushed, as the link
+                // ends for the move). With no link, it spreads over the
+                // machines' own sessions (V9).
                 if old_hub.is_some() && !was_hub {
-                    let pushed = self.mesh_link.send(crate::mesh::link::Control::Policy {
+                    let _ = self.mesh_link.send(crate::mesh::link::Control::Policy {
                         envelope: envelope.clone(),
                     });
-                    if pushed.is_err() {
-                        return Err(Box::new(Response::Error {
-                            code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
-                            message: format!(
-                                "the new hub policy (version {}) is signed and applied here, but this machine has no link to the hub {} to hand it on; it spreads to the other machines by itself once this one reconnects",
-                                policy_version_of(&envelope),
-                                old_hub.as_deref().unwrap_or("-")
-                            ),
-                            detail: None,
-                        }));
-                    }
                 }
                 policy_result(envelope, Vec::new())?
             }
@@ -1790,6 +1843,7 @@ impl Engine {
                     hub: None,
                     unbound_machine_sockets: None,
                     devices: None,
+                    policy_conflict: None,
                 }
             }
             Request::MeshLeave { forget_root } => {
@@ -1809,9 +1863,9 @@ impl Engine {
                     hub: None,
                     unbound_machine_sockets: None,
                     devices: None,
+                    policy_conflict: None,
                 }
             }
-            Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
             Request::MeshRename { member, name } => {
                 let envelope = store.rename(&member, &name, now).map_err(mesh_error)?;
                 tracing::info!(%member, %name, "renamed a mesh member");
@@ -1893,6 +1947,7 @@ impl Engine {
                     hub: None,
                     unbound_machine_sockets: None,
                     devices: None,
+                    policy_conflict: None,
                 }
             }
             // The CLI reads the mesh store only through these, so it never
@@ -1912,6 +1967,7 @@ impl Engine {
             Request::MeshPeerAdd { member, address } => {
                 let member_id = self.resolve_member(&member)?;
                 let peers = store.add_peer(&member_id, &address).map_err(mesh_error)?;
+                self.mesh_spread.retry_now();
                 Response::MeshPeersResult { peers }
             }
             Request::MeshPeerRemove { member } => {
@@ -1969,6 +2025,46 @@ impl Engine {
         // A member the new roster drops loses its push devices too.
         self.prune_mesh_push();
         policy_result(envelope.clone(), ids)
+    }
+
+    /// Take a policy another machine sent (V9), with the checks every
+    /// policy gets. One that conflicts with the policy in force is noted,
+    /// and what it revokes is refused here from now on.
+    pub(crate) async fn learn_mesh_policy(
+        &self,
+        envelope: &Envelope,
+    ) -> crate::mesh::spread::Learned {
+        use crate::mesh::spread::Learned;
+        let _edit = self.mesh_edits.lock().await;
+        let refusal = match self.apply_policy_locked(envelope).await {
+            Ok(_) => return Learned::Applied,
+            Err(refusal) => refusal,
+        };
+        let Ok(store) = self.mesh_store() else {
+            return Learned::Nothing;
+        };
+        let roster = store.policy().ok().flatten();
+        match store.note_conflict(envelope) {
+            Ok(Some(revoked)) => {
+                tracing::warn!(signer = %envelope.signer, "another admin's mesh policy conflicts with this one: sign again on one admin machine");
+                self.invalidate_mesh_edge();
+                let rosters: Vec<&Policy> = roster.iter().collect();
+                for id in revoked_members(&revoked, &rosters) {
+                    self.revoke_member(&id).await;
+                }
+                self.mesh_pending_changed();
+                self.prune_mesh_push();
+                Learned::Conflict
+            }
+            Ok(None) => {
+                tracing::debug!(?refusal, "refused a mesh policy from another machine");
+                Learned::Nothing
+            }
+            Err(error) => {
+                tracing::debug!(%error, "refused a mesh policy from another machine");
+                Learned::Nothing
+            }
+        }
     }
 
     /// C20, for one member: refuse it from now on, close its sessions, fence
@@ -2189,13 +2285,8 @@ fn self_accepting(engine: &Arc<Engine>) -> Arc<crate::mesh::edge::Accepting> {
         .clone()
 }
 
-/// The version an envelope's policy carries (for messages).
 /// How long a recovery-key change waits for the hub's newer policy.
 const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn policy_version_of(envelope: &Envelope) -> u64 {
-    envelope.policy["version"].as_u64().unwrap_or(0)
-}
 
 /// How many audit lines may wait for the writer; past it a line is counted
 /// and dropped, never waited for (A3), and the writer records how many.

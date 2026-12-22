@@ -449,11 +449,13 @@ async fn given_two_computers_should_meet_c32() {
     let request = c.send(json!({"type": "mesh_join"})).await["request"].clone();
     a.send(json!({"type": "mesh_sign", "request": request}))
         .await;
+    // B gets the policy that lists C by itself (V9).
     let policy = a.send(json!({"type": "mesh_policy_get"})).await;
-    let applied = b
-        .send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
-        .await;
-    assert_ne!(applied["type"], "error", "{applied} from {policy}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while b.send(json!({"type": "mesh_policy_get"})).await["version"] != policy["version"] {
+        assert!(Instant::now() < deadline, "B never got {policy}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let mesh = b.pu(&["status", "--mesh", "--json"]).await;
     assert!(mesh.ok, "{mesh:?}");
     let mesh = mesh.json();

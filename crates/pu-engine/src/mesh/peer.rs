@@ -2,17 +2,19 @@
 //! side (mux server) and the outbound side (mux client).
 //!
 //! - The dialler is the mux client. Its first channel is the control
-//!   channel, carrying the hello each way and then the server's
-//!   `session_closing` notice. Every later channel is one request.
+//!   channel, carrying the hello each way, then policies as they change
+//!   (V9, [`super::spread`]) and the server's `session_closing` notice.
+//!   Every later channel is one request.
 //! - A session ends when its registry entry is told to close (revocation,
 //!   `pu mesh leave`), when the peer's certificate expires (`CERT_EXPIRED`),
 //!   when the mux ends, or when no hello arrives within its deadline.
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use pu_core::mesh::policy::Standing;
 use pu_core::mesh::root::MemberCert;
 use pu_transport::mux::{
     self, ClientConfig, MuxClient, MuxReader, MuxWriter, OpenError, OpenRefusal, ServerConfig,
@@ -26,7 +28,9 @@ use crate::engine::Engine;
 use crate::engine_state::codes::{
     CERT_EXPIRED, PEER_BUSY, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION,
 };
+use crate::mesh::link::read_lines;
 use crate::mesh::sessions::SessionGuard;
+use crate::mesh::spread::{End, converse};
 use crate::principal::{PeerContext, Principal};
 
 /// The peer protocol versions this build speaks.
@@ -34,7 +38,7 @@ pub const VERSIONS: &[u32] = &[1];
 /// What this build offers in the hello (C22): operation requests and
 /// terminal streams. `policy_push` is P4.
 pub const FEATURES: &[&str] = &["ops", "attach"];
-/// The longest control line read (a hello or a notice).
+/// The longest hello read, and the control channel's buffer.
 const CONTROL_LINE_LIMIT: u64 = 64 * 1024;
 /// How long a closing session waits for the peer to take its notice.
 const CLOSING_GRACE: Duration = Duration::from_millis(500);
@@ -47,7 +51,7 @@ pub struct Hello {
     pub features: Vec<String>,
     pub member_id: String,
     pub mesh_id: String,
-    pub policy: pu_core::mesh::policy::Rank,
+    pub policy: Standing,
 }
 
 impl Hello {
@@ -60,7 +64,7 @@ impl Hello {
             features: FEATURES.iter().map(|f| f.to_string()).collect(),
             member_id: identity.me.member_id.clone(),
             mesh_id: identity.trust.mesh_id.clone(),
-            policy: identity.policy,
+            policy: identity.policy.clone(),
         }
     }
 }
@@ -84,6 +88,26 @@ fn versions() -> Vec<u32> {
 #[serde(tag = "type", rename = "session_closing")]
 pub struct Closing {
     pub code: String,
+    /// Why, when the code alone doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl Closing {
+    pub fn new(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: None,
+        }
+    }
+
+    /// The notice `line` is, if it is one.
+    pub(crate) fn parse(line: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        (value["type"] == "session_closing")
+            .then(|| serde_json::from_value(value).ok())
+            .flatten()
+    }
 }
 
 /// What the two hellos agreed.
@@ -151,14 +175,6 @@ pub fn negotiate(ours: &Hello, theirs: &Hello, peer: &MemberCert) -> Result<Agre
                 ),
             )
         })?;
-    if theirs.policy > ours.policy {
-        tracing::info!(
-            member_id = %theirs.member_id,
-            theirs = %theirs.policy,
-            ours = %ours.policy,
-            "a peer holds a newer mesh policy: pull the newest policy"
-        );
-    }
     Ok(Agreed {
         version,
         features: ours
@@ -215,6 +231,45 @@ impl Default for InboundLimits {
     }
 }
 
+/// Answer a machine whose certificate is good but which this machine's
+/// roster doesn't list (V9) with `closing` in place of a hello, so its
+/// person sees why. Nothing else is exchanged with it, and it has
+/// `deadline` for the whole of it.
+pub(crate) async fn refuse_unlisted<S>(tls: S, closing: Closing, deadline: Duration)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (read, write) = tokio::io::split(tls);
+    let (control_end, mux_end) = tokio::io::duplex(CONTROL_LINE_LIMIT as usize);
+    let mut mux_end = Some(mux_end);
+    let connect = move || {
+        std::future::ready(mux_end.take().ok_or_else(|| {
+            io::Error::other(OpenRefusal {
+                reason: frame::REASON_OTHER,
+                message: "not in this machine's roster".into(),
+            })
+        }))
+    };
+    let serve = mux::serve(read, write, connect, ServerConfig::default());
+    let answer = async move {
+        let (read, mut write) = tokio::io::split(control_end);
+        // Its hello, read so that the answer is one, and not used.
+        if read_control_line(&mut BufReader::new(read)).await.is_ok() {
+            let _ = write_json(&mut write, &closing).await;
+            let _ = write.shutdown().await;
+            // It closes the session once it has read the notice.
+            std::future::pending::<()>().await;
+        }
+    };
+    let _ = tokio::time::timeout(deadline, async {
+        tokio::select! {
+            _ = serve => {}
+            () = answer => {}
+        }
+    })
+    .await;
+}
+
 /// What an inbound session knows of its peer.
 pub struct InboundPeer {
     pub cert: MemberCert,
@@ -249,10 +304,12 @@ pub async fn serve_inbound<S>(
         let cert = peer.cert.clone();
         let sessions = engine.mesh_sessions().clone();
         let refused = refusal.clone();
+        let engine = Arc::downgrade(&engine);
         move || {
             let result = if let Some((hello_tx, notice_rx)) = control.take() {
                 let (ours_end, theirs_end) = tokio::io::duplex(CONTROL_LINE_LIMIT as usize);
                 tokio::spawn(server_control(
+                    engine.clone(),
                     ours_end,
                     ours.clone(),
                     cert.clone(),
@@ -376,8 +433,10 @@ fn until(expires_at: i64) -> Duration {
 }
 
 /// The server's control channel: take the client's hello, answer with
-/// ours, report what was agreed, then carry one `session_closing` notice.
+/// ours, report what was agreed, then exchange policies (V9) until the one
+/// `session_closing` notice.
 async fn server_control(
+    engine: Weak<Engine>,
     stream: tokio::io::DuplexStream,
     ours: Hello,
     peer: MemberCert,
@@ -392,7 +451,10 @@ async fn server_control(
             .map_err(|e| PeerError::new(PEER_VERSION, format!("not a peer hello: {e}"))),
         Err(e) => Err(PeerError::new(PEER_VERSION, e.to_string())),
     };
-    let agreed = theirs.and_then(|theirs| negotiate(&ours, &theirs, &peer));
+    let agreed = theirs.and_then(|theirs| {
+        let agreed = negotiate(&ours, &theirs, &peer)?;
+        Ok((agreed, theirs.policy))
+    });
     // Open for requests before the peer can see our hello, so a request
     // channel it opens right after never meets "hello comes first".
     if agreed.is_ok()
@@ -407,37 +469,33 @@ async fn server_control(
         )));
         return;
     }
-    if let Err(error) = &agreed {
-        let _ = write_json(
-            &mut write,
-            &Closing {
-                code: error.code.clone(),
-            },
-        )
-        .await;
-        let _ = write.shutdown().await;
-        let _ = agreed_tx.send(agreed);
-        return;
-    }
-    let _ = agreed_tx.send(agreed);
-    let mut sink = [0u8; 256];
-    loop {
-        tokio::select! {
-            code = notices.recv() => {
-                if let Some(code) = code {
-                    let _ = write_json(&mut write, &Closing { code }).await;
-                }
-                let _ = write.shutdown().await;
-                return;
-            }
-            // The client sends nothing more on control; its end closes it.
-            read = read.read(&mut sink) => {
-                if matches!(read, Ok(0) | Err(_)) {
-                    return;
-                }
-            }
+    let theirs = match agreed {
+        Ok((agreed, theirs)) => {
+            let _ = agreed_tx.send(Ok(agreed));
+            theirs
         }
+        Err(error) => {
+            let _ = write_json(&mut write, &Closing::new(error.code.clone())).await;
+            let _ = write.shutdown().await;
+            let _ = agreed_tx.send(Err(error));
+            return;
+        }
+    };
+    let mut lines = read_lines(read);
+    let talked = converse(
+        engine,
+        &peer.member_id,
+        ours.policy,
+        theirs,
+        &mut lines,
+        &mut write,
+        notices.recv(),
+    )
+    .await;
+    if let End::Stopped(Some(code)) = talked {
+        let _ = write_json(&mut write, &Closing::new(code)).await;
     }
+    let _ = write.shutdown().await;
 }
 
 /// An outbound session: this computer dialled `member_id`.
@@ -462,6 +520,7 @@ impl Outbound {
     /// Run the hello over an established TLS stream to `peer` and start
     /// the session. The caller has checked `peer` against the policy.
     pub async fn start<S>(
+        engine: Weak<Engine>,
         tls: S,
         peer: MemberCert,
         ours: Hello,
@@ -487,12 +546,19 @@ impl Outbound {
             let line = read_control_line(&mut control_read)
                 .await
                 .map_err(|e| unreachable(&e))?;
+            // Refused in place of a hello: it says why (V9).
+            if let Some(refusal) = Closing::parse(&line) {
+                let message = refusal
+                    .message
+                    .unwrap_or_else(|| "the machine refused this one".into());
+                return Err(PeerError::new(&refusal.code, message));
+            }
             let theirs: Hello = serde_json::from_str(line.trim())
                 .map_err(|e| PeerError::new(PEER_VERSION, format!("not a peer hello: {e}")))?;
             let agreed = negotiate(&ours, &theirs, &peer)?;
             Ok::<_, PeerError>((agreed, theirs.policy, control_read, control_write))
         };
-        let (agreed, peer_policy, mut control_read, control_write) =
+        let (agreed, peer_standing, control_read, mut control_write) =
             match tokio::time::timeout(hello_deadline, hello).await {
                 Ok(Ok(done)) => done,
                 Ok(Err(error)) => {
@@ -513,15 +579,24 @@ impl Outbound {
             let mux = mux.clone();
             let closing = closing.clone();
             let expiry = until(peer.expires_at);
+            let member = peer.member_id.clone();
+            let theirs = peer_standing.clone();
             tokio::spawn(async move {
-                let _control_write = control_write;
-                let notice = |line: std::io::Result<String>| {
-                    line.ok()
-                        .and_then(|line| serde_json::from_str::<Closing>(line.trim()).ok())
-                        .map(|closing| closing.code)
-                };
+                let mut lines = read_lines(control_read);
+                let talk = converse(
+                    engine,
+                    &member,
+                    ours.policy,
+                    theirs,
+                    &mut lines,
+                    &mut control_write,
+                    std::future::pending(),
+                );
                 let code = tokio::select! {
-                    line = read_control_line(&mut control_read) => notice(line).map(|code| (code, true)),
+                    end = talk => match end {
+                        End::Notice(code) => Some((code, true)),
+                        End::Closed | End::Stopped(_) => None,
+                    },
                     code = guard.closed() => Some((code, false)),
                     () = tokio::time::sleep(expiry) => Some((CERT_EXPIRED.to_string(), false)),
                     _ = mux.closed() => None,
@@ -530,14 +605,17 @@ impl Outbound {
                 // close: read what the control channel still holds.
                 let code = match code {
                     Some(code) => Some(code),
-                    None => tokio::time::timeout(
-                        Duration::from_millis(100),
-                        read_control_line(&mut control_read),
-                    )
+                    None => tokio::time::timeout(Duration::from_millis(100), async {
+                        while let Some(line) = lines.recv().await {
+                            if let Some(notice) = Closing::parse(&line) {
+                                return Some((notice.code, true));
+                            }
+                        }
+                        None
+                    })
                     .await
                     .ok()
-                    .and_then(notice)
-                    .map(|code| (code, true)),
+                    .flatten(),
                 };
                 if let Some(code) = code {
                     *closing.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
@@ -552,7 +630,7 @@ impl Outbound {
             member_id: peer.member_id.clone(),
             peer,
             agreed,
-            peer_policy,
+            peer_policy: peer_standing.rank,
             closing,
             ended,
             _task: task,
