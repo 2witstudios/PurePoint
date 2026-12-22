@@ -381,7 +381,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::MeshDeviceInviteResult { .. }
         | Response::MeshDevicePendingResult { .. }
         | Response::ProjectSettingsResult { .. }
-        | Response::MeshJoinClaimResult { .. } => {
+        | Response::MeshJoinClaimResult { .. }
+        | Response::DeviceHello(_)
+        | Response::DeviceGrants(_) => {
             println!("{}", serde_json::to_string_pretty(response)?);
         }
         Response::RecoverRunResult { agent_id, runs } => {
