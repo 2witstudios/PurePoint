@@ -5,9 +5,12 @@
 //! - in `~/.pu`: the chat's owner file, its conversations, the bridge
 //!   payloads and the bridge's hand-off socket;
 //! - on Linux: the systemd user unit `pu phone` installed (disabled and
-//!   stopped first) and the bridge's state folder.
+//!   stopped first) and the bridge's state folder;
+//! - on Windows: the sign-in entry `pu phone` wrote (the HKCU Run value, and
+//!   the StartupApproved value that is its on/off switch) and the bridge's
+//!   state folder.
 //!
-//! While that service can't be stopped, everything stays for the next start:
+//! While the Linux service can't be stopped, everything stays for the next start:
 //! it runs from these files.
 //!
 //! The apps delete what they own. `~/.pi/agent` belongs to the person's own
@@ -34,6 +37,19 @@ impl Engine {
                     return;
                 }
                 remove(&state_dir(std::env::var_os("XDG_STATE_HOME"), &home));
+            }
+            #[cfg(windows)]
+            {
+                // First, so a bridge still running, whose files Windows won't
+                // delete, is gone after the next sign-in.
+                for key in run_value::KEYS {
+                    if let Err(error) = run_value::remove(key, run_value::NAME) {
+                        tracing::warn!(key, %error, "could not remove Point Guard's sign-in entry");
+                    }
+                }
+                if let Ok(home) = pu_core::paths::home_dir() {
+                    remove(&windows_state_dir(std::env::var_os("LOCALAPPDATA"), &home));
+                }
             }
             for path in leftovers(&pu_dir) {
                 remove(&path);
@@ -75,17 +91,23 @@ fn remove(path: &Path) {
 /// value is ignored.
 #[cfg(any(target_os = "linux", test))]
 fn state_dir(xdg: Option<std::ffi::OsString>, home: &Path) -> PathBuf {
-    xdg_or(xdg, home, ".local/state").join("purepoint/point-guard")
+    dir_or(xdg, home, ".local/state").join("purepoint/point-guard")
+}
+
+/// The same folder on Windows, under `%LOCALAPPDATA%`.
+#[cfg(any(windows, test))]
+fn windows_state_dir(local_app_data: Option<std::ffi::OsString>, home: &Path) -> PathBuf {
+    dir_or(local_app_data, home, "AppData/Local").join("PurePoint/point-guard")
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn config_dir(xdg: Option<std::ffi::OsString>, home: &Path) -> PathBuf {
-    xdg_or(xdg, home, ".config")
+    dir_or(xdg, home, ".config")
 }
 
-#[cfg(any(target_os = "linux", test))]
-fn xdg_or(xdg: Option<std::ffi::OsString>, home: &Path, default: &str) -> PathBuf {
-    xdg.map(PathBuf::from)
+#[cfg(any(target_os = "linux", windows, test))]
+fn dir_or(var: Option<std::ffi::OsString>, home: &Path, default: &str) -> PathBuf {
+    var.map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(default))
 }
@@ -142,6 +164,31 @@ fn systemctl(args: &[&str]) -> bool {
         Err(error) => tracing::warn!(?args, %error, "could not run systemctl"),
     }
     false
+}
+
+#[cfg(windows)]
+mod run_value {
+    use std::io;
+
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyValueW};
+
+    pub const KEYS: [&str; 2] = [
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+    ];
+    pub const NAME: &str = "PurePoint Point Guard";
+
+    /// Deletes the value `name` of the HKCU key `key`, if it is there.
+    pub fn remove(key: &str, name: &str) -> io::Result<()> {
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+        let (key, name) = (wide(key), wide(name));
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) } {
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+            code => Err(io::Error::from_raw_os_error(code as i32)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -302,6 +349,79 @@ mod tests {
             format!("0::{app}/not-{UNIT}\n"),
         ] {
             assert!(!in_unit(&outside), "{outside}");
+        }
+    }
+
+    /// Against a key of its own, never the real Run key.
+    #[cfg(windows)]
+    #[test]
+    fn given_the_sign_in_entry_should_delete_it_and_nothing_beside_it() {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
+        };
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+        let key = format!(r"Software\PurePoint-test-{}", std::process::id());
+        let path = wide(&key);
+        let data = wide("node.exe");
+        for name in [run_value::NAME, "PurePoint Engine"] {
+            // SAFETY: NUL-terminated strings, and `data`'s own length in bytes.
+            let set = unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    wide(name).as_ptr(),
+                    REG_SZ,
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                )
+            };
+            assert_eq!(set, 0);
+        }
+        let exists = |name: &str| {
+            // SAFETY: NUL-terminated strings; no output is asked for.
+            unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    wide(name).as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 0
+            }
+        };
+        assert!(exists(run_value::NAME));
+        for _ in 0..2 {
+            run_value::remove(&key, run_value::NAME).unwrap();
+            assert!(!exists(run_value::NAME));
+            assert!(exists("PurePoint Engine"));
+        }
+        // SAFETY: a NUL-terminated path to the key this test made.
+        assert_eq!(
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr()) },
+            0
+        );
+        // A key that isn't there has nothing to delete.
+        run_value::remove(&key, run_value::NAME).unwrap();
+    }
+
+    #[test]
+    fn given_the_windows_state_folder_should_remove_it_and_nothing_beside_it() {
+        let home = tempfile::tempdir().unwrap();
+        let local = home.path().join("AppData/Local");
+        let ours = windows_state_dir(Some(local.clone().into()), home.path());
+        assert_eq!(ours, local.join("PurePoint/point-guard"));
+        for unset in [None, Some("Local".into())] {
+            assert_eq!(windows_state_dir(unset, home.path()), ours);
+        }
+        std::fs::create_dir_all(ours.join("trust")).unwrap();
+        std::fs::write(ours.join("runtime.json"), "{}").unwrap();
+        std::fs::write(local.join("PurePoint/pu.exe"), "").unwrap();
+
+        for _ in 0..2 {
+            remove(&ours);
+            assert_eq!(names(&local.join("PurePoint")), ["pu.exe"]);
         }
     }
 

@@ -13,8 +13,8 @@
 ; Install then deletes PointGuard\ (the bridge and its Node, removed from PurePoint), which the
 ; new version's uninstaller no longer lists.
 ; Uninstall (not the uninstall an update runs) also deletes the HKCU Run value `pu daemon
-; install` writes, and the one an earlier version's `pu phone` wrote (the app deletes it when it
-; starts, but may never have started since). %USERPROFILE%\.pu (the installed CLI, projects) is
+; install` writes, and the one an earlier version's `pu phone` wrote (the daemon deletes it when
+; it starts, but may never have started since). %USERPROFILE%\.pu (the installed CLI, projects) is
 ; never touched; Tauri's template already deletes the app's own Run value.
 ; scripts/installer-hooks.test.mjs checks these rules (the installer itself is never run there).
 
