@@ -585,6 +585,7 @@ const statusPayload = (o: Record<string, unknown>) => ({
  */
 const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   inventory: passthrough(),
+  machine_stats: passthrough(),
   agent_resolved: passthrough(),
   push_devices: passthrough(),
   push_test_result: passthrough(),

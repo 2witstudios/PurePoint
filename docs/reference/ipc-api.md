@@ -108,6 +108,41 @@ Check daemon liveness and protocol version.
 }
 ```
 
+### MachineStats / SubscribeMachineStats
+
+This machine's load, so an agent can choose where to run work (MESH-LOAD). Facts about the machine only, never a project: the answer has no project roots. Sampled on demand and cached for 2 s; nothing samples while nobody asks. Between mesh machines both are default reads like `health`: a peer needs no grant (`machine_stats`, `subscribe_machine_stats`), and `MeshPeerCall` routes either to a member. A device reads them through the View preset, which holds both; an admin signs v0.17's View, Control and Manage grants once as today's presets, on top of the newest policy (once it has heard from the other machines after it starts and has caught up with them), so a device granted one then gets them too.
+
+**Request**: `{"type": "machine_stats"}`
+
+**Response**:
+```json
+{
+  "type": "machine_stats",
+  "cpu_count": 10,
+  "load_1m": 2.1,
+  "mem_total_bytes": 34359738368,
+  "mem_used_bytes": 20961034240,
+  "disk_free_bytes": 212000000000,
+  "disk_total_bytes": 994662584320,
+  "agents_running": 3,
+  "heavy_builds_running": 0,
+  "on_battery": false,
+  "agent_clis": [{"name": "claude", "installed": true}, {"name": "codex", "installed": false}, {"name": "opencode", "installed": true}],
+  "sampled_at": "2026-12-21T12:00:00Z"
+}
+```
+
+- `load_1m` is the 1-minute load average in CPUs, so `load_1m / cpu_count` near 1 is busy. Windows has no load average: there it is the CPU busy fraction over about 200 ms times `cpu_count`.
+- `mem_used_bytes` is total minus available (reclaimable caches count as free).
+- `disk_*` are for the volume holding `~/.pu/worktrees`; both 0 when unreadable.
+- `heavy_builds_running` is 1 while `scripts/heavy-build.sh` holds `~/.pu/heavy-build.lock` (or `PU_HEAVY_BUILD_LOCK`), else 0.
+- `on_battery` is absent when the machine has no battery or it can't be told.
+- `agent_clis` lists the built-in agents (`claude`, `codex`, `opencode`) and whether each is on the PATH agents launch with. Sign-in is not reported.
+
+A sample is bounded (5 s) and only one runs at a time. One that fails, runs late or finds an earlier one still running answers `{"type": "error", "code": "MACHINE_STATS_UNAVAILABLE", ...}`, never zeros, so a machine that couldn't measure itself never looks idle.
+
+**Request**: `{"type": "subscribe_machine_stats"}` streams a `machine_stats` frame at once and every 3 s after. A tick whose sample fails sends nothing; the last frame's `sampled_at` shows its age. Any request line, or a hang-up, ends the stream; a subscriber that stops reading is dropped after 10 s. A daemon that predates these answers `PARSE_ERROR`.
+
 ### Init
 
 Add a project: create `.pu/manifest.json` if needed and register the root. This is the only request that registers a project.

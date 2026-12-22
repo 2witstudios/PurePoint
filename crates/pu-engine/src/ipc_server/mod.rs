@@ -549,6 +549,9 @@ impl IpcServer {
         if matches!(request, Request::SubscribeMesh) {
             return streams::handle_mesh_stream(reader, pending, writer, engine).await;
         }
+        if matches!(request, Request::SubscribeMachineStats) {
+            return streams::handle_machine_stats_stream(reader, pending, writer, engine).await;
+        }
         // The hub's project mirror (MESH-MIRROR): a bundle out, or one in.
         if matches!(request, Request::MirrorFetch { .. }) {
             return engine

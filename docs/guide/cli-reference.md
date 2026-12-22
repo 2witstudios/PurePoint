@@ -178,6 +178,30 @@ Windows; on Linux `cgroup` when the daemon's cgroup is delegated, otherwise
 `tree-sweep`; `tree-sweep` on macOS). An `unknown` run is one a restarted
 daemon could not confirm had stopped; it keeps its place against the run limit.
 
+### status --mesh
+
+Every machine in the mesh at once, this one first.
+
+```sh
+pu status --mesh [--timeout <1-30>] [--json]
+```
+
+Each row shows the machine's state (`self`, `ok`, `unreachable`, `timeout`,
+`not_granted`, …), its agent count, protocol, load and member ID. The load
+column reads `load 2.1/10 · mem 61% · 212 GB free · 3 agents`, adding
+`on battery` and `building` (a heavy build holds its lock) when they apply. A
+machine whose daemon is too old to report its load shows `—`. Each machine
+is asked for its health, agents and load in one parallel round, within one
+deadline (3 s by default).
+
+`--json` gives each machine's full `stats` (MESH-LOAD): `cpu_count`,
+`load_1m`, `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`,
+`disk_total_bytes` (the volume holding worktrees), `agents_running`,
+`heavy_builds_running`, `on_battery` (absent without a battery),
+`agent_clis` (`[{name, installed}]`) and `sampled_at`. A machine that didn't
+report has no `stats`. Agents read this to choose where to run heavy work,
+then `pu spawn --at <machine>`; see the `pu` skill.
+
 ## bench
 
 Suspend (bench) agents. Pauses the agent process.

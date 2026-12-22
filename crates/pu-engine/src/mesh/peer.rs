@@ -573,6 +573,11 @@ impl Outbound {
                     ));
                 }
             };
+        // Before the dial returns, so what follows a round of dials knows
+        // what every machine that answered holds.
+        if let Some(engine) = engine.upgrade() {
+            engine.mesh_spread().note(&peer.member_id, &peer_standing);
+        }
         let closing = Arc::new(std::sync::Mutex::new(None));
         let (ended_tx, ended) = tokio::sync::watch::channel(false);
         let task = {

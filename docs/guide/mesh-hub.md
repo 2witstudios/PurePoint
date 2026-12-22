@@ -46,7 +46,7 @@ The new policy spreads to the other machines by itself. One that is offline catc
 ```sh
 pu mesh status            # the hub, and whether this machine is linked
 pu mesh hub presence      # who the hub reports online
-pu status --mesh          # each machine, reached direct or through the hub
+pu status --mesh          # each machine, reached direct or through the hub, with its load
 ```
 
 If the hub goes away, every machine keeps running its agents and keeps any direct connections. They link again on their own when the hub comes back.

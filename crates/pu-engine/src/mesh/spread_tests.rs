@@ -15,9 +15,9 @@ use super::super::link::{Control, read_lines};
 use super::super::peer::write_json;
 use super::super::sessions::{Caps, Direction};
 use super::super::unix_now;
-use super::{End, STRIKES, converse, run};
+use super::{End, STRIKES, converse, run, run_with};
 use crate::engine_state::codes::{NOT_IN_ROSTER, PEER_BUSY};
-use crate::test_helpers::MeshComputer;
+use crate::test_helpers::{MeshComputer, v017_view};
 
 async fn until(what: &str, check: impl Fn() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -490,4 +490,306 @@ async fn given_a_machine_not_yet_listed_should_refuse_it_and_say_why() {
     assert_eq!(standing(&b), before);
     b.learn(&a).await;
     assert!(c.engine.mesh_route(&b.member_id).await.is_ok());
+}
+
+/// `admin` grants a phone View on itself, as v0.17 signed it.
+async fn grant_v017_view(admin: &MeshComputer) {
+    let granted = admin
+        .engine
+        .handle_request(Request::MeshGrant {
+            grant: pu_core::mesh::policy::Grant {
+                from: "d-phone".into(),
+                to: admin.member_id.clone(),
+                ops: v017_view(),
+                projects: None,
+                expires_at: None,
+            },
+        })
+        .await;
+    assert!(
+        matches!(granted, Response::MeshPolicyResult { .. }),
+        "{granted:?}"
+    );
+}
+
+/// A mesh with no hub and two admins, `a` and `b`, both holding a policy
+/// with a grant v0.17 signed as View, and a machine `x`.
+async fn two_admins_with_a_v017_grant() -> (MeshComputer, MeshComputer, MeshComputer) {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let x = MeshComputer::join(&a, "x");
+    b.learn(&a).await;
+    b.store
+        .recover(a.paper.as_deref().unwrap(), unix_now())
+        .unwrap();
+    b.engine.invalidate_mesh_edge();
+    a.learn(&b).await;
+    grant_v017_view(&a).await;
+    b.learn(&a).await;
+    assert_eq!(standing(&a), standing(&b));
+    (a, b, x)
+}
+
+/// Whether the phone's grant is still v0.17's View (`Some(false)`), or
+/// today's (`Some(true)`).
+fn upgraded(computer: &MeshComputer) -> Option<bool> {
+    let policy = computer.engine.mesh_policy().unwrap();
+    let grant = policy.grants.iter().find(|grant| grant.from == "d-phone")?;
+    if grant.ops == v017_view() {
+        return Some(false);
+    }
+    (Some(&grant.ops) == pu_core::mesh::policy::presets::ops("view").as_ref()).then_some(true)
+}
+
+/// Two admins that sign v0.17's grants again without having heard each
+/// other sign the same policy, seconds apart too: no conflict to settle.
+#[tokio::test]
+async fn given_two_admins_signing_v017_grants_apart_should_make_one_policy() {
+    let (a, b, _x) = two_admins_with_a_v017_grant().await;
+    let before = standing(&a).rank.version;
+    a.engine.upgrade_v017_grants().await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    b.engine.upgrade_v017_grants().await;
+    assert_eq!((upgraded(&a), upgraded(&b)), (Some(true), Some(true)));
+    assert_eq!(standing(&a).rank.version, before + 1);
+    assert_eq!(standing(&a), standing(&b));
+    for (computer, other) in [(&a, &b), (&b, &a)] {
+        let theirs = other.store.envelope().unwrap().unwrap();
+        assert_eq!(computer.store.note_conflict(&theirs).unwrap(), None);
+    }
+
+    let (left, right) = tokio::io::duplex(64 * 1024);
+    let _a = talk(&a, &b, standing(&b), left);
+    Raw::new(right).silent().await;
+    assert!(a.store.conflict().unwrap().is_none());
+}
+
+/// Two admins updated at about the same time, with no hub: each hears the
+/// other, the grants are signed again once, and no conflict is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_two_admins_starting_together_should_sign_v017_grants_once() {
+    let (a, b, _x) = two_admins_with_a_v017_grant().await;
+    let before = standing(&a).rank.version;
+    let (_at_a, a_address) = listen(&a).await;
+    let (_at_b, b_address) = listen(&b).await;
+    a.store
+        .add_peer(&b.member_id, &b_address.to_string())
+        .unwrap();
+    b.store
+        .add_peer(&a.member_id, &a_address.to_string())
+        .unwrap();
+    tokio::spawn(run(Arc::downgrade(&a.engine)));
+    tokio::spawn(run(Arc::downgrade(&b.engine)));
+    until("both hold today's View", || {
+        upgraded(&a) == Some(true) && upgraded(&b) == Some(true)
+    })
+    .await;
+    // Long enough for either to sign again, or to meet the other's.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(standing(&a), standing(&b));
+    assert_eq!(standing(&a).rank.version, before + 1);
+    for computer in [&a, &b] {
+        assert!(computer.store.conflict().unwrap().is_none());
+    }
+}
+
+/// An admin that was off while another revoked a machine, with no hub: it
+/// signs nothing while nobody answers, then on top of the revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_admin_behind_should_sign_v017_grants_after_it_catches_up() {
+    let (a, b, x) = two_admins_with_a_v017_grant().await;
+    a.revoke_as_v017(&x.member_id).await;
+    let (behind, newest) = (standing(&b), standing(&a).rank.version);
+    assert_eq!(behind.rank.version, newest - 1);
+
+    // Heard, but not caught up yet.
+    b.engine.mesh_spread().note(&a.member_id, &standing(&a));
+    assert!(!b.engine.mesh_spread().caught_up(&b.engine));
+    b.engine.mesh_spread().forget(&b.engine);
+
+    // It knows no address for either machine: rounds go by unanswered, past
+    // the limit. Then the first answer names a newer policy, and the limit
+    // starts there, so it is pulled before anything is signed.
+    let limit = Duration::from_secs(3);
+    tokio::spawn(run_with(Arc::downgrade(&b.engine), limit));
+    tokio::time::sleep(limit + Duration::from_secs(2)).await;
+    assert_eq!(standing(&b), behind, "signed without hearing anyone");
+
+    let (_listener, address) = listen(&a).await;
+    b.store
+        .add_peer(&a.member_id, &address.to_string())
+        .unwrap();
+    b.engine.mesh_spread().retry_now();
+    until("both hold today's View", || {
+        upgraded(&a) == Some(true) && upgraded(&b) == Some(true)
+    })
+    .await;
+    assert_eq!(standing(&a), standing(&b));
+    assert_eq!(standing(&b).rank.version, newest + 1);
+    for computer in [&a, &b] {
+        let policy = computer.engine.mesh_policy().unwrap();
+        assert!(policy.is_revoked(&x.member_id, "-"));
+        assert!(computer.store.conflict().unwrap().is_none());
+    }
+}
+
+/// With no other machine to ask (one machine alone, or one and a phone),
+/// the grants are signed again at once, not at the limit: a phone never
+/// says where a policy stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_no_other_machine_should_sign_v017_grants_at_once() {
+    use pu_core::identity::MachineIdentity as _;
+    use pu_core::mesh::join::MeshJoinRequest;
+    use pu_core::mesh::root::MemberKind;
+    for with_phone in [false, true] {
+        let a = MeshComputer::create();
+        if with_phone {
+            let key = crate::test_helpers::TestKey::generate();
+            let spki = key.public_key_spki();
+            let request = MeshJoinRequest::new(MemberKind::Device, "phone", spki, unix_now())
+                .unwrap()
+                .sign(|bytes| key.sign(bytes))
+                .unwrap();
+            a.store
+                .approve_device(&request, Vec::new(), unix_now())
+                .unwrap();
+        }
+        a.engine.invalidate_mesh_edge();
+        grant_v017_view(&a).await;
+        let before = a.engine.mesh_policy().unwrap();
+        assert_eq!(before.members.len(), 1 + usize::from(with_phone));
+        assert_eq!(upgraded(&a), Some(false));
+
+        // The real limit is minutes away: this is not it.
+        tokio::spawn(run(Arc::downgrade(&a.engine)));
+        until("it signs", || upgraded(&a) == Some(true)).await;
+        assert_eq!(standing(&a).rank.version, before.version + 1);
+    }
+}
+
+/// A machine as stale as this admin answers while the other admin, which
+/// removed a grant, is away: nothing is signed until that admin is back, so
+/// there is no conflict and the grant stays removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_another_admin_away_should_not_sign_v017_grants_on_a_stale_answer() {
+    let (a, b, x) = two_admins_with_a_v017_grant().await;
+    a.sign_as_v017(|policy| {
+        let mut tablet = policy.grants.last().unwrap().clone();
+        tablet.from = "d-tablet".into();
+        tablet.ops = vec!["status".into()];
+        policy.grants.push(tablet);
+    })
+    .await;
+    b.learn(&a).await;
+    x.learn(&a).await;
+    let holds_tablet = |computer: &MeshComputer| {
+        let policy = computer.engine.mesh_policy().unwrap();
+        policy.grants.iter().any(|grant| grant.from == "d-tablet")
+    };
+    a.sign_as_v017(|policy| policy.grants.retain(|grant| grant.from != "d-tablet"))
+        .await;
+    let (stale, newest) = (standing(&b), standing(&a).rank.version);
+    assert!(holds_tablet(&b) && !holds_tablet(&a));
+
+    let (_at_x, x_address) = listen(&x).await;
+    b.store
+        .add_peer(&x.member_id, &x_address.to_string())
+        .unwrap();
+    // The real limit is minutes away.
+    tokio::spawn(run(Arc::downgrade(&b.engine)));
+    until("the stale machine answers", || {
+        !b.engine
+            .mesh_spread()
+            .behind(&b.engine)
+            .contains(&x.member_id)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(standing(&b), stale, "signed on a stale answer");
+
+    let (_at_a, a_address) = listen(&a).await;
+    b.store
+        .add_peer(&a.member_id, &a_address.to_string())
+        .unwrap();
+    b.engine.mesh_spread().retry_now();
+    until("both hold today's View", || {
+        upgraded(&a) == Some(true) && upgraded(&b) == Some(true)
+    })
+    .await;
+    assert_eq!(standing(&a), standing(&b));
+    assert_eq!(standing(&b).rank.version, newest + 1);
+    for computer in [&a, &b] {
+        assert!(!holds_tablet(computer), "the grant is back");
+        assert!(computer.store.conflict().unwrap().is_none());
+    }
+}
+
+/// Machines that are gone don't hold the signature up for ever: one that
+/// said it holds a newer policy never sends it, the other admin stays away
+/// while a third machine answers, or nobody answers the only admin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_machines_that_stay_away_should_sign_v017_grants_at_the_limit() {
+    for case in ["never sent", "other admin away", "only admin"] {
+        let (admin, _others) = if case == "only admin" {
+            let a = MeshComputer::create();
+            let b = MeshComputer::join(&a, "b");
+            grant_v017_view(&a).await;
+            (a, vec![b])
+        } else {
+            let (a, b, x) = two_admins_with_a_v017_grant().await;
+            let mut theirs = standing(&b);
+            if case == "never sent" {
+                theirs.rank.version += 1;
+                b.engine.mesh_spread().note(&a.member_id, &theirs);
+            } else {
+                b.engine.mesh_spread().note(&x.member_id, &theirs);
+            }
+            (b, vec![a, x])
+        };
+        let before = standing(&admin);
+        let limit = Duration::from_secs(4);
+        tokio::spawn(run_with(Arc::downgrade(&admin.engine), limit));
+        tokio::time::sleep(limit / 2).await;
+        assert_eq!(standing(&admin), before, "too early ({case})");
+        until("it signs at the limit", || upgraded(&admin) == Some(true)).await;
+        assert_eq!(standing(&admin).rank.version, before.rank.version + 1);
+    }
+}
+
+/// With another admin in the roster and nobody answering (offline, or all
+/// gone for good), nothing is signed for the grants alone, past the limit
+/// too. The next policy signed for another reason carries them as today's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_nobody_answering_should_carry_v017_grants_in_the_next_policy() {
+    let (_a, b, x) = two_admins_with_a_v017_grant().await;
+    let before = standing(&b);
+    let limit = Duration::from_secs(1);
+    tokio::spawn(run_with(Arc::downgrade(&b.engine), limit));
+    tokio::time::sleep(limit * 4).await;
+    assert_eq!(standing(&b), before, "signed without hearing anyone");
+    assert_eq!(upgraded(&b), Some(false));
+
+    rename(&b, &x, "x-ray").await;
+    assert_eq!(upgraded(&b), Some(true));
+    assert_eq!(standing(&b).rank.version, before.rank.version + 1);
+}
+
+/// With a conflict noted, nothing is signed for v0.17's grants alone: each
+/// side would start from its own policy. The signature that settles it
+/// carries them.
+#[tokio::test]
+async fn given_a_noted_conflict_should_not_sign_v017_grants_until_it_is_settled() {
+    let (a, b, _x) = two_admins_with_a_v017_grant().await;
+    a.sign_as_v017(|policy| policy.name = "one".into()).await;
+    let rival = b.sign_as_v017(|policy| policy.name = "two".into()).await;
+    a.engine.learn_mesh_policy(&rival).await;
+    assert!(a.store.conflict().unwrap().is_some());
+    let before = standing(&a);
+    a.engine.upgrade_v017_grants().await;
+    assert_eq!(standing(&a), before);
+    assert_eq!(upgraded(&a), Some(false));
+
+    rename(&a, &a, "three").await;
+    assert!(a.store.conflict().unwrap().is_none());
+    assert_eq!(upgraded(&a), Some(true));
 }

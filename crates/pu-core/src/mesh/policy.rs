@@ -82,6 +82,9 @@ pub const DEFAULT_READS: &[&str] = &[
     "inventory",
     "resolve_agent",
     "agent_health",
+    // MESH-LOAD: the machine's own load, never a project's.
+    "machine_stats",
+    "subscribe_machine_stats",
 ];
 
 /// The reads P3 added (rulings 6 and 12.5): implicit between two roster
@@ -95,11 +98,15 @@ pub const DEFAULT_READS: &[&str] = &[
 /// the hub pushes it to each one. Changing it
 /// (`mesh_project_settings_update`) is an admin's only (P5b review #3):
 /// the document is everyone's project order and New-worktree default.
+/// So are a machine's stats (MESH-LOAD), so every member can choose where
+/// to run work in a mesh signed before them.
 pub const BASELINE_READS: &[&str] = &[
     "health",
     "inventory",
     "resolve_agent",
     "agent_health",
+    "machine_stats",
+    "subscribe_machine_stats",
     "mesh_join_announce",
     "mesh_project_settings_get",
     "mesh_project_settings_push",
@@ -153,6 +160,8 @@ pub mod presets {
         "inventory",
         "resolve_agent",
         "agent_health",
+        "machine_stats",
+        "subscribe_machine_stats",
         "subscribe_projects",
         "subscribe_status",
         "subscribe_workspace",
@@ -242,6 +251,143 @@ pub mod presets {
                 .collect(),
         )
     }
+}
+
+/// The presets as v0.17 signed them (View held `point_guard` and not the
+/// machine-stats reads; `point_guard` was a group op), frozen for
+/// [`upgrade_v017_grants`].
+mod v017 {
+    pub const VIEW: &[&str] = &[
+        "status",
+        "read",
+        "logs",
+        "health",
+        "inventory",
+        "resolve_agent",
+        "agent_health",
+        "subscribe_projects",
+        "subscribe_status",
+        "subscribe_workspace",
+        "subscribe_fs",
+        "attach",
+        "conversation_get",
+        "conversation_poll",
+        "conversation_subscribe",
+        "conversation_attachment_read",
+        "diff",
+        "pulse",
+        "fs_list",
+        "fs_stat",
+        "fs_read",
+        "browser_attach",
+        "point_guard",
+    ];
+    pub const CONTROL: &[&str] = &[
+        "input",
+        "resize",
+        "claim_size",
+        "spawn",
+        "mirror_fetch",
+        "kill",
+        "suspend",
+        "resume",
+        "rename",
+        "conversation_send",
+        "conversation_submit",
+        "conversation_submit_steered",
+        "conversation_steer",
+        "conversation_steer_tracked",
+        "conversation_delivery",
+        "conversation_unqueue",
+        "conversation_interrupt",
+        "conversation_respond",
+        "conversation_retry",
+        "conversation_compact",
+        "conversation_set_model",
+        "conversation_set_mode",
+        "conversation_set_effort",
+        "conversation_set_setting",
+        "conversation_action",
+        "browser",
+    ];
+    pub const MANAGE: &[&str] = &[
+        "projects",
+        "machine_home",
+        "push_register",
+        "fs_write",
+        "fs_delete",
+        "git_exec",
+        "suggest_clone_dir",
+        "clone_project",
+        "cancel_clone",
+        "publish_project",
+        "create_worktree",
+        "nested_worktree",
+        "delete_worktree",
+        "delete_worktree_local",
+        "attach_file",
+        "mirror_push",
+    ];
+    pub const GROUP_OPS: &[&str] = &[
+        "projects",
+        "machine_home",
+        "push_register",
+        "mesh_join",
+        "daemon_restart",
+        "daemon_update",
+        "wake",
+        "point_guard",
+    ];
+}
+
+/// `grants` with every v0.17 preset grant signed as today's preset: an op
+/// set equal to v0.17's View, Control or Manage (less its group ops, when
+/// scoped to projects, as a preset was signed then) becomes today's, so
+/// both apps name a preset by its exact ops. Every other grant is kept as
+/// it is. `None` when no grant is a v0.17 preset: nothing to sign.
+pub fn upgrade_v017_grants(grants: &[Grant]) -> Option<Vec<Grant>> {
+    use std::collections::BTreeSet;
+    let layers = |name: &str| -> (Vec<&'static str>, Vec<String>) {
+        let old: &[&[&'static str]] = match name {
+            "view" => &[v017::VIEW],
+            "control" => &[v017::VIEW, v017::CONTROL],
+            _ => &[v017::VIEW, v017::CONTROL, v017::MANAGE],
+        };
+        let old = old.iter().flat_map(|layer| layer.iter().copied()).collect();
+        (old, presets::ops(name).expect("a preset"))
+    };
+    let mut changed = false;
+    let upgraded = grants
+        .iter()
+        .map(|grant| {
+            let held: BTreeSet<&str> = grant.ops.iter().map(String::as_str).collect();
+            let scoped = grant.projects.is_some();
+            for name in ["manage", "control", "view"] {
+                let (old, now) = layers(name);
+                let (old, now): (BTreeSet<&str>, Vec<String>) = if scoped {
+                    (
+                        old.into_iter()
+                            .filter(|op| !v017::GROUP_OPS.contains(op))
+                            .collect(),
+                        now.into_iter()
+                            .filter(|op| !GROUP_OPS.contains(&op.as_str()))
+                            .collect(),
+                    )
+                } else {
+                    (old.into_iter().collect(), now)
+                };
+                if held == old {
+                    changed = true;
+                    return Grant {
+                        ops: now,
+                        ..grant.clone()
+                    };
+                }
+            }
+            grant.clone()
+        })
+        .collect();
+    changed.then_some(upgraded)
 }
 
 /// Grant targets for every computer or every device.

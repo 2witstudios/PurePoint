@@ -204,6 +204,18 @@ fn unix_now() -> i64 {
         .as_secs() as i64
 }
 
+/// v0.17's View, as an admin signed it then: `point_guard`, and no
+/// machine-stats reads.
+pub(crate) fn v017_view() -> Vec<String> {
+    let mut ops: Vec<String> = pu_core::mesh::policy::presets::ops("view")
+        .unwrap()
+        .into_iter()
+        .filter(|op| op != "machine_stats" && op != "subscribe_machine_stats")
+        .collect();
+    ops.push("point_guard".into());
+    ops
+}
+
 /// Narrow a new mesh's default (full use between computers) to the reads, for
 /// tests of what a grant allows and refuses.
 fn restrict_to_reads(store: &pu_core::mesh::store::MeshStore) {
@@ -406,6 +418,34 @@ impl MeshComputer {
     pub(crate) async fn learn(&self, admin: &MeshComputer) {
         let envelope = admin.store.envelope().unwrap().unwrap();
         self.engine.apply_mesh_policy(&envelope).await.unwrap();
+    }
+
+    /// Sign and apply this admin's next policy as v0.17 did: `edit`'s
+    /// change alone, with v0.17's preset grants carried over as they are.
+    pub(crate) async fn sign_as_v017(
+        &self,
+        edit: impl FnOnce(&mut pu_core::mesh::policy::Policy),
+    ) -> pu_core::mesh::policy::Envelope {
+        let current = self.engine.mesh_policy().unwrap();
+        let mut policy = current.next(crate::mesh::unix_now());
+        edit(&mut policy);
+        let envelope = self.store.sign(&policy).unwrap();
+        self.engine.apply_mesh_policy(&envelope).await.unwrap();
+        envelope
+    }
+
+    /// Revoke `member` as an admin still on v0.17.
+    pub(crate) async fn revoke_as_v017(&self, member: &str) {
+        self.sign_as_v017(|policy| {
+            policy.members.retain(|entry| entry.id != member);
+            policy.revoked.push(pu_core::mesh::policy::Revoked {
+                id: Some(member.into()),
+                cert_serial: None,
+                at: policy.issued_at,
+                reason: "lost".into(),
+            });
+        })
+        .await;
     }
 
     /// Grant `peer` `ops` on this computer, and give `peer` the new policy.

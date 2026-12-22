@@ -139,8 +139,8 @@ nonisolated enum MeshGrants {
     ]
 
     private static let view = [
-        "status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health", "subscribe_projects",
-        "subscribe_status", "subscribe_workspace", "subscribe_fs", "attach", "conversation_get",
+        "status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health", "machine_stats",
+        "subscribe_machine_stats", "subscribe_projects", "subscribe_status", "subscribe_workspace", "subscribe_fs", "attach", "conversation_get",
         "conversation_poll", "conversation_subscribe", "conversation_attachment_read", "diff", "pulse", "fs_list",
         "fs_stat", "fs_read", "browser_attach",
     ]
@@ -257,13 +257,8 @@ nonisolated enum MeshGrants {
         return Grant(from: thisMember, to: member, ops: [op], projects: projects)
     }
 
-    /// An operation the presets named until Point Guard was removed. A policy signed before then
-    /// stays valid and keeps it (C3): it allows nothing, and doesn't stop the grant reading as
-    /// its preset.
-    private static let removedOp = "point_guard"
-
     private static func label(_ grant: Grant) -> String {
-        let ops = Set(grant.ops).subtracting([removedOp])
+        let ops = Set(grant.ops)
         for preset in Preset.allCases.reversed() {
             let full = Set(preset.ops)
             if ops == full || (grant.projects != nil && ops == full.subtracting(groupOps)) { return preset.title }

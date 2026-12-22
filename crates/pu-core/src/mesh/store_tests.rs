@@ -467,7 +467,7 @@ fn given_names_should_be_unique_and_refuse_an_ambiguous_revoke() {
     let mut twin = policy.members[1].clone();
     twin.id = "c-twin".into();
     policy.members.push(twin);
-    admin.store.publish(&policy).unwrap();
+    admin.store.publish(policy, now()).unwrap();
     let error = admin
         .store
         .revoke("laptop", "lost", None, now())

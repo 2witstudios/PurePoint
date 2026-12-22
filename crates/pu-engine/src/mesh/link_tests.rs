@@ -1466,3 +1466,68 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
     assert_eq!(a.engine.project_settings(), hub.engine.project_settings());
     assert_eq!(a.engine.project_settings().version, 2);
 }
+
+/// MESH-LOAD review: an admin that was off while the hub's admin revoked a
+/// member (v6) starts at v5 holding a v0.17 preset grant. It signs nothing
+/// from v5; once it has heard from the hub and caught up, v7 is signed on
+/// top of the revocation, and the two machines hold the same policy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_admin_behind_the_hub_should_sign_v017_grants_only_once_caught_up() {
+    use pu_core::mesh::policy::{Grant, presets};
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "bravo");
+    let c = MeshComputer::join(&a, "charlie");
+    let hub_address = listen(&a).await;
+    set_hub(&a, &a, hub_address, &[&b]).await;
+    // B becomes a second admin, and A learns it.
+    b.store
+        .recover(a.paper.as_deref().unwrap(), crate::mesh::unix_now())
+        .unwrap();
+    b.engine.invalidate_mesh_edge();
+    a.learn(&b).await;
+    // v5: a v0.17 View grant, which B holds.
+    let old = Grant {
+        from: "d-phone".into(),
+        to: a.member_id.clone(),
+        ops: crate::test_helpers::v017_view(),
+        projects: None,
+        expires_at: None,
+    };
+    a.engine
+        .handle_request(Request::MeshGrant { grant: old.clone() })
+        .await;
+    b.learn(&a).await;
+    // v6, while B is off: A, still on v0.17, revokes C.
+    a.revoke_as_v017(&c.member_id).await;
+    let v6 = version(&a);
+    assert_eq!(version(&b), v6 - 1);
+    // Another machine's word isn't enough while the hub hasn't answered.
+    b.engine
+        .mesh_spread()
+        .note(&c.member_id, &b.engine.mesh_standing());
+    assert!(!b.engine.mesh_spread().caught_up(&b.engine));
+
+    start_link(&b);
+    tokio::spawn(crate::mesh::spread::run(Arc::downgrade(&b.engine)));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while version(&a) != v6 + 1 || version(&b) != v6 + 1 {
+        let versions = (version(&a), version(&b));
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{versions:?}, v6 is {v6}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(a.engine.mesh_standing(), b.engine.mesh_standing());
+    let policy = a.engine.mesh_policy().unwrap();
+    assert!(
+        policy.is_revoked(&c.member_id, "-"),
+        "the revocation stands"
+    );
+    let upgraded = Grant {
+        ops: presets::ops("view").unwrap(),
+        ..old
+    };
+    assert!(policy.grants.contains(&upgraded), "{:?}", policy.grants);
+    assert!(b.store.conflict().unwrap().is_none());
+}

@@ -1176,3 +1176,104 @@ async fn given_an_ungranted_owner_should_unregister_itself_directly_or_through_a
         .collect();
     assert_eq!(left, ["local-0001"]);
 }
+
+fn grant_of(from: &str, to: &str, ops: Vec<String>) -> pu_core::mesh::policy::Grant {
+    pu_core::mesh::policy::Grant {
+        from: from.into(),
+        to: to.into(),
+        ops,
+        projects: None,
+        expires_at: None,
+    }
+}
+
+/// MESH-LOAD: an admin with no other machine to hear from signs v0.17's
+/// preset grants as today's presets once; the next start signs nothing.
+#[tokio::test]
+async fn given_a_v017_view_grant_on_an_admin_should_sign_it_as_todays_view_once() {
+    use crate::test_helpers::v017_view;
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("admin");
+    let key = pu_core::identity::MemoryKey::generate();
+    let admin = MeshStore::new(&home).with_key(key.clone());
+    let (summary, _) = admin.create("admin", None, now()).unwrap();
+    let custom = grant_of("d-phone", &summary.member_id, vec!["status".into()]);
+    admin.grant(custom.clone(), now()).unwrap();
+    admin
+        .grant(grant_of("d-phone", &summary.member_id, v017_view()), now())
+        .unwrap();
+    let before = admin.policy().unwrap().unwrap();
+    let view = pu_core::mesh::policy::presets::ops("view").unwrap();
+    let expected: Vec<_> = before
+        .grants
+        .iter()
+        .map(|grant| {
+            if grant.ops == v017_view() {
+                grant_of("d-phone", &summary.member_id, view.clone())
+            } else {
+                grant.clone()
+            }
+        })
+        .collect();
+    assert!(expected.contains(&custom));
+
+    let start = async || {
+        let engine = Engine::new();
+        engine.set_machine_identity_for_test(key.clone());
+        engine.init_mesh(&home);
+        assert!(engine.mesh_spread().caught_up(&engine));
+        engine.upgrade_v017_grants().await;
+    };
+    start().await;
+    let policy = admin.policy().unwrap().unwrap();
+    assert_eq!(policy.version, before.version + 1);
+    assert_eq!(policy.grants, expected);
+    assert_ne!(policy.grants, before.grants);
+
+    start().await;
+    assert_eq!(admin.policy().unwrap().unwrap(), policy);
+}
+
+/// MESH-LOAD: any policy an admin signs carries v0.17's preset grants as
+/// today's, audited; a grant new in it is signed as it was asked for.
+#[test]
+fn given_a_v017_grant_already_held_the_next_policy_should_carry_todays() {
+    use crate::test_helpers::v017_view;
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("admin");
+    let admin = MeshStore::new(&home).with_key(pu_core::identity::MemoryKey::generate());
+    let (summary, _) = admin.create("admin", None, now()).unwrap();
+    let me = summary.member_id;
+    let held = grant_of("d-phone", &me, v017_view());
+    let asked = grant_of("d-tablet", &me, v017_view());
+    admin.grant(held.clone(), now()).unwrap();
+    assert!(admin.policy().unwrap().unwrap().grants.contains(&held));
+
+    admin.grant(asked.clone(), now()).unwrap();
+    let grants = admin.policy().unwrap().unwrap().grants;
+    let view = pu_core::mesh::policy::presets::ops("view").unwrap();
+    assert!(grants.contains(&grant_of("d-phone", &me, view)));
+    assert!(grants.contains(&asked));
+    assert!(!grants.contains(&held));
+    let audit = std::fs::read_to_string(home.join("mesh/audit.log")).unwrap();
+    assert!(audit.contains(&format!("d-phone->{me}")), "{audit}");
+    assert!(!audit.contains(&format!("d-tablet->{me}")), "{audit}");
+}
+
+/// MESH-LOAD: a computer that isn't an admin signs nothing, even with
+/// v0.17 preset grants in force.
+#[tokio::test]
+async fn given_a_v017_view_grant_on_a_member_should_leave_the_policy_alone() {
+    use crate::test_helpers::{MeshComputer, v017_view};
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    a.store
+        .grant(grant_of("d-phone", &b.member_id, v017_view()), now())
+        .unwrap();
+    let envelope = a.store.envelope().unwrap().unwrap();
+    b.store.apply(&envelope).unwrap();
+
+    b.engine.invalidate_mesh_edge();
+    b.engine.upgrade_v017_grants().await;
+    assert_eq!(b.store.envelope().unwrap().unwrap(), envelope);
+}

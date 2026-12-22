@@ -96,6 +96,16 @@ pub enum Request {
         member: String,
     },
     Health,
+    /// This machine's load, memory, disk, running agents and heavy builds,
+    /// battery and installed agent CLIs (MESH-LOAD): one
+    /// `Response::MachineStats`, sampled on demand and cached for 2 s. A
+    /// default read between machines, like `Health`; it names no project.
+    MachineStats,
+    /// A `Response::MachineStats` now and every 3 s after, until the client
+    /// hangs up or sends anything. Nothing is sampled while nobody is
+    /// subscribed (MESH-ISSUE.58). A default read, routable to a member
+    /// with `MeshPeerCall`.
+    SubscribeMachineStats,
     /// Negotiate the authenticated daemon account's durable Home workspace.
     OpenMachineHome,
     /// Spawn request for Home. The inner Spawn must have an empty project scope.
@@ -1565,6 +1575,9 @@ pub struct PresenceEntry {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Inventory(InventoryReport),
+    /// The answer to `Request::MachineStats`, and each frame of
+    /// `Request::SubscribeMachineStats`.
+    MachineStats(MachineStats),
     AgentResolved {
         agent_id: String,
         project_root: Option<String>,

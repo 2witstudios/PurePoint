@@ -1982,3 +1982,74 @@ async fn given_a_project_scoped_grant_should_let_a_peer_claim_the_attached_termi
     }
     task.abort();
 }
+
+/// MESH-LOAD.1: one `MachineStats` answer on a plain request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_machine_stats_request_should_answer_this_computers_stats() {
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("test.sock");
+    let server = IpcServer::bind(&sock_path, Engine::new()).unwrap();
+    let handle = tokio::spawn(async move { server.run().await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let stream = dial(&sock_path).await.unwrap();
+    let (reader, mut writer) = stream.into_conn();
+    let mut reader = BufReader::new(reader);
+    write_line(&mut writer, &Request::MachineStats).await;
+    match read_response(&mut reader).await {
+        Response::MachineStats(stats) => {
+            assert!(stats.cpu_count >= 1);
+            assert!(stats.mem_used_bytes <= stats.mem_total_bytes);
+            assert_eq!(stats.agents_running, 0);
+            let names: Vec<&str> = stats.agent_clis.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, ["claude", "codex", "opencode"]);
+        }
+        other => panic!("expected MachineStats, got {other:?}"),
+    }
+    handle.abort();
+}
+
+/// MESH-LOAD.3: a subscriber gets a snapshot now and on every tick, and
+/// once it hangs up nothing is subscribed and no sample is taken
+/// (MESH-ISSUE.58).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_machine_stats_subscriber_should_stream_until_it_leaves_then_stop_sampling() {
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("test.sock");
+    let server = IpcServer::bind(&sock_path, Engine::new()).unwrap();
+    let engine = server.engine().clone();
+    let handle = tokio::spawn(async move { server.run().await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let stream = dial(&sock_path).await.unwrap();
+    let (reader, mut writer) = stream.into_conn();
+    let mut reader = BufReader::new(reader);
+    write_line(&mut writer, &Request::SubscribeMachineStats).await;
+    let mut stamps = Vec::new();
+    for _ in 0..2 {
+        match read_response(&mut reader).await {
+            Response::MachineStats(stats) => stamps.push(stats.sampled_at),
+            other => panic!("expected MachineStats, got {other:?}"),
+        }
+    }
+    assert_eq!(engine.machine_stats_sampler().subscribers(), 1);
+    drop((reader, writer));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while engine.machine_stats_sampler().subscribers() != 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the subscription outlived its client"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let samples = engine.machine_stats_sampler().samples();
+    // Past the cache's life and several ticks: a leaked stream would sample.
+    tokio::time::sleep(crate::machine_stats::CACHE_FOR + crate::machine_stats::STREAM_EVERY * 5)
+        .await;
+    assert_eq!(
+        engine.machine_stats_sampler().samples(),
+        samples,
+        "nothing samples with no subscriber"
+    );
+    handle.abort();
+}

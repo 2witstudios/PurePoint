@@ -19,6 +19,7 @@ mod launch_runs;
 pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
+mod machine_stats;
 mod mesh;
 mod mesh_admin;
 mod mesh_devices;
@@ -298,6 +299,8 @@ pub struct Engine {
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
+    /// This machine's load (MESH-LOAD): the 2 s cache and its subscribers.
+    machine_stats: Arc<crate::machine_stats::Sampler>,
     /// Per project, held while Git adds or removes a worktree for a spawn or
     /// worktree creation: Git cannot add worktrees to one repository at once.
     worktree_git: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
@@ -525,6 +528,7 @@ impl Engine {
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
             agent_probes: Arc::default(),
+            machine_stats: Arc::default(),
             agent_probe_flights: Default::default(),
             worktree_git: Default::default(),
             worktree_fetch: Default::default(),
@@ -945,6 +949,15 @@ impl Engine {
                 }
                 health
             }
+            Request::MachineStats => match self.machine_stats().await {
+                Ok(stats) => Response::MachineStats(stats),
+                Err(why) => Response::error("MACHINE_STATS_UNAVAILABLE", why),
+            },
+            // A stream the connection that sent it serves (ipc_server).
+            Request::SubscribeMachineStats => Response::error(
+                "INVALID_ARGUMENT",
+                "SubscribeMachineStats is served over a daemon connection",
+            ),
             Request::PushRegister { device } => {
                 match principal.refuse_foreign_push_id(&device.device_id) {
                     Some(refusal) => refusal,
