@@ -7,10 +7,11 @@
 //! The chat's `localStorage` keys are the page's (`ui/src/state/pointGuardStorageRemoval.ts`).
 //! `%LOCALAPPDATA%\PurePoint\point-guard` and the Run value `PurePoint Point Guard` are not
 //! touched here: `pu phone` still keeps its pairings in the first and starts from the second.
+//! When `pu phone` goes, they join the list in `leftovers`.
 //! `~\.pi\agent` belongs to the person's own Pi and is never touched.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The folder under the app data dir.
 const RECOVERY_DIR: &str = "PurePoint.PointGuard";
@@ -24,30 +25,40 @@ trait Credentials {
     fn delete(&self, name: &str) -> io::Result<()>;
 }
 
-/// Deletes everything off the main thread; a failure is logged and tried again next start.
+/// One thing Point Guard left: what the log calls it, and how to delete it.
+type Leftover = (&'static str, Box<dyn FnOnce() -> io::Result<()> + Send>);
+
+/// Everything the app deletes.
+fn leftovers(app_data: Option<PathBuf>) -> Vec<Leftover> {
+    let mut list: Vec<Leftover> = Vec::new();
+    if let Some(dir) = app_data {
+        let folder = dir.join(RECOVERY_DIR);
+        list.push(("chat folder", Box::new(move || remove_folder(&folder))));
+    }
+    #[cfg(windows)]
+    list.push((
+        "chat credentials",
+        Box::new(|| remove_credentials(&credential_manager::CredentialManager)),
+    ));
+    list
+}
+
+/// Deletes everything off the main thread; a failure is logged, doesn't keep the rest, and is
+/// tried again next start.
 pub fn start(app: &tauri::AppHandle) {
     use tauri::Manager;
     let app_data = app.path().app_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(dir) = app_data {
-            log("chat folder", remove_recovery_dir(&dir));
+        for (what, delete) in leftovers(app_data) {
+            if let Err(error) = delete() {
+                eprintln!("PurePoint: could not delete the Point Guard {what}: {error}");
+            }
         }
-        #[cfg(windows)]
-        log(
-            "chat credentials",
-            remove_credentials(&credential_manager::CredentialManager),
-        );
     });
 }
 
-fn log(what: &str, result: io::Result<()>) {
-    if let Err(error) = result {
-        eprintln!("PurePoint: could not delete the Point Guard {what}: {error}");
-    }
-}
-
-fn remove_recovery_dir(app_data: &Path) -> io::Result<()> {
-    match std::fs::remove_dir_all(app_data.join(RECOVERY_DIR)) {
+fn remove_folder(folder: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -184,11 +195,11 @@ mod tests {
         let window = app_data.path().join("window-state.json");
         std::fs::write(&window, "{}").unwrap();
 
-        remove_recovery_dir(app_data.path()).unwrap();
+        remove_folder(&ours).unwrap();
         assert!(!ours.exists());
         assert!(window.exists());
         // The next start finds nothing to do.
-        remove_recovery_dir(app_data.path()).unwrap();
+        remove_folder(&ours).unwrap();
     }
 
     #[test]
