@@ -399,6 +399,21 @@ async fn given_a_removed_machine_should_join_again_with_a_new_key() {
     assert_eq!(members[0]["id"], third.as_str());
 }
 
+/// Whether the TLS records in `sent` have reached an encrypted one (type 23,
+/// `application_data`). Counting reads instead would mistake the client's
+/// `change_cipher_spec`, which it may send on its own mid-handshake.
+fn sends_encrypted(sent: &[u8]) -> bool {
+    let mut rest = sent;
+    while let [kind, _, _, high, low, after @ ..] = rest {
+        if *kind == 23 {
+            return true;
+        }
+        let length = usize::from(u16::from_be_bytes([*high, *low]));
+        rest = after.get(length..).unwrap_or_default();
+    }
+    false
+}
+
 /// A relay to `to` that cuts its first connection as the new machine's code
 /// arrives there: what the client sends goes through, and the answer to it
 /// doesn't. Every later connection is left alone. The port it listens on.
@@ -423,16 +438,17 @@ async fn losing_the_first_answer(to: u16, held: std::sync::Arc<tokio::sync::Noti
             }
             let (mut from_client, mut to_client) = client.into_split();
             let (mut from_server, mut to_server) = server.into_split();
-            // The client's second flight ends the handshake, and its request
-            // follows: from there on, nothing the server says gets back.
+            // The client's first encrypted record ends the handshake, and its
+            // request follows: from there on, nothing the server says gets
+            // back.
             let deaf = Arc::new(AtomicBool::new(false));
             let hears = deaf.clone();
             let up = tokio::spawn(async move {
                 let mut buffer = [0u8; 16 * 1024];
-                let mut flights = 0;
+                let mut sent = Vec::new();
                 while let Ok(n @ 1..) = from_client.read(&mut buffer).await {
-                    flights += 1;
-                    hears.store(flights > 1, Ordering::SeqCst);
+                    sent.extend_from_slice(&buffer[..n]);
+                    hears.store(sends_encrypted(&sent), Ordering::SeqCst);
                     if to_server.write_all(&buffer[..n]).await.is_err() {
                         break;
                     }
@@ -478,6 +494,7 @@ async fn given_a_lost_first_answer_should_still_join() {
         tokio::spawn(async move { ask(&socket, json!({"type": "mesh_join", "code": code})).await })
     };
     let waiting = ask_until(&a.socket, json!({"type": "mesh_pending"}), |reply| {
+        assert!(!asking.is_finished(), "the join ended early: {}", a.audit());
         reply["pending"][0]["name"] == "bravo"
     })
     .await;
