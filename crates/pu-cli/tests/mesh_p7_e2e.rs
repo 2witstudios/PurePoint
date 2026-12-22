@@ -435,7 +435,7 @@ async fn given_machine_and_its_project_root_should_spawn_there() {
     let template = spawn(&["--template", "there", "--root"]);
     let refused = b.pu(&args(&template)).await;
     assert!(
-        !refused.ok && refused.stderr.contains("get_template"),
+        !refused.ok && refused.stderr.contains("not_granted"),
         "{refused:?}"
     );
     grant_in(&w, &["get_template"], Value::Null).await;

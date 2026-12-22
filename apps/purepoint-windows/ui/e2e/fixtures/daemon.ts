@@ -26,6 +26,8 @@ export interface DaemonFixtureOptions {
   readonly root: string;
   /** Name of the fixture project folder (what the sidebar shows). */
   readonly projectName?: string;
+  /** Its machine name, for a fixture that joins a mesh (`joinMeshOf`). */
+  readonly machineName?: string;
 }
 
 export class DaemonFixture {
@@ -34,10 +36,12 @@ export class DaemonFixture {
   readonly projectRoot: string;
   readonly socket: string;
   readonly daemonLog: string;
+  private readonly machineName: string | undefined;
   private engine: ChildProcess | null = null;
 
-  private constructor(root: string, projectName: string) {
+  private constructor(root: string, projectName: string, machineName?: string) {
     this.root = root;
+    this.machineName = machineName;
     this.home = join(root, 'home');
     this.projectRoot = join(this.home, projectName);
     this.socket = join(this.home, '.pu', 'daemon.sock');
@@ -63,10 +67,18 @@ export class DaemonFixture {
     // Long-name, canonical path: the pipe name hashes the socket path, so the app and the
     // daemon must see the same spelling (CI's temp folder is an 8.3 short name).
     const root = realpathSync.native(options.root);
-    const fixture = new DaemonFixture(root, options.projectName ?? 'e2e-project');
+    const fixture = new DaemonFixture(
+      root,
+      options.projectName ?? 'e2e-project',
+      options.machineName,
+    );
     mkdirSync(join(fixture.home, '.pu'), { recursive: true });
     mkdirSync(fixture.projectRoot, { recursive: true });
     await fixture.git('init', '--quiet', '--initial-branch=main');
+    // Two daemons on one computer: each listens for the mesh on a port of its own.
+    if (options.machineName !== undefined) {
+      await writeFile(join(fixture.home, '.pu', 'agent-settings.yaml'), 'meshPort: 0\n');
+    }
     await writeFile(join(fixture.projectRoot, 'README.md'), '# PurePoint e2e fixture\n');
     await fixture.git('add', 'README.md');
     await fixture.git('commit', '--quiet', '-m', 'Initial commit');
@@ -77,9 +89,9 @@ export class DaemonFixture {
    * The fixture this spec's session made (`PU_E2E_ROOT`), for specs that spawn their own agents.
    * The session owns its daemon; this handle never stops it.
    */
-  static existing(root = process.env.PU_E2E_ROOT): DaemonFixture {
+  static existing(root = process.env.PU_E2E_ROOT, projectName = 'e2e-project'): DaemonFixture {
     if (root === undefined) throw new Error('PU_E2E_ROOT is not set');
-    return new DaemonFixture(root, 'e2e-project');
+    return new DaemonFixture(root, projectName);
   }
 
   /** The environment for anything that should use this fixture's HOME (the app included). */
@@ -101,6 +113,15 @@ export class DaemonFixture {
       GIT_AUTHOR_EMAIL: 'e2e@purepoint.invalid',
       GIT_COMMITTER_NAME: 'PurePoint E2E',
       GIT_COMMITTER_EMAIL: 'e2e@purepoint.invalid',
+      // A mesh on loopback only, with the machine key in the temp HOME.
+      ...(this.machineName === undefined
+        ? {}
+        : {
+            PU_COMPUTER_NAME: this.machineName,
+            PU_MACHINE_KEY: 'file',
+            PU_MESH_HOSTS: '127.0.0.1',
+            PU_MESH_DISCOVERY: 'off',
+          }),
     };
   }
 
@@ -192,6 +213,34 @@ export class DaemonFixture {
     const match = /"(?:agent_id|id)"\s*:\s*"([^"]+)"/.exec(stdout);
     if (!match?.[1]) throw new Error(`pu spawn printed no agent id: ${stdout}`);
     return match[1];
+  }
+
+  /**
+   * Join the mesh `admin` makes, by request and bundle, and learn the admin's address; resolves
+   * the admin's member ID. Both daemons run, each with a `machineName`.
+   */
+  async joinMeshOf(admin: DaemonFixture): Promise<string> {
+    await admin.pu(['mesh', 'create', '--name', 'e2e']);
+    const request = join(this.root, 'join-request.json');
+    await writeFile(request, (await this.pu(['mesh', 'join', '--request'])).stdout);
+    const bundle = join(this.root, 'join-bundle.json');
+    await writeFile(bundle, (await admin.pu(['mesh', 'sign', request])).stdout);
+    await this.pu(['mesh', 'join', '--bundle', bundle]);
+
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const status = JSON.parse((await admin.pu(['mesh', 'status', '--json'])).stdout) as {
+        mesh: { member_id: string };
+        listening?: string[];
+      };
+      const address = status.listening?.[0];
+      if (address !== undefined) {
+        await this.pu(['mesh', 'peer', 'add', status.mesh.member_id, address]);
+        return status.mesh.member_id;
+      }
+      await delay(250);
+    }
+    throw new Error(`the mesh listener never bound; see ${admin.daemonLog}`);
   }
 
   /** Stop the daemon: `pu daemon stop`, then kill its tree if it lingers. */
