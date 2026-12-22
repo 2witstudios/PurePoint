@@ -4,6 +4,8 @@ struct SettingsView: View {
     @Environment(SettingsState.self) private var settingsState
     @Environment(AppState.self) private var appState
     @State private var selectedSection: SettingsSection = .general
+    /// Room the Agents hub needs beyond the other sections.
+    private static let hubExtra = CGSize(width: 280, height: 160)
 
     var body: some View {
         HStack(spacing: 0) {
@@ -11,12 +13,12 @@ struct SettingsView: View {
             Divider()
             content
         }
+        // Never larger than the window it covers.
         .frame(
-            width: PurePointTheme.settingsWidth,
-            height: PurePointTheme.settingsHeight
-        )
+            maxWidth: PurePointTheme.settingsWidth + Self.hubExtra.width,
+            maxHeight: PurePointTheme.settingsHeight + Self.hubExtra.height)
         .background(.regularMaterial)
-        // Links such as Point Guard's "Open Devices" ask for a section, open or not.
+        // Shortcuts such as Agents (⌃2) ask for a section, open or not.
         .onChange(of: appState.requestedSettingsSection, initial: true) { _, section in
             guard let section else { return }
             selectedSection = section
@@ -86,30 +88,26 @@ struct SettingsView: View {
 
     // MARK: - Content
 
+    @ViewBuilder
     private var content: some View {
+        switch selectedSection {
+        // Lists beside editors, which scroll on their own.
+        case .agents: AgentsHubView()
+        case .general: form { SettingsGeneralView() }
+        case .devices: form { SettingsDevicesView() }
+        case .hotkeys: form { SettingsHotkeysView() }
+        case .display: form { SettingsDisplayView() }
+        #if os(macOS)
+        case .about: form { SettingsAboutView() }
+        #endif
+        }
+    }
+
+    private func form(@ViewBuilder _ section: () -> some View) -> some View {
         ScrollView {
-            Group {
-                switch selectedSection {
-                case .general:
-                    SettingsGeneralView()
-                case .devices:
-                    SettingsDevicesView()
-                case .pointGuard:
-                    SettingsPointGuardView()
-                case .agents:
-                    SettingsAgentsView()
-                case .hotkeys:
-                    SettingsHotkeysView()
-                case .display:
-                    SettingsDisplayView()
-                #if os(macOS)
-                case .about:
-                    SettingsAboutView()
-                #endif
-                }
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            section()
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

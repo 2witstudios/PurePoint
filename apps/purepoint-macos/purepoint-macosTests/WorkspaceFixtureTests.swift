@@ -10,8 +10,6 @@ import Testing
 /// files and re-encodes them byte for byte; these tests hold the real `WorkspacePersistence` to the
 /// same bytes, so the two apps provably write the same file. When one fails, the fixture (and the
 /// Windows serializer) is what needs fixing: the Swift output is the reference.
-private let fixtureProjectRoot = "/Users/dev/project"
-
 private func fixtureURL(_ name: String) -> URL {
     URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // purepoint-macosTests
@@ -29,7 +27,7 @@ private func fixture(_ name: String) throws -> Data {
 /// Decode a document and encode it again the way `save` would.
 private func reencode(_ data: Data) throws -> Data? {
     let document = try JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data)
-    let workspaces = WorkspacePersistence.workspaces(from: data, projectId: fixtureProjectRoot)
+    let workspaces = WorkspacePersistence.workspaces(from: data)
     return WorkspacePersistence.documentData(workspaces, activeWorkspaceId: document.activeWorkspaceId)
 }
 
@@ -42,20 +40,19 @@ private func text(_ data: Data?) -> String {
 struct WorkspaceFixtureTests {
 
     @Test func givenVersionFourFixtureShouldReencodeByteIdentically() throws {
-        let original = try fixture("v4.json")
+        let original = try fixture("v4.expected.json")
         let encoded = try reencode(original)
 
         #expect(encoded == original, "\(text(encoded))")
     }
 
-    @Test func givenVersionFourFixtureShouldKeepPointGuardTabs() throws {
+    @Test func givenVersionFourFixtureWithPointGuardShouldDropIt() throws {
         let data = try fixture("v4.json")
-        let workspaces = WorkspacePersistence.workspaces(from: data, projectId: fixtureProjectRoot)
 
-        #expect(workspaces.count == 2)
-        #expect(workspaces.last?.id == Workspace.pointGuardId(projectRoot: fixtureProjectRoot))
-        #expect(workspaces.last?.panes[0]?.tabs.map(\.content) == [.pointGuard, .agent("ag-c")])
+        #expect(WorkspacePersistence.workspaces(from: data).map(\.id) == ["ws-ag-a"])
         #expect(!WorkspacePersistence.isNewerThanSupported(data: data))
+        let encoded = try reencode(data)
+        #expect(try encoded == fixture("v4.expected.json"), "\(text(encoded))")
     }
 
     @Test func givenVersionThreeFixtureShouldSaveAsTheExpectedVersionFour() throws {

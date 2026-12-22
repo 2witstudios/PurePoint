@@ -121,8 +121,7 @@ enum SidebarMenus {
     /// A project row's menu: each checkout's own actions (the project row is its main checkout),
     /// under its computer's name when there are several; Open at <computer>… for each reachable
     /// computer without a checkout of it (MESH-PROJ.4); then moving the whole project among the
-    /// others (by project ID). Moves step among the projects `shown` (the location filter may
-    /// hide others).
+    /// others (by project ID). Moves step among the projects `shown`.
     private static func projectGroupMenu(_ group: ProjectGroup, shown: [String]) -> [SidebarMenuEntry] {
         var entries: [SidebarMenuEntry] = []
         for checkout in group.checkouts {

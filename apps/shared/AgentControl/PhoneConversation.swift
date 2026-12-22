@@ -109,7 +109,7 @@ enum PhoneConversationRules {
     }
 }
 
-/// One chat agent's conversation on the iPhone, read and driven through the Point Guard
+/// One chat agent's conversation on the iPhone, read and driven through the device
 /// bridge's conversation relay (CHAT-5.1). The shared chat views drive it through
 /// `AgentConversationControls`, the same as `AgentConversation` on macOS and iPad.
 ///

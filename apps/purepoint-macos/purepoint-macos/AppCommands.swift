@@ -97,14 +97,6 @@ struct AppCommands: Commands {
 
             Divider()
 
-            Button("Dashboard") {
-                postHotkeyAction(.navDashboard)
-            }
-            .keyboardShortcut(
-                keyBindingState.keyEquivalent(for: .navDashboard),
-                modifiers: keyBindingState.eventModifiers(for: .navDashboard)
-            )
-
             Button("Agents") {
                 postHotkeyAction(.navAgents)
             }
@@ -261,10 +253,6 @@ struct AppCommands: Commands {
         #if os(macOS)
         if appState.showEnvironmentPaletteIfSelected(settings: settingsState) { return }
         #endif
-        if registry.activeWorkspace?.isPointGuard == true || appState.activeSidebarSelection == .nav(.dashboard) {
-            appState.newPointGuardTab()
-            return
-        }
         let project: ProjectState?
         if let projectId = appState.activeProjectRoot {
             project = appState.projectState(forId: projectId)

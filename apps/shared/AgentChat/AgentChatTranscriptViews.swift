@@ -309,8 +309,7 @@ extension ChatMarkdownStyle {
 
 /// The scrolling transcript column. It follows new output while the reader is at the bottom,
 /// text growing in place included, stops the moment they scroll up, and offers a jump back to
-/// the latest (CHATUI-009, REQ-CHATUI-016). The same behaviour as the Point Guard chat's
-/// `PiTranscriptScrollCoordinator`.
+/// the latest (CHATUI-009, REQ-CHATUI-016).
 struct AgentChatTranscript<Content: View>: View {
     /// Changes whenever the content does (the snapshot's revision).
     var followKey: Int
@@ -339,7 +338,7 @@ struct AgentChatTranscript<Content: View>: View {
                 topChanged: loadHistory)
             ScrollView {
                 // Eager on purpose: a LazyVStack re-lays out selectable text on every pass while
-                // scrolling, and layout never settles (the Point Guard chat's lesson).
+                // scrolling, and layout never settles.
                 VStack(alignment: .leading, spacing: AgentChatTheme.space28) {
                     content()
                     Color.clear.frame(height: AgentChatTheme.space16).id(Self.bottomID)
@@ -2228,5 +2227,39 @@ enum AgentChatPasteboard {
         UIPasteboard.general.string = text
         UIAccessibility.post(notification: .announcement, argument: "Copied")
         #endif
+    }
+}
+
+// MARK: - Typing
+
+/// Three dots rising in turn. Static when Reduce Motion is on.
+struct TypingDots: View {
+    var diameter: CGFloat = 7
+    var spacing: CGFloat = 5
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: spacing) {
+                ForEach(0..<3, id: \.self) { index in
+                    let lift = reduceMotion ? 0.3 : Self.lift(at: time, delay: Double(index) * 0.15)
+                    Circle()
+                        .fill(Color.secondary)
+                        .frame(width: diameter, height: diameter)
+                        .opacity(0.35 + 0.65 * lift)
+                        .offset(y: -diameter * 0.45 * lift)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// One 1.2s cycle per dot: rise and fall over the first half, then rest.
+    static func lift(at time: TimeInterval, delay: TimeInterval) -> Double {
+        let period = 1.2
+        let phase = (time - delay).truncatingRemainder(dividingBy: period)
+        let progress = (phase < 0 ? phase + period : phase) / period
+        return progress < 0.6 ? sin(progress / 0.6 * .pi) : 0
     }
 }

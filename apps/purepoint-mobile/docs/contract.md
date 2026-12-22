@@ -155,9 +155,9 @@ Maturity: SPECIFIED. The phone's only transport is its mesh device session (`pu-
 
 ### Persistence and bounded recovery
 
-Preferences: `pg.hostSessions`, `pg.hostCanceledIds`, `pg.drafts`, `mesh.lastComputer`. Private recovery file `host-submissions-v1.json` is a machine-keyed map. Attachment drafts stay in their private file, keyed by machine and session. Limits are 50 receipts and 1000 canceled IDs per machine, 100 text-session drafts and 10 attachment-session drafts per machine. File reads/writes are bounded to 40 MiB; unreadable or corrupt recovery fails visibly and refuses sending. Newer unsent input remains in memory on storage failure. Seen editor IDs and pending editor offers are scoped to the machine for the app's lifetime.
+Preference: `mesh.lastComputer`. The Point Guard chat's saved drafts and receipts (`pg.*` preferences and `Application Support/PiMobile/`) are deleted at launch.
 
-Verification: `PointGuardSessionTests` (feature gating, chat access before sync, per-machine drafts, events), `MeshMembershipTests` (policy adoption under C19, presence routes), `verification/check-recovery.sh`, domain/responsiveness checks and the bridge Node suite.
+Verification: `MeshMembershipTests` (policy adoption under C19, presence routes), `verification/check-agent-control.sh`, `verification/check-navigation.sh` and the bridge Node suite.
 
 
 ## Agents on the phone (owner specification, 2026-10-16)

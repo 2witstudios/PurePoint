@@ -484,18 +484,6 @@ struct WorkspaceReconcilerTests {
         #expect(merged.isEmpty)
     }
 
-    @Test func givenPointGuardPlacementFromAnotherMacShouldBeRekeyedToThisApp() {
-        let agent = LiveAgent(
-            id: "ag-new", container: .projectRoot,
-            placement: SpawnPlacement(workspace: "ws-point-guard:machine:abc:/srv/app", surface: 3))
-
-        let rekeyed = agent.placementRekeyed(projectRoot: "/srv/app")
-
-        #expect(
-            rekeyed.placement == SpawnPlacement(workspace: Workspace.pointGuardId(projectRoot: "/srv/app"), surface: 3))
-        #expect(LiveAgent(id: "ag-x", container: .projectRoot).placementRekeyed(projectRoot: "/p").placement == nil)
-    }
-
     /// WIN-6.1's random layouts caught the old rule: a kept workspace already named `ws-a1`
     /// (it once adopted `a1`, which has since moved out of it) plus a live unplaced `a1`
     /// re-derived `ws-a1`, publishing two workspaces with one ID. Port of the Windows WIN-6.2

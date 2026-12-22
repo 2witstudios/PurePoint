@@ -27,11 +27,10 @@ struct PaneTabBar: View {
 
     private var workspace: Workspace? { registry.workspace(id: workspaceId) }
     private var pane: Pane? { workspace?.panes[leafId] }
-    private var isPointGuard: Bool { pane?.activeTab?.content == .pointGuard }
 
     private var isCompact: Bool {
         // Leave room for the action row and a visible part of the tab strip.
-        !isPointGuard && paneWidth - titlebarClearance.leading < 184
+        paneWidth - titlebarClearance.leading < 184
     }
 
     var body: some View {
@@ -77,7 +76,7 @@ struct PaneTabBar: View {
         .padding(.leading, isCompact ? 0 : titlebarClearance.leading)
         .frame(height: Self.height)
         .padding(.top, isCompact ? titlebarClearance.height : 0)
-        .frame(minWidth: isPointGuard ? nil : 0, maxWidth: isPointGuard ? nil : .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) {
             $0.size.width
         } action: {
@@ -90,9 +89,6 @@ struct PaneTabBar: View {
 
     private var actions: some View {
         HStack(spacing: isCompact ? 0 : 2) {
-            if isPointGuard {
-                PointGuardPaneControls(model: appState.pointGuardChat)
-            }
             if let workspace, workspace.root.canSplit(axis: .vertical) {
                 paneButton(icon: "rectangle.split.2x1", help: "Split Right") { split(.vertical) }
             }
@@ -241,8 +237,6 @@ private struct PaneTab: View {
                     .frame(width: 11, height: 11)
                     .accessibilityHidden(true)
             }
-        case .pointGuard:
-            Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.secondary)
         case .file:
             Image(systemName: "doc.text").foregroundStyle(.secondary)
         case .browser:
@@ -276,8 +270,6 @@ private struct PaneTab: View {
         switch surface.content {
         case .agent(let agentId):
             return agent?.displayName ?? placeholderTitle ?? agentId
-        case .pointGuard:
-            return "Point Guard"
         case .file(let path):
             return path.map { ($0 as NSString).lastPathComponent } ?? "Files"
         case .browser(_, let url):

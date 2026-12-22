@@ -23,15 +23,18 @@ final class SidebarRowCell: UICollectionViewCell {
 
     var onToggleExpansion: (() -> Void)?
     private weak var arc: SidebarUIKitArcView?
+    /// Shown under the pointer and on the selected row only, as on the Mac (C7.3). Without a
+    /// pointer, the row's menu and its "Add" accessibility action reach it from any row.
+    private(set) weak var addButton: UIButton?
     private var key: String?
     private var expanded = false
     private(set) var canDisclose = false
 
     var isRowVisible = false { didSet { arc?.isRowVisible = isRowVisible } }
     var isEmphasized = false { didSet { updateSelectionBackground() } }
-    var isHovered = false { didSet { updateSelectionBackground() } }
+    var isHovered = false { didSet { updateSelectionBackground(); updateAddButton() } }
 
-    override var isSelected: Bool { didSet { updateSelectionBackground() } }
+    override var isSelected: Bool { didSet { updateSelectionBackground(); updateAddButton() } }
     override var isHighlighted: Bool { didSet { updateSelectionBackground() } }
 
     var toolTip: String? {
@@ -165,6 +168,8 @@ final class SidebarRowCell: UICollectionViewCell {
         // An unreachable computer's rows stay, greyed, with their last-known state.
         stack.alpha = row.isDimmed ? 0.5 : 1
         if let addButton { stack.addArrangedSubview(addButton) }
+        self.addButton = addButton
+        updateAddButton()
 
         let transform = expanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
         if animate {
@@ -218,6 +223,11 @@ final class SidebarRowCell: UICollectionViewCell {
             view.centerXAnchor.constraint(equalTo: slot.centerXAnchor, constant: offset),
             view.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
         ])
+    }
+
+    private func updateAddButton() {
+        let hidden = !isHovered && !isSelected
+        if let addButton, addButton.isHidden != hidden { addButton.isHidden = hidden }
     }
 
     private func updateSelectionBackground() {

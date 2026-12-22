@@ -5,7 +5,7 @@ import SwiftUI
 enum SidebarVisibility {
     /// The machines and projects outline on the left.
     static let sidebarKey = "PP_showSidebar"
-    /// The workspace's Changes/Files/Point Guard panel on the right. The key predates the `PP_` prefix.
+    /// The workspace's Changes/Files panel on the right. The key predates the `PP_` prefix.
     static let workspaceSidebarKey = "showWorkspaceFilesSidebar"
 
     static func isShown(_ key: String, in defaults: UserDefaults = .standard) -> Bool {

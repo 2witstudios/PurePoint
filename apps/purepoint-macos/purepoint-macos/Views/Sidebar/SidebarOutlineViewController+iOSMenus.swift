@@ -129,7 +129,7 @@ extension SidebarOutlineViewController {
         guard let deferred = deferredRebuild else { return }
         deferredRebuild = nil
         rebuildNodes(
-            projects: deferred.projects, machines: deferred.machines, order: deferred.order, filter: deferred.filter,
+            projects: deferred.projects, machines: deferred.machines, order: deferred.order,
             showsHeadings: deferred.showsHeadings)
     }
 }
@@ -144,9 +144,18 @@ extension SidebarOutlineViewController {
             let key = dataSource.itemIdentifier(for: indexPath), let node = nodesByKey[key]
         else { return nil }
         let entries = SidebarMenus.contextMenu(for: node)
-        guard !entries.isEmpty else { return nil }
+        let canAdd = node.canAdd
+        guard !entries.isEmpty || canAdd else { return nil }
         return UIContextMenuConfiguration(identifier: key as NSString, previewProvider: nil) { [weak self] _ in
-            self?.makeMenu(entries, key: key)
+            guard let self else { return nil }
+            let menu = makeMenu(entries, key: key)
+            guard canAdd else { return menu }
+            // What the row's + does, which without a pointer shows on the selected row only (C7.3).
+            let add = UIAction(title: "New Agent\u{2026}", image: UIImage(systemName: "plus")) { [weak self] _ in
+                guard let self, let node = nodesByKey[key] else { return }
+                showCommandPalette(for: node)
+            }
+            return UIMenu(children: [UIMenu(options: .displayInline, children: [add])] + menu.children)
         }
     }
 

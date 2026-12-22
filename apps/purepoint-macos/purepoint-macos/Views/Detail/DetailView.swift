@@ -19,13 +19,10 @@ struct DetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Workspaces and the dashboard open with a pane tab strip, which moves its own contents
-    /// aside for the traffic lights.
+    /// Workspaces open with a pane tab strip, which moves its own contents aside for the
+    /// traffic lights.
     private var drawsTopStrip: Bool {
-        switch selection {
-        case .workspace, .nav(.dashboard): true
-        default: false
-        }
+        if case .workspace = selection { true } else { false }
     }
 
     private var placeholderContent: some View {
@@ -45,9 +42,7 @@ struct DetailView: View {
         // Every workspace renders as a grid. A one-pane workspace is a grid of one, which
         // is why selecting its row drops the user straight into the terminal.
         case .workspace(let id):
-            if registry.workspace(id: id)?.isPointGuard == true {
-                PointGuardView(selection: $selection)
-            } else if registry.workspace(id: id) != nil {
+            if registry.workspace(id: id) != nil {
                 if let rootPath = appState.fileRoot(forWorkspace: id, registry: registry) {
                     WorkspaceFilesLayout(rootPath: rootPath, host: appState.host(forWorkspace: id, registry: registry)) {
                         PaneGridView(workspaceId: id)
@@ -57,14 +52,6 @@ struct DetailView: View {
                 }
             } else {
                 placeholderView(icon: "rectangle.split.2x2", title: "Workspace not found")
-            }
-
-        case .nav(let item):
-            switch item {
-            case .dashboard:
-                PointGuardView(selection: $selection)
-            case .agents:
-                AgentsHubView()
             }
 
         case .environment(let machineId):

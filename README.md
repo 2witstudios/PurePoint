@@ -58,8 +58,6 @@ Add a Mac, Windows PC or Linux box over SSH and its projects, worktrees, agents,
 
 <p align="center">
   <img height="420" src="docs/images/ipad-workspace.webp" alt="PurePoint on iPad: a sidebar of nested worktrees, an OpenCode chat with the new-tab picker, and a browser pane">
-  &nbsp;
-  <img height="420" src="docs/images/iphone-point-guard.webp" alt="Point Guard on iPhone asking what play you want to run">
 </p>
 
 ## Stay as far in the loop as you want.
@@ -69,7 +67,7 @@ Pair with one agent on a tricky bug while a swarm audits another repo overnight.
 - **Hands on.** Read its diff, fix the code yourself in the built-in editor, or type into its terminal and take over mid-run. No second app needed.
 - **Watching.** Keep live output and status for every agent on screen, on your Mac, Windows PC, iPad or a view-only phone.
 - **On call.** Walk away. Your phone buzzes when an agent needs permission, asks a question, finishes or fails, and you answer from there.
-- **Hands off.** Start swarms on a server, let Point Guard run them, and read what they did when you're back.
+- **Hands off.** Start swarms on a server, let one agent run them, and read what they did when you're back.
 
 ## Bring your own agents.
 

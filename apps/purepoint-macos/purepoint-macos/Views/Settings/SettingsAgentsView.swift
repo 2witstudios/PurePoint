@@ -19,7 +19,7 @@ struct SettingsAgentsView: View {
                     ))
                     .toggleStyle(.switch)
                     .disabled(!state.globalSettingsLoaded || state.isSavingGlobalSettings)
-                    Text("Show whether Claude Code, Codex, OpenCode and Point Guard agents are working, idle or waiting on you. Works with any version of those tools. Applies to new and resumed sessions.")
+                    Text("Show whether Claude Code, Codex, OpenCode and Pi agents are working, idle or waiting on you. Works with any version of those tools. Applies to new and resumed sessions.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     if let error = state.globalError {

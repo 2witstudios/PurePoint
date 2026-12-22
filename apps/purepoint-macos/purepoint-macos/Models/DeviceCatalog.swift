@@ -64,7 +64,7 @@ nonisolated enum DeviceRoute: String, CaseIterable, Sendable {
 /// One entry in Settings › Devices.
 nonisolated struct DeviceEntry: Identifiable, Equatable, Sendable {
     nonisolated enum Kind: Equatable, Sendable {
-        /// The Mac this app runs on, which hosts Point Guard.
+        /// The Mac this app runs on.
         case thisComputer
         /// A computer added over SSH (`~/.pu/machines.json`).
         case sshComputer

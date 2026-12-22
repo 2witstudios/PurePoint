@@ -30,22 +30,14 @@ struct PaneCellView: View {
             .environment(\.titlebarClearance, workspace?.root.firstLeafId == leafId ? titlebarClearance : .none)
     }
 
-    @ViewBuilder
     private var cell: some View {
-        // The point guard chat draws the tab bar beside its conversation rail, so the rail's
-        // header and the tab strip share one row.
-        if activeTab?.content == .pointGuard {
-            PointGuardChatSurfaceView(isFocused: isFocused, tabBar: AnyView(tabBar))
-                .simultaneousGesture(TapGesture().onEnded { _ in focus() })
-        } else {
-            VStack(spacing: 0) {
-                tabBar
-                    .fixedSize(horizontal: false, vertical: true)
-                    .zIndex(1)
-                content
-                    .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    .clipped()
-            }
+        VStack(spacing: 0) {
+            tabBar
+                .fixedSize(horizontal: false, vertical: true)
+                .zIndex(1)
+            content
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .clipped()
         }
     }
 
@@ -93,9 +85,6 @@ struct PaneCellView: View {
                 Color(nsColor: TerminalTheme.background)
                     .onTapGesture(perform: focus)
             }
-        case .pointGuard:
-            // Rendered by `body`, alongside its tab bar.
-            EmptyView()
         case .file(let path):
             if let rootPath = fileRootPath, let surface = activeTab {
                 FilePaneView(

@@ -1,18 +1,18 @@
 # PurePoint Mobile
 
-Native iPhone chat shares the Mac Point Guard's existing Pi session. Desktop and phone see the same conversation, tools and queue. Stop affects the observed Pi run and preserves device-specific draft recovery; the Agents surface shows delegated PurePoint workers and ordinary Shell panes across this Mac and connected machines, separately from Point Guard chat. Each device's grants come from the mesh's signed policy; the owner sets them in Devices on any machine in the mesh. The same grants decide Point Guard chat access (see below). Remote agents require this Mac, its bridge, and its existing machine forwards to remain connected. The phone never uses SSH.
+The iPhone app shows the agents, terminals and browsers of the machines in your mesh. Each device's grants come from the mesh's signed policy; the owner sets them in Devices on any machine in the mesh. The phone never uses SSH.
+
+This folder also holds the Node bridge (`bridge/`, `runtime/`, `support/`) that serves the phone's device sessions on each machine.
 
 ## Setup with the Mac app
 
-Install the reviewed PurePoint Mac app bundle. Open Point Guard → **Setup**, choose a working folder, and configure a supported provider through browser login where offered or an API key. The app starts its packaged Node/Pi bridge and bundled pu CLI/instructions; end users need no repository, external Node, npm, Pi installation, skill files or terminal process. Provider credentials and native conversations stay in private Pi storage outside the app bundle. Apply provider/model/folder changes while Pi is idle.
+Install the PurePoint Mac app. It starts the daemon, which runs the packaged Node bridge for device sessions; end users need no repository, external Node or npm.
 
 ### Joining the mesh
 
 The iPhone reaches its machines over its mesh device session (`pu-device/1`, C45). There is no separate phone pairing (C47). On a machine in your mesh, open **Devices** and show an invite, or run `pu mesh device invite`. In the iPhone app, open **Devices**, tap **Scan invite** (or copy the invite and tap **Paste invite**) and wait for the machine to approve the join. The phone's device key stays in its Secure Enclave; the mesh's signed policy decides its grants on every machine.
 
-Devices then lists the mesh's machines. Opening one starts a device session to it, over its hub or a direct route, and the app shows that machine: its Point Guard and its agents. The app reopens the last machine at launch and closes the session in the background. A machine serves a device only the parts its `device_hello.features` names (`terminals`, `point_guard`, `conversations`, `workspaces`, `browser`, `push`); the phone uses nothing the machine doesn't name, and tells you to update a machine that lacks Point Guard or agents.
-
-The service runs for the Mac app lifetime. Restart/update restores selected native session, provider/folder and device trust, but cannot recover unfinished generation or bridge-lifetime receipts. Uncertain prompts are never silently resent. Use the native status, recovery guidance and folder picker when startup fails; the app never adopts or stops an unknown process.
+Devices then lists the mesh's machines. Opening one starts a device session to it, over its hub or a direct route, and the app shows that machine and its agents. The app reopens the last machine at launch and closes the session in the background. A machine serves a device only the parts its `device_hello.features` names (`terminals`, `point_guard`, `conversations`, `workspaces`, `browser`, `push`); the phone uses nothing the machine doesn't name, and tells you to update a machine that lacks agents. The phone has no use for `point_guard`.
 
 ## Development and package proof
 
@@ -35,7 +35,7 @@ building the iPhone target. These are the same pinned grammars the desktop and i
 
 For everyday physical-device testing, select **PurePoint** (the default) or **PurePoint-Device** and press **Cmd+R**. It builds Release and launches without LLDB; use **PurePoint-Debug** when you need breakpoints. Cmd+U still uses the Debug test configuration. Both schemes install the same app with the same signing and saved mesh/conversation data. No separate backend or bridge restart is needed.
 
-If Xcode displays a blank screen with “libobjc.A.dylib is being read from process memory” or “Looking up debug dylib relative path”, compare the Device scheme or a Home Screen launch. Apple documents [debugger-related startup delays](https://developer.apple.com/forums/thread/800067) and recommends disabling Debug executable to isolate them. The shared-cache warning alone does not prove the app is stalled. Launch logs under subsystem `PurePoint`, category `Launch`, emit `SwiftUI App initialized` and `Chat view appeared`, without credentials or transcript content. A delay before the first marker occurs before this app's App initializer; a gap between markers points to app/model/view initialization. On-device results still require owner verification. If the no-debugger build also pauses, profile that launch with Instruments; don't clear mesh membership or native sessions.
+If Xcode displays a blank screen with “libobjc.A.dylib is being read from process memory” or “Looking up debug dylib relative path”, compare the Device scheme or a Home Screen launch. Apple documents [debugger-related startup delays](https://developer.apple.com/forums/thread/800067) and recommends disabling Debug executable to isolate them. The shared-cache warning alone does not prove the app is stalled. Launch logs under subsystem `PurePoint`, category `Launch`, emit `SwiftUI App initialized` and `Home appeared`, without credentials or transcript content. A delay before the first marker occurs before this app's App initializer; a gap between markers points to app/model/view initialization. On-device results still require owner verification. If the no-debugger build also pauses, profile that launch with Instruments; don't clear mesh membership or native sessions.
 
 
 The phone reaches its machines only over its mesh device session: TLS 1.3 on Network.framework with the mesh's own certificate checks, which App Transport Security does not govern, so the plist sets no ATS exceptions. Normal conversation screens contain no RPC controls.
@@ -63,17 +63,11 @@ Check from the machine with `pu push devices` and `pu push test phone-…`.
 
 ## Mobile conversation controls
 
-Machines carry the names they have in the mesh; rename a machine on the machine itself. Tap **Devices** at the bottom of the home screen (or the Point Guard chat header) to open another machine.
+Machines carry the names they have in the mesh; rename a machine on the machine itself. Tap **Devices** at the bottom of the home screen to open another machine.
 
-The home screen is the desktop sidebar: **Point Guard** at the top, then **Machines**, each holding its projects, their worktrees and the agents in each, with the same status dot and Permission/Question/Working/Idle pill as the desktop. Tap a project, worktree or machine to fold it; tap an agent to open its conversation or terminal, and Back returns to the tree. The **+** on a project or worktree row opens **New**, which lists the agents and presets the machine offers plus Terminal (and New worktree on a project): one tap launches it there and opens it once it is running. Long-press an agent for Rename or Stop. A request the machine never confirmed stays listed for review, blocks another launch in the same place until it is checked or dismissed, and is never resent. While an agent is open, the strip above its terminal switches between the other agents in the same worktree. With Control, an open agent's terminal takes the phone's size while you view it (its Mac view reflows too) and returns to the previous size when you leave; view-only phones and older daemons keep the agent's size, double-tap to fit width. Tap the terminal or the keyboard button beside the agent prompt to hide the keyboard. The **⌫** key at the end of the key row deletes one character in the agent's own input box (hold it to keep deleting) and **clear** deletes the current input line, so text already typed into an agent, from the phone or the Mac, can be fixed or cleared. If a send fails, the text stays in the composer, and sending that same text again asks for confirmation, because a failed send can still have reached the agent. Point Guard conversation history opens from its toolbar clock. A new conversation shows four plays: tap one, or drag the ball onto it, to fill the composer. Selecting an idle conversation resumes it; during a run you can browse read-only and explicitly Stop before resuming. Tool activity appears inline, with grouped expandable calls and outputs. Tap the conversation area to dismiss the keyboard for reading; interactive scroll dismissal also remains available. Connection/loading status occupies the single subtitle beneath Point Guard in the header, so reconnecting does not move the composer. Tap that header to open connection settings.
-
-The composer’s **+** menu offers **Photos** and **Files**. Images are prepared as JPEG and sent through native Pi RPC to an image-capable model. Text files and PDFs with selectable text are sent as named text; PDF binaries/layout and scanned PDF pages are not uploaded. Attachment chips show `Image` or `Text`, and can be removed before sending. Up to four files fit a 512 KiB prepared-data budget; each text attachment is at most 32 KiB and all prompt text at most 64 KiB. PDFs are limited to 30 pages. Attachments wait locally if Pi is busy; ordinary text can still use the Steer menu → Steer / After reply.
+The home screen is the desktop sidebar: **Machines**, each holding its projects, their worktrees and the agents in each, with the same status dot and Permission/Question/Working/Idle pill as the desktop. Tap a project, worktree or machine to fold it; tap an agent to open its conversation or terminal, and Back returns to the tree. The **+** on a project or worktree row opens **New**, which lists the agents and presets the machine offers plus Terminal (and New worktree on a project): one tap launches it there and opens it once it is running. Long-press an agent for Rename or Stop. A request the machine never confirmed stays listed for review, blocks another launch in the same place until it is checked or dismissed, and is never resent. While an agent is open, the strip above its terminal switches between the other agents in the same worktree. With Control, an open agent's terminal takes the phone's size while you view it (its Mac view reflows too) and returns to the previous size when you leave; view-only phones and older daemons keep the agent's size, double-tap to fit width. Tap the terminal or the keyboard button beside the agent prompt to hide the keyboard. The **⌫** key at the end of the key row deletes one character in the agent's own input box (hold it to keep deleting) and **clear** deletes the current input line, so text already typed into an agent, from the phone or the Mac, can be fixed or cleared. If a send fails, the text stays in the composer, and sending that same text again asks for confirmation, because a failed send can still have reached the agent. Tool activity appears inline, with grouped expandable calls and outputs. Tap the conversation area to dismiss the keyboard for reading; interactive scroll dismissal also remains available.
 
 An open agent's prompt has its own **+** menu with **Photos** (up to 10) and **Files**. Each one is sent to the agent's machine, and its path there is added to the prompt draft for you to write around and send, which is how Claude Code and Codex read images. Photos go as JPEG with the long edge at most 2048 px; files go as they are, up to 20 MB each. This needs Control and a bridge running this version.
-
-Attachment drafts and uncertain submissions are saved privately on the phone, without automatic replay. Photos/files added after submission remain in the composer. The Mac bridge must run this updated version before sending images; the phone checks its capabilities. Restart Point Guard through the Mac app only after Pi is idle; the managed service restores the selected native conversation.
-
-Owner check: rebuild in Xcode, inspect composer/keyboard transitions and sidebar gestures in both appearances, select a photo/text/PDF, remove a chip, send to Haiku, and test background/reconnect during acceptance. Native image history currently displays `[Image]` rather than a downloaded thumbnail.
 
 ## Deterministic fixture and preview
 
@@ -86,7 +80,7 @@ PI_MOBILE_TOKEN_FILE=/absolute/private/pairing-secret \
 npm run fixture
 ```
 
-This CLI fixture is loopback-only and cannot authorize a phone. Phones reach a machine only over a mesh device session. The app opens real connection settings; there is no on-device preview option. Xcode’s development preview uses an isolated layout demo. The RPC fixture supports:
+This CLI fixture is loopback-only and cannot authorize a phone. Phones reach a machine only over a mesh device session. The RPC fixture supports:
 
 | Message              | Exercise                                                                |
 | -------------------- | ----------------------------------------------------------------------- |
@@ -109,37 +103,23 @@ Run only the standalone checks from this directory:
 npm test
 npm run check
 npm audit
-swiftc PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift verification/LogicChecks.swift -o /tmp/pi-mobile-logic-checks
-/tmp/pi-mobile-logic-checks
-swiftc PurePoint/ChatDomain.swift ../shared/AgentControl/BridgeWire.swift verification/ResponsivenessChecks.swift -o /tmp/pi-mobile-responsiveness-checks
-/tmp/pi-mobile-responsiveness-checks
-sh verification/check-recovery.sh
 sh verification/check-agent-control.sh
 sh verification/check-navigation.sh
 swiftc -frontend -parse PurePoint/*.swift PurePointTests/*.swift
 plutil -lint PurePoint.xcodeproj/project.pbxproj PurePoint/Info.plist
 ```
 
-Node tests include byte-fragmented JSONL/Unicode framing, bounded projection, branch/compaction history, child failures, ID correlation, queue ordering and stale Stop races, reconnect partials/dialogs/editor offers, concurrent clients/authentication, a full real fixture WebSocket→RPC flow, read-only native-session browsing with a byte-for-byte unchanged source file, skill discovery, and the **actual published vanilla runtime** in an isolated temporary config with no owner credentials/model calls. Native skill loading is checked against the pinned runtime. TypeScript checks the JS bridge. Standalone Swift logic runs and model/Keychain typecheck use the Mac SDK.
+Node tests include byte-fragmented JSONL/Unicode framing, bounded projection, branch/compaction history, child failures, ID correlation, queue ordering and stale Stop races, reconnect partials/dialogs/editor offers, concurrent clients/authentication, a full real fixture WebSocket→RPC flow, read-only native-session browsing with a byte-for-byte unchanged source file, skill discovery, and the **actual published vanilla runtime** in an isolated temporary config with no owner credentials/model calls. Native skill loading is checked against the pinned runtime. TypeScript checks the JS bridge.
 
-GitHub Actions runs bridge tests and typechecking, standalone Swift logic/responsiveness/recovery checks, and iOS simulator XCTest for mobile changes; see [CI routing](../../docs/contributing/testing.md#ci-routing). The required `Build & Test` check reports on every PR and requires all applicable component jobs to pass; unrelated changes skip component jobs without leaving the required status pending. macOS/Rust changes retain the desktop build and test job. Physical-device and visual acceptance remain owner checks.
+GitHub Actions runs bridge tests and typechecking, standalone Swift agent control and navigation checks, and iOS simulator XCTest for mobile changes; see [CI routing](../../docs/contributing/testing.md#ci-routing). The required `Build & Test` check reports on every PR and requires all applicable component jobs to pass; unrelated changes skip component jobs without leaving the required status pending. macOS/Rust changes retain the desktop build and test job. Physical-device and visual acceptance remain owner checks.
 
-Owner acceptance checks:
-
-- In light/dark and large Dynamic Type, read/select prose, expand tools and copy code; inspect VoiceOver control labels, landscape and small-screen spacing.
-- Type a multiline/IME draft. Send only with the button; keep typing during acceptance/streaming. Confirm later typing stays intact.
-- Queue Steer and After reply during `/fixture-slow`. Stop; restore the canceled text. Confirm a stale Stop cannot affect later work.
-- Keep desktop and phone connected: send from either, confirm matching messages/tools, race dialog answers/session changes, queue from both and Stop from the other device. Each receives only its own canceled draft recovery.
-- Background/force-close/disconnect the phone while work runs. Reconnect: no resend, one authoritative message per turn, partial output/tools visible. Unacknowledged submissions remain recoverable with an uncertain-delivery explanation.
-- Browse history during work. Resuming/new requires an explicit Stop decision while busy. Verify real native tree/compaction sessions display only the active branch and summary markers.
-- Exercise all fixture dialogs, dismiss one, reconnect during one, and test an extension editor offer with an existing draft.
-- Validate real native provider auth and Point Guard skill use in your selected working folder; direct an explicit cross-project `pu status` operation. Mobile Stop must leave delegated workers running.
+Owner acceptance checks: in light/dark and large Dynamic Type, open an agent's chat and terminal, inspect VoiceOver labels, landscape and small-screen spacing, and background and reopen the app while work runs.
 
 ## Recovery and bounded limits
 
 Accepted/queued/handled is separate from run completion; `agent_settled` is the idle boundary. Stop serializes `clear_queue` before `abort`, returns canceled text (also retained in bounded reconnect recovery snapshots), targets the observed session epoch/run and does not kill Pi or PurePoint workers. Sessions are listed using native SessionManager metadata, selected using native RPC, and browsed read-only through native in-memory branch semantics. There is no transcript database or Pi JSONL rewriting.
 
-The phone stores drafts and submission recovery receipts only. It never automatically resends an uncertain command. Reconnect sends only `sync`, and replaces the visible projection from the bridge. Receipt IDs are deduplicated within a bounded 2,000-request bridge-lifetime window; this is not durable exactly-once execution. Restarting the bridge cannot recover in-flight receipts or unfinished generation; persisted native Pi conversations can be resumed. The managed bridge restores its durable selected native session, including a setup-only conversation before its first prompt.
+The phone never automatically resends an uncertain command. Receipt IDs are deduplicated within a bounded 2,000-request bridge-lifetime window; this is not durable exactly-once execution. Restarting the bridge cannot recover in-flight receipts or unfinished generation; persisted native Pi conversations can be resumed. The managed bridge restores its durable selected native session, including a setup-only conversation before its first prompt.
 
 RPC records are limited to 8 MiB; read-only history files to 16 MiB; requests to 1 MiB; network backlog to 4 MiB. History shows at most 500 rows with a 1 MiB aggregate wire budget, tool detail has a 256 KiB budget, queue detail 128 KiB, and long text is visibly truncated. Full native history remains in Pi. There are at most 32 pending dialogs and 100 visible tools. Thinking is not exposed; images have text placeholders. Summaries/context edits retain native semantics: the display shows raw selected branch history and summary markers, while Pi independently builds compacted/edited model context.
 
@@ -177,17 +157,7 @@ Tap a chat agent to open the shared conversation screen. Tap the header controls
 
 ## Workspace management authorization and recovery
 
-Workspace management is part of **Full access**, granted per device in the mesh's policy, and is used only where the machine serves `workspaces`. Mutations also require terminal Control, so **Terminals only** and lower cannot change workspaces. View can browse registered projects, empty workspaces, worktrees and agents; Off denies the phone's direct fleet requests (`agents`, terminals, workspace operations). Registered machine IDs scope all project paths and agent/worktree IDs. No phone command, cwd, environment, SSH or arbitrary IPC passthrough exists. Point Guard chat follows the same grants, because Point Guard can list, message, spawn and stop agents on request.
-
-## Point Guard chat access
-
-Point Guard has a shell and the `pu` CLI, so chatting with it is effectively full control of this Mac. Chat access therefore follows the existing grants instead of a separate toggle:
-
-- **Agents and terminals: Off**: no chat. The bridge rejects every chat operation and sends the device no conversation snapshots or editor offers. The app locks chat with an explanation.
-- **View**, or **Control** without Workspace management: read-only chat. The device can view the live conversation and history (`sync`, `sessions`, `history`) but cannot send, steer, stop, start or resume conversations, or answer extension prompts. The app shows the transcript with the composer replaced by an explanation. Read-only chat still shows whatever Point Guard reports about agents and this Mac.
-- **Control and Workspace management**: full chat, so the device can ask Point Guard to run commands and manage agents on this Mac.
-
-There is no separate chat field in device trust; existing devices get exactly the chat access their current grants imply. Changes apply live: a downgrade stops broadcasts and rejects further chat requests immediately, chat actions still waiting in the queue do not run, results of requests already in flight are withheld, an upgrade applies after the trust write, and the app updates without reconnecting. A queued Stop that loses access also stops canceling new extension dialogs. The app keeps chat access per Mac: switching to a Mac last seen at Off shows it locked, and its cached transcript is dropped, not shown under another Mac's access.
+Workspace management is part of **Full access**, granted per device in the mesh's policy, and is used only where the machine serves `workspaces`. Mutations also require terminal Control, so **Terminals only** and lower cannot change workspaces. View can browse registered projects, empty workspaces, worktrees and agents; Off denies the phone's direct fleet requests (`agents`, terminals, workspace operations). Registered machine IDs scope all project paths and agent/worktree IDs. No phone command, cwd, environment, SSH or arbitrary IPC passthrough exists.
 
 New agent supports explicit project root, existing worktree or deliberate new worktree. New terminal uses scoped daemon Spawn terminal, writes the manifest, and appears in that workspace. Catalog availability is an executable hint using the daemon's login PATH and project-root cwd; a worktree-relative command, wrapper or runtime may still fail. Older daemons lacking additive canonical catalog fields show unsupported launch capability rather than guessed choices.
 

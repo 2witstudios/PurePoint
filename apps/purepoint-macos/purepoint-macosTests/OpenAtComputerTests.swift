@@ -488,6 +488,6 @@ struct OpenAtComputerTests {
         #expect(lab.projects.isEmpty)
         #expect(app.projectGroups.map { ($0.id, $0.checkouts.count) }.elementsEqual(before) { $0 == $1 })
         #expect(app.projectSettings.order == [projectId])
-        #expect(app.activeSidebarSelection == .nav(.dashboard))
+        #expect(app.activeSidebarSelection == nil)
     }
 }

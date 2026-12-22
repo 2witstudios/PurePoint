@@ -16,13 +16,13 @@ swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors \
  "$checks/SignalWireChecks.swift" -o "$task_dir/mac-wire"
 "$task_dir/mac-wire" "$repo"
 swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors -D MOBILE_SIGNAL_CHECKS \
- "$repo/apps/purepoint-mobile/PurePoint/ChatDomain.swift" "$repo/apps/shared/AgentControl/BridgeWire.swift" \
+ "$repo/apps/shared/AgentControl/BridgeWire.swift" \
  "$repo/apps/shared/AgentControl/AgentControlDomain.swift" "$mac/Models/AgentSignalSnapshot.swift" "$checks/SignalWireChecks.swift" -o "$task_dir/phone-wire"
 "$task_dir/phone-wire" "$repo"
 swiftc -typecheck -default-isolation MainActor -strict-concurrency=complete -warnings-as-errors \
  "$mac/Models/AgentSignalPolicy.swift" "$mac/Models/AgentSignalSnapshot.swift" "$mac/Models/AgentSignalRouting.swift" "$mac/Models/AgentSignalPendingTaps.swift" "$mac/Services/AgentSignalNotifications.swift"
 swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors \
- "$repo/apps/purepoint-mobile/PurePoint/ChatDomain.swift" "$repo/apps/shared/AgentControl/BridgeWire.swift" \
+ "$repo/apps/shared/AgentControl/BridgeWire.swift" \
  "$repo/apps/shared/AgentControl/AgentControlDomain.swift" "$mac/Models/AgentSignalSnapshot.swift" \
  "$repo/apps/shared/AgentControl/AgentControlModel.swift" \
  "$repo/apps/shared/AgentControl/PhoneConversation.swift" \

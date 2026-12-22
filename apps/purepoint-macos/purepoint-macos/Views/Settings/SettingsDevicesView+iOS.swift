@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// Settings › Devices on the iPad: the computers it reaches over SSH, and its mesh, where it
-/// opens a computer for agents, terminals and Point Guard (C47). Add computer joins a mesh or
+/// opens a computer for agents and terminals (C47). Add computer joins a mesh or
 /// adds a computer over SSH. The iPad hosts nothing, so it lists no phones or tablets.
 struct SettingsDevicesView: View {
     @Environment(AppState.self) private var appState

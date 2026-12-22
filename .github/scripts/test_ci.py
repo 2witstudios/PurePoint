@@ -58,9 +58,9 @@ class RoutingTests(unittest.TestCase):
             (["apps/purepoint-mobile/package.json"], routed),
             (["apps/purepoint-mobile/docs/point-guard.md"], ("macos", "mobile", "packaging")),
             (["apps/purepoint-mobile/support/pu/SKILL.md"], ("macos", "mobile", "packaging")),
-            (["apps/purepoint-mobile/PurePoint/ChatModel.swift"], ("mobile", "mobile_swift")),
+            (["apps/purepoint-mobile/PurePoint/PhoneRoot.swift"], ("mobile", "mobile_swift")),
             (["apps/purepoint-mobile/PurePointTests/ChatTests.swift"], ("mobile", "mobile_swift")),
-            (["apps/purepoint-mobile/verification/check-recovery.sh"], ("mobile", "mobile_swift")),
+            (["apps/purepoint-mobile/verification/check-navigation.sh"], ("mobile", "mobile_swift")),
             (["apps/purepoint-mobile/PurePoint.xcodeproj/project.pbxproj"], ("mobile", "mobile_swift", "packaging")),
             (["apps/purepoint-mobile/README.md"], ("mobile",)),
             (["apps/purepoint-macos/App.swift"], ("macos",)),
@@ -101,7 +101,7 @@ class RoutingTests(unittest.TestCase):
     def test_linux_phone_payload_routing(self):
         for paths, expected in (
             (["README.md"], False),
-            (["apps/purepoint-mobile/PurePoint/ChatModel.swift"], False),
+            (["apps/purepoint-mobile/PurePoint/PhoneRoot.swift"], False),
             (["apps/purepoint-mobile/bridge/core.test.js"], False),
             (["crates/pu-engine/src/engine.rs"], False),
             (["crates/pu-core/src/private_fs.rs"], True),

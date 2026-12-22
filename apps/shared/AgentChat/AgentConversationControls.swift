@@ -2,7 +2,7 @@ import Foundation
 
 // What the shared chat views (header, approvals, plan, composer) drive, whoever holds the
 // conversation: `AgentConversation` on macOS and iPad (daemon IPC), `PhoneConversation` on
-// iPhone (the Point Guard bridge relay). The action names are CHAT-2.5's `AgentConversation`
+// iPhone (the device bridge relay). The action names are CHAT-2.5's `AgentConversation`
 // methods; a host hides any control the snapshot's capabilities do not report (CONV-005).
 
 /// A file already uploaded to the agent's machine, sent with a message. Encodes as the
@@ -208,13 +208,4 @@ nonisolated enum AgentChatAttachmentPreview {
         }
         return nil
     }
-}
-
-/// The paired host declares the selected Point Guard conversation.
-nonisolated struct PointGuardConversationSelection: Decodable, Equatable, Sendable {
-    let kind: String
-    let session: String?
-    let sessions: [String]?
-    let label: String?
-    let cwd: String?
 }

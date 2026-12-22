@@ -10,7 +10,6 @@ enum HotkeyCategory: String, CaseIterable, Identifiable {
     case navigation
     case panes
     case tabs
-    case chat
 
     var id: String { rawValue }
 
@@ -20,7 +19,6 @@ enum HotkeyCategory: String, CaseIterable, Identifiable {
         case .navigation: "Navigation"
         case .panes: "Panes"
         case .tabs: "Tabs"
-        case .chat: "Chat"
         }
     }
 }
@@ -39,7 +37,6 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
     case focusContent
     case toggleSidebar
     case toggleWorkspaceSidebar
-    case navDashboard
     case navAgents
 
     // Panes
@@ -66,9 +63,6 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
     case selectLastTab
     case breakTab
 
-    // Chat
-    case toggleChatSidebar
-
     var id: String { rawValue }
 
     var displayName: String {
@@ -81,7 +75,6 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
         case .focusContent: "Focus Content"
         case .toggleSidebar: "Toggle Sidebar"
         case .toggleWorkspaceSidebar: "Toggle Workspace Sidebar"
-        case .navDashboard: "Dashboard"
         case .navAgents: "Agents"
         case .splitBelow: "Split Below"
         case .splitRight: "Split Right"
@@ -98,20 +91,18 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
             "Go to Tab \(tabIndex.map { $0 + 1 } ?? 0)"
         case .selectLastTab: "Go to Last Tab"
         case .breakTab: "Move Tab to New Pane"
-        case .toggleChatSidebar: "Toggle Chat Sidebar"
         }
     }
 
     var category: HotkeyCategory {
         switch self {
         case .newAgent, .openProject, .settings: .application
-        case .focusSidebar, .focusContent, .toggleSidebar, .toggleWorkspaceSidebar, .navDashboard, .navAgents:
+        case .focusSidebar, .focusContent, .toggleSidebar, .toggleWorkspaceSidebar, .navAgents:
             .navigation
         case .splitBelow, .splitRight, .closePane, .focusUp, .focusDown, .focusLeft, .focusRight: .panes
         case .closeAgent, .newTab, .nextTab, .previousTab, .selectTab1, .selectTab2, .selectTab3, .selectTab4,
             .selectTab5, .selectTab6, .selectTab7, .selectTab8, .selectLastTab, .breakTab:
             .tabs
-        case .toggleChatSidebar: .chat
         }
     }
 
@@ -125,7 +116,6 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
         case .focusContent: KeyBinding(key: .character("]"), modifiers: [.command])
         case .toggleSidebar: KeyBinding(key: .character("\\"), modifiers: [.command])
         case .toggleWorkspaceSidebar: KeyBinding(key: .character("\\"), modifiers: [.command, .option])
-        case .navDashboard: KeyBinding(key: .character("1"), modifiers: [.control])
         case .navAgents: KeyBinding(key: .character("2"), modifiers: [.control])
         case .splitBelow: KeyBinding(key: .character("d"), modifiers: [.command])
         case .splitRight: KeyBinding(key: .character("d"), modifiers: [.command, .shift])
@@ -147,16 +137,13 @@ enum HotkeyAction: String, CaseIterable, Codable, Identifiable {
         case .selectTab8: KeyBinding(key: .character("8"), modifiers: [.command])
         case .selectLastTab: KeyBinding(key: .character("9"), modifiers: [.command])
         case .breakTab: KeyBinding(key: .character("d"), modifiers: [.command, .option])
-        case .toggleChatSidebar: KeyBinding(key: .character("s"), modifiers: [.command, .shift])
         }
     }
 
     /// Actions handled by the NSEvent monitor (not SwiftUI .commands menus)
     var isMonitorHandled: Bool {
         switch self {
-        case .focusSidebar, .focusContent, .toggleSidebar, .toggleWorkspaceSidebar,
-            .navDashboard, .navAgents,
-            .toggleChatSidebar:
+        case .focusSidebar, .focusContent, .toggleSidebar, .toggleWorkspaceSidebar, .navAgents:
             return true
         default:
             return false
@@ -441,5 +428,4 @@ struct KeyBinding: Codable, Equatable, Hashable {
 
 extension Notification.Name {
     static let hotkeyAction = Notification.Name("PP_hotkeyAction")
-    static let toggleChatSidebar = Notification.Name("PP_toggleChatSidebar")
 }

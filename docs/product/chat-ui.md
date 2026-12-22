@@ -140,10 +140,6 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-064 (iPhone): More groups full workspace context, conversation status and elapsed time when available, real usage, saved tabs, workspace actions, and agent actions. Usage and plan details remain available from More when supported. Keep the agent title in its tab and the status, timer, and usage numbers in More. The menu preserves the existing grants and confirmations, including stopping an agent. Use the genuine PurePoint mark when an agent mark is needed.
 - REQ-CHATUI-059 (all): Given light appearance, should use the app's light theme colours on the same scale; the design's colours are the dark appearance.
 
-### Point Guard (CONV-014)
-
-Point Guard uses the ordinary chat transcript and composer presentation on macOS, iPad, iPhone and Windows. The desktop workspace keeps its conversation rail and pane tabs. ACP uses normalized items and actions for the controls its adapter supplies. Bundled Pi keeps its court and onboarding, native session browser, history, workflows, attachment drafts, extension dialogs and send modes. Pi's native bridge supplies the transcript and queue data it can display. For paired-device access, both backends enforce the Point Guard chat grant. View permits read-only transcripts, history and queue previews. Off, including after revocation, locks chat on the paired device.
-
 ## Interfaces
 
 ### Token scale

@@ -78,9 +78,9 @@ struct PaneTabDragIOSTests {
     }
 
     @Test func dragPreviewIsTheTitlePaddedBySix() {
-        let preview = TabInteractionView.previewLabel("Point Guard")
+        let preview = TabInteractionView.previewLabel("Review")
         let label = UILabel()
-        label.text = "Point Guard"
+        label.text = "Review"
         label.font = .systemFont(ofSize: 12)
         label.sizeToFit()
         #expect(preview.bounds.width == label.bounds.width + 12)

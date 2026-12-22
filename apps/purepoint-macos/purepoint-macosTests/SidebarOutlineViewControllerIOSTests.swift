@@ -262,8 +262,31 @@ struct SidebarOutlineViewControllerIOSTests {
         // A programmatic selection is not reported back.
         #expect(reported.isEmpty)
 
-        controller.selectNode(for: .nav(.agents))
+        controller.selectNode(for: nil)
         #expect(controller.outlineView.indexPathsForSelectedItems?.isEmpty ?? true)
+    }
+
+    @Test func givenARowShouldShowItsAddButtonOnlyUnderThePointerOrSelected() throws {
+        let (controller, _) = try makeController()
+        let project = makeProject(root: "/tmp/ios-add-\(UUID().uuidString)", worktreeCount: 1)
+        controller.rebuildNodes(projects: [project])
+        controller.outlineView.layoutIfNeeded()
+        let path = IndexPath(item: 1, section: 0)
+        let cell = try #require(controller.outlineView.cellForItem(at: path) as? SidebarRowCell)
+        let add = try #require(cell.addButton)
+
+        #expect(add.isHidden)
+        cell.isHovered = true
+        #expect(!add.isHidden)
+        cell.isHovered = false
+        #expect(add.isHidden)
+
+        controller.outlineView.selectItem(at: path, animated: false, scrollPosition: [])
+        #expect(!add.isHidden)
+        controller.outlineView.deselectItem(at: path, animated: false)
+        #expect(add.isHidden)
+        // Hidden or not, VoiceOver keeps the action.
+        #expect(cell.accessibilityCustomActions?.contains { $0.name == "Add" } == true)
     }
 
     @Test func givenARowTappedShouldReportItsSelection() throws {

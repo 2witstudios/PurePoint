@@ -23,7 +23,7 @@ class RoutingTests(unittest.TestCase):
             (["crates/pu-engine/src/lib.rs"], {"rust", "windows", "macos"}),
             (["apps/purepoint-windows/ui/src/main.tsx"], {"windows"}),
             (["apps/purepoint-macos/purepoint-macos/App.swift"], {"macos"}),
-            (["apps/purepoint-mobile/PurePoint/ChatModel.swift"], {"mobile_swift"}),
+            (["apps/purepoint-mobile/PurePoint/PhoneRoot.swift"], {"mobile_swift"}),
             (["docs/reference/fixtures/mesh-errors/errors.json"], {"windows", "macos", "mobile_swift"}),
         ):
             with self.subTest(paths=paths):

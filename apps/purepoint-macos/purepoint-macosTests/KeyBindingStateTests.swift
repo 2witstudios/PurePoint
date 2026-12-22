@@ -8,7 +8,6 @@ import Testing
 @MainActor
 struct KeyBindingStateTests {
     private let workspaceToggle = KeyBinding(key: .character("\\"), modifiers: [.command, .option])
-    private let chatToggle = KeyBinding(key: .character("s"), modifiers: [.command, .shift])
 
     private func expectNoSharedBindings(_ bindings: [HotkeyAction: KeyBinding]) {
         #expect(Set(bindings.values).count == bindings.count)
@@ -30,11 +29,11 @@ struct KeyBindingStateTests {
     @Test func givenASavedShortcutOnANewActionsDefaultShouldKeepItAndMoveTheNewActionOff() {
         let resolved = KeyBindingState.resolve(
             defaults: KeyBindingState.defaultBindings,
-            overrides: [.toggleChatSidebar: workspaceToggle]
+            overrides: [.navAgents: workspaceToggle]
         )
 
-        #expect(resolved[.toggleChatSidebar] == workspaceToggle)
-        #expect(resolved[.toggleWorkspaceSidebar] == chatToggle)
+        #expect(resolved[.navAgents] == workspaceToggle)
+        #expect(resolved[.toggleWorkspaceSidebar] == HotkeyAction.navAgents.defaultBinding)
         #expect(resolved.count == HotkeyAction.allCases.count)
         expectNoSharedBindings(resolved)
     }

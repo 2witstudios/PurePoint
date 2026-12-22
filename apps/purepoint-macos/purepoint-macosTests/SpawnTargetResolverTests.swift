@@ -67,12 +67,6 @@ struct SpawnTargetResolverTests {
         #expect(target.worktree == nil)
     }
 
-    @Test func navSelectionReturnsRoot() {
-        let target = resolve(selection: .nav(.dashboard))
-        #expect(target.root == true)
-        #expect(target.worktree == nil)
-    }
-
     @Test func projectSelectionReturnsRoot() {
         let target = resolve(selection: .project("/some/path"))
         #expect(target.root == true)
