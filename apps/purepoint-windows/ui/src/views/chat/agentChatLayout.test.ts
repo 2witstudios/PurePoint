@@ -28,6 +28,12 @@ describe('agent chat layout', () => {
     expect(declaration('.agent-chat-welcome', 'align-items')).toBe('center');
   });
 
+  it('draws the header over the transcript, whose rows would cover the overhanging context line', () => {
+    expect(declaration('.agent-chat-context-line', 'bottom')).toBe('-5px');
+    expect(declaration('.agent-chat-header', 'position')).toBe('relative');
+    expect(Number(declaration('.agent-chat-header', 'z-index'))).toBeGreaterThan(0);
+  });
+
   it('keeps the composer toolbar on one row, truncating the chip labels in a narrow pane', () => {
     expect(declaration('.agent-chat-toolbar', 'flex-wrap')).toBe('nowrap');
     expect(declaration('.agent-chat-toolbar', 'min-width')).toBe('0px');
