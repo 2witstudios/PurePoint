@@ -73,7 +73,9 @@ describe("a machine's words", () => {
       'If PurePoint was set up again on studio, remove it from the mesh and add it with a new code.',
     ]);
     expect(steps('expired')).toHaveLength(2);
-    expect(steps('revoked')).toEqual(['Add the removed machine again with a new code.']);
+    expect(steps('revoked')).toEqual([
+      'Leave the mesh on the removed machine, then add it again with a new code.',
+    ]);
     expect(steps('not_granted')).toEqual([]);
   });
 

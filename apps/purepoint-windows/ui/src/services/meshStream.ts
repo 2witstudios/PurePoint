@@ -185,7 +185,7 @@ export interface AccessRefusal extends DaemonRefusal {
 
 const DAEMON_SILENT: DaemonRefusal = {
   code: '',
-  message: "This machine's PurePoint daemon didn't answer.",
+  message: PAGE_WORDS.daemonSilent,
 };
 
 export class MeshFollower {

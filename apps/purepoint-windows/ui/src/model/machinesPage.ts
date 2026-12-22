@@ -225,14 +225,6 @@ export const PRESET_NAMES: Readonly<Record<MeshPreset, string>> = {
   manage: 'Full access',
 };
 
-/** What each preset means, where one is chosen. */
-export const PRESET_HELP: Readonly<Record<MeshPreset, string>> = {
-  view: 'See agents, terminals, chats and files.',
-  control: 'Also type, send prompts, and start and stop agents.',
-  manage:
-    'Also open a terminal anywhere on the machine, change files, projects and worktrees, and get notifications.',
-};
-
 export interface DeviceAccess {
   /** `custom`: none of the presets, or not the same on each machine. */
   readonly level: MeshPreset | 'custom' | 'none';
@@ -361,7 +353,8 @@ export const PAGE_WORDS = {
   replaceCustomText:
     'It gets the same access on each of its machines. Any project or date limits are lost.',
   replaceCustomConfirm: 'Replace',
-  recoveryKeyAgain: "You haven't confirmed saving this key. PurePoint shows it only until you do.",
+  recoveryKeyAgain:
+    "You haven't confirmed saving this key. PurePoint can't show it again after you do, or after it quits.",
   needsUpdate: 'Update PurePoint on that machine.',
   leaveTitle: 'Leave the mesh on <here>?',
   leaveText:
@@ -382,8 +375,9 @@ export const PAGE_WORDS = {
   identityStep:
     'If PurePoint was set up again on <name>, remove it from the mesh and add it with a new code.',
   expiredDateStep: 'Check that the date is right on both machines.',
-  expiredAddStep: 'If it is, add the machine whose certificate expired again with a new code.',
-  revokedStep: 'Add the removed machine again with a new code.',
+  expiredAddStep:
+    'If it is, leave the mesh on the machine whose certificate expired, then add it again with a new code.',
+  revokedStep: 'Leave the mesh on the removed machine, then add it again with a new code.',
   quitTitle: 'Quit without saving the recovery key?',
   quitText:
     "PurePoint doesn't keep it and can't show it again. Without it, nobody can manage your machines and devices if you lose <here>.",
@@ -429,7 +423,19 @@ export const PAGE_WORDS = {
   leaveNote: '<this> and the others stop reaching each other.',
   daemonWaiting: "Waiting for PurePoint's daemon on <here>…",
   policyNewer: "Version <version> · newer than <here>'s",
+  daemonSilent: "This machine's PurePoint daemon didn't answer.",
+  helpView: 'See agents, terminals, chats and files.',
+  helpControl: 'Also type, send prompts, and start and stop agents.',
+  helpManage:
+    'Also open a terminal anywhere on the machine, change files, projects and worktrees, and get notifications.',
 } as const;
+
+/** What each preset means, where one is chosen. */
+export const PRESET_HELP: Readonly<Record<MeshPreset, string>> = {
+  view: PAGE_WORDS.helpView,
+  control: PAGE_WORDS.helpControl,
+  manage: PAGE_WORDS.helpManage,
+};
 
 /** `text` for this PC, with each `<key>` in `values` filled in. */
 export function pageWords(text: string, values: Readonly<Record<string, string>> = {}): string {
