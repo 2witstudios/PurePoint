@@ -57,9 +57,11 @@ The full CLI reference is in [reference.md](reference.md), beside this skill. Ru
 - `pu spawn "prompt" --name <name>` — spawn a new agent as a chat when supported (use `--terminal` to opt out)
 - `pu kill --agent <agent_id>` — stop an agent
 - `pu mesh status` / `pu --machine <name> <command>` — work with another machine in the mesh (project commands need `--project <root there>`); `<machine>:<agent-id>` addresses one of its agents, and `pu status --mesh` shows every machine's agents
-- `pu browser open <url>` — open a page in the project's browser for your own checks (runs on this machine, shared with the person's browser panes)
+- `pu browser open <url>` — open a page in this machine's browser for your own checks. Your project sees only its own tabs, shared with the person's browser panes
 - `pu browser snapshot` → `pu browser click e3` / `pu browser type e5 "text" [--submit]` — read the page as an outline with `[ref=eN]` handles, then act on them; re-snapshot after the page changes
 - `pu browser wait --text "…"`, `pu browser screenshot`, `pu browser console`, `pu browser eval "<js>"` — check results; `BROWSER_HUMAN_DRIVING` means the person took control: wait and retry, don't fight it
+- A login page is the person's to complete. Show it to them with `pu browser show` and ask them to click **Sign In…** in the pane (or the key button in its toolbar), which opens a browser window. If they view the project from another machine, an iPhone or an iPad, they sign in on the machine that runs it. They do this once per machine: every project's tabs, yours included, are then signed in. Never ask for a password or a code, and don't type one. `pu browser` tells you when a page needs the window (passkeys, Google)
+- `BROWSER_SIGNING_IN` means a person is signing in on this machine: every project's browser waits. Retry when they finish; your tabs come back with the same ids and new refs, so take a new snapshot
 
 ## Choosing a machine for heavy work
 

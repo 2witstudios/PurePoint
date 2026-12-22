@@ -365,7 +365,7 @@ private nonisolated final class LoopbackDeviceServer: @unchecked Sendable {
         let daemon = MuxDaemon(out: { connection.send(content: $0, completion: .contentProcessed { _ in }) }) { [hello] request, channel in
             switch request["type"] as? String {
             case "device_hello": if let hello { channel.reply(hello) }
-            case "health": channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": 24, "agent_count": 3])
+            case "health": channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": DaemonProtocol.version, "agent_count": 3])
             default: break
             }
         }
@@ -516,7 +516,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         XCTAssertEqual(server.clientCertificate, F.deviceCert, "the device presents its member certificate")
         XCTAssertNil(server.proofSignature)
         let answer = try await bounded { try await session.client(for: F.computer).send(.health) }
-        guard case .healthReport(_, _, 24, 3) = answer else { return XCTFail("\(answer)") }
+        guard case .healthReport(_, _, DaemonProtocol.version, 3) = answer else { return XCTFail("\(answer)") }
         XCTAssertEqual(server.asked, ["device_hello", "health"])
     }
 

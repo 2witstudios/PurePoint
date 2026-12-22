@@ -782,7 +782,7 @@ fn revoked_frame() -> Response {
 }
 
 /// Browser pane stream: frames and tab state out, viewer ops in. Ops on the
-/// stream act as the person at the pane (`Caller::Viewer`) and default to the
+/// stream act as the person at the pane (`Caller::Viewer`, or `RemoteViewer` for a peer) and default to the
 /// attached tab. Input, resize and frame acks are answered only on error;
 /// other ops run beside the stream, so a slow navigation never stalls frames.
 /// Any line that is not a `browser` request ends the stream.
@@ -803,7 +803,7 @@ pub(super) async fn handle_browser_stream(
 ) -> bool {
     let browsers = engine.browsers().clone();
     let revoked = engine.revocation_fence(principal);
-    let (cdp, tab) = match browsers.attach(project_root, Some(tab_id)).await {
+    let tab = match browsers.attach(project_root, Some(tab_id)).await {
         Ok(attached) => attached,
         Err(_) => {
             let closed = Response::BrowserTabClosed {
@@ -812,7 +812,7 @@ pub(super) async fn handle_browser_stream(
             return write_bounded(writer, &closed).await.is_ok();
         }
     };
-    tab.add_viewer(&cdp);
+    tab.add_viewer();
     tracing::debug!(project_root, tab_id, "browser stream started");
     // Every frame that drives the tab is checked as its own `browser`
     // operation, so `browser_attach` alone only watches (as `attach` without
@@ -832,7 +832,7 @@ pub(super) async fn handle_browser_stream(
         &mut gate,
     )
     .await;
-    tab.remove_viewer(&cdp);
+    tab.remove_viewer();
     tracing::debug!(project_root, tab_id, "browser stream ended");
     result
 }
@@ -852,6 +852,10 @@ async fn browser_stream_loop(
     use pu_core::protocol::BrowserOp;
     use std::collections::VecDeque;
 
+    let caller = match gate.principal {
+        crate::principal::Principal::Peer(_) => Caller::RemoteViewer,
+        _ => Caller::Viewer,
+    };
     let mut frames = tab.subscribe_frames();
     let mut info = tab.subscribe_info();
     let mut closed = tab.subscribe_closed();
@@ -903,7 +907,7 @@ async fn browser_stream_loop(
             }
         });
     }
-    let tab_id = tab.target_id.clone();
+    let tab_id = tab.id.clone();
     let closed_response = || Response::BrowserTabClosed {
         tab_id: tab_id.clone(),
     };
@@ -1021,14 +1025,14 @@ async fn browser_stream_loop(
                 // Control only flips the driver; run it here, in stream order, so it
                 // can never land after this viewer's teardown handed the tab back.
                 if matches!(op, BrowserOp::Control { .. }) {
-                    let resp = browsers.handle(project_root, op, Caller::Viewer).await;
+                    let resp = browsers.handle(project_root, op, caller).await;
                     if write_bounded(writer, &resp).await.is_err() {
                         return false;
                     }
                     continue;
                 }
                 if op.is_quiet_on_stream() {
-                    let resp = browsers.handle(project_root, op, Caller::Viewer).await;
+                    let resp = browsers.handle(project_root, op, caller).await;
                     if matches!(resp, Response::Error { .. })
                         && write_bounded(writer, &resp).await.is_err()
                     {
@@ -1049,7 +1053,7 @@ async fn browser_stream_loop(
                 let root = project_root.to_string();
                 let replies = replies_tx.clone();
                 tokio::spawn(async move {
-                    let resp = browsers.handle(&root, op, Caller::Viewer).await;
+                    let resp = browsers.handle(&root, op, caller).await;
                     let _ = replies.send((resp, Some(permit)));
                 });
             }

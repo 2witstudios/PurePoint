@@ -875,7 +875,7 @@ export class WorkspaceRegistry {
   }
 
   /**
-   * Show a browser tab in a tab: an existing tab of the project's browser, or (with no `tabId`) a
+   * Show a browser tab in a tab: an existing tab of the project, or (with no `tabId`) a
    * new one the pane opens, on `url` if given.
    */
   openBrowser(

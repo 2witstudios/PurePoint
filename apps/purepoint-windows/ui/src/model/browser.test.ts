@@ -1,6 +1,7 @@
 // Tests for the browser pane's pure parts (BrowserAddress, BrowserLinks and BrowserCanvas's input
 // mapping in the Swift app; see BrowserPaneTests.swift).
 import { describe, expect, it, vi } from 'vitest';
+import type { BrowserTabInfo } from '../protocol';
 import {
   BROWSER_MODIFIERS,
   addressFieldText,
@@ -13,7 +14,9 @@ import {
   mouseButton,
   mouseInput,
   pagePoint,
-  passkeyNotice,
+  signInDismissalKey,
+  signInNotice,
+  signingIn,
   terminalLinkHandler,
   viewportOf,
   wheelInput,
@@ -214,29 +217,79 @@ describe('browser input mapping', () => {
   });
 });
 
-describe('passkey notice', () => {
-  const tab = {
+// BSI-8
+describe('sign-in banners', () => {
+  const tab: BrowserTabInfo = {
     tab_id: 't1',
-    url: 'https://accounts.example.com/',
+    url: 'https://login.example.com/',
     title: '',
     loading: false,
-    driver: 'agent' as const,
+    driver: 'agent',
     can_go_back: false,
     can_go_forward: false,
     width: 1280,
     height: 800,
   };
+  const passkey = (site: string, url = `https://${site}/login`): BrowserTabInfo => ({
+    ...tab,
+    sign_in_needed: { site, reason: 'passkey', url },
+  });
+  const google = (url: string): BrowserTabInfo => ({
+    ...tab,
+    sign_in_needed: { site: 'accounts.google.com', reason: 'google', url },
+  });
+  const here = { isLocal: true } as const;
+  const studio = { isLocal: false, name: 'studio' } as const;
 
-  it('givenARefusedPasskeyShouldNameTheSiteAndOfferAnotherWay', () => {
-    expect(passkeyNotice({ ...tab, passkey_refused: 'example.com' }, null)).toBe(
-      "example.com asked for a passkey, which this browser can't use yet. Choose another way to sign in, such as a password or a code.",
+  it('givenAPageThatNeedsTheWindowShouldSayWhyAndWhatHappensAfter', () => {
+    expect(signInNotice(tab, here, null)).toBeNull();
+    expect(signInNotice(null, here, null)).toBeNull();
+    expect(signInNotice(passkey('example.com'), here, null)).toBe(
+      "example.com needs a browser window to sign in. You'll stay signed in here afterwards.",
+    );
+    expect(signInNotice(google('https://app.test/'), here, null)).toBe(
+      "Google only allows sign-in in a browser window. You'll stay signed in here afterwards.",
     );
   });
 
-  it('givenNoRefusalOrADismissedSiteShouldShowNothing', () => {
-    expect(passkeyNotice(null, null)).toBeNull();
-    expect(passkeyNotice(tab, null)).toBeNull();
-    expect(passkeyNotice({ ...tab, passkey_refused: 'example.com' }, 'example.com')).toBeNull();
-    expect(passkeyNotice({ ...tab, passkey_refused: 'other.com' }, 'example.com')).not.toBeNull();
+  it('givenAnotherMachineShouldNameWhereToSignIn', () => {
+    expect(signInNotice(passkey('example.com'), studio, null)).toBe(
+      'example.com needs a browser window to sign in. Sign in on studio, from this page in PurePoint.',
+    );
+    expect(
+      signInNotice(google('https://app.test/'), { isLocal: false, name: null }, null),
+    ).toContain('Sign in on the machine this project is on');
+  });
+
+  it('givenADismissedBannerShouldReturnForAnotherSite', () => {
+    const key = (t: BrowserTabInfo) =>
+      t.sign_in_needed == null ? null : signInDismissalKey(t.sign_in_needed);
+    const first = passkey('example.com');
+    expect(signInNotice(first, here, key(first))).toBeNull();
+    expect(
+      signInNotice(passkey('example.com', 'https://example.com/again'), here, key(first)),
+    ).toBeNull();
+    expect(signInNotice(passkey('other.com'), here, key(first))).not.toBeNull();
+    // Google's site is always Google: what differs is the site that sent the person there.
+    const app = google('https://app.test/login');
+    expect(signInNotice(google('https://two.test/login'), here, key(app))).not.toBeNull();
+  });
+
+  it('givenASignInShouldOfferDoneOnlyWhereItStarted', () => {
+    expect(signingIn(tab, here)).toBeNull();
+    const waiting: BrowserTabInfo = { ...tab, sign_in: true };
+    const owner: BrowserTabInfo = { ...waiting, sign_in_owner: true };
+    expect(signingIn(owner, here)).toEqual({
+      text: "Signing in, in a browser window. Click Done here when you're finished. Agents wait until then.",
+      canFinish: true,
+    });
+    expect(signingIn(waiting, here)).toEqual({
+      text: 'A sign-in is open in a browser window, from another project. This page comes back when it closes.',
+      canFinish: false,
+    });
+    expect(signingIn(owner, studio)).toEqual({
+      text: 'Someone is signing in on studio. This page comes back when they finish.',
+      canFinish: false,
+    });
   });
 });

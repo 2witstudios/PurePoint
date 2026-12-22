@@ -175,26 +175,7 @@
   pointer-events: none;
 }
 
-.browser-passkey {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--pane-separator);
-  background: var(--pp-app-background, #ffffff);
-  color: var(--pp-app-text);
-  font-size: 12px;
-}
-
-.browser-passkey-text {
-  flex: 1;
-}
-
-.browser-passkey-dismiss {
+.browser-sign-in-dismiss {
   display: flex;
   padding: 2px;
   border: none;
@@ -203,7 +184,7 @@
   color: inherit;
 }
 
-.browser-passkey-dismiss:hover {
+.browser-sign-in-dismiss:hover {
   background: rgba(127, 127, 127, 0.2);
 }
 

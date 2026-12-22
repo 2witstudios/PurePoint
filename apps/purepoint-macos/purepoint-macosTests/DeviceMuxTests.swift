@@ -387,7 +387,7 @@ final class DeviceMuxTests: XCTestCase {
     func testGivenADaemonClientOverItEachRequestShouldBeAChannelOfItsOwn() async throws {
         let pipe = MemoryPipe()
         let daemon = MuxDaemon(out: { [weak pipe] in pipe?.push($0) }) { request, channel in
-            channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": 24, "agent_count": channel.id])
+            channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": DaemonProtocol.version, "agent_count": channel.id])
             channel.finish()
         }
         pipe.onSend = { daemon.feed($0) }

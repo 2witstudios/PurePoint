@@ -1192,7 +1192,7 @@ export const responseOutputs: Response[] = [
       width: 1280,
       height: 800,
       opener: 'ag-1',
-      passkey_refused: 'example.com',
+      sign_in_needed: { site: 'example.com', reason: 'passkey', url: 'http://localhost:3000/' },
     },
     reused: true,
   },

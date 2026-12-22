@@ -218,26 +218,6 @@ pub fn args(profile: &Path, as_root: bool, mode: Mode) -> Vec<std::ffi::OsString
     args
 }
 
-/// A stable directory name for a project's browser profile, so logins
-/// survive daemon restarts. FNV-1a: `DefaultHasher` may change between releases.
-pub fn profile_key(project_root: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in project_root.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    let name = Path::new(project_root)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let safe: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(32)
-        .collect();
-    format!("{safe}-{hash:016x}")
-}
-
 pub fn default_size() -> (u32, u32) {
     (DEFAULT_WIDTH, DEFAULT_HEIGHT)
 }
@@ -516,14 +496,5 @@ mod tests {
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
         )));
         assert!(!can_sign_in(Path::new("/opt/chrome-headless-shell")));
-    }
-
-    #[test]
-    fn given_a_project_root_should_name_a_stable_distinct_profile() {
-        let a = profile_key("/home/me/app");
-        assert_eq!(a, profile_key("/home/me/app"));
-        assert!(a.starts_with("app-"));
-        assert_ne!(a, profile_key("/home/other/app"));
-        assert!(profile_key("/").starts_with('-'));
     }
 }

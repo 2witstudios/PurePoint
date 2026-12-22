@@ -25,6 +25,7 @@ function setup(
     tabId?: string | null;
     url?: string | null;
     machineId?: string | null;
+    machineName?: string | null;
     request?: BrowserPaneViewProps['request'];
   } = {},
 ) {
@@ -52,6 +53,7 @@ function setup(
     <BrowserPaneView
       projectRoot="/p"
       machineId={props.machineId ?? null}
+      machineName={props.machineName ?? null}
       {...(props.request === undefined ? {} : { request: props.request })}
       tabId={props.tabId ?? 't1'}
       url={props.url ?? null}
@@ -195,69 +197,89 @@ describe('BrowserPaneView', () => {
     expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
   });
 
-  it('opens a sign-in window for a local project and follows its tab, then reopens headless', async () => {
-    const requests: unknown[] = [];
-    const request = vi.fn((req: unknown) => {
-      requests.push(req);
-      return Promise.resolve(
-        (req as { op: { done?: boolean } }).op.done === true
-          ? ({ type: 'ok' } as const)
-          : ({
-              type: 'browser_tab',
-              tab: tab({ tab_id: 'w1', sign_in: true }),
-              reused: false,
-            } as const),
-      );
-    });
+  // BSI-8
+  it('moves its tab to the sign-in window and back on one stream', async () => {
+    const request = vi.fn<NonNullable<BrowserPaneViewProps['request']>>(() =>
+      Promise.resolve({ type: 'ok' }),
+    );
     const { send, opens } = setup({ request });
     await send({ type: 'tab', tab: tab() });
     await send({ type: 'live' });
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Sign In in a Window' }));
-      await Promise.resolve();
-    });
-    expect(requests[0]).toEqual({
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In in a Window' }));
+    expect(request).toHaveBeenLastCalledWith({
       type: 'browser',
       project_root: '/p',
-      op: { action: 'sign_in', url: 'http://localhost:3000/' },
+      op: { action: 'sign_in', tab_id: 't1', url: null },
     });
-    expect(opens.at(-1)).toEqual({ tabId: 'w1', url: 'http://localhost:3000/' });
-    await send({ type: 'tab', tab: tab({ tab_id: 'w1', sign_in: true }) });
+    await send({ type: 'tab', tab: tab({ sign_in: true, sign_in_owner: true }) });
     expect(screen.getByTestId('browser-sign-in')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Sign In in a Window' })).not.toBeInTheDocument();
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
-      await Promise.resolve();
-    });
-    expect(requests[1]).toEqual({
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(request).toHaveBeenLastCalledWith({
       type: 'browser',
       project_root: '/p',
       op: { action: 'sign_in', done: true },
     });
-    // The window's tab closing reopens the page headless instead of offering Reopen.
-    await send({ type: 'closed' });
-    expect(screen.queryByText('This browser tab was closed.')).not.toBeInTheDocument();
-    expect(opens.at(-1)).toEqual({ tabId: null, url: 'http://localhost:3000/' });
+    await send({ type: 'tab', tab: tab() });
+    expect(screen.queryByTestId('browser-sign-in')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reopen' })).not.toBeInTheDocument();
+    expect(opens).toHaveLength(1);
   });
 
-  it('offers no sign-in window for a remote project', async () => {
-    const { send } = setup({ machineId: 'm1' });
-    await send({ type: 'live' });
-    expect(screen.queryByRole('button', { name: 'Sign In in a Window' })).not.toBeInTheDocument();
-  });
-
-  it('explains a refused passkey request until dismissed, and again for another site', async () => {
+  it('waits without Done while another project signs in', async () => {
     const { send } = setup();
     await send({ type: 'live' });
-    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
-    await send({ type: 'tab', tab: tab({ passkey_refused: 'example.com' }) });
-    expect(screen.getByRole('alert')).toHaveTextContent('example.com asked for a passkey');
+    await send({ type: 'tab', tab: tab({ sign_in: true }) });
+    expect(screen.getByTestId('browser-sign-in')).toHaveTextContent('from another project');
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+  });
+
+  it('offers Sign In… on the page that needs it, until dismissed or for another site', async () => {
+    const request = vi.fn<NonNullable<BrowserPaneViewProps['request']>>(() =>
+      Promise.resolve({ type: 'ok' }),
+    );
+    const { send } = setup({ request });
+    const asked = (site: string) =>
+      tab({ sign_in_needed: { site, reason: 'passkey', url: `https://${site}/login` } });
+    await send({ type: 'live' });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await send({ type: 'tab', tab: asked('example.com') });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'example.com needs a browser window to sign in.',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In…' }));
+    expect(request).toHaveBeenLastCalledWith({
+      type: 'browser',
+      project_root: '/p',
+      op: { action: 'sign_in', tab_id: 't1', url: 'https://example.com/login' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
-    await send({ type: 'tab', tab: tab({ passkey_refused: 'other.com' }) });
-    expect(screen.getByRole('alert')).toHaveTextContent('other.com asked for a passkey');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await send({ type: 'tab', tab: asked('other.com') });
+    expect(screen.getByRole('alert')).toHaveTextContent('other.com');
     await send({ type: 'tab', tab: tab() });
-    expect(screen.queryByTestId('browser-passkey')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('says where to sign in, without a button, for another machine', async () => {
+    const { send } = setup({ machineId: 'm1', machineName: 'studio' });
+    await send({ type: 'live' });
+    await send({
+      type: 'tab',
+      tab: tab({
+        sign_in_needed: {
+          site: 'accounts.google.com',
+          reason: 'google',
+          url: 'https://app.test/',
+        },
+      }),
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Sign in on studio');
+    for (const name of ['Sign In…', 'Sign In in a Window']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
+    await send({ type: 'tab', tab: tab({ sign_in: true, sign_in_owner: true }) });
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
   });
 
   it('draws a frame whose decode outlasts the next frame, and acks both', async () => {

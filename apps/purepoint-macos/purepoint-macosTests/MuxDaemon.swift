@@ -196,7 +196,7 @@ nonisolated final class MuxDaemon: @unchecked Sendable {
     private struct Fixed: @unchecked Sendable { let hello: Frame, grants: Frame }
 
     static func hello(machine: String, member: String, mesh: String, adminEpoch: Any = 1, policyVersion: Int = 7) -> Frame {
-        ["type": "device_hello", "protocol_version": 24, "member_id": member, "mesh_id": mesh, "machine": machine,
+        ["type": "device_hello", "protocol_version": DaemonProtocol.version, "member_id": member, "mesh_id": mesh, "machine": machine,
          "admin_epoch": adminEpoch, "policy_version": policyVersion]
     }
     static let control: Frame = [

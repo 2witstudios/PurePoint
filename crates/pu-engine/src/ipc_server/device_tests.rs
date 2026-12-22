@@ -757,3 +757,196 @@ async fn given_a_relay_that_may_only_watch_should_refuse_typing_for_a_device_tha
     assert_eq!(refused.err().as_deref().and_then(code), Some(NOT_GRANTED));
     assert!(alone.is_ok(), "the phone alone may type");
 }
+
+/// BSI-3a (B8): a device granted only project A never reaches project B's browser tab,
+/// whichever project it names, before or after a sign-in moved the tab to a new browser.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_device_granted_one_project_should_never_reach_another_projects_browser_tab() {
+    use pu_core::protocol::BrowserOp;
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Arc::new(
+        Engine::new()
+            .with_push_dir(mesh.home.join("push"))
+            .with_browser_dir(dir.path().join("browser")),
+    );
+    let root = |name: &str, id: &str| {
+        let root = dir.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = pu_core::canon::canonicalize(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        engine.set_project_id_for_test(&root, id);
+        root
+    };
+    let (a, b) = (root("a", "p-a"), root("b", "p-b"));
+    for root in [&a, &b] {
+        engine
+            .handle_request(Request::Init {
+                project_root: root.clone(),
+            })
+            .await;
+    }
+    let phone = mesh.member(MemberKind::Device, "phone", &[]);
+    let control = pu_core::mesh::policy::presets::ops("control").unwrap();
+    let control: Vec<&str> = control.iter().map(String::as_str).collect();
+    mesh.grant(&phone, &control, Some(vec!["p-a".into()]));
+    mesh.install(&engine);
+    let Principal::Peer(device) = phone else {
+        unreachable!()
+    };
+    let (_close, closed) = watch::channel(None);
+    let open = engine
+        .mesh_device_sessions()
+        .open_now(device.cert, closed, 7, here());
+
+    let mine = engine.browsers().add_tab_for_test(&a);
+    let secret = engine.browsers().add_tab_for_test(&b);
+    let requests = |root: &str, tab: &str| {
+        let op = |json: String| Request::Browser {
+            project_root: root.into(),
+            op: serde_json::from_str(&json).unwrap(),
+        };
+        vec![
+            op(format!(r#"{{"action":"snapshot","tab_id":"{tab}"}}"#)),
+            op(format!(r#"{{"action":"console","tab_id":"{tab}"}}"#)),
+            op(format!(
+                r#"{{"action":"navigate","tab_id":"{tab}","url":"https://example.com"}}"#
+            )),
+            op(format!(r#"{{"action":"close","tab_id":"{tab}"}}"#)),
+            Request::BrowserAttach {
+                project_root: root.into(),
+                tab_id: Some(tab.into()),
+            },
+        ]
+    };
+    for restarted in [false, true] {
+        if restarted {
+            // What a sign-in does to a tab.
+            for tab in [&mine, &secret] {
+                tab.begin_sign_in(&a);
+                tab.unbind();
+                tab.end_sign_in();
+            }
+        }
+        // Naming B: no grant there.
+        let mut named_b = requests(&b, &secret.id);
+        named_b.push(Request::Browser {
+            project_root: b.clone(),
+            op: BrowserOp::List,
+        });
+        for request in named_b {
+            let refused = channel(&engine, &open.id).call(&request).await;
+            assert_eq!(
+                code(&refused),
+                Some(NOT_GRANTED),
+                "{request:?}: {refused:?}"
+            );
+            assert!(!format!("{refused:?}").contains(&secret.id), "{refused:?}");
+        }
+        // Naming A with B's tab id: the same answer as for a tab that does not exist.
+        for (theirs, unknown) in requests(&a, &secret.id)
+            .iter()
+            .zip(requests(&a, "no-such-tab"))
+        {
+            let refused = channel(&engine, &open.id).call(theirs).await;
+            let unknown = channel(&engine, &open.id).call(&unknown).await;
+            assert_eq!(
+                code(&refused),
+                Some("BROWSER_TAB_NOT_FOUND"),
+                "{theirs:?}: {refused:?}"
+            );
+            assert_eq!(
+                format!("{refused:?}").replace(&secret.id, "no-such-tab"),
+                format!("{unknown:?}")
+            );
+        }
+        let listed = channel(&engine, &open.id)
+            .call(&Request::Browser {
+                project_root: a.clone(),
+                op: BrowserOp::List,
+            })
+            .await;
+        assert!(
+            matches!(&listed, Response::BrowserTabs { tabs }
+                if tabs.len() == 1 && tabs[0].tab_id == mine.id),
+            "{listed:?}"
+        );
+        assert!(!secret.is_closed());
+    }
+
+    // B4.1: a sign-in opens a window on this machine, so no grant allows it from afar:
+    // not as a request, nor on the stream of a tab the device may drive.
+    let sign_in = |done| Request::Browser {
+        project_root: a.clone(),
+        op: BrowserOp::SignIn {
+            tab_id: None,
+            url: Some("https://example.com".into()),
+            done,
+        },
+    };
+    for done in [false, true] {
+        let refused = channel(&engine, &open.id).call(&sign_in(done)).await;
+        assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    }
+    let mut pane = channel(&engine, &open.id);
+    let attached = pane
+        .call(&Request::BrowserAttach {
+            project_root: a.clone(),
+            tab_id: Some(mine.id.clone()),
+        })
+        .await;
+    assert!(
+        matches!(attached, Response::BrowserAttached { .. }),
+        "{attached:?}"
+    );
+    pane.send(&sign_in(false)).await;
+    let refused = loop {
+        match pane.next().await.expect("the stream stays open") {
+            Response::BrowserTabState { .. } => {}
+            reply => break reply,
+        }
+    };
+    assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    assert!(!mine.info().sign_in);
+
+    // B4: with the tab in the sign-in window, the device can neither act on the page the
+    // person is typing in, nor end the sign-in by closing it.
+    let window = crate::browser::tab::page_for_test(true);
+    mine.begin_sign_in(&a);
+    mine.bind(window.clone());
+    let on_mine = |op: &str| Request::Browser {
+        project_root: a.clone(),
+        op: serde_json::from_str(&op.replace("TAB", &mine.id)).unwrap(),
+    };
+    let close = on_mine(r#"{"action":"close","tab_id":"TAB"}"#);
+    let refused = channel(&engine, &open.id).call(&close).await;
+    assert_eq!(code(&refused), Some("BROWSER_SIGNING_IN"), "{refused:?}");
+    for op in [
+        on_mine(r#"{"action":"click","tab_id":"TAB","ref":"e1"}"#),
+        on_mine(r#"{"action":"type","tab_id":"TAB","text":"x"}"#),
+        on_mine(r#"{"action":"navigate","tab_id":"TAB","url":"https://example.com"}"#),
+        on_mine(r#"{"action":"eval","tab_id":"TAB","expression":"1"}"#),
+        on_mine(r#"{"action":"input","tab_id":"TAB","event":{"kind":"text","text":"x"}}"#),
+        close,
+    ] {
+        pane.send(&op).await;
+        let refused = loop {
+            match pane.next().await.expect("the stream stays open") {
+                Response::BrowserTabState { .. } => {}
+                reply => break reply,
+            }
+        };
+        assert_eq!(
+            code(&refused),
+            Some("BROWSER_SIGNING_IN"),
+            "{op:?}: {refused:?}"
+        );
+    }
+    assert!(!mine.is_closed());
+    assert!(
+        mine.page().is_some_and(|page| Arc::ptr_eq(&page, &window)),
+        "still in the window"
+    );
+}

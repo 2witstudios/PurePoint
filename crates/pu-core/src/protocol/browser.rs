@@ -1,6 +1,7 @@
 //! Browser wire types (BROWSER-*, `docs/product/browser.md`).
 //!
-//! The daemon on each machine runs one headless Chromium per project. Every
+//! The daemon on each machine runs one Chromium, the machine browser, for all
+//! its projects: they share its logins, and each sees only its own tabs. Every
 //! operation is a `Request::Browser { project_root, op }`; a viewer (a browser
 //! pane in an app) holds a `Request::BrowserAttach` stream, receives frames
 //! and tab state, and sends its own `Request::Browser` ops on that stream.
@@ -21,6 +22,29 @@ pub enum BrowserDriver {
     Human,
 }
 
+/// Why a page can only be signed in to in the browser's visible window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserSignInReason {
+    /// The page asked for a passkey: headless, the browser has nowhere to show the prompt.
+    Passkey,
+    /// A Google sign-in page: Google refuses a headless browser.
+    Google,
+}
+
+/// A page a person has to sign in to in the sign-in window (`SignIn`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BrowserSignInNeeded {
+    /// The site asking: a passkey's relying party, or `accounts.google.com`.
+    pub site: String,
+    pub reason: BrowserSignInReason,
+    /// Where to start signing in: the page that asked for the passkey, or the page
+    /// that led to Google (Google's own address only when there was none).
+    pub url: String,
+}
+
 /// One open tab, as every client sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -39,16 +63,19 @@ pub struct BrowserTabInfo {
     /// The agent that opened the tab; `None` when the person did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opener: Option<String>,
-    /// The tab is in the visible sign-in window (`SignIn`): the person is signing in
-    /// there, and agents' page actions wait until they are done.
+    /// A sign-in window is open on this machine (`SignIn`). This tab is in it, or waits
+    /// with its last frame until it closes; agents get `BROWSER_SIGNING_IN` meanwhile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub sign_in: bool,
-    /// The site whose passkey request the browser refused on this page: headless,
-    /// it has no window for the passkey prompt. Panes say so, and the person picks
-    /// another way to sign in. Cleared when the tab leaves that site.
+    /// With `sign_in`: this tab's project started it, so it can end it (`done`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub sign_in_owner: bool,
+    /// The page can only be signed in to in the sign-in window. Panes offer it.
+    /// Cleared when the tab leaves that site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passkey_refused: Option<String>,
+    pub sign_in_needed: Option<BrowserSignInNeeded>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +186,7 @@ pub enum BrowserHistory {
 #[serde(tag = "action", rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
 pub enum BrowserOp {
-    /// Open a tab (starting the project's browser if needed). → `BrowserTab`. When `opener`
+    /// Open a tab (starting the machine browser if needed). → `BrowserTab`. When `opener`
     /// already has a tab on `url`, that tab is answered instead (`reused`), so asking twice never
     /// opens a duplicate.
     Open {
@@ -169,11 +196,16 @@ pub enum BrowserOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opener: Option<String>,
     },
-    /// Restart the project's browser in a visible window on this machine, for signing in
-    /// to sites the headless browser cannot (Google, passkeys, password managers). Opens
-    /// `url` there. → `BrowserTab`. With `done`, closes that window and returns to the
-    /// headless browser → `Ok`. Agents' page actions wait while it is open.
+    /// Restart the machine browser as a visible window on this machine, for signing in to
+    /// sites the headless browser cannot (Google, passkeys, password managers), and open
+    /// `url` there: in `tab_id` when given, which keeps its id and returns to the headless
+    /// browser on the page the window left it on, else in a new tab. → `BrowserTab`. A
+    /// window already open is kept and gets `url` as another tab. Every project's tabs
+    /// wait and come back, with the same ids, when the window closes. With `done` (only
+    /// from the project that started it), closes the window → `Ok`.
     SignIn {
+        #[serde(default)]
+        tab_id: Option<String>,
         #[serde(default)]
         url: Option<String>,
         #[serde(default)]
@@ -182,7 +214,7 @@ pub enum BrowserOp {
     },
     /// → `BrowserTabs`. Never starts the browser.
     List,
-    /// → `Ok`. Closing the last tab stops the project's browser.
+    /// → `Ok`. Closing the last tab of any project stops the machine browser.
     Close {
         #[serde(default)]
         tab_id: Option<String>,
@@ -312,8 +344,9 @@ fn default_scale() -> f64 {
 impl BrowserOp {
     pub fn tab_id(&self) -> Option<&str> {
         match self {
-            Self::Open { .. } | Self::List | Self::SignIn { .. } => None,
+            Self::Open { .. } | Self::List => None,
             Self::Close { tab_id }
+            | Self::SignIn { tab_id, .. }
             | Self::Navigate { tab_id, .. }
             | Self::History { tab_id, .. }
             | Self::Snapshot { tab_id }
@@ -335,8 +368,9 @@ impl BrowserOp {
     /// Points an op that names no tab at `tab_id` (an attach stream's tab).
     pub fn default_tab(&mut self, id: &str) {
         let slot = match self {
-            Self::Open { .. } | Self::List | Self::SignIn { .. } => return,
+            Self::Open { .. } | Self::List => return,
             Self::Close { tab_id }
+            | Self::SignIn { tab_id, .. }
             | Self::Navigate { tab_id, .. }
             | Self::History { tab_id, .. }
             | Self::Snapshot { tab_id }

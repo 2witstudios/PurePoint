@@ -225,7 +225,7 @@ function FileTab({
   );
 }
 
-/** Swift `PaneCellView`'s `.browser` case: the project's browser, through its daemon. */
+/** Swift `PaneCellView`'s `.browser` case: a project's tab in its machine's browser. */
 function BrowserTab({
   workspaceId,
   surfaceId,
@@ -267,6 +267,7 @@ function BrowserTab({
       key={project.projectId}
       projectRoot={project.projectRoot}
       machineId={project.machineId}
+      machineName={app.machine(project)?.machine.name ?? null}
       tabId={tabId}
       url={url}
       isFocused={isFocused}

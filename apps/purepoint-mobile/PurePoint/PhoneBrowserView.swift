@@ -250,8 +250,8 @@ struct PhoneBrowserView: View {
     @StateObject private var session: PhoneBrowserSession
     @State private var address = ""
     @FocusState private var addressFocused: Bool
-    /// The site whose passkey banner the person closed; it returns for another site.
-    @State private var dismissedPasskeySite: String?
+    /// The sign-in banner the person closed; it returns for another site.
+    @State private var dismissedSignIn: String?
     @Environment(\.scenePhase) private var scenePhase
 
     init(model: AgentControlModel, machine: String, project: String, tabId: String, url: String?) {
@@ -261,6 +261,8 @@ struct PhoneBrowserView: View {
     }
 
     private var canControl: Bool { model.permission(on: session.machine) == .control }
+    /// The machine whose browser this is, for the sign-in banners.
+    private var signInHost: BrowserHost { .machine(model.machines.first { $0.id == session.machine }?.name) }
     private var drives: Bool { canControl && session.drivingMine && session.tab?.isHumanDriving == true }
 
     var body: some View {
@@ -277,8 +279,10 @@ struct PhoneBrowserView: View {
                 default:
                     canvas
                 }
-                if let tab = session.tab, let text = tab.passkeyNotice(dismissedSite: dismissedPasskeySite) {
-                    passkeyBanner(text) { dismissedPasskeySite = tab.passkeyRefused }
+                if let signingIn = session.tab?.signingIn(on: signInHost) {
+                    signInBanner(signingIn.text)
+                } else if let tab = session.tab, let text = tab.signInNotice(on: signInHost, dismissed: dismissedSignIn) {
+                    signInBanner(text) { dismissedSignIn = tab.signInNeeded?.dismissalKey }
                 }
                 if let notice = session.notice {
                     Text(notice)
@@ -303,19 +307,21 @@ struct PhoneBrowserView: View {
         .onChange(of: session.tab?.url) { _, url in if !addressFocused, let url { address = url } }
     }
 
-    /// Why a passkey sign-in did nothing: the machine's browser is headless, with no window
-    /// for the prompt, and this phone's own passkeys cannot reach it.
-    private func passkeyBanner(_ text: String, dismiss: @escaping () -> Void) -> some View {
+    /// A page that needs a browser window to sign in, or a sign-in that is under way. Text only:
+    /// the window opens on the machine's own screen, so it is started and ended there.
+    private func signInBanner(_ text: String, dismiss: (() -> Void)? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "key").foregroundStyle(Theme.warning)
             Text(text)
                 .font(.footnote).foregroundStyle(Theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(action: dismiss) {
-                Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+            if let dismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                }
+                .accessibilityLabel("Dismiss")
             }
-            .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(Theme.raised)

@@ -130,7 +130,7 @@ export function createAppState(): AppState {
   return app;
 }
 
-/** Closes a tab of a project's browser (one-shot, on the project's own daemon). */
+/** Closes a project's browser tab (one-shot, on the project's own daemon). */
 export function closeBrowserTab(app: AppState, projectId: string, tabId: string): void {
   const project = app.projectState(projectId);
   if (project === null) return;

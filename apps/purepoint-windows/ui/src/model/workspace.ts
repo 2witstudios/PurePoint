@@ -69,7 +69,7 @@ export type SurfaceContent =
   /** The file navigator/editor. `path` is the absolute file to show; `null` opens the navigator alone. */
   | { readonly kind: 'file'; readonly path: string | null }
   /**
-   * A tab of the project's browser, which runs on the project's machine. `tabId` is the daemon's
+   * A project's tab in the browser on its machine. `tabId` is the daemon's
    * tab (`null` until opened); `url` is the last page shown, so a tab lost to a daemon or browser
    * restart reopens where it was.
    */

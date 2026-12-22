@@ -175,7 +175,8 @@ async fn daemon_run() {
         .unwrap_or_else(|e| {
             eprintln!("failed to initialize daemon state: {e}");
             std::process::exit(1);
-        });
+        })
+        .with_browser_profile_for(&socket);
     // The default daemon owns this install's machine identity and enrols one if
     // it has none; a daemon on its own socket (tests, development) only uses an
     // existing one, unless PU_MACHINE_KEY asks for it.
@@ -266,6 +267,8 @@ async fn daemon_run() {
     // After the SSH removal: its first look pushes the questions still open,
     // and a device registered over SSH must not get them.
     server.engine().start_push_dispatcher();
+    // One browser profile for every project, from the one each had
+    server.engine().start_browser_profile_adoption();
     // The first spawn should not wait on the login shell or agent probes.
     server.engine().start_probe_warmup();
 

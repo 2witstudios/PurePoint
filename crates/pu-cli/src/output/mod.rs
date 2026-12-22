@@ -159,20 +159,26 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         }
         Response::BrowserTab { tab, reused: true } => {
             println!("{} (already open; reloaded)", browser_tab_line(tab));
+            print_sign_in_hint(tab);
         }
         Response::BrowserTab { tab, .. }
         | Response::BrowserAttached { tab }
-        | Response::BrowserTabState { tab } => println!("{}", browser_tab_line(tab)),
+        | Response::BrowserTabState { tab } => {
+            println!("{}", browser_tab_line(tab));
+            print_sign_in_hint(tab);
+        }
         Response::BrowserTabs { tabs } => {
             if tabs.is_empty() {
                 println!("No open tabs");
             }
             for tab in tabs {
                 println!("{}", browser_tab_line(tab));
+                print_sign_in_hint(tab);
             }
         }
         Response::BrowserSnapshot { tab, tree } => {
             println!("{}", browser_tab_line(tab));
+            print_sign_in_hint(tab);
             print!("{tree}");
         }
         Response::BrowserScreenshot { path, .. } => println!("{path}"),
@@ -599,7 +605,25 @@ pub fn browser_tab_line(tab: &pu_core::protocol::BrowserTabInfo) -> String {
     if tab.driver == pu_core::protocol::BrowserDriver::Human {
         line.push_str("  (a person is driving)");
     }
+    if tab.sign_in {
+        line.push_str("  (waiting: a person is signing in on this machine)");
+    }
     line
+}
+
+/// What an agent should do about a page only a person can sign in to.
+pub fn sign_in_hint(tab: &pu_core::protocol::BrowserTabInfo) -> Option<String> {
+    let needed = tab.sign_in_needed.as_ref()?;
+    Some(format!(
+        "  {} needs the person to sign in, in a browser window. Show them this page (`pu browser show --tab {}`) and ask them to click Sign In… in its pane, on the machine it runs on. Once is enough for every project there. Never ask for a password or a code.",
+        needed.site, tab.tab_id
+    ))
+}
+
+fn print_sign_in_hint(tab: &pu_core::protocol::BrowserTabInfo) {
+    if let Some(hint) = sign_in_hint(tab) {
+        println!("{hint}");
+    }
 }
 
 /// `pu doctor` lines for the processes running beside chat agents.

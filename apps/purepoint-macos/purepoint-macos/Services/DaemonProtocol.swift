@@ -249,7 +249,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case subscribeStatus(projectRoot: String)
     /// This app's answer to a `workspace_event`, written on the workspace stream.
     case answerWorkspace(projectRoot: String, requestId: String, answer: WorkspaceAnswer)
-    /// An op on the project's browser, on the daemon's machine (protocol 15).
+    /// An op on the project's tabs in the daemon's machine's browser (protocol 15).
     case browser(projectRoot: String, op: BrowserOp)
     /// Watch and drive a browser tab: frames and tab state until it closes.
     case browserAttach(projectRoot: String, tabId: String?)
@@ -1791,7 +1791,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 24
+    static let version = 25
 
     // v18 only adds explicit reopen, v20 the chat controls (effort,
     // settings, actions), which a chat offers only when its daemon's

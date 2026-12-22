@@ -139,13 +139,13 @@ A Claude Code chat starts with Claude Code Artifacts on, so `/design` and the
 Code's `settings.json`. Codex and OpenCode chats are not affected.
 
 Links to private artifacts open on claude.ai. To open them signed in from
-PurePoint's browser, sign in there once for each project:
+PurePoint's browser, sign in there once on each machine:
 
 1. Run `pu browser show https://claude.ai` from the project.
 2. In the browser pane, pass Cloudflare's "Performing security verification"
    check and sign in to your Claude account.
 
-The project's browser profile keeps the sign-in, so later
+Every project on the machine is then signed in, so later
 `claude.ai/…/artifact/…` links open signed in. An agent can't do this step for you: the
 security check stops a browser it drives.
 

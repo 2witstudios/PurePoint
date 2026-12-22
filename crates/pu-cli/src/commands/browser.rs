@@ -1,4 +1,4 @@
-//! `pu browser`: drive the project's headless browser on the daemon's machine.
+//! `pu browser`: drive the project's tabs in the machine browser, on the daemon's machine.
 
 use std::path::Path;
 
@@ -14,7 +14,7 @@ use crate::output;
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum BrowserAction {
-    /// Open a page off screen, for your own checks (starts the project's browser if needed).
+    /// Open a page off screen, for your own checks (starts the machine's browser if needed).
     /// Opening an address you already have open reloads that page instead of adding one
     Open {
         /// Address or local file, e.g. localhost:3000, https://example.com, ./index.html
@@ -29,7 +29,7 @@ pub enum BrowserAction {
     },
     /// List open tabs (the last is the default tab)
     Tabs,
-    /// Close a tab; closing the last stops the project's browser
+    /// Close a tab; closing the last of any project stops the machine's browser
     Close,
     /// Load an address in the tab and wait for it
     #[command(alias = "navigate")]
@@ -94,11 +94,12 @@ pub enum BrowserAction {
     },
     /// Hand the tab to a person ("human") or back to agents ("agent")
     Control { driver: Driver },
-    /// Open the project's browser in a visible window on this machine to sign in to a
-    /// site (Google, passkeys, password managers). Close the window when done.
+    /// Sign in to a site (Google, passkeys, password managers) in a visible window of this
+    /// machine's browser. Every project is then signed in, and waits until the window closes.
+    /// With --tab, that page moves to the window; it is refused from another machine
     #[command(name = "sign-in")]
     SignIn {
-        /// The page to sign in on (default: a blank tab)
+        /// The page to sign in on (default: the tab's page)
         url: Option<String>,
         /// Close the sign-in window and go back to the headless browser
         #[arg(long, conflicts_with = "url")]
@@ -189,6 +190,7 @@ pub fn op_for(action: BrowserAction, tab: Option<String>, cwd: Option<&Path>) ->
             timeout_ms: timeout,
         },
         BrowserAction::SignIn { url, done } => BrowserOp::SignIn {
+            tab_id,
             url: url.map(|url| page_address(&url, cwd)),
             done,
         },
@@ -282,22 +284,20 @@ pub async fn run(
     .await?;
     let resp = output::check_response(resp, json)?;
     if show {
-        let page = match &resp {
-            Response::BrowserTab { tab, .. } => Some(tab.tab_id.clone()),
+        let tab = match &resp {
+            Response::BrowserTab { tab, .. } => Some(tab),
             Response::BrowserTabs { tabs } => match &chosen {
-                Some(id) => tabs
-                    .iter()
-                    .find(|t| &t.tab_id == id)
-                    .map(|t| t.tab_id.clone()),
-                None => tabs.last().map(|t| t.tab_id.clone()),
+                Some(id) => tabs.iter().find(|t| &t.tab_id == id),
+                None => tabs.last(),
             },
             _ => None,
         };
-        let Some(page) = page else {
+        let Some(tab) = tab else {
             return Err(CliError::Other(
                 "no page to show; give an address, or open one first with `pu browser open`".into(),
             ));
         };
+        let page = tab.tab_id.clone();
         let answer = crate::commands::workspace::send(
             socket,
             project_root,
@@ -309,10 +309,14 @@ pub async fn run(
         .await
         .map_err(|error| {
             CliError::Other(format!(
-                "page {page} is open in the project's browser but was not shown: {error}"
+                "page {page} is open in the browser but was not shown: {error}"
             ))
         })?;
-        return crate::commands::workspace::print_answer(&answer, json);
+        crate::commands::workspace::print_answer(&answer, json)?;
+        if !json && let Some(hint) = output::sign_in_hint(tab) {
+            println!("{hint}");
+        }
+        return Ok(());
     }
     if !json && matches!(resp, Response::Ok) {
         return Ok(());
@@ -394,6 +398,30 @@ mod tests {
             "localhost:3000"
         );
         assert_eq!(page_address("my page.html", None), "my page.html");
+    }
+
+    #[test]
+    fn given_sign_in_should_name_the_tab_that_moves_to_the_window() {
+        let action = |url: Option<&str>, done| BrowserAction::SignIn {
+            url: url.map(str::to_string),
+            done,
+        };
+        assert_eq!(
+            op_for(action(None, false), Some("T1".into()), None),
+            BrowserOp::SignIn {
+                tab_id: Some("T1".into()),
+                url: None,
+                done: false
+            }
+        );
+        assert_eq!(
+            op_for(action(Some("example.com"), false), None, None),
+            BrowserOp::SignIn {
+                tab_id: None,
+                url: Some("example.com".into()),
+                done: false
+            }
+        );
     }
 
     #[test]

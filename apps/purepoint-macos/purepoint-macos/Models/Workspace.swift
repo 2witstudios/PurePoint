@@ -19,7 +19,7 @@ nonisolated enum SurfaceContent: Equatable, Sendable {
     case agent(String)
     /// The file navigator/editor. `path` is the absolute file to show; `nil` opens the navigator alone.
     case file(path: String?)
-    /// A tab of the project's browser, which runs on the project's machine. `tabId` is the
+    /// One of the project's tabs in its machine's browser. `tabId` is the
     /// daemon's tab (`nil` until opened); `url` is the last page shown, so a tab lost to a
     /// daemon or browser restart reopens where it was.
     case browser(tabId: String?, url: String?)

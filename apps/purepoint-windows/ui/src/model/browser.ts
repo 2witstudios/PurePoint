@@ -1,7 +1,6 @@
 // Port of the pure parts of apps/purepoint-macos/purepoint-macos/State/BrowserSession.swift
 // (`BrowserAddress`, `BrowserLinks.isLoopback`) and Views/Browser/BrowserCanvas.swift (the input
-// mapping), for browser panes: live views of a tab of the project's headless browser, which runs
-// on the project's machine.
+// mapping), for browser panes: live views of a tab in the headless browser of the project's machine.
 //
 // Everything here is pure, so the pane's DOM handlers (views/browser/BrowserPaneView.tsx) only
 // read the event and send what these return.
@@ -13,7 +12,12 @@
 // - Wheel deltas arrive in pixels (`deltaMode` 0) or lines/pages, scaled like the Mac's
 //   non-precise wheel (40 px a line).
 
-import type { BrowserInputEvent, BrowserMouseButton, BrowserTabInfo } from '../protocol';
+import type {
+  BrowserInputEvent,
+  BrowserMouseButton,
+  BrowserSignInNeeded,
+  BrowserTabInfo,
+} from '../protocol';
 
 /** A browser runs on the selected project’s daemon. */
 export function canOpenProjectBrowser(project: { readonly isRemote: boolean } | null): boolean {
@@ -88,18 +92,71 @@ export function isHumanDriving(tab: BrowserTabInfo | null): boolean {
   return tab?.driver === 'human';
 }
 
+/** The machine whose browser a pane shows, for what its sign-in banners say. */
+export type BrowserHost =
+  | { readonly isLocal: true }
+  /** Another machine, by name when known. A window can only be opened on that machine. */
+  | { readonly isLocal: false; readonly name: string | null };
+
 /**
- * The banner for a passkey request the headless browser refused (`passkey_refused`), or
- * `null` when there is none or the person dismissed it for that site (Swift
- * `BrowserTabInfo.passkeyNotice`).
+ * What dismissing the banner remembers (Swift `BrowserSignInNeeded.dismissalKey`): it returns
+ * for another site, and for a Google sign-in that another site starts.
  */
-export function passkeyNotice(
+export function signInDismissalKey(needed: BrowserSignInNeeded): string {
+  let start = needed.url;
+  try {
+    start = new URL(needed.url).host;
+  } catch {
+    // Not an address: compared as it is.
+  }
+  return `${needed.reason} ${needed.site} ${start}`;
+}
+
+/**
+ * The banner for a page that can only be signed in to in a browser window (`sign_in_needed`),
+ * or `null` when there is none or the person dismissed it (Swift `BrowserTabInfo.signInNotice`).
+ */
+export function signInNotice(
   tab: BrowserTabInfo | null,
-  dismissedSite: string | null,
+  host: BrowserHost,
+  dismissed: string | null,
 ): string | null {
-  const site = tab?.passkey_refused ?? null;
-  if (site === null || site === '' || site === dismissedSite) return null;
-  return `${site} asked for a passkey, which this browser can't use yet. Choose another way to sign in, such as a password or a code.`;
+  const needed = tab?.sign_in_needed ?? null;
+  if (needed === null || signInDismissalKey(needed) === dismissed) return null;
+  const why =
+    needed.reason === 'google'
+      ? 'Google only allows sign-in in a browser window.'
+      : `${needed.site} needs a browser window to sign in.`;
+  return host.isLocal
+    ? `${why} You'll stay signed in here afterwards.`
+    : `${why} Sign in on ${host.name ?? 'the machine this project is on'}, from this page in PurePoint.`;
+}
+
+/**
+ * What a pane says while a sign-in window is open on its machine, and whether it may close it:
+ * only a project of this machine that started it (Swift `BrowserTabInfo.signingIn`).
+ */
+export function signingIn(
+  tab: BrowserTabInfo | null,
+  host: BrowserHost,
+): { readonly text: string; readonly canFinish: boolean } | null {
+  if (tab?.sign_in !== true) return null;
+  if (!host.isLocal) {
+    const where = host.name ?? "this project's machine";
+    return {
+      text: `Someone is signing in on ${where}. This page comes back when they finish.`,
+      canFinish: false,
+    };
+  }
+  return tab.sign_in_owner === true
+    ? {
+        text: "Signing in, in a browser window. Click Done here when you're finished. Agents wait until then.",
+        canFinish: true,
+      }
+    : {
+        text: 'A sign-in is open in a browser window, from another project. This page comes back when it closes.',
+        canFinish: false,
+      };
 }
 
 /**

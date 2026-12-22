@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -553,7 +553,7 @@ pub enum Request {
         request_id: String,
         answer: WorkspaceAnswer,
     },
-    /// A browser operation on the project's headless browser (`docs/product/browser.md`).
+    /// A browser operation on the machine browser, in the project's tabs (`docs/product/browser.md`).
     Browser {
         project_root: String,
         op: BrowserOp,

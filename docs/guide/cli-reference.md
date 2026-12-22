@@ -32,7 +32,7 @@
 | [`pu swarm`](#swarm) | Manage and run swarm compositions |
 | [`pu workspace`](#workspace-pane-tab) | See your workspace in the app |
 | [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
-| [`pu browser`](#browser) | Drive the project's browser |
+| [`pu browser`](#browser) | Drive the project's tabs in the machine's browser |
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
 | [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
@@ -484,7 +484,7 @@ The app applies each command and answers with one sentence about what happened, 
 
 ## browser
 
-Drive the project's headless browser, which runs on the daemon's machine and is shared with browser panes in the app. See [Browser](../product/browser.md).
+Drive the headless browser on the daemon's machine. All its projects share one browser and its sign-ins; each sees only its own tabs, which it shares with browser panes in the app. See [Browser](../product/browser.md).
 
 ```sh
 pu browser open [<url>]
@@ -512,7 +512,9 @@ Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. B
 
 `open` loads a page off screen, for your own checks. `show` puts a page in front of the person in your workspace: it brings the page forward if it is already shown, else adds a tab to a pane that already shows your pages, else opens a new pane to the right of your chat, else adds a tab beside your chat. It never moves the person's focus. Without an address, `show` shows the `--tab` page (default: the last). With an address, both reuse a page you already have open at that address (reloading it) instead of opening another. A local file (`./index.html`, `~/designs/x/index.html`) opens as a `file://` URL.
 
-`sign-in` reopens the project's browser as a visible window on this machine, on the same profile, for sites the headless browser can't sign in to: Google, passkeys and password managers. The person signs in there and closes the window, or you run `sign-in --done`. The headless browser then has the same sign-ins. While the window is open, page actions fail with `BROWSER_SIGNING_IN`. On a machine without a display it fails with `BROWSER_NO_WINDOW`. Agents: ask the person to sign in this way when a site refuses the headless browser.
+`sign-in` reopens the machine's browser as a visible window, on the same profile, for sites the headless browser can't sign in to: Google, passkeys and password managers. With `--tab`, that tab's page moves to the window; without an address, it opens the page that needs the sign-in (for Google, the site page that led there), else the tab's own page. The person signs in there and clicks Done in the pane, or you run `sign-in --done` from the same project. Closing the window ends the sign-in too, but on Windows and Linux it can lose a session cookie set in the last second. Every project's tabs then come back with the same ids and the same sign-ins, so a person signs in once per machine. While the window is open, every project's `pu browser` commands fail with `BROWSER_SIGNING_IN`: retry when the person has finished. Only `tabs` and `sign-in` still work. A tab you tried to close closes when the sign-in ends, unless it is used again before. On a machine without a display it fails with `BROWSER_NO_WINDOW`. If the browser does not close or start again when the sign-in ends, `--done` fails and says so, and every project's tabs are closed: open them again.
+
+When a page needs that window, `open`, `show`, `tabs` and `snapshot` say so. Agents: show the person the page and ask them to click **Sign In…** in its pane, on the machine the project runs on (panes on other machines, iPhones and iPads don't have the button). Never ask for a password or a code.
 
 While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
 

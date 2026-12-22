@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Browser/BrowserPaneView.swift and
-// BrowserCanvas.swift: a browser pane, a live view of a tab of the project's browser, which runs
-// headless on the project's machine (this PC, or a mesh machine). Agents
+// BrowserCanvas.swift: a browser pane, a live view of a project's tab in the browser that runs
+// headless on its machine (this PC, or a mesh machine). Agents
 // drive the same tab with `pu browser`; Take Control stops them until the person hands it back.
 //
 // The toolbar (back, forward, reload, address, Take Control / Hand Back) sits over a canvas that
@@ -31,7 +31,9 @@ import {
   isHumanDriving,
   keyInput,
   mouseInput,
-  passkeyNotice,
+  signInDismissalKey,
+  signInNotice,
+  signingIn,
   viewportOf,
   wheelInput,
   type Size,
@@ -51,6 +53,8 @@ export interface BrowserPaneViewProps {
   projectRoot: string;
   /** A remote project's machine; `null` for this PC. */
   machineId: string | null;
+  /** That machine's name, when known: where a person has to sign in. */
+  machineName?: string | null;
   tabId: string | null;
   url: string | null;
   isFocused: boolean;
@@ -71,6 +75,7 @@ function systemClipboard(): Pick<Clipboard, 'readText' | 'writeText'> | null {
 export function BrowserPaneView({
   projectRoot,
   machineId,
+  machineName = null,
   tabId,
   url,
   isFocused,
@@ -110,9 +115,11 @@ export function BrowserPaneView({
   const frameSize = useStore(session.store, (s) => s.frameSize);
   const stream = useStore(session.store, (s) => s.stream);
   const notice = useStore(session.store, (s) => s.notice);
-  /** The site whose passkey banner the person closed; it returns for another site. */
-  const [dismissedPasskeySite, setDismissedPasskeySite] = useState<string | null>(null);
-  const passkey = passkeyNotice(tab, dismissedPasskeySite);
+  const host = { isLocal: machineId === null, name: machineName };
+  /** The sign-in banner the person closed (`signInDismissalKey`). */
+  const [dismissedSignIn, setDismissedSignIn] = useState<string | null>(null);
+  const needsWindow = signInNotice(tab, host, dismissedSignIn);
+  const inWindow = signingIn(tab, host);
 
   useEffect(() => {
     session.start();
@@ -162,9 +169,8 @@ export function BrowserPaneView({
   }, [clip, session]);
 
   const human = isHumanDriving(tab);
-  const signingIn = tab?.sign_in === true;
-  // The window opens on the project's machine: offered for this computer's projects only.
-  const canSignIn = machineId === null && !signingIn;
+  // The window opens on the project's machine: offered for this machine's projects only.
+  const canSignIn = host.isLocal && inWindow === null;
   return (
     <div className="browser-pane" data-testid="browser-pane">
       <form
@@ -323,34 +329,46 @@ export function BrowserPaneView({
             }}
           />
         )}
-        {signingIn && (
+        {inWindow !== null && (
           <div className="browser-sign-in" role="status" data-testid="browser-sign-in">
             <Icon name="key" size={14} />
-            <span className="browser-sign-in-text">
-              Signing in, in a browser window. Close the window or click Done when you're finished.
-              Agents wait until then.
-            </span>
-            <button
-              type="button"
-              className="browser-message-button"
-              onClick={() => {
-                session.finishSignIn();
-              }}
-            >
-              Done
-            </button>
+            <span className="browser-sign-in-text">{inWindow.text}</span>
+            {inWindow.canFinish && (
+              <button
+                type="button"
+                className="browser-message-button"
+                onClick={() => {
+                  session.finishSignIn();
+                }}
+              >
+                Done
+              </button>
+            )}
           </div>
         )}
-        {passkey !== null && (
-          <div className="browser-passkey" role="alert" data-testid="browser-passkey">
-            <Icon name="key" size={14} className="browser-passkey-icon" />
-            <span className="browser-passkey-text">{passkey}</span>
+        {needsWindow !== null && (
+          <div className="browser-sign-in" role="alert" data-testid="browser-sign-in-needed">
+            <Icon name="key" size={14} />
+            <span className="browser-sign-in-text">{needsWindow}</span>
+            {canSignIn && (
+              <button
+                type="button"
+                className="browser-message-button browser-sign-in-action"
+                disabled={phase.kind !== 'live'}
+                onClick={() => {
+                  session.signIn();
+                }}
+              >
+                Sign In…
+              </button>
+            )}
             <button
               type="button"
-              className="browser-passkey-dismiss"
+              className="browser-sign-in-dismiss"
               aria-label="Dismiss"
               onClick={() => {
-                setDismissedPasskeySite(tab?.passkey_refused ?? null);
+                const needed = tab?.sign_in_needed ?? null;
+                setDismissedSignIn(needed === null ? null : signInDismissalKey(needed));
               }}
             >
               <Icon name="xmark" size={12} />

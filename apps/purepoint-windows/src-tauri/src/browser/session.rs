@@ -1,5 +1,5 @@
-//! Port of `State/BrowserSession.swift`'s stream half: one browser pane's live view of a tab of
-//! the project's browser.
+//! Port of `State/BrowserSession.swift`'s stream half: one browser pane's live view of one of
+//! the project's tabs in its machine's browser.
 //!
 //! The browser runs on the project's daemon's machine (this PC's daemon, or a machine's over the
 //! virtual machine socket: the session is handed that daemon's [`DaemonClient`], exactly as a terminal's
@@ -138,7 +138,7 @@ pub fn is_lost_tab(code: &str) -> bool {
 pub fn describe(code: &str, message: &str) -> String {
     match code {
         "BROWSER_NOT_FOUND" => "No Chrome, Chromium, Edge or Brave on the project's machine. Install one there, or set PU_BROWSER for its daemon.".into(),
-        "BROWSER_UNSUPPORTED" => "This daemon does not support project browsers. Update PurePoint on the project’s machine and restart its daemon.".into(),
+        "BROWSER_UNSUPPORTED" => "This daemon does not support browser panes. Update PurePoint on the project’s machine and restart its daemon.".into(),
         _ => message.to_string(),
     }
 }

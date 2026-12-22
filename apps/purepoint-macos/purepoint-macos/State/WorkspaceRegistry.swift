@@ -569,7 +569,7 @@ final class WorkspaceRegistry {
         mutate(workspaceId) { $0.breakTab(surfaceId, axis: axis) }
     }
 
-    /// Show a browser tab in a tab: an existing tab of the project's browser, or (with no
+    /// Show a browser tab in a tab: one of the project's existing tabs, or (with no
     /// `tabId`) a new one the pane opens, on `url` if given.
     func openBrowser(workspaceId: String, surfaceId: Int, tabId: String? = nil, url: String? = nil) {
         mutate(workspaceId) { $0.setContent(.browser(tabId: tabId, url: url), forSurface: surfaceId) }
@@ -895,7 +895,7 @@ final class WorkspaceRegistry {
         }
     }
 
-    /// Put a project browser page on screen: already shown → bring it forward; a pane with the
+    /// Put a browser page on screen: already shown → bring it forward; a pane with the
     /// caller's pages → a tab there; room → a new pane right of the caller's chat; no room → a
     /// tab beside the chat that does not cover it. Never moves the person's focus.
     private func showPage(

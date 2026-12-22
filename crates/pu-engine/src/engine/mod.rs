@@ -314,7 +314,7 @@ pub struct Engine {
     chat_fallbacks: Arc<std::sync::Mutex<HashMap<ChatFallbackKey, String>>>,
     /// Engine-side handlers for conversation actions, by agent type.
     action_routes: Arc<std::sync::Mutex<chat_actions::ActionRoutes>>,
-    /// Each project's headless browser (`docs/product/browser.md`).
+    /// The machine browser every project's tabs are in (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
     /// Held while deleting trashed worktrees, so one deletion runs at a time.
     trash_lock: Arc<std::sync::Mutex<()>>,
@@ -412,7 +412,6 @@ fn resolve_catalog_executable(
 }
 
 impl Engine {
-    /// Keep browser profiles and screenshots in `dir` instead of `~/.pu/browser`.
     /// Keep push devices in `dir` instead of `~/.pu/push`.
     pub fn with_push_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.push = Arc::new(crate::push::PushService::new(Some(dir)));
@@ -426,12 +425,28 @@ impl Engine {
         self
     }
 
+    /// Keep the browser's profile and screenshots in `dir` instead of `~/.pu/browser`.
     pub fn with_browser_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.browsers = Arc::new(crate::browser::BrowserManager::new(Some(dir)));
         self
     }
 
-    /// The daemon's browsers, for the attach stream.
+    /// Use the browser profile of the daemon on `socket`: the shared one on the default
+    /// socket, one of its own on any other.
+    pub fn with_browser_profile_for(mut self, socket: &Path) -> Self {
+        let default = pu_core::paths::daemon_socket_path().ok();
+        let name = crate::browser::profile::name_for_socket(socket, default.as_deref());
+        self.browsers = Arc::new(crate::browser::BrowserManager::default().with_profile_name(name));
+        self
+    }
+
+    /// Move browser logins kept per project by older versions to the shared profile.
+    pub fn start_browser_profile_adoption(&self) {
+        let browsers = self.browsers.clone();
+        tokio::spawn(async move { browsers.adopt_old_profiles().await });
+    }
+
+    /// The machine browser, for the attach stream.
     pub fn browsers(&self) -> &Arc<crate::browser::BrowserManager> {
         &self.browsers
     }
@@ -1446,7 +1461,7 @@ impl Engine {
                 project_root,
                 tab_id,
             } => match self.browsers.attach(&project_root, tab_id.as_deref()).await {
-                Ok((_, tab)) => Response::BrowserAttached { tab: tab.info() },
+                Ok(tab) => Response::BrowserAttached { tab: tab.info() },
                 Err(error) => error.into_response(),
             },
             Request::Input {
