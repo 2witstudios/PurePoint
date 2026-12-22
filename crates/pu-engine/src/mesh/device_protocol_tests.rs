@@ -778,6 +778,36 @@ async fn given_two_sessions_of_one_device_should_share_its_channel_budget() {
     assert!(again.is_some(), "a channel's end returns its permit");
 }
 
+/// V3.2: a channel keeps its permit for as long as the mux keeps it, not
+/// just its server task. Here the device, granted nothing, takes a window of
+/// answers it never reads, then sends a line that ends the server task.
+#[tokio::test]
+async fn given_a_channel_whose_server_ended_out_of_credit_should_keep_its_permit() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    let phone = Phone::dial(&a, address, &device).await;
+    let bound = bound_of(&a, &phone).await;
+    let answer = serde_json::to_vec(&phone.call(&Request::MeshPolicyGet).await).unwrap();
+    assert!(channels_all_back(&bound, Duration::from_secs(3)).await);
+
+    let mut left = phone.channel().await;
+    // Past the mux's window, and within the pipe behind it.
+    for _ in 0..(256 * 1024 / answer.len() + 2) {
+        left.send(&Request::MeshPolicyGet).await;
+    }
+    left.write.write_all(b"\xff\xfe\n").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let held = crate::mesh::device::CHANNELS - bound.channels.available_permits();
+    drop(left);
+
+    assert_eq!(held, 1, "the mux still holds the channel");
+    assert!(
+        channels_all_back(&bound, Duration::from_secs(3)).await,
+        "the device closing it gives the permit back"
+    );
+}
+
 /// A peer machine `a` knows at an address where nothing listens: a call
 /// that dialed it would fail to connect, not be refused.
 async fn unreachable_peer(a: &MeshComputer) -> MeshComputer {

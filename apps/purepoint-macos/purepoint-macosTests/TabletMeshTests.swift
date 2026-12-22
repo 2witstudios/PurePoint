@@ -397,6 +397,38 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         XCTAssertEqual(app.mergedSSHMachinesByMember[Fleet.studio]?.id, ssh.id)
     }
 
+    /// Merging drops the SSH row's projects, but never one with unsaved edits: it stays, and in reach.
+    func testGivenUnsavedEditsOnAnSSHMachineNowInTheMeshTheyShouldBeKept() async throws {
+        let app = try await app()
+        var machine = Machine(id: UUID(), name: "studio-ssh", sshHost: "studio")
+        machine.enrolledMemberId = Fleet.studio
+        let ssh = MachineState(
+            machine: machine, appState: app, registry: nil, snapshots: MachineCheckoutSnapshotStore(defaults: nil))
+        func project(_ root: String) -> ProjectState {
+            let endpoint = DaemonEndpoint.machine(ssh.id)
+            return ProjectState(
+                projectRoot: root, service: DaemonWorkspaceService(), registry: nil, endpoint: endpoint,
+                host: DaemonProjectHost(client: endpoint.makeClient(), machineId: ssh.id))
+        }
+        let edited = project("/srv/edited"), clean = project("/srv/clean")
+        ssh.replaceProjectsForTesting([edited, clean])
+        ssh.setStateForTesting(.connected(.running))
+        let editor = EditorState()
+        editor.host = edited.host
+        editor.currentFile = EditorTab(
+            id: "/srv/edited/main.rs", name: "main.rs", content: "x", isDirty: true, lastModified: nil,
+            isBinary: false, language: .plaintext)
+        app.machines.append(ssh)
+        app.settleMergedMachines()
+        try await until("SSH to end") { ssh.state == .disconnected }
+        XCTAssertEqual(ssh.projects.map(\.projectRoot), ["/srv/edited"])
+        XCTAssertTrue(edited.isUnavailable)
+        XCTAssertEqual(ssh.unsavedFileNames, ["main.rs"])
+        XCTAssertTrue(app.sidebarMachines.contains { $0 === ssh }, "its row stays while it holds them")
+        editor.currentFile = nil
+        XCTAssertFalse(app.sidebarMachines.contains { $0 === ssh })
+    }
+
     // MARK: Push
 
     private let config = PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "sandbox", keychainGroup: nil)
@@ -455,11 +487,35 @@ final class TabletMeshAppTests: TabletMeshTestCase {
             sent.add(try await DaemonLineReader(stream: server).readLine())
             try await server.send(Data(#"{"type":"ok"}"#.utf8) + [0x0A])
         }
-        await DaemonEndpoint.$transportOverride.withValue({ _ in transport }) { await push.withdraw(ssh) }
+        await DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
+            let gone = await push.withdraw(ssh)
+            XCTAssertTrue(gone)
+        }
         let request = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(sent.all.first)) as? [String: Any])
         XCTAssertEqual(request["type"] as? String, "push_unregister")
         XCTAssertEqual(request["device_id"] as? String, PushSettings.deviceID(defaults), "the ID it registered over SSH")
         XCTAssertFalse(push.covers(machineID: ssh.id))
+    }
+
+    /// A machine that didn't take the withdrawal still pushes, so it is asked again later.
+    func testGivenAFailedWithdrawalTheSSHRegistrationShouldBeKept() async throws {
+        let defaults = try defaults()
+        let ssh = MachineState(machine: Machine(id: UUID(), name: "studio-ssh", sshHost: "studio"), appState: nil, registry: nil)
+        defaults.set([ssh.id.uuidString], forKey: "PP_push_registered_machines")
+        let push = PushRegistrar(defaults: defaults, config: config, replyLimit: 2, previewKey: { _ in "key" })
+        ssh.setStateForTesting(.offline("Connection refused"))
+        let whileOffline = await push.withdraw(ssh)
+        XCTAssertFalse(whileOffline)
+        ssh.setStateForTesting(.connected(.running))
+        let transport = InMemoryTransport { server in
+            _ = try await DaemonLineReader(stream: server).readLine()
+            try await server.send(Data(#"{"type":"error","code":"INTERNAL","message":"no"}"#.utf8) + [0x0A])
+        }
+        await DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
+            let refused = await push.withdraw(ssh)
+            XCTAssertFalse(refused)
+        }
+        XCTAssertTrue(push.registeredMachines.contains(ssh.id))
     }
 
     private nonisolated final class Lines: @unchecked Sendable {

@@ -108,7 +108,7 @@ Alternatives considered:
 
 ### Mesh machines
 
-- REQ-IPAD-043: Given a membership, should show every machine of the mesh in the sidebar, reached over one session, and follow machines that join, leave or are renamed.
+- REQ-IPAD-043: Given a membership, should show every machine of the mesh in the sidebar, reached over one session, and follow machines that join, leave or are renamed. An SSH machine that is in the mesh shows as its mesh machine only; while it still holds unsaved edits its own row stays, disconnected, with the projects they are in.
 - REQ-IPAD-044: Given a machine that can't take the session, should try each other machine at once, then go round again with the usual delays. Given that this iPad was removed or its certificate expired, should say so and try no other.
 - REQ-IPAD-045: Given the app suspended, should end the session, and reopen it in the foreground.
 

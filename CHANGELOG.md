@@ -66,7 +66,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
-- A device can have 128 requests open on a machine at once, up from 32, so an iPad with many terminals and chats open isn't told the machine is busy.
+- An iPhone or iPad can have 128 requests open at once on the machine it's connected to, up from 32. A machine it reaches through that one still allows 32.
 
 ### Fixed
 

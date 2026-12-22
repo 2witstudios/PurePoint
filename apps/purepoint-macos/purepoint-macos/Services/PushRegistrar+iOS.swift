@@ -77,6 +77,10 @@ import UserNotifications
     /// machine is told once it has said this iPad's grants there (`grantsRead`).
     func machineRunning(_ machine: MachineState) {
         told.remove(machine.id)
+        if let appState, appState.mergedSSHMachinesByMember.values.contains(where: { $0 === machine }) {
+            // Reached through the mesh: it only has its SSH registration to forget.
+            return appState.settleMergedMachines()
+        }
         guard !machine.machine.isMesh || machine.allowsPush != nil else { return }
         Task { await sync(machine) }
     }
@@ -94,12 +98,17 @@ import UserNotifications
     }
 
     /// An SSH machine is reached through the mesh from now on: it forgets its SSH registration.
-    func withdraw(_ machine: MachineState) async {
-        guard registeredMachines.contains(machine.id), machine.state.isDaemonRunning else { return }
+    /// False while it still has it: it isn't up, or didn't take the request.
+    func withdraw(_ machine: MachineState) async -> Bool {
+        guard registeredMachines.contains(machine.id) else { return true }
+        guard machine.state.isDaemonRunning else { return false }
         let client = machine.endpoint.makeClient()
         let request = DaemonRequest.pushUnregister(deviceId: PushSettings.deviceID(defaults))
-        _ = try? await ReplyDeadline.within(replyLimit) { try await client.send(request) }
-        setRegistered(machine.id, false)
+        switch try? await ReplyDeadline.within(replyLimit, { try await client.send(request) }) {
+        case .error?, nil: return false
+        default: setRegistered(machine.id, false)
+        }
+        return true
     }
 
     /// Whether a daemon pushes this machine's events, so a local alert would be a duplicate.
@@ -195,6 +204,13 @@ import UserNotifications
         guard await ask(.pushRegister(device: device)) else { return }
         told.insert(id)
         setRegistered(id, true)
+        // The machine dropped this install's SSH registration for it: they share a ticket (V3.1).
+        if let member = machine.machine.meshMemberId, let ssh = appState?.mergedSSHMachinesByMember[member],
+            registeredMachines.contains(ssh.id)
+        {
+            setRegistered(ssh.id, false)
+            appState?.settleMergedMachines()
+        }
     }
 
     /// The relay ticket for this token: the saved one while the token is unchanged.

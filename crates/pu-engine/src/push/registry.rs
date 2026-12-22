@@ -79,6 +79,20 @@ impl Registry {
     /// [`device_push_id`] of its member, once.
     fn rename_phones(&mut self) {
         let mut renamed = false;
+        // One left beside its new name, by an older daemon run in between, goes.
+        let named: Vec<String> = self
+            .devices
+            .iter()
+            .map(|d| d.registration.device_id.clone())
+            .collect();
+        self.devices.retain(|d| {
+            let twice = d.mesh_member.as_ref().is_some_and(|member| {
+                d.registration.device_id == format!("phone-{member}")
+                    && named.contains(&device_push_id(member))
+            });
+            renamed |= twice;
+            !twice
+        });
         for device in &mut self.devices {
             if let Some(member) = &device.mesh_member
                 && device.registration.device_id == format!("phone-{member}")
@@ -365,6 +379,26 @@ pub(crate) mod tests {
         let again = Registry::load(path);
         assert_eq!(ids(&again), expected);
         assert_eq!(again.get("device-d-one").unwrap().registered_at_ms, 7);
+    }
+
+    /// V3.1: an older daemon run in between can leave a phone stored under both
+    /// IDs. The new one wins, so it isn't pushed to twice.
+    #[test]
+    fn given_a_phone_stored_under_both_ids_should_keep_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("push/devices.json");
+        let mut before = Registry::load(path.clone());
+        for (id, at) in [("phone-d-one", 7), ("device-d-one", 9)] {
+            let mut stored = registration(id);
+            stored.ticket = format!("ticket-{id}");
+            before.upsert_as(stored, at, Some("d-one")).unwrap();
+        }
+        assert_eq!(before.devices().len(), 2);
+        for _ in 0..2 {
+            let after = Registry::load(path.clone());
+            assert_eq!(after.devices().len(), 1);
+            assert_eq!(after.get("device-d-one").unwrap().registered_at_ms, 9);
+        }
     }
 
     /// V3.1: one app install is pushed to once. Its registration under another

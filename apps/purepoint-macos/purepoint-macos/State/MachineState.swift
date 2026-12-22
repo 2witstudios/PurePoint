@@ -215,6 +215,7 @@ final class MachineState: Identifiable {
         guard machine.isMesh || machine.usesSSHConnection else { return showNotTrusted() }
         Self.setUserDisconnected(machine.id, false)
         isUserDisconnecting = false
+        isForgotten = false
         #if os(iOS)
         if machine.isMesh { appState?.deviceMesh.retry() }
         #endif

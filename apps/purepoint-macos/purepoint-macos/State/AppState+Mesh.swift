@@ -18,7 +18,14 @@ extension AppState {
         let members = Set(machines.compactMap(\.machine.meshMemberId))
         guard !members.isEmpty else { return machines }
         let merged = MeshMachines.mergedSSHMachines(sshMachineIds: enrolledMembers, meshMemberIds: members)
-        return merged.isEmpty ? machines : machines.filter { !merged.contains($0.machine.id) }
+        guard !merged.isEmpty else { return machines }
+        return machines.filter { state in
+            #if os(iOS)
+            // Its row stays while it holds unsaved edits, so they can still be reached.
+            if merged.contains(state.id), !state.unsavedFileNames.isEmpty { return true }
+            #endif
+            return !merged.contains(state.id)
+        }
     }
 
     /// The SSH machine merged into each mesh computer, by member ID (R14).
@@ -81,17 +88,20 @@ extension AppState {
     }
 
     /// An SSH machine that is also a mesh machine is reached through the mesh alone (R14): it stops
-    /// pushing over SSH and disconnects, so no project shows and no push arrives twice. It connects
-    /// again when its machine leaves the mesh.
+    /// pushing over SSH and disconnects, so no project shows and no push arrives twice. A project
+    /// with unsaved edits stays, unavailable. Until the machine has taken the withdrawal it stays
+    /// connected, and this runs again when it comes up. It connects again when its machine leaves
+    /// the mesh.
     func settleMergedMachines() {
         let merged = Set(mergedSSHMachinesByMember.values.map(\.id))
         for state in machines where !state.machine.isMesh {
             if merged.contains(state.id) {
                 guard state.state != .disconnected else { continue }
                 Task {
-                    await PushRegistrar.shared.withdraw(state)
-                    guard self.mergedSSHMachinesByMember.values.contains(where: { $0 === state }) else { return }
-                    state.disconnect(forgetting: true)
+                    guard await PushRegistrar.shared.withdraw(state),
+                        self.mergedSSHMachinesByMember.values.contains(where: { $0 === state })
+                    else { return }
+                    state.disconnect(keepUnsaved: true, forgetting: true)
                 }
             } else if state.state == .disconnected, !MachineState.isUserDisconnected(state.id) {
                 state.connect()
