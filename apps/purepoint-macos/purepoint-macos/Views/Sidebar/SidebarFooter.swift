@@ -4,9 +4,6 @@ struct SidebarFooter: View {
     @Environment(SettingsState.self) private var settingsState
     @Environment(AppState.self) private var appState
     let selection: SidebarSelection?
-    #if os(iOS)
-    @State private var showAddDevice = false
-    #endif
 
     var width: CGFloat = SidebarWidth.ideal
     private var iconOnly: Bool { width < 104 }
@@ -59,22 +56,10 @@ struct SidebarFooter: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sidebar-footer")
-        #if os(iOS)
-        .sheet(isPresented: $showAddDevice) { AddDeviceSheet() }
-        #if DEBUG
-        // `-PUDebugOpen add-machine`, as this footer's button does.
-        .onChange(of: DebugAddMachinePresenter.shared.show, initial: true) { _, show in
-            if show {
-                DebugAddMachinePresenter.shared.show = false
-                showAddDevice = true
-            }
-        }
-        #endif
-        #endif
     }
 
     private var settingsButton: some View {
-        Button { appState.showSettings = true } label: {
+        Button { appState.openSettings() } label: {
             Image(systemName: "gearshape")
                 .frame(maxWidth: iconOnly ? .infinity : nil)
         }
@@ -85,13 +70,13 @@ struct SidebarFooter: View {
 
     #if os(iOS)
     private var machineButton: some View {
-        Button { showAddDevice = true } label: {
+        Button { appState.openSettings(.devices) } label: {
             Image(systemName: "laptopcomputer.and.iphone")
                 .frame(maxWidth: iconOnly ? .infinity : nil)
         }
         .buttonStyle(SidebarButtonStyle(navigation: false))
-        .help("Add device…")
-        .accessibilityLabel("Add device")
+        .help("Machines & devices")
+        .accessibilityLabel("Machines & devices")
     }
     #endif
 

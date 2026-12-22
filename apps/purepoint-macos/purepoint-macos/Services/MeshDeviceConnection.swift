@@ -286,7 +286,7 @@ nonisolated struct MeshSessionEnd: Equatable, Sendable {
 
     static let closed = MeshSessionEnd(message: "That machine closed the session.", retries: true)
 
-    private static let rejoin = "To add it again, choose Leave mesh on this device. Then, on one of your machines, open Settings › Devices, choose Add a phone or tablet and scan its code."
+    private static let rejoin = "To add it again, choose Leave mesh on this device. Then, on one of your machines, open Settings › Machines & devices, choose Add a phone or tablet and scan its code."
     static let removed = MeshSessionEnd(message: "This device was removed from the mesh. \(rejoin)", retries: false)
     static let expired = MeshSessionEnd(message: "This device's mesh certificate has expired. \(rejoin)", retries: false)
     /// Every machine of the mesh would say the same.

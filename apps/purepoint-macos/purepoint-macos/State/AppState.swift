@@ -100,9 +100,16 @@ final class AppState {
     @ObservationIgnored var mirrorPublishForTesting: (@MainActor (DaemonRequest) async -> Void)?
     @ObservationIgnored var projectLocationsForTesting: (@MainActor (String) async -> ProjectLocationsReport?)?
     @ObservationIgnored var meshAdminRefreshesForTesting = 0
-    var showSettings = false
-    /// The section Settings shows next; set by `openSettings(_:)`, cleared once shown.
-    var requestedSettingsSection: SettingsSection?
+    /// Stands in for reading the roster again after an admin change, in tests: it may change
+    /// `meshRoster`, and answers whether the daemon did.
+    @ObservationIgnored var meshAdminRefreshForTesting: (@MainActor () -> Bool)?
+    /// Whether Settings is open, in the workspace's place.
+    private(set) var showSettings = false
+    /// A new mesh's recovery key until the person says they saved it. The daemon gives it once, so it is
+    /// kept here, never on disk, and Settings stays open while it is set.
+    var unsavedRecoveryKey: String?
+    /// The section Settings shows; it opens where it was left.
+    var settingsSection = SettingsSection.general
     /// Agent ID a spawn just returned. Resolved to its workspace once the manifest lands.
     private(set) var pendingSelectAgentId: String?
     /// The machine that agent is on, when it's known; nil finds it on any.
@@ -1168,8 +1175,17 @@ final class AppState {
 
     /// Show Settings at `section` (the key bindings open Agents this way).
     func openSettings(_ section: SettingsSection) {
-        requestedSettingsSection = section
+        settingsSection = section
         showSettings = true
+    }
+
+    /// Show Settings where it was left.
+    func openSettings() { showSettings = true }
+
+    /// Go back to the workspace, unless a recovery key still has to be saved.
+    func closeSettings() {
+        guard unsavedRecoveryKey == nil else { return }
+        showSettings = false
     }
 
     // MARK: - Active Project Routing

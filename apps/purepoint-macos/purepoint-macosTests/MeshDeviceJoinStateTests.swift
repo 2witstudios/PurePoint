@@ -63,6 +63,18 @@ struct MeshDeviceJoinStateTests {
         #expect(app.meshDeviceSessions.isEmpty)
     }
 
+    @Test func givenThisMachinesJoinWaitingShouldKeepItWhenTheStreamDropsUntilTheNextSnapshot() {
+        let app = app()
+        let joining = MeshDeviceJoin.Joining(
+            memberId: "m-me", fingerprint: "f", via: "studio", state: .waiting, expiresAt: 1_900_086_400)
+        app.applyMeshFrame(.joining(joining))
+        app.applyMeshFrame(nil)
+        #expect(!app.meshStreamLive)
+        #expect(app.meshJoining == joining, "a dropped connection must not show the first-run page")
+        app.applyMeshFrame(.joining(nil))
+        #expect(app.meshJoining == nil)
+    }
+
     @Test func givenAnInviteShouldShowItAndGivenARefusalSayWhy() async {
         let app = app()
         var sent: [DaemonRequest] = []
@@ -70,12 +82,12 @@ struct MeshDeviceJoinStateTests {
             sent.append(request)
             return Data(#"{"type":"mesh_invite_result","payload":"QR","expires_at":1900000300}"#.utf8)
         }
-        #expect(await app.meshDeviceInvite() == .invite(.init(payload: "QR", expiresAt: 1_900_000_300)))
+        #expect(await app.meshInvite(for: .device) == .invite(.init(payload: "QR", expiresAt: 1_900_000_300)))
         if case .meshInvite(for: .device)? = sent.first {} else { Issue.record("sent \(sent)") }
         app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"NOT_IN_MESH","message":"not in a mesh"}"#.utf8) }
-        if case .failure = await app.meshDeviceInvite() {} else { Issue.record("expected a failure") }
+        if case .failure = await app.meshInvite(for: .device) {} else { Issue.record("expected a failure") }
         app.meshAdminSendForTesting = { _ in nil }
-        #expect(await app.meshDeviceInvite() == .failure("This machine's PurePoint daemon didn't answer."))
+        #expect(await app.meshInvite(for: .device) == .failure("This machine's PurePoint daemon didn't answer."))
     }
 
     @Test func givenNewCodeBeforeTheLastAnswerLandsShouldShowOnlyTheLatestInvite() async {
@@ -145,18 +157,6 @@ struct MeshDeviceJoinStateTests {
 
         app.meshAdminSendForTesting = { _ in nil }
         #expect(await app.meshRefuseDevice("d-abcdefgh23456712") == "This machine's PurePoint daemon didn't answer.")
-    }
-
-    @Test func givenAPendingDeviceShouldOfferEveryComputerThenEachComputerStillInTheMesh() {
-        let members: [MeshDeviceCatalog.RosterMember] = [
-            .init(id: "m-me", kind: "computer", name: "desk", admin: true),
-            .init(id: "m-studio", kind: "computer", name: "studio", admin: false),
-            .init(id: "m-old", kind: "computer", name: "old", admin: false),
-            .init(id: "d-phone0000000000", kind: "device", name: "phone", admin: false),
-        ]
-        let admin = MeshAdminActions(roster: MeshRoster(thisMember: "m-me", members: members, revoked: ["m-old"]))
-        #expect(admin.targets(excluding: "d-abcdefgh23456712").map(\.id) == ["*computers", "m-me", "m-studio"])
-        #expect(admin.names["m-studio"] == "studio")
     }
 }
 #endif

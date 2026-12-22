@@ -327,6 +327,67 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
         XCTAssertEqual(studio.last, .disconnected)
     }
 
+    func testGivenAMachineThatRefusesSettingsShouldSayWhyInAMacsWords() {
+        let studio = machine(Fleet.studio)
+        func offline(_ code: String, whose: String? = nil) -> MachineConnectionState {
+            var track = MeshProbe.Track()
+            let verdict = MeshProbe.advance(
+                &track, .refused(code: code, detail: whose.map { .init(whose: $0) }), computerName: studio.name)
+            return .offline(verdict.message ?? "", title: verdict.title, code: verdict.code)
+        }
+        let labels = [
+            "PEER_UNREACHABLE": "Can't reach", "not_granted": "Not allowed", "REVOKED": "Removed",
+            "PEER_IDENTITY": "Wrong identity", "PEER_VERSION": "Needs an update", "CERT_EXPIRED": "Certificate expired",
+            "NOT_IN_ROSTER": "Getting ready", "PEER_BUSY": "Problem",
+        ]
+        for (code, label) in labels {
+            XCTAssertEqual(MachinesPage.status(studio, offline(code)).label, label, code)
+            XCTAssertNotNil(MachinesPage.help(studio, offline(code)), code)
+        }
+        XCTAssertEqual(MachinesPage.help(studio, offline("PEER_VERSION"))?.steps, [MachinesPage.Words.needsUpdate])
+        // The refusal says whose certificate it is; its code alone doesn't.
+        XCTAssertEqual(
+            MachinesPage.help(studio, offline("CERT_EXPIRED", whose: "self"))?.text,
+            "This machine's mesh certificate has expired.")
+    }
+
+    func testGivenVersionsThatDontWorkTogetherSettingsShouldSayWhichSideToUpdate() {
+        let studio = machine(Fleet.studio)
+        let older = MachineConnectionState.connected(.incompatible(16))
+        XCTAssertEqual(MachinesPage.status(studio, older).label, "Needs an update")
+        XCTAssertEqual(MachinesPage.help(studio, older)?.title, "\(studio.name) runs an older PurePoint.")
+        XCTAssertEqual(MachinesPage.help(studio, older)?.steps, [MachinesPage.Words.needsUpdate])
+        let newer = MachineConnectionState.connected(.incompatible(DaemonProtocol.version + 1))
+        XCTAssertEqual(MachinesPage.status(studio, newer).label, "Update this iPad")
+        XCTAssertEqual(MachinesPage.help(studio, newer)?.steps, ["Update PurePoint on this iPad."])
+    }
+
+    func testGivenACodeTheAppDoesntKnowSettingsShouldNotCallTheMachineAsleep() {
+        let studio = machine(Fleet.studio)
+        for (code, label) in ["PARSE_ERROR": "Needs an update", "SOMETHING_NEW": "Problem"] {
+            var track = MeshProbe.Track(), last: MeshProbe.Verdict?
+            for _ in 0..<MeshProbe.strikesBeforeOffline {
+                last = MeshProbe.advance(&track, .refused(code: code, detail: nil), computerName: studio.name)
+            }
+            XCTAssertEqual(last?.kind, .offline, code)
+            let state = MachineConnectionState.offline(last?.message ?? "", title: last?.title, code: last?.code)
+            XCTAssertEqual(MachinesPage.status(studio, state).label, label, code)
+            XCTAssertEqual(MachinesPage.help(studio, state)?.text.contains("did not answer"), false, code)
+        }
+    }
+
+    func testGivenNoAnswerSettingsShouldTellTheMachineFromTheIPadsOwnConnection() {
+        let studio = machine(Fleet.studio)
+        let silent = MachineConnectionState.offline("\(studio.name) did not answer through the mesh.")
+        XCTAssertEqual(MachinesPage.status(studio, silent).label, "Can't reach")
+        XCTAssertEqual(MachinesPage.help(studio, silent)?.steps.count, 2)
+        let noSession = MachineConnectionState.offline("No route", title: MeshMachineConnection.noSession)
+        XCTAssertEqual(MachinesPage.status(studio, noSession).label, MeshMachineConnection.noSession)
+        XCTAssertEqual(
+            MachinesPage.help(studio, noSession), .init(title: MeshMachineConnection.noSession + ".", text: "No route"))
+        XCTAssertNil(MachinesPage.help(studio, .connected(.running)))
+    }
+
     func testGivenNoSessionAMeshMachineShouldCountAsNotRunning() async throws {
         let id = machine(Fleet.laptop).id
         do {

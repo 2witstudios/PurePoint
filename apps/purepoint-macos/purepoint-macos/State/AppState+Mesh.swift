@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// The mesh's computers as machines (C41) and Settings › Devices over SubscribeMesh (C44), followed
+/// The mesh's computers as machines (C41) and Settings › Machines & devices over SubscribeMesh (C44), followed
 /// for the app's lifetime. The Mac reads the roster from its daemon; the iPad has it in its own
 /// membership and reaches the machines over its mesh session (`TabletMesh`).
 extension AppState {
@@ -59,38 +59,93 @@ extension AppState {
     /// Ask the local daemon for the roster. No answer keeps the last one (a daemon restarting
     /// must not drop every mesh computer); an answer outside a mesh clears it (`NOT_IN_MESH`:
     /// every machine goes).
-    func refreshMeshRoster() async {
+    @discardableResult
+    func refreshMeshRoster() async -> Bool {
         #if os(macOS)
         guard let line = try? await DaemonEndpoint.local.makeClient().sendRaw(.meshStatus),
             let roster = MeshRoster.decode(line)
-        else { return }
+        else { return false }
         // The first answer prunes what the roster no longer lists, even outside a mesh.
         let first = !meshRosterLoaded
         meshRosterLoaded = true
-        guard first || roster != meshRoster else { return }
+        guard first || roster != meshRoster else { return true }
         let old = meshRoster
         meshRoster = roster
         reloadMachines()
         if roster.isPolicyApply(after: old) {
             for state in machines { state.meshPolicyApplied() }
         }
+        return true
+        #else
+        return false
         #endif
     }
 
     // MARK: - Admin actions (C44, C42, C20)
 
-    /// On an admin: grant `preset` to `member` on `target` (a computer's member ID or
-    /// `*computers`), as `pu mesh grant --preset` does. Nil when it was granted, else why not.
-    func meshGrant(_ preset: MeshGrants.Preset, member: String, target: String) async -> String? {
+    /// On an admin: leave `member` with exactly `ops` on `targets` (machine IDs, or
+    /// `MachinesPage.everyMachine`), signing the new grants before the old ones go. Nil when the
+    /// roster says so, else why not and which access is in force.
+    ///
+    /// The old grants are read again before each removal: the first signature on a mesh made with
+    /// v0.17 rewrites its preset grants, and the daemon removes only a grant exactly equal to the
+    /// one it is sent.
+    func meshSetAccess(_ member: String, ops: [String], targets: [String]) async -> String? {
         #if os(macOS)
-        for grant in MeshGrants.grants(preset, from: member, to: target, projects: nil) {
-            if let failure = await meshAdminRequest(.meshGrant(grant)) { return failure }
+        func pending() -> (missing: [MeshGrants.Grant], stale: [MeshGrants.Ungrant]) {
+            var missing: [MeshGrants.Grant] = []
+            var stale: [MeshGrants.Ungrant] = []
+            for change in MachinesPage.changes(meshRoster.grants, member: member, ops: ops, targets: targets) {
+                switch change {
+                case .add(let grant): missing.append(grant)
+                case .remove(let ungrant): stale.append(ungrant)
+                }
+            }
+            return (missing, stale)
         }
-        await meshAdminDone()
-        return nil
-        #else
-        return nil
+        func kept(why: String, certain: Bool = true) -> String {
+            let names = Dictionary(meshRoster.members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            let access = MachinesPage.access(meshRoster.grants, member: member, now: Date())
+            return MachinesPage.accessKept(
+                access, name: names[member] ?? member, names: names, why: why, certain: certain)
+        }
+
+        var (missing, stale) = pending()
+        if !missing.isEmpty {
+            for grant in missing {
+                if let failure = await meshAdminRequest(.meshGrant(grant)) {
+                    // With several machines, some may have their new access already.
+                    return kept(why: failure, certain: await meshAdminDone())
+                }
+            }
+            guard await meshAdminDone() else { return kept(why: Self.meshDaemonSilent) }
+            (missing, stale) = pending()
+        }
+        while missing.isEmpty, !stale.isEmpty {
+            // Every grant, not `stale`, which lists two equal ones once: removing one is progress.
+            let held = meshRoster.grants.filter { $0.from == member }
+            var refusal: String?
+            for ungrant in stale {
+                let reply = await meshAdminReply(.meshUngrant(ungrant))
+                // Gone, or rewritten since the roster was read: reading it again says which.
+                if case .error(MeshGrants.grantNotFound, _, _) = reply { continue }
+                refusal = Self.meshAdminFailure(reply)
+                if refusal != nil { break }
+            }
+            guard await meshAdminDone() else {
+                return kept(why: refusal ?? Self.meshDaemonSilent, certain: false)
+            }
+            (missing, stale) = pending()
+            if stale.isEmpty { break }
+            if let refusal { return kept(why: refusal) }
+            if meshRoster.grants.filter({ $0.from == member }) == held { return kept(why: MachinesPage.Words.accessNotRemoved) }
+        }
+        // Another admin's change took the new access away meanwhile: the old one stays.
+        if !missing.isEmpty {
+            return kept(why: MachinesPage.Words.accessChanged)
+        }
         #endif
+        return nil
     }
 
     /// The grant a toast showing `message` offers: on an admin, for a recorded `not_granted`
@@ -136,23 +191,6 @@ extension AppState {
         return nil
     }
 
-    /// On an admin: remove exactly one of `memberName`'s grants (rulings 16 and 19). Nil when the
-    /// policy was re-signed, else why not. A grant that had already changed (`MESH_GRANT_NOT_FOUND`)
-    /// re-reads the grants and says so in the mesh-errors table's words (a Devices-only row).
-    func meshUngrant(_ ungrant: MeshGrants.Ungrant, memberName: String) async -> String? {
-        #if os(macOS)
-        let reply = await meshAdminReply(.meshUngrant(ungrant))
-        if case .error(let code, let message, _) = reply, code == MeshGrants.grantNotFound {
-            await meshAdminDone()
-            let shown = MeshErrors.present(code: code, computerName: memberName, detail: nil)
-            return shown.map { $0.title + ". " + $0.message } ?? message
-        }
-        if let failure = Self.meshAdminFailure(reply) { return failure }
-        await meshAdminDone()
-        #endif
-        return nil
-    }
-
     /// On an admin: revoke `member` (C20). An admin member needs the paper `recoveryKey`: without
     /// one the daemon answers RECOVERY_KEY_NEEDED, and the caller asks for it.
     func meshRemoveMember(_ member: String, recoveryKey: String? = nil) async -> MeshRemoveOutcome {
@@ -167,7 +205,7 @@ extension AppState {
         return .removed
     }
 
-    /// Remove from Mesh…'s outcome: an admin member asks for the paper key first (MESH-ISSUE.23).
+    /// Remove from Mesh…'s outcome: an admin member asks for the recovery key first (MESH-ISSUE.23).
     enum MeshRemoveOutcome: Equatable {
         case removed
         case needsRecoveryKey
@@ -184,13 +222,15 @@ extension AppState {
     }
 
     #if os(macOS)
-    /// After an admin change: read the roster again (with the test seam, count it instead).
-    private func meshAdminDone() async {
+    /// After an admin change: read the roster again (with the test seam, count it and ask the
+    /// test instead). False when the daemon didn't answer.
+    @discardableResult
+    private func meshAdminDone() async -> Bool {
         guard meshAdminSendForTesting == nil else {
             meshAdminRefreshesForTesting += 1
-            return
+            return meshAdminRefreshForTesting?() ?? true
         }
-        await refreshMeshRoster()
+        return await refreshMeshRoster()
     }
 
     #endif
@@ -217,7 +257,7 @@ extension AppState {
         Self.meshAdminFailure(await meshAdminReply(request))
     }
 
-    nonisolated static let meshDaemonSilent = "This machine's PurePoint daemon didn't answer."
+    nonisolated static let meshDaemonSilent = MachinesPage.Words.daemonSilent
 
     // MARK: - Phones and tablets (C46)
 
@@ -249,10 +289,10 @@ extension AppState {
         }
     }
 
-    /// A new phone or tablet invite (C46), replacing the last one.
-    func meshDeviceInvite() async -> MeshInviteOutcome {
+    /// A new invite for a machine, or for a phone or tablet (C46, V8), replacing the last of its kind.
+    func meshInvite(for kind: DaemonRequest.MeshInviteKind) async -> MeshInviteOutcome {
         #if os(macOS)
-        guard let line = await meshAdminLine(.meshInvite(for: .device)) else { return .failure(Self.meshDaemonSilent) }
+        guard let line = await meshAdminLine(.meshInvite(for: kind)) else { return .failure(Self.meshDaemonSilent) }
         if let invite = MeshDeviceJoin.Invite.decode(line) { return .invite(invite) }
         return .failure(Self.meshAdminFailure(DaemonClient.parse(line)) ?? Self.meshDaemonSilent)
         #else
@@ -281,6 +321,68 @@ extension AppState {
         return nil
         #endif
     }
+
+    #if os(macOS)
+    // MARK: - This Mac's own membership (V5, V8)
+
+    /// Make a mesh with this Mac as its admin. Nil when made, with its recovery key in
+    /// `unsavedRecoveryKey` and Settings open to show it; else why not.
+    func meshCreate() async -> String? {
+        struct Reply: Decodable { let recovery_key: String? }
+        guard let line = await meshAdminLine(.meshCreate()) else { return Self.meshDaemonSilent }
+        if let failure = Self.meshAdminFailure(DaemonClient.parse(line)) { return failure }
+        guard let key = (try? JSONDecoder().decode(Reply.self, from: line))?.recovery_key else {
+            return Self.meshDaemonSilent
+        }
+        unsavedRecoveryKey = key
+        // The person may have left the page while the mesh was being made.
+        openSettings(.devices)
+        await meshAdminDone()
+        return nil
+    }
+
+    /// Ask to join the mesh `code` is for; it then waits for an admin (`meshJoining`, from the
+    /// stream). Nil when it was asked, else why not.
+    func meshJoin(code: String) async -> String? {
+        await meshAdminRequest(.meshJoin(code: code))
+    }
+
+    /// Leave the mesh, once the person confirmed it. It always gives up the root: a Mac that is no
+    /// longer an admin may still hold it, and the daemon then refuses to leave without this. It
+    /// changes nothing for one that holds none.
+    func meshLeave() async -> String? {
+        await meshChange(.meshLeave(forgetRoot: true))
+    }
+
+    /// Stop a join that waits, or clear one that has ended. Such a machine holds no root.
+    func meshStopJoining() async -> String? {
+        await meshChange(.meshLeave(forgetRoot: false))
+    }
+
+    /// Make this Mac an admin with the recovery key.
+    func meshBecomeAdmin(recoveryKey: String) async -> String? {
+        await meshChange(.meshRecover(recoveryKey: recoveryKey))
+    }
+
+    /// On an admin: make this Mac the hub, or have none.
+    func meshSetHub(_ on: Bool) async -> String? {
+        await meshChange(.meshHubSet(member: on ? meshRoster.thisMember : nil))
+    }
+
+    /// On an admin: settle a policy conflict by signing the policy in force here again. Renaming
+    /// this Mac to the name it has changes nothing else.
+    func meshSignAgain() async -> String? {
+        guard let me = meshRoster.thisMember else { return nil }
+        return await meshRename(member: me, name: meshRoster.name(of: me))
+    }
+
+    private func meshChange(_ request: DaemonRequest) async -> String? {
+        let failure = await meshAdminRequest(request)
+        // Also after a refusal: a new hub can be signed here and still not reach the old one.
+        await meshAdminDone()
+        return failure
+    }
+    #endif
 
     /// Why an admin request failed, in the errors table's words where it has them (the decode
     /// already says it as the C43 line); nil for any reply but an error.
@@ -324,15 +426,15 @@ extension AppState {
             machines: machines.map { (id: $0.id, memberId: $0.machine.meshMemberId) })
     }
 
-    // MARK: - Settings › Devices (C44)
+    // MARK: - Settings › Machines & devices (C44)
 
-    /// One SubscribeMesh frame; nil when the stream ended, which clears what it showed.
+    /// One SubscribeMesh frame; nil when the stream ended, which clears what it showed. This
+    /// machine's own join stays: it still waits for an admin, and the next snapshot replaces it.
     func applyMeshFrame(_ frame: MeshDeviceCatalog.StreamMessage?) {
         guard let frame else {
             meshStreamLive = false
             meshEntries = [:]
             meshPendingDevices = []
-            meshJoining = nil
             meshDeviceSessions = []
             return
         }
@@ -359,10 +461,10 @@ extension AppState {
         }
     }
 
-    /// Settings › Devices' mesh rows: the roster and the stream's entries.
+    /// Settings › Machines & devices' mesh rows: the roster and the stream's entries.
     var meshCatalog: MeshDeviceCatalog.Catalog {
         MeshDeviceCatalog.build(
-            thisMember: meshRoster.thisMember, thisName: localMachineName, roster: meshRoster.members,
+            thisMember: meshRoster.thisMember, thisName: localMachineName, roster: meshRoster.current,
             entries: meshEntries)
     }
 }

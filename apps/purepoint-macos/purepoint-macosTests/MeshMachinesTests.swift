@@ -205,13 +205,11 @@ struct MeshMachinesTests {
     // MARK: - Devices wording
 
     private func row(
-        state: MeshDeviceCatalog.State?, error: MeshDeviceCatalog.EntryError? = nil, route: MeshDeviceCatalog.Route? = nil,
-        lastSeen: Int64? = nil, tried: [MeshDeviceCatalog.TriedRoute] = []
+        state: MeshDeviceCatalog.State?, error: MeshDeviceCatalog.EntryError? = nil
     ) -> MeshDeviceCatalog.ComputerRow {
         MeshDeviceCatalog.ComputerRow(
             id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil, state: state,
-            route: route, address: route == .direct ? "10.0.0.2:7443" : nil, rttMs: route == nil ? nil : 4,
-            lastSeen: lastSeen, daemonVersion: "0.9.0", policyVersion: 3, tried: tried, error: error)
+            error: error)
     }
 
     @Test func givenAMeshRowShouldSayItsStateInTheTablesWords() {
@@ -241,20 +239,6 @@ struct MeshMachinesTests {
         #expect(decoded == .error(code: "not_granted", message: "no", detail: MeshErrors.Detail(grantable: false)))
     }
 
-    @Test func givenAMeshRowShouldSayHowItIsReachedAndWhatItTried() {
-        let now = Date(timeIntervalSince1970: 10_000)
-        #expect(
-            MeshDeviceText.details(row(state: .ok, route: .direct), now: now)
-                == ["Direct · 10.0.0.2:7443", "4 ms", "PurePoint 0.9.0", "Policy 3"])
-        #expect(
-            MeshDeviceText.details(row(state: .unreachable, lastSeen: 10_000 - 120), now: now)
-                == ["PurePoint 0.9.0", "Policy 3", "Last seen 2 min ago"])
-        #expect(
-            MeshDeviceText.tried(row(state: .unreachable, tried: [.init(candidate: "10.0.0.2:7443", skipped: "timeout")]))
-                == "Tried 10.0.0.2:7443 (timed out)")
-        #expect(MeshDeviceText.label(name: "studio", memberId: "m-b") == "studio:m-b")
-    }
-
     @Test func givenASkipReasonANewerDaemonAddsShouldKeepTheRouteAndSayItGenerically() throws {
         // #564 adds `version`, `unreachable` and `route`; a reason after those must decode too.
         let frame = #"{"type":"snapshot","members":[{"member_id":"m-b","state":"unreachable","since":1,"tried":[{"candidate":"10.0.0.2:7443","skipped":"version","route":"direct"},{"candidate":"203.0.113.5:7743","skipped":"unreachable","route":"hub"},{"candidate":"10.0.0.3:7443","skipped":"sideways","route":"relay"}]}],"pending":[],"device_sessions":[],"project_settings":{"version":0}}"#
@@ -271,8 +255,8 @@ struct MeshMachinesTests {
             .init(candidate: "203.0.113.5:7743", skipped: "unreachable", route: .hub),
             .init(candidate: "10.0.0.3:7443", skipped: "sideways", route: nil),
         ])
-        #expect(MeshDeviceText.tried(studio)
-            == "Tried 10.0.0.2:7443 (no common protocol), 203.0.113.5:7743 through the hub (unreachable), 10.0.0.3:7443 (skipped)")
+        #expect(MachinesPage.dialled(studio).map(\.result)
+            == ["no common protocol", "through the hub · unreachable", "skipped"])
     }
 
     @Test func givenARefusalDecodedShouldFindItInAMessageShowingItsLineAndNoOther() {

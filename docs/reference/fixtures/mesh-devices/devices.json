@@ -1,5 +1,5 @@
 {
-  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name (C47: no LANP phones). Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
+  "about": "Settings › Machines & devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name (C47: no LANP phones). Each case's `expect.text` is the words Settings › Machines & devices shows for each computer row: `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words) and `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error).",
   "cases": [
     {
       "name": "outside a mesh: this machine alone",
@@ -35,9 +35,7 @@
           {
             "id": "this-computer",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           }
         ]
       }
@@ -165,23 +163,17 @@
           {
             "id": "m-this",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-attic",
             "state": "Checking…",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-studio",
             "state": "Checking…",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           }
         ]
       }
@@ -390,28 +382,17 @@
           {
             "id": "m-this",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-attic",
             "state": "Can't reach Attic",
-            "problem": "No route to Attic answered.",
-            "details": [],
-            "tried": null
+            "problem": "No route to Attic answered."
           },
           {
             "id": "m-studio",
             "state": "Connected",
-            "problem": null,
-            "details": [
-              "Through the hub",
-              "38 ms",
-              "PurePoint 0.15.1",
-              "Policy 7"
-            ],
-            "tried": "Tried 10.0.0.4:7743 (timed out), studio.local:7743 (not allowed by a rule), 203.0.113.9:7743 (skipped)"
+            "problem": null
           }
         ]
       }
@@ -568,23 +549,17 @@
           {
             "id": "m-this",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-attic",
             "state": "Checking…",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-studio",
             "state": "Removed from the mesh",
-            "problem": "studio no longer accepts this machine.",
-            "details": [],
-            "tried": null
+            "problem": "studio no longer accepts this machine."
           }
         ]
       }
@@ -750,25 +725,17 @@
           {
             "id": "m-this",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-attic",
             "state": "Connected",
-            "problem": null,
-            "details": [
-              "9 ms"
-            ],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-studio",
             "state": "Checking…",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           }
         ]
       }
@@ -1050,58 +1017,42 @@
           {
             "id": "m-this",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-expired",
             "state": "Certificate expired",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-identity",
             "state": "identity answered with the wrong identity",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-not_granted",
             "state": "Not allowed on not_granted",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-not_listed",
             "state": "not_listed doesn't know this machine yet",
-            "problem": "It will once it gets the mesh policy that added this machine.",
-            "details": [],
-            "tried": null
+            "problem": "It will once it gets the mesh policy that added this machine."
           },
           {
             "id": "m-revoked",
             "state": "Removed from the mesh",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-timeout",
             "state": "Timed out",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-version",
             "state": "version runs an older PurePoint",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           }
         ]
       }
@@ -1147,9 +1098,7 @@
           {
             "id": "this-computer",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           }
         ]
       }
@@ -1272,25 +1221,17 @@
           {
             "id": "m-this",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-attic",
             "state": "Checking…",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-studio",
             "state": "Connected",
-            "problem": null,
-            "details": [
-              "Through the hub"
-            ],
-            "tried": null
+            "problem": null
           }
         ]
       }
@@ -1493,37 +1434,27 @@
           {
             "id": "m-this",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-bare",
             "state": "Error",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-busy",
             "state": "busy is busy",
-            "problem": "busy is at its limit. Trying again shortly.",
-            "details": [],
-            "tried": null
+            "problem": "busy is at its limit. Trying again shortly."
           },
           {
             "id": "m-hubless",
             "state": "Can't reach the hub",
-            "problem": "This machine's hub link is down. Direct routes still work.",
-            "details": [],
-            "tried": null
+            "problem": "This machine's hub link is down. Direct routes still work."
           },
           {
             "id": "m-odd",
             "state": "Error",
-            "problem": "boom (INTERNAL)",
-            "details": [],
-            "tried": null
+            "problem": "boom (INTERNAL)"
           }
         ]
       }
@@ -1701,36 +1632,20 @@
           {
             "id": "m-this",
             "state": "This machine",
-            "problem": null,
-            "details": [],
-            "tried": null
+            "problem": null
           },
           {
             "id": "m-attic",
             "state": "Can't reach Attic",
-            "problem": "No route to Attic answered.",
-            "details": [
-              "PurePoint 0.15.1",
-              "Policy 6",
-              "Last seen 2 h ago"
-            ],
-            "tried": "Tried 10.0.0.9:7743 (timed out), attic.local:7743 (wrong identity), 10.0.0.9:7744 (no common protocol), 203.0.113.5:7743 through the hub (unreachable)"
+            "problem": "No route to Attic answered."
           },
           {
             "id": "m-studio",
             "state": "Connected",
-            "problem": null,
-            "details": [
-              "Direct · 10.0.0.4:7743",
-              "4 ms",
-              "PurePoint 0.16.0",
-              "Policy 7"
-            ],
-            "tried": null
+            "problem": null
           }
         ]
       }
     }
-  ],
-  "textNow": 1800000000
+  ]
 }

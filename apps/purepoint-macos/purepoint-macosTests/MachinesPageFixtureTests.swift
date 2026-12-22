@@ -1,0 +1,299 @@
+import Foundation
+import Testing
+
+@testable import PurePoint
+
+// What Settings › Machines & devices says (V5), against the table Windows reads too
+// (docs/reference/fixtures/machines-page/page.json).
+struct MachinesPageFixtureTests {
+    private struct Fixture: Decodable {
+        struct Machine: Decodable {
+            struct Row: Decodable {
+                let state: String?
+                let route: String?
+                let rttMs: Int?
+                let lastSeen: Int64?
+            }
+            struct Expect: Decodable { let line: String; let tone: String }
+            let name: String
+            let row: Row
+            let disconnected: Bool
+            let expect: Expect
+        }
+        struct Grant: Decodable {
+            let from: String
+            let to: String
+            let preset: String?
+            let ops: [String]?
+            let projects: [String]?
+            let expires_at: Int64?
+
+            var grant: MeshGrants.Grant {
+                MeshGrants.Grant(
+                    from: from, to: to, ops: preset.flatMap(MeshGrants.Preset.init)?.ops ?? ops ?? [],
+                    projects: projects, expiresAt: expires_at)
+            }
+        }
+        struct Device: Decodable {
+            struct Expect: Decodable { let level: String; let targets: [String]; let line: String }
+            let name: String
+            let grants: [Grant]
+            let active: Bool
+            let expect: Expect
+        }
+        struct Capability: Decodable { let text: String; let allowed: Bool }
+        struct Change: Decodable {
+            struct Expect: Decodable { let add: [String]; let remove: [Int] }
+            let name: String
+            let grants: [Grant]
+            let preset: String?
+            let targets: [String]
+            let expect: Expect
+        }
+        struct Version: Decodable { let version: String?; let mine: String; let older: Bool }
+        struct Network: Decodable { let address: String; let network: String }
+        struct JoinCode: Decodable { let pasted: String; let code: String }
+
+        let now: TimeInterval
+        let machines: [Machine]
+        let devices: [Device]
+        let capabilities: [String: [Capability]]
+        let changes: [Change]
+        let versions: [Version]
+        let networks: [Network]
+        let joinCodes: [JoinCode]
+        let words: [String: String]
+    }
+
+    private func fixture() throws -> Fixture {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("docs/reference/fixtures/machines-page/page.json")
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    }
+
+    @Test func givenAMachineShouldSayHowItIsInAFewWordsLikeWindows() throws {
+        let fixture = try fixture()
+        #expect(!fixture.machines.isEmpty)
+        for test in fixture.machines {
+            let state = test.row.state.flatMap(MeshDeviceCatalog.State.init)
+            #expect((state == nil) == (test.row.state == nil), "\(test.name)")
+            let row = MeshDeviceCatalog.ComputerRow(
+                id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil, state: state,
+                route: test.row.route.flatMap(MeshDeviceCatalog.Route.init), rttMs: test.row.rttMs,
+                lastSeen: test.row.lastSeen)
+            let line = MachinesPage.line(
+                row, disconnected: test.disconnected, now: Date(timeIntervalSince1970: fixture.now))
+            #expect(line == test.expect.line.replacingOccurrences(of: "<this>", with: MachinesPage.thisMachine), "\(test.name)")
+            #expect(
+                MachinesPage.status(row, disconnected: test.disconnected).tone.rawValue == test.expect.tone,
+                "\(test.name)")
+        }
+    }
+
+    @Test func givenAPhonesGrantsShouldSayWhatItMayDoLikeWindows() throws {
+        let fixture = try fixture()
+        #expect(!fixture.devices.isEmpty)
+        for test in fixture.devices {
+            let access = MachinesPage.access(
+                test.grants.map(\.grant), member: "d-phone", now: Date(timeIntervalSince1970: fixture.now))
+            let level = switch access.level {
+            case .none: "none"
+            case .preset(let preset): preset.rawValue
+            case .custom: "custom"
+            }
+            #expect(level == test.expect.level, "\(test.name)")
+            #expect(access.targets == test.expect.targets, "\(test.name)")
+            #expect(MachinesPage.line(access, active: test.active) == test.expect.line, "\(test.name)")
+        }
+    }
+
+    @Test func givenEachPresetShouldListWhatItAllowsLikeWindows() throws {
+        let capabilities = try fixture().capabilities
+        #expect(capabilities.count == MeshGrants.Preset.allCases.count)
+        for preset in MeshGrants.Preset.allCases {
+            let expected = capabilities[preset.rawValue]?.map {
+                MachinesPage.Capability(text: $0.text, allowed: $0.allowed)
+            }
+            #expect(MachinesPage.capabilities(Set(preset.ops)) == expected, "\(preset)")
+        }
+    }
+
+    @Test func givenFullAccessWithoutMachineHomeShouldNotAllowATerminalAnywhere() {
+        let without = Set(MeshGrants.Preset.manage.ops).subtracting(["machine_home"])
+        let denied = MachinesPage.capabilities(without).filter { !$0.allowed }.map(\.text)
+        #expect(denied == ["Open a terminal anywhere on the machine"])
+    }
+
+    @Test func givenAnAccessChangeShouldSignTheNewGrantsBeforeRemovingTheOldLikeWindows() throws {
+        for test in try fixture().changes {
+            let grants = test.grants.map(\.grant)
+            let ops = test.preset.flatMap(MeshGrants.Preset.init)?.ops ?? []
+            let expected: [MachinesPage.AccessChange] =
+                test.expect.add.map { .add(MeshGrants.Grant(from: "d-phone", to: $0, ops: ops)) }
+                + test.expect.remove.map {
+                    .remove(MeshGrants.Ungrant(from: "d-phone", to: grants[$0].to, exact: grants[$0]))
+                }
+            #expect(
+                MachinesPage.changes(grants, member: "d-phone", ops: ops, targets: test.targets) == expected,
+                "\(test.name)")
+        }
+    }
+
+    @Test func givenThePagesOtherWordsShouldSayThemLikeWindows() throws {
+        typealias Words = MachinesPage.Words
+        // Every row: one that is new in the table fails here until the app has it.
+        let mine: [String: String] = [
+            "hubMakeOpen": Words.hubMakeOpen,
+            "hubMakeTitle": Words.hubMakeTitle,
+            "hubMakeText": Words.hubMakeText,
+            "hubMakeReplaces": Words.hubMakeReplaces,
+            "hubMakeConfirm": Words.hubMakeConfirm,
+            "hubStopOpen": Words.hubStopOpen,
+            "hubStopTitle": Words.hubStopTitle,
+            "hubStopText": Words.hubStopText,
+            "hubStopConfirm": Words.hubStopConfirm,
+            "adminOpen": Words.adminOpen,
+            "adminConfirm": Words.adminConfirm,
+            "waitingTitle": Words.waitingTitle,
+            "waitingCancel": Words.waitingCancel,
+            "joinWorking": Words.joinWorking,
+            "joinArrived": Words.joinArrived,
+            "deviceAccessTitle": Words.deviceAccessTitle,
+            "memberId": Words.memberID,
+            "devicesEmpty": Words.devicesEmpty,
+            "replaceCustomTitle": Words.replaceCustomTitle,
+            "replaceCustomText": Words.replaceCustomText,
+            "replaceCustomConfirm": Words.replaceCustomConfirm,
+            "recoveryKeyAgain": Words.recoveryKeyAgain,
+            "needsUpdate": Words.needsUpdate,
+            "leaveTitle": Words.leaveTitle,
+            "leaveText": Words.leaveText,
+            "leaveHub": Words.leaveHub,
+            "leaveOnlyAdmin": Words.leaveOnlyAdmin,
+            "leaveConfirm": Words.leaveConfirm,
+            "accessKept": Words.accessKept,
+            "accessMaybeKept": Words.accessMaybeKept,
+            "accessGone": Words.accessGone,
+            "accessLevel": Words.accessLevel,
+            "accessCustom": Words.accessCustom,
+            "accessEverywhere": Words.accessEverywhere,
+            "accessNotRemoved": Words.accessNotRemoved,
+            "accessChanged": Words.accessChanged,
+            "identityStep": Words.identityStep,
+            "expiredDateStep": Words.expiredDateStep,
+            "expiredAddStep": Words.expiredAddStep,
+            "revokedStep": Words.revokedStep,
+            "quitTitle": Words.quitTitle,
+            "quitText": Words.quitText,
+            "quitCancel": Words.quitCancel,
+            "quitConfirm": Words.quitConfirm,
+            "firstTitle": Words.firstTitle,
+            "firstText": Words.firstText,
+            "firstMachineTitle": Words.firstMachineTitle,
+            "firstMachineText": Words.firstMachineText,
+            "firstDeviceTitle": Words.firstDeviceTitle,
+            "firstDeviceText": Words.firstDeviceText,
+            "firstJoinTitle": Words.firstJoinTitle,
+            "firstJoinText": Words.firstJoinText,
+            "joinSheetText": Words.joinSheetText,
+            "joinSheetAccess": Words.joinSheetAccess,
+            "waitingText": Words.waitingText,
+            "waitingKeeps": Words.waitingKeeps,
+            "joinRefusedTitle": Words.joinRefusedTitle,
+            "joinExpiredTitle": Words.joinExpiredTitle,
+            "joinEndedText": Words.joinEndedText,
+            "pendingShows": Words.pendingShows,
+            "machineCanDo": Words.machineCanDo,
+            "customText": Words.customText,
+            "reachableNone": Words.reachableNone,
+            "reachableHub": Words.reachableHub,
+            "hubText": Words.hubText,
+            "hubLinked": Words.hubLinked,
+            "hubNotLinked": Words.hubNotLinked,
+            "adminsText": Words.adminsText,
+            "recoveryKeyText": Words.recoveryKeyText,
+            "recoveryKeyNote": Words.recoveryKeyNote,
+            "leaveNote": Words.leaveNote,
+            "daemonWaiting": Words.daemonWaiting,
+            "policyNewer": Words.policyNewer,
+            "daemonSilent": Words.daemonSilent,
+            "helpView": Words.helpView,
+            "helpControl": Words.helpControl,
+            "helpManage": Words.helpManage,
+        ]
+        #expect(mine == (try fixture().words))
+    }
+
+    @Test func givenAFailedChangeShouldSayWhatItStillHasLikeWindows() {
+        func said(_ grants: [MeshGrants.Grant], certain: Bool = true) -> String {
+            MachinesPage.accessKept(
+                MachinesPage.access(grants, member: "d-1", now: Date(timeIntervalSince1970: 0)), name: "phone",
+                names: ["m-studio": "studio"], why: "Why.", certain: certain)
+        }
+        func grant(_ ops: [String], to: String = MachinesPage.everyMachine) -> MeshGrants.Grant {
+            .init(from: "d-1", to: to, ops: ops)
+        }
+        let full = grant(MeshGrants.Preset.manage.ops)
+        #expect(said([full, grant(MeshGrants.Preset.view.ops)]) == "phone still has Full access on every machine. Why.")
+        #expect(said([full], certain: false) == "phone may still have Full access on every machine. Why.")
+        #expect(said([grant(MeshGrants.Preset.control.ops, to: "m-studio")])
+            == "phone still has Control access on studio. Why.")
+        #expect(said([grant(["fs_read", "diff"], to: "m-studio")])
+            == "phone still has custom access (read files and changes) on studio. Why.")
+        #expect(said([grant(["read"])]) == "phone still has custom access on every machine. Why.")
+        #expect(said([]) == "phone has no access now. Why.")
+    }
+
+    @Test func givenTheHubAndLeavingShouldSayWhatElseItMeans() {
+        typealias Words = MachinesPage.Words
+        let here = MachinesPage.thisMachine.replacingOccurrences(of: "This", with: "this")
+        #expect(Words.text(Words.hubMakeTitle) == "Make \(here) the hub?")
+        #expect(Words.text(Words.pendingShows, fingerprint: "ab-12") == "It shows ab-12")
+        #expect(Words.text(Words.waitingKeeps, time: "noon").hasSuffix(" waits until noon."))
+        #expect(MachinesPage.policy(9, mine: 8) == "Version 9 · newer than \(here)'s")
+        #expect(!Words.makeHub(replacing: nil).contains("replaces"))
+        #expect(Words.makeHub(replacing: "studio").hasSuffix(" It replaces studio."))
+        #expect(Words.leave(isHub: false, isOnlyAdmin: false) == Words.text(Words.leaveText))
+        #expect(Words.leave(isHub: false, isOnlyAdmin: false).hasPrefix(MachinesPage.thisMachine + " stops"))
+        #expect(Words.leave(isHub: true, isOnlyAdmin: true)
+            == [Words.text(Words.leaveText), Words.leaveHub, Words.leaveOnlyAdmin].joined(separator: "\n\n"))
+    }
+
+    @Test func givenVersionsAddressesAndPastedCodesShouldReadThemLikeWindows() throws {
+        let fixture = try fixture()
+        for test in fixture.versions {
+            #expect(MachinesPage.isOlder(test.version, than: test.mine) == test.older, "\(test)")
+        }
+        for test in fixture.networks { #expect(MachinesPage.network(of: test.address) == test.network, "\(test)") }
+        for test in fixture.joinCodes { #expect(MachinesPage.joinCode(from: test.pasted) == test.code, "\(test)") }
+    }
+
+    @Test func givenAMachineThatCantBeReachedShouldSayWhatToDoAndWhatItTried() {
+        var row = MeshDeviceCatalog.ComputerRow(
+            id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil,
+            state: .unreachable)
+        row.tried = [
+            .init(candidate: "10.0.0.2:47950", skipped: "timeout", route: .direct),
+            .init(candidate: "10.0.0.2:47950", skipped: "unreachable", route: .hub),
+            .init(candidate: "10.0.0.3:47950", skipped: "sideways"),
+        ]
+        #expect(MachinesPage.help(row)?.title == "PurePoint couldn't reach studio.")
+        #expect(MachinesPage.help(row)?.steps.count == 2)
+        #expect(MachinesPage.dialled(row).map(\.result) == ["timed out", "through the hub · unreachable", "skipped"])
+    }
+
+    @Test func givenOpsAPresetDoesNotHaveShouldListThemWhereCustomizeCanTurnThemOff() {
+        let groups = MachinesPage.customizeGroups(held: ["view-something-new", "status", "wake"])
+        #expect(groups.map(\.name) == ["View", "Control", "Full access", "The machine itself", "Other"])
+        #expect(groups.last?.ops == ["view-something-new"])
+        let ops = groups.flatMap(\.ops)
+        #expect(Set(ops).count == ops.count)
+    }
+
+    @Test func givenHowManyThereAreShouldCountThem() {
+        #expect(MachinesPage.count(machines: 1, devices: 0) == "1 machine")
+        #expect(MachinesPage.count(machines: 4, devices: 1) == "4 machines · 1 phone or tablet")
+        #expect(MachinesPage.count(machines: 2, devices: 2) == "2 machines · 2 phones and tablets")
+    }
+}

@@ -321,7 +321,7 @@ final class MachineState: Identifiable {
         MachineConnectivity.shared.setConnected(newState.isDaemonRunning, machineId: machineId)
         let now = Date()
         switch newState {
-        case .offline(let detail, let title):
+        case .offline(let detail, let title, _):
             connectionLog.recordFailure(title: title ?? "Offline", message: detail, at: now)
         case .waitingForNetwork:
             connectionLog.recordFailure(title: "Network", message: "No usable network path", at: now)

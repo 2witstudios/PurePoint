@@ -1,10 +1,7 @@
 import Foundation
 
-/// The words Settings › Devices shows for a mesh row (C44). Pure, so it is tested without a view.
+/// The words Settings › Machines & devices shows for a mesh row (C44). Pure, so it is tested without a view.
 nonisolated enum MeshDeviceText {
-    /// C30's label for a remote ID: `<name>:<id>`.
-    static func label(name: String, memberId: String) -> String { name + ":" + memberId }
-
     /// The row's state in a few words: "Checking…" before the first probe, the C43 table's
     /// title when a refusal names a listed code, else the C31 state.
     static func state(_ row: MeshDeviceCatalog.ComputerRow) -> String? {
@@ -44,48 +41,23 @@ nonisolated enum MeshDeviceText {
         return shown.message
     }
 
-    /// How it is reached and how it answered: route, round trip, versions, last seen.
-    static func details(_ row: MeshDeviceCatalog.ComputerRow, now: Date = Date()) -> [String] {
-        var parts: [String] = []
-        switch row.route {
-        case .direct?: parts.append(row.address.map { "Direct · \($0)" } ?? "Direct")
-        case .hub?: parts.append("Through the hub")
-        case nil: break
+    /// Why a route was skipped, as the daemon said it; "skipped" for a reason this build doesn't know.
+    static func skipped(_ reason: String) -> String {
+        switch reason {
+        case "identity": "wrong identity"
+        case "rule": "not allowed by a rule"
+        case "timeout": "timed out"
+        case "version": "no common protocol"
+        case "unreachable": "unreachable"
+        default: "skipped"
         }
-        if let rtt = row.rttMs { parts.append("\(rtt) ms") }
-        if let version = row.daemonVersion { parts.append("PurePoint \(version)") }
-        if let policy = row.policyVersion { parts.append("Policy \(policy)") }
-        if row.state != .ok, let seen = row.lastSeen { parts.append("Last seen " + ago(seen, now: now)) }
-        return parts
     }
 
-    /// The routes it tried and why each was skipped.
-    static func tried(_ row: MeshDeviceCatalog.ComputerRow) -> String? {
-        guard !row.tried.isEmpty else { return nil }
-        let reasons = row.tried.map { tried -> String in
-            let why = switch tried.skipped {
-            case "identity": "wrong identity"
-            case "rule": "not allowed by a rule"
-            case "timeout": "timed out"
-            case "version": "no common protocol"
-            case "unreachable": "unreachable"
-            default: "skipped"
-            }
-            return tried.candidate + (tried.route == .hub ? " through the hub" : "") + " (\(why))"
-        }
-        return "Tried " + reasons.joined(separator: ", ")
-    }
-
-    /// "Admin", and when the certificate expires.
-    static func membership(admin: Bool, certNotAfter: Int64?, now: Date = Date()) -> String? {
-        var parts: [String] = []
-        if admin { parts.append("Admin") }
-        if let expiry = certNotAfter {
-            let date = Date(timeIntervalSince1970: TimeInterval(expiry))
-            let day = date.formatted(.dateTime.year().month(.abbreviated).day())
-            parts.append(date < now ? "Certificate expired \(day)" : "Certificate until \(day)")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    /// "Valid until Dec 15, 2028", or that it expired.
+    static func certificate(_ notAfter: Int64, now: Date = Date()) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(notAfter))
+        let day = date.formatted(.dateTime.year().month(.abbreviated).day())
+        return date < now ? "Expired \(day)" : "Valid until \(day)"
     }
 
     /// Seconds since `unix`, in words.

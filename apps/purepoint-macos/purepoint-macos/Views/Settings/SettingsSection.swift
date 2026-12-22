@@ -2,7 +2,7 @@ import Foundation
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general
-    /// Every computer, phone and tablet: listing, adding and access (LANP-12/13).
+    /// Every machine, phone and tablet: listing, adding and access.
     case devices
     /// Agent settings, and the skills, prompts, agents, swarms and triggers they use.
     case agents
@@ -18,7 +18,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: "General"
-        case .devices: "Devices"
+        case .devices: "Machines & devices"
         case .agents: "Agents"
         case .hotkeys: "Hotkeys"
         case .display: "Display"

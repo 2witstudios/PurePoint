@@ -61,7 +61,7 @@ struct AppCommands: Commands {
 
         CommandGroup(replacing: .appSettings) {
             Button("Settings\u{2026}") {
-                appState.showSettings = true
+                appState.openSettings()
             }
             .keyboardShortcut(
                 keyBindingState.keyEquivalent(for: .settings),
@@ -114,7 +114,7 @@ struct AppCommands: Commands {
                 keyBindingState.keyEquivalent(for: .closeAgent),
                 modifiers: keyBindingState.eventModifiers(for: .closeAgent)
             )
-            .disabled(registry.activeWorkspace == nil)
+            .disabled(!appState.showSettings && shownWorkspace == nil)
         }
 
         CommandMenu("Panes") {
@@ -143,7 +143,7 @@ struct AppCommands: Commands {
                 keyBindingState.keyEquivalent(for: .closePane),
                 modifiers: keyBindingState.eventModifiers(for: .closePane)
             )
-            .disabled((registry.activeWorkspace?.paneCount ?? 0) <= 1)
+            .disabled((shownWorkspace?.paneCount ?? 0) <= 1)
 
             Divider()
 
@@ -154,7 +154,7 @@ struct AppCommands: Commands {
                 keyBindingState.keyEquivalent(for: .focusUp),
                 modifiers: keyBindingState.eventModifiers(for: .focusUp)
             )
-            .disabled((registry.activeWorkspace?.paneCount ?? 0) <= 1)
+            .disabled((shownWorkspace?.paneCount ?? 0) <= 1)
 
             Button("Focus Down") {
                 moveFocus(.down)
@@ -163,7 +163,7 @@ struct AppCommands: Commands {
                 keyBindingState.keyEquivalent(for: .focusDown),
                 modifiers: keyBindingState.eventModifiers(for: .focusDown)
             )
-            .disabled((registry.activeWorkspace?.paneCount ?? 0) <= 1)
+            .disabled((shownWorkspace?.paneCount ?? 0) <= 1)
 
             Button("Focus Left") {
                 moveFocus(.left)
@@ -172,7 +172,7 @@ struct AppCommands: Commands {
                 keyBindingState.keyEquivalent(for: .focusLeft),
                 modifiers: keyBindingState.eventModifiers(for: .focusLeft)
             )
-            .disabled((registry.activeWorkspace?.paneCount ?? 0) <= 1)
+            .disabled((shownWorkspace?.paneCount ?? 0) <= 1)
 
             Button("Focus Right") {
                 moveFocus(.right)
@@ -181,7 +181,7 @@ struct AppCommands: Commands {
                 keyBindingState.keyEquivalent(for: .focusRight),
                 modifiers: keyBindingState.eventModifiers(for: .focusRight)
             )
-            .disabled((registry.activeWorkspace?.paneCount ?? 0) <= 1)
+            .disabled((shownWorkspace?.paneCount ?? 0) <= 1)
         }
 
         CommandMenu("Tabs") {
@@ -192,7 +192,7 @@ struct AppCommands: Commands {
                 keyBindingState.keyEquivalent(for: .newTab),
                 modifiers: keyBindingState.eventModifiers(for: .newTab)
             )
-            .disabled(registry.activeWorkspace == nil)
+            .disabled(shownWorkspace == nil)
 
             Divider()
 
@@ -222,7 +222,7 @@ struct AppCommands: Commands {
                     keyBindingState.keyEquivalent(for: action),
                     modifiers: keyBindingState.eventModifiers(for: action)
                 )
-                .disabled(registry.activeWorkspace == nil)
+                .disabled(shownWorkspace == nil)
             }
 
             Button("Go to Last Tab") {
@@ -232,7 +232,7 @@ struct AppCommands: Commands {
                 keyBindingState.keyEquivalent(for: .selectLastTab),
                 modifiers: keyBindingState.eventModifiers(for: .selectLastTab)
             )
-            .disabled(registry.activeWorkspace == nil)
+            .disabled(shownWorkspace == nil)
 
             Divider()
 
@@ -314,22 +314,26 @@ struct AppCommands: Commands {
         #endif
     }
 
+    /// The workspace on screen: none while Settings is in its place, so no shortcut splits, closes or
+    /// moves what can't be seen.
+    private var shownWorkspace: Workspace? { appState.showSettings ? nil : registry.activeWorkspace }
+
     // MARK: - Split Helpers
 
     /// Splitting no longer has an "enter grid mode" step — a workspace is always a grid,
     /// so the only question is whether the on-screen one has room for another pane.
-    private var canSplitBelow: Bool { registry.activeWorkspace?.root.canSplit(axis: .horizontal) ?? false }
+    private var canSplitBelow: Bool { shownWorkspace?.root.canSplit(axis: .horizontal) ?? false }
 
-    private var canSplitRight: Bool { registry.activeWorkspace?.root.canSplit(axis: .vertical) ?? false }
+    private var canSplitRight: Bool { shownWorkspace?.root.canSplit(axis: .vertical) ?? false }
 
     private func splitFocusedPane(axis: PaneSplitNode.Axis) {
-        guard let workspace = registry.activeWorkspace else { return }
+        guard let workspace = shownWorkspace else { return }
         registry.split(workspaceId: workspace.id, leafId: workspace.focusedLeafId, axis: axis)
         registry.pendingPaletteSurfaceId = registry.workspace(id: workspace.id)?.focusedSurface?.id
     }
 
     private func closeFocusedPane() {
-        guard let workspace = registry.activeWorkspace, let pane = workspace.focusedPane else { return }
+        guard let workspace = shownWorkspace, let pane = workspace.focusedPane else { return }
         let workspaceId = workspace.id
         let leafId = workspace.focusedLeafId
         TabCloseConfirmation.close(pane.tabs, in: workspaceId, appState: appState, registry: registry) {
@@ -340,40 +344,40 @@ struct AppCommands: Commands {
 
     // MARK: - Tab Helpers
 
-    private var focusedPaneHasTabs: Bool { (registry.activeWorkspace?.focusedPane?.tabs.count ?? 0) > 1 }
+    private var focusedPaneHasTabs: Bool { (shownWorkspace?.focusedPane?.tabs.count ?? 0) > 1 }
 
     private var canBreakFocusedTab: Bool {
-        guard let workspace = registry.activeWorkspace else { return false }
+        guard let workspace = shownWorkspace else { return false }
         return focusedPaneHasTabs && workspace.root.canSplit(axis: .vertical)
     }
 
     private func newTabInFocusedPane() {
-        guard let workspace = registry.activeWorkspace else { return }
+        guard let workspace = shownWorkspace else { return }
         registry.pendingPaletteSurfaceId = registry.newTab(workspaceId: workspace.id, leafId: workspace.focusedLeafId)
     }
 
     private func cycleFocusedPaneTab(by offset: Int) {
-        guard let workspace = registry.activeWorkspace else { return }
+        guard let workspace = shownWorkspace else { return }
         registry.cycleTab(workspaceId: workspace.id, leafId: workspace.focusedLeafId, by: offset)
     }
 
     private func selectFocusedPaneTab(index: Int) {
-        guard let workspace = registry.activeWorkspace else { return }
+        guard let workspace = shownWorkspace else { return }
         registry.selectTab(workspaceId: workspace.id, leafId: workspace.focusedLeafId, index: index)
     }
 
     private func selectFocusedPaneLastTab() {
-        guard let workspace = registry.activeWorkspace else { return }
+        guard let workspace = shownWorkspace else { return }
         registry.selectLastTab(workspaceId: workspace.id, leafId: workspace.focusedLeafId)
     }
 
     private func breakFocusedTab() {
-        guard let workspace = registry.activeWorkspace, let surface = workspace.focusedSurface else { return }
+        guard let workspace = shownWorkspace, let surface = workspace.focusedSurface else { return }
         registry.breakTab(workspaceId: workspace.id, surfaceId: surface.id, axis: .vertical)
     }
 
     private func moveFocus(_ direction: FocusDirection) {
-        guard let workspace = registry.activeWorkspace else { return }
+        guard let workspace = shownWorkspace else { return }
         registry.moveFocus(workspaceId: workspace.id, direction: direction)
     }
 

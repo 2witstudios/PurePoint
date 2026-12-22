@@ -103,6 +103,33 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var grants: [MeshGrants.Grant] = []
     /// Whether phones and tablets can connect here (C45, ruling 26); nil from an older daemon.
     var deviceAccess: MeshDeviceJoin.Access? = nil
+    var meshName: String? = nil
+    /// The addresses this computer's mesh listener is bound to, `address:port`.
+    var listening: [String] = []
+    /// The hub, and this computer's link to it (C35); nil when the mesh has none.
+    var hub: Hub? = nil
+    /// Another admin's policy that conflicts with the one in force here (V9).
+    var conflict: PolicyConflict? = nil
+
+    struct Hub: Equatable, Sendable, Decodable {
+        let memberId: String
+        let isHub: Bool
+        /// This computer's link to it is up; always false on the hub itself.
+        let linked: Bool
+        private enum CodingKeys: String, CodingKey {
+            case linked
+            case memberId = "member_id"
+            case isHub = "is_hub"
+        }
+    }
+
+    /// Two admins signed different policies: neither replaces the other until an admin signs again.
+    struct PolicyConflict: Equatable, Sendable, Decodable {
+        /// What happened, in the daemon's words.
+        let message: String
+        /// Settling it takes the recovery key, not just signing again.
+        let recovery: Bool
+    }
 
     /// Whether this computer is an admin of the mesh: its own roster entry says so (C19).
     var isAdmin: Bool {
@@ -136,6 +163,14 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         } + [MeshDeviceJoin.accessWarning(deviceAccess)].compactMap { $0 }
     }
 
+    /// A member's roster name, else its ID.
+    func name(of member: String) -> String {
+        members.first { $0.id == member }?.name ?? member
+    }
+
+    /// The members still in the mesh.
+    var current: [MeshDeviceCatalog.RosterMember] { members.filter { !revoked.contains($0.id) } }
+
     /// The computers reached through a virtual socket: kind computer, not this one, not revoked.
     var computers: [MeshDeviceCatalog.RosterMember] {
         guard thisMember != nil else { return [] }
@@ -159,7 +194,8 @@ nonisolated struct MeshRoster: Equatable, Sendable {
             policyVersion: mesh.policyVersion,
             unboundSockets: reply.unboundMachineSockets ?? [],
             grants: (policy?.grants ?? []).compactMap(\.grant),
-            deviceAccess: reply.devices?.access)
+            deviceAccess: reply.devices?.access, meshName: mesh.name, listening: reply.listening ?? [],
+            hub: reply.hub, conflict: reply.policyConflict)
     }
 
     private struct Reply: Decodable {
@@ -168,16 +204,22 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let policy: Policy?
         let unboundMachineSockets: [UnboundSocket]?
         let devices: LossyAccess?
+        let listening: [String]?
+        let hub: Hub?
+        let policyConflict: PolicyConflict?
         private enum CodingKeys: String, CodingKey {
-            case type, mesh, policy, devices
+            case type, mesh, policy, devices, listening, hub
             case unboundMachineSockets = "unbound_machine_sockets"
+            case policyConflict = "policy_conflict"
         }
     }
 
     private struct Summary: Decodable {
         let memberId: String
         let policyVersion: Int?
+        let name: String?
         private enum CodingKeys: String, CodingKey {
+            case name
             case memberId = "member_id"
             case policyVersion = "policy_version"
         }
@@ -339,6 +381,8 @@ nonisolated enum MeshProbe {
         let kind: Kind
         var title: String? = nil
         var message: String? = nil
+        /// The refusal's code, when one made it offline.
+        var code: String? = nil
         let retry: Next
     }
 
@@ -367,21 +411,23 @@ nonisolated enum MeshProbe {
     }
 
     static func verdict(_ outcome: Outcome, computerName name: String, previous: Previous, strikes: Int) -> Verdict {
-        func strike(_ text: String) -> Verdict {
+        func strike(_ text: String, code: String? = nil) -> Verdict {
             guard strikes + 1 >= strikesBeforeOffline else { return Verdict(kind: .strike, retry: .strike) }
-            return Verdict(kind: .offline, message: text.replacingOccurrences(of: "<name>", with: name), retry: .reconnect)
+            return Verdict(
+                kind: .offline, message: text.replacingOccurrences(of: "<name>", with: name), code: code, retry: .reconnect)
         }
         switch outcome {
         case .answered:
             return Verdict(kind: .connected, retry: .probe)
         case .refused(let code, let detail):
             guard let shown = MeshErrors.present(code: code, computerName: name, detail: detail) else {
-                return strike(Text.noAnswer)
+                return strike(Text.noAnswer, code: code)
             }
             // An online row keeps a connected computer as it is; one never connected shows the words
             // rather than Connecting… for good.
             if shown.offline || previous != .connected {
-                return Verdict(kind: .offline, title: shown.title, message: shown.message, retry: Next(shown.retry))
+                return Verdict(
+                    kind: .offline, title: shown.title, message: shown.message, code: code, retry: Next(shown.retry))
             }
             return Verdict(kind: .keep, retry: Next(shown.retry))
         case .local(let running):

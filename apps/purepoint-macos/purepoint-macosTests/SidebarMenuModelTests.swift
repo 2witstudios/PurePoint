@@ -76,7 +76,7 @@ struct SidebarMenuModelTests {
             titles(SidebarMenus.contextMenu(for: group.children[0]))
                 == ["Kill All Agents (1)", "-", "Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
         #expect(titles(SidebarMenus.contextMenu(for: group.children[0].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
-        // A connected computer's row has no menu: its own actions live in Settings › Devices.
+        // A connected computer's row has no menu: its own actions live in Settings › Machines & devices.
         #expect(SidebarMenus.contextMenu(for: try #require(nodes.computerRows.first)).isEmpty)
     }
 

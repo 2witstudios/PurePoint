@@ -115,7 +115,8 @@ struct MeshJoinView: View {
     private func fingerprintSection(_ fingerprint: String, waitingUntil expiresAt: Int64?) -> some View {
         Section {
             VStack(spacing: 12) {
-                Text("Waiting for approval").font(.headline)
+                // The Settings page's words; the iPhone doesn't compile `MachinesPage`.
+                Text("Waiting for an admin to approve this \(UIDevice.current.model)").multilineTextAlignment(.center).font(.headline)
                 Text(fingerprint)
                     .font(.system(size: 34, weight: .bold, design: .monospaced))
                     .textSelection(.enabled)
@@ -133,7 +134,7 @@ struct MeshJoinView: View {
 
     private var cancelSection: some View {
         Section {
-            Button("Stop waiting", role: .destructive) { model.cancelJoin() }
+            Button("Cancel Request", role: .destructive) { model.cancelJoin() }
         }
     }
 }

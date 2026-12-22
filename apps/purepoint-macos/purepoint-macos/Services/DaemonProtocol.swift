@@ -140,6 +140,14 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case meshInvite(for: MeshInviteKind)
     /// Join the mesh a machine's code is for (V8); the join then waits for an admin.
     case meshJoin(code: String)
+    /// Make a mesh with this machine as its first admin; the reply has the recovery key, once.
+    case meshCreate(name: String? = nil)
+    /// Leave the mesh, or give up a waiting join (V8). One holding the root must say `forgetRoot`.
+    case meshLeave(forgetRoot: Bool)
+    /// Make this machine an admin with the mesh's recovery key (MESH-ISSUE.23).
+    case meshRecover(recoveryKey: String)
+    /// On an admin: make `member` the hub, at its configured addresses; nil for no hub (C33).
+    case meshHubSet(member: String?)
     /// On an admin: add a pending member (C46, ruling 17). `preset` and `to` are a device's only: see
     /// `meshApproval`.
     case meshApprove(member: String, preset: MeshGrants.Preset? = nil, to: String? = nil)
@@ -378,6 +386,18 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .meshJoin(let code):
             try container.encode("mesh_join", forKey: .key("type"))
             try container.encode(code, forKey: .key("code"))
+        case .meshCreate(let name):
+            try container.encode("mesh_create", forKey: .key("type"))
+            try container.encodeIfPresent(name, forKey: .key("name"))
+        case .meshLeave(let forgetRoot):
+            try container.encode("mesh_leave", forKey: .key("type"))
+            try container.encode(forgetRoot, forKey: .key("forget_root"))
+        case .meshRecover(let recoveryKey):
+            try container.encode("mesh_recover", forKey: .key("type"))
+            try container.encode(recoveryKey, forKey: .key("recovery_key"))
+        case .meshHubSet(let member):
+            try container.encode("mesh_hub_set", forKey: .key("type"))
+            try container.encodeIfPresent(member, forKey: .key("member"))
         case .meshApprove(let member, let preset, let to):
             try container.encode("mesh_approve", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))

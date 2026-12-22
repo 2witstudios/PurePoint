@@ -1,25 +1,19 @@
 import SwiftUI
 
-struct SettingsHotkeysView: View {
+/// Hotkeys' action in the page's bar.
+struct ResetHotkeysButton: View {
     @Environment(KeyBindingState.self) private var keyBindingState
 
     var body: some View {
-        @Bindable var keyBindingState = keyBindingState
+        Button("Reset All") { keyBindingState.resetAllBindings() }
+            .buttonStyle(SettingsButtonStyle())
+            .disabled(!HotkeyAction.allCases.contains(where: { keyBindingState.isCustomized($0) }))
+    }
+}
 
+struct SettingsHotkeysView: View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            HStack {
-                Text("Hotkeys")
-                    .font(.system(size: 18, weight: .semibold))
-                Spacer()
-                Button("Reset All") {
-                    keyBindingState.resetAllBindings()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .disabled(!HotkeyAction.allCases.contains(where: { keyBindingState.isCustomized($0) }))
-            }
-
             ForEach(HotkeyCategory.allCases) { category in
                 GroupBox(category.displayName) {
                     let actions = HotkeyAction.actions(for: category)

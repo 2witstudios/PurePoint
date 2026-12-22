@@ -381,7 +381,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
 
     func run(_ launch: QuickLaunch, model: AgentControlModel, open: @escaping (AgentMachine, ControlledAgent) -> Void) {
         guard let request = launch.request, model.canManage(launch.machine), model.hostIdentity == launch.host else {
-            failure = "Managing workspaces needs Full access for this phone, set in Devices on a machine in your mesh."; return
+            failure = "Managing workspaces needs Full access for this phone, set in Settings › Machines & devices on a machine in your mesh."; return
         }
         if launch.createsWork, let blocker = blocking(WorkspaceTarget(host: launch.host, machine: launch.machine, machineName: launch.machineName, project: launch.project, projectName: launch.projectName, worktree: launch.worktree)) {
             if blocker.state == "pending" { failure = "\(blocker.title) is still in progress here." } else { presentReview(blocker) }
@@ -653,7 +653,7 @@ struct LaunchDialog: View {
                         }.padding(.horizontal, 12).padding(.top, 10)
                     }
                     if !model.canManage(target.machine) {
-                        NoticeBanner(text: "Launching needs Full access for this phone, set in Devices on a machine in your mesh.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
+                        NoticeBanner(text: "Launching needs Full access for this phone, set in Settings › Machines & devices on a machine in your mesh.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
                     }
                     if loading && catalog == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                     if let catalog {
