@@ -678,7 +678,7 @@ impl Engine {
         // Normalize empty command to None
         let terminal_command = terminal_command.filter(|c| !c.is_empty());
 
-        // Plan mode requires a prompt-driven agent that understands EnterPlanMode.
+        // Plan mode is asked for in the prompt, so it needs a prompt-driven agent.
         // Reject early for terminal agents or terminal_command spawns where the
         // prefix would be meaningless or actively harmful.
         if plan_mode
@@ -692,122 +692,120 @@ impl Engine {
             };
         }
 
-        // When plan_mode is active, prefix the prompt with instructions to enter plan mode.
-        // This keeps the configured launch args as the base while guiding the agent into plan mode
-        // via its own tool (EnterPlanMode) rather than conflicting CLI flags.
+        // In a terminal, plan mode is asked for in the prompt, which keeps the configured
+        // launch args as the base rather than adding a conflicting CLI flag.
         let prompt = if plan_mode && !mode.is_chat() {
-            format!(
-                "[PLAN MODE] You MUST call the EnterPlanMode tool immediately before doing anything else. \
-                 Do not read files, do not explore — call EnterPlanMode first. \
-                 Once in plan mode, research and plan before making changes.\n\n{prompt}"
-            )
+            Self::plan_prompt(&agent_type, &prompt)
         } else {
-            prompt.to_string()
+            prompt
         };
         let prompt = &prompt;
 
         // When a terminal command is set, it becomes the PTY process directly
         let mut opening_prompt = prompt.clone();
-        let (command, mut args, session_id, inject_prompt_via_stdin, prompt_index) = if mode
-            .is_chat()
-        {
-            // The chat host builds its own command line. Claude accepts a
-            // session ID chosen up front; other agents assign their own.
-            let session_id = (agent_type == "claude").then(pu_core::id::session_id);
-            (String::new(), Vec::new(), session_id, false, None)
-        } else if let Some(ref cmd) = terminal_command {
-            let has_metacharacters = cmd.contains('|')
-                || cmd.contains("&&")
-                || cmd.contains(';')
-                || cmd.contains('>')
-                || cmd.contains('<')
-                || cmd.contains('$');
+        let (command, mut args, session_id, inject_prompt_via_stdin, prompt_index) =
+            if mode.is_chat() {
+                // The chat host builds its own command line. Claude accepts a
+                // session ID chosen up front; other agents assign their own.
+                let session_id = (agent_type == "claude").then(pu_core::id::session_id);
+                (String::new(), Vec::new(), session_id, false, None)
+            } else if let Some(ref cmd) = terminal_command {
+                let has_metacharacters = cmd.contains('|')
+                    || cmd.contains("&&")
+                    || cmd.contains(';')
+                    || cmd.contains('>')
+                    || cmd.contains('<')
+                    || cmd.contains('$');
 
-            let (cmd_bin, cmd_args) = if has_metacharacters {
-                let shell = crate::os::login_shell();
-                let args = crate::os::shell_command_args(&shell, cmd);
-                (shell, args)
-            } else {
-                let parts: Vec<&str> = cmd.split_whitespace().collect();
-                if parts.is_empty() {
-                    // Shouldn't happen after filter, but handle gracefully
+                let (cmd_bin, cmd_args) = if has_metacharacters {
                     let shell = crate::os::login_shell();
-                    (shell, vec![])
+                    let args = crate::os::shell_command_args(&shell, cmd);
+                    (shell, args)
                 } else {
-                    (
-                        parts[0].to_string(),
-                        parts[1..].iter().map(ToString::to_string).collect(),
-                    )
-                }
-            };
-            (cmd_bin, cmd_args, None, false, None)
-        } else {
-            // Standard agent flow
-            let (command, cmd_args) = match Self::parse_agent_command(&agent_cfg, &agent_type) {
-                Ok(v) => v,
-                Err(e) => return e,
-            };
-            let mut args = cmd_args;
-
-            // Configured launch args: project, else machine-level, else none.
-            // --no-auto launches the bare command, ignoring all of them.
-            let launch_args = Self::spawn_launch_args(&agent_type, &agent_cfg, no_auto);
-            Self::append_launch_args(&mut args, launch_args);
-
-            // Append extra args from --agent-args (always applied, even with --no-auto)
-            args.extend(extra_args.iter().cloned());
-
-            let generated_id = if agent_type == "opencode" {
-                format!("ses_{}", &pu_core::id::session_id().replace('-', "")[..26])
+                    let parts: Vec<&str> = cmd.split_whitespace().collect();
+                    if parts.is_empty() {
+                        // Shouldn't happen after filter, but handle gracefully
+                        let shell = crate::os::login_shell();
+                        (shell, vec![])
+                    } else {
+                        (
+                            parts[0].to_string(),
+                            parts[1..].iter().map(ToString::to_string).collect(),
+                        )
+                    }
+                };
+                (cmd_bin, cmd_args, None, false, None)
             } else {
-                pu_core::id::session_id()
-            };
-            let session_id = match crate::read_source::prepare_session_args(
-                &agent_type,
-                &mut args,
-                &generated_id,
-            ) {
-                Ok(id) => id,
-                Err(e) => {
-                    return Response::Error {
-                        code: "INVALID_ARGUMENT".into(),
-                        message: e.to_string(),
-                        detail: None,
-                    };
-                }
-            };
+                // Standard agent flow
+                let (command, cmd_args) = match Self::parse_agent_command(&agent_cfg, &agent_type) {
+                    Ok(v) => v,
+                    Err(e) => return e,
+                };
+                let mut args = cmd_args;
 
-            opening_prompt =
-                super::workspace_context::terminal_prompt(&agent_type, &command, prompt);
-            let prompt = &opening_prompt;
-            // Claude prompt via argv can stall first render in some terminals; keep stdin injection
-            // for Claude (and terminal agent). Codex/OpenCode accept startup prompts via CLI args.
-            let inject_prompt_via_stdin =
-                Self::should_inject_prompt_via_stdin(&agent_type, agent_cfg.interactive, prompt);
-            let prompt_index = args
-                .iter()
-                .position(|arg| arg == "--")
-                .unwrap_or(args.len());
-            if !inject_prompt_via_stdin && !prompt.is_empty() {
-                let prompt_flag =
-                    Self::resolved_prompt_flag(&agent_type, agent_cfg.prompt_flag.as_deref());
-                if let Some(flag) = prompt_flag {
-                    args.push(flag);
-                    args.push(prompt.to_string());
+                // Configured launch args: project, else machine-level, else none.
+                // --no-auto launches the bare command, ignoring all of them.
+                let launch_args = Self::spawn_launch_args(&agent_type, &agent_cfg, no_auto);
+                Self::append_launch_args(&mut args, launch_args);
+
+                // Append extra args from --agent-args (always applied, even with --no-auto)
+                args.extend(extra_args.iter().cloned());
+
+                let generated_id = if agent_type == "opencode" {
+                    format!("ses_{}", &pu_core::id::session_id().replace('-', "")[..26])
                 } else {
-                    // Default prompt style is positional (for example codex [PROMPT]).
-                    args.push(prompt.to_string());
-                }
-            }
+                    pu_core::id::session_id()
+                };
+                let session_id = match crate::read_source::prepare_session_args(
+                    &agent_type,
+                    &mut args,
+                    &generated_id,
+                ) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        return Response::Error {
+                            code: "INVALID_ARGUMENT".into(),
+                            message: e.to_string(),
+                            detail: None,
+                        };
+                    }
+                };
 
-            (
-                command,
-                args,
-                session_id,
-                inject_prompt_via_stdin,
-                Some(prompt_index),
-            )
-        };
+                opening_prompt =
+                    super::workspace_context::terminal_prompt(&agent_type, &command, prompt);
+                let prompt = &opening_prompt;
+                // Claude prompt via argv can stall first render in some terminals; keep stdin injection
+                // for Claude (and terminal agent). Codex/OpenCode accept startup prompts via CLI args.
+                let inject_prompt_via_stdin = Self::should_inject_prompt_via_stdin(
+                    &agent_type,
+                    agent_cfg.interactive,
+                    agent_cfg.prompt_flag.as_deref(),
+                    prompt,
+                );
+                let prompt_index = args
+                    .iter()
+                    .position(|arg| arg == "--")
+                    .unwrap_or(args.len());
+                if !inject_prompt_via_stdin && !prompt.is_empty() {
+                    let prompt_flag =
+                        Self::resolved_prompt_flag(&agent_type, agent_cfg.prompt_flag.as_deref());
+                    if let Some(flag) = prompt_flag {
+                        args.push(flag);
+                        args.push(prompt.to_string());
+                    } else {
+                        // Default prompt style is positional (for example codex [PROMPT]).
+                        args.push(prompt.to_string());
+                    }
+                }
+
+                (
+                    command,
+                    args,
+                    session_id,
+                    inject_prompt_via_stdin,
+                    Some(prompt_index),
+                )
+            };
 
         // MESH-BRIDGE: an exact base commit is for a new top-level worktree,
         // and it is the whole start point: nothing is fetched by branch.

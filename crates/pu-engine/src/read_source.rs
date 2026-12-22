@@ -59,6 +59,38 @@ pub fn prepare_session_args(
     args: &mut Vec<String>,
     generated_id: &str,
 ) -> Result<Option<String>, SourceError> {
+    // These take an ID of ours too. One told which session to use keeps it, and
+    // stays unread.
+    if matches!(
+        agent_type,
+        "pi" | "copilot" | "gemini" | "grok" | "qwen" | "qoder"
+    ) {
+        const OWN: [&str; 12] = [
+            "--session",
+            "--session-id",
+            "--continue",
+            "-c",
+            "--resume",
+            "-r",
+            "--fork",
+            "--no-session",
+            "--session-dir",
+            "--session-file",
+            "-s",
+            "--fork-session",
+        ];
+        if args
+            .iter()
+            .any(|arg| OWN.contains(&arg.split('=').next().unwrap_or(arg)))
+        {
+            return Ok(None);
+        }
+        if !valid_session_id(generated_id) {
+            return Err(SourceError::IdentityMismatch);
+        }
+        args.extend(["--session-id".into(), generated_id.into()]);
+        return Ok(Some(generated_id.into()));
+    }
     let forbidden: &[&str] = match agent_type {
         "claude" => &["--session-id", "--resume", "--continue", "-r", "-c"],
         "opencode" => &["--session", "--continue", "-s", "-c"],
@@ -119,15 +151,22 @@ pub fn native_root(runtime: Runtime, env: &[(String, String)]) -> Result<PathBuf
     })
 }
 
-/// Claude Code's own sessions for `cwd`, newest first, as its `/resume`
-/// lists them: titled by the latest custom title, else the AI title, else
-/// the latest prompt, else the first one (`claude::sessions`).
-pub(crate) fn list_claude_sessions(
+/// Claude Code's or pi's own sessions for `cwd`, newest first, as its
+/// `/resume` lists them. Claude's are titled by the latest custom title, else
+/// the AI title, else the latest prompt, else the first one
+/// (`claude::sessions`); pi's by their name, else the first prompt.
+pub(crate) fn list_sessions(
+    runtime: Runtime,
     cwd: &str,
     env: &[(String, String)],
 ) -> Result<Vec<pu_core::conversation::driver::NativeSession>, SourceError> {
-    let config = native_root(Runtime::Claude, env)?;
-    let sessions = pu_core::conversation::claude::sessions::list_sessions(&config, cwd)?;
+    use pu_core::conversation::{claude, pi};
+    let config = native_root(runtime, env)?;
+    let sessions = match runtime {
+        Runtime::Claude => claude::sessions::list_sessions(&config, cwd)?,
+        Runtime::Pi => pi::sessions::list_sessions(&config, cwd)?,
+        _ => return Err(SourceError::IdentityUnavailable),
+    };
     Ok(sessions
         .into_iter()
         .filter(|session| valid_session_id(&session.id))
@@ -1116,7 +1155,7 @@ mod tests {
         ];
 
         // when
-        let sessions = list_claude_sessions(&cwd, &env).unwrap();
+        let sessions = list_sessions(Runtime::Claude, &cwd, &env).unwrap();
 
         // then
         let listed: Vec<(&str, &str)> = sessions

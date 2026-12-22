@@ -622,6 +622,30 @@ fn file_identity(path: &Path) -> Option<(PathBuf, [u8; 32])> {
     }
 }
 
+/// Put the extension that makes pi ask before it runs a tool where pi can
+/// load it: `~/.pu/pi`, by the home the agent gets. Written on every start:
+/// it belongs to this daemon's version.
+fn write_pi_approvals(env: &[(String, String)]) -> std::io::Result<PathBuf> {
+    let home = pu_core::paths::home_from(|key| {
+        env.iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into())
+    });
+    let dir = match home {
+        Some(home) => home.join(".pu"),
+        None => pu_core::paths::global_pu_dir()?,
+    }
+    .join("pi");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("approvals.ts");
+    pu_core::private_fs::write_private_file(
+        &path,
+        pu_core::conversation::pi::APPROVAL_EXTENSION.as_bytes(),
+    )?;
+    Ok(path)
+}
+
 impl Launch {
     pub(crate) fn may_restore(&self, path: &Path, intent: Restore) -> bool {
         self.can_restore(
@@ -955,6 +979,7 @@ impl ChatSession {
             DriverKind::Claude => "claude",
             DriverKind::Codex => "codex",
             DriverKind::Acp => "acp",
+            DriverKind::Pi => "pi",
         }
     }
 
@@ -3200,6 +3225,8 @@ impl ChatSession {
                                 .map_or(known_history, |record| record.acknowledged)
                     }
                     DriverKind::Acp => snapshot.capabilities.resume || agent_spoke || restoring,
+                    // pi writes a session with its first reply, not before.
+                    DriverKind::Pi => agent_spoke,
                 });
         let selected = if start == Start::Switch {
             inner.session_switch.as_ref().map(|switch| &switch.target)
@@ -3239,7 +3266,7 @@ impl ChatSession {
         let fork = (fork_pending && selected.is_none() && plan == OpenPlan::Resume)
             .then(|| origin.cloned())
             .flatten();
-        // Claude replays nothing of a session it resumes; Codex and ACP
+        // Claude replays nothing of a session it resumes; the other
         // drivers send the history as `NativeHistory` (see `run_with`). So
         // for a fork's copy or an opened session, the host reads it.
         let claude_history_from = (self.launch.kind == DriverKind::Claude)
@@ -3307,11 +3334,31 @@ impl ChatSession {
         } else {
             Vec::new()
         };
+        let approval_extension = if self.launch.kind == DriverKind::Pi {
+            let env = self.launch.env.clone();
+            let path = tokio::task::spawn_blocking(move || write_pi_approvals(&env))
+                .await
+                .map_err(std::io::Error::other)
+                .flatten()
+                .map_err(|e| {
+                    ChatError::Spawn(format!("could not write pi's approval extension: {e}"))
+                })?;
+            Some(path.to_string_lossy().into_owned())
+        } else {
+            None
+        };
         let mut driver = driver::open(
             self.launch.kind,
             OpenOptions {
                 cwd: self.launch.cwd.clone(),
-                workspace_instructions: workspace_note,
+                // pi's flag takes the note's file, as Claude's does: a
+                // Windows command line cannot carry its line breaks.
+                workspace_instructions: match &self.launch.workspace_context {
+                    Some(context) if self.launch.kind == DriverKind::Pi => {
+                        workspace_note.map(|_| context.path().display().to_string())
+                    }
+                    _ => workspace_note,
+                },
                 session_id,
                 resume,
                 require_exact_resume: false,
@@ -3321,11 +3368,19 @@ impl ChatSession {
                 id_scope: scope.clone(),
                 agent_version: self.launch.version.clone(),
                 restore_only: restoring || start == Start::List,
-                import_history: start == Start::Switch && resuming,
+                // The others return a session's history as they open it; pi
+                // is asked.
+                import_history: resuming
+                    && (start == Start::Switch
+                        || (self.launch.kind == DriverKind::Pi
+                            && matches!(origin, Some(SessionOrigin::Open { .. }))
+                            && snapshot.items.is_empty())),
                 persist_fresh: start == Start::Switch && !resuming,
                 fork,
                 remote_control: self.launch.remote_control.clone(),
                 allow_safety_checks: self.launch.allow_safety_checks,
+                auth_method: None,
+                approval_extension,
             },
         );
         let mut args = self.launch.args.clone();
@@ -4917,6 +4972,44 @@ impl ChatSession {
         }
     }
 }
+
+/// A stand-in pi: a shell script that announces the approval extension when
+/// it is given one, answers what the driver asks of a session, and replies to
+/// every prompt with "hi there". `$PI_ARGS` receives its arguments.
+#[cfg(all(test, unix))]
+pub(crate) const FAKE_PI: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 1.1.0; exit 0; fi
+printf '%s\n' "$*" >> "$PI_ARGS"
+case "$*" in *"--extension "*)
+  echo '{"type":"extension_ui_request","id":"x","method":"setStatus","statusKey":"byo-agent-kit/approvals","statusText":"1"}' ;;
+esac
+count=0
+case "$*" in *"--session s1"*) count=2 ;; esac
+reply() { echo "{\"type\":\"response\",\"id\":\"$id\",\"success\":true,\"data\":$1}"; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":"\(byo-[0-9]*\)".*/\1/')
+  case "$line" in
+    *'"type":"get_state"'*)
+      reply "{\"sessionId\":\"s1\",\"messageCount\":$count,\"thinkingLevel\":\"low\",\"autoCompactionEnabled\":true,\"model\":{\"provider\":\"p\",\"id\":\"one\",\"contextWindow\":1000}}" ;;
+    *'"type":"get_available_models"'*) reply '{"models":[{"provider":"p","id":"one","name":"One"}]}' ;;
+    *'"type":"get_available_thinking_levels"'*) reply '{"levels":["off","low"]}' ;;
+    *'"type":"get_commands"'*) reply '{"commands":[]}' ;;
+    *'"type":"get_entries"'*)
+      if [ $count = 0 ]; then reply '{"entries":[],"leafId":null}'
+      else reply '{"entries":[{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"hello"}},{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"hi there"}]}}],"leafId":"a1"}'; fi ;;
+    *'"type":"prompt"'*)
+      count=2
+      reply '{"disposition":"started"}'
+      echo '{"type":"agent_start"}'
+      echo '{"type":"message_start","message":{"role":"assistant","content":[]}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"hi there"}}'
+      echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hi there"}],"stopReason":"stop"}}'
+      echo '{"type":"agent_end","messages":[]}'
+      echo '{"type":"agent_settled","aborted":false}' ;;
+    *) reply '{}' ;;
+  esac
+done
+"#;
 
 /// A stand-in ACP agent: a shell script that answers the handshake, asks
 /// permission for a command, and replies once it is allowed.

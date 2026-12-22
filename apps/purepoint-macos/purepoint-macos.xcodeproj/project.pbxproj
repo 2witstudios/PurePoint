@@ -34,6 +34,7 @@
 		C3A2B0C1000000000000F021 /* AgentChatTranscriptViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */; };
 		C3A2B0C1000000000000F051 /* AgentChatVirtualTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F050 /* AgentChatVirtualTranscript.swift */; };
 		C3A2B0C1000000000000F011 /* AgentChatTranscriptModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */; };
+		C3A2B0C1000000000000FA11 /* KnownAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000FA10 /* KnownAgent.swift */; };
 		BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A3 /* ChatComposerInput.swift */; };
 		BB11223344556677889900A4 /* ChatComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A4 /* ChatComposerTextView.swift */; };
 		BB11223344556677889900A5 /* ChatImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A5 /* ChatImagePicker.swift */; };
@@ -55,6 +56,7 @@
 		C3A2B0C1000000000000F022 /* AgentChatTranscriptViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */; };
 		C3A2B0C1000000000000F052 /* AgentChatVirtualTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F050 /* AgentChatVirtualTranscript.swift */; };
 		C3A2B0C1000000000000F012 /* AgentChatTranscriptModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */; };
+		C3A2B0C1000000000000FA12 /* KnownAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000FA10 /* KnownAgent.swift */; };
 		FBAD00A32F80000000000000 /* ChatComposerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A3 /* ChatComposerInput.swift */; };
 		FBAD00A42F80000000000000 /* ChatComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A4 /* ChatComposerTextView.swift */; };
 		FBAD00A52F80000000000000 /* ChatImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A5 /* ChatImagePicker.swift */; };
@@ -177,6 +179,7 @@
 		C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptViews.swift; path = ../shared/AgentChat/AgentChatTranscriptViews.swift; sourceTree = SOURCE_ROOT; };
 		C3A2B0C1000000000000F050 /* AgentChatVirtualTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatVirtualTranscript.swift; path = ../shared/AgentChat/AgentChatVirtualTranscript.swift; sourceTree = SOURCE_ROOT; };
 		C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptModel.swift; path = ../shared/AgentChat/AgentChatTranscriptModel.swift; sourceTree = SOURCE_ROOT; };
+		C3A2B0C1000000000000FA10 /* KnownAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KnownAgent.swift; path = ../shared/AgentChat/KnownAgent.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A3 /* ChatComposerInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerInput.swift; path = ../shared/AgentChat/ChatComposerInput.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A4 /* ChatComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerTextView.swift; path = ../shared/AgentChat/ChatComposerTextView.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A5 /* ChatImagePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatImagePicker.swift; path = ../shared/AgentChat/ChatImagePicker.swift; sourceTree = SOURCE_ROOT; };
@@ -377,6 +380,7 @@
 				C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */,
 				C3A2B0C1000000000000F050 /* AgentChatVirtualTranscript.swift */,
 				C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */,
+				C3A2B0C1000000000000FA10 /* KnownAgent.swift */,
 				AA11223344556677889900A3 /* ChatComposerInput.swift */,
 				AA11223344556677889900A4 /* ChatComposerTextView.swift */,
 				AA11223344556677889900A5 /* ChatImagePicker.swift */,
@@ -779,6 +783,7 @@
 				C3A2B0C1000000000000F022 /* AgentChatTranscriptViews.swift in Sources */,
 				C3A2B0C1000000000000F052 /* AgentChatVirtualTranscript.swift in Sources */,
 				C3A2B0C1000000000000F012 /* AgentChatTranscriptModel.swift in Sources */,
+				C3A2B0C1000000000000FA12 /* KnownAgent.swift in Sources */,
 				FBAD00A32F80000000000000 /* ChatComposerInput.swift in Sources */,
 				FBAD00A42F80000000000000 /* ChatComposerTextView.swift in Sources */,
 				FBAD00A52F80000000000000 /* ChatImagePicker.swift in Sources */,
@@ -825,6 +830,7 @@
 				C3A2B0C1000000000000F021 /* AgentChatTranscriptViews.swift in Sources */,
 				C3A2B0C1000000000000F051 /* AgentChatVirtualTranscript.swift in Sources */,
 				C3A2B0C1000000000000F011 /* AgentChatTranscriptModel.swift in Sources */,
+				C3A2B0C1000000000000FA11 /* KnownAgent.swift in Sources */,
 				BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */,
 				BB11223344556677889900A4 /* ChatComposerTextView.swift in Sources */,
 				BB11223344556677889900A5 /* ChatImagePicker.swift in Sources */,

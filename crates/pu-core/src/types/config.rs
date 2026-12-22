@@ -94,6 +94,18 @@ impl AgentConfig {
             .filter(|model| !model.is_empty())
     }
 
+    /// Whether no config file says anything about this agent: it is offered
+    /// only because PurePoint knows it.
+    pub fn is_unset(&self) -> bool {
+        self.project_command.is_none()
+            && self.machine_command.is_none()
+            && self.launch_args.is_none()
+            && self.machine_launch_args.is_none()
+            && self.mode.is_none()
+            && self.driver.is_none()
+            && self.model.is_none()
+    }
+
     /// Drop every configured launch arg so the agent launches its bare command.
     pub fn clear_launch_args(&mut self) {
         self.launch_args = Some(Vec::new());
@@ -242,12 +254,26 @@ pub fn default_agents() -> IndexMap<String, AgentConfig> {
     .collect()
 }
 
-/// The built-in command for an agent type, or the type's own name for agents
-/// the user added.
+/// The agents PurePoint can drive beyond [`default_agents`], from the kit's
+/// catalog. Every config holds them, but they are offered only when installed
+/// or configured, and never written to a config file.
+pub fn known_agents() -> impl Iterator<Item = &'static crate::conversation::AgentInfo> {
+    let built_in = default_agents();
+    crate::conversation::AGENTS
+        .iter()
+        .filter(move |agent| !built_in.contains_key(agent.id))
+}
+
+/// The built-in command for an agent type, else the program a known agent
+/// installs, else the type's own name for agents the user added.
 pub fn default_command(agent_type: &str) -> String {
-    default_agents()
-        .get(agent_type)
-        .map_or_else(|| agent_type.to_string(), |a| a.command.clone())
+    if let Some(agent) = default_agents().get(agent_type) {
+        return agent.command.clone();
+    }
+    known_agents()
+        .find(|agent| agent.id == agent_type)
+        .map_or(agent_type, |agent| agent.programs[0])
+        .to_string()
 }
 
 /// Whether `name` can key an agent in a config: lowercase letters, digits, `-`
@@ -315,6 +341,53 @@ impl Default for Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Swift and TypeScript apps each keep a copy of the names and
+    /// sign-in commands. A new agent in the kit must reach both.
+    #[test]
+    fn given_the_apps_agent_lists_should_match_the_catalog() {
+        let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+        let read = |path: &str| std::fs::read_to_string(apps.join(path)).unwrap();
+        let swift = read("shared/AgentChat/KnownAgent.swift");
+        let typescript = read("purepoint-windows/ui/src/model/agentChatSession.ts");
+        for agent in crate::conversation::AGENTS {
+            // The apps say "Claude" for short, and Windows signs in inside it.
+            let name = if agent.id == "claude" {
+                "Claude"
+            } else {
+                agent.name
+            };
+            let login = |login: Option<&str>, quote: char, none: &str| {
+                login.map_or(none.to_owned(), |login| format!("{quote}{login}{quote}"))
+            };
+            let windows = if agent.id == "claude" {
+                Some("claude /login")
+            } else {
+                agent.login
+            };
+            let row = format!(
+                "\"{}\": .init(name: \"{name}\", login: {}),",
+                agent.id,
+                login(agent.login, '"', "nil")
+            );
+            assert!(swift.contains(&row), "Swift lacks {row}");
+            let row = format!(
+                "  {}: {{ name: '{name}', login: {} }},",
+                agent.id,
+                login(windows, '\'', "null")
+            );
+            assert!(typescript.contains(&row), "TypeScript lacks {row}");
+        }
+    }
+
+    #[test]
+    fn given_a_known_agent_should_run_the_program_it_installs() {
+        assert_eq!(default_command("cursor"), "cursor-agent");
+        assert_eq!(default_command("antigravity"), "agy");
+        assert_eq!(default_command("claude"), "claude");
+        assert_eq!(default_command("aider"), "aider");
+        assert!(known_agents().all(|agent| agent.id != "claude"));
+    }
 
     #[test]
     fn given_default_config_should_have_claude_agent() {

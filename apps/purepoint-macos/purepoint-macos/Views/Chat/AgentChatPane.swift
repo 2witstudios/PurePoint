@@ -236,11 +236,6 @@ struct AgentChatPane: View {
     }
 
     private var agentLabel: String {
-        switch agent.agentType {
-        case "claude": return "Claude"
-        case "codex": return "Codex"
-        case "opencode": return "OpenCode"
-        default: return agent.agentType.capitalized
-        }
+        KnownAgent.name(agent.agentType)
     }
 }

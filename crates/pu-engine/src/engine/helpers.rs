@@ -11,7 +11,19 @@ use super::Engine;
 
 /// Agent types that can continue their conversation with a stored session id.
 fn is_resumable(a: &AgentEntry) -> bool {
-    a.session_id.is_some() && matches!(a.agent_type.as_str(), "claude" | "codex" | "opencode")
+    a.session_id.is_some()
+        && matches!(
+            a.agent_type.as_str(),
+            "claude"
+                | "codex"
+                | "opencode"
+                | "pi"
+                | "copilot"
+                | "gemini"
+                | "grok"
+                | "qwen"
+                | "qoder"
+        )
 }
 
 /// Retire an agent the manifest says is running but no daemon is running: a
@@ -65,18 +77,49 @@ impl Engine {
     pub(super) fn should_inject_prompt_via_stdin(
         agent_type: &str,
         interactive: bool,
+        prompt_flag: Option<&str>,
         prompt: &str,
     ) -> bool {
-        !prompt.is_empty() && interactive && matches!(agent_type, "claude" | "terminal")
+        !prompt.is_empty()
+            && interactive
+            && match agent_type {
+                "claude" | "terminal" => true,
+                // Kimi's prompt flag answers and exits, Goose and Kiro take a
+                // prompt only after a subcommand, and Cline approves every tool
+                // when given one as an argument: it is typed in, unless the
+                // person configured a flag.
+                "kimi" | "goose" | "kiro" | "cline" => prompt_flag.is_none(),
+                _ => false,
+            }
     }
 
+    /// `prompt`, asking the agent to plan first. Only Claude has a tool for it.
+    pub(super) fn plan_prompt(agent_type: &str, prompt: &str) -> String {
+        let ask = if agent_type == "claude" {
+            "You MUST call the EnterPlanMode tool immediately before doing anything else. \
+             Do not read files, do not explore — call EnterPlanMode first. \
+             Once in plan mode, research and plan before making changes."
+        } else {
+            "Research first and answer with a plan. Do not edit files or run commands that \
+             change anything until the plan is approved."
+        };
+        format!("[PLAN MODE] {ask}\n\n{prompt}")
+    }
+
+    /// The flag that opens an agent's own screen with a prompt. `None` passes
+    /// the prompt as the last argument.
     pub(super) fn resolved_prompt_flag(
         agent_type: &str,
         prompt_flag: Option<&str>,
     ) -> Option<String> {
         match (agent_type, prompt_flag) {
-            ("opencode", None) => Some("--prompt".to_string()),
             (_, Some(flag)) => Some(flag.to_string()),
+            // A bare argument is the project folder to these two.
+            ("opencode" | "kilo", None) => Some("--prompt".to_string()),
+            ("antigravity" | "copilot" | "gemini" | "qwen" | "qoder", None) => {
+                Some("-i".to_string())
+            }
+            ("devin", None) => Some("--".to_string()),
             _ => None,
         }
     }
@@ -86,7 +129,7 @@ impl Engine {
     /// use, not snapshotted, because an agent can be spawned or resumed while
     /// reconcile runs (stopping orphans can take seconds).
     ///
-    /// Resumable agents (claude, codex, opencode) with a session_id get marked
+    /// Resumable agents (see `is_resumable`) with a session_id get marked
     /// suspended so the Swift side can auto-resume them. Others get marked Broken.
     ///
     /// A resumable agent whose process outlived its daemon is still writing its
@@ -301,6 +344,58 @@ mod reconcile_tests {
         assert!(a.suspended);
         assert_eq!(a.pid, None);
         assert_eq!(a.status, AgentStatus::Running);
+    }
+
+    #[test]
+    fn given_a_dead_agent_that_takes_our_session_id_should_mark_it_suspended() {
+        for kind in ["pi", "copilot", "gemini", "grok", "qwen", "qoder"] {
+            let tmp = project_with(vec![agent("ag-1", kind, Some("sid-1"))]);
+
+            Engine::reconcile_agents_on_init(&root(&tmp), |_| false);
+
+            let a = read(&tmp, "ag-1");
+            assert!(a.suspended, "{kind}");
+            assert_eq!(a.status, AgentStatus::Running, "{kind}");
+        }
+    }
+
+    #[test]
+    fn given_plan_mode_should_name_claudes_tool_only_to_claude() {
+        assert!(Engine::plan_prompt("claude", "go").contains("EnterPlanMode"));
+        for agent in ["codex", "opencode", "gemini"] {
+            let prompt = Engine::plan_prompt(agent, "go");
+            assert!(!prompt.contains("EnterPlanMode"), "{agent}");
+            assert!(
+                prompt.contains("plan") && prompt.ends_with("\n\ngo"),
+                "{agent}"
+            );
+        }
+    }
+
+    #[test]
+    fn given_a_known_agent_should_open_its_screen_with_the_prompt() {
+        for (agent, configured, flag, typed) in [
+            ("codex", None, None, false),
+            ("cursor", None, None, false),
+            ("minimax", None, None, false),
+            ("qoder", None, Some("-i"), false),
+            ("kilo", None, Some("--prompt"), false),
+            ("antigravity", None, Some("-i"), false),
+            ("copilot", None, Some("-i"), false),
+            ("qwen", None, Some("-i"), false),
+            ("qwen", Some("--ask"), Some("--ask"), false),
+            ("devin", None, Some("--"), false),
+            ("kimi", None, None, true),
+            ("goose", None, None, true),
+            ("kiro", None, None, true),
+            ("cline", None, None, true),
+            ("kimi", Some("--ask"), Some("--ask"), false),
+        ] {
+            let actual = Engine::resolved_prompt_flag(agent, configured);
+            assert_eq!(actual.as_deref(), flag, "{agent}");
+            let actual = Engine::should_inject_prompt_via_stdin(agent, true, configured, "go");
+            assert_eq!(actual, typed, "{agent}");
+        }
     }
 
     #[test]

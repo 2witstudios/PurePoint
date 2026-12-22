@@ -1,6 +1,7 @@
 use super::*;
 use pu_core::conversation::driver::NativeSession;
 use pu_core::conversation::{Item, MAX_TRANSCRIPT_ITEMS, Question, QuestionOption, RequestKind};
+use pu_core::read::Runtime;
 
 pub(super) enum SessionCommand {
     Switch(SessionTarget),
@@ -248,7 +249,7 @@ impl ChatSession {
         Ok(result)
     }
 
-    /// Ask for the agent's own sessions: Claude's from disk, the others'
+    /// Ask for the agent's own sessions: Claude's and pi's from disk, the others'
     /// from the agent (starting a listing-only process when none runs).
     /// Fences `inner.native_list` under `request_id` until
     /// [`Self::release_native_list`].
@@ -264,7 +265,12 @@ impl ChatSession {
         ChatError,
     > {
         let (response, list) = oneshot::channel();
-        let initialized = if self.launch.kind == DriverKind::Claude {
+        let from_disk = match self.launch.kind {
+            DriverKind::Claude => Some(Runtime::Claude),
+            DriverKind::Pi => Some(Runtime::Pi),
+            DriverKind::Codex | DriverKind::Acp => None,
+        };
+        let initialized = if from_disk.is_some() {
             None
         } else {
             self.ensure_process(inner, Start::List).await?;
@@ -281,18 +287,19 @@ impl ChatSession {
         });
         let chat = self.clone();
         Ok((generation, async move {
-            match initialized {
-                None => {
+            match (from_disk, initialized) {
+                (Some(runtime), _) => {
                     let cwd = chat.launch.cwd.clone();
                     let env = chat.launch.env.clone();
                     tokio::task::spawn_blocking(move || {
-                        crate::read_source::list_claude_sessions(&cwd, &env)
+                        crate::read_source::list_sessions(runtime, &cwd, &env)
                     })
                     .await
                     .map_err(|error| error.to_string())
                     .and_then(|result| result.map_err(|error| error.to_string()))
                 }
-                Some(initialized) => match chat
+                (None, None) => Err("The agent's program is not running.".into()),
+                (None, Some(initialized)) => match chat
                     .send_native_list(generation, request_id, initialized)
                     .await
                 {
@@ -351,7 +358,7 @@ impl ChatSession {
         if !self.release_native_list(&mut inner, &request_id, generation) {
             return Err(ChatError::NotDelivered);
         }
-        let can_list = self.launch.kind == DriverKind::Claude
+        let can_list = matches!(self.launch.kind, DriverKind::Claude | DriverKind::Pi)
             || inner.conversation.snapshot().capabilities.list_sessions;
         match loaded {
             Ok(sessions) => Ok(self.worktree_sessions(sessions).collect()),
@@ -1048,7 +1055,7 @@ fn claude_history(
     env: &[(String, String)],
 ) -> Result<Vec<pu_core::conversation::Item>, ChatError> {
     use pu_core::conversation::ToolCategory;
-    use pu_core::read::{RecordKind, Runtime};
+    use pu_core::read::RecordKind;
 
     let transcript = crate::read_source::resolve_exact(Runtime::Claude, id, cwd, env)
         .and_then(|binding| crate::read_source::read_jsonl(&binding))

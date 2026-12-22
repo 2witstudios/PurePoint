@@ -25,6 +25,10 @@ command: PurePoint adds no permission, sandbox or auto-approve flags of its own.
 | `opencode` | OpenCode | `opencode` | OpenCode CLI |
 | `terminal` | `shell` (resolves to `$SHELL`) | `$SHELL` | Plain terminal |
 
+PurePoint also knows eighteen other agents, such as `pi`, `gemini` and
+`cursor`, and offers each one that is installed. See
+[Which agents work](chat-agents.md#which-agents-work).
+
 Each tool then follows its own defaults and settings, so Claude Code and Codex
 ask before running commands or editing files unless you configure them not to.
 Worktrees isolate git state, not the filesystem or network, so an agent that

@@ -79,13 +79,14 @@ struct AgentVariant: Identifiable {
         kind: .childWorktree
     )
 
-    /// Agents the user added in Settings › Agents; `AgentConfigState` keeps this current.
+    /// The known agents installed here and those the user added in Settings › Agents;
+    /// `AgentConfigState` keeps this current.
     static var addedAgents: [AgentVariant] = []
 
-    /// An agent the user added: its type is its name, and it runs `command`.
+    /// A known agent, or one the user added: its type is its name, and it runs `command`.
     static func added(name: String, command: String) -> AgentVariant {
         AgentVariant(
-            id: name, displayName: name, icon: "chevron.left.forwardslash.chevron.right", subtitle: command,
+            id: name, displayName: KnownAgent.all[name]?.name ?? name, icon: "chevron.left.forwardslash.chevron.right", subtitle: command,
             promptPlaceholder: "Enter prompt...", kind: .agent)
     }
 

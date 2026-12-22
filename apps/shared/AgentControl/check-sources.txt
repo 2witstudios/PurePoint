@@ -19,6 +19,7 @@ purepoint-macos/purepoint-macos/Models/WorktreePlacement.swift
 purepoint-macos/purepoint-macos/Models/AgentSignalSnapshot.swift
 shared/Browser/BrowserInput.swift
 shared/AgentChat/AgentConversationControls.swift
+shared/AgentChat/KnownAgent.swift
 shared/AgentChat/AgentChatReviewModel.swift
 purepoint-macos/purepoint-macos/Models/UpstreamStatus.swift
 purepoint-macos/purepoint-macos/Models/AgentStatus.swift

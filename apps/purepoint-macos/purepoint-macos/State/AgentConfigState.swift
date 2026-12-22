@@ -208,7 +208,7 @@ final class AgentConfigState {
         }
     }
 
-    /// Offer the agents the user added wherever a new agent can be started.
+    /// Offer the installed known agents and those the user added wherever a new agent can be started.
     private func publishAddedAgents() {
         var commands: [String: String] = [:]
         for agent in agents where !AgentLaunchDefaults.builtIns.contains(agent.agentType) {

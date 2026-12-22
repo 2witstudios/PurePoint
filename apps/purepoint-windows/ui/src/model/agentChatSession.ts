@@ -24,33 +24,49 @@ import {
 
 // MARK: - Names
 
-/** The agent's display name in labels: Claude, Codex, OpenCode, or its configured name. */
+/**
+ * Swift `KnownAgent.all`: what people call each known agent, and the command that signs it in, run
+ * in a terminal (null where it depends on their provider). Kept equal to the daemon's catalog by a
+ * pu-core test (`given_the_apps_agent_lists_should_match_the_catalog`).
+ */
+const KNOWN_AGENTS: Readonly<Record<string, { name: string; login: string | null }>> = {
+  claude: { name: 'Claude', login: 'claude /login' },
+  codex: { name: 'Codex', login: 'codex login' },
+  opencode: { name: 'OpenCode', login: 'opencode auth login' },
+  pi: { name: 'pi', login: null },
+  antigravity: { name: 'Antigravity', login: 'agy acp --login' },
+  minimax: { name: 'MiniMax Code', login: 'mcode login' },
+  cursor: { name: 'Cursor', login: 'cursor-agent login' },
+  copilot: { name: 'GitHub Copilot', login: 'copilot login' },
+  grok: { name: 'Grok Build', login: 'grok login' },
+  gemini: { name: 'Gemini CLI', login: 'gemini' },
+  kimi: { name: 'Kimi Code', login: 'kimi login' },
+  qwen: { name: 'Qwen Code', login: 'qwen' },
+  droid: { name: 'Droid', login: 'droid' },
+  kilo: { name: 'Kilo Code', login: 'kilo auth login' },
+  qoder: { name: 'Qoder', login: 'qodercli' },
+  auggie: { name: 'Auggie', login: 'auggie auth login' },
+  goose: { name: 'Goose', login: 'goose configure' },
+  kiro: { name: 'Kiro', login: 'kiro-cli login' },
+  cline: { name: 'Cline', login: 'cline auth' },
+  devin: { name: 'Devin', login: 'devin auth login' },
+  vibe: { name: 'Mistral Vibe', login: 'vibe --setup' },
+};
+
+export const knownAgentName = (agentType: string): string | null =>
+  Object.hasOwn(KNOWN_AGENTS, agentType) ? (KNOWN_AGENTS[agentType]?.name ?? null) : null;
+
+/** The agent's display name in labels: a known agent's own, else its configured name. */
 export function agentDisplayName(agentType: string, configuredName: string): string {
-  switch (agentType) {
-    case 'claude':
-      return 'Claude';
-    case 'codex':
-      return 'Codex';
-    case 'opencode':
-      return 'OpenCode';
-    default:
-      if (configuredName !== '') return configuredName;
-      return agentType === '' ? 'Agent' : agentType.charAt(0).toUpperCase() + agentType.slice(1);
-  }
+  const known = knownAgentName(agentType);
+  if (known !== null) return known;
+  if (configuredName !== '') return configuredName;
+  return agentType === '' ? 'Agent' : agentType.charAt(0).toUpperCase() + agentType.slice(1);
 }
 
 /** The agent's own login command, run in a terminal by "Sign in"; null when not known. */
 export function agentLoginCommand(agentType: string): string | null {
-  switch (agentType) {
-    case 'claude':
-      return 'claude /login';
-    case 'codex':
-      return 'codex login';
-    case 'opencode':
-      return 'opencode auth login';
-    default:
-      return null;
-  }
+  return Object.hasOwn(KNOWN_AGENTS, agentType) ? (KNOWN_AGENTS[agentType]?.login ?? null) : null;
 }
 
 // MARK: - Header

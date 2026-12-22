@@ -194,10 +194,11 @@ impl Replay {
             {
                 // ACP client capabilities declared since these captures: form
                 // questions (OpenCode asks none without it), OpenCode's
-                // child-session updates and compaction progress.
+                // child-session updates, compaction progress and on/off options.
                 capabilities["elicitation"] = serde_json::json!({"form": {}});
                 capabilities["_meta"] = serde_json::json!({"opencode/child-session-updates": true});
-                capabilities["session"] = serde_json::json!({"compaction": {}});
+                capabilities["session"] =
+                    serde_json::json!({"compaction": {}, "configOptions": {"boolean": {}}});
             }
             assert_eq!(
                 written, expected,
@@ -287,6 +288,7 @@ fn fixture(kind: DriverKind) -> &'static str {
         DriverKind::Claude => CLAUDE,
         DriverKind::Codex => CODEX,
         DriverKind::Acp => ACP,
+        DriverKind::Pi => unreachable!("the kit replays pi's recordings"),
     }
 }
 

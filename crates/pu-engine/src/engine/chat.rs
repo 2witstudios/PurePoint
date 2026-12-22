@@ -228,6 +228,17 @@ impl Engine {
             }
             args.append(&mut session.rest);
             claude_print_mode_flags(&mut args, &mut session);
+        } else if kind == DriverKind::Pi {
+            args.append(&mut session.rest);
+            let other_mode = args
+                .windows(2)
+                .any(|pair| pair[0] == "--mode" && pair[1] != "rpc");
+            if other_mode {
+                return Err(cannot_translate("--mode"));
+            }
+            if let Some(arg) = args.iter().find(|arg| pi_leaves_chat(arg)) {
+                return Err(cannot_translate(arg));
+            }
         } else if let Some(arg) = session.rest.first() {
             return Err(cannot_translate(arg));
         }
@@ -347,10 +358,10 @@ impl Engine {
             launch_notes: session.notes,
             session_id: entry.session_id.clone(),
             origin: Self::read_chat_origin(Path::new(project_root), &entry.id).await,
-            // Claude's sessions are listed from disk, so the host serves
+            // Claude's and pi's sessions are listed from disk, so the host serves
             // `list_sessions` itself.
             host_capabilities: self.route_capabilities(agent_type).union(pu_core::conversation::Capabilities {
-                list_sessions: kind == DriverKind::Claude,
+                list_sessions: matches!(kind, DriverKind::Claude | DriverKind::Pi),
                 ..Default::default()
             }),
             workspace_context: Some(context),
@@ -1387,6 +1398,7 @@ impl Engine {
                 runtime: match session.tool() {
                     "claude" => Runtime::Claude,
                     "codex" => Runtime::Codex,
+                    "pi" => Runtime::Pi,
                     _ => Runtime::Acp,
                 },
                 session_id: snapshot.thread.native_session_id.unwrap_or_default(),
@@ -1427,7 +1439,7 @@ struct ConfiguredSession {
 /// flags: Claude `--model`, `--permission-mode`, `--dangerously-skip-permissions`;
 /// Codex `-m`/`--model`, `-a`/`--ask-for-approval`, `-s`/`--sandbox`,
 /// `--dangerously-bypass-approvals-and-sandbox`
-/// (`--yolo`); ACP agents `-m`/`--model`. Unrecognized modes stay in the args.
+/// (`--yolo`); ACP agents `-m`/`--model`; pi `--model`. Unrecognized modes stay in the args.
 fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession {
     let mut model = None;
     let mut permission = PermissionMode::AgentDefault;
@@ -1441,11 +1453,12 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
             }
             _ => (arg.clone(), None),
         };
-        let model_flag = flag == "--model" || (kind != DriverKind::Claude && flag == "-m");
+        let model_flag = flag == "--model"
+            || (matches!(kind, DriverKind::Codex | DriverKind::Acp) && flag == "-m");
         let mode_flag = match kind {
             DriverKind::Claude => flag == "--permission-mode",
             DriverKind::Codex => flag == "-a" || flag == "--ask-for-approval",
-            DriverKind::Acp => false,
+            DriverKind::Acp | DriverKind::Pi => false,
         };
         let sandbox_flag = kind == DriverKind::Codex && matches!(flag.as_str(), "-s" | "--sandbox");
         if model_flag || mode_flag || sandbox_flag {
@@ -1500,7 +1513,7 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
             DriverKind::Codex => {
                 arg == "--dangerously-bypass-approvals-and-sandbox" || arg == "--yolo"
             }
-            DriverKind::Acp => false,
+            DriverKind::Acp | DriverKind::Pi => false,
         };
         if bypass {
             permission = PermissionMode::Auto;
@@ -1579,6 +1592,45 @@ fn claude_print_mode_flags(args: &mut Vec<String>, session: &mut ConfiguredSessi
     *args = kept;
 }
 
+/// pi's flags that choose its session or its output, or make it print and
+/// exit. The chat driver decides those; every other flag is passed on.
+fn pi_leaves_chat(arg: &str) -> bool {
+    matches!(
+        arg.split('=').next().unwrap_or(arg),
+        "--print"
+            | "-p"
+            | "--continue"
+            | "-c"
+            | "--resume"
+            | "-r"
+            | "--session"
+            | "--session-id"
+            | "--session-dir"
+            | "--fork"
+            | "--no-session"
+            | "--export"
+            | "--list-models"
+    ) || arg.starts_with("--mode=")
+}
+
+/// The command is a known agent's own program and names no other
+/// subcommand, so the arguments that start its protocol can be added. A
+/// wrapper may not take them.
+fn starts_known_agent(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
+    let Some(agent) = pu_core::types::known_agents().find(|agent| agent.id == agent_type) else {
+        return false;
+    };
+    let Ok((command, args)) = Engine::parse_agent_command(agent_cfg, agent_type) else {
+        return false;
+    };
+    Path::new(&command)
+        .file_stem()
+        .is_some_and(|name| agent.programs.iter().any(|program| name == *program))
+        && args
+            .first()
+            .is_none_or(|arg| arg.starts_with('-') || agent.protocol_args.contains(&arg.as_str()))
+}
+
 fn custom_claude_permission_tool(args: &[String]) -> bool {
     args.iter().enumerate().any(|(index, arg)| {
         if let Some(tool) = arg.strip_prefix("--permission-prompt-tool=") {
@@ -1590,18 +1642,18 @@ fn custom_claude_permission_tool(args: &[String]) -> bool {
 }
 
 /// The repository picked this agent's program: its config sets the command,
-/// or names an agent that is neither built in nor given a command on this
-/// machine, whose own key is then run as the command.
+/// or names an agent that PurePoint does not know and this machine gives no
+/// command, whose own key is then run as the command.
 pub(super) fn command_chosen_by_project(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
-    let builtins = pu_core::types::default_agents();
+    let ours = pu_core::types::default_agents().contains_key(agent_type)
+        || pu_core::types::known_agents().any(|agent| agent.id == agent_type);
     match &agent_cfg.project_command {
         Some(command) => {
             agent_cfg.machine_command.is_some()
-                || builtins
-                    .get(agent_type)
-                    .is_none_or(|agent| &agent.command != command)
+                || !ours
+                || &pu_core::types::default_command(agent_type) != command
         }
-        None => agent_cfg.machine_command.is_none() && !builtins.contains_key(agent_type),
+        None => agent_cfg.machine_command.is_none() && !ours,
     }
 }
 
@@ -1761,6 +1813,12 @@ impl Engine {
                 }
                 (Some(DriverKind::Acp), "opencode") => {
                     (&["acp", "--help"][..], "OpenCode acp --help")
+                }
+                // The others' protocol commands have no help worth trusting:
+                // some start the server for it. A program too old for them
+                // says so in the chat.
+                _ if starts_known_agent(agent_type, agent_cfg) => {
+                    return (ChatSupport::Supported, None);
                 }
                 _ => return (ChatSupport::None, None),
             };
@@ -1939,6 +1997,15 @@ impl Engine {
         };
         let mut agents = Vec::new();
         for (name, agent_cfg) in cfg.agents.iter().filter(|(name, _)| *name != "terminal") {
+            // One nobody configured or installed is not worth a line.
+            if super::only_known(name, agent_cfg)
+                && !self
+                    .located_health(name, agent_cfg, self.root_agent_cwd(project_root))
+                    .await
+                    .installed
+            {
+                continue;
+            }
             // A command the repository chose is run only when someone starts
             // that agent, never because a page asked how agents are doing.
             let health = self
@@ -2143,6 +2210,67 @@ mod chat_config_tests {
         assert!(off.args.iter().any(|a| a == "--no-chrome"));
         assert!(off.session.notes.is_empty());
         assert_eq!(off.session.remote_control, None);
+    }
+
+    fn known(agent_type: &str, command: Option<&str>) -> AgentConfig {
+        AgentConfig {
+            command: command.map_or_else(
+                || pu_core::types::default_command(agent_type),
+                str::to_owned,
+            ),
+            ..AgentConfig::named(agent_type)
+        }
+    }
+
+    #[test]
+    fn given_every_known_agent_should_start_its_protocol_without_configuration() {
+        for agent in pu_core::types::known_agents() {
+            let cfg = known(agent.id, None);
+            let launch = Engine::prepare_chat_command(&cfg, agent.id, false, &[]).unwrap();
+            assert_eq!(launch.kind, agent.driver, "{}", agent.id);
+            assert_eq!(launch.command, agent.programs[0], "{}", agent.id);
+            assert_eq!(launch.args, agent.protocol_args, "{}", agent.id);
+            assert!(starts_known_agent(agent.id, &cfg), "{}", agent.id);
+            assert!(!command_chosen_by_project(agent.id, &cfg), "{}", agent.id);
+        }
+    }
+
+    #[test]
+    fn given_a_command_that_may_not_take_the_protocol_should_not_claim_chat() {
+        for (agent, command, chat) in [
+            ("goose", "goose session", false),
+            ("goose", "goose acp", true),
+            ("gemini", "/opt/bin/gemini --sandbox docker", true),
+            ("cursor", "/usr/bin/true", false),
+            ("aider", "aider", false),
+        ] {
+            assert_eq!(
+                starts_known_agent(agent, &known(agent, Some(command))),
+                chat,
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn given_pi_flags_should_pass_on_all_but_those_that_leave_the_chat() {
+        let prepare = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            Engine::prepare_chat_command(&known("pi", None), "pi", false, &args)
+        };
+        let launch = prepare(&["--model", "p/one", "--thinking", "high"]).unwrap();
+        assert_eq!(launch.session.model.as_deref(), Some("p/one"));
+        assert_eq!(launch.args, ["--thinking", "high", "--mode", "rpc"]);
+        assert_eq!(prepare(&["--mode", "rpc"]).unwrap().args, ["--mode", "rpc"]);
+        for refused in [
+            &["-p"][..],
+            &["--continue"],
+            &["--session=s1"],
+            &["--mode", "json"],
+            &["--mode=json"],
+        ] {
+            assert!(prepare(refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]
@@ -2597,6 +2725,116 @@ mod tests {
                     && current.agent_id == agent_id),
             "{stored:?}"
         );
+    }
+
+    /// An installed pi nobody configured, in a home of its own.
+    #[cfg(unix)]
+    async fn project_with_pi() -> (Engine, String, TempDir) {
+        use std::os::unix::fs::PermissionsExt;
+        let (engine, pr, tmp) = project().await;
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("pi");
+        std::fs::write(&program, crate::chat::FAKE_PI).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = |p: &Path| p.display().to_string();
+        engine
+            .login_env
+            .set(vec![
+                ("PATH".into(), format!("{}:/usr/bin:/bin", path(&bin))),
+                ("HOME".into(), path(tmp.path())),
+                ("PI_ARGS".into(), path(&tmp.path().join("args"))),
+            ])
+            .unwrap();
+        (engine, pr, tmp)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_installed_pi_should_chat_with_approvals_and_reopen_its_session() {
+        // given
+        let (engine, pr, tmp) = project_with_pi().await;
+        let Response::AgentHealthReport { agents, .. } = engine.handle_agent_health(&pr).await
+        else {
+            panic!("expected health");
+        };
+        let pi = agents.iter().find(|agent| agent.agent == "pi").unwrap();
+        assert_eq!(pi.chat, pu_core::protocol::ChatSupport::Supported);
+        assert_eq!(pi.version.as_deref(), Some("1.1.0"));
+        let cfg = pu_core::config::load_config(Path::new(&pr));
+        for agent in agents.iter().filter(|agent| !agent.installed) {
+            assert!(
+                !super::super::only_known(&agent.agent, &cfg.agents[&agent.agent]),
+                "{} is neither installed nor configured",
+                agent.agent
+            );
+        }
+
+        // when
+        let agent_id = spawned_as(&engine, &pr, "pi").await;
+        let opened = until(&engine, &agent_id, |s| s.session.current_mode.is_some()).await;
+        let chat = engine.chat(&agent_id).await.unwrap();
+        chat.send("hello").await.unwrap();
+        let answered = until(&engine, &agent_id, |s| {
+            s.turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Completed)
+        })
+        .await;
+
+        // then: pi can ask, because the extension is loaded
+        assert_eq!(opened.session.modes.len(), 3);
+        assert_eq!(answered.thread.native_session_id.as_deref(), Some("s1"));
+        assert!(answered.items.iter().any(|item| matches!(
+            &item.body, ItemBody::AssistantMessage { text } if text == "hi there"
+        )));
+        let extension = tmp.path().join(".pu/pi/approvals.ts");
+        assert_eq!(
+            std::fs::read_to_string(&extension).unwrap(),
+            pu_core::conversation::pi::APPROVAL_EXTENSION
+        );
+
+        // and: the next process opens the session the first one saved
+        chat.stop().await;
+        chat.send("again").await.unwrap();
+        until(&engine, &agent_id, |s| {
+            !s.is_running() && s.items.len() >= 4
+        })
+        .await;
+        let args = std::fs::read_to_string(tmp.path().join("args")).unwrap();
+        let args: Vec<_> = args.lines().collect();
+        let extension = format!("--extension {}", extension.display());
+        assert!(args[0].starts_with("--mode rpc"), "{args:?}");
+        assert!(
+            args.iter().all(|args| args.contains(&extension)),
+            "{args:?}"
+        );
+        assert!(!args[0].contains("--session"), "{args:?}");
+        assert!(args[1].contains("--session s1"), "{args:?}");
+        chat.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_saved_pi_session_should_open_a_chat_with_its_history() {
+        // given
+        let (engine, pr, _tmp) = project_with_pi().await;
+        let agent_id = spawned_as(&engine, &pr, "pi").await;
+        until(&engine, &agent_id, |s| s.session.current_mode.is_some()).await;
+
+        // when: `/resume <id>` switches this chat to it
+        let chat = engine.chat(&agent_id).await.unwrap();
+        chat.send("/resume s1").await.unwrap();
+
+        // then
+        let s = until(&engine, &agent_id, |s| {
+            s.thread.native_session_id.as_deref() == Some("s1") && s.items.len() >= 2
+        })
+        .await;
+        assert!(s.items.iter().any(|item| matches!(
+            &item.body, ItemBody::UserMessage { text, .. } if text == "hello"
+        )));
+        chat.stop().await;
     }
 
     /// The config for one chat agent running `command`.

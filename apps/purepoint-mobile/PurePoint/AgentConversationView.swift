@@ -80,12 +80,6 @@ struct AgentConversationView: View {
 
     /// The agent's product name, as the placeholder and header name it ("Message Claude").
     private var agentLabel: String {
-        switch agentType {
-        case "claude": return "Claude"
-        case "codex": return "Codex"
-        case "opencode": return "OpenCode"
-        case "": return agentName
-        default: return agentType.capitalized
-        }
+        agentType.isEmpty ? agentName : KnownAgent.name(agentType)
     }
 }

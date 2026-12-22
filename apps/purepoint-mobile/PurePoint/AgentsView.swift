@@ -1795,12 +1795,8 @@ struct AgentScreen: View {
     }
 
     private var chatAgentName: String {
-        switch model.agent?.agentType {
-        case "claude": return "Claude"
-        case "codex": return "Codex"
-        case "opencode": return "OpenCode"
-        default: return model.agent?.displayName ?? "Agent"
-        }
+        guard let agent = model.agent else { return "Agent" }
+        return KnownAgent.name(agent.agentType, fallback: agent.displayName)
     }
 
     /// Sessions… Open and Fork: the daemon started a chat in this worktree; show it once the

@@ -1545,12 +1545,7 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     /// The command that signs the agent in, run in a terminal agent; nil for an agent with no
     /// known one (the banner then has no button).
     static func loginCommand(agentType: String) -> String? {
-        switch agentType {
-        case "claude": return "claude auth login"
-        case "codex": return "codex login"
-        case "opencode": return "opencode auth login"
-        default: return nil
-        }
+        KnownAgent.all[agentType]?.login
     }
 }
 
@@ -1762,14 +1757,14 @@ nonisolated struct AgentChatMessageMenu: Equatable, Sendable {
 }
 
 /// Fork from here (SES-B): a new chat holding the conversation before this user message, with the
-/// message waiting in its message box. Claude and Codex fork at a message; ACP forks whole
+/// message waiting in its message box. Claude, Codex and pi fork at a message; ACP forks whole
 /// sessions only, so it is not offered there. Not offered on the first message unless earlier
 /// history was left out of the snapshot.
 nonisolated struct AgentChatForkFromHere: Equatable, Sendable {
     static let label = "Fork from here"
     static let tooltip = "Fork a new chat from this message"
     static let announcement = "Forked into a new tab. The message is in its message box"
-    static let drivers: Set<String> = ["claude", "codex"]
+    static let drivers: Set<String> = ["claude", "codex", "pi"]
 
     let itemId: String
     /// The message, handed to the new chat's message box.

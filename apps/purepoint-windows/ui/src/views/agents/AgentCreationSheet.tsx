@@ -12,6 +12,7 @@ import {
   type AgentPromptSourceMode,
   type PromptScopeChoice,
 } from '../../model/agentsHubModels.ts';
+import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import type { AgentsHubState } from '../../state/agentsHubState.ts';
 import { useAppState } from '../shell/appContext.ts';
 import {
@@ -33,6 +34,7 @@ export function AgentCreationSheet({
   onDismiss: () => void;
 }) {
   const app = useAppState();
+  const addedAgents = useStore(agentConfigStateFor(app).store, (s) => s.addedAgents);
   const prompts = useStore(hub.store, (s) => s.prompts);
   const [name, setName] = useState('');
   const [agentType, setAgentType] = useState('claude');
@@ -75,7 +77,7 @@ export function AgentCreationSheet({
         <Select
           label="Agent type"
           value={agentType}
-          options={AgentTypes.all.map((t) => ({ value: t, title: t }))}
+          options={AgentTypes.all(addedAgents).map((t) => ({ value: t, title: t }))}
           onChange={setAgentType}
         />
       </Field>

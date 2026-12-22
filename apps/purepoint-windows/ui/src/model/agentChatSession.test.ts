@@ -44,16 +44,20 @@ const base: Snapshot = {
 };
 
 describe('names', () => {
-  it('given an agent type should use its short display name, else the configured name', () => {
+  it('given an agent type should use its product name, else the configured name', () => {
     expect(agentDisplayName('claude', 'ag-1')).toBe('Claude');
     expect(agentDisplayName('codex', '')).toBe('Codex');
     expect(agentDisplayName('opencode', '')).toBe('OpenCode');
-    expect(agentDisplayName('gemini', 'Gem')).toBe('Gem');
-    expect(agentDisplayName('gemini', '')).toBe('Gemini');
+    expect(agentDisplayName('gemini', 'River')).toBe('Gemini CLI');
+    expect(agentDisplayName('aider', 'My Aider')).toBe('My Aider');
+    expect(agentDisplayName('aider', '')).toBe('Aider');
+    expect(agentDisplayName('constructor', '')).toBe('Constructor');
   });
 
   it('given a known agent should name its own login command', () => {
     expect(agentLoginCommand('codex')).toBe('codex login');
+    expect(agentLoginCommand('antigravity')).toBe('agy acp --login');
+    expect(agentLoginCommand('pi')).toBeNull();
     expect(agentLoginCommand('custom')).toBeNull();
   });
 });

@@ -1,11 +1,13 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Agents/PromptCreationSheet.swift (WIN-8.7).
 import { useState } from 'react';
+import { useStore } from 'zustand';
 import {
   AgentTypes,
   PROMPT_SCOPE_CHOICES,
   PromptScope,
   type PromptScopeChoice,
 } from '../../model/agentsHubModels.ts';
+import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import type { AgentsHubState } from '../../state/agentsHubState.ts';
 import { useAppState } from '../shell/appContext.ts';
 import {
@@ -26,6 +28,7 @@ export function PromptCreationSheet({
   onDismiss: () => void;
 }) {
   const app = useAppState();
+  const addedAgents = useStore(agentConfigStateFor(app).store, (s) => s.addedAgents);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [scope, setScope] = useState<PromptScopeChoice>('global');
@@ -74,7 +77,10 @@ export function PromptCreationSheet({
         <Select
           label="Agent type"
           value={agentType}
-          options={AgentTypes.withAny.map((t) => ({ value: t, title: t === '' ? 'Any' : t }))}
+          options={AgentTypes.withAny(addedAgents).map((t) => ({
+            value: t,
+            title: t === '' ? 'Any' : t,
+          }))}
           onChange={setAgentType}
         />
       </Field>

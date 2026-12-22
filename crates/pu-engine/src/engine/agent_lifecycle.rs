@@ -808,6 +808,31 @@ impl Engine {
                 args.push(sid.into());
                 Ok((command, args, Some(sid.into())))
             }
+            "gemini" | "grok" | "qwen" | "qoder" => {
+                args.extend(launch_args);
+                let sid = session_id
+                    .filter(|id| crate::read_source::valid_session_id(id))
+                    .map(str::to_owned);
+                if let Some(id) = &sid {
+                    args.extend(["--resume".into(), id.clone()]);
+                }
+                Ok((command, args, sid))
+            }
+            "pi" | "copilot" => {
+                args.extend(launch_args);
+                // It makes the session if it never wrote one.
+                let sid = session_id.filter(|id| crate::read_source::valid_session_id(id));
+                let sid = match sid {
+                    Some(id) => crate::read_source::prepare_session_args(agent_type, &mut args, id)
+                        .map_err(|e| Response::Error {
+                            code: "INVALID_ARGUMENT".into(),
+                            message: e.to_string(),
+                            detail: None,
+                        })?,
+                    None => None,
+                };
+                Ok((command, args, sid))
+            }
             _ => {
                 // Terminal / unknown: fresh shell in same directory, launched
                 // with the same configured args as the initial spawn.
@@ -949,6 +974,13 @@ mod resume_command_tests {
                 Some("ses_exact"),
                 vec!["--session", "ses_exact"],
             ),
+            ("pi", Some("id-1"), vec!["--session-id", "id-1"]),
+            ("copilot", Some("id-1"), vec!["--session-id", "id-1"]),
+            ("gemini", Some("id-1"), vec!["--resume", "id-1"]),
+            ("grok", Some("id-1"), vec!["--resume", "id-1"]),
+            ("qwen", Some("id-1"), vec!["--resume", "id-1"]),
+            ("qoder", Some("id-1"), vec!["--resume", "id-1"]),
+            ("gemini", None, vec![]),
         ] {
             let cfg = pu_core::types::AgentConfig {
                 driver: Default::default(),
@@ -994,8 +1026,11 @@ mod resume_command_tests {
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
                 format!(
-                    "wrapper-ready\n--configured\nshared\n--first\nshared\n{}\n",
-                    resume_args.join("\n")
+                    "wrapper-ready\n--configured\nshared\n--first\nshared\n{}",
+                    resume_args
+                        .iter()
+                        .map(|arg| format!("{arg}\n"))
+                        .collect::<String>()
                 ),
                 "{agent_type}"
             );
