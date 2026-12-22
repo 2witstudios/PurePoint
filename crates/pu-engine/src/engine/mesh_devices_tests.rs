@@ -126,6 +126,7 @@ async fn given_a_claim_should_hand_over_the_request_and_keep_other_admins_out() 
 #[tokio::test]
 async fn given_a_device_should_neither_get_mesh_join_nor_announce() {
     let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
     let request = device(&TestKey::generate());
     let member = request.request.member_id.clone();
     hold(&a, &request);
@@ -143,7 +144,6 @@ async fn given_a_device_should_neither_get_mesh_join_nor_announce() {
 
     // A device's certificate is refused even under a roster computer's ID
     // (the kind is checked, not only the roster); the computer's is kept.
-    let b = MeshComputer::join(&a, "b");
     let announce = |kind: MemberKind| {
         let mut peer = unchecked_peer(&b.member_id);
         if let crate::principal::Principal::Peer(context) = &mut peer {
