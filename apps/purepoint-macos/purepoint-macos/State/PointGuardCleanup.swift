@@ -33,7 +33,11 @@ nonisolated enum PointGuardCleanup {
 
     /// The pairing secrets kept in the Keychain, one per bridge address.
     static func removePairings(service: String = pairingService) {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+        #if os(macOS)
+        // The Mac deletes one match per call without this; iOS deletes them all and rejects it.
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        #endif
         _ = SecItemDelete(query as CFDictionary)
     }
 }

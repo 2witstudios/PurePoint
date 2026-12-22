@@ -4,7 +4,7 @@ import Testing
 @testable import PurePoint
 
 // Projects keyed by project ID (MESH-PROJ.2), the project-first tree (MESH-TREE.1) and the
-// Computers section with its location filter (MESH-TREE.2). Pure model: runs in both targets.
+// computers above the projects (MESH-ONE). Pure model: runs in both targets.
 
 private struct GroupTestWorkspaceService: WorkspaceService {
     func loadWorkspace(projectRoot: String) async throws -> WorkspaceSnapshot {
@@ -667,7 +667,7 @@ struct ProjectGroupTests {
         #expect(rows.map { $0.badge?.name } == [nil, "alpha", "zeta"])
     }
 
-    // MARK: - No Computers section (MESH-ONE); the location filter (MESH-TREE.2)
+    // MARK: - No Computers section (MESH-ONE)
 
     @Test func givenComputersShouldListEachAboveTheProjectsEvenWithNothingOnThem() {
         let machines = [machine("zeta", projects: []), machine("alpha", state: .disconnected, projects: [])]

@@ -217,8 +217,7 @@ class SidebarOutlineViewController: UIViewController {
     /// empty row before then has simply not answered yet. See `SidebarTree.isSettled(_:)`.
     private func restoreExpansionState() {
         let expansion = SidebarTree.expansion(projectNodes, closedRowKeys: expansionStore.closedRowKeys)
-        // A filtered tree is not the whole tree, and a computer yet to answer has rows still to
-        // come: the rows not shown keep their closed state.
+        // A computer yet to answer has rows still to come: the rows not shown keep their closed state.
         guard SidebarTree.isSettled(projectNodes), machinesSettled else { return }
         expansionStore.record(expansion.closed)
     }

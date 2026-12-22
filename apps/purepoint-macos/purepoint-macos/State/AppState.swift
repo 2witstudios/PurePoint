@@ -657,15 +657,13 @@ final class AppState {
     }
 
     /// Move a whole project to just before another (nil: to the end), as a drop places it.
-    /// Works from the full list, so a drop made while the location filter hides some
-    /// projects keeps the hidden ones where they were.
     func moveProjectGroup(_ groupId: String, before target: String?) {
         let others = projectGroups.map(\.id).filter { $0 != groupId }
         moveProjectGroup(groupId, to: target.flatMap { others.firstIndex(of: $0) } ?? others.count)
     }
 
     /// Move a whole project one place up (`step` -1) or down (+1) among the projects `shown`,
-    /// past the neighbour there; projects the location filter hides keep their places.
+    /// past the neighbour there.
     func moveProjectGroup(_ groupId: String, step: Int, among shown: [String]) {
         guard let target = ProjectGrouping.stepTarget(groupId, step: step, shown: shown, all: projectGroups.map(\.id))
         else { return }

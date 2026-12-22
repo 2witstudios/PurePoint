@@ -150,7 +150,7 @@ extension SidebarOutlineViewController {
             guard let self else { return nil }
             let menu = makeMenu(entries, key: key)
             guard canAdd else { return menu }
-            // What the row's + does, which without a pointer shows on the selected row only (C7.2).
+            // What the row's + does, which without a pointer shows on the selected row only (C7.3).
             let add = UIAction(title: "New Agent\u{2026}", image: UIImage(systemName: "plus")) { [weak self] _ in
                 guard let self, let node = nodesByKey[key] else { return }
                 showCommandPalette(for: node)

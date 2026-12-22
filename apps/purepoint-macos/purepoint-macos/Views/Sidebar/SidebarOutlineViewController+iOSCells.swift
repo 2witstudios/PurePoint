@@ -23,7 +23,7 @@ final class SidebarRowCell: UICollectionViewCell {
 
     var onToggleExpansion: (() -> Void)?
     private weak var arc: SidebarUIKitArcView?
-    /// Shown under the pointer and on the selected row only, as on the Mac (C7.2). Without a
+    /// Shown under the pointer and on the selected row only, as on the Mac (C7.3). Without a
     /// pointer, the row's menu and its "Add" accessibility action reach it from any row.
     private(set) weak var addButton: UIButton?
     private var key: String?
