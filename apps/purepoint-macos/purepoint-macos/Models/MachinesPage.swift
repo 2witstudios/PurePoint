@@ -532,6 +532,10 @@ nonisolated extension MachinesPage {
         }
         let row = row(machine, refusal: code, message: detail)
         guard let help = help(row) else { return nil }
+        // It answered, though the probe's words for a code no table has say it didn't.
+        if let code, row.state == .error, MeshErrors.row(code) == nil {
+            return Help(title: help.title, text: "\(machine.name) answered with an error this iPad doesn't know (\(code)).")
+        }
         // The probe's message says whose certificate expired; the code alone doesn't.
         return row.state == .expired ? Help(title: help.title, text: detail, steps: help.steps) : help
     }

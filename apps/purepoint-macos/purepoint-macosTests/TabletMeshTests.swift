@@ -372,6 +372,7 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
             XCTAssertEqual(last?.kind, .offline, code)
             let state = MachineConnectionState.offline(last?.message ?? "", title: last?.title, code: last?.code)
             XCTAssertEqual(MachinesPage.status(studio, state).label, label, code)
+            XCTAssertEqual(MachinesPage.help(studio, state)?.text.contains("did not answer"), false, code)
         }
     }
 
