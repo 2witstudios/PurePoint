@@ -199,6 +199,20 @@ describe("a device's access", () => {
     expect(held([])).toBe('phone has no access now.');
   });
 
+  it('should offer a terminal anywhere only with machine_home', () => {
+    const terminal = (ops: readonly string[]) =>
+      capabilities(new Set(ops)).find(
+        ({ text }) => text === 'Open a terminal anywhere on the machine',
+      )?.allowed;
+    const without = MESH_PRESETS.manage.filter((op) => op !== 'machine_home');
+    expect(terminal(MESH_PRESETS.manage)).toBe(true);
+    expect(terminal(without)).toBe(false);
+    expect(terminal(MESH_PRESETS.control)).toBe(false);
+    expect(terminal(['machine_home'])).toBe(true);
+    // Full access without it is not Full access: the page says Custom.
+    expect(deviceAccess([grant(without)], 'd-1', 0).level).toBe('custom');
+  });
+
   it('should put what is allowed in plain words', () => {
     const allowed = (ops: readonly string[]) =>
       capabilities(new Set(ops))
