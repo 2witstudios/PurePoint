@@ -490,10 +490,12 @@ async fn given_a_withdrawn_push_grant_should_still_let_the_device_unregister() {
     let already = phone.call(&unregister(&own)).await;
 
     assert!(matches!(local, Response::PushDevices { .. }), "{local:?}");
-    assert!(
-        matches!(registered, Response::PushDevices { .. }),
-        "{registered:?}"
-    );
+    // Registering names no one else's either.
+    let Response::PushDevices { devices } = registered else {
+        panic!("{registered:?}")
+    };
+    let told: Vec<_> = devices.iter().map(|d| d.device_id.as_str()).collect();
+    assert_eq!(told, [own.as_str()]);
     assert_eq!(code(&again), Some(NOT_GRANTED), "{again:?}");
     assert_eq!(code(&other), Some(NOT_GRANTED), "{other:?}");
     for answer in [removed, already] {

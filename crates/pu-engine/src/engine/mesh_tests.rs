@@ -1035,3 +1035,106 @@ async fn given_a_policy_withdrawing_the_push_grant_should_stop_pushes_and_drop_t
     assert_eq!(script.sent.lock().unwrap().len(), 1, "withdrawn: no push");
     assert!(engine.push.devices().is_empty(), "and dropped");
 }
+
+/// #656 review: what `push_grant` answers beyond the grant itself. A local
+/// deny and an expired certificate withdraw it; mesh state that can't be
+/// read is `Unknown`, so nothing is dropped for it.
+#[tokio::test]
+async fn given_a_deny_an_expiry_or_an_unreadable_policy_should_answer_each_push_grant() {
+    use crate::push::OwnerGrant;
+    use pu_core::private_fs::write_private_file;
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Engine::new();
+    let phone = mesh.member(MemberKind::Device, "phone", &["push_register"]);
+    let ungranted = mesh.member(MemberKind::Device, "tablet", &[]);
+    mesh.install(&engine);
+    let member = phone.peer_member_id().unwrap();
+    let Principal::Peer(peer) = &phone else {
+        unreachable!()
+    };
+    let dir = pu_core::mesh::store::mesh_dir(&mesh.home);
+
+    assert_eq!(engine.push_grant(member), OwnerGrant::Granted);
+    assert_eq!(
+        engine.push_grant(ungranted.peer_member_id().unwrap()),
+        OwnerGrant::Withdrawn
+    );
+
+    // Only the clock moves: the last second in time, then the first after.
+    let mut grants = engine.peer_grants().unwrap();
+    grants.now = peer.cert.expires_at - 1;
+    assert_eq!(push_grant_by(&grants, member), OwnerGrant::Granted);
+    grants.now = peer.cert.expires_at;
+    assert_eq!(push_grant_by(&grants, member), OwnerGrant::Withdrawn);
+
+    let deny = serde_json::json!({"deny": [{"from": member, "ops": ["push_register"]}]});
+    write_private_file(&dir.join("local.json"), deny.to_string().as_bytes()).unwrap();
+    assert_eq!(engine.push_grant(member), OwnerGrant::Withdrawn);
+    std::fs::remove_file(dir.join("local.json")).unwrap();
+    assert_eq!(engine.push_grant(member), OwnerGrant::Granted);
+
+    write_private_file(&dir.join("policy.json"), b"{}").unwrap();
+    assert_eq!(engine.push_grant(member), OwnerGrant::Unknown);
+}
+
+/// #656 review: C2.3's removal for the other two callers. A machine removes
+/// the registration it made with no grant, but no one else's; and a machine
+/// that holds the grant relays an ungranted device's own removal.
+#[tokio::test]
+async fn given_an_ungranted_owner_should_unregister_itself_directly_or_through_a_granted_relay() {
+    use crate::push::registry::tests::registration;
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let tmp = TempDir::new().unwrap();
+    let engine = Engine::new().with_push_dir(tmp.path().join("push"));
+    let machine = mesh.peer("machine", &[]);
+    let phone = mesh.member(MemberKind::Device, "phone", &[]);
+    let relay = mesh.peer("relay", &["push_register"]);
+    mesh.install(&engine);
+    let (Principal::Peer(device), Principal::Peer(by)) = (&phone, &relay) else {
+        unreachable!()
+    };
+    let mut relayed = device.clone();
+    relayed.relay = Some(Box::new(by.cert.clone()));
+    let own = crate::principal::device_push_id(device.member_id());
+    for (id, member) in [
+        ("machine-0001", machine.peer_member_id()),
+        (own.as_str(), phone.peer_member_id()),
+        ("local-0001", None),
+    ] {
+        engine
+            .push
+            .register_as(registration(id), 1, member)
+            .unwrap();
+    }
+    let unregister = |device_id: &str| Request::PushUnregister {
+        device_id: device_id.into(),
+    };
+
+    let other = engine
+        .handle_request_as(&machine, unregister("local-0001"))
+        .await;
+    let direct = engine
+        .handle_request_as(&machine, unregister("machine-0001"))
+        .await;
+    let through = engine
+        .handle_request_as(&Principal::Peer(relayed), unregister(&own))
+        .await;
+
+    assert!(
+        matches!(&other, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED),
+        "{other:?}"
+    );
+    for answer in [direct, through] {
+        assert!(
+            matches!(&answer, Response::PushDevices { devices } if devices.is_empty()),
+            "{answer:?}"
+        );
+    }
+    let left: Vec<_> = engine
+        .push
+        .devices()
+        .into_iter()
+        .map(|device| device.device_id)
+        .collect();
+    assert_eq!(left, ["local-0001"]);
+}

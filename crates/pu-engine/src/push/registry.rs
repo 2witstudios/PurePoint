@@ -17,12 +17,21 @@ pub(crate) struct Device {
     /// The mesh member that registered it over a peer or device session
     /// (C45); none for this computer's own clients. Its registrations go
     /// when it is revoked, leaves the roster, or this computer leaves the
-    /// mesh ([`Registry::retain_members`]).
+    /// mesh ([`Registry::retain_members`]), and at the next push once it has
+    /// lost its `push_register` grant (C2.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_member: Option<String>,
 }
 
 impl Device {
+    /// Whether this is the very registration `other` is, whatever became of
+    /// pushes to it.
+    fn same_as(&self, other: &Self) -> bool {
+        self.registration == other.registration
+            && self.registered_at_ms == other.registered_at_ms
+            && self.mesh_member == other.mesh_member
+    }
+
     pub fn summary(&self) -> PushDeviceSummary {
         let r = &self.registration;
         PushDeviceSummary {
@@ -170,12 +179,22 @@ impl Registry {
         self.save().map(|()| dropped)
     }
 
-    pub fn set_result(&mut self, device_id: &str, result: &str) {
-        let Some(device) = self
-            .devices
-            .iter_mut()
-            .find(|d| d.registration.device_id == device_id)
-        else {
+    /// Drop `tried` if it is still the registration held (not replaced or
+    /// removed since it was read). Whether it was. One that can't be saved
+    /// is still gone from memory, and tried again after a restart.
+    pub fn remove_same(&mut self, tried: &Device) -> bool {
+        let before = self.devices.len();
+        self.devices.retain(|d| !d.same_as(tried));
+        if self.devices.len() == before {
+            return false;
+        }
+        let _ = self.save();
+        true
+    }
+
+    /// Note what became of a push to `tried`, if it is still held.
+    pub fn set_result(&mut self, tried: &Device, result: &str) {
+        let Some(device) = self.devices.iter_mut().find(|d| d.same_as(tried)) else {
             return;
         };
         if device.last_result.as_deref() != Some(result) {
@@ -300,7 +319,8 @@ pub(crate) mod tests {
         assert!(registry.devices().is_empty());
         registry.upsert(registration("device-0001"), 10).unwrap();
         registry.upsert(registration("device-0002"), 11).unwrap();
-        registry.set_result("device-0001", "sent");
+        let tried = registry.get("device-0001").unwrap().clone();
+        registry.set_result(&tried, "sent");
         let mut changed = registration("device-0001");
         changed.kinds.finished = true;
         registry.upsert(changed, 12).unwrap();

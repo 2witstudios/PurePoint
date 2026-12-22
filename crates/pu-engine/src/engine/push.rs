@@ -25,24 +25,26 @@ impl Engine {
             .push
             .register_as(device, chrono::Utc::now().timestamp_millis(), member)
         {
-            Ok(()) => Response::PushDevices {
-                devices: self.push.devices(),
-            },
+            Ok(()) => self.push_devices_for(member),
             Err(message) => invalid(message),
         }
     }
 
     pub(super) fn handle_push_unregister(&self, device_id: &str, member: Option<&str>) -> Response {
         match self.push.unregister_as(device_id, member) {
-            // A member needs no grant for this (C2.3), so it is told of its
-            // own registrations only.
-            Ok(_) => Response::PushDevices {
-                devices: match member {
-                    Some(member) => self.push.devices_of(member),
-                    None => self.push.devices(),
-                },
-            },
+            Ok(_) => self.push_devices_for(member),
             Err(message) => invalid(message),
+        }
+    }
+
+    /// The registrations a client may see: a mesh member its own only, this
+    /// computer's own client every one (`PushDevices` is local-only).
+    fn push_devices_for(&self, member: Option<&str>) -> Response {
+        Response::PushDevices {
+            devices: match member {
+                Some(member) => self.push.devices_of(member),
+                None => self.push.devices(),
+            },
         }
     }
 

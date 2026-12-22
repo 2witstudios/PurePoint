@@ -85,6 +85,32 @@ fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "computer".into())
 }
 
+/// Whether `grants` still give `member` `push_register`: by the roster's
+/// certificate for it, in time, and no local deny ([`Engine::push_grant`]).
+fn push_grant_by(grants: &Grants, member: &str) -> crate::push::OwnerGrant {
+    use crate::push::OwnerGrant;
+    use pu_core::mesh::policy::{Decision, OP_PUSH_REGISTER, ProjectScope, authorize};
+    let Some(entry) = grants.policy.member(member) else {
+        return OwnerGrant::Withdrawn;
+    };
+    let expires_at = entry.cert_not_after.unwrap_or(i64::MAX);
+    if grants.now >= expires_at {
+        return OwnerGrant::Withdrawn;
+    }
+    match authorize(
+        &grants.policy,
+        &grants.local,
+        &entry.as_cert(&grants.policy.mesh_id, expires_at),
+        &grants.me,
+        OP_PUSH_REGISTER,
+        ProjectScope::None,
+        grants.now,
+    ) {
+        Decision::Allowed => OwnerGrant::Granted,
+        Decision::Revoked | Decision::NotGranted => OwnerGrant::Withdrawn,
+    }
+}
+
 impl Engine {
     /// Where this daemon keeps its mesh state; loads the revocations already
     /// in force. Called once, at startup; [`Self::replay_mesh_revocations`]
@@ -151,7 +177,6 @@ impl Engine {
     /// this computer's local denies, as its own request would be decided.
     pub(super) fn push_grant(&self, member: &str) -> crate::push::OwnerGrant {
         use crate::push::OwnerGrant;
-        use pu_core::mesh::policy::{Decision, OP_PUSH_REGISTER, ProjectScope, authorize};
         // In no mesh, no member has a grant (as `prune_mesh_push`).
         if matches!(
             self.mesh.get().map(MeshStore::policy),
@@ -162,26 +187,10 @@ impl Engine {
         let Some(grants) = self.peer_grants() else {
             return OwnerGrant::Unknown;
         };
-        let Some(entry) = grants.policy.member(member) else {
-            return OwnerGrant::Withdrawn;
-        };
-        let expires_at = entry.cert_not_after.unwrap_or(i64::MAX);
-        let cert = entry.as_cert(&grants.policy.mesh_id, expires_at);
-        if grants.now >= expires_at || is_revoked(&self.revocations, &peer_key(member)) {
+        if is_revoked(&self.revocations, &peer_key(member)) {
             return OwnerGrant::Withdrawn;
         }
-        match authorize(
-            &grants.policy,
-            &grants.local,
-            &cert,
-            &grants.me,
-            OP_PUSH_REGISTER,
-            ProjectScope::None,
-            grants.now,
-        ) {
-            Decision::Allowed => OwnerGrant::Granted,
-            Decision::Revoked | Decision::NotGranted => OwnerGrant::Withdrawn,
-        }
+        push_grant_by(&grants, member)
     }
 
     /// Whether `request` is `peer` removing its own push registration, which
