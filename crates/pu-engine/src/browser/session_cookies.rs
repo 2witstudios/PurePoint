@@ -436,6 +436,38 @@ mod tests {
         assert_eq!(set[0]["expires"], LATER);
     }
 
+    // The same cookie of an embedded site, kept apart for each site that embeds it.
+    #[tokio::test]
+    async fn given_cookies_that_differ_only_by_partition_should_set_back_the_missing_one() {
+        let under = |site: &str| {
+            let mut cookie = persistent("token", site, LATER);
+            cookie["partitionKey"] = json!({ "topLevelSite": site, "hasCrossSiteAncestor": true });
+            cookie
+        };
+        let set = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cdp = browser({
+            let (set, there) = (set.clone(), under("https://one.test"));
+            move |command| {
+                if command["method"] == "Storage.getCookies" {
+                    return Ok(json!({ "cookies": [there] }));
+                }
+                let cookies = command["params"]["cookies"].as_array().unwrap();
+                set.lock().unwrap().extend(cookies.clone());
+                Ok(json!({}))
+            }
+        });
+        let carried = params(&[
+            under("https://one.test"),
+            under("https://two.test"),
+            persistent("token", "unpartitioned", LATER),
+        ]);
+        put_back(&cdp, carried.persistent).await.unwrap();
+        let set = set.lock().unwrap().clone();
+        let values: Vec<_> = set.iter().map(|cookie| &cookie["value"]).collect();
+        assert_eq!(values, ["https://two.test", "unpartitioned"]);
+        assert_eq!(set[0]["partitionKey"]["topLevelSite"], "https://two.test");
+    }
+
     #[tokio::test]
     async fn given_a_cookie_that_cannot_be_put_back_or_checked_should_say_so() {
         let refusing = browser(|command| match command["method"].as_str() {
