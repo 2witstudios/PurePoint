@@ -26,10 +26,9 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             #[cfg(target_os = "linux")]
             if let Ok(home) = pu_core::paths::home_dir() {
-                let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
                 if !remove_unit(
                     &config_dir(std::env::var_os("XDG_CONFIG_HOME"), &home),
-                    in_unit(&cgroup),
+                    Path::new("/proc/self/cgroup"),
                     &systemctl,
                 ) {
                     return;
@@ -106,14 +105,15 @@ fn in_unit(cgroup: &str) -> bool {
 /// start tries again.
 ///
 /// Stopping the unit kills everything in its cgroup. When this daemon is in
-/// there (`inside`), the unit is only disabled: it ends at logout or reboot.
+/// there (`cgroup`, its `/proc/self/cgroup`, says), the unit is only disabled:
+/// it ends at logout or reboot.
 #[cfg(any(target_os = "linux", test))]
-fn remove_unit(config: &Path, inside: bool, systemctl: &dyn Fn(&[&str]) -> bool) -> bool {
+fn remove_unit(config: &Path, cgroup: &Path, systemctl: &dyn Fn(&[&str]) -> bool) -> bool {
     let unit = config.join("systemd/user").join(UNIT);
     if std::fs::symlink_metadata(&unit).is_err() {
         return true;
     }
-    if inside {
+    if in_unit(&std::fs::read_to_string(cgroup).unwrap_or_default()) {
         systemctl(&["disable", UNIT]);
         return false;
     }
@@ -155,6 +155,14 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// A fake `/proc/self/cgroup` of a daemon running in `unit`.
+    fn cgroup_file(dir: &Path, unit: &str) -> PathBuf {
+        let path = dir.join("cgroup");
+        let slice = "/user.slice/user-1000.slice/user@1000.service/app.slice";
+        std::fs::write(&path, format!("0::{slice}/{unit}\n")).unwrap();
+        path
     }
 
     #[test]
@@ -221,8 +229,9 @@ mod tests {
             true
         };
 
-        assert!(remove_unit(&config, false, &systemctl));
-        assert!(remove_unit(&config, false, &systemctl));
+        let cgroup = cgroup_file(home.path(), "pu-engine.service");
+        assert!(remove_unit(&config, &cgroup, &systemctl));
+        assert!(remove_unit(&config, &cgroup, &systemctl));
 
         assert_eq!(names(&units), ["pu-engine.service"]);
         assert_eq!(
@@ -241,10 +250,11 @@ mod tests {
         std::fs::create_dir_all(&units).unwrap();
         std::fs::write(units.join(UNIT), "[Unit]").unwrap();
 
-        assert!(!remove_unit(home.path(), false, &|_| false));
+        let cgroup = cgroup_file(home.path(), "pu-engine.service");
+        assert!(!remove_unit(home.path(), &cgroup, &|_| false));
         assert_eq!(names(&units), [UNIT]);
 
-        assert!(remove_unit(home.path(), false, &|_| true));
+        assert!(remove_unit(home.path(), &cgroup, &|_| true));
         assert!(names(&units).is_empty());
     }
 
@@ -260,10 +270,20 @@ mod tests {
             true
         };
 
-        assert!(!remove_unit(home.path(), true, &systemctl));
+        let inside = cgroup_file(home.path(), UNIT);
+        assert!(!remove_unit(home.path(), &inside, &systemctl));
 
         assert_eq!(*calls.borrow(), [format!("disable {UNIT}")]);
         assert_eq!(names(&units), [UNIT]);
+
+        // A later start, outside the service, finishes.
+        let outside = cgroup_file(home.path(), "pu-engine.service");
+        assert!(remove_unit(home.path(), &outside, &systemctl));
+        assert_eq!(
+            calls.borrow()[1..],
+            [format!("disable --now {UNIT}"), "daemon-reload".to_string()]
+        );
+        assert!(names(&units).is_empty());
     }
 
     #[test]
