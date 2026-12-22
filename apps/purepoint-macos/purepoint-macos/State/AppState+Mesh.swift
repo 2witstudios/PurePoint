@@ -150,6 +150,16 @@ extension AppState {
     }
 
     /// On an admin: sign one drafted grant (ruling 17's Grant… on a refusal). Nil when signed.
+    /// Rename… (MESH-NAME): on an admin, give `member` the roster name `name` and re-sign.
+    /// A refusal's message, or nil once the policy is signed and the roster read again.
+    func meshRename(member: String, name: String) async -> String? {
+        #if os(macOS)
+        if let failure = await meshAdminRequest(.meshRename(member: member, name: name)) { return failure }
+        await meshAdminDone()
+        #endif
+        return nil
+    }
+
     func meshGrant(_ grant: MeshGrants.Grant) async -> String? {
         #if os(macOS)
         if let failure = await meshAdminRequest(.meshGrant(grant)) { return failure }

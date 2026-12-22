@@ -144,6 +144,8 @@ private struct MeshDevicesGroup: View {
     let admin: MeshAdminActions
     @Environment(AppState.self) private var appState
     @State private var granting: MeshDeviceCatalog.RosterMember?
+    /// Rename… (MESH-NAME): the machine whose name is being changed.
+    @State private var renaming: MeshDeviceCatalog.RosterMember?
     @State private var removingMember: MeshDeviceCatalog.RosterMember?
     /// An admin member being removed: the paper key it takes (MESH-ISSUE.23).
     @State private var recoveringMember: MeshDeviceCatalog.RosterMember?
@@ -197,6 +199,11 @@ private struct MeshDevicesGroup: View {
         }
         .groupBoxStyle(SettingsGroupBoxStyle())
         .accessibilityIdentifier("devices-mesh")
+        .sheet(item: $renaming) { member in
+            MeshRenameSheet(member: member, roster: admin.roster.members.map { (id: $0.id, name: $0.name) }) { name in
+                adminFailure = await appState.meshRename(member: member.id, name: name)
+            }
+        }
         .sheet(item: $granting) { member in
             MeshGrantSheet(member: member, targets: admin.targets(for: member)) { preset, target in
                 adminFailure = await appState.meshGrant(preset, member: member.id, target: target)
@@ -351,7 +358,12 @@ private struct MeshDevicesGroup: View {
     /// computer (`offline` given) also Restart Daemon… and Update… while online, Wake while
     /// offline (C51), shown to any computer whose grants on it allow them (MESH-ADMIN).
     @ViewBuilder private func adminControls(memberId: String?, offline: Bool? = nil) -> some View {
-        if let memberId, memberId != admin.thisMember, let member = admin.member(memberId) {
+        if let memberId, memberId == admin.thisMember, admin.isAdmin, let member = admin.member(memberId) {
+            // This machine: an admin renames it too (MESH-NAME).
+            Button(MeshGrants.Text.rename) { renaming = member }
+                .controlSize(.small)
+                .accessibilityIdentifier("devices-mesh-rename-this")
+        } else if let memberId, memberId != admin.thisMember, let member = admin.member(memberId) {
             let actions = computerActions(memberId: memberId, offline: offline)
             if admin.isAdmin {
                 ForEach(Array(admin.grants(of: memberId).enumerated()), id: \.offset) { _, grant in
@@ -378,6 +390,9 @@ private struct MeshDevicesGroup: View {
                         Button(MeshGrants.Text.update) { computerAction = ComputerAction(member: member, update: true) }
                     }
                     if admin.isAdmin {
+                        if offline != nil {
+                            Button(MeshGrants.Text.rename) { renaming = member }
+                        }
                         Button(MeshGrants.Text.grant) { granting = member }
                         Button(MeshGrants.Text.remove, role: .destructive) { removingMember = member }
                     }
@@ -557,6 +572,55 @@ private struct MeshGrantSheet: View {
         }
         .padding(20)
         .frame(width: 400)
+    }
+}
+
+/// Rename… (MESH-NAME): a new name for a machine, checked as you type as the daemon will check it
+/// (`MeshNames.problem`); Rename is off until it passes or while it is the same name.
+private struct MeshRenameSheet: View {
+    let member: MeshDeviceCatalog.RosterMember
+    let roster: [(id: String, name: String)]
+    let rename: (String) async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = ""
+    @State private var sending = false
+
+    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var problem: String? { MeshNames.problem(name: draft, member: member.id, roster: roster) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(MeshGrants.Text.named(MeshGrants.Text.renameTitle, member.name)).font(.headline)
+            Text(MeshGrants.Text.renameMessage).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField(MeshGrants.Text.renameField, text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("devices-mesh-rename-field")
+                .onSubmit(submit)
+            if let problem, !trimmed.isEmpty {
+                Text(problem).font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(MeshGrants.Text.renameConfirm, action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(sending || problem != nil || trimmed == member.name)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+        .onAppear { draft = member.name }
+    }
+
+    private func submit() {
+        guard !sending, problem == nil, trimmed != member.name else { return }
+        sending = true
+        let name = trimmed
+        Task {
+            await rename(name)
+            dismiss()
+        }
     }
 }
 
