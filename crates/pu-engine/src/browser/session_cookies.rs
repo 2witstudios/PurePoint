@@ -228,7 +228,8 @@ pub async fn put_back(cdp: &Cdp, mut cookies: Vec<Value>) -> Result<(), NotKept>
     if cookies.is_empty() {
         return Ok(());
     }
-    tracing::info!(
+    // A count only: names, values and sites stay out of the log.
+    tracing::warn!(
         "setting back {} cookies Chromium had not kept",
         cookies.len()
     );

@@ -847,6 +847,53 @@ async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_i
     manager.shutdown().await;
 }
 
+// The same on every system, Windows too: with a folder where Chromium keeps its cookies, no
+// browser here can write one, so each knows only those it was given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_that_cannot_write_its_cookies_should_still_be_signed_in() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let profile = tmp.path().join("browser/profile/Default");
+    let databases = [profile.join("Cookies"), profile.join("Network/Cookies")];
+    for database in &databases {
+        std::fs::create_dir_all(database.join("in-the-way")).unwrap();
+    }
+    let manager = manager(&tmp);
+    let a = open_in(&manager, A, &url).await;
+    let set = "document.cookie = 'before=1; max-age=86400; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Agent), Some(&a.tab_id), set).await);
+    let started = manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
+        .await;
+    assert!(
+        matches!(started, Response::BrowserTab { .. }),
+        "{started:?}"
+    );
+    let set = "document.cookie = 'in_window=1; max-age=86400; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Viewer), Some(&a.tab_id), set).await);
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert!(matches!(done, Response::Ok), "{done:?}");
+    let kept = eval(
+        &manager,
+        (A, Caller::Agent),
+        Some(&a.tab_id),
+        "document.cookie",
+    );
+    let kept = value(kept.await).to_string();
+    assert!(
+        kept.contains("before=1") && kept.contains("in_window=1"),
+        "{kept}"
+    );
+    manager.shutdown().await;
+    assert!(
+        databases.iter().all(|d| d.join("in-the-way").is_dir()),
+        "Chromium could write its cookies after all"
+    );
+}
+
 // An agent asked to close the only tab meanwhile, so none comes back. A browser still starts,
 // to take the cookies, and is gone again when Done answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
