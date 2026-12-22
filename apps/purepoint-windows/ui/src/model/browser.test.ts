@@ -279,7 +279,10 @@ describe('sign-in banners', () => {
     expect(signingIn(tab, here)).toBeNull();
     const waiting: BrowserTabInfo = { ...tab, sign_in: true };
     const owner: BrowserTabInfo = { ...waiting, sign_in_owner: true };
-    expect(signingIn(owner, here)?.canFinish).toBe(true);
+    expect(signingIn(owner, here)).toEqual({
+      text: "Signing in, in a browser window. Click Done here when you're finished. Agents wait until then.",
+      canFinish: true,
+    });
     expect(signingIn(waiting, here)).toEqual({
       text: 'A sign-in is open in a browser window, from another project. This page comes back when it closes.',
       canFinish: false,

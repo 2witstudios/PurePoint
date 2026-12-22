@@ -291,10 +291,14 @@ impl Instance {
     }
 
     fn note_kept(&self, kept: std::result::Result<(), session_cookies::NotKept>) {
-        if let Err(error) = &kept {
+        let mut last = self.not_kept.lock().unwrap_or_else(|e| e.into_inner());
+        // Once per failure: an open sign-in window saves every second.
+        if let Err(error) = &kept
+            && last.as_ref() != Some(error)
+        {
             tracing::warn!(pid = self.pid, "session cookies were lost: {error}");
         }
-        *self.not_kept.lock().unwrap_or_else(|e| e.into_inner()) = kept.err();
+        *last = kept.err();
     }
 
     fn not_kept(&self) -> Option<session_cookies::NotKept> {
@@ -655,12 +659,12 @@ async fn close_child(
     wait: Duration,
     save: impl Future<Output = ()>,
 ) -> std::result::Result<(), platform::Child> {
-    let Some(mut child) = child else {
-        return Ok(()); // already reaped
-    };
     if !wait.is_zero() && cdp.is_alive() {
         save.await;
     }
+    let Some(mut child) = child else {
+        return Ok(()); // already reaped
+    };
     if !wait.is_zero() && track_exit(&child) {
         if cdp.is_alive() {
             // The browser may exit before it answers; either way it has the request.
@@ -1263,6 +1267,17 @@ impl Shared {
                     ),
                 })
             }
+        }
+    }
+
+    /// Saves an open sign-in window's session cookies, leaving its pages alone: only the
+    /// save as it closes waits for them. Holds the startup lock, so that one comes after
+    /// this and an older read never replaces the last.
+    async fn save_open_window(&self, window: &Instance) {
+        if let Ok(_starting) = self.startup.try_lock()
+            && window.is_usable()
+        {
+            window.save_session_cookies(&[]).await;
         }
     }
 
@@ -2095,13 +2110,14 @@ fn still_exiting_error() -> BrowserError {
 fn signing_in_error() -> BrowserError {
     BrowserError::new(
         "BROWSER_SIGNING_IN",
-        "a person is signing in to a site in this machine's browser window; every project's browser waits. Retry when they finish: they close the window, or click Done in the pane",
+        "a person is signing in to a site in this machine's browser window; every project's browser waits. Retry when they finish: they click Done in the pane, or close the window",
     )
 }
 
-/// How often an open sign-in window's session cookies are saved, so they survive
-/// the person quitting the browser outright rather than closing its window.
-const SIGN_IN_SAVE: Duration = Duration::from_secs(5);
+/// How often an open sign-in window's session cookies are saved, for when its browser
+/// exits before the daemon can ask it for them: the person quits it, or, on Windows and
+/// Linux, closes its last window. What was set since the last save is then lost.
+const SIGN_IN_SAVE: Duration = Duration::from_secs(1);
 
 /// Ends the sign-in once the person has closed the window's last tab, or its browser has
 /// gone, saving its session cookies until then.
@@ -2121,13 +2137,9 @@ async fn watch_sign_in(shared: Weak<Shared>, window: Weak<Instance>) {
             return;
         }
         since_save += tick;
-        // Not while the sign-in ends: an older read must not replace the last one.
-        if since_save >= SIGN_IN_SAVE
-            && let Ok(_starting) = shared.startup.try_lock()
-            && window.is_usable()
-        {
+        if since_save >= SIGN_IN_SAVE {
             since_save = Duration::ZERO;
-            window.save_session_cookies(&window.page_sessions()).await;
+            shared.save_open_window(&window).await;
         }
     }
 }
@@ -2788,16 +2800,10 @@ fn dispatch_input(page: &Page, event: &BrowserInputEvent) {
 mod tests {
     use super::*;
 
-    // A window closed by hand did not exit in time, and lost the tabs. It has exited by the
-    // time the Done that waited for all that gets its turn, so closing it again would succeed.
-    #[tokio::test]
-    async fn given_done_behind_a_window_that_failed_to_exit_should_report_that() {
-        let manager = BrowserManager::new(None);
-        let shared = &manager.shared;
-        let (out, _browser_in) = tokio::io::duplex(64);
-        let (_browser_out, input) = tokio::io::duplex(64);
-        let window = Arc::new(Instance {
-            cdp: Cdp::start(input, out),
+    /// A sign-in window from project /a, on a browser at the other end of the pipe.
+    fn sign_in_window(shared: &Shared, cdp: Arc<Cdp>, profile: PathBuf) -> Arc<Instance> {
+        Arc::new(Instance {
+            cdp,
             pid: None,
             child: std::sync::Mutex::new(None),
             tabs: shared.tabs.clone(),
@@ -2806,11 +2812,86 @@ mod tests {
             creating: Mutex::new(()),
             last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
-            closing: std::sync::atomic::AtomicBool::new(true),
-            profile: PathBuf::new(),
+            closing: std::sync::atomic::AtomicBool::new(false),
+            profile,
             not_kept: std::sync::Mutex::new(None),
             sign_in: Some("/a".into()),
+        })
+    }
+
+    // Done comes while the window's regular save still waits for its answer, which holds the
+    // cookies from before the person signed in. The save as the window closes is answered at once.
+    #[tokio::test]
+    async fn given_done_during_a_regular_save_should_keep_the_cookies_of_the_last_one() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let (out, commands) = tokio::io::duplex(64 * 1024);
+        let (answers, input) = tokio::io::duplex(64 * 1024);
+        let (asked, first_asked) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut commands = tokio::io::BufReader::new(commands);
+            let answers = Arc::new(Mutex::new(answers));
+            let mut asked = Some(asked);
+            loop {
+                let mut command = Vec::new();
+                if commands.read_until(0, &mut command).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                command.pop();
+                let command: Value = serde_json::from_slice(&command).unwrap();
+                assert_eq!(command["method"], "Storage.getCookies");
+                let first = asked.take();
+                let value = if first.is_some() {
+                    "before"
+                } else {
+                    "signed-in"
+                };
+                let late = Duration::from_millis(if first.is_some() { 200 } else { 0 });
+                let cookie = json!({ "name": "sid", "value": value, "session": true });
+                let reply = json!({ "id": command["id"], "result": { "cookies": [cookie] } });
+                let answers = answers.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(late).await;
+                    let reply = format!("{reply}\0");
+                    let _ = answers.lock().await.write_all(reply.as_bytes()).await;
+                });
+                if let Some(first) = first {
+                    let _ = first.send(());
+                }
+            }
         });
+        let manager = BrowserManager::new(None);
+        let shared = manager.shared.clone();
+        let window = sign_in_window(&shared, Cdp::start(input, out), dir.path().into());
+        *shared.browser.lock().await = Some(window.clone());
+        shared.set_signing_in(Some("/a"));
+        let regular = tokio::spawn(async move { shared.save_open_window(&window).await });
+        first_asked.await.unwrap();
+        let done = BrowserOp::SignIn {
+            tab_id: None,
+            url: None,
+            done: true,
+        };
+        let done = manager.handle("/a", done, Caller::Viewer).await;
+        assert!(matches!(done, Response::Ok), "{done:?}");
+        regular.await.unwrap();
+        let saved = std::fs::read(dir.path().join(session_cookies::FILE)).unwrap();
+        let saved: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(saved[0]["value"], "signed-in");
+    }
+
+    // A window closed by hand did not exit in time, and lost the tabs. It has exited by the
+    // time the Done that waited for all that gets its turn, so closing it again would succeed.
+    #[tokio::test]
+    async fn given_done_behind_a_window_that_failed_to_exit_should_report_that() {
+        let manager = BrowserManager::new(None);
+        let shared = &manager.shared;
+        let (out, _browser_in) = tokio::io::duplex(64);
+        let (_browser_out, input) = tokio::io::duplex(64);
+        let window = sign_in_window(shared, Cdp::start(input, out), PathBuf::new());
+        window
+            .closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         *shared.browser.lock().await = Some(window);
         shared.set_signing_in(Some("/a"));
         let starting = shared.startup.lock().await;

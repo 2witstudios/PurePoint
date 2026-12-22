@@ -81,7 +81,7 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
             )
         case .here where signInOwner == true:
             return (
-                "Signing in, in a browser window. Close the window or click Done when you're finished. "
+                "Signing in, in a browser window. Click Done here when you're finished. "
                     + "Agents wait until then.", true
             )
         case .here:

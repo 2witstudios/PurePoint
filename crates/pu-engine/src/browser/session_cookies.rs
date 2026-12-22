@@ -98,7 +98,7 @@ fn path(profile: &Path) -> PathBuf {
 }
 
 /// Saves the browser's session cookies to the profile, replacing earlier ones, including
-/// what its open `pages` (their DevTools sessions) set last. The browser closes even if
+/// what `pages` (their DevTools sessions) set last. The browser closes even if
 /// this fails.
 pub async fn save(cdp: &Cdp, profile: &Path, pages: &[String]) -> Result<(), NotKept> {
     let settled = pages.iter().map(|session| async move {
@@ -130,6 +130,9 @@ pub async fn save(cdp: &Cdp, profile: &Path, pages: &[String]) -> Result<(), Not
         return Ok(());
     }
     let bytes = serde_json::to_vec(&cookies).expect("JSON values always serialize");
+    if std::fs::read(&file).is_ok_and(|saved| saved == bytes) {
+        return Ok(()); // an open sign-in window saves every second
+    }
     write_private(&file, &bytes).map_err(|error| NotKept::Write(error.to_string()))
 }
 

@@ -60,6 +60,7 @@ struct BrowserPaneTests {
         let waiting = try tab(#","sign_in":true"#)
         let owner = try tab(#","sign_in":true,"sign_in_owner":true"#)
         #expect(owner.signingIn(on: .here)?.canFinish == true)
+        #expect(owner.signingIn(on: .here)?.text.contains("Click Done here when you're finished") == true)
         #expect(waiting.signingIn(on: .here)?.canFinish == false)
         #expect(waiting.signingIn(on: .here)?.text.contains("from another project") == true)
         let away = try #require(owner.signingIn(on: .machine("studio")))
