@@ -278,8 +278,10 @@ impl Instance {
         self.release_tabs();
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
         let save = async {
-            let persistent = self.save_cookies(pages).await;
-            if let Some(carried) = carried {
+            // If they can't be read now, those of the last look stay.
+            if let Some(persistent) = self.save_cookies(pages).await
+                && let Some(carried) = carried
+            {
                 *carried.lock().unwrap_or_else(|e| e.into_inner()) = persistent;
             }
         };
@@ -306,16 +308,16 @@ impl Instance {
     }
 
     /// Saves its session cookies (see `session_cookies`), noting a failure. Returns the
-    /// persistent ones.
-    async fn save_cookies(&self, pages: &[String]) -> Vec<Value> {
+    /// persistent ones, if it could read them.
+    async fn save_cookies(&self, pages: &[String]) -> Option<Vec<Value>> {
         match session_cookies::read(&self.cdp, pages).await {
             Ok(cookies) => {
                 self.note_kept(session_cookies::save(&self.profile, &cookies.session));
-                cookies.persistent
+                Some(cookies.persistent)
             }
             Err(error) => {
                 self.note_kept(Err(error));
-                Vec::new()
+                None
             }
         }
     }
@@ -828,8 +830,8 @@ struct Shared {
     sign_in_failure: std::sync::Mutex<Option<(String, BrowserError)>>,
     /// Session cookies lost since this sign-in began: as it switched to the window or back.
     sign_in_lost: std::sync::Mutex<Option<NotKept>>,
-    /// The persistent cookies of the browser a sign-in just closed, for the next one to
-    /// start. Never on disk.
+    /// The persistent cookies of the browser a sign-in closes, for the next one to start.
+    /// Never on disk, and gone when the sign-in is over.
     carried: std::sync::Mutex<Vec<Value>>,
     /// Set once shutdown starts: no startup may publish a browser after it.
     closing: std::sync::atomic::AtomicBool,
@@ -1058,6 +1060,10 @@ impl Shared {
         *self.signing_in.lock().unwrap_or_else(|e| e.into_inner()) = project.map(str::to_string);
     }
 
+    fn carried(&self) -> std::sync::MutexGuard<'_, Vec<Value>> {
+        self.carried.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The sign-in is over. A failure is recorded before anyone can see that it ended.
     fn finish_sign_in(&self, ended: Result<()>) -> Result<()> {
         if let (Err(error), Some(project)) = (&ended, self.signing_in()) {
@@ -1066,6 +1072,7 @@ impl Shared {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some((project, error.clone()));
         }
+        self.carried().clear();
         self.set_signing_in(None);
         ended
     }
@@ -1343,7 +1350,9 @@ impl Shared {
         if let Ok(_starting) = self.startup.try_lock()
             && window.is_usable()
         {
-            window.save_cookies(&[]).await;
+            if let Some(persistent) = window.save_cookies(&[]).await {
+                *self.carried() = persistent;
+            }
         }
     }
 
@@ -1425,7 +1434,9 @@ impl Shared {
             }
         }
         let tabs = self.tabs.all();
-        if tabs.is_empty() || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+        // With no tab to show, a browser still starts to take the cookies, then stops below.
+        let nothing_to_do = tabs.is_empty() && self.carried().is_empty();
+        if nothing_to_do || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return self.finish_sign_in(self.sign_ins_kept());
         }
         let not_reopened = |error: BrowserError| {
@@ -1613,7 +1624,7 @@ impl Shared {
         };
         // Before any tab opens, so the first page already has them.
         let restored = session_cookies::restore(&cdp, &profile).await;
-        let carried = std::mem::take(&mut *self.carried.lock().unwrap_or_else(|e| e.into_inner()));
+        let carried = std::mem::take(&mut *self.carried());
         let put_back = session_cookies::put_back(&cdp, carried).await;
         tracing::info!(pid, sign_in = sign_in.is_some(), browser = %executable.display(), "browser started");
         let instance = Arc::new(Instance {
@@ -3058,6 +3069,44 @@ mod tests {
                 if message.contains("may ask to sign in again")),
             "{started:?}"
         );
+    }
+
+    // Closed by hand where Chromium goes with its last window: it is gone before it can be
+    // asked again, so what it had at the last look is carried, and only until the sign-in ends.
+    #[tokio::test]
+    async fn given_a_window_already_gone_should_carry_the_cookies_of_the_last_look() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let (out, commands) = tokio::io::duplex(64 * 1024);
+        let (mut answers, input) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut command = Vec::new();
+            let mut commands = tokio::io::BufReader::new(commands);
+            commands.read_until(0, &mut command).await.unwrap();
+            command.pop();
+            let command: Value = serde_json::from_slice(&command).unwrap();
+            let token = json!({ "name": "token", "value": "secret", "domain": "a.b", "path": "/",
+                                "expires": 32_503_680_000.0, "session": false });
+            let reply = json!({ "id": command["id"], "result": { "cookies": [token] } });
+            let reply = format!("{reply}\0");
+            answers.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let manager = BrowserManager::new(None);
+        let shared = &manager.shared;
+        let window = sign_in_window(shared, Cdp::start(input, out), dir.path().into());
+        shared.save_open_window(&window).await;
+        window.cdp.closed().await;
+        assert!(
+            window
+                .stop_pages_and_wait(&[], EXIT_WAIT, Some(&shared.carried))
+                .await
+        );
+        assert_eq!(shared.carried()[0]["name"], "token");
+        assert_eq!(shared.carried()[0]["expires"], 32_503_680_000.0);
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, 0, "nothing persistent on disk");
+        assert!(shared.finish_sign_in(Ok(())).is_ok());
+        assert!(shared.carried().is_empty());
     }
 
     // A window closed by hand did not exit in time, and lost the tabs. It has exited by the
