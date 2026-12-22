@@ -59,6 +59,8 @@ struct MachinesPageTests {
         /// What a mesh made with v0.17 becomes at its first signature.
         var upgrade: ((MeshGrants.Grant) -> MeshGrants.Grant)?
         var refuseUngrant: String?
+        /// Refuses new grants on this machine.
+        var refuseGrantOn: String?
         var answersStatus: () -> Bool = { true }
 
         init(_ grants: [MeshGrants.Grant]) { self.grants = grants }
@@ -67,6 +69,7 @@ struct MachinesPageTests {
             switch request {
             case .meshGrant(let grant):
                 sent.append("grant")
+                if grant.to == refuseGrantOn { return #"{"type":"error","code":"MESH","message":"The disk is full."}"# }
                 sign()
                 grants.append(grant)
             case .meshUngrant(let ungrant):
@@ -239,8 +242,17 @@ struct MachinesPageTests {
         app.meshRoster.grants = [.init(from: Self.phone, to: "*computers", ops: MeshGrants.Preset.manage.ops)]
         let sent = record(app, reply: #"{"type":"error","code":"NOT_ADMIN","message":"Not an admin."}"#)
         #expect(await app.meshSetAccess(Self.phone, ops: MeshGrants.Preset.view.ops, targets: ["*computers"])
-            == "Not an admin.")
+            == "phone still has Full access on every machine. Not an admin.")
         #expect(sent().map { $0["type"] as? String } == ["mesh_grant"])
+    }
+
+    @Test func givenOnlySomeNewGrantsSignedShouldSayWhereItHasAccessNow() async {
+        let app = app()
+        let daemon = GrantDaemon([])
+        daemon.refuseGrantOn = "m-attic"
+        follow(app, daemon)
+        #expect(await app.meshSetAccess(Self.phone, ops: MeshGrants.Preset.view.ops, targets: ["m-studio", "m-attic"])
+            == "phone still has View access on studio. The disk is full.")
     }
 
     @Test func givenAnOldGrantAlreadyGoneShouldCountAsRemoved() async {
@@ -280,6 +292,18 @@ struct MachinesPageTests {
         #expect(MachinesPage.addStep(unsavedKey: "PAPER", inMesh: false) == .saveKey("PAPER"))
         #expect(MachinesPage.addStep(unsavedKey: "PAPER", inMesh: true) == .saveKey("PAPER"))
         #expect(MachinesPage.addStep(unsavedKey: nil, inMesh: true) == .invite)
+    }
+
+    @Test func givenARecoveryKeyThatArrivesWhileADialogIsOpenShouldShowItOnceThatCloses() {
+        let page = MachinesPageModel()
+        page.showUnsaved(nil)
+        #expect(page.sheet == nil)
+        page.sheet = .join
+        page.showUnsaved("PAPER")
+        #expect(page.sheet?.id == MachinesSheet.join.id)
+        page.sheet = nil
+        page.showUnsaved("PAPER")
+        #expect(page.sheet?.id == MachinesSheet.saveRecoveryKey.id)
     }
 
     @Test func givenAnUnsavedRecoveryKeyQuittingShouldAskFirst() {

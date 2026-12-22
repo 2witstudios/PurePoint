@@ -503,7 +503,8 @@ nonisolated extension MachinesPage {
     static func status(_ machine: Machine, _ state: MachineConnectionState) -> Status {
         switch state {
         case .connected(.running): Status(label: "Connected", tone: .ok)
-        case .connected(.incompatible): Status(label: "Needs an update", tone: .warn)
+        case .connected(.incompatible(let version)):
+            Status(label: version > DaemonProtocol.version ? "Update this iPad" : "Needs an update", tone: .warn)
         case .connecting: Status(label: "Connecting…", tone: .off)
         case .waitingForNetwork: Status(label: "Waiting for a network", tone: .off)
         case .disconnected: Status(label: "Disconnected", tone: .off)
@@ -514,8 +515,16 @@ nonisolated extension MachinesPage {
         }
     }
 
-    /// Why the machine isn't working from here, in a Mac's words; nil unless it is offline.
+    /// Why the machine isn't working from here, in a Mac's words; nil while it works or isn't connected.
     static func help(_ machine: Machine, _ state: MachineConnectionState) -> Help? {
+        if case .connected(.incompatible(let version)) = state {
+            if version > DaemonProtocol.version {
+                return Help(
+                    title: "\(machine.name) runs a newer PurePoint.",
+                    text: "This iPad needs a newer PurePoint to work with it.", steps: ["Update PurePoint on this iPad."])
+            }
+            return help(row(machine, refusal: "PEER_VERSION", message: ""))
+        }
         guard case .offline(let detail, let title, let code) = state else { return nil }
         // The iPad's own way into the mesh failed, which says nothing about the machine.
         if title == MeshMachineConnection.noSession {
@@ -528,8 +537,9 @@ nonisolated extension MachinesPage {
     }
 
     /// The row a Mac would have for it: the daemon there names a refusal's state the same way
-    /// (`pu_core::mesh::reach`). No code is no answer.
+    /// (`pu_core::mesh::reach`). No code is no answer; an older daemon answers `PARSE_ERROR`.
     private static func row(_ machine: Machine, refusal code: String?, message: String) -> MeshDeviceCatalog.ComputerRow {
+        let code = code == "PARSE_ERROR" ? "PEER_VERSION" : code
         let state: MeshDeviceCatalog.State = switch code {
         case nil, "PEER_UNREACHABLE"?: .unreachable
         case "not_granted"?: .notGranted

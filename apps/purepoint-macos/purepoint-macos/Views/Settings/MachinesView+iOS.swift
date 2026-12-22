@@ -100,7 +100,7 @@ private struct MachinesPageView: View {
             if let machine = item.machine {
                 if machine.state == .disconnected {
                     Button("Connect") { machine.connect() }
-                } else if item.status.tone == .error {
+                } else if machine.state.offlineStatus != nil {
                     Button("Try again") {
                         machine.connect()
                         // Its machine may be off the hub: this goes to it directly.

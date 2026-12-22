@@ -351,6 +351,30 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
             "This machine's mesh certificate has expired.")
     }
 
+    func testGivenVersionsThatDontWorkTogetherSettingsShouldSayWhichSideToUpdate() {
+        let studio = machine(Fleet.studio)
+        let older = MachineConnectionState.connected(.incompatible(16))
+        XCTAssertEqual(MachinesPage.status(studio, older).label, "Needs an update")
+        XCTAssertEqual(MachinesPage.help(studio, older)?.title, "\(studio.name) runs an older PurePoint.")
+        XCTAssertEqual(MachinesPage.help(studio, older)?.steps, [MachinesPage.Words.needsUpdate])
+        let newer = MachineConnectionState.connected(.incompatible(DaemonProtocol.version + 1))
+        XCTAssertEqual(MachinesPage.status(studio, newer).label, "Update this iPad")
+        XCTAssertEqual(MachinesPage.help(studio, newer)?.steps, ["Update PurePoint on this iPad."])
+    }
+
+    func testGivenACodeTheAppDoesntKnowSettingsShouldNotCallTheMachineAsleep() {
+        let studio = machine(Fleet.studio)
+        for (code, label) in ["PARSE_ERROR": "Needs an update", "SOMETHING_NEW": "Problem"] {
+            var track = MeshProbe.Track(), last: MeshProbe.Verdict?
+            for _ in 0..<MeshProbe.strikesBeforeOffline {
+                last = MeshProbe.advance(&track, .refused(code: code, detail: nil), computerName: studio.name)
+            }
+            XCTAssertEqual(last?.kind, .offline, code)
+            let state = MachineConnectionState.offline(last?.message ?? "", title: last?.title, code: last?.code)
+            XCTAssertEqual(MachinesPage.status(studio, state).label, label, code)
+        }
+    }
+
     func testGivenNoAnswerSettingsShouldTellTheMachineFromTheIPadsOwnConnection() {
         let studio = machine(Fleet.studio)
         let silent = MachineConnectionState.offline("\(studio.name) did not answer through the mesh.")

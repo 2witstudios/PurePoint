@@ -50,9 +50,10 @@ struct MachinesView: View {
         .task { await appState.refreshMeshRoster() }
         // Made by a dialog that is gone: its key still has to be saved.
         .onChange(of: appState.unsavedRecoveryKey, initial: true) { _, key in
-            if key != nil, page.sheet == nil { page.sheet = .saveRecoveryKey }
+            page.showUnsaved(key)
         }
-        .sheet(item: $page.sheet) { MachinesSheetView(sheet: $0, page: page) }
+        // One that arrived while another dialog was open is shown once that closes.
+        .sheet(item: $page.sheet, onDismiss: { page.showUnsaved(appState.unsavedRecoveryKey) }) { MachinesSheetView(sheet: $0, page: page) }
         .confirmationDialog(
             page.confirming?.title ?? "",
             isPresented: Binding(get: { page.confirming != nil }, set: { if !$0 { page.confirming = nil } }),
@@ -192,6 +193,11 @@ final class MachinesPageModel {
     func select(_ id: String) {
         selected = id
         failure = nil
+    }
+
+    /// Asks for `recoveryKey` to be saved, unless another dialog is open: then again once it closes.
+    func showUnsaved(_ recoveryKey: String?) {
+        if recoveryKey != nil, sheet == nil { sheet = .saveRecoveryKey }
     }
 
     /// Runs one action at a time, and keeps why it failed.

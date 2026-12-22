@@ -85,7 +85,7 @@ extension AppState {
 
     /// On an admin: leave `member` with exactly `ops` on `targets` (machine IDs, or
     /// `MachinesPage.everyMachine`), signing the new grants before the old ones go. Nil when the
-    /// roster says so, else why not and which old access is still in force.
+    /// roster says so, else why not and which access is in force.
     ///
     /// The old grants are read again before each removal: the first signature on a mesh made with
     /// v0.17 rewrites its preset grants, and the daemon removes only a grant exactly equal to the
@@ -114,8 +114,8 @@ extension AppState {
         if !missing.isEmpty {
             for grant in missing {
                 if let failure = await meshAdminRequest(.meshGrant(grant)) {
-                    await meshAdminDone()
-                    return failure
+                    // With several machines, some may have their new access already.
+                    return kept(why: failure, certain: await meshAdminDone())
                 }
             }
             guard await meshAdminDone() else { return kept(why: Self.meshDaemonSilent) }

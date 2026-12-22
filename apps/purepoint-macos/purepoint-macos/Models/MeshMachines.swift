@@ -411,16 +411,17 @@ nonisolated enum MeshProbe {
     }
 
     static func verdict(_ outcome: Outcome, computerName name: String, previous: Previous, strikes: Int) -> Verdict {
-        func strike(_ text: String) -> Verdict {
+        func strike(_ text: String, code: String? = nil) -> Verdict {
             guard strikes + 1 >= strikesBeforeOffline else { return Verdict(kind: .strike, retry: .strike) }
-            return Verdict(kind: .offline, message: text.replacingOccurrences(of: "<name>", with: name), retry: .reconnect)
+            return Verdict(
+                kind: .offline, message: text.replacingOccurrences(of: "<name>", with: name), code: code, retry: .reconnect)
         }
         switch outcome {
         case .answered:
             return Verdict(kind: .connected, retry: .probe)
         case .refused(let code, let detail):
             guard let shown = MeshErrors.present(code: code, computerName: name, detail: detail) else {
-                return strike(Text.noAnswer)
+                return strike(Text.noAnswer, code: code)
             }
             // An online row keeps a connected computer as it is; one never connected shows the words
             // rather than Connecting… for good.
