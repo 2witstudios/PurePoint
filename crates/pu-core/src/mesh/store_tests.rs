@@ -1667,6 +1667,79 @@ fn given_a_rival_set_with_a_removed_admin_should_not_enforce_its_revocations() {
     assert!(settled.member(&x_id).is_some() && !settled.is_revoked(&x_id, "-"));
 }
 
+/// However many rivals are noted, by an admin removed here or by one of
+/// ours, an admin's revocation is still enforced.
+#[test]
+fn given_more_rivals_than_are_listed_should_still_enforce_an_admins_revocation() {
+    let (first, removed, paper) = mesh();
+    let unaware = join_third(&first, &[&removed], "unaware");
+    let member = join_third(&first, &[&removed, &unaware], "member");
+    let recovered = removed.store.recover(&paper, now()).unwrap();
+    for computer in [&first, &unaware, &member] {
+        computer.store.apply(&recovered).unwrap();
+    }
+    let x = join_third(&first, &[&removed, &unaware, &member], "x");
+    let y = join_third(&first, &[&removed, &unaware, &member, &x], "y");
+    let gone = id_of(&removed);
+    first
+        .store
+        .revoke(&gone, "gone", Some(&paper), now())
+        .unwrap();
+    let rival = unaware.store.recover(&paper, now()).unwrap();
+    removed.store.apply(&rival).unwrap();
+    let ours = first.store.envelope().unwrap().unwrap();
+    member.store.apply(&ours).unwrap();
+
+    // `from` signs policies of the version after its own, applied nowhere.
+    let rivals = |from: &MeshStore, count: usize| -> Vec<Envelope> {
+        let next = from.policy().unwrap().unwrap().next(now());
+        (0..count)
+            .map(|n| {
+                let mut policy = next.clone();
+                policy.name = format!("rival {n}");
+                from.sign(&policy).unwrap()
+            })
+            .collect()
+    };
+    let noted = |envelope: &Envelope| member.store.note_conflict(envelope).unwrap();
+    let is_revoked = |id: &str| {
+        let policy = member.store.policy().unwrap().unwrap();
+        policy.is_revoked(id, "-")
+    };
+
+    // The removed admin fills its list, and one more adds nothing.
+    let strangers = rivals(&removed.store, MAX_RIVALS + 1);
+    for rival in &strangers[..MAX_RIVALS] {
+        assert_eq!(noted(rival), Some(Vec::new()));
+    }
+    assert_eq!(noted(&strangers[MAX_RIVALS]), None);
+
+    // An admin here fills the other list. The member holds one of its
+    // policies, so each of the rest forks from that.
+    let forks = rivals(&first.store, MAX_RIVALS + 2);
+    member.store.apply(&forks[0]).unwrap();
+    for fork in &forks[1..=MAX_RIVALS] {
+        assert_eq!(noted(fork), Some(Vec::new()));
+    }
+    assert_eq!(noted(&forks[MAX_RIVALS + 1]), None);
+    let known = member.store.conflict().unwrap().unwrap();
+    assert_eq!(known.digests.len(), MAX_RIVALS);
+    assert_eq!(known.untrusted.len(), MAX_RIVALS);
+    assert!(known.lists(&forks[MAX_RIVALS + 1].digest().unwrap()));
+
+    // Its revocation takes effect; the removed admin's still doesn't.
+    let (revoked, _) = first.store.revoke(&id_of(&x), "lost", None, now()).unwrap();
+    let new = noted(&revoked).expect("a revocation is news");
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(is_revoked(&id_of(&x)));
+    let (spite, _) = removed
+        .store
+        .revoke(&id_of(&y), "spite", None, now())
+        .unwrap();
+    assert_eq!(noted(&spite), None);
+    assert!(!is_revoked(&id_of(&y)));
+}
+
 /// A rival a full version step away can't be settled by one signature that
 /// machines at the lower version would take, so it isn't noted.
 #[test]

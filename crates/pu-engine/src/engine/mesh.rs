@@ -338,7 +338,7 @@ impl Engine {
         self.mesh
             .get()
             .and_then(|store| store.conflict().ok().flatten())
-            .is_some_and(|known| known.digests.iter().any(|noted| noted == digest))
+            .is_some_and(|known| known.lists(digest))
     }
 
     /// The policy conflict `pu mesh status` and the apps show (V9).

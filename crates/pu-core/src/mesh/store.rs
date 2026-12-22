@@ -223,8 +223,11 @@ pub struct Conflict {
     pub signer: String,
     /// The highest rank among them: what settles the conflict is past it.
     pub rank: Rank,
-    /// Every one noted, at most [`MAX_RIVALS`].
+    /// The ones an admin here signed, the last [`MAX_RIVALS`].
     pub digests: Vec<String>,
+    /// The ones signed by an admin of a rival set that is none here, the
+    /// last [`MAX_RIVALS`]: apart, so they can't push out the others.
+    pub untrusted: Vec<String>,
     /// Their revocations, in force here too.
     pub revoked: Vec<Revoked>,
     /// One was signed under a different admin set of this epoch: only the
@@ -232,8 +235,17 @@ pub struct Conflict {
     pub recovery: bool,
 }
 
-/// The most policies one conflict lists. Past it nothing more is noted, so
-/// an admin that keeps signing rivals can't grow the file without end.
+impl Conflict {
+    /// Whether the policy with `digest` is listed.
+    pub fn lists(&self, digest: &str) -> bool {
+        let mut listed = self.digests.iter().chain(&self.untrusted);
+        listed.any(|noted| noted == digest)
+    }
+}
+
+/// The most policies each list of a conflict holds, so an admin that keeps
+/// signing rivals can't grow the file without end. It limits the lists only:
+/// a full one drops its oldest, and revocations are enforced all the same.
 const MAX_RIVALS: usize = 64;
 
 /// The mesh state lock, held until dropped.
@@ -872,7 +884,8 @@ impl MeshStore {
     /// when its signer is no admin here: a rival admin set of this epoch
     /// may still list one that was removed. Notes add up until a signature
     /// settles them. Returns the revocations new here, or `None` when it is
-    /// no conflict or is already noted.
+    /// no conflict, is already noted, or adds nothing to a full list (one
+    /// dropped from it would otherwise be news again each time it came).
     pub fn note_conflict(&self, envelope: &Envelope) -> Result<Option<Vec<Revoked>>, MeshError> {
         let _lock = self.lock()?;
         let (Some(root), Some(own), Some(signed), Some(in_force)) = (
@@ -894,9 +907,7 @@ impl MeshStore {
             return Ok(None);
         }
         let known = self.conflict()?;
-        if known.as_ref().is_some_and(|known| {
-            known.digests.contains(&digest) || known.digests.len() >= MAX_RIVALS
-        }) {
+        if known.as_ref().is_some_and(|known| known.lists(&digest)) {
             return Ok(None);
         }
         let admins = |policy: &Policy| -> std::collections::BTreeSet<String> {
@@ -937,14 +948,25 @@ impl MeshStore {
             signer: envelope.signer.clone(),
             rank: theirs.rank(),
             digests: Vec::new(),
+            untrusted: Vec::new(),
             revoked: Vec::new(),
             recovery: false,
         });
-        if theirs.rank() > conflict.rank {
+        let higher = theirs.rank() > conflict.rank;
+        if higher {
             conflict.signer = envelope.signer.clone();
             conflict.rank = theirs.rank();
         }
-        conflict.digests.push(digest);
+        let list = if trusted {
+            &mut conflict.digests
+        } else {
+            &mut conflict.untrusted
+        };
+        let full = list.len() >= MAX_RIVALS;
+        if full {
+            list.remove(0);
+        }
+        list.push(digest);
         for entry in revoked {
             if !conflict.revoked.contains(&entry) {
                 conflict.revoked.push(entry);
@@ -954,7 +976,8 @@ impl MeshStore {
         let bytes = serde_json::to_vec_pretty(&conflict)
             .map_err(|e| MeshError::Policy(format!("{CONFLICT}: {e}")))?;
         self.write(CONFLICT, &bytes)?;
-        Ok(Some(new))
+        let news = !full || !new.is_empty() || (trusted && higher);
+        Ok(news.then_some(new))
     }
 
     /// `policy` signed with this computer's machine key under the admin set
