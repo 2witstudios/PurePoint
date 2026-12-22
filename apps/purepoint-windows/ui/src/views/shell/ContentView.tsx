@@ -450,7 +450,8 @@ export function ContentView() {
         <CommandPaletteHost />
         <NewWorktreeLocationHost />
         {showSettings && <SettingsView app={app} inert={savingKey} />}
-        <UpdateDialog />
+        {/* Install and Relaunch quits: it waits until the key is saved. */}
+        {!savingKey && <UpdateDialog />}
         <RecoveryKeyHost />
       </div>
     </TitlebarClearanceProvider>

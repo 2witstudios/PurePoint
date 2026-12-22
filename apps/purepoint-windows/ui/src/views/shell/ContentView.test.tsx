@@ -4,6 +4,7 @@ import * as windowChrome from '../../services/windowChrome.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts';
+import { useUpdaterStore } from '../../state/updaterStore.ts';
 import { AppStateContext } from './appContext.ts';
 import { ContentView, SidebarResizer } from './ContentView.tsx';
 import {
@@ -312,6 +313,27 @@ describe('ContentView', () => {
       });
       await waitFor(() => {
         expect(stop).toHaveBeenCalledOnce();
+      });
+    });
+
+    it('given an update ready to install, which quits, should hide it until the key is saved', async () => {
+      const update = () => screen.queryByRole('dialog', { name: 'Software Update' });
+      const { land } = creating();
+      act(() => {
+        useUpdaterStore.setState({
+          status: { state: 'readyToRestart', version: '9.9.9' },
+          dialogOpen: true,
+        });
+      });
+      expect(update()).toBeVisible();
+      await land();
+      expect(update()).toBeNull();
+      act(() => {
+        mesh.recoveryKeySaved();
+      });
+      expect(update()).toBeVisible();
+      act(() => {
+        useUpdaterStore.setState(useUpdaterStore.getInitialState());
       });
     });
 
