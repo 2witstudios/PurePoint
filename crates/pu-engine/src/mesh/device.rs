@@ -79,6 +79,13 @@ pub struct Bound {
     pub mesh_session: u64,
     /// The device's requests in flight, shared by all its sessions.
     pub in_flight: Arc<tokio::sync::Semaphore>,
+    /// The device's open `pu-device/2` channels, shared by all its sessions
+    /// ([`CHANNELS`]): each channel holds a permit for its whole life.
+    pub channels: Arc<tokio::sync::Semaphore>,
+    /// Whether a session's end is told with its own code (`pu-device/2`:
+    /// `REVOKED`, `CERT_EXPIRED`, `SHUTDOWN`, …), or always as `REVOKED`
+    /// (the bridge's bound connections, `pu-device/1`).
+    pub exact_close: bool,
     /// Where it is from and since when, for SubscribeMesh (ruling 33).
     pub from: Where,
 }
@@ -224,13 +231,18 @@ impl DeviceSessions {
         if let Some(member) = reservation.member_id.take() {
             release(&mut live, &member);
         }
-        let in_flight = live
+        let (in_flight, channels) = live
             .open
             .values()
             .find(|bound| bound.cert.member_id == cert.member_id)
             .map_or_else(
-                || Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT)),
-                |bound| bound.in_flight.clone(),
+                || {
+                    (
+                        Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT)),
+                        Arc::new(tokio::sync::Semaphore::new(CHANNELS)),
+                    )
+                },
+                |bound| (bound.in_flight.clone(), bound.channels.clone()),
             );
         live.open.insert(
             id.clone(),
@@ -240,6 +252,8 @@ impl DeviceSessions {
                 closed,
                 mesh_session,
                 in_flight,
+                channels,
+                exact_close: false,
                 from,
             },
         );
@@ -484,14 +498,19 @@ impl Wire {
     }
 }
 
-/// Channels one `pu-device/2` session may hold open at once. Requests
-/// running are capped by [`IN_FLIGHT`] across the device's sessions; an
-/// idle channel costs a task and a buffer.
-pub const CHANNELS: usize = 64;
+/// Channels one device may hold open at once over all its `pu-device/2`
+/// sessions (C2.1: concurrency is channels, within the device's budget).
+/// Each holds a permit from its open to its end, so idle channels can't
+/// pile up buffers; past it, `open_fail` (too many channels).
+pub const CHANNELS: usize = IN_FLIGHT;
 
 /// How long a closing `pu-device/2` session lets its channels write their
-/// last line (`REVOKED`, `CERT_EXPIRED`, …) before the mux is dropped.
-const CLOSING_GRACE: Duration = Duration::from_secs(2);
+/// last line (`REVOKED`, `CERT_EXPIRED`, …) and then the mux flush it.
+const CLOSING_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(2)
+};
 
 /// Serve one admitted (and, under B2, proven) device session in the place
 /// `reservation` holds until either side ends, the session is told to
@@ -567,7 +586,7 @@ where
         let _ = tls.shutdown().await;
         return crate::engine_state::codes::PEER_BUSY.into();
     };
-    let expiry = tokio::time::sleep(until(cert.expires_at));
+    let expiry = tokio::time::sleep(until(cert.expires_at, &cert.member_id));
     tokio::select! {
         copied = tokio::io::copy_bidirectional(tls, &mut bridge) => match copied {
             Ok(_) => "ended".into(),
@@ -600,36 +619,68 @@ where
         return "ended".into();
     };
     // The channels' own close signal: the session's code, or the
-    // certificate's expiry, which the registry doesn't see.
+    // certificate's expiry, which the registry doesn't see. Told exactly.
     let (close, closed) = watch::channel(None::<String>);
-    let bound = Bound { closed, ..bound };
-    // One clone per running channel.
-    let alive = Arc::new(());
+    let bound = Bound {
+        closed,
+        exact_close: true,
+        ..bound
+    };
+    // Every channel's task, so none outlives the session.
+    let tasks: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
     let connect = {
         let engine = engine.clone();
-        let alive = Arc::downgrade(&alive);
+        let tasks = tasks.clone();
         move || {
-            let (ours, theirs) = tokio::io::duplex(64 * 1024);
-            let running = alive.upgrade();
-            let result = if bound.closed.borrow().is_some() || running.is_none() {
+            let result = if bound.closed.borrow().is_some() {
                 Err(std::io::Error::other(OpenRefusal {
                     reason: frame::REASON_OTHER,
                     message: "the device session is closing".into(),
                 }))
             } else {
-                let engine = engine.clone();
-                let bound = bound.clone();
-                tokio::spawn(async move {
-                    let _alive = running;
-                    crate::ipc_server::device::serve_channel(bound, ours, engine).await;
-                });
-                Ok(theirs)
+                match bound.channels.clone().try_acquire_owned() {
+                    Err(_) => Err(std::io::Error::other(OpenRefusal {
+                        reason: frame::REASON_TOO_MANY_CHANNELS,
+                        message: format!(
+                            "{}: this device has {CHANNELS} channels open already",
+                            crate::engine_state::codes::PEER_BUSY
+                        ),
+                    })),
+                    Ok(permit) => {
+                        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+                        let engine = engine.clone();
+                        let bound = bound.clone();
+                        let task = tokio::spawn(async move {
+                            let _permit = permit;
+                            crate::ipc_server::device::serve_channel(bound, ours, engine).await;
+                        });
+                        let mut tasks = tasks
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        tasks.retain(|task| !task.is_finished());
+                        tasks.push(task.abort_handle());
+                        Ok(theirs)
+                    }
+                }
             };
             std::future::ready(result)
         }
     };
-    let (read, write) = tokio::io::split(tls);
-    let serve = mux::serve(
+    let expires_in = until(cert.expires_at, &cert.member_id);
+    // Ends the session from this side: each channel writes its last line
+    // with the code, the mux carries them out (within the grace), then
+    // `serve_until` returns.
+    let shutdown = async {
+        let code = tokio::select! {
+            code = guard.closed() => code,
+            () = tokio::time::sleep(expires_in) => {
+                crate::engine_state::codes::CERT_EXPIRED.into()
+            }
+        };
+        let _ = close.send(Some(code));
+    };
+    let (read, write) = tokio::io::split(&mut *tls);
+    let served = mux::serve_until(
         read,
         write,
         connect,
@@ -637,38 +688,61 @@ where
             max_channels: CHANNELS,
             ..ServerConfig::default()
         },
-    );
-    tokio::pin!(serve);
-    let expiry = tokio::time::sleep(until(cert.expires_at));
-    let code = tokio::select! {
-        served = &mut serve => {
-            let _ = close.send(Some("ended".into()));
-            return match served {
-                Ok(()) => "ended".into(),
-                Err(error) => format!("error:{error}"),
-            };
-        }
-        code = guard.closed() => code,
-        () = expiry => crate::engine_state::codes::CERT_EXPIRED.into(),
-    };
-    let _ = close.send(Some(code.clone()));
-    // Each channel writes its last line and ends; the mux carries them.
-    let drained = async {
-        while Arc::strong_count(&alive) > 1 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    tokio::select! {
-        _ = &mut serve => {}
-        () = drained => {}
-        () = tokio::time::sleep(CLOSING_GRACE) => {}
+        shutdown,
+        CLOSING_GRACE,
+    )
+    .await;
+    // Every last line is out (`serve_until` flushed it): tell the device
+    // the stream ends, within the grace.
+    let _ = tokio::time::timeout(CLOSING_GRACE, tls.shutdown()).await;
+    // Ended by the device, or the mux: any channel still running stops.
+    let code = close.borrow().clone();
+    if code.is_none() {
+        let _ = close.send(Some("ended".into()));
     }
-    code
+    for task in tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+    {
+        task.abort();
+    }
+    match (code, served) {
+        (Some(code), _) => code,
+        (None, Ok(())) => "ended".into(),
+        (None, Err(error)) => format!("error:{error}"),
+    }
 }
 
-/// How long until `expires_at` (unix seconds), from now.
-fn until(expires_at: i64) -> Duration {
+/// How long until `expires_at` (unix seconds), from now; at once in tests
+/// for a member in [`EXPIRING`].
+fn until(expires_at: i64, member_id: &str) -> Duration {
+    #[cfg(test)]
+    if EXPIRING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(member, _)| member == member_id)
+    {
+        let after = EXPIRING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(member, _)| member == member_id)
+            .map_or(Duration::ZERO, |(_, after)| *after);
+        return after;
+    }
+    #[cfg(not(test))]
+    let _ = member_id;
+    until_unix(expires_at)
+}
+
+/// Devices whose certificate "expires" this long after their session opens
+/// (tests: the expiry's place without a short-lived certificate).
+#[cfg(test)]
+pub(crate) static EXPIRING: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+fn until_unix(expires_at: i64) -> Duration {
     let left = expires_at.saturating_sub(super::unix_now());
     Duration::from_secs(u64::try_from(left).unwrap_or(0))
 }

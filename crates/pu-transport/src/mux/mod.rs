@@ -29,7 +29,7 @@ mod tests;
 pub use client::{
     ClientConfig, CloseReason, HandshakeError, MuxClient, MuxReader, MuxWriter, OpenError,
 };
-pub use server::{OpenRefusal, ServeError, ServerConfig, serve};
+pub use server::{OpenRefusal, ServeError, ServerConfig, serve, serve_until};
 
 use std::io;
 
@@ -163,7 +163,21 @@ impl Turns {
 /// Write queued frames until every sender is gone or the output fails,
 /// flushing whenever the queues run dry. Urgent frames go first; the rest
 /// take turns by channel ([`Turns`]).
-async fn write_loop<W: AsyncWrite + Unpin>(mut rx: OutboxRx, output: W) -> io::Result<()> {
+async fn write_loop<W: AsyncWrite + Unpin>(rx: OutboxRx, output: W) -> io::Result<()> {
+    write_loop_until(rx, output, std::future::pending()).await
+}
+
+/// [`write_loop`], which also returns once `finish` has resolved and every
+/// frame queued so far is written and flushed.
+async fn write_loop_until<W, F>(mut rx: OutboxRx, output: W, finish: F) -> io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+    F: std::future::Future<Output = ()>,
+{
+    tokio::pin!(finish);
+    let mut finished = false;
+    // Every sender gone from a queue: it can't fill again.
+    let (mut urgent_done, mut normal_done) = (false, false);
     let mut output = BufWriter::with_capacity(frame::MAX_LEN as usize + 4, output);
     let mut buf = Vec::with_capacity(frame::MAX_LEN as usize + 4);
     let mut turns = Turns::default();
@@ -176,14 +190,30 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut rx: OutboxRx, output: W) -> io::R
             Some(frame) => frame,
             None => {
                 output.flush().await?;
+                if finished || (urgent_done && normal_done) {
+                    return Ok(());
+                }
                 tokio::select! {
                     biased;
-                    Some(frame) = rx.urgent.recv() => frame,
-                    Some(frame) = rx.normal.recv() => {
-                        turns.push(frame);
+                    frame = rx.urgent.recv(), if !urgent_done => match frame {
+                        Some(frame) => frame,
+                        None => {
+                            urgent_done = true;
+                            continue;
+                        }
+                    },
+                    frame = rx.normal.recv(), if !normal_done => {
+                        match frame {
+                            Some(frame) => turns.push(frame),
+                            None => normal_done = true,
+                        }
                         continue;
                     }
-                    else => return Ok(()),
+                    () = &mut finish => {
+                        // Write what is queued, then stop.
+                        finished = true;
+                        continue;
+                    }
                 }
             }
         };

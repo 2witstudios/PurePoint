@@ -430,7 +430,7 @@ async fn given_a_session_ending_mid_line_should_finish_the_line_before_revoked()
         .await
         .unwrap();
 
-    device::close(&mut writer, REVOKED).await;
+    device::close(&mut writer, REVOKED, false).await;
     // The session ends whole. On Windows a named pipe's halves share one
     // handle, so the client sees the end only once both are gone.
     drop(writer);

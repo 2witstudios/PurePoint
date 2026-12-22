@@ -592,6 +592,8 @@ fn bound(
             closed,
             mesh_session: 0,
             in_flight: Arc::new(tokio::sync::Semaphore::new(1)),
+            channels: Arc::new(tokio::sync::Semaphore::new(1)),
+            exact_close: false,
             from: here(),
         },
         close,

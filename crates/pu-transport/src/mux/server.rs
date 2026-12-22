@@ -97,7 +97,7 @@ impl std::error::Error for ServeError {}
 pub async fn serve<R, W, C, Fut, S>(
     input: R,
     output: W,
-    mut connect: C,
+    connect: C,
     config: ServerConfig,
 ) -> Result<(), ServeError>
 where
@@ -106,6 +106,42 @@ where
     C: FnMut() -> Fut,
     Fut: Future<Output = io::Result<S>> + Send + 'static,
     S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    serve_until(
+        input,
+        output,
+        connect,
+        config,
+        std::future::pending(),
+        Duration::ZERO,
+    )
+    .await
+}
+
+/// [`serve`], ended from this side when `shutdown` resolves: from then on
+/// every `open` is refused, the open channels have up to `grace` to end on
+/// their own (their daemon connections closing, their last bytes queued,
+/// while the client's credit still arrives), any left are aborted, and the
+/// queued frames are written and flushed to `output` (within `grace` more)
+/// before this returns `Ok`.
+///
+/// Every channel task is aborted however this ends, the future dropped
+/// included: none outlives the session.
+pub async fn serve_until<R, W, C, Fut, S, D>(
+    input: R,
+    output: W,
+    mut connect: C,
+    config: ServerConfig,
+    shutdown: D,
+    grace: Duration,
+) -> Result<(), ServeError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    C: FnMut() -> Fut,
+    Fut: Future<Output = io::Result<S>> + Send + 'static,
+    S: AsyncRead + AsyncWrite + Send + 'static,
+    D: Future<Output = ()>,
 {
     let mut output = output;
     output.write_all(HELLO).await.map_err(ServeError::Io)?;
@@ -136,7 +172,10 @@ where
         channels: Mutex::new(HashMap::new()),
         out,
         window: u64::from(config.initial_window),
+        closing: std::sync::atomic::AtomicBool::new(false),
+        changed: Notify::new(),
     });
+    let _abort = AbortChannels(Arc::clone(&session));
     let mut max_id = 0u32;
     let reading = async {
         loop {
@@ -149,15 +188,53 @@ where
             session.handle(frame, &mut max_id, &mut connect, &config)?;
         }
     };
-    let result = tokio::select! {
-        r = reading => r,
-        r = super::write_loop(rx, output) => r.map_err(ServeError::Io),
-    };
-    let channels = std::mem::take(&mut *session.channels.lock().unwrap());
-    for channel in channels.into_values() {
-        channel.task.abort();
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+    let writing = super::write_loop_until(rx, output, async {
+        let _ = finish_rx.await;
+    });
+    tokio::pin!(reading, writing, shutdown);
+    tokio::select! {
+        r = &mut reading => return r,
+        r = &mut writing => return r.map_err(ServeError::Io),
+        () = &mut shutdown => {}
     }
-    result
+    // Closing from this side: no new channel; the open ones end on their own
+    // while the client's frames (its credit) are still read.
+    session
+        .closing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let drained = async {
+        loop {
+            let notified = session.changed.notified();
+            if session.channels.lock().unwrap().is_empty() {
+                return;
+            }
+            notified.await;
+        }
+    };
+    tokio::select! {
+        _ = &mut reading => {}
+        r = &mut writing => return r.map_err(ServeError::Io),
+        () = drained => {}
+        () = tokio::time::sleep(grace) => {}
+    }
+    session.abort_all();
+    // Whatever is queued now (each channel's last bytes and close) goes out
+    // and is flushed before this returns.
+    let _ = finish_tx.send(());
+    match tokio::time::timeout(grace, &mut writing).await {
+        Ok(r) => r.map_err(ServeError::Io),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Aborts every channel task when dropped, however the session ended.
+struct AbortChannels(Arc<Session>);
+
+impl Drop for AbortChannels {
+    fn drop(&mut self) {
+        self.0.abort_all();
+    }
 }
 
 fn read_error(e: io::Error) -> ServeError {
@@ -172,6 +249,11 @@ struct Session {
     channels: Mutex<HashMap<u32, Channel>>,
     out: Outbox,
     window: u64,
+    /// Set once the session is being closed from this side: `open` is
+    /// refused.
+    closing: std::sync::atomic::AtomicBool,
+    /// Told each time a channel ends.
+    changed: Notify,
 }
 
 /// A channel as the frame reader sees it. Its task owns the daemon
@@ -230,6 +312,14 @@ impl Session {
                     ));
                 }
                 *max_id = id;
+                if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+                    self.out.send(Frame::OpenFail {
+                        id,
+                        reason: frame::REASON_OTHER,
+                        message: "the session is closing".into(),
+                    });
+                    return Ok(());
+                }
                 if channels.len() >= config.max_channels {
                     self.out.send(Frame::OpenFail {
                         id,
@@ -299,6 +389,8 @@ impl Session {
                     return unknown(id);
                 };
                 channel.task.abort();
+                drop(channels);
+                self.changed.notify_waiters();
                 self.out.send(Frame::Close { id });
                 Ok(())
             }
@@ -327,7 +419,18 @@ impl Session {
 
     /// Remove a channel; true when this call removed it.
     fn finish(&self, id: u32) -> bool {
-        self.channels.lock().unwrap().remove(&id).is_some()
+        let removed = self.channels.lock().unwrap().remove(&id).is_some();
+        self.changed.notify_waiters();
+        removed
+    }
+
+    /// Abort every channel's task and forget the channels.
+    fn abort_all(&self) {
+        let channels = std::mem::take(&mut *self.channels.lock().unwrap());
+        for channel in channels.into_values() {
+            channel.task.abort();
+        }
+        self.changed.notify_waiters();
     }
 
     /// `n` bytes reached the daemon: give the client that much credit back.

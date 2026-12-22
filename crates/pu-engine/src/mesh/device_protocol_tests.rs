@@ -65,6 +65,7 @@ impl Channel {
     }
 
     /// The next line that isn't terminal output.
+    #[cfg(unix)]
     async fn next_not_output(&mut self) -> Option<Response> {
         loop {
             match self.next().await? {
@@ -75,6 +76,7 @@ impl Channel {
     }
 
     /// The next line that isn't terminal output or a size.
+    #[cfg(unix)]
     async fn next_not_screen(&mut self) -> Option<Response> {
         loop {
             match self.next_not_output().await? {
@@ -132,6 +134,7 @@ fn report(response: Response) -> pu_core::protocol::DeviceGrantsReport {
 }
 
 /// A registered project with a terminal agent running `command` in it.
+#[cfg(unix)]
 async fn spawn_terminal(a: &MeshComputer, command: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let root = pu_core::canon::CanonicalPath::canonical(dir.path())
@@ -564,4 +567,234 @@ async fn given_a_revocation_mid_stream_should_end_every_channel_with_revoked() {
     tokio::time::timeout(Duration::from_secs(5), phone.mux.closed())
         .await
         .expect("the session ends");
+}
+
+/// The `Bound` a phone's session holds here, from its own `DeviceHello`.
+#[cfg(unix)]
+async fn bound_of(a: &MeshComputer, phone: &Phone) -> crate::mesh::device::Bound {
+    let Response::DeviceHello(hello) = phone.call(&hello()).await else {
+        panic!("no hello")
+    };
+    a.engine.mesh_device_sessions().get(&hello.session).unwrap()
+}
+
+/// Whether every channel permit of the device is back within `wait`: no
+/// channel task of it is left anywhere.
+#[cfg(unix)]
+async fn channels_all_back(bound: &crate::mesh::device::Bound, wait: Duration) -> bool {
+    let until = tokio::time::Instant::now() + wait;
+    while bound.channels.available_permits() != crate::mesh::device::CHANNELS {
+        if tokio::time::Instant::now() > until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+/// MAJOR 1 (C2.1): a channel's last line carries why the session ended,
+/// here the certificate's expiry, not `REVOKED`.
+#[tokio::test]
+async fn given_the_certificate_expiring_should_end_every_channel_with_cert_expired() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    crate::mesh::device::EXPIRING
+        .lock()
+        .unwrap()
+        .push((device.member_id.clone(), Duration::from_millis(1500)));
+    let phone = Phone::dial(&a, address, &device).await;
+    let mut channel = phone.channel().await;
+    let hello = channel.call(&hello()).await;
+
+    let last = channel.next().await;
+
+    assert!(matches!(hello, Response::DeviceHello(_)), "{hello:?}");
+    assert_eq!(
+        last.as_ref().and_then(code),
+        Some(crate::engine_state::codes::CERT_EXPIRED),
+        "{last:?}"
+    );
+    assert!(channel.next().await.is_none());
+    tokio::time::timeout(Duration::from_secs(5), phone.mux.closed())
+        .await
+        .expect("the session ends");
+}
+
+/// MAJOR 1 and 2: the machine shutting down ends the session with
+/// `SHUTDOWN` on each channel that can still take a line; a channel the
+/// phone gives no credit (a terminal it stopped reading) can't stall the
+/// close: within the grace its task is aborted. No channel opens while the
+/// session closes, and no channel task of the device is left.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_shutdown_with_a_channel_out_of_credit_should_say_shutdown_and_leave_no_task() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    grant(&a, &device, &["attach"]);
+    let phone = Phone::dial(&a, address, &device).await;
+    let bound = bound_of(&a, &phone).await;
+    let (_dir, agent) = spawn_terminal(&a, "/usr/bin/yes").await;
+    let mut flooded = phone.channel().await;
+    flooded
+        .send(&Request::Attach {
+            agent_id: agent,
+            replay: None,
+            client_id: None,
+        })
+        .await;
+    let mut idle = phone.channel().await;
+    assert!(matches!(
+        idle.call(&hello()).await,
+        Response::DeviceHello(_)
+    ));
+    // The phone reads nothing more of the terminal: its window runs out.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let busy = crate::mesh::device::CHANNELS - bound.channels.available_permits();
+
+    a.engine.mesh_sessions().close_all("SHUTDOWN");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let during = phone.mux.open().await;
+    let last = idle.next().await;
+
+    assert_eq!(busy, 2, "the two channels each hold a permit");
+    assert!(
+        matches!(during, Err(pu_transport::mux::OpenError::Refused(_))),
+        "{:?}",
+        during.err()
+    );
+    assert_eq!(last.as_ref().and_then(code), Some("SHUTDOWN"), "{last:?}");
+    assert!(idle.next().await.is_none());
+    tokio::time::timeout(Duration::from_secs(5), phone.mux.closed())
+        .await
+        .expect("the session ends");
+    assert!(
+        channels_all_back(&bound, Duration::from_secs(3)).await,
+        "a channel task of the device was left"
+    );
+    drop(flooded);
+}
+
+/// MAJOR 3: a device holds at most `CHANNELS` channels across all its
+/// sessions (each a request it can have running); past that, `open_fail`
+/// too-many-channels (`PEER_BUSY`), on either session, until one ends.
+#[tokio::test]
+async fn given_two_sessions_of_one_device_should_share_its_channel_budget() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    let first = Phone::dial(&a, address, &device).await;
+    let second = Phone::dial(&a, address, &device).await;
+    let mut held = Vec::new();
+    for n in 0..crate::mesh::device::CHANNELS {
+        let phone = if n % 2 == 0 { &first } else { &second };
+        let mut channel = phone.channel().await;
+        channel
+            .send(&Request::DeviceGrants { subscribe: true })
+            .await;
+        assert!(matches!(
+            channel.next().await,
+            Some(Response::DeviceGrants(_))
+        ));
+        held.push(channel);
+    }
+
+    let over_first = first.mux.open().await;
+    let over_second = second.mux.open().await;
+    drop(held.pop());
+    let mut again = None;
+    for _ in 0..100 {
+        if let Ok(channel) = second.mux.open().await {
+            again = Some(channel);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    for over in [over_first, over_second] {
+        match over {
+            Err(pu_transport::mux::OpenError::TooManyChannels(message)) => {
+                assert!(message.contains("PEER_BUSY"), "{message}");
+            }
+            other => panic!("{:?}", other.err()),
+        }
+    }
+    assert!(again.is_some(), "a channel's end returns its permit");
+}
+
+/// A peer machine `a` knows at an address where nothing listens: a call
+/// that dialed it would fail to connect, not be refused.
+async fn unreachable_peer(a: &MeshComputer) -> MeshComputer {
+    let b = MeshComputer::join(a, "b");
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    a.engine
+        .handle_request(Request::MeshPeerAdd {
+            member: b.member_id.clone(),
+            address: closed.to_string(),
+        })
+        .await;
+    b
+}
+
+/// From a device channel, a nested `MeshPeerCall` and a non-operation are
+/// refused here, before any dial (the peer isn't even reachable).
+#[tokio::test]
+async fn given_a_nested_call_or_a_non_operation_should_refuse_it_before_dialing() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let b = unreachable_peer(&a).await;
+    let device = device_of(&a, "phone");
+    let phone = Phone::dial(&a, address, &device).await;
+    let call = |request: Request| Request::MeshPeerCall {
+        member: b.member_id.clone(),
+        request: Box::new(request),
+    };
+
+    let nested = phone.call(&call(call(Request::Health))).await;
+    let admin = phone.call(&call(Request::Shutdown)).await;
+    let dialed = phone.call(&call(Request::Health)).await;
+
+    let message = |response: &Response| match response {
+        Response::Error { code, message, .. } => format!("{code}: {message}"),
+        other => panic!("{other:?}"),
+    };
+    assert!(message(&nested).contains("one hop"), "{nested:?}");
+    assert_eq!(code(&nested), Some(NOT_GRANTED));
+    assert!(message(&admin).contains("only operations"), "{admin:?}");
+    assert_eq!(code(&admin), Some(NOT_GRANTED));
+    // An operation does dial, and finds nobody there.
+    assert_ne!(code(&dialed), Some(NOT_GRANTED), "{dialed:?}");
+}
+
+/// A device revoked here, whose session hasn't closed yet, dials nothing.
+#[tokio::test]
+async fn given_a_revoked_device_should_refuse_its_peer_call() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let b = unreachable_peer(&a).await;
+    let device = device_of(&a, "phone");
+    let phone = Phone::dial(&a, address, &device).await;
+    let mut channel = phone.channel().await;
+    assert!(matches!(
+        channel.call(&hello()).await,
+        Response::DeviceHello(_)
+    ));
+
+    a.engine.mark_revoked(&device.member_id);
+    let refused = channel
+        .call(&Request::MeshPeerCall {
+            member: b.member_id.clone(),
+            request: Box::new(Request::Health),
+        })
+        .await;
+
+    assert_eq!(
+        code(&refused),
+        Some(crate::engine_state::codes::REVOKED),
+        "{refused:?}"
+    );
 }

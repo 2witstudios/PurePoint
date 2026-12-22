@@ -145,7 +145,7 @@ async fn serve_requests(
             code = closed(&mut watch) => Step::Closed(code),
         };
         let line = match frame {
-            Step::Closed(code) => return close(writer, &code).await,
+            Step::Closed(code) => return close(writer, &code, bound.exact_close).await,
             Step::Done(Ok(super::Frame::Line(line))) => line,
             Step::Done(Ok(super::Frame::TooLarge)) => {
                 return super::reject_frame_too_large(writer).await;
@@ -222,7 +222,7 @@ async fn serve_requests(
             audit(engine, &principal, request.as_ref(), &Response::Ok, 0);
             match step {
                 Step::Done(()) => return,
-                Step::Closed(code) => return close(writer, &code).await,
+                Step::Closed(code) => return close(writer, &code, bound.exact_close).await,
             }
         }
         // Another machine of the mesh, for the device (MESH-AGG, C2.1): the
@@ -270,7 +270,7 @@ async fn serve_requests(
             match step {
                 Step::Done(true) => continue,
                 Step::Done(false) => return,
-                Step::Closed(code) => return close(writer, &code).await,
+                Step::Closed(code) => return close(writer, &code, bound.exact_close).await,
             }
         }
         // The project, resolved once for the authorization (MESH-ISSUE.29).
@@ -316,7 +316,7 @@ async fn serve_requests(
         match step {
             Step::Done(true) => {}
             Step::Done(false) => return,
-            Step::Closed(code) => return close(writer, &code).await,
+            Step::Closed(code) => return close(writer, &code, bound.exact_close).await,
         }
     }
 }
@@ -420,17 +420,21 @@ fn audit(
     );
 }
 
-/// The final `REVOKED` line. A session that ended mid-line (a stream
-/// frame cut off) finishes that line first, so the bridge reads the close
-/// as its own line rather than as a corrupt one.
-pub(super) async fn close(writer: &mut IpcWriter, code: &str) {
+/// The final line: an `Error` whose code is why the session ended
+/// (`exact`, C2.1: `REVOKED`, `CERT_EXPIRED`, `SHUTDOWN`, …), or always
+/// `REVOKED` for the bridge's bound connections. A session that ended
+/// mid-line (a stream frame cut off) finishes that line first, so the
+/// close reads as its own line rather than as a corrupt one.
+pub(super) async fn close(writer: &mut IpcWriter, code: &str, exact: bool) {
     use tokio::io::AsyncWriteExt as _;
     if !writer.at_line_start() && writer.write_all(b"\n").await.is_err() {
         return;
     }
-    let _ = write_response(
-        writer,
-        &ended(&format!("the device session ended ({code})")),
-    )
-    .await;
+    let message = format!("the device session ended ({code})");
+    let line = if exact {
+        Response::error(code, message)
+    } else {
+        ended(&message)
+    };
+    let _ = write_response(writer, &line).await;
 }

@@ -395,7 +395,9 @@ async fn handle_connection(
         let frame = match frame {
             Ok(frame) => frame,
             Err(Ended::Endpoint(code)) => return end(&mut writer, &member, code).await,
-            Err(Ended::Session(code)) => return super::device::close(&mut writer, &code).await,
+            Err(Ended::Session(code)) => {
+                return super::device::close(&mut writer, &code, false).await;
+            }
         };
         let line = match frame {
             Some(Ok(Frame::Line(line))) => line,
@@ -453,7 +455,9 @@ async fn handle_connection(
             Ok(true) => {}
             Ok(false) => return,
             Err(Ended::Endpoint(code)) => return end(&mut writer, &member, code).await,
-            Err(Ended::Session(code)) => return super::device::close(&mut writer, &code).await,
+            Err(Ended::Session(code)) => {
+                return super::device::close(&mut writer, &code, false).await;
+            }
         }
     }
 }
