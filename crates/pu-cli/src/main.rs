@@ -83,7 +83,7 @@ enum Commands {
         /// Repeat an earlier spawn by its operation ID: its answer comes back
         /// and nothing is launched twice (printed when a remote spawn's
         /// connection drops)
-        #[arg(long, value_name = "ID", requires = "at")]
+        #[arg(long, value_name = "ID")]
         op_id: Option<String>,
         /// With --at <machine>: don't put a base commit no remote branch
         /// holds into the hub's project mirror first (that machine then has
@@ -1211,7 +1211,7 @@ async fn async_main() {
         }
     }
 
-    // A command's own exit status (`pu wait`), applied after the forward closes.
+    // A command's own exit status (`pu wait`), applied at the end.
     let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
@@ -1234,7 +1234,7 @@ async fn async_main() {
             top_level,
             fetch,
             allow_local_base,
-            at: _,
+            at,
             op_id,
             no_publish,
             template,
@@ -1278,6 +1278,7 @@ async fn async_main() {
                 trigger,
                 mode,
                 cli.home,
+                at.is_some(),
                 commands::spawn::FetchBase {
                     fetch,
                     allow_local_base,

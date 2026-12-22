@@ -15,7 +15,7 @@ use super::passkeys;
 
 /// Console entries kept per tab; older ones are dropped.
 const CONSOLE_LIMIT: usize = 500;
-/// JPEG quality for screencast frames: sharp enough for text, small enough for SSH.
+/// JPEG quality for screencast frames: sharp enough for text, small enough for another machine's link.
 const SCREENCAST_QUALITY: u32 = 70;
 /// Frames are capped at this many device pixels on a side.
 const MAX_FRAME_EDGE: f64 = 3840.0;

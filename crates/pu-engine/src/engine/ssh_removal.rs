@@ -28,13 +28,11 @@ fn remove_ssh_files(pu_dir: &Path) {
     }
 }
 
-/// `.machines.json.tmp.` was the Mac app's temporary name and
-/// `machines.json.tmp.` the CLI's.
+/// `.machines.json.tmp.<uuid>` is a write that was interrupted.
 fn is_ssh_leftover(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     matches!(&*name, "machines.json" | "machines.json.lock" | "machines")
         || name.starts_with(".machines.json.tmp.")
-        || name.starts_with("machines.json.tmp.")
 }
 
 #[cfg(test)]
@@ -67,7 +65,6 @@ mod tests {
             "machines.json",
             "machines.json.lock",
             ".machines.json.tmp.0b6c",
-            "machines.json.tmp.1.2",
             "machines.json.backup",
             "daemon.sock.projects.json",
         ] {
@@ -89,6 +86,28 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         remove_ssh_files(&tmp.path().join("missing"));
         assert!(names(tmp.path()).is_empty());
+    }
+
+    /// A junction, as a directory symlink needs a privilege.
+    #[cfg(windows)]
+    #[test]
+    fn given_a_junction_should_remove_it_and_keep_its_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pu, kept) = (tmp.path().join(".pu"), tmp.path().join("kept"));
+        std::fs::create_dir_all(&pu).unwrap();
+        std::fs::create_dir_all(kept.join("inside")).unwrap();
+        let made = pu_core::process::command("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(pu.join("machines"))
+            .arg(&kept)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+
+        remove_ssh_files(&pu);
+
+        assert!(names(&pu).is_empty());
+        assert_eq!(names(&kept), ["inside"]);
     }
 
     #[cfg(unix)]

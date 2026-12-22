@@ -1738,7 +1738,7 @@ impl Engine {
                         return Err(Box::new(Response::Error {
                             code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
                             message: format!(
-                                "the new hub policy (version {}) is signed and applied here, but this machine has no link to the hub {} to hand it on; the other machines get it once this one links to a hub again, or apply it there with `pu mesh policy apply`",
+                                "the new hub policy (version {}) is signed and applied here, but this machine has no link to the hub {} to hand it on; the other machines get it when this one reconnects",
                                 policy_version_of(&envelope),
                                 old_hub.as_deref().unwrap_or("-")
                             ),

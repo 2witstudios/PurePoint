@@ -123,13 +123,16 @@ impl Daemon {
         self.pu_in(&std::env::current_dir().unwrap(), args).await
     }
 
-    /// `pu --socket <this daemon> <args>`, run from the folder `cwd`.
+    /// `pu --socket <this daemon> <args>` (no `--socket` with `--machine`), run from the folder `cwd`.
     async fn pu_in(&self, cwd: &Path, args: &[&str]) -> Run {
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
+        // `--machine` goes through the home's own daemon, which this is.
+        if !args.contains(&"--machine") {
+            command.arg("--socket").arg(&self.socket);
+        }
+        let output = command
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .current_dir(cwd)
-            .arg("--socket")
-            .arg(&self.socket)
             .args(args)
             .env("HOME", &self.home)
             .env_remove("PU_AGENT_ID")
@@ -359,6 +362,85 @@ async fn hand_on_policy(w: &World) {
         .as_str()
         .is_some_and(|m| m.contains("is not newer than"));
     assert!(applied["type"] != "error" || already, "{applied}");
+}
+
+/// `--machine` names the machine and `--project` its root there: nothing
+/// on this machine is read, so the project need not be here at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_machine_and_its_project_root_should_spawn_there() {
+    let w = world().await;
+    let (a, b) = (&w.a, &w.b);
+    // Only on alpha: no checkout, no remote, no such path for bravo.
+    let only = TempDir::new().unwrap();
+    git(only.path(), &["init", "-q", "-b", "main"]);
+    git(only.path(), &["commit", "-q", "--allow-empty", "-m", "a"]);
+    std::fs::create_dir_all(only.path().join(".pu/templates")).unwrap();
+    std::fs::write(
+        only.path().join(".pu/templates/there.md"),
+        "---\nname: there\ndescription: d\nagent: terminal\ncommand: sleep 300\n---\n",
+    )
+    .unwrap();
+    let root = canonical(only.path());
+    a.send(json!({"type": "init", "project_root": root})).await;
+    a.project_id(&root).await;
+    let head = git(only.path(), &["rev-parse", "HEAD"]);
+    let spawn = |more: &[&str]| {
+        let mut line = vec!["--machine", "alpha", "--project", &root, "spawn", "--json"];
+        line.extend_from_slice(more);
+        line.into_iter().map(str::to_string).collect::<Vec<_>>()
+    };
+    let terminal = ["--agent", "terminal", "--command", "sleep 300"];
+
+    // In the project's root.
+    let in_root = b
+        .pu(&args(&spawn(&[&terminal[..], &["--root"]].concat())))
+        .await;
+    assert!(in_root.ok, "{in_root:?}");
+    assert_eq!(in_root.json()["machine"]["member_id"], w.a_id.as_str());
+    assert!(a.worktrees(&root).await.is_empty());
+
+    // In a new worktree: at the commit alpha's checkout is at.
+    let new = b
+        .pu(&args(&spawn(&[&terminal[..], &["--name", "new"]].concat())))
+        .await;
+    assert!(new.ok, "{new:?}");
+    let worktrees = a.worktrees(&root).await;
+    assert_eq!(worktrees.len(), 1, "{worktrees:?}");
+    let path = worktrees[0]["path"].as_str().unwrap();
+    assert_eq!(git(Path::new(path), &["rev-parse", "HEAD"]), head);
+
+    // From a commit named in full, repeatable by its operation ID; a
+    // branch of alpha's can't be resolved here, so it is refused.
+    let named = spawn(
+        &[
+            &terminal[..],
+            &["--name", "named", "--base", &head, "--op-id", "o-p7-named"],
+        ]
+        .concat(),
+    );
+    let (first, second) = (b.pu(&args(&named)).await, b.pu(&args(&named)).await);
+    assert!(first.ok && second.ok, "{first:?} {second:?}");
+    assert_eq!(first.json()["agent_id"], second.json()["agent_id"]);
+    let branch = b
+        .pu(&args(&spawn(
+            &[&terminal[..], &["--base", "main"]].concat(),
+        )))
+        .await;
+    assert!(
+        !branch.ok && branch.stderr.contains("full commit ID"),
+        "{branch:?}"
+    );
+
+    // Its template, read on alpha, needs the grant that names it.
+    let template = spawn(&["--template", "there", "--root"]);
+    let refused = b.pu(&args(&template)).await;
+    assert!(
+        !refused.ok && refused.stderr.contains("get_template"),
+        "{refused:?}"
+    );
+    grant_in(&w, &["get_template"], Value::Null).await;
+    let templated = b.pu(&args(&template)).await;
+    assert!(templated.ok, "{templated:?}");
 }
 
 /// Grants `ops` over `projects` (`null`: every project).

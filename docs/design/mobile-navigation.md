@@ -86,11 +86,11 @@ Remove the separate Agents sheet toolbar entry only once this navigator fully re
 
 ## Machine scope and availability
 
-A paired Mac is an authenticated bridge with one Pi Point Guard session. Forwarded execution machines are daemons reached through that Mac's existing SSH forwards; they do not acquire Point Guard chat.
+A paired Mac is an authenticated bridge with one Pi Point Guard session. Other execution machines are daemons in the mesh; they do not acquire Point Guard chat.
 
 The Point Guard row always means the selected paired Mac. Connections changes paired host deliberately. Show that host in the main title/context and Projects screen. Fleet rows include execution-machine context. Do not connect to every saved host in the background or merge their fleets by hostname.
 
-The phone never opens SSH. Remote availability depends on the Mac, bridge and forwards. A failed bridge marks its fleet unavailable; an individual daemon failure is machine-local. Chat may still work with terminal access off or a local daemon unavailable.
+Remote availability depends on the Mac, the bridge and the mesh. A failed bridge marks its fleet unavailable; an individual daemon failure is machine-local. Chat may still work with terminal access off or a local daemon unavailable.
 
 Unknown/incomplete inventory, no agents, unavailable project, missing daemon and offline bridge are different states. Keep cached data explicitly stale; do not render a current online/working badge from it. A disappeared selected agent remains an unavailable screen with recovery/navigation, never silently becomes a different agent.
 

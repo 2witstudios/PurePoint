@@ -80,6 +80,8 @@ pub(super) fn remove(path: &Path, owner: &str) {
     let removed = std::fs::symlink_metadata(path).and_then(|meta| {
         if meta.is_dir() {
             std::fs::remove_dir_all(path)
+        } else if is_directory_link(&meta) {
+            std::fs::remove_dir(path)
         } else {
             std::fs::remove_file(path)
         }
@@ -92,6 +94,19 @@ pub(super) fn remove(path: &Path, owner: &str) {
             tracing::warn!(path = %path.display(), owner, %error, "could not remove a leftover");
         }
     }
+}
+
+/// A directory symlink or junction on Windows, which only `remove_dir`
+/// takes away; elsewhere a link is removed as a file.
+#[cfg(windows)]
+fn is_directory_link(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::FileTypeExt as _;
+    meta.file_type().is_symlink_dir()
+}
+
+#[cfg(not(windows))]
+fn is_directory_link(_meta: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// `$XDG_STATE_HOME` (`~/.local/state`) as the bridge read it: a relative

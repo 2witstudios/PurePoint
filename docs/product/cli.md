@@ -170,7 +170,7 @@ See [Machines](machines.md) (MACH-003, MACH-006). `pu --machine <name> <command>
 
 - No daemon is ever started on the other machine, and an unreachable one fails with the mesh's error.
 - Local paths are never sent: project-scoped commands require `--project <root on that machine>` (`PU_PROJECT_ROOT` and cwd are ignored); agent-targeted commands (`status --agent`, `kill --agent`, `send`, `attach`, `read`, `logs`, `bench`, `play`) resolve the agent by ID on that daemon.
-- `init`, `gate` and `mesh` work on local files and reject `--machine`. `spawn --template` fetches the template from the machine's daemon (`GetTemplate`); `spawn --file` still reads the local file. `prompt list` never falls back to local templates.
+- `init`, `gate` and `mesh` work on local files and reject `--machine`. A new worktree starts at the commit that machine's checkout is at, or at a full commit ID given with `--base`. `spawn --template` fetches the template from that machine's daemon (`GetTemplate`, granted by name); `spawn --at` uses this machine's template, as it uses this machine's checkout. `spawn --file` reads the local file with both. `prompt list` never falls back to local templates.
 - The global plugin freshness check is skipped, as for `--socket`.
 
 Validation: `crates/pu-cli/src/address_tests.rs`, and real daemons driven by the real `pu` in `crates/pu-cli/tests/mesh_p3_e2e.rs`.

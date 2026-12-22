@@ -151,13 +151,20 @@ pub async fn run_run(
         machine_view::ensure_registered_project(socket, &project_root).await?;
     }
     let var_map = commands::parse_vars(&vars)?;
+    // Worktrees made for another machine start at an exact commit (R2).
+    let base_commit = if crate::address::is_remote() {
+        let (_, commit) = commands::spawn::remote_start(socket, &project_root, None).await?;
+        Some(commit)
+    } else {
+        None
+    };
     let resp = client::send_request(
         socket,
         &Request::RunSwarm {
             project_root,
             swarm_name: name.to_string(),
             vars: var_map,
-            base_commit: None,
+            base_commit,
         },
     )
     .await?;
