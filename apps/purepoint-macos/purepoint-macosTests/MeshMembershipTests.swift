@@ -262,6 +262,20 @@ private nonisolated final class Waits: @unchecked Sendable {
     }
 }
 
+private nonisolated struct StoppedClock: MeshEnrollClock {
+    let time: Int64
+    func now() -> Int64 { time }
+    func sleep(seconds: Double) async throws {}
+}
+
+private nonisolated struct NoKeys: MeshDeviceKeyStore {
+    struct Asked: Error {}
+    func freshKeys(_ provider: MeshKeyProvider) throws -> MeshDeviceKeys { throw Asked() }
+    func credentials(certificateDER: Data) throws -> MeshDeviceCredentials { throw Asked() }
+    func storeCertificate(_ der: Data) throws {}
+    func remove() {}
+}
+
 @MainActor
 final class MeshDeviceConnectionTests: XCTestCase {
     private var machines: [Machine] = []
@@ -401,6 +415,47 @@ final class MeshDeviceConnectionTests: XCTestCase {
         XCTAssertEqual(dials, 1)
     }
 
+    /// A machine whose roster doesn't list the device answers its hello with PEER_IDENTITY.
+    func testGivenADeviceNoRosterListsItShouldSayItWasRemovedAndNotDialAgain() async throws {
+        let waits = Waits(passes: 5)
+        let connection = connection(model(), waits: waits, failure: MeshDeviceDialer.Failure.refused(code: "PEER_IDENTITY", message: "not in this machine's roster"))
+        connection.open(computer)
+        let removed = MeshDeviceConnection.Status.failed(MeshSessionEnd.removed.message)
+        try await waitUntil { connection.status == removed }
+        connection.setForeground(false)
+        connection.setForeground(true)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(connection.status, removed)
+        XCTAssertEqual(dials, 1)
+        XCTAssertEqual(waits.asked, [])
+    }
+
+    func testGivenThisDevicesCertificateExpiredItShouldSaySoAndNotDial() async throws {
+        let cert = F.expiredComputer
+        let end = try XCTUnwrap(X509(der: cert)).notAfter
+        func model(at now: Int64) -> MeshMembershipModel {
+            MeshMembershipModel(store: MemoryMembershipStore(Fixture.membership(cert: cert)), enrollStore: EmptyEnrollStore(),
+                                keychain: NoKeys(), clock: StoppedClock(time: now))
+        }
+        for (now, expired) in [(end - 1, false), (end, true)] {
+            do {
+                _ = try await model(at: now).open(computer)
+                XCTFail("nothing answers here")
+            } catch {
+                let refused = error as? MeshDeviceDialer.Failure == .refused(code: "CERT_EXPIRED", message: "")
+                XCTAssertEqual(refused, expired, "\(error)")
+                XCTAssertEqual(error is NoKeys.Asked, !expired, "its keys are read only for a dial")
+            }
+        }
+        let connection = MeshDeviceConnection(membership: model(at: end)), waits = Waits(passes: 5)
+        connection.sleep = waits.wait
+        connection.open(computer)
+        try await waitUntil { connection.status != .connecting }
+        XCTAssertEqual(connection.status, .failed(MeshSessionEnd(code: "CERT_EXPIRED", message: "").message))
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(waits.asked, [], "it doesn't try again")
+    }
+
     func testGivenADroppedSessionItShouldReopenByItself() async throws {
         let connection = connection(model(), waits: Waits(passes: 1))
         var ended: [String] = [], opened = 0
@@ -418,7 +473,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
 
     /// The daemon says why on every open request before it hangs up.
     func testGivenTheDaemonEndsTheSessionItsReasonShouldShowAndDecideTheRetry() async throws {
-        for (code, message, tries) in [("REVOKED", "removed from the mesh", 0), ("CERT_EXPIRED", "has expired", 0), ("SHUTDOWN", "restarting", 1)] {
+        for (code, message, tries) in [("REVOKED", "removed from the mesh", 0), ("PEER_IDENTITY", "removed from the mesh", 0), ("CERT_EXPIRED", "has expired", 0), ("SHUTDOWN", "restarting", 1)] {
             let waits = Waits()
             let connection = connection(model(), waits: waits)
             var followed = false

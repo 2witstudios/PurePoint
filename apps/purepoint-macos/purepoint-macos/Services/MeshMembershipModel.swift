@@ -139,14 +139,19 @@ import Foundation
         cancelJoin()
     }
 
-    /// Opens a session to `computer` over the first route to answer.
+    /// Opens a session to `computer` over the first route to answer. An expired certificate isn't
+    /// dialled with: the machine would refuse it inside TLS, without saying why.
     func open(_ computer: MeshComputer) async throws -> MeshDeviceSession {
         guard let membership else { throw MeshDeviceDialer.Failure.notInMesh }
+        let now = clock.now()
+        if let certificate = X509(der: membership.memberCertDER), now >= certificate.notAfter {
+            throw MeshDeviceDialer.Failure.refused(code: "CERT_EXPIRED", message: "")
+        }
         let routes = membership.routes(to: computer.id, learned: presence[computer.id] ?? [])
         let credentials = try keychain.credentials(certificateDER: membership.memberCertDER)
         let session = try await dialer.open(computer: computer.id, direct: routes.direct, hub: routes.hub,
                                             preferredRoute: routes.preferred, trust: membership.trust,
-                                            credentials: credentials, now: Int64(Date().timeIntervalSince1970))
+                                            credentials: credentials, now: now)
         remember(route: session.route, for: computer.id)
         return session
     }

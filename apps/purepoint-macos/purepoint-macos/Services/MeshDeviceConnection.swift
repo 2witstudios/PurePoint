@@ -181,7 +181,8 @@ import Foundation
                         wait = 0.5
                         onGrants(grants)
                     case let .error(code, message, _):
-                        if MeshErrors.sessionCodes.contains(code) { return MeshSessionEnd(code: code, message: message) }
+                        // This request is the session machine's own, so PEER_IDENTITY is about this device.
+                        if MeshErrors.sessionCodes.contains(code) || code == "PEER_IDENTITY" { return MeshSessionEnd(code: code, message: message) }
                         throw DaemonClientError.busy
                     default:
                         break
@@ -299,7 +300,8 @@ nonisolated struct MeshSessionEnd: Equatable, Sendable {
 
     init(code: String, message: String) {
         switch code {
-        case "REVOKED":
+        // On a device's own session PEER_IDENTITY says the machine's roster doesn't list this device.
+        case "REVOKED", "PEER_IDENTITY":
             self = .removed
         case "CERT_EXPIRED":
             self.init(message: "This device's mesh certificate has expired. \(Self.rejoin)", retries: false)
