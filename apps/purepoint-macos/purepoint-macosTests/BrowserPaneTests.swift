@@ -7,18 +7,77 @@ import Testing
 /// and which terminal links open in one.
 struct BrowserPaneTests {
 
-    @Test func refusedPasskeyNamesTheSiteUntilDismissedAndOlderDaemonsDecode() throws {
+    /// A tab as the daemon sends it, with `extra` fields.
+    private func tab(_ extra: String = "") throws -> BrowserTabInfo {
         let fields = #""tab_id":"T","url":"https://a.example/","title":"","loading":false,"driver":"agent","#
             + #""can_go_back":false,"can_go_forward":false,"width":1280,"height":800"#
-        let refused = try JSONDecoder().decode(
-            BrowserTabInfo.self, from: Data(#"{\#(fields),"passkey_refused":"example.com"}"#.utf8))
-        #expect(refused.passkeyRefused == "example.com")
-        #expect(refused.passkeyNotice(dismissedSite: nil)?.hasPrefix("example.com asked for a passkey") == true)
-        #expect(refused.passkeyNotice(dismissedSite: "example.com") == nil)
-        #expect(refused.passkeyNotice(dismissedSite: "other.com") != nil)
-        let older = try JSONDecoder().decode(BrowserTabInfo.self, from: Data(#"{\#(fields)}"#.utf8))
-        #expect(older.passkeyRefused == nil)
-        #expect(older.passkeyNotice(dismissedSite: nil) == nil)
+        return try JSONDecoder().decode(BrowserTabInfo.self, from: Data("{\(fields)\(extra)}".utf8))
+    }
+
+    private func needing(_ site: String, _ reason: String, from url: String) throws -> BrowserTabInfo {
+        try tab(#","sign_in_needed":{"site":"\#(site)","reason":"\#(reason)","url":"\#(url)"}"#)
+    }
+
+    @Test func aPageThatNeedsTheWindowSaysWhyAndWhereToSignIn() throws {
+        let plain = try tab()
+        #expect(plain.signInNeeded == nil)
+        #expect(plain.signInNotice(on: .here, dismissed: nil) == nil)
+
+        let passkey = try needing("example.com", "passkey", from: "https://example.com/login")
+        #expect(
+            passkey.signInNotice(on: .here, dismissed: nil)
+                == "example.com needs a browser window to sign in. You'll stay signed in here afterwards.")
+        #expect(
+            passkey.signInNotice(on: .machine("studio"), dismissed: nil)
+                == "example.com needs a browser window to sign in. Sign in on studio, from this page in PurePoint.")
+
+        let google = try needing("accounts.google.com", "google", from: "https://app.test/")
+        #expect(
+            google.signInNotice(on: .here, dismissed: nil)
+                == "Google only allows sign-in in a browser window. You'll stay signed in here afterwards.")
+        #expect(
+            google.signInNotice(on: .machine(nil), dismissed: nil)?
+                .contains("Sign in on the machine this project is on") == true)
+    }
+
+    @Test func aDismissedSignInBannerReturnsForAnotherSite() throws {
+        let first = try needing("example.com", "passkey", from: "https://example.com/login")
+        let dismissed = try #require(first.signInNeeded?.dismissalKey)
+        #expect(first.signInNotice(on: .here, dismissed: dismissed) == nil)
+        let again = try needing("example.com", "passkey", from: "https://example.com/again")
+        #expect(again.signInNotice(on: .here, dismissed: dismissed) == nil)
+        let other = try needing("other.com", "passkey", from: "https://other.com/login")
+        #expect(other.signInNotice(on: .here, dismissed: dismissed) != nil)
+
+        // Google's site is always Google: what differs is the site that sent the person there.
+        let app = try needing("accounts.google.com", "google", from: "https://app.test/login")
+        let two = try needing("accounts.google.com", "google", from: "https://two.test/login")
+        #expect(two.signInNotice(on: .here, dismissed: app.signInNeeded?.dismissalKey) != nil)
+    }
+
+    @Test func onlyTheProjectThatStartedASignInHereMayFinishIt() throws {
+        #expect(try tab().signingIn(on: .here) == nil)
+        let waiting = try tab(#","sign_in":true"#)
+        let owner = try tab(#","sign_in":true,"sign_in_owner":true"#)
+        #expect(owner.signingIn(on: .here)?.canFinish == true)
+        #expect(waiting.signingIn(on: .here)?.canFinish == false)
+        #expect(waiting.signingIn(on: .here)?.text.contains("from another project") == true)
+        let away = try #require(owner.signingIn(on: .machine("studio")))
+        #expect(!away.canFinish)
+        #expect(away.text == "Someone is signing in on studio. This page comes back when they finish.")
+    }
+
+    @Test func signInNamesTheTabAndTheAddress() throws {
+        let start = try json(BrowserOp.signIn(tabId: "T1", url: "https://app.test/login", done: false))
+        #expect(start["action"] as? String == "sign_in")
+        #expect(start["tab_id"] as? String == "T1")
+        #expect(start["url"] as? String == "https://app.test/login")
+        #expect(start["done"] == nil)
+
+        let done = try json(BrowserOp.signIn(tabId: nil, url: nil, done: true))
+        #expect(done["done"] as? Bool == true)
+        #expect(done["tab_id"] == nil)
+        #expect(done["url"] == nil)
     }
 
     @Test @MainActor func paletteFillsTheTargetSurfaceOfARemoteWorkspace() throws {

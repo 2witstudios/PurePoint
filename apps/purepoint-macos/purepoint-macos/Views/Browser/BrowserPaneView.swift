@@ -6,29 +6,30 @@ import AppKit
 import UIKit
 #endif
 
-/// A browser pane: a live view of a tab of the project's browser, which runs headless on the
-/// project's machine (this Mac, or a remote machine over SSH). Agents drive the same tab with
+/// A browser pane: a live view of one of the project's tabs in the browser of its machine
+/// (this Mac, or a remote machine over SSH), which runs headless and is shared by every project there. Agents drive the same tab with
 /// `pu browser`; "Take Control" stops them until the person hands it back.
 struct BrowserPaneView: View {
     let onFocus: () -> Void
-    /// The project runs on this machine, so a sign-in window can open on this screen.
-    private let canSignIn: Bool
+    /// The machine whose browser this shows; a sign-in window can only open on this one.
+    private let host: BrowserHost
     @State private var session: BrowserSession
     @State private var address = ""
     @FocusState private var addressFocused: Bool
-    /// The site whose passkey banner the person closed; it returns for another site.
-    @State private var dismissedPasskeySite: String?
+    /// The sign-in banner the person closed; it returns for another site.
+    @State private var dismissedSignIn: String?
     private let startsBlank: Bool
 
     init(
         workspaceId: String, surfaceId: Int, client: DaemonClient, projectRoot: String, tabId: String?, url: String?,
-        registry: WorkspaceRegistry, isLocal: Bool = false, onFocus: @escaping () -> Void
+        registry: WorkspaceRegistry, isLocal: Bool = false, machineName: String? = nil,
+        onFocus: @escaping () -> Void
     ) {
         self.onFocus = onFocus
         #if os(macOS)
-        self.canSignIn = isLocal
+        self.host = isLocal ? .here : .machine(machineName)
         #else
-        self.canSignIn = false
+        self.host = .machine(machineName)
         #endif
         self.startsBlank = tabId == nil && url == nil
         _session = State(
@@ -58,10 +59,10 @@ struct BrowserPaneView: View {
                 )
                 .background(Color.white)
                 overlay
-                if session.tab?.isSigningIn == true {
-                    signInBanner
-                } else if let tab = session.tab, let text = tab.passkeyNotice(dismissedSite: dismissedPasskeySite) {
-                    passkeyBanner(text) { dismissedPasskeySite = tab.passkeyRefused }
+                if let signingIn = session.tab?.signingIn(on: host) {
+                    signingInBanner(signingIn.text, canFinish: signingIn.canFinish)
+                } else if let tab = session.tab, let text = tab.signInNotice(on: host, dismissed: dismissedSignIn) {
+                    signInNeededBanner(text) { dismissedSignIn = tab.signInNeeded?.dismissalKey }
                 }
                 if let notice = session.notice {
                     Text(notice)
@@ -117,7 +118,7 @@ struct BrowserPaneView: View {
                     addressFocused = false
                 }
 
-            if canSignIn && session.tab?.isSigningIn != true {
+            if host == .here && session.tab?.isSigningIn != true {
                 Button(action: session.signIn) { Image(systemName: "person.badge.key") }
                     .help("Sign in to this site in a browser window, with Google, a passkey or a password manager")
                     .disabled(session.phase != .live)
@@ -149,15 +150,15 @@ struct BrowserPaneView: View {
         }
     }
 
-    /// The page is in a visible window while the person signs in; agents wait.
-    private var signInBanner: some View {
+    /// A sign-in window is open on the machine; agents wait.
+    private func signingInBanner(_ text: String, canFinish: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "person.badge.key").foregroundStyle(.secondary)
-            Text("Signing in, in a browser window. Close the window or click Done when you're finished. Agents wait until then.")
+            Text(text)
                 .font(.callout)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Done", action: session.finishSignIn)
+            if canFinish { Button("Done", action: session.finishSignIn) }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -182,8 +183,9 @@ struct BrowserPaneView: View {
         }
     }
 
-    /// Why a passkey sign-in did nothing: the browser is headless, with no window for the prompt.
-    private func passkeyBanner(_ text: String, dismiss: @escaping () -> Void) -> some View {
+    /// This page can only be signed in to in a browser window. On its machine the banner opens
+    /// it; elsewhere it says where to go, since the window would open on that machine's screen.
+    private func signInNeededBanner(_ text: String, dismiss: @escaping () -> Void) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "key")
                 .foregroundStyle(.secondary)
@@ -191,6 +193,10 @@ struct BrowserPaneView: View {
                 .font(.callout)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+            if host == .here {
+                Button("Sign In…", action: session.signIn)
+                    .disabled(session.phase != .live)
+            }
             Button(action: dismiss) { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
                 .help("Dismiss")

@@ -194,6 +194,27 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertTrue(PhoneBrowserSession.passes(DaemonClientError.eof))
     }
 
+    // MARK: Browser sign-in (BSI-8)
+
+    /// The window opens on the machine's own screen, so the phone says where to go and offers no
+    /// button, even for the project that started the sign-in.
+    func testGivenABrowserPageThatNeedsAWindowThePhoneShouldNameTheMachineToSignInOn() throws {
+        func tab(_ extra: String) throws -> BrowserTabInfo {
+            let fields = #""tab_id":"T","url":"https://a.example/","title":"","loading":false,"driver":"agent","#
+                + #""can_go_back":false,"can_go_forward":false,"width":1280,"height":800"#
+            return try JSONDecoder().decode(BrowserTabInfo.self, from: Data("{\(fields),\(extra)}".utf8))
+        }
+        let needed = try tab(#""sign_in_needed":{"site":"example.com","reason":"passkey","url":"https://example.com/"}"#)
+        XCTAssertEqual(
+            needed.signInNotice(on: .machine("studio"), dismissed: nil),
+            "example.com needs a browser window to sign in. Sign in on studio, from this page in PurePoint.")
+        XCTAssertNil(needed.signInNotice(on: .machine("studio"), dismissed: needed.signInNeeded?.dismissalKey))
+
+        let open = try XCTUnwrap(tab(#""sign_in":true,"sign_in_owner":true"#).signingIn(on: .machine("studio")))
+        XCTAssertEqual(open.text, "Someone is signing in on studio. This page comes back when they finish.")
+        XCTAssertFalse(open.canFinish)
+    }
+
     func testGivenNoAnswerASendShouldGiveUpAndTheNextShouldAskAfterTheSameRequest() async throws {
         let machine = machine()
         let phone = conversation(machine, replyLimit: 0.3)

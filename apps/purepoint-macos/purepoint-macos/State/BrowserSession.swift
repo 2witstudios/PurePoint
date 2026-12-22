@@ -59,12 +59,13 @@ enum BrowserLinks {
     }
 }
 
-/// One browser pane's live view of a tab of the project's browser.
+/// One browser pane's live view of one of the project's tabs in its machine's browser.
 ///
 /// The browser runs on the project's daemon's machine; this holds a `browser_attach` stream to
 /// that daemon (local, or a machine's over SSH), draws its frames, and sends the person's
-/// input on the same stream. A pane opened without a tab opens one first. A tab that is gone
-/// (the browser or daemon restarted) is reopened on its last page.
+/// input on the same stream. A pane opened without a tab opens one first. A tab keeps its id
+/// and its stream through a sign-in; one that is gone (the browser stopped or the daemon
+/// restarted) is reopened on its last page.
 @MainActor @Observable
 final class BrowserSession {
     enum Phase: Equatable {
@@ -146,34 +147,25 @@ final class BrowserSession {
 
     // MARK: - Actions
 
-    /// Opens this page in a visible browser window on the project's machine, where the
-    /// person can sign in with Google, a passkey or a password manager. The pane follows the
-    /// window's tab, and returns to the headless browser when the window closes.
+    /// Opens this tab in a visible browser window on this machine, where the person can sign in
+    /// with Google, a passkey or a password manager. The tab keeps its id: the pane's stream
+    /// says while the window is open, and shows the page again when it closes.
     func signIn() {
-        sendRequest(.signIn(url: tab?.url ?? lastURL, done: false), adoptTab: true)
+        guard let tab else { return }
+        sendRequest(.signIn(tabId: tab.tabId, url: tab.signInNeeded?.url, done: false))
     }
 
-    /// Closes the sign-in window; the pane reopens the page headless.
+    /// Closes the sign-in window, for every project's tabs.
     func finishSignIn() {
-        sendRequest(.signIn(url: nil, done: true), adoptTab: false)
+        sendRequest(.signIn(tabId: nil, url: nil, done: true))
     }
 
-    private func sendRequest(_ op: BrowserOp, adoptTab: Bool) {
+    private func sendRequest(_ op: BrowserOp) {
         Task { [weak self] in
             guard let self else { return }
             do {
                 let reply = try await client.send(.browser(projectRoot: projectRoot, op: op))
-                switch reply {
-                case .browserTab(let info) where adoptTab:
-                    // The old tab closed with the headless browser: follow the window's tab.
-                    stop()
-                    tabId = info.tabId
-                    start()
-                case .error(_, let message, _):
-                    show(notice: message)
-                default:
-                    break
-                }
+                if case .error(_, let message, _) = reply { show(notice: message) }
             } catch {
                 show(notice: error.localizedDescription)
             }
@@ -376,14 +368,7 @@ final class BrowserSession {
                 adopt(info)
             case .browserTabClosed:
                 frame = nil
-                if tab?.isSigningIn == true {
-                    // The sign-in window closed: show the page again in the headless browser,
-                    // which now has what the person signed in to.
-                    phase = .connecting
-                    Task { [weak self] in self?.reopen() }
-                } else {
-                    phase = .closed
-                }
+                phase = .closed
                 return
             case .browserTab(let info):
                 adopt(info)
@@ -421,7 +406,7 @@ final class BrowserSession {
         case "BROWSER_NOT_FOUND":
             "No Chrome, Chromium, Edge or Brave on the project's machine. Install one there, or set PU_BROWSER for its daemon."
         case "BROWSER_UNSUPPORTED":
-            "This daemon does not support project browsers. Update PurePoint on the project’s machine and restart its daemon."
+            "This daemon does not support browser panes. Update PurePoint on the project’s machine and restart its daemon."
         default:
             message
         }

@@ -3,6 +3,30 @@ import Foundation
 // Browser types shared by the Mac and iPad app and the iPhone app. The wire shapes are
 // the daemon's (`crates/pu-core/src/protocol/browser.rs`).
 
+/// A page that can only be signed in to in the machine's visible browser window.
+nonisolated struct BrowserSignInNeeded: Decodable, Equatable, Sendable {
+    enum Reason: String, Decodable, Sendable { case google, passkey }
+
+    /// Who wants the sign-in: the site that asked for a passkey, or Google.
+    let site: String
+    let reason: Reason
+    /// Where a sign-in starts: the page that asked, or the page before Google.
+    let url: String
+
+    /// What a dismissed banner is remembered by, so it returns for another site.
+    var dismissalKey: String {
+        "\(reason.rawValue) \(site) \(URLComponents(string: url)?.host ?? url)"
+    }
+}
+
+/// The machine whose browser a pane shows.
+nonisolated enum BrowserHost: Equatable, Sendable {
+    /// This machine: a sign-in window can open on this screen.
+    case here
+    /// Another machine, by name when it is known.
+    case machine(String?)
+}
+
 /// One tab as the daemon reports it.
 nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
     let tabId: String
@@ -16,22 +40,56 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
     /// The page viewport in CSS pixels.
     let width: Int
     let height: Int
-    /// The site whose passkey request the headless browser refused on this page (it has no
-    /// window for the passkey prompt); absent from older daemons.
-    var passkeyRefused: String? = nil
+    /// This page needs the machine's visible browser window to sign in (absent when it doesn't).
+    var signInNeeded: BrowserSignInNeeded? = nil
 
-    /// In the visible sign-in window on the project's machine (absent from older daemons).
+    /// A sign-in window is open on the machine, so this tab waits for it (absent when none is).
     var signIn: Bool? = nil
+
+    /// This tab's project started that sign-in, so it may end it (absent when it didn't).
+    var signInOwner: Bool? = nil
 
     var isHumanDriving: Bool { driver == "human" }
     var isSigningIn: Bool { signIn == true }
 
-    /// The banner explaining a refused passkey request, unless the person dismissed it for
-    /// that site (Windows `passkeyNotice`).
-    func passkeyNotice(dismissedSite: String?) -> String? {
-        guard let site = passkeyRefused, !site.isEmpty, site != dismissedSite else { return nil }
-        return "\(site) asked for a passkey, which this browser can't use yet. "
-            + "Choose another way to sign in, such as a password or a code."
+    /// The banner for a page that can only be signed in to in a browser window, unless the
+    /// person dismissed it (Windows `signInNotice`).
+    func signInNotice(on host: BrowserHost, dismissed: String?) -> String? {
+        guard let needed = signInNeeded, needed.dismissalKey != dismissed else { return nil }
+        let why =
+            switch needed.reason {
+            case .google: "Google only allows sign-in in a browser window."
+            case .passkey: "\(needed.site) needs a browser window to sign in."
+            }
+        switch host {
+        case .here:
+            return "\(why) You'll stay signed in here afterwards."
+        case .machine(let name):
+            return "\(why) Sign in on \(name ?? "the machine this project is on"), from this page in PurePoint."
+        }
+    }
+
+    /// What a pane says while a sign-in window is open on its machine, and whether it may
+    /// close it: only a project of this machine that started it (Windows `signingIn`).
+    func signingIn(on host: BrowserHost) -> (text: String, canFinish: Bool)? {
+        guard isSigningIn else { return nil }
+        switch host {
+        case .machine(let name):
+            return (
+                "Someone is signing in on \(name ?? "this project's machine"). This page comes back when they finish.",
+                false
+            )
+        case .here where signInOwner == true:
+            return (
+                "Signing in, in a browser window. Close the window or click Done when you're finished. "
+                    + "Agents wait until then.", true
+            )
+        case .here:
+            return (
+                "A sign-in is open in a browser window, from another project. This page comes back when it closes.",
+                false
+            )
+        }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -41,7 +99,8 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
         case canGoForward = "can_go_forward"
         case width, height
         case signIn = "sign_in"
-        case passkeyRefused = "passkey_refused"
+        case signInOwner = "sign_in_owner"
+        case signInNeeded = "sign_in_needed"
     }
 }
 

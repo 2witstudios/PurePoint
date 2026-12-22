@@ -1244,7 +1244,6 @@ mod tests {
     #[tokio::test]
     async fn given_the_last_viewer_leaves_should_hand_the_tab_back_to_agents() {
         let tab = tab();
-        let page = page();
         tab.add_viewer();
         tab.add_viewer();
         tab.set_driver(BrowserDriver::Human);
@@ -1257,7 +1256,6 @@ mod tests {
     #[tokio::test]
     async fn given_no_viewer_should_refuse_control_and_never_outlive_the_last_viewer() {
         let tab = tab();
-        let page = page();
         assert!(!tab.take_control());
         assert_eq!(tab.driver(), BrowserDriver::Agent);
         tab.add_viewer();

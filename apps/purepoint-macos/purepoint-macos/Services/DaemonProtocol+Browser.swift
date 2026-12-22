@@ -1,7 +1,7 @@
 import Foundation
 
 // Browser wire types (protocol 15): `crates/pu-core/src/protocol/browser.rs`.
-// The project's headless browser runs on the daemon's machine; a browser pane
+// The machine's headless browser runs where the daemon does; a browser pane
 // watches one tab over a `browser_attach` stream and drives it with ops.
 // The tab, modifier and input types the iPhone shares live in
 // `apps/shared/Browser/BrowserInput.swift`.
@@ -65,8 +65,9 @@ nonisolated enum BrowserOp: Encodable, Equatable, Sendable {
     case open(url: String?)
     /// The project's open tabs. Never starts its browser.
     case list
-    /// Restart the project's browser in a visible window to sign in; `done` closes it.
-    case signIn(url: String?, done: Bool)
+    /// Reopen the machine's browser in a visible window to sign in to this tab's page
+    /// (at `url`, when given); `done` closes it.
+    case signIn(tabId: String?, url: String?, done: Bool)
     case close(tabId: String?)
     case navigate(tabId: String?, url: String)
     /// `back`, `forward` or `reload`.
@@ -87,8 +88,9 @@ nonisolated enum BrowserOp: Encodable, Equatable, Sendable {
             try c.encodeIfPresent(url, forKey: .key("url"))
         case .list:
             try c.encode("list", forKey: .key("action"))
-        case .signIn(let url, let done):
+        case .signIn(let tabId, let url, let done):
             try c.encode("sign_in", forKey: .key("action"))
+            try tab(tabId)
             try c.encodeIfPresent(url, forKey: .key("url"))
             if done { try c.encode(true, forKey: .key("done")) }
         case .close(let tabId):

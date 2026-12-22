@@ -1,5 +1,5 @@
 //! Port of `State/BrowserSession.swift`'s stream half: one browser pane's live view of a tab of
-//! the project's browser.
+//! one of the project's tabs in its machine's browser.
 //!
 //! The browser runs on the project's daemon's machine (this PC's daemon, or a machine's over the
 //! virtual machine socket: the session is handed that daemon's [`DaemonClient`], exactly as a terminal's
