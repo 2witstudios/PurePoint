@@ -24,10 +24,10 @@ enum LaunchLog {
             ManagedChatAcceptanceFixture(
                 mode: mode, width: environment["PUREPOINT_MANAGED_CHAT_WIDTH"] == "320" ? 320 : nil, session: session)
         } else {
-            ChatView()
+            PhoneRootView()
         }
         #else
-        ChatView()
+        PhoneRootView()
         #endif
     }
 }

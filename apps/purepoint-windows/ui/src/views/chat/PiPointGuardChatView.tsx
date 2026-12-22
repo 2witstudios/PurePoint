@@ -30,10 +30,8 @@ import {
 } from 'react';
 import { useStore } from 'zustand';
 import {
-  attachmentThumbnailSrc,
   PiTranscriptWindow,
   makeTranscriptRows,
-  type PiComposerAttachment,
   type PiConversation,
   type PiExtensionDialog,
   type PiTranscriptRow,
@@ -56,6 +54,7 @@ import { Icon } from '../../theme/Icon.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { InlineErrorBanner } from '../shell/DaemonErrorBanner.tsx';
 import { AgentChatQueue } from './AgentChatComposer.tsx';
+import { AttachmentChip } from './AttachmentChip.tsx';
 import { AgentChatTranscript } from './AgentChatTranscript.tsx';
 import { transcriptSections } from '../../model/agentChatTranscript.ts';
 import { piChatItems } from '../../model/piChatPresentation.ts';
@@ -65,7 +64,8 @@ import { AcpPointGuardChat, usePointGuardSelection } from './AcpPointGuardChat.t
 import { PointGuardConversationLayout } from './PointGuardConversationLayout.tsx';
 import { PointGuardCourtView } from './PointGuardCourtView.tsx';
 import { useConversationListReload } from './useConversationListReload.ts';
-import { ChatSheet, ConfirmDialog, MenuButton, TypingIndicatorBubble } from './pointGuardParts.tsx';
+import { ConfirmDialog, MenuButton, TypingIndicatorBubble } from './pointGuardParts.tsx';
+import { ModalSheet } from '../shell/ModalSheet.tsx';
 import { onToggleChatSidebar } from './chatSidebarEvents.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './pointGuard.css';
@@ -761,38 +761,6 @@ function Transcript({
   );
 }
 
-export function AttachmentChip({
-  file,
-  onRemove,
-  disabled = false,
-}: {
-  file: PiComposerAttachment;
-  onRemove: () => void;
-  disabled?: boolean;
-}) {
-  // A data: URL, not blob: — the CSP's img-src does not allow blob: (and need not be widened).
-  const url = attachmentThumbnailSrc(file);
-  return (
-    <div className="pg-attachment-chip" data-testid="pg-attachment">
-      {url !== null ? (
-        <img src={url} alt="" className="pg-attachment-thumb" />
-      ) : (
-        <Icon name="doc.text" size={16} />
-      )}
-      <span className="pg-attachment-name">{file.name}</span>
-      <button
-        type="button"
-        className="pg-icon-button"
-        aria-label={`Remove ${file.name}`}
-        disabled={disabled}
-        onClick={onRemove}
-      >
-        <Icon name="xmark" size={10} />
-      </button>
-    </div>
-  );
-}
-
 function Composer({
   session,
   compact,
@@ -1069,7 +1037,7 @@ function PiDialogSheet({
   const [text, setText] = useState(dialog.prefill ?? '');
   const cancel = () => void chat.answer(dialog, { cancelled: true });
   return (
-    <ChatSheet
+    <ModalSheet
       title={dialog.title ?? 'Point Guard needs your input'}
       onDone={cancel}
       width={420}
@@ -1135,6 +1103,6 @@ function PiDialogSheet({
           ) : null}
         </div>
       </div>
-    </ChatSheet>
+    </ModalSheet>
   );
 }

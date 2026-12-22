@@ -57,7 +57,7 @@ import {
   meshPeerMachines,
   steeringActionLabel,
 } from '../../model/conversation.ts';
-import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
+import type { ComposerAttachment } from '../../model/composerAttachment.ts';
 import { fileContent } from '../../model/workspace.ts';
 import { CODEX_AFTER_TURN } from '../../model/agentChatComposer.ts';
 import { plural } from '../../model/agentChatFormat.ts';
@@ -141,7 +141,7 @@ export interface AgentChatHost {
   readonly reminders?: ChatReminders;
   readonly allowRetry?: boolean;
   /** Prepare an attached image (tests replace the canvas pipeline). */
-  readonly prepareImage?: (file: File) => Promise<PiComposerAttachment>;
+  readonly prepareImage?: (file: File) => Promise<ComposerAttachment>;
   /** Open an agent's chat as a new tab in this worktree (a forked or reopened session). */
   readonly openAgent?: (agentId: string) => void;
   /** Open a URL in the browser (an MCP server's sign-in page). */

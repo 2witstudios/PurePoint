@@ -37,7 +37,7 @@ import {
 import { queuedChipText } from '../../model/agentChatSession.ts';
 import type { PlanProgress } from '../../model/agentChatTranscript.ts';
 import type { PaletteFileEntry } from '../../model/commandPalette.ts';
-import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
+import type { ComposerAttachment } from '../../model/composerAttachment.ts';
 import type {
   Attachment,
   Delivery,
@@ -51,7 +51,7 @@ import { isImageFile } from '../../services/attachmentImport.ts';
 import type { AgentConversation } from '../../state/agentConversation.ts';
 import { PlanChip } from './AgentChatPlan.tsx';
 import { type ChatMenuItem, ChatIcon, ChatMenuButton } from './agentChatParts.tsx';
-import { AttachmentChip } from './PiPointGuardChatView.tsx';
+import { AttachmentChip } from './AttachmentChip.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
 
@@ -66,9 +66,9 @@ export interface ComposerChip {
 
 export interface ComposerAttachments {
   /** Prepare a picked, pasted or dropped image for sending (the Point Guard composer's path). */
-  readonly prepare: (file: File) => Promise<PiComposerAttachment>;
+  readonly prepare: (file: File) => Promise<ComposerAttachment>;
   /** Upload a prepared image to the agent's daemon (`attach_file`); resolves its path there. */
-  readonly upload: (file: PiComposerAttachment) => Promise<string>;
+  readonly upload: (file: ComposerAttachment) => Promise<string>;
 }
 
 export interface AgentChatComposerProps {
@@ -125,7 +125,7 @@ export interface AgentChatComposerProps {
 }
 
 interface PendingAttachment {
-  readonly file: PiComposerAttachment;
+  readonly file: ComposerAttachment;
   readonly path: string | null;
 }
 

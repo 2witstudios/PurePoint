@@ -1717,7 +1717,7 @@ button.agent-chat-tool-line:focus-visible {
   gap: 8px;
 }
 
-.agent-chat-attachments .pg-attachment-chip {
+.agent-chat-attachments .attachment-chip {
   padding: 4px 6px 4px 4px;
   border-radius: 10px;
   background: var(--ac-chip);
@@ -1725,7 +1725,7 @@ button.agent-chat-tool-line:focus-visible {
   font-size: 12.5px;
 }
 
-.agent-chat-attachments .pg-icon-button {
+.agent-chat-attachments .attachment-chip-remove {
   display: inline-flex;
   align-items: center;
   justify-content: center;

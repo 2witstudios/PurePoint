@@ -17,7 +17,7 @@ python3 - "$module_root" <<'PYCODE'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 agents = (root/'PurePoint/AgentsView.swift').read_text()
-chat = (root/'PurePoint/ChatView.swift').read_text()
+chat = (root/'PurePoint/PhoneRoot.swift').read_text()
 assert 'AgentControlView(model: model, screen: model.screenToken)' in agents
 assert 'if let mountedScreen { model.closeScreen(screen: mountedScreen) }' in agents
 assert '.onChange(of: model.selected) { _, selected in if selected == nil && visible { dismiss() } }' in agents

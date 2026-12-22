@@ -1,7 +1,7 @@
 // PiAttachmentImport (WIN-9.7): composer limits for picked, dropped and pasted files. The
 // image encoder is scripted; the WebView's canvas pipeline is not available under jsdom.
 import { describe, expect, it, vi } from 'vitest';
-import { base64ToBytes } from '../model/piChatDomain';
+import { base64ToBytes } from '../model/composerAttachment.ts';
 import {
   attachToComposer,
   IMAGE_LIMIT,

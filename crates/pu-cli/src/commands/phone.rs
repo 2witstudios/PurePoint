@@ -1,7 +1,5 @@
 #[cfg(unix)]
 use pu_core::canon::CanonicalPath;
-#[cfg(unix)]
-use std::io::IsTerminal;
 use std::io::{BufRead, Read, Write};
 #[cfg(unix)]
 use std::path::Path;
@@ -574,65 +572,6 @@ impl Signals {
     }
 }
 
-/// Read one line without echo when stdin is a console.
-#[cfg(windows)]
-pub(crate) fn read_secret(prompt: &str) -> Result<String, CliError> {
-    use windows_sys::Win32::System::Console::{
-        ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
-    };
-    eprint!("{prompt}");
-    let _ = std::io::stderr().flush();
-    // SAFETY: console mode calls on the stdin handle; a pipe just fails.
-    let saved = unsafe {
-        let input = GetStdHandle(STD_INPUT_HANDLE);
-        let mut mode = 0u32;
-        (GetConsoleMode(input, &mut mode) != 0
-            && SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT) != 0)
-            .then_some((input, mode))
-    };
-    let mut line = String::new();
-    let result = std::io::stdin().lock().read_line(&mut line);
-    if let Some((input, mode)) = saved {
-        // SAFETY: restores the mode read above.
-        unsafe { SetConsoleMode(input, mode) };
-        eprintln!();
-    }
-    result?;
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
-}
-
-/// Read one line without echo when stdin is a terminal.
-#[cfg(unix)]
-pub(crate) fn read_secret(prompt: &str) -> Result<String, CliError> {
-    eprint!("{prompt}");
-    let _ = std::io::stderr().flush();
-    let stdin = std::io::stdin();
-    let tty = stdin.is_terminal();
-    // SAFETY: termios calls on stdin with a zeroed struct filled by tcgetattr.
-    let saved = unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if tty && libc::tcgetattr(libc::STDIN_FILENO, &mut t) == 0 {
-            let saved = t;
-            t.c_lflag &= !libc::ECHO;
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &t);
-            Some(saved)
-        } else {
-            None
-        }
-    };
-    let mut line = String::new();
-    let result = stdin.lock().read_line(&mut line);
-    if let Some(saved) = saved {
-        // SAFETY: restores the attributes read above.
-        unsafe {
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved);
-        }
-        eprintln!();
-    }
-    result?;
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
-}
-
 fn read_line(prompt: &str) -> Result<String, CliError> {
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
@@ -757,7 +696,7 @@ async fn login(
             let value = match prompt["type"].as_str() {
                 Some("secret") => match piped_key.take() {
                     Some(key) => key,
-                    None => read_secret(&format!("{message}: "))?,
+                    None => crate::tty::read_secret(&format!("{message}: "))?,
                 },
                 Some("select") => {
                     let options = prompt["options"].as_array().cloned().unwrap_or_default();

@@ -8,7 +8,8 @@ import { useStore } from 'zustand';
 import { Icon } from '../../theme/Icon.tsx';
 import type { PointGuardSession } from '../../state/pointGuardSession.ts';
 import { useAppState } from '../shell/appContext.ts';
-import { ChatSheet, MenuButton, TypingDots } from './pointGuardParts.tsx';
+import { MenuButton, TypingDots } from './pointGuardParts.tsx';
+import { ModalSheet } from '../shell/ModalSheet.tsx';
 import { PointGuardSetupView } from './PointGuardSetupView.tsx';
 
 export function PointGuardPaneControls({ session }: { session: PointGuardSession }) {
@@ -63,7 +64,7 @@ export function PointGuardPaneControls({ session }: { session: PointGuardSession
         <Icon name="ellipsis" size={14} />
       </MenuButton>
       {showSetup && (
-        <ChatSheet
+        <ModalSheet
           title="Point Guard setup"
           testId="pg-setup-sheet"
           onDone={() => {
@@ -71,7 +72,7 @@ export function PointGuardPaneControls({ session }: { session: PointGuardSession
           }}
         >
           <PointGuardSetupView service={service} chat={chat} onOpenDevices={openDevices} />
-        </ChatSheet>
+        </ModalSheet>
       )}
     </div>
   );

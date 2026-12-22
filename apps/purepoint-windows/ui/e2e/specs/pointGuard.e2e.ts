@@ -65,7 +65,7 @@ describe('Point Guard', () => {
         new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }),
       );
     });
-    const attachment = $('[data-testid="pg-attachment"]');
+    const attachment = $('[data-testid="attachment-chip"]');
     await expect(attachment).toHaveText(expect.stringContaining('fixture.txt'));
     await browser.keys('Enter');
     await expect(attachment).not.toBeExisting();

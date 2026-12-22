@@ -11,7 +11,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
-import { bytesToBase64, type PiExtensionDialog } from '../model/piChatDomain';
+import { bytesToBase64 } from '../model/composerAttachment.ts';
+import type { PiExtensionDialog } from '../model/piChatDomain';
 import { memoryRecoveryStore, type PiChatTransport } from '../services/pointGuardChat';
 import { memorySecretStore, PiChatModel, type PiPreferences } from './piChat';
 

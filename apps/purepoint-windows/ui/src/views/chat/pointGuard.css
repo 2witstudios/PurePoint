@@ -200,37 +200,6 @@
   background: rgba(0, 0, 0, 0.35);
 }
 
-.pg-sheet {
-  display: flex;
-  flex-direction: column;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 64px);
-  border-radius: 10px;
-  background: var(--pp-chat-background);
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
-  color: var(--pp-app-text);
-  outline: none;
-}
-
-.pg-sheet-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 16px;
-  border-bottom: 1px solid color-mix(in srgb, var(--pp-app-text) 10%, transparent);
-}
-
-.pg-sheet-header h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.pg-sheet-body {
-  overflow: auto;
-  padding: 20px 24px;
-}
-
 .pg-confirm {
   width: 360px;
   padding: 20px;
@@ -858,31 +827,6 @@
   display: flex;
   gap: 8px;
   overflow-x: auto;
-}
-
-.pg-attachment-chip {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--pp-app-text) 4.5%, transparent);
-}
-
-.pg-attachment-thumb {
-  width: 32px;
-  height: 32px;
-  border-radius: 6px;
-  object-fit: cover;
-}
-
-.pg-attachment-name {
-  max-width: 140px;
-  overflow: hidden;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .pg-spinner {

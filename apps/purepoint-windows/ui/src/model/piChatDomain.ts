@@ -3,12 +3,25 @@
 // (apps/purepoint-mobile/bridge/controller.js `snapshot()`, network.js receipts).
 //
 // Differences from the Swift:
-// - Attachment bytes are base64 (`data`), the same text Swift's `Data` encodes to in JSON, so
-//   a composer attachment round-trips through the recovery files unchanged.
+// - The composer attachment and its byte helpers are `model/composerAttachment.ts`.
 // - `PiLocalRecoveryStore` and `PiCoalescedWriter` are services here
 //   (`services/pointGuardChat.ts`); the rendered Markdown blocks are WIN-9.6's ChatMarkdown.
-// - `PiConnectionAddress` keeps the Mac's shared address rule; the chat itself only opens the
+// - The shared address rule is `model/meshAddressRule.ts`; the chat itself only opens the
 //   local bridge (`loopbackEndpoint` in `state/piChat.ts`, `src-tauri/src/pointguard/chat.rs`).
+
+import {
+  attachmentBytes,
+  base64ToBytes,
+  COMPOSER_LIMIT_BYTES,
+  COMPOSER_LIMIT_COUNT,
+  ComposerError,
+  type ComposerAttachment,
+  isImage,
+  MESSAGE_LIMIT_BYTES,
+  prefixCharacters,
+  utf8Bytes,
+} from './composerAttachment.ts';
+import { endpointHostClass } from './meshAddressRule.ts';
 
 // MARK: - Draft
 
@@ -26,72 +39,7 @@ export class PiDraftState {
   }
 }
 
-// MARK: - Attachments
-
-export interface PiComposerAttachment {
-  readonly id: string;
-  readonly name: string;
-  readonly mimeType: string;
-  /** The prepared bytes, base64. */
-  readonly data: string;
-}
-
-export const COMPOSER_LIMIT_COUNT = 4;
-export const COMPOSER_LIMIT_BYTES = 512 * 1024;
-export const MESSAGE_LIMIT_BYTES = 65536;
-
-export class PiComposerError extends Error {}
-
-export function isImage(file: PiComposerAttachment): boolean {
-  return file.mimeType.startsWith('image/');
-}
-
-/**
- * The composer chip's thumbnail: a `data:` URL built from the attachment's base64, since the
- * app CSP's `img-src` allows `data:` but not `blob:`. `null` for files that are not images.
- */
-export function attachmentThumbnailSrc(file: PiComposerAttachment): string | null {
-  return isImage(file) ? `data:${file.mimeType};base64,${file.data}` : null;
-}
-
-/** The decoded size of a base64 string. */
-export function base64Bytes(data: string): number {
-  const length = data.replace(/=+$/, '').length;
-  return Math.floor((length * 3) / 4);
-}
-
-export function attachmentBytes(files: readonly PiComposerAttachment[]): number {
-  return files.reduce((sum, file) => sum + base64Bytes(file.data), 0);
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
-}
-
-export function base64ToBytes(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-export const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length;
-
-/** The user-perceived characters (Swift `Character`s) of `text`. */
-export function characters(text: string): string[] {
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  return Array.from(segmenter.segment(text), (s) => s.segment);
-}
-
-/** The first `count` characters, as Swift's `String.prefix`. */
-export function prefixCharacters(text: string, count: number): string {
-  // A character is at least one UTF-16 unit, so a short text is already within the prefix.
-  if (text.length <= count) return text;
-  return characters(text).slice(0, count).join('');
-}
+// MARK: - Composer payload
 
 export interface PiImageContent {
   type: 'image';
@@ -107,13 +55,13 @@ export interface PiComposerPayload {
 /** The `send` op's text and images: text files inline, images as image content. */
 export function makeComposerPayload(
   text: string,
-  attachments: readonly PiComposerAttachment[],
+  attachments: readonly ComposerAttachment[],
 ): PiComposerPayload {
   if (
     attachments.length > COMPOSER_LIMIT_COUNT ||
     attachmentBytes(attachments) > COMPOSER_LIMIT_BYTES
   )
-    throw new PiComposerError('Attach up to four files, totaling 512 KiB after preparation.');
+    throw new ComposerError('Attach up to four files, totaling 512 KiB after preparation.');
   let message = text;
   const images: PiImageContent[] = [];
   for (const file of attachments) {
@@ -124,7 +72,7 @@ export function makeComposerPayload(
       try {
         contents = new TextDecoder('utf-8', { fatal: true }).decode(base64ToBytes(file.data));
       } catch {
-        throw new PiComposerError('This file is not UTF-8 text.');
+        throw new ComposerError('This file is not UTF-8 text.');
       }
       const name = prefixCharacters(file.name.replace(/\n/g, ' ').replace(/\r/g, ' '), 120);
       message += `\n\n--- Attachment: ${name} ---\n${contents}\n--- End attachment ---`;
@@ -132,7 +80,7 @@ export function makeComposerPayload(
   }
   if (message.trim() === '' && images.length > 0) message = 'Please review the attached images.';
   if (message.trim() === '' || utf8Bytes(message) > MESSAGE_LIMIT_BYTES)
-    throw new PiComposerError('Message and attached text must fit within 64 KiB.');
+    throw new ComposerError('Message and attached text must fit within 64 KiB.');
   return { message, images };
 }
 
@@ -154,76 +102,7 @@ export class PiSnapshotCursor {
   }
 }
 
-// MARK: - Addresses and pairing
-
-/** Why a host is an allowed endpoint (the shared address rule, LANP-1). */
-export type HostClass = 'loopback' | 'private' | 'tailnet' | 'local';
-
-const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const STRICT_IPV4 =
-  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-
-/** The 16 bytes of an IPv6 literal without zone or dotted tail, or null. */
-function ipv6Bytes(host: string): number[] | null {
-  if (!/^[0-9a-f:]+$/.test(host)) return null;
-  const halves = host.split('::');
-  if (halves.length > 2) return null;
-  const groups = (part: string | undefined) =>
-    part === undefined || part === '' ? [] : part.split(':');
-  const head = groups(halves[0]);
-  const tail = groups(halves[1]);
-  const all = [...head, ...tail];
-  if (!all.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return null;
-  if (halves.length === 2 ? all.length > 7 : all.length !== 8) return null;
-  const words = [...head, ...Array<string>(8 - all.length).fill('0'), ...tail].map((group) =>
-    parseInt(group, 16),
-  );
-  return words.flatMap((word) => [word >> 8, word & 0xff]);
-}
-
-/**
- * The class of a URL host given without brackets, or null when it is not an allowed endpoint
- * (the Swift `PiConnectionAddress.hostClass`, the bridge's `endpoints.js` `hostClass`; all are
- * checked against apps/purepoint-mobile/address-rule/vectors.json). Loopback, private-network
- * (10/8, 172.16/12, 192.168/16, fc00::/7), tailnet (100.64/10, fd7a:115c:a1e0::/48, `*.ts.net`)
- * and single-label `.local` hosts are accepted; public, link-local, wildcard, multicast,
- * zone-scoped, IPv4-mapped and malformed hosts are not.
- */
-export function hostClass(raw: string): HostClass | null {
-  const host = raw.toLowerCase();
-  if (host === '127.0.0.1' || host === '::1' || host === 'localhost') return 'loopback';
-  if (STRICT_IPV4.test(host)) {
-    const [a = 0, b = 0] = host.split('.').map(Number);
-    if (a === 100 && (b & 0xc0) === 64) return 'tailnet';
-    if (a === 10 || (a === 172 && (b & 0xf0) === 16) || (a === 192 && b === 168)) return 'private';
-    return null;
-  }
-  if (host.includes(':')) {
-    // Zone IDs, IPv4-mapped and embedded dotted forms are never endpoints.
-    const bytes = ipv6Bytes(host);
-    if (bytes === null) return null;
-    const tailnet = [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0];
-    if (tailnet.every((byte, index) => bytes[index] === byte)) return 'tailnet';
-    return ((bytes[0] ?? 0) & 0xfe) === 0xfc ? 'private' : null;
-  }
-  const labels = host.split('.');
-  if (!labels.every((label) => DNS_LABEL.test(label))) return null;
-  if (labels.length === 2 && labels[1] === 'local') return 'local';
-  if (labels.length >= 3 && host.endsWith('.ts.net')) return 'tailnet';
-  return null;
-}
-
-/**
- * The class of an endpoint's host (`wss://host:port/v1`, or a bare host), or null. The host is
- * judged as written: the WHATWG URL parser would rewrite shorthand IPv4 (`10.0.1`) into a form
- * the rule accepts, as the bridge's `pairingEndpoint` notes.
- */
-export function endpointHostClass(endpoint: string): HostClass | null {
-  if (!endpoint.includes('://')) return hostClass(endpoint.replace(/^\[|\]$/g, ''));
-  const written = /^[a-z][a-z0-9+.-]*:\/\/(?:\[([^\]]*)\]|([^/?#:]*))/i.exec(endpoint);
-  const host = written?.[1] ?? written?.[2] ?? '';
-  return host === '' ? null : hostClass(host);
-}
+// MARK: - Addresses
 
 /** A Point Guard chat address: ws or wss, `/v1`, a host the shared address rule accepts (`PiConnectionAddress.url`). */
 export function piConnectionURL(input: string): URL | null {
@@ -342,7 +221,7 @@ export interface PiSubmission {
   readonly sessionId: string;
   readonly status: string;
   readonly recoverable: boolean;
-  readonly attachments?: PiComposerAttachment[] | null;
+  readonly attachments?: ComposerAttachment[] | null;
 }
 
 export type JsonValue =

@@ -14,6 +14,7 @@ mod phone;
 mod phone_windows;
 mod service;
 mod signal_helper;
+mod tty;
 
 use clap::{Parser, Subcommand};
 
