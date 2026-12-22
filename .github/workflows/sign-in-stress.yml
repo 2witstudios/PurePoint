@@ -1,0 +1,64 @@
+name: Sign-in stress
+
+# Temporary, never merged: repeats the sign-in window test on Windows to see whether a cookie
+# is still lost, and how often one had to be set back. The other workflows are removed on this
+# branch, so it takes no other runner.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stress:
+    name: Sign-in window x40 (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      PU_BROWSER_REQUIRED: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.91"
+      - name: Isolate Rust output
+        run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows
+          save-if: false
+      - name: Build the browser tests
+        run: |
+          set -o pipefail
+          cargo test -p pu-engine --test browser --no-run --message-format=json \
+            | jq -r 'select(.reason=="compiler-artifact" and .target.name=="browser" and .executable!=null) | .executable' \
+            | tail -1 > "$RUNNER_TEMP/exe"
+          test -s "$RUNNER_TEMP/exe"
+      # Two at a time, as the browser suite runs its tests.
+      - name: 20 rounds of two
+        run: |
+          exe=$(cygpath -u "$(cat "$RUNNER_TEMP/exe")")
+          logs="$RUNNER_TEMP/logs"; mkdir -p "$logs"; cd crates/pu-engine
+          one() { "$exe" --exact given_a_sign_in_window_should_hand_its_sign_ins_back_to_the_headless_browser > "$logs/$1" 2>&1 || true; }
+          for i in $(seq -w 1 20); do one "$i-a" & one "$i-b" & wait; done
+          count() { grep -lE "$1" "$logs"/* | wc -l | tr -d ' '; }
+          echo "runs:                       $(ls "$logs" | wc -l)"
+          echo "passed:                     $(count 'test result: ok. 1 passed')"
+          echo "skipped:                    $(count 'skipping:')"
+          echo "runs that set cookies back: $(count 'setting back')"
+          echo "times cookies were set back: $(cat "$logs"/* | grep -c 'setting back')"
+          echo "killed after 20 s:          $(count 'did not close within')"
+          echo "exit could not be tracked:  $(count 'could not track browser shutdown')"
+          echo "sign-ins may be lost:       $(count 'sign-ins may be lost')"
+          grep -hE 'WARN|was lost|panicked|finished in' "$logs"/* || true
+          for f in "$logs"/*; do grep -q 'test result: ok. 1 passed' "$f" || { echo "== $f"; cat "$f"; }; done
+          [ "$(count 'test result: ok. 1 passed')" = 40 ] && [ "$(count 'skipping:')" = 0 ]

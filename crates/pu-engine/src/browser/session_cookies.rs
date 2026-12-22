@@ -209,7 +209,7 @@ pub async fn put_back(cdp: &Cdp, mut cookies: Vec<Value>) -> Result<(), NotKept>
     if cookies.is_empty() {
         return Ok(());
     }
-    tracing::info!(
+    tracing::warn!(
         "setting back {} cookies Chromium had not kept",
         cookies.len()
     );
