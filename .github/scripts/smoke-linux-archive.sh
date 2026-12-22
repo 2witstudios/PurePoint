@@ -12,7 +12,7 @@ bin="$home/.pu/bin"
 run() { env -i HOME="$home" SHELL=/bin/sh PATH=/usr/bin:/bin "$@"; }
 cleanup() {
   run "$bin/pu" daemon stop >/dev/null 2>&1 || true
-  rm -rf "$home"
+  rm -rf "$home" || true
 }
 trap cleanup EXIT
 

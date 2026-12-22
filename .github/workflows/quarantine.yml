@@ -142,6 +142,9 @@ jobs:
     timeout-minutes: 75
     defaults:
       run:
+        # Said again because a job's defaults replace the workflow's. Under PowerShell 7,
+        # Expand-Archive fails in the Windows PowerShell that runs setup-drivers.ps1.
+        shell: bash
         working-directory: apps/purepoint-windows
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
