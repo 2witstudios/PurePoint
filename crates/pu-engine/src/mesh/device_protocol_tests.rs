@@ -26,6 +26,10 @@ impl Phone {
         let tls = connect(a, address, device, crate::mesh::ALPN_DEVICE_PROTOCOL)
             .await
             .unwrap();
+        Self::over(tls).await
+    }
+
+    async fn over(tls: Tls) -> Self {
         let (read, write) = tokio::io::split(tls);
         let mux = MuxClient::handshake(read, write, ClientConfig::default())
             .await
@@ -797,4 +801,211 @@ async fn given_a_revoked_device_should_refuse_its_peer_call() {
         Some(crate::engine_state::codes::REVOKED),
         "{refused:?}"
     );
+}
+
+/// C2.2: `phone` was refused: its first channel gets one `Error` with
+/// `expected` and ends, no other channel is served, and the session closes
+/// within the deadline.
+async fn assert_refused(phone: &Phone, expected: &str) {
+    let began = tokio::time::Instant::now();
+    let mut first = phone.channel().await;
+
+    // A request a served device would get its answer to.
+    let answer = first.call(&hello()).await;
+    let second = phone.mux.open().await;
+
+    assert_eq!(code(&answer), Some(expected), "{answer:?}");
+    assert!(first.next().await.is_none(), "one answer, then the end");
+    assert!(second.is_err(), "a refused device got a second channel");
+    tokio::time::timeout(Duration::from_secs(5), phone.mux.closed())
+        .await
+        .expect("the session ends");
+    assert!(
+        began.elapsed() < crate::mesh::device::REFUSAL_DEADLINE + Duration::from_millis(300),
+        "closed after {:?}",
+        began.elapsed()
+    );
+}
+
+/// C2.2: a device removed while it was away hears `REVOKED`, and never
+/// takes a place here.
+#[tokio::test]
+async fn given_a_revoked_device_dialing_should_tell_it_revoked() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    a.engine.revoke_now(&device.member_id);
+
+    let phone = Phone::dial(&a, address, &device).await;
+    assert_refused(&phone, crate::engine_state::codes::REVOKED).await;
+
+    assert_eq!(a.engine.mesh_device_sessions().count(), 0);
+    assert!(a.engine.mesh_sessions().list().is_empty());
+    let audit = audit_lines(&a, |text| text.contains("error:REVOKED")).await;
+    assert!(audit.contains("outcome=error:REVOKED"), "{audit}");
+    assert!(!audit.contains("outcome=ok"), "{audit}");
+}
+
+/// C2.2: a certificate that ran out after the handshake checked it.
+#[tokio::test]
+async fn given_a_certificate_just_expired_should_tell_the_device_cert_expired() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    crate::mesh::device::EXPIRING
+        .lock()
+        .unwrap()
+        .push((device.member_id.clone(), Duration::ZERO));
+
+    let phone = Phone::dial(&a, address, &device).await;
+
+    assert_refused(&phone, crate::engine_state::codes::CERT_EXPIRED).await;
+}
+
+/// C2.2: a device past its sessions hears `PEER_BUSY`. The refusal takes no
+/// session and no channel permit: with the channel budget all in use it is
+/// still told, and the sessions it holds go on.
+#[tokio::test]
+async fn given_a_full_device_pool_should_tell_the_device_peer_busy() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    let mut held = Vec::new();
+    for _ in 0..crate::mesh::device::SESSIONS_PER_DEVICE {
+        held.push(Phone::dial(&a, address, &device).await);
+    }
+    let Response::DeviceHello(open) = held[0].call(&hello()).await else {
+        panic!("no hello")
+    };
+    let bound = a.engine.mesh_device_sessions().get(&open.session).unwrap();
+    let budget = tokio::time::timeout(
+        Duration::from_secs(5),
+        bound
+            .channels
+            .clone()
+            .acquire_many_owned(crate::mesh::device::CHANNELS as u32),
+    )
+    .await
+    .expect("the hello's channel ended")
+    .unwrap();
+
+    let refused = Phone::dial(&a, address, &device).await;
+    assert_refused(&refused, crate::engine_state::codes::PEER_BUSY).await;
+
+    drop(budget);
+    assert_eq!(
+        a.engine.mesh_device_sessions().count(),
+        crate::mesh::device::SESSIONS_PER_DEVICE
+    );
+    assert!(matches!(
+        held[0].call(&hello()).await,
+        Response::DeviceHello(_)
+    ));
+}
+
+/// C2.2: a device over its rate hears `PEER_BUSY`, and while it is being
+/// told it holds no place: other sessions of it could fill them all.
+#[tokio::test]
+async fn given_a_rate_limited_device_should_tell_it_peer_busy_and_hold_no_place() {
+    let a = MeshComputer::create();
+    let (listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    while listener.accepting().per_member.allow(&device.member_id) {}
+
+    let phone = Phone::dial(&a, address, &device).await;
+    audit_lines(&a, |text| text.contains("error:PEER_BUSY")).await;
+    let places: Vec<_> = (0..crate::mesh::device::SESSIONS_PER_DEVICE)
+        .map(|_| a.engine.mesh_device_sessions().reserve(&device.member_id))
+        .collect();
+
+    assert!(
+        places.iter().all(Result::is_ok),
+        "the refusal holds a place"
+    );
+    assert_refused(&phone, crate::engine_state::codes::PEER_BUSY).await;
+    assert!(a.engine.mesh_sessions().list().is_empty());
+}
+
+/// C2.2: a close landing between the policy check and the registration is
+/// told with its own code.
+#[tokio::test]
+async fn given_a_close_during_registration_should_tell_the_device_its_code() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    let (engine, member) = (a.engine.clone(), device.member_id.clone());
+    a.engine
+        .mesh_sessions()
+        .set_before_register(move || engine.revoke_now(&member));
+
+    let phone = Phone::dial(&a, address, &device).await;
+
+    assert_refused(&phone, crate::engine_state::codes::REVOKED).await;
+    assert_eq!(a.engine.mesh_device_sessions().count(), 0);
+}
+
+/// C2.2: a refused device that opens no channel, or opens one and asks
+/// nothing, is closed at the deadline, holding only its handshake permit
+/// until then.
+#[tokio::test]
+async fn given_a_refused_device_asking_nothing_should_close_at_the_deadline() {
+    let a = MeshComputer::create();
+    let (listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    a.engine.revoke_now(&device.member_id);
+    let handshakes = listener.accepting().handshakes.clone();
+    let free = handshakes.available_permits();
+
+    for opens in [false, true] {
+        let phone = Phone::dial(&a, address, &device).await;
+        let channel = if opens {
+            Some(phone.channel().await)
+        } else {
+            None
+        };
+        let during = handshakes.available_permits();
+        let ended = tokio::time::timeout(
+            crate::mesh::device::REFUSAL_DEADLINE + Duration::from_secs(1),
+            phone.mux.closed(),
+        )
+        .await;
+
+        assert_eq!(during, free - 1, "opens={opens}: told under the permit");
+        assert!(ended.is_ok(), "opens={opens}: still open past the deadline");
+        let back =
+            tokio::time::timeout(Duration::from_secs(1), handshakes.acquire_many(free as u32))
+                .await;
+        assert!(back.is_ok(), "opens={opens}: the permit is kept");
+        drop(channel);
+    }
+}
+
+/// C2.2 answers only a proven device: a revoked B2 device hears why after
+/// its proof, and with a bad proof is dropped with nothing sent.
+#[tokio::test]
+async fn given_a_refused_b2_device_should_tell_it_only_after_a_good_proof() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let (device, se) = b2_device_of(&a, "phone");
+    a.engine.revoke_now(&device.member_id);
+    let dial = || connect(&a, address, &device, crate::mesh::ALPN_DEVICE_PROTOCOL);
+
+    let mut unproven = dial().await.unwrap();
+    let bad = proof_line(
+        &unproven,
+        device.key.as_ref(),
+        crate::mesh::device::PROOF_LABEL,
+    );
+    unproven.write_all(&bad).await.unwrap();
+    let received = read_all(&mut unproven).await.unwrap_or_default();
+    let mut proven = dial().await.unwrap();
+    let good = proof_line(&proven, se.as_ref(), crate::mesh::device::PROOF_LABEL);
+    proven.write_all(&good).await.unwrap();
+
+    assert!(received.is_empty(), "{received:?}");
+    assert_refused(
+        &Phone::over(proven).await,
+        crate::engine_state::codes::REVOKED,
+    )
+    .await;
 }

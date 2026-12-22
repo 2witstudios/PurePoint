@@ -772,12 +772,12 @@ pub(crate) struct Accepting {
     engine: Arc<crate::engine::Engine>,
     limits: Limits,
     per_ip: RateLimit,
-    per_member: RateLimit,
+    pub(super) per_member: RateLimit,
     /// Refusals before TLS are audited at most once per source a minute (A3).
     refusal_lines: RateLimit,
     /// Connections between accept and admission, at most the global
     /// session cap: unauthenticated handshakes are bounded too (review #3).
-    handshakes: Arc<tokio::sync::Semaphore>,
+    pub(super) handshakes: Arc<tokio::sync::Semaphore>,
 }
 
 impl Accepting {
@@ -1363,6 +1363,14 @@ async fn serve_device<S>(
         audit("-", &format!("error:proof:{why}"));
         return;
     }
+    // C2.2: from here the device has proved who it is, so a refusal says why
+    // (`refuse`), within its deadline and still under the handshake permit.
+    if super::device::expired(&cert) {
+        let code = crate::engine_state::codes::CERT_EXPIRED;
+        audit("-", &format!("error:{code}"));
+        super::device::refuse(&mut tls, wire, code).await;
+        return;
+    }
     let ticket = engine
         .mesh_sessions()
         .ticket(&member)
@@ -1373,14 +1381,15 @@ async fn serve_device<S>(
             _ => "refused".into(),
         };
         audit("-", &format!("error:{code}"));
+        super::device::refuse(&mut tls, wire, &code).await;
         return;
     }
     // The device's place, checked and held at once (its own pool, C48).
     let reservation = match engine.mesh_device_sessions().reserve(&member) {
         Ok(reservation) => reservation,
         Err(full) => {
-            drop(handshake);
             audit("-", &format!("error:PEER_BUSY:{}", full.as_str()));
+            super::device::refuse(&mut tls, wire, crate::engine_state::codes::PEER_BUSY).await;
             return;
         }
     };
@@ -1403,18 +1412,21 @@ async fn serve_device<S>(
             limit: super::device::SESSIONS_PER_DEVICE,
         })
     };
-    drop(handshake);
     let guard = match registered {
         Ok(guard) => guard,
-        Err(super::sessions::Full::Closed { code }) => {
+        Err(full) => {
+            // A refused device keeps no place while it is told.
+            drop(reservation);
+            let code = match full {
+                super::sessions::Full::Closed { code } => code,
+                _ => crate::engine_state::codes::PEER_BUSY.into(),
+            };
             audit("-", &format!("error:{code}"));
-            return;
-        }
-        Err(_) => {
-            audit("-", "error:PEER_BUSY");
+            super::device::refuse(&mut tls, wire, &code).await;
             return;
         }
     };
+    drop(handshake);
     let via_hub = match origin {
         Origin::Hub { hub } => {
             engine
