@@ -441,6 +441,34 @@ async fn given_machine_and_its_project_root_should_spawn_there() {
     grant_in(&w, &["get_template"], Value::Null).await;
     let templated = b.pu(&args(&template)).await;
     assert!(templated.ok, "{templated:?}");
+
+    // Its swarm, by the grant that names it: each worktree starts at the
+    // commit alpha's checkout is at.
+    for (path, text) in [
+        (
+            ".pu/agents/sleeper.yaml",
+            "name: sleeper\nagent_type: terminal\ncommand: sleep 300\n",
+        ),
+        (
+            ".pu/swarms/pair.yaml",
+            "name: pair\nworktree_count: 2\nroster:\n  - agent_def: sleeper\n    role: build\n",
+        ),
+    ] {
+        let path = only.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    grant_in(&w, &["run_swarm"], Value::Null).await;
+    let before = a.worktrees(&root).await.len();
+    let swarm = ["--machine", "alpha", "--project", &root, "swarm", "run"];
+    let ran = b.pu(&[&swarm[..], &["pair", "--json"]].concat()).await;
+    assert!(ran.ok, "{ran:?}");
+    let worktrees = a.worktrees(&root).await;
+    assert_eq!(worktrees.len(), before + 2, "{worktrees:?}");
+    for worktree in &worktrees {
+        let path = Path::new(worktree["path"].as_str().unwrap());
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+    }
 }
 
 /// Grants `ops` over `projects` (`null`: every project).
