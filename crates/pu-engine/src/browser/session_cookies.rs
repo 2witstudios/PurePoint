@@ -184,12 +184,14 @@ pub async fn restore(cdp: &Cdp, profile: &Path) -> Result<(), NotKept> {
     // A development build before v0.18 wrote persistent cookies here too. Off the disk first.
     let all = cookies.len();
     cookies.retain(|cookie| cookie.get("expires").is_none());
-    if cookies.len() < all {
-        save(profile, &cookies)?;
-    }
+    let rewritten = if cookies.len() < all {
+        save(profile, &cookies)
+    } else {
+        Ok(())
+    };
     if cookies.is_empty() {
         consumed();
-        return Ok(());
+        return rewritten;
     }
     let set = set(cdp, cookies).await;
     match &set {
@@ -197,7 +199,7 @@ pub async fn restore(cdp: &Cdp, profile: &Path) -> Result<(), NotKept> {
         Err(NotKept::Restore { error, .. }) if !matches!(error, CdpError::Protocol { .. }) => {}
         _ => consumed(),
     }
-    set
+    set.and(rewritten)
 }
 
 /// Sets back the persistent `cookies` of the last browser that this one does not have, and
@@ -512,6 +514,28 @@ mod tests {
         // This browser never takes the file, which stays for the next one.
         assert!(restore(&browser(|_| Err(EXIT)), dir.path()).await.is_err());
         assert_eq!(saved(dir.path()), ["sid"]);
+    }
+
+    #[tokio::test]
+    async fn given_a_file_that_cannot_be_rewritten_should_still_set_the_session_cookies() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = path(dir.path());
+        let cookies = json!([{ "name": "sid" }, { "name": "token", "expires": LATER }]);
+        std::fs::write(&file, cookies.to_string()).unwrap();
+        // A folder where the new file is written first.
+        std::fs::create_dir_all(file.with_extension("json.tmp").join("in-the-way")).unwrap();
+        let set = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+        let cdp = browser({
+            let set = set.clone();
+            move |command| {
+                *set.lock().unwrap() = command["params"]["cookies"].clone();
+                Ok(json!({}))
+            }
+        });
+        let kept = restore(&cdp, dir.path()).await;
+        assert!(matches!(kept, Err(NotKept::Write(_))), "{kept:?}");
+        assert_eq!(*set.lock().unwrap(), json!([{ "name": "sid" }]));
+        assert!(!file.exists());
     }
 
     #[tokio::test]
