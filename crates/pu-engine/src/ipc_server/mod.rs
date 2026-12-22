@@ -27,7 +27,7 @@ type IpcReader = BufReader<conn::ConnReader>;
 type IpcWriter = conn::ConnWriter;
 
 pub(crate) mod conn;
-mod device;
+pub(crate) mod device;
 mod machines;
 mod relay;
 mod signals;
@@ -449,14 +449,22 @@ impl IpcServer {
                 let device = Principal::Peer(device);
                 // A grant check is the device's own (ruling 25); anything else
                 // runs as the device, checked for the relaying computer too.
-                if let Some(Request::CheckGrant {
-                    op,
-                    project_id,
-                    any_project,
-                }) = &request
-                {
-                    let answer =
-                        engine.check_grant(&device, op, project_id.as_deref(), *any_project);
+                let answer = match &request {
+                    Some(Request::CheckGrant {
+                        op,
+                        project_id,
+                        any_project,
+                    }) => {
+                        Some(engine.check_grant(&device, op, project_id.as_deref(), *any_project))
+                    }
+                    // Its grants here, once (C2.1): a subscription is served
+                    // only on the device's own session.
+                    Some(Request::DeviceGrants { subscribe: false }) => {
+                        Some(engine.device_grants_report(&device))
+                    }
+                    _ => None,
+                };
+                if let Some(answer) = answer {
                     let _ = write_response(&mut writer, &answer).await;
                     let _ = writer.shutdown().await;
                     return PeerExchange {
@@ -547,6 +555,9 @@ impl IpcServer {
         if let Err(response) = engine.prepare_request(&mut request).await {
             return write_response(writer, &response).await.is_ok();
         }
+        // A device's attach client ID is its own (C2.1), before the stream
+        // reads it.
+        principal.scope_client_id(&mut request);
         if let Request::MeshPeerCall {
             member,
             request: call,

@@ -1124,6 +1124,26 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         any_project: bool,
     },
+    /// A device's first request on its `pu-device/2` session (C1, C2.1):
+    /// the session it holds here. `protocol_version` is the device's own
+    /// [`PROTOCOL_VERSION`]; a different one answers `PROTOCOL_MISMATCH`
+    /// (an `Error`, which every version decodes) so the device can say
+    /// "update PurePoint". Answered by `DeviceHello` on a device's own
+    /// connection only, whatever its grants.
+    DeviceHello {
+        protocol_version: u32,
+    },
+    /// What the calling device may do on this machine (C2.1): a hint for
+    /// its UI, never a decision (every request is still authorized on its
+    /// own). With `subscribe`, a new `DeviceGrants` frame follows each time
+    /// the report changes, until the session ends. Answered on a device's
+    /// own connection, and (without `subscribe`) for a device a machine
+    /// relays for (`MeshPeerCall` from the device).
+    DeviceGrants {
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        subscribe: bool,
+    },
     /// Between computers only (MESH-AGG): run `request` for the device
     /// `device` (its member ID), whose session this computer holds. The
     /// member answering checks the device in its signed roster and
@@ -1347,6 +1367,67 @@ pub enum MeshFrame {
     DeviceSessions {
         sessions: Vec<MeshDeviceSession>,
     },
+}
+
+/// A device's session on this machine (`Response::DeviceHello`, C2.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DeviceHelloReport {
+    /// The session's ID, as `SubscribeMesh` lists it.
+    pub session: String,
+    /// The device, `d-…`, from its certificate.
+    pub member_id: String,
+    pub mesh_id: String,
+    /// This machine's member ID (`m-…`).
+    pub machine: String,
+    /// The device certificate's serial.
+    pub cert_serial: String,
+    /// Where this machine's policy stands: the device compares
+    /// (admin_epoch, policy_version) with its own, epoch first, to decide
+    /// whether to fetch it (`MeshPolicyGet`, MESH-ISSUE.23).
+    pub admin_epoch: u64,
+    pub policy_version: u64,
+    /// This daemon's [`PROTOCOL_VERSION`].
+    pub protocol_version: u32,
+    /// The device's `ip:port` as this machine saw it.
+    pub address: String,
+    /// The hub it came through, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub via_hub: Option<String>,
+}
+
+/// How far a device may go with agents and terminals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceAccess {
+    /// Nothing.
+    Off,
+    /// Watch (`attach`) without typing.
+    View,
+    /// Watch and type (`attach` and `input`).
+    Control,
+}
+
+/// What a device may do on this machine (`Response::DeviceGrants`, C2.1),
+/// from the signed policy and this machine's local denies. A hint for the
+/// device's UI: every request is authorized on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DeviceGrantsReport {
+    /// Agents and terminals in some project.
+    pub terminals: DeviceAccess,
+    /// Agents and terminals on no project (the whole machine).
+    pub machine_terminals: DeviceAccess,
+    /// Chat agents follow terminals: `view` reads, `control` acts.
+    pub conversations: DeviceAccess,
+    /// `create_worktree` in some project (Manage).
+    pub workspace_management: bool,
+    /// `machine_home`: this machine's Home workspace.
+    pub machine_home: bool,
+    /// `push_register`: this device's notification token.
+    pub push: bool,
 }
 
 /// A phone or tablet's `pu-device/1` session open on this computer (C45,
@@ -2026,6 +2107,10 @@ pub enum Response {
         #[cfg_attr(feature = "ts", ts(optional))]
         via: Option<String>,
     },
+    /// A device's session here (`Request::DeviceHello`).
+    DeviceHello(DeviceHelloReport),
+    /// What the calling device may do here (`Request::DeviceGrants`).
+    DeviceGrants(DeviceGrantsReport),
     /// Who the hub reports online (C36).
     MeshPresenceResult {
         hub: String,

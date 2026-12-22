@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::{Notify, watch};
 
 use super::{IpcReader, IpcServer, IpcWriter, read_frame, write_response};
+
 use crate::engine::Engine;
 use crate::engine_state::codes::REVOKED;
 use crate::mesh::device::Bound;
@@ -97,6 +98,23 @@ enum Step<T> {
     Closed(String),
 }
 
+/// Serve one channel of a device's `pu-device/2` session (C1): the
+/// daemon's own protocol, every request the device's, exactly as on a
+/// connection bound to its session, with no bind and no acknowledgement.
+pub(crate) async fn serve_channel(
+    bound: Bound,
+    stream: tokio::io::DuplexStream,
+    engine: Arc<Engine>,
+) {
+    use tokio::io::AsyncWriteExt as _;
+    let (read, write) = tokio::io::split(stream);
+    let mut reader = tokio::io::BufReader::new(super::conn::ConnReader::peer(read));
+    let mut writer = super::conn::ConnWriter::device_channel(write);
+    let mut pending = Vec::new();
+    serve_requests(bound, &mut reader, &mut pending, &mut writer, &engine).await;
+    let _ = writer.shutdown().await;
+}
+
 /// Serve the bound connection until it ends or the session does.
 pub(super) async fn serve(
     bound: Bound,
@@ -108,6 +126,17 @@ pub(super) async fn serve(
     if write_response(writer, &Response::Ok).await.is_err() {
         return;
     }
+    serve_requests(bound, reader, pending, writer, engine).await;
+}
+
+/// Every request of a bound connection or session channel, as the device.
+async fn serve_requests(
+    bound: Bound,
+    reader: &mut IpcReader,
+    pending: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Arc<Engine>,
+) {
     let mut watch = bound.closed.clone();
     // A device never shuts the daemon down (an admin request).
     let shutdown = Notify::new();
@@ -166,6 +195,14 @@ pub(super) async fn serve(
             Some(read @ (Request::MeshPolicyGet | Request::MeshPresence)) => {
                 Some(engine.handle_request(read.clone()).await)
             }
+            // Its session here (C2.1), and what it may do (without a
+            // subscription: one answer).
+            Some(Request::DeviceHello { protocol_version }) => {
+                Some(hello(engine, &bound, *protocol_version))
+            }
+            Some(Request::DeviceGrants { subscribe: false }) => {
+                Some(engine.device_grants_report(&Principal::Peer(peer.clone())))
+            }
             _ => None,
         };
         if let Some(response) = answered {
@@ -176,6 +213,56 @@ pub(super) async fn serve(
                 return;
             }
             continue;
+        }
+        // What it may do, again on every change, until the session ends or
+        // the device hangs up (C2.1).
+        if let Some(Request::DeviceGrants { subscribe: true }) = &request {
+            let principal = Principal::Peer(peer);
+            let step = grants_stream(engine, &principal, reader, writer, &mut watch).await;
+            drop(permit);
+            audit(engine, &principal, request.as_ref(), &Response::Ok, 0);
+            match step {
+                Step::Done(()) => return,
+                Step::Closed(code) => return close(writer, &code).await,
+            }
+        }
+        // Another machine of the mesh, for the device (MESH-AGG, C2.1): the
+        // request goes as `AsDevice`, so that machine authorizes it for the
+        // device and for this machine. One hop, operations only (and the
+        // device's own grant reads there).
+        if let Some(Request::MeshPeerCall {
+            member,
+            request: call,
+        }) = &request
+        {
+            writer.restart_head();
+            let principal = Principal::Peer(peer);
+            let step = tokio::select! {
+                more = super::relay::relay(
+                    reader,
+                    pending,
+                    writer,
+                    engine,
+                    member,
+                    call,
+                    super::relay::Carry::Socket,
+                    Some(bound.cert.member_id.as_str()),
+                ) => Step::Done(more),
+                code = closed(&mut watch) => Step::Closed(code),
+            };
+            drop(permit);
+            crate::mesh::ingress::audit_request(
+                engine,
+                &principal,
+                request.as_ref(),
+                &crate::mesh::ingress::outcome(writer.first_line()),
+                started.elapsed().as_millis(),
+            );
+            match step {
+                Step::Done(true) => continue,
+                Step::Done(false) => return,
+                Step::Closed(code) => return close(writer, &code).await,
+            }
         }
         // The project, resolved once for the authorization (MESH-ISSUE.29).
         peer.project = Some(match &request {
@@ -221,6 +308,89 @@ pub(super) async fn serve(
             Step::Done(true) => {}
             Step::Done(false) => return,
             Step::Closed(code) => return close(writer, &code).await,
+        }
+    }
+}
+
+/// `DeviceHello` (C2.1): the session the device holds here, or
+/// `PROTOCOL_MISMATCH` when it speaks another protocol version, an `Error`
+/// every version decodes, so the device can ask for an update.
+fn hello(engine: &Engine, bound: &Bound, protocol_version: u32) -> Response {
+    use pu_core::protocol::{DeviceHelloReport, PROTOCOL_VERSION};
+    if protocol_version != PROTOCOL_VERSION {
+        return Response::error(
+            PROTOCOL_MISMATCH,
+            format!(
+                "this machine speaks protocol {PROTOCOL_VERSION} and this device \
+                 {protocol_version}: update PurePoint"
+            ),
+        );
+    }
+    let rank = engine.mesh_policy_rank();
+    Response::DeviceHello(DeviceHelloReport {
+        session: bound.id.clone(),
+        member_id: bound.cert.member_id.clone(),
+        mesh_id: bound.cert.mesh_id.clone(),
+        machine: engine
+            .mesh_identity()
+            .map(|identity| identity.me.member_id)
+            .unwrap_or_default(),
+        cert_serial: bound.cert.serial.clone(),
+        admin_epoch: rank.admin_epoch,
+        policy_version: rank.version,
+        protocol_version: PROTOCOL_VERSION,
+        address: bound.from.address.clone(),
+        via_hub: bound.from.via_hub.clone(),
+    })
+}
+
+/// The code for a device on another protocol version.
+pub(crate) const PROTOCOL_MISMATCH: &str = "PROTOCOL_MISMATCH";
+
+/// How often a grants subscription reads the grants again with no mesh
+/// change (a grant's expiry, a local deny edited by hand).
+const GRANTS_RECHECK: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(200)
+} else {
+    std::time::Duration::from_secs(30)
+};
+
+/// Serve a `DeviceGrants` subscription: the report now, then a new one each
+/// time it changes, until the device sends anything or hangs up
+/// (`Done`), or the session ends (`Closed`). A refusal (revoked, expired)
+/// is written and ends the stream.
+async fn grants_stream(
+    engine: &Arc<Engine>,
+    principal: &Principal,
+    reader: &mut IpcReader,
+    writer: &mut IpcWriter,
+    watch: &mut watch::Receiver<Option<String>>,
+) -> Step<()> {
+    use tokio::io::AsyncReadExt as _;
+    let mut changes = engine.mesh_changes();
+    let mut last = None;
+    loop {
+        let report = engine.device_grants_report(principal);
+        let refused = matches!(report, Response::Error { .. });
+        let seen = serde_json::to_string(&report).ok();
+        if seen.is_none() || last != seen {
+            if write_response(writer, &report).await.is_err() {
+                return Step::Done(());
+            }
+            last = seen;
+        }
+        if refused {
+            return Step::Done(());
+        }
+        tokio::select! {
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return Step::Done(());
+                }
+            }
+            () = tokio::time::sleep(GRANTS_RECHECK) => {}
+            _ = reader.read_u8() => return Step::Done(()),
+            code = closed(watch) => return Step::Closed(code),
         }
     }
 }

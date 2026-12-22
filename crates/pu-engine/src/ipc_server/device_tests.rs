@@ -394,8 +394,16 @@ async fn given_a_bound_request_answered_with_an_error_should_audit_that_error() 
             session: open.id.clone(),
         })
         .await;
-    let mut device = crate::push::registry::tests::registration("phone-0001");
-    device.device_id = "short".into();
+    let member = engine
+        .mesh_device_sessions()
+        .get(&open.id)
+        .unwrap()
+        .cert
+        .member_id;
+    // Its own device ID (C2.1), with a label the registry refuses.
+    let mut device =
+        crate::push::registry::tests::registration(&crate::principal::device_push_id(&member));
+    device.label = " ".into();
 
     let response = client.call(&Request::PushRegister { device }).await;
 

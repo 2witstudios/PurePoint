@@ -12,6 +12,8 @@ import type { BrowserTabInfo } from './BrowserTabInfo';
 import type { ClonePhase } from './ClonePhase';
 import type { CompanionHealth } from './CompanionHealth';
 import type { Delivery } from './Delivery';
+import type { DeviceGrantsReport } from './DeviceGrantsReport';
+import type { DeviceHelloReport } from './DeviceHelloReport';
 import type { EffectiveOp } from './EffectiveOp';
 import type { Envelope } from './Envelope';
 import type { ErrorDetail } from './ErrorDetail';
@@ -443,6 +445,8 @@ export type Response =
   | { type: 'mirror_chunk'; data: string }
   | { type: 'mirror_done'; bytes: number; sha256: string }
   | { type: 'mesh_admin_result'; op: string; member: string; via?: string }
+  | ({ type: 'device_hello' } & DeviceHelloReport)
+  | ({ type: 'device_grants' } & DeviceGrantsReport)
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }

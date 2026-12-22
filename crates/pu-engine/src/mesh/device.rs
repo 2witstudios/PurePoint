@@ -70,6 +70,8 @@ Connection: close\r\n\
 /// A live device session, for connections the bridge binds to it.
 #[derive(Clone)]
 pub struct Bound {
+    /// The session's ID.
+    pub id: String,
     pub cert: MemberCert,
     /// The session's close code once it ends (`REVOKED`, `SHUTDOWN`, …).
     pub closed: watch::Receiver<Option<String>>,
@@ -233,6 +235,7 @@ impl DeviceSessions {
         live.open.insert(
             id.clone(),
             Bound {
+                id: id.clone(),
                 cert,
                 closed,
                 mesh_session,
@@ -462,14 +465,44 @@ async fn hand_off(engine: &Arc<Engine>, line: &str) -> Option<pu_transport::Stre
     None
 }
 
+/// What a device session carries, by its ALPN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wire {
+    /// `pu-device/1`: handed to the bridge (until slice D removes it).
+    Bridge,
+    /// `pu-device/2`: the daemon's own protocol over the MACH-013 mux (C1).
+    Protocol,
+}
+
+impl Wire {
+    /// The ALPN, for the audit.
+    pub fn alpn(self) -> &'static str {
+        match self {
+            Self::Bridge => "pu-device/1",
+            Self::Protocol => "pu-device/2",
+        }
+    }
+}
+
+/// Channels one `pu-device/2` session may hold open at once. Requests
+/// running are capped by [`IN_FLIGHT`] across the device's sessions; an
+/// idle channel costs a task and a buffer.
+pub const CHANNELS: usize = 64;
+
+/// How long a closing `pu-device/2` session lets its channels write their
+/// last line (`REVOKED`, `CERT_EXPIRED`, …) before the mux is dropped.
+const CLOSING_GRACE: Duration = Duration::from_secs(2);
+
 /// Serve one admitted (and, under B2, proven) device session in the place
-/// `reservation` holds: the hand-off, then the bytes both ways until either
-/// side ends, the session is told to close, or the device's certificate
-/// expires.
+/// `reservation` holds until either side ends, the session is told to
+/// close, or the device's certificate expires: on `pu-device/1` the
+/// hand-off to the bridge, then the bytes both ways; on `pu-device/2` the
+/// daemon's protocol itself ([`serve_protocol`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve<S>(
     engine: Arc<Engine>,
     mut tls: S,
+    wire: Wire,
     cert: MemberCert,
     address: SocketAddr,
     via_hub: Option<String>,
@@ -491,13 +524,17 @@ pub(crate) async fn serve<S>(
         guard.id,
         from,
     );
-    let using = super::bridge::Using::new(engine.clone());
-    let ended = serve_open(
-        &engine, &mut tls, &cert, address, via_hub, &mut guard, &open,
-    )
-    .await;
+    let ended = match wire {
+        Wire::Bridge => {
+            let _using = super::bridge::Using::new(engine.clone());
+            serve_open(
+                &engine, &mut tls, &cert, address, via_hub, &mut guard, &open,
+            )
+            .await
+        }
+        Wire::Protocol => serve_protocol(&engine, &mut tls, &cert, &mut guard, &open).await,
+    };
     drop(open);
-    drop(using);
     audit(&format!("closed:{ended}"));
 }
 
@@ -539,6 +576,95 @@ where
         code = guard.closed() => code,
         () = expiry => crate::engine_state::codes::CERT_EXPIRED.into(),
     }
+}
+
+/// C1: serve the daemon's protocol on the session. The daemon is the
+/// MACH-013 mux server; each channel the device opens is one daemon
+/// connection bound to this session ([`crate::ipc_server::device`]), so
+/// every request and stream frame is authorized as the device, as on a
+/// bound connection. When the session ends (revoked, certificate expired,
+/// told to close) every open channel gets one last `Error` line with the
+/// code, then the mux closes.
+async fn serve_protocol<S>(
+    engine: &Arc<Engine>,
+    tls: &mut S,
+    cert: &MemberCert,
+    guard: &mut super::sessions::SessionGuard,
+    open: &Open,
+) -> String
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    use pu_transport::mux::{self, OpenRefusal, ServerConfig, frame};
+    let Some(bound) = engine.mesh_device_sessions().get(&open.id) else {
+        return "ended".into();
+    };
+    // The channels' own close signal: the session's code, or the
+    // certificate's expiry, which the registry doesn't see.
+    let (close, closed) = watch::channel(None::<String>);
+    let bound = Bound { closed, ..bound };
+    // One clone per running channel.
+    let alive = Arc::new(());
+    let connect = {
+        let engine = engine.clone();
+        let alive = Arc::downgrade(&alive);
+        move || {
+            let (ours, theirs) = tokio::io::duplex(64 * 1024);
+            let running = alive.upgrade();
+            let result = if bound.closed.borrow().is_some() || running.is_none() {
+                Err(std::io::Error::other(OpenRefusal {
+                    reason: frame::REASON_OTHER,
+                    message: "the device session is closing".into(),
+                }))
+            } else {
+                let engine = engine.clone();
+                let bound = bound.clone();
+                tokio::spawn(async move {
+                    let _alive = running;
+                    crate::ipc_server::device::serve_channel(bound, ours, engine).await;
+                });
+                Ok(theirs)
+            };
+            std::future::ready(result)
+        }
+    };
+    let (read, write) = tokio::io::split(tls);
+    let serve = mux::serve(
+        read,
+        write,
+        connect,
+        ServerConfig {
+            max_channels: CHANNELS,
+            ..ServerConfig::default()
+        },
+    );
+    tokio::pin!(serve);
+    let expiry = tokio::time::sleep(until(cert.expires_at));
+    let code = tokio::select! {
+        served = &mut serve => {
+            let _ = close.send(Some("ended".into()));
+            return match served {
+                Ok(()) => "ended".into(),
+                Err(error) => format!("error:{error}"),
+            };
+        }
+        code = guard.closed() => code,
+        () = expiry => crate::engine_state::codes::CERT_EXPIRED.into(),
+    };
+    let _ = close.send(Some(code.clone()));
+    // Each channel writes its last line and ends; the mux carries them.
+    let drained = async {
+        while Arc::strong_count(&alive) > 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    tokio::select! {
+        _ = &mut serve => {}
+        () = drained => {}
+        () = tokio::time::sleep(CLOSING_GRACE) => {}
+    }
+    code
 }
 
 /// How long until `expires_at` (unix seconds), from now.

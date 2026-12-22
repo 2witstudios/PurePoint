@@ -941,10 +941,16 @@ impl Engine {
                 health
             }
             Request::PushRegister { device } => {
-                self.handle_push_register(device, principal.peer_member_id())
+                match principal.refuse_foreign_push_id(&device.device_id) {
+                    Some(refusal) => refusal,
+                    None => self.handle_push_register(device, principal.peer_member_id()),
+                }
             }
             Request::PushUnregister { device_id } => {
-                self.handle_push_unregister(&device_id, principal.peer_member_id())
+                match principal.refuse_foreign_push_id(&device_id) {
+                    Some(refusal) => refusal,
+                    None => self.handle_push_unregister(&device_id, principal.peer_member_id()),
+                }
             }
             Request::PushDevices => self.handle_push_devices(),
             Request::PushTest { device_id } => self.handle_push_test(&device_id).await,
@@ -1087,6 +1093,11 @@ impl Engine {
                 project_id,
                 any_project,
             } => self.check_grant(principal, &op, project_id.as_deref(), any_project),
+            // A device's own connection answers these (ipc_server).
+            Request::DeviceHello { .. } | Request::DeviceGrants { .. } => Response::error(
+                "INVALID_ARGUMENT",
+                "DeviceHello and DeviceGrants are answered on a device session",
+            ),
             Request::BindDeviceSession { .. } => Response::error(
                 "INVALID_ARGUMENT",
                 "BindDeviceSession is the first request on a daemon connection",

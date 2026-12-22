@@ -1141,6 +1141,50 @@ impl Engine {
     /// `project_id` by the signed policy in force. `Ok`, or `not_granted`
     /// (`REVOKED`, `CERT_EXPIRED`) with C43's detail. A local client may
     /// call anything.
+    /// What the device `principal` may do here (C2.1, `DeviceGrants`), each
+    /// part a [`Self::check_grant`]: terminals by `attach` and `input` on
+    /// some project and on none, management by `create_worktree`, Home by
+    /// `machine_home`, push by `push_register`. A revoked device, an expired
+    /// certificate or an unreadable policy answers that refusal instead.
+    pub(crate) fn device_grants_report(&self, principal: &Principal) -> Response {
+        use pu_core::protocol::{DeviceAccess, DeviceGrantsReport};
+        if principal.device_member_id().is_none() {
+            return Response::error(
+                crate::principal::NOT_GRANTED,
+                "DeviceGrants is answered for a device only",
+            );
+        }
+        if let Err(refusal) = self.refuse_revoked(principal) {
+            return *refusal;
+        }
+        if self.peer_grants().is_none() {
+            return crate::principal::Denied::PolicyUnavailable.into_response();
+        }
+        let granted = |op: &str, any_project: bool| {
+            matches!(
+                self.check_grant(principal, op, None, any_project),
+                Response::Ok
+            )
+        };
+        let access = |any_project: bool| match (
+            granted("attach", any_project),
+            granted("input", any_project),
+        ) {
+            (true, true) => DeviceAccess::Control,
+            (true, false) => DeviceAccess::View,
+            (false, _) => DeviceAccess::Off,
+        };
+        let terminals = access(true);
+        Response::DeviceGrants(DeviceGrantsReport {
+            terminals,
+            machine_terminals: access(false),
+            conversations: terminals,
+            workspace_management: granted("create_worktree", true),
+            machine_home: granted(pu_core::mesh::policy::OP_MACHINE_HOME, false),
+            push: granted(pu_core::mesh::policy::OP_PUSH_REGISTER, false),
+        })
+    }
+
     pub(crate) fn check_grant(
         &self,
         principal: &Principal,
