@@ -23,6 +23,7 @@ import {
   PRESET_HELP,
   PRESET_NAMES,
   joinCodeFrom,
+  pageWords,
 } from '../../model/machinesPage.ts';
 import type { MemberKind } from '../../protocol';
 import { onCloseHeld, quitWindow } from '../../services/windowChrome.ts';
@@ -301,20 +302,17 @@ export function RecoveryKeySheet({
     return (
       <Dialog
         key="quit"
-        title="Quit without saving the recovery key?"
+        title={PAGE_WORDS.quitTitle}
         testId="machines-recovery-quit"
         onCancel={goBack}
       >
-        <p className="sidebar-confirm-message">
-          PurePoint doesn&apos;t keep it and can&apos;t show it again. Without it, nobody can manage
-          your machines and devices if you lose this PC.
-        </p>
+        <p className="sidebar-confirm-message">{pageWords(PAGE_WORDS.quitText)}</p>
         <div className="sidebar-confirm-buttons">
           <button type="button" onClick={quitWindow}>
-            Quit Anyway
+            {PAGE_WORDS.quitConfirm}
           </button>
           <button type="button" data-default="true" autoFocus onClick={goBack}>
-            Go Back
+            {PAGE_WORDS.quitCancel}
           </button>
         </div>
       </Dialog>

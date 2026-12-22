@@ -112,16 +112,11 @@ function refusedSteps(row: MeshComputerRow): string[] {
     case 'version':
       return [PAGE_WORDS.needsUpdate];
     case 'identity':
-      return [
-        `If PurePoint was set up again on ${row.name}, remove it from the mesh and add it with a new code.`,
-      ];
+      return [pageWords(PAGE_WORDS.identityStep, { name: row.name })];
     case 'expired':
-      return [
-        'Check that the date is right on both machines.',
-        'If it is, add the machine whose certificate expired again with a new code.',
-      ];
+      return [PAGE_WORDS.expiredDateStep, PAGE_WORDS.expiredAddStep];
     case 'revoked':
-      return ['Add the removed machine again with a new code.'];
+      return [PAGE_WORDS.revokedStep];
     default:
       return [];
   }
@@ -304,27 +299,37 @@ const LEVEL_WORDS: Readonly<Record<DeviceAccess['level'], string>> = {
   none: 'No access',
 };
 
-/** Each of `grants` in words: "Full access on every machine; View access on studio". Expired ones aren't. */
+/**
+ * What a device still has when changing it failed: "phone still has Full access on every machine."
+ * Not `certain` when the roster could not be read afterwards.
+ */
 export function accessInForce(
-  grants: readonly MeshPolicyGrant[],
-  nowSeconds: number,
+  name: string,
+  access: DeviceAccess,
   machineName: (id: string) => string,
+  certain = true,
 ): string {
-  const lines = grants.map((grant) => {
-    const access = deviceAccess([grant], grant.from, nowSeconds);
-    if (access.level === 'none') return null;
-    const what =
-      access.level === 'custom'
-        ? `Custom access (${capabilities(access.ops)
-            .filter(({ allowed }) => allowed)
-            .map(({ text }) => text.toLowerCase())
-            .join('; ')})`
-        : access.level === 'manage'
-          ? PRESET_NAMES.manage
-          : `${PRESET_NAMES[access.level]} access`;
-    return `${what} on ${grant.to === EVERY_MACHINE ? 'every machine' : machineName(grant.to)}`;
+  if (access.level === 'none') return pageWords(PAGE_WORDS.accessGone, { name });
+  const can = capabilities(access.ops)
+    .filter(({ allowed }) => allowed)
+    .map(({ text }) => text.toLowerCase())
+    .join('; ');
+  const words =
+    access.level === 'manage'
+      ? PRESET_NAMES.manage
+      : access.level !== 'custom'
+        ? pageWords(PAGE_WORDS.accessLevel, { level: PRESET_NAMES[access.level] })
+        : can === ''
+          ? PAGE_WORDS.accessCustom.replace(' (<can>)', '')
+          : pageWords(PAGE_WORDS.accessCustom, { can });
+  const where = access.targets.includes(EVERY_MACHINE)
+    ? PAGE_WORDS.accessEverywhere
+    : access.targets.map(machineName).join(', ');
+  return pageWords(certain ? PAGE_WORDS.accessKept : PAGE_WORDS.accessMaybeKept, {
+    name,
+    access: words,
+    where,
   });
-  return [...new Set(lines.filter((line) => line !== null))].join('; ');
 }
 
 // MARK: - Words
@@ -364,15 +369,30 @@ export const PAGE_WORDS = {
   leaveOnlyAdmin:
     "It is the mesh's only admin. Without the recovery key, nobody can approve, change or remove anything in the mesh after this.",
   leaveConfirm: 'Leave',
+  accessKept: '<name> still has <access> on <where>.',
+  accessMaybeKept: '<name> may still have <access> on <where>.',
+  accessGone: '<name> has no access now.',
+  accessLevel: '<level> access',
+  accessCustom: 'custom access (<can>)',
+  accessEverywhere: 'every machine',
+  accessNotRemoved: 'The old access could not be removed.',
+  accessChanged: 'The access changed on another machine at the same time. Try again.',
+  identityStep:
+    'If PurePoint was set up again on <name>, remove it from the mesh and add it with a new code.',
+  expiredDateStep: 'Check that the date is right on both machines.',
+  expiredAddStep: 'If it is, add the machine whose certificate expired again with a new code.',
+  revokedStep: 'Add the removed machine again with a new code.',
+  quitTitle: 'Quit without saving the recovery key?',
+  quitText:
+    "PurePoint doesn't keep it and can't show it again. Without it, nobody can manage your machines and devices if you lose <here>.",
+  quitCancel: 'Go Back',
+  quitConfirm: 'Quit Anyway',
 } as const;
 
-/** `text` for this PC, with the hub or member it names. */
-export function pageWords(text: string, { hub = '', name = '' } = {}): string {
-  return text
-    .replaceAll('<this>', 'This PC')
-    .replaceAll('<here>', 'this PC')
-    .replaceAll('<hub>', () => hub)
-    .replaceAll('<name>', () => name);
+/** `text` for this PC, with each `<key>` in `values` filled in. */
+export function pageWords(text: string, values: Readonly<Record<string, string>> = {}): string {
+  const all: Readonly<Record<string, string>> = { this: 'This PC', here: 'this PC', ...values };
+  return text.replace(/<(\w+)>/g, (placeholder, key: string) => all[key] ?? placeholder);
 }
 
 /** The list's line under a device's name: "Can control · active now". */

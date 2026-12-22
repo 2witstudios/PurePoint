@@ -638,7 +638,7 @@ describe('a phone or tablet', () => {
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
     expect(await screen.findByTestId('machines-error')).toHaveTextContent(
-      'The access changed on another machine at the same time. Try again. Still in force: Control access on every machine.',
+      'phone still has Control access on every machine. The access changed on another machine at the same time. Try again.',
     );
     expect(sent(mesh).map((request) => request.type)).toEqual(['mesh_grant']);
   });
@@ -655,7 +655,7 @@ describe('a phone or tablet', () => {
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
     expect(await screen.findByTestId('machines-error')).toHaveTextContent(
-      'the disk is full. Still in force: Full access on every machine.',
+      'phone still has Full access on every machine. the disk is full',
     );
     expect(within(detail).getByRole('radio', { name: 'Full access' })).toBeChecked();
   });
@@ -671,7 +671,7 @@ describe('a phone or tablet', () => {
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
     expect(await screen.findByTestId('machines-error')).toHaveTextContent(
-      "This machine's PurePoint daemon didn't answer. This may still be in force: Full access on every machine.",
+      "phone may still have Full access on every machine. This machine's PurePoint daemon didn't answer.",
     );
   });
 
@@ -687,7 +687,7 @@ describe('a phone or tablet', () => {
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
     expect(await screen.findByTestId('machines-error')).toHaveTextContent(
-      'The old access could not be removed. Still in force: Full access on every machine.',
+      'phone still has Full access on every machine. The old access could not be removed.',
     );
   });
 

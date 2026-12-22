@@ -65,8 +65,8 @@ import {
   refuseRequest,
   sessionsFromFrame,
 } from '../model/meshDeviceJoin';
-import { MESH_GRANT_NOT_FOUND, type MeshPolicyGrant, type MeshPreset } from '../model/meshGrants';
-import { setAccessRequests } from '../model/machinesPage';
+import { MESH_GRANT_NOT_FOUND, type MeshPreset } from '../model/meshGrants';
+import { PAGE_WORDS, setAccessRequests } from '../model/machinesPage';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
@@ -177,10 +177,9 @@ function machineIds(roster: MeshRoster | null): string {
     .join('\n');
 }
 
-/** Why a device's access could not be changed, and the old access it was to lose. */
+/** Why a device's access could not be changed. */
 export interface AccessRefusal extends DaemonRefusal {
-  readonly stale: readonly MeshPolicyGrant[];
-  /** False when the roster could not be read after asking, so `stale` may be gone already. */
+  /** False when the roster could not be read after asking, so what it shows may be old. */
   readonly certain: boolean;
 }
 
@@ -260,7 +259,7 @@ export class MeshFollower {
    * Leave `member` with exactly `ops` on `targets`: the new grants first, so it is never cut off in
    * between, then the ones it no longer needs. Each signature can rewrite the grants it carries
    * over (v0.17's presets become today's), so what to remove is read again before each removal.
-   * Null when the roster says so, else why not and which old access is left.
+   * Null when the roster says so, else why not.
    */
   async setAccess(
     member: string,
@@ -278,17 +277,10 @@ export class MeshFollower {
     // Every grant it has: two equal ones are one request, so `stale` alone can't show one went.
     const held = () =>
       JSON.stringify((this.roster?.grants ?? []).filter((grant) => grant.from === member));
-    const kept = (why: DaemonRefusal, certain = true): AccessRefusal => ({
-      ...why,
-      stale: stale.flatMap(({ exact }) => (exact == null ? [] : [exact])),
-      certain,
-    });
-
     if (missing.length > 0) {
       const { refusal, read } = await this.sendAll(missing);
-      // Nothing was taken away yet, so there is nothing to add.
-      if (refusal !== null) return { ...refusal, stale: [], certain: true };
-      if (!read) return kept(DAEMON_SILENT);
+      if (refusal !== null) return { ...refusal, certain: read };
+      if (!read) return { ...DAEMON_SILENT, certain: false };
       ({ missing, stale } = plan());
     }
     while (missing.length === 0) {
@@ -298,19 +290,16 @@ export class MeshFollower {
       const reply = await this.sendAll([next]);
       // Gone, or rewritten since the roster was read: reading it again says which.
       const refusal = reply.refusal?.code === MESH_GRANT_NOT_FOUND ? null : reply.refusal;
-      if (!reply.read) return kept(refusal ?? DAEMON_SILENT, false);
+      if (!reply.read) return { ...(refusal ?? DAEMON_SILENT), certain: false };
       ({ missing, stale } = plan());
       if (stale.length === 0) continue;
-      if (refusal !== null) return kept(refusal);
+      if (refusal !== null) return { ...refusal, certain: true };
       if (held() === before) {
-        return kept({ code: '', message: 'The old access could not be removed.' });
+        return { code: '', message: PAGE_WORDS.accessNotRemoved, certain: true };
       }
     }
     // Another admin's change took the new access away meanwhile: the old one stays.
-    return kept({
-      code: '',
-      message: 'The access changed on another machine at the same time. Try again.',
-    });
+    return { code: '', message: PAGE_WORDS.accessChanged, certain: true };
   }
 
   /** Join a mesh with a code (V8); the daemon then waits for an admin (`joining`). */
