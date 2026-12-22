@@ -24,6 +24,22 @@ private func agent(_ id: String) -> AgentModel {
 struct WorkspaceRegistryTests {
     private let root = NSTemporaryDirectory() + "pp-registry-tests-" + UUID().uuidString
 
+    @Test func removingAWorktreeDropsTheBrowserLeftOpenInIt() {
+        let worktree = WorktreeModel(
+            id: "wt-1", name: "wt-1", path: "/tmp/wt-1", branch: "pu/wt-1", status: "active", agents: [agent("ag-a")])
+        let registry = WorkspaceRegistry()
+        registry.reconcile(projectRoot: root, rootAgents: [], worktrees: [worktree])
+        registry.newTab(workspaceId: "ws-ag-a", leafId: 0, content: .browser(tabId: "T-1", url: nil))
+        var empty = worktree
+        empty.agents = []
+        registry.reconcile(projectRoot: root, rootAgents: [], worktrees: [empty])
+        #expect(registry.workspaces(forProject: root).map(\.id) == ["ws-ag-a"])
+
+        registry.reconcile(projectRoot: root, rootAgents: [], worktrees: [])
+
+        #expect(registry.workspaces(forProject: root).isEmpty)
+    }
+
     // MARK: - Reservations
 
     @Test func pendingReservationDoesNotAdoptUnrelatedAgent() {

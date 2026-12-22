@@ -301,6 +301,8 @@ export class WorkspaceRegistry {
    * reconcile immediately instead of waiting for the next manifest change.
    */
   private readonly liveByProject = new Map<string, LiveAgent[]>();
+  /** The worktree IDs of the same manifest: what was open in one that is gone goes with it. */
+  private readonly worktreesByProject = new Map<string, ReadonlySet<string>>();
   private readonly loadedProjects = new Set<string>();
   private readonly saveWorkItems = new Map<string, SaveWorkItem>();
   /**
@@ -444,7 +446,14 @@ export class WorkspaceRegistry {
       workspaces,
       live === undefined
         ? null
-        : this.decoded(reconcileWorkspaces(base, this.withUnconfirmed(live, projectId))),
+        : this.decoded(
+            reconcileWorkspaces(
+              base,
+              this.withUnconfirmed(live, projectId),
+              undefined,
+              this.worktreesByProject.get(projectId),
+            ),
+          ),
     );
     if (live !== undefined) {
       const known = new Set(live.map((agent) => agent.id));
@@ -525,14 +534,16 @@ export class WorkspaceRegistry {
 
   /** Names of file tabs in this project's workspaces holding unsaved edits. */
   unsavedFileNames(projectRoot: string): string[] {
-    return this.workspaces(projectRoot).flatMap((workspace) =>
-      workspaceSurfaces(workspace).flatMap(({ surface }) => {
-        if (surface.content.kind !== 'file') return [];
-        const session = this.fileTabs.existingSession(workspace.id, surface.id);
-        if (session === null || !session.hasUnsavedChanges) return [];
-        return [session.editor.currentFile?.name ?? 'a file'];
-      }),
-    );
+    return this.workspaces(projectRoot).flatMap((workspace) => this.unsavedFileNamesIn(workspace));
+  }
+
+  private unsavedFileNamesIn(workspace: Workspace): string[] {
+    return workspaceSurfaces(workspace).flatMap(({ surface }) => {
+      if (surface.content.kind !== 'file') return [];
+      const session = this.fileTabs.existingSession(workspace.id, surface.id);
+      if (session === null || !session.hasUnsavedChanges) return [];
+      return [session.editor.currentFile?.name ?? 'a file'];
+    });
   }
 
   /** Load a local project's layout on first sight. */
@@ -616,6 +627,7 @@ export class WorkspaceRegistry {
     );
     // A failed restore must still retain the current manifest for a later Retry.
     this.liveByProject.set(projectRoot, live);
+    this.worktreesByProject.set(projectRoot, new Set(worktrees.map((worktree) => worktree.id)));
     if (this.isAwaitingRemoteLayout(projectRoot)) {
       // Show the agents now, in a default layout. Nothing is saved until the machine's layout has
       // been read (no saver is registered), and that layout then replaces it.
@@ -649,7 +661,8 @@ export class WorkspaceRegistry {
     const reconciled = reconcileWorkspaces(
       stored,
       deferringReservedAgents(this.reservationsByProject.get(projectRoot) ?? [], stored, withHeld),
-      this.reservedWorkspaceIds(projectRoot),
+      new Set([...this.reservedWorkspaceIds(projectRoot), ...this.unsavedWorkspaceIds(stored)]),
+      this.worktreesByProject.get(projectRoot),
     );
     const current = this.workspacesByProject[projectRoot];
     if (current !== undefined && structurallyEqual(reconciled, current)) return;
@@ -660,6 +673,11 @@ export class WorkspaceRegistry {
 
   private reservedWorkspaceIds(projectRoot: string): Set<string> {
     return new Set((this.reservationsByProject.get(projectRoot) ?? []).map((r) => r.workspaceId));
+  }
+
+  /** Workspaces with a file tab holding unsaved edits, which must not go with their worktree. */
+  private unsavedWorkspaceIds(workspaces: readonly Workspace[]): string[] {
+    return workspaces.filter((w) => this.unsavedFileNamesIn(w).length > 0).map((w) => w.id);
   }
 
   /** Drop the active selection if its workspace no longer exists. */
@@ -1177,6 +1195,7 @@ export class WorkspaceRegistry {
     this.setWorkspaces(projectRoot, null);
     this.reservationsByProject.delete(projectRoot);
     this.liveByProject.delete(projectRoot);
+    this.worktreesByProject.delete(projectRoot);
     this.setLayoutError(projectRoot, null);
     this.loadedProjects.delete(projectRoot);
     this.remoteSavers.delete(projectRoot);

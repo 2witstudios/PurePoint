@@ -68,11 +68,14 @@ import Foundation
               {"id":"ws-d","worktreeId":null,"panes":[["d"]]},
               {"id":"ws-c","worktreeId":"w","panes":[["c",""],["e","dead"],[null]]},
               {"id":"ws-web","worktreeId":"w","panes":[["",""]],"browserTabs":["bt-1","bt-2"]},
+              {"id":"ws-orphan","worktreeId":"w-gone","panes":[[""]],"browserTabs":["bt-3"]},
               {"id":"ws-files","worktreeId":null,"panes":[[""]]},
               {"id":"ws-b","worktreeId":null,"panes":[["b"]]}]}]}]}
           """#
         let layoutMachine = try JSONDecoder().decode(AgentInventory.self, from: Data(layoutJSON.utf8)).machines[0]
-        let sidebar = WorkspaceSidebarRow.rows(saved: layoutMachine.registeredProjects?[0].workspaces, agents: layoutMachine.agents)
+        let sidebar = WorkspaceSidebarRow.rows(
+            saved: layoutMachine.registeredProjects?[0].workspaces, agents: layoutMachine.agents, worktrees: ["w"])
+        precondition(sidebar["w-gone"] == nil, "A browser saved in a removed worktree has no row")
         precondition(sidebar[nil]?.map(\.id) == ["ws-d", "ws-b", "agent:a"], "Saved workspace order first, unplaced agents after")
         let split = sidebar["w"]?.first
         precondition(split?.agents.map(\.id) == ["c", "e"] && split?.panes == 3 && split?.tabs == 4, "One row per workspace; departed agents' tabs are not counted")
@@ -97,7 +100,7 @@ import Foundation
         precondition(PhoneBrowserPaste.text(from: []) == nil && PhoneBrowserPaste.text(from: ["\n"]) == nil, "Nothing to paste")
         precondition(PhoneBrowserPaste.text(from: [String(repeating: "x", count: PhoneBrowserPaste.maxBytes)]) != nil)
         precondition(PhoneBrowserPaste.text(from: [String(repeating: "é", count: PhoneBrowserPaste.maxBytes / 2 + 1)]) == nil, "Over the daemon's byte limit")
-        let unsaved = WorkspaceSidebarRow.rows(saved: nil, agents: layoutMachine.agents)
+        let unsaved = WorkspaceSidebarRow.rows(saved: nil, agents: layoutMachine.agents, worktrees: ["w"])
         precondition(unsaved[nil]?.map(\.primary.id) == ["a", "b", "d"], "Without a saved layout, agents keep inventory order")
         let exact = WorkspaceLocation.locate(AgentScope(host: "bridge", machine: "machine", agent: "agent"), machines: inventory.machines)
         precondition(exact == WorkspaceLocation(host: "bridge", machine: "machine", project: "/repo", worktree: "w"))

@@ -89,6 +89,37 @@ final class DeviceMachinesTests: XCTestCase {
         XCTAssertEqual(studio.requests("fs_read").first?["path"] as? String, "/repo/.pu/workspaces.json")
     }
 
+    /// A saved browser tab outlives its browser; only one the daemon still has open is shown.
+    func testGivenSavedBrowserTabsOnlyTheOpenOnesShouldBeListed() async throws {
+        serve(studio)
+        func browser(_ id: String, _ tab: String) -> Frame {
+            var saved = workspace("ag-gone")
+            saved["id"] = id
+            saved["tree"] = ["type": "leaf", "leafId": 0, "activeTabId": 0,
+                             "tabs": [["id": 0, "kind": "browser", "browserTab": tab] as Frame]] as Frame
+            return saved
+        }
+        studio.always("fs_read") { [layout = layout([browser("ws-dead", "T-1"), browser("ws-live", "T-2")])] _ in [layout] }
+        studio.always("browser", #"{"type":"browser_tabs","tabs":[{"tab_id":"T-2","url":"http://localhost:3000","title":"","loading":false,"driver":"agent","can_go_back":false,"can_go_forward":false,"width":1280,"height":800}]}"#)
+        func rows() async throws -> [String] {
+            let machine = try await machines.inventory().machines[0]
+            let saved = machine.registeredProjects?.first?.workspaces
+            return WorkspaceSidebarRow.rows(saved: saved, agents: [], worktrees: ["wt-1"])[nil]?.map(\.id) ?? []
+        }
+        let open = try await rows()
+        XCTAssertEqual(open, ["ws-live"])
+        XCTAssertEqual((studio.requests("browser").first?["op"] as? Frame)?["action"] as? String, "list")
+
+        // A View device may watch a tab but not list them, so it isn't asked to.
+        studio.forget()
+        studio.always("device_grants") { _ in
+            [["type": "device_grants", "terminals": "view", "machine_terminals": "off", "workspace_management": false, "machine_home": false, "push": false]]
+        }
+        let viewed = try await rows()
+        XCTAssertEqual(viewed, ["ws-dead", "ws-live"])
+        XCTAssertTrue(studio.requests("browser").isEmpty)
+    }
+
     func testGivenAMachineThatDoesNotAnswerOnlyItShouldBeOffline() async throws {
         serve(studio)
         laptop.always("health") { _ in [Self.error("PEER_UNREACHABLE", "Laptop can't be reached")] }

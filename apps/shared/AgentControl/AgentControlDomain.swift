@@ -397,7 +397,8 @@ nonisolated struct SavedWorkspace: Codable, Equatable, Sendable {
     let id: String
     let worktreeId: String?
     let panes: [[String?]]
-    /// The daemon browser tabs its browser tabs show (PHBR-12).
+    /// The daemon browser tabs its browser tabs show (PHBR-12): in an inventory, only those
+    /// still open, where this device may ask.
     var browserTabs: [String]? = nil
 }
 
@@ -421,8 +422,9 @@ nonisolated struct WorkspaceSidebarRow: Identifiable {
 
     /// Rows for one project's agents, keyed by worktree (`nil` for the project root). Saved
     /// workspaces come first in their saved order, dropping tabs whose agent is gone (as the
-    /// desktop does); agents no workspace holds follow as rows of their own.
-    static func rows(saved: [SavedWorkspace]?, agents: [ControlledAgent]) -> [String?: [Self]] {
+    /// desktop does); agents no workspace holds follow as rows of their own. A browser saved in a
+    /// worktree not in `worktrees` was left behind by its removal and has no row.
+    static func rows(saved: [SavedWorkspace]?, agents: [ControlledAgent], worktrees: Set<String>) -> [String?: [Self]] {
         let byID = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var claimed = Set<String>()
         var rows: [String?: [Self]] = [:]
@@ -439,7 +441,8 @@ nonisolated struct WorkspaceSidebarRow: Identifiable {
             let tabCount = panes.reduce(0) { $0 + $1.count }
             guard let first = members.first else {
                 // No live agent: still a row when it shows a browser the phone can open.
-                if let browsers = workspace.browserTabs, !browsers.isEmpty {
+                if let browsers = workspace.browserTabs, !browsers.isEmpty,
+                   workspace.worktreeId.map(worktrees.contains) ?? true {
                     rows[workspace.worktreeId, default: []].append(
                         Self(id: workspace.id, agents: [], panes: panes.count, tabs: tabCount, browserTabs: browsers))
                 }

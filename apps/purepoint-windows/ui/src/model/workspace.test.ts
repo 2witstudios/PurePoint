@@ -9,6 +9,7 @@ import {
   PROJECT_ROOT,
   adoptingWorkspace,
   agentContent,
+  browserContent,
   fileContent,
   focusedAgentId,
   focusedSurface,
@@ -301,6 +302,28 @@ describe('WorkspaceReconcilerTests', () => {
       fileContent('/tmp/notes.md'),
     ]);
     expect(result[0]?.container).toEqual(worktreeContainer('wt-1'));
+  });
+
+  // A removed worktree has no row, so what was left open in it could be neither seen nor closed.
+  it('givenItsWorktreeIsGoneShouldDropAWorkspaceWithNoLiveAgent', () => {
+    const { workspace } = newTab(
+      adoptingWorkspace('ag-a', worktreeContainer('wt-1')),
+      0,
+      browserContent('T-1', 'http://localhost:3000'),
+    );
+    const kept = (worktrees: string[] | null, agents: LiveAgent[] = [], keeping: string[] = []) =>
+      reconcileWorkspaces(
+        [workspace],
+        agents,
+        new Set(keeping),
+        worktrees === null ? null : new Set(worktrees),
+      ).length;
+
+    expect(kept(['wt-2'])).toBe(0);
+    expect(kept(['wt-1'])).toBe(1);
+    expect(kept(null), "the worktrees aren't known").toBe(1);
+    expect(kept([], [], [workspace.id]), 'a spawn or unsaved edits hold it').toBe(1);
+    expect(kept([], live([], [['wt-1', ['ag-a']]])), 'its agent is live').toBe(1);
   });
 
   it('givenOnlyEmptyTabsLeftShouldDropTheWorkspaceUnlessASpawnIsPending', () => {

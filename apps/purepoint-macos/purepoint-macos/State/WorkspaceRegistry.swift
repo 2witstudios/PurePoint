@@ -68,6 +68,8 @@ final class WorkspaceRegistry {
     /// The latest live-agent list each project's manifest produced, kept so a pane binding
     /// can reconcile immediately instead of waiting for the next manifest change.
     @ObservationIgnored private var liveByProject: [String: [LiveAgent]] = [:]
+    /// The worktree IDs of the same manifest: what was open in one that is gone goes with it.
+    @ObservationIgnored private var worktreesByProject: [String: Set<String>] = [:]
     @ObservationIgnored private var loadedProjects = Set<String>()
     @ObservationIgnored private var saveWorkItems: [String: DispatchWorkItem] = [:]
     /// Projects with a layout change not yet written: only these are flushed at quit, so a
@@ -161,7 +163,10 @@ final class WorkspaceRegistry {
         let merged = WorkspaceLayoutMerge.merge(
             base: base, ours: decoded(workspacesByProject[projectId] ?? []), theirs: workspaces,
             oursBase: liveByProject[projectId].map {
-                decoded(WorkspaceReconciler.reconcile(stored: base, live: withUnconfirmed($0, projectRoot: projectId)))
+                decoded(
+                    WorkspaceReconciler.reconcile(
+                        stored: base, live: withUnconfirmed($0, projectRoot: projectId),
+                        worktrees: worktreesByProject[projectId]))
             })
         if let live = liveByProject[projectId] {
             let known = Set(live.map(\.id))
@@ -222,14 +227,16 @@ final class WorkspaceRegistry {
 
     /// Names of file tabs in this project's workspaces holding unsaved edits.
     func unsavedFileNames(inProject projectRoot: String) -> [String] {
-        (workspacesByProject[projectRoot] ?? []).flatMap { workspace in
-            workspace.surfaces.compactMap { _, surface -> String? in
-                guard case .file = surface.content,
-                    let session = fileTabs.existingSession(workspaceId: workspace.id, surfaceId: surface.id),
-                    session.hasUnsavedChanges
-                else { return nil }
-                return session.editor.currentFile?.name ?? "a file"
-            }
+        (workspacesByProject[projectRoot] ?? []).flatMap(unsavedFileNames(in:))
+    }
+
+    private func unsavedFileNames(in workspace: Workspace) -> [String] {
+        workspace.surfaces.compactMap { _, surface -> String? in
+            guard case .file = surface.content,
+                let session = fileTabs.existingSession(workspaceId: workspace.id, surfaceId: surface.id),
+                session.hasUnsavedChanges
+            else { return nil }
+            return session.editor.currentFile?.name ?? "a file"
         }
     }
 
@@ -304,6 +311,7 @@ final class WorkspaceRegistry {
         live += pending.filter { !listed.contains($0.id) }
         // A failed restore must still retain the current manifest for a later Retry.
         liveByProject[projectRoot] = live
+        worktreesByProject[projectRoot] = Set(worktrees.map(\.id))
         if isAwaitingRemoteLayout(projectRoot) {
             // Show the agents now, in a default layout. Nothing is saved until the machine's
             // layout has been read (no saver is registered), and that layout then replaces it.
@@ -333,7 +341,8 @@ final class WorkspaceRegistry {
         let live = withUnconfirmed(live, projectRoot: projectRoot)
         let reconciled = WorkspaceReconciler.reconcile(
             stored: stored, live: deferringReservedAgents(projectRoot: projectRoot, stored: stored, live: live),
-            reserved: reservedWorkspaceIds(projectRoot: projectRoot))
+            reserved: reservedWorkspaceIds(projectRoot: projectRoot).union(unsavedWorkspaceIds(stored)),
+            worktrees: worktreesByProject[projectRoot])
         guard reconciled != workspacesByProject[projectRoot] else { return }
 
         workspacesByProject[projectRoot] = reconciled
@@ -362,6 +371,11 @@ final class WorkspaceRegistry {
 
     private func reservedWorkspaceIds(projectRoot: String) -> Set<String> {
         Set((reservationsByProject[projectRoot] ?? []).map(\.workspaceId))
+    }
+
+    /// Workspaces with a file tab holding unsaved edits, which must not go with their worktree.
+    private func unsavedWorkspaceIds(_ workspaces: [Workspace]) -> Set<String> {
+        Set(workspaces.filter { !unsavedFileNames(in: $0).isEmpty }.map(\.id))
     }
 
     /// Drop the active selection if its workspace no longer exists.
@@ -1091,6 +1105,7 @@ final class WorkspaceRegistry {
         workspacesByProject[projectRoot] = nil
         reservationsByProject[projectRoot] = nil
         liveByProject[projectRoot] = nil
+        worktreesByProject[projectRoot] = nil
         layoutErrorsByProject[projectRoot] = nil
         loadedProjects.remove(projectRoot)
         remoteSavers[projectRoot] = nil

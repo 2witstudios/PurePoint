@@ -19,7 +19,7 @@ import {
   workspaceAgentIds,
   type Workspace,
 } from '../model/workspace';
-import { makeAgentModel, type AgentModel } from '../model/workspaceModel';
+import { makeAgentModel, makeWorktreeModel, type AgentModel } from '../model/workspaceModel';
 import {
   ManualScheduler,
   MemoryWorkspacePersistence,
@@ -85,6 +85,40 @@ function writeLayoutFromAnotherMac(
 }
 
 describe('WorkspaceRegistryTests', () => {
+  const worktree = (agents: AgentModel[]) =>
+    makeWorktreeModel({
+      id: 'wt-1',
+      name: 'wt-1',
+      path: '/tmp/wt-1',
+      branch: 'pu/wt-1',
+      status: 'active',
+      agents,
+    });
+
+  it('removingAWorktreeDropsTheBrowserLeftOpenInIt', () => {
+    const registry = newRegistry();
+    registry.reconcile(root, [], [worktree([agent('ag-a')])]);
+    registry.newTab('ws-ag-a', 0, browserContent('T-1', null));
+    registry.reconcile(root, [], [worktree([])]);
+    expect(ids(registry)).toEqual(['ws-ag-a']);
+
+    registry.reconcile(root, [], []);
+
+    expect(ids(registry)).toEqual([]);
+  });
+
+  it('removingAWorktreeKeepsATabWithUnsavedEdits', () => {
+    const registry = newRegistry();
+    registry.reconcile(root, [], [worktree([agent('ag-a')])]);
+    const tab = required(registry.newTab('ws-ag-a', 0, fileContent('/tmp/wt-1/a.md')));
+    const session = registry.fileTabs.session('ws-ag-a', tab, '/tmp/wt-1/a.md');
+    Object.defineProperty(session, 'hasUnsavedChanges', { value: true });
+
+    registry.reconcile(root, [], []);
+
+    expect(ids(registry)).toEqual(['ws-ag-a']);
+  });
+
   // MARK: - Reservations
 
   it('pendingReservationDoesNotAdoptUnrelatedAgent', () => {
