@@ -294,10 +294,10 @@ nonisolated enum MeshGrants {
         static let removeMessage =
             "<name> is revoked at once: no machine in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite."
         static let removeConfirm = "Remove"
-        static let recoveryTitle = "Enter the paper key to remove <name>"
+        static let recoveryTitle = "Enter the recovery key to remove <name>"
         static let recoveryMessage =
-            "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it."
-        static let recoveryField = "Paper key"
+            "<name> is an admin. Removing an admin takes the mesh's recovery key, shown once when the mesh was created. PurePoint doesn't keep it."
+        static let recoveryField = "Recovery key"
         static let recoveryConfirm = "Remove"
         static let restart = "Restart PurePoint\u{2026}"
         static let restartTitle = "Restart PurePoint on <name>?"

@@ -15,6 +15,7 @@ import { MESH_ADMIN_TEXTS, type MeshPreset } from '../../model/meshGrants.ts';
 import { type MeshRoster, rosterName } from '../../model/meshMachines.ts';
 import {
   type DeviceAccess,
+  EVERY_DEVICE,
   EVERY_MACHINE,
   PRESETS,
   PRESET_NAMES,
@@ -234,6 +235,8 @@ export function MachineDetail({
   const status = machineStatus(row, disconnected);
   const help = machineHelp(row);
   const addresses = dialledAddresses(row);
+  // Only a machine that doesn't answer may be asleep; one that refuses is awake.
+  const unreachable = row.state === 'unreachable' || row.state === 'timeout';
   const older = isOlderVersion(row.daemonVersion, version);
   const hidden = connection?.hiddenProjectCount ?? 0;
   const connect =
@@ -255,7 +258,10 @@ export function MachineDetail({
   const buttons = disconnected
     ? present([item('Connect', connect)])
     : row.offline
-      ? present([item('Try Again', connect), item(MESH_ADMIN_TEXTS.wake, actions.wake)])
+      ? present([
+          item('Try Again', connect),
+          unreachable && item(MESH_ADMIN_TEXTS.wake, actions.wake),
+        ])
       : present([older && item(MESH_ADMIN_TEXTS.update, actions.update)]);
   return (
     <div data-testid={`machines-detail-${row.id}`}>
@@ -270,7 +276,7 @@ export function MachineDetail({
           item(MESH_ADMIN_TEXTS.rename, actions.rename),
           !row.offline && item(MESH_ADMIN_TEXTS.restart, actions.restart),
           !row.offline && item(MESH_ADMIN_TEXTS.update, actions.update),
-          row.offline && item(MESH_ADMIN_TEXTS.wake, actions.wake),
+          unreachable && item(MESH_ADMIN_TEXTS.wake, actions.wake),
           hidden > 0 &&
             item(`Show Hidden Projects (${String(hidden)})`, () => {
               machine?.showHiddenProjects();
@@ -405,6 +411,10 @@ export function DeviceDetail({
   onTargets: () => void;
   onRemove: () => void;
 }) {
+  const everyDevice = roster.grants.some(
+    (grant) =>
+      grant.from === EVERY_DEVICE && (grant.expires_at == null || grant.expires_at > nowSeconds),
+  );
   const connected = row.memberId === null ? [] : sessionLines(sessions, row.memberId);
   const machines = access.targets.includes(EVERY_MACHINE)
     ? 'Every machine'
@@ -453,6 +463,11 @@ export function DeviceDetail({
                 {access.uniform
                   ? 'Its access was customized.'
                   : 'Its access differs between machines, or is limited to some projects or a time.'}
+              </p>
+            )}
+            {everyDevice && (
+              <p className="machines-text-inline">
+                Part of this is given to every phone and tablet, and stays whatever you choose here.
               </p>
             )}
             <ul className="machines-capabilities">

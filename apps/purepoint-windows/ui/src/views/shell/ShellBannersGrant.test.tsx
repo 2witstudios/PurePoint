@@ -51,6 +51,7 @@ function renderBanners(admin: boolean, refused: { code: string; message: string 
       grants: new Map(),
       pending: null,
       joining: null,
+      recoveryKey: null,
       sessions: null,
       projectSettings: EMPTY_PROJECT_SETTINGS,
     })),

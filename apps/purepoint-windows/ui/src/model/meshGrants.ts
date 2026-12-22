@@ -241,7 +241,7 @@ export type MeshUngrantRequest = Extract<Request, { type: 'mesh_ungrant' }>;
 
 /** The code a row's Revoke… gets when its grant had already changed (ruling 19). */
 export const MESH_GRANT_NOT_FOUND = 'MESH_GRANT_NOT_FOUND';
-/** Revoking an admin without the paper key (MESH-ISSUE.23): Devices asks for it. */
+/** Revoking an admin without the recovery key (MESH-ISSUE.23): Devices asks for it. */
 export const RECOVERY_KEY_NEEDED = 'RECOVERY_KEY_NEEDED';
 
 /** A policy grant as `mesh_status` sends it (`expires_at` may be left out). */
@@ -367,10 +367,10 @@ export const MESH_ADMIN_TEXTS = {
   removeMessage:
     '<name> is revoked at once: no machine in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.',
   removeConfirm: 'Remove',
-  recoveryTitle: 'Enter the paper key to remove <name>',
+  recoveryTitle: 'Enter the recovery key to remove <name>',
   recoveryMessage:
-    "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it.",
-  recoveryField: 'Paper key',
+    "<name> is an admin. Removing an admin takes the mesh's recovery key, shown once when the mesh was created. PurePoint doesn't keep it.",
+  recoveryField: 'Recovery key',
   recoveryConfirm: 'Remove',
   restart: 'Restart PurePoint…',
   restartTitle: 'Restart PurePoint on <name>?',

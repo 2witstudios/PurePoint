@@ -1,4 +1,4 @@
-// Settings › Machines & devices' dialogs for a member: Rename… (MESH-NAME), the paper key (removing
+// Settings › Machines & devices' dialogs for a member: Rename… (MESH-NAME), the recovery key (removing
 // an admin, MESH-ISSUE.23, or becoming one), and a phone's or tablet's access: Customize… for the
 // exact operations and Change… for the machines it may use. A machine has neither (V5.1).
 import { useState } from 'react';
@@ -90,8 +90,8 @@ export function MeshRenameDialog({
   );
 }
 
-/** The mesh's paper key, typed in once: to remove an admin, or to make this PC one. */
-export function PaperKeyDialog({
+/** The mesh's recovery key, typed in once: to remove an admin, or to make this PC one. */
+export function RecoveryKeyDialog({
   title,
   message,
   confirm,
@@ -107,7 +107,7 @@ export function PaperKeyDialog({
   const [key, setKey] = useState('');
   const trimmed = key.trim();
   return (
-    <Dialog title={title} testId="machines-paper-key" onCancel={onCancel}>
+    <Dialog title={title} testId="machines-recovery-field" onCancel={onCancel}>
       <p className="sidebar-confirm-message">{message}</p>
       <input
         className="settings-text-field"

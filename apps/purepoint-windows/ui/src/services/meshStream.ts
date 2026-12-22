@@ -66,6 +66,7 @@ import {
   sessionsFromFrame,
 } from '../model/meshDeviceJoin';
 import type { MeshPreset } from '../model/meshGrants';
+import { setAccessRequests } from '../model/machinesPage';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
@@ -159,6 +160,11 @@ export interface MeshFollowState {
   readonly pending: readonly PendingMember[] | null;
   /** This machine's own join (V8), from the stream; null when there is none. */
   readonly joining: MeshJoining | null;
+  /**
+   * The recovery key of a mesh just made here, until the person says they saved it. The daemon
+   * sends it once and never keeps it, so it lives here, not in a sheet that can close.
+   */
+  readonly recoveryKey: string | null;
   /** This computer's device sessions (C45, ruling 33), from the stream; null when not known. */
   readonly sessions: readonly DeviceSession[] | null;
   /** The hub-side project settings (MESH-PROJ.6) as shown: the daemon's, with a change in flight. */
@@ -189,6 +195,7 @@ export class MeshFollower {
       grants: new Map(),
       pending: null,
       joining: null,
+      recoveryKey: null,
       sessions: null,
       projectSettings: EMPTY_PROJECT_SETTINGS,
     }));
@@ -218,17 +225,57 @@ export class MeshFollower {
   }
 
   /**
-   * Make a mesh with this computer as its first admin: the recovery key, which the daemon sends
-   * this once and never keeps, or why not.
+   * Make a mesh with this computer as its first admin, or say why not. Its recovery key, which the
+   * daemon sends this once, stays in `recoveryKey` until `recoveryKeySaved`, whatever closed since.
    */
-  async create(): Promise<{ readonly recoveryKey: string } | DaemonRefusal> {
+  async create(): Promise<DaemonRefusal | null> {
     const { response, refusal } = await this.send({ type: 'mesh_create' });
     if (refusal !== null) return refusal;
+    const recoveryKey = response.type === 'mesh_result' ? response.recovery_key : undefined;
+    if (recoveryKey !== undefined) this.store.setState({ recoveryKey });
     await this.rereadRoster();
-    if (response.type !== 'mesh_result' || response.recovery_key === undefined) {
-      return { code: '', message: 'The daemon sent no recovery key.' };
+    return recoveryKey === undefined
+      ? { code: '', message: 'The daemon sent no recovery key.' }
+      : null;
+  }
+
+  /** The person saved the new mesh's recovery key: forget it. */
+  recoveryKeySaved(): void {
+    this.store.setState({ recoveryKey: null });
+  }
+
+  /**
+   * Leave `member` with exactly `ops` on `targets`: the new grants first, so it is never cut off in
+   * between, then the ones it no longer needs. Each signature can rewrite the grants it carries
+   * over (v0.17's presets become today's), so what to remove is read again before each removal.
+   */
+  async setAccess(
+    member: string,
+    ops: readonly string[],
+    targets: readonly string[],
+  ): Promise<DaemonRefusal | null> {
+    const next = () => setAccessRequests(this.roster?.grants ?? [], member, ops, targets);
+    const grants = next().filter((request) => request.type === 'mesh_grant');
+    if (grants.length > 0) {
+      const refusal = await this.adminRequests(grants);
+      if (refusal !== null) return refusal;
     }
-    return { recoveryKey: response.recovery_key };
+    let left = (this.roster?.grants ?? []).filter((grant) => grant.from === member).length;
+    for (;;) {
+      const [request] = next();
+      if (request === undefined) return null;
+      // The new access isn't in the roster (it couldn't be read), or removing changed nothing:
+      // stop rather than take away what was just given.
+      if (request.type !== 'mesh_ungrant' || left === 0) {
+        return {
+          code: '',
+          message: 'Its old access may still be in place. Choose its access again.',
+        };
+      }
+      left -= 1;
+      const refusal = await this.adminRequests([request]);
+      if (refusal !== null) return refusal;
+    }
   }
 
   /** Join a mesh with a code (V8); the daemon then waits for an admin (`joining`). */
@@ -448,7 +495,10 @@ export class MeshFollower {
     }
   }
 
-  /** The mesh stream's state (exposed for tests): down clears the entries and the waiting joins. */
+  /**
+   * The mesh stream's state (exposed for tests): down clears the entries and the waiting joins.
+   * This machine's own join stays: it is still waiting, and the next snapshot replaces it.
+   */
   handleStreamState(state: SubscriptionStateEvent['state']): void {
     if (state === 'subscribed') {
       this.store.setState({ live: true });
@@ -458,7 +508,6 @@ export class MeshFollower {
       entries: new Map(),
       live: false,
       pending: null,
-      joining: null,
       sessions: null,
     });
   }

@@ -151,6 +151,36 @@ function rosterReply({
   } as unknown as Response;
 }
 
+/**
+ * A daemon that keeps the phone's grants as pu_core does: a grant is added, an exact ungrant takes
+ * away one equal grant or is refused, and each signature rewrites the old ones it carries over.
+ */
+function grantingDaemon(
+  held: readonly MeshPolicyGrant[],
+  carry: (grant: MeshPolicyGrant) => MeshPolicyGrant = (grant) => grant,
+) {
+  let grants = [...held];
+  const mesh = meshFollower(rosterReply({ grants }), (request) => {
+    if (request.type === 'mesh_grant') {
+      grants = [...grants.map(carry), request.grant];
+    } else if (request.type === 'mesh_ungrant') {
+      const exact = JSON.stringify(request.exact);
+      const at = grants.findIndex((grant) => JSON.stringify(grant) === exact);
+      if (at < 0) {
+        return Promise.resolve({
+          type: 'error',
+          code: 'MESH_GRANT_NOT_FOUND',
+          message: 'that grant is not in the policy',
+        } as Response);
+      }
+      grants = grants.filter((_, index) => index !== at).map(carry);
+    }
+    return Promise.resolve({ type: 'ok' } as Response);
+  });
+  mesh.status.mockImplementation(() => Promise.resolve(rosterReply({ grants })));
+  return { ...mesh, grants: () => grants };
+}
+
 const ONLINE = {
   member_id: 'm-studio',
   state: 'ok',
@@ -295,8 +325,10 @@ describe('the list', () => {
       expect(within(notice).queryByRole('button', { name: 'Sign again' })).toBeNull();
       fireEvent.click(within(notice).getByRole('button', { name: 'Use the recovery key…' }));
       const dialog = screen.getByRole('dialog');
-      fireEvent.change(within(dialog).getByLabelText('Paper key'), { target: { value: 'paper' } });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Make Admin' }));
+      fireEvent.change(within(dialog).getByLabelText('Recovery key'), {
+        target: { value: 'paper' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Settle' }));
       await waitFor(() => {
         expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
       });
@@ -345,6 +377,16 @@ describe('a machine', () => {
     fireEvent.click(within(detail).getByRole('button', { name: 'Wake' }));
     expect(await screen.findByText(/Asked studio to wake/)).toBeVisible();
     expect(sent(mesh)).toEqual([{ type: 'mesh_wake', member: 'm-studio', via: null }]);
+  });
+
+  it('given it runs an older PurePoint, should not offer Wake but say to update it there', async () => {
+    const mesh = meshFollower(rosterReply());
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [{ ...OFFLINE, state: 'version', tried: [] }] }));
+    expect(detail).toHaveTextContent('Update PurePoint on studio itself.');
+    expect(within(detail).queryByRole('button', { name: 'Wake' })).toBeNull();
+    expect(menuTitles(detail)).toEqual(['Rename…', 'Remove from mesh…']);
   });
 
   it('should restart and update only after asking', async () => {
@@ -403,11 +445,11 @@ describe('a machine', () => {
     });
   });
 
-  it('given Remove from mesh… on an admin, should ask, then ask for the paper key', async () => {
+  it('given Remove from mesh… on an admin, should ask, then ask for the recovery key', async () => {
     const mesh = meshFollower(rosterReply(), (request) =>
       Promise.resolve(
         (request.type === 'mesh_revoke' && request.recovery_key == null
-          ? { type: 'error', code: 'RECOVERY_KEY_NEEDED', message: 'needs the paper key' }
+          ? { type: 'error', code: 'RECOVERY_KEY_NEEDED', message: 'needs the recovery key' }
           : { type: 'ok' }) as Response,
       ),
     );
@@ -417,9 +459,11 @@ describe('a machine', () => {
     expect(mesh.request).not.toHaveBeenCalled();
     fireEvent.click(within(asked).getByRole('button', { name: 'Remove' }));
     const paper = await screen.findByRole('dialog', {
-      name: 'Enter the paper key to remove studio',
+      name: 'Enter the recovery key to remove studio',
     });
-    fireEvent.change(within(paper).getByLabelText('Paper key'), { target: { value: ' paper ' } });
+    fireEvent.change(within(paper).getByLabelText('Recovery key'), {
+      target: { value: ' paper ' },
+    });
     fireEvent.click(within(paper).getByRole('button', { name: 'Remove' }));
     await waitFor(() => {
       expect(sent(mesh).at(-1)).toEqual({
@@ -512,7 +556,7 @@ describe('a phone or tablet', () => {
 
   it('given a preset, should grant it before taking the old access away', async () => {
     const control = grant(MESH_PRESETS.control);
-    const mesh = meshFollower(rosterReply({ grants: [control] }));
+    const mesh = grantingDaemon([control]);
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('d-phone');
     expect(within(detail).getByRole('radio', { name: 'Control' })).toBeChecked();
@@ -530,8 +574,42 @@ describe('a phone or tablet', () => {
     ]);
   });
 
+  it('given v0.17 grants, which the first signature rewrites, should still end with the new access', async () => {
+    const old = grant([...MESH_PRESETS.manage, 'v017']);
+    const mesh = grantingDaemon([old, old], (held) => ({
+      ...held,
+      ops: held.ops.filter((op) => op !== 'v017'),
+    }));
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('d-phone');
+    fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
+    await waitFor(() => {
+      expect(mesh.grants()).toEqual([grant(MESH_PRESETS.view)]);
+    });
+    expect(screen.queryByTestId('machines-error')).toBeNull();
+  });
+
+  it("given the new access can't be read back, should take nothing away and say so", async () => {
+    const mesh = meshFollower(rosterReply({ grants: [grant(MESH_PRESETS.control)] }));
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('d-phone');
+    fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
+    expect(await screen.findByTestId('machines-error')).toHaveTextContent(
+      'Its old access may still be in place.',
+    );
+    expect(sent(mesh).map((request) => request.type)).toEqual(['mesh_grant']);
+  });
+
+  it('given access every device has, should say it stays', async () => {
+    const mesh = meshFollower(
+      rosterReply({ grants: [{ ...grant(MESH_PRESETS.view), from: '*devices' }] }),
+    );
+    renderPage({ mesh: mesh.follower });
+    expect(await openDetail('d-phone')).toHaveTextContent('given to every phone and tablet');
+  });
+
   it('given Customize…, should save exactly the operations ticked', async () => {
-    const mesh = meshFollower(rosterReply({ grants: [grant(['status', 'read'])] }));
+    const mesh = grantingDaemon([grant(['status', 'read'])]);
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('d-phone');
     expect(detail).toHaveTextContent('Its access was customized.');
@@ -547,7 +625,7 @@ describe('a phone or tablet', () => {
   });
 
   it('given Change…, should move its access to the machines ticked', async () => {
-    const mesh = meshFollower(rosterReply({ grants: [grant(MESH_PRESETS.view)] }));
+    const mesh = grantingDaemon([grant(MESH_PRESETS.view)]);
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('button', { name: 'Change…' }));
@@ -654,7 +732,7 @@ describe('this PC', () => {
     expect(within(detail).queryByRole('button', { name: 'Rename…' })).toBeNull();
     fireEvent.click(within(detail).getByRole('button', { name: 'Make This PC an Admin…' }));
     const dialog = screen.getByRole('dialog', { name: 'Make this PC an admin' });
-    fireEvent.change(within(dialog).getByLabelText('Paper key'), { target: { value: 'paper' } });
+    fireEvent.change(within(dialog).getByLabelText('Recovery key'), { target: { value: 'paper' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Make Admin' }));
     await waitFor(() => {
       expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
@@ -855,8 +933,17 @@ describe('adding and approving (C46, V8)', () => {
 describe('first run', () => {
   const NO_MESH = { type: 'mesh_result', mesh: null } as Response;
 
+  /** In no mesh, with the daemon's stream up. */
+  async function renderFirstRun(mesh = meshFollower(NO_MESH)) {
+    renderPage({ mesh: mesh.follower });
+    await waitFor(() => {
+      expect(mesh.follower.loaded).toBe(true);
+    });
+    mesh.send(meshSnapshot());
+  }
+
   it('should explain the page and offer the three ways in', async () => {
-    renderPage();
+    await renderFirstRun();
     const page = await screen.findByTestId('machines-first-run');
     expect(
       within(page)
@@ -865,7 +952,7 @@ describe('first run', () => {
     ).toEqual(['Add a machine', 'Add a phone or tablet', 'Join a mesh']);
   });
 
-  it('given Add a machine, should make the mesh, insist on the recovery key, then show the code', async () => {
+  it('given Add a machine, should make the mesh, wait for its recovery key to be saved, then show the code', async () => {
     let made = false;
     const mesh = meshFollower(NO_MESH, (request) => {
       if (request.type === 'mesh_create') {
@@ -885,19 +972,19 @@ describe('first run', () => {
     mesh.status.mockImplementation(() =>
       Promise.resolve(made ? rosterReply({ members: [] }) : NO_MESH),
     );
-    renderPage({ mesh: mesh.follower });
+    await renderFirstRun(mesh);
     fireEvent.click(await screen.findByRole('button', { name: /^Add a machine/ }));
     fireEvent.click(
       within(screen.getByTestId('machines-create')).getByRole('button', { name: 'Continue' }),
     );
-    expect(await screen.findByTestId('machines-recovery-key')).toHaveTextContent('paper-key');
-    const dialog = screen.getByRole('dialog', { name: 'Save your recovery key' });
-    // The key is never shown again, so nothing but the box lets it go.
-    fireEvent.keyDown(dialog, { key: 'Escape' });
-    const next = within(dialog).getByRole('button', { name: 'Continue' });
-    expect(next).toBeDisabled();
-    fireEvent.click(within(dialog).getByRole('checkbox'));
-    fireEvent.click(next);
+    // The shell shows the key (ContentView.test.tsx); no invite expires behind it.
+    await waitFor(() => {
+      expect(mesh.follower.store.getState().recoveryKey).toBe('paper-key');
+    });
+    expect(screen.queryByTestId('machines-invite')).toBeNull();
+    act(() => {
+      mesh.follower.recoveryKeySaved();
+    });
     expect(await screen.findByTestId('machines-invite-code')).toHaveTextContent('CODE');
     expect(screen.queryByTestId('machines-first-run')).toBeNull();
   });
@@ -920,7 +1007,7 @@ describe('first run', () => {
             : { type: 'mesh_join_result', joining }) as Response,
       ),
     );
-    renderPage({ mesh: mesh.follower });
+    await renderFirstRun(mesh);
     fireEvent.click(await screen.findByRole('button', { name: /^Join a mesh/ }));
     const dialog = screen.getByRole('dialog', { name: 'Join a mesh' });
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Code' }), {
@@ -933,6 +1020,10 @@ describe('first run', () => {
     const waiting = await screen.findByTestId('machines-joining');
     expect(sent(mesh).at(-1)).toEqual({ type: 'mesh_join', code: 'ABCDEF' });
     expect(waiting).toHaveTextContent('m-abcdef');
+    // The daemon restarts: this PC is still waiting, not back at the start.
+    mesh.streamState('retrying');
+    expect(screen.getByTestId('machines-joining')).toBeVisible();
+    expect(screen.getByTestId('machines-waiting')).toBeVisible();
     fireEvent.click(within(waiting).getByRole('button', { name: 'Cancel Request' }));
     await waitFor(() => {
       expect(sent(mesh).at(-1)).toEqual({ type: 'mesh_leave' });
@@ -951,6 +1042,26 @@ describe('first run', () => {
 });
 
 describe('SettingsView', () => {
+  it('given a policy conflict, should mark Machines & devices', async () => {
+    const app = makeTestApp();
+    const mesh = meshFollower(
+      rosterReply({
+        status: {
+          policy_conflict: {
+            signer: 'm-studio',
+            version: 5,
+            recovery: false,
+            message: 'Conflict.',
+          },
+        },
+      }),
+    );
+    render(<SettingsView app={app} mesh={mesh.follower} />);
+    expect(screen.queryByTestId('settings-machines-attention')).toBeNull();
+    await act(() => mesh.follower.refreshRoster());
+    expect(screen.getByTestId('settings-machines-attention')).toBeVisible();
+  });
+
   it('given a request for Machines & devices, should show it whether Settings is open or not', () => {
     const app = makeTestApp();
     app.openSettings('machines');
@@ -994,6 +1105,10 @@ describe('SettingsView', () => {
       );
     });
     expect(screen.getByTestId('settings-machines-attention')).toBeVisible();
+    act(() => {
+      mesh.follower.handle(meshSnapshot());
+    });
+    expect(screen.queryByTestId('settings-machines-attention')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Back to workspace' }));
     expect(app.store.getState().showSettings).toBe(false);
   });

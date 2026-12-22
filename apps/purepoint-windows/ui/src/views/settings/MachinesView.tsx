@@ -46,7 +46,6 @@ import {
   deviceLine,
   machineLine,
   machineStatus,
-  setAccessRequests,
 } from '../../model/machinesPage.ts';
 import type { SidebarConfirmation } from '../../model/sidebarMenu.ts';
 import type { MeshJoining } from '../../protocol';
@@ -66,7 +65,7 @@ import {
   CustomizeDialog,
   MachineTargetsDialog,
   MeshRenameDialog,
-  PaperKeyDialog,
+  RecoveryKeyDialog,
 } from './MeshDialogs.tsx';
 import {
   CreateMeshSheet,
@@ -148,22 +147,25 @@ export function MachinesView({
   const thisName = localMachineName(roster, hostName);
 
   /** Send, then read the roster again; a refusal shows above the page as the errors table says. */
-  const run = async (
-    requests: readonly MeshAdminRequest[],
+  const run = (requests: readonly MeshAdminRequest[], name: string, done?: string) =>
+    perform(() => mesh.adminRequests(requests), requests[0], name, done);
+
+  const perform = async (
+    send: () => Promise<DaemonRefusal | null>,
+    first: MeshAdminRequest | undefined,
     name: string,
     done?: string,
   ): Promise<void> => {
     setFailure(null);
     setNotice(null);
     setBusy(true);
-    const refusal = await mesh.adminRequests(requests);
+    const refusal = await send();
     setBusy(false);
     if (refusal === null) {
       if (done !== undefined) setNotice(done);
       return;
     }
-    // Removing an admin takes the paper key: ask for it once, then send the removal with it.
-    const [first] = requests;
+    // Removing an admin takes the recovery key: ask for it once, then send the removal with it.
     if (
       refusal.code === RECOVERY_KEY_NEEDED &&
       first?.type === 'mesh_revoke' &&
@@ -182,13 +184,18 @@ export function MachinesView({
     );
   };
 
+  const setAccess = (row: MeshDeviceRow, ops: readonly string[], targets: readonly string[]) => {
+    void perform(() => mesh.setAccess(row.id, ops, targets), undefined, row.name);
+  };
+
   /** A join decision's refusal names the machine holding the join, never the one joining. */
   const decided = (refusal: DaemonRefusal | null, row: PendingRow) => {
     if (refusal !== null) setFailure(refusalMessage(refusal, row.via ?? thisName, mesh.roster));
   };
 
   const sheets = (): ReactNode => {
-    if (sheet === null) return null;
+    // A new mesh's recovery key is up, above this page: the first invite waits for it.
+    if (sheet === null || state.recoveryKey !== null) return null;
     switch (sheet.kind) {
       case 'invite':
         return <MeshInviteSheet kind={sheet.of} invite={invite} onDone={close} />;
@@ -258,7 +265,7 @@ export function MachinesView({
         );
       case 'removeAdmin':
         return (
-          <PaperKeyDialog
+          <RecoveryKeyDialog
             title={meshAdminText(MESH_ADMIN_TEXTS.recoveryTitle, sheet.name)}
             message={meshAdminText(MESH_ADMIN_TEXTS.recoveryMessage, sheet.name)}
             confirm={MESH_ADMIN_TEXTS.recoveryConfirm}
@@ -274,10 +281,14 @@ export function MachinesView({
         );
       case 'becomeAdmin':
         return (
-          <PaperKeyDialog
-            title="Make this PC an admin"
-            message="Enter the recovery key you saved when you made the mesh. This PC can then add, rename and remove machines and devices."
-            confirm="Make Admin"
+          <RecoveryKeyDialog
+            title={admin ? 'Settle with the recovery key' : 'Make this PC an admin'}
+            message={
+              admin
+                ? 'Enter the recovery key you saved when you made the mesh. The mesh keeps what this PC has now, admins included.'
+                : 'Enter the recovery key you saved when you made the mesh. This PC can then add, rename and remove machines and devices.'
+            }
+            confirm={admin ? 'Settle' : 'Make Admin'}
             onSubmit={(recoveryKey) => {
               close();
               void run([{ type: 'mesh_recover', recovery_key: recoveryKey }], thisName);
@@ -292,7 +303,7 @@ export function MachinesView({
         const access = deviceAccess(roster.grants, member, nowSeconds);
         const save = (ops: readonly string[], targets: readonly string[]) => {
           close();
-          void run(setAccessRequests(roster.grants, member, ops, targets), sheet.row.name);
+          setAccess(sheet.row, ops, targets);
         };
         return sheet.kind === 'customize' ? (
           <CustomizeDialog
@@ -403,7 +414,7 @@ export function MachinesView({
           <p>{notice}</p>
         </div>
       )}
-      {roster !== null && !state.live && (
+      {(roster !== null || state.joining !== null) && !state.live && (
         <div className="machines-notice" role="status" data-testid="machines-waiting">
           <p>Waiting for this PC&apos;s daemon…</p>
         </div>
@@ -418,7 +429,7 @@ export function MachinesView({
           <h1>Machines &amp; devices</h1>
         </div>
         {messages}
-        {state.loaded ? (
+        {state.loaded && (state.live || state.joining !== null) ? (
           <FirstRun
             joining={state.joining}
             onAdd={(kind) => {
@@ -557,15 +568,7 @@ export function MachinesView({
         admin={admin}
         busy={busy}
         onPreset={(preset) => {
-          void run(
-            setAccessRequests(
-              roster.grants,
-              row.id,
-              MESH_PRESETS[preset],
-              targetsOf(access.targets),
-            ),
-            row.name,
-          );
+          setAccess(row, MESH_PRESETS[preset], targetsOf(access.targets));
         }}
         onCustomize={() => {
           open({ kind: 'customize', row });

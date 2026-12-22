@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { sharedMeshFollower } from '../../services/meshStream.ts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts';
@@ -197,6 +198,92 @@ describe('ContentView', () => {
     expect(document.querySelector('main.detail-column')).toHaveAttribute('inert');
     fireEvent.keyDown(page, { key: 'Escape' });
     expect(app.store.getState().showSettings).toBe(false);
+  });
+
+  describe("a new mesh's recovery key", () => {
+    const mesh = sharedMeshFollower();
+    const key = () => screen.queryByTestId('machines-recovery-key');
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      act(() => {
+        mesh.recoveryKeySaved();
+      });
+    });
+
+    /** Settings › Machines & devices in no mesh; `answer` sends the daemon's reply to making one. */
+    function creating() {
+      vi.spyOn(mesh, 'start').mockReturnValue();
+      vi.spyOn(mesh, 'refreshRoster').mockResolvedValue();
+      let answer = () => {};
+      vi.spyOn(mesh as unknown as { send: () => Promise<unknown> }, 'send').mockReturnValue(
+        new Promise((resolve) => {
+          answer = () => {
+            resolve({
+              response: { type: 'mesh_result', mesh: null, recovery_key: 'paper-key' },
+              refusal: null,
+            });
+          };
+        }),
+      );
+      const app = renderShell();
+      act(() => {
+        mesh.store.setState({ roster: null, loaded: true, live: true });
+        app.openSettings('machines');
+      });
+      fireEvent.click(screen.getByRole('button', { name: /^Add a machine/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      return {
+        app,
+        land: async () => {
+          await act(async () => {
+            answer();
+            await Promise.resolve();
+          });
+          await waitFor(() => {
+            expect(key()).toHaveTextContent('paper-key');
+          });
+        },
+      };
+    }
+
+    it('should stay up through Escape and anything that closes Settings, until saved', async () => {
+      const { app, land } = creating();
+      await land();
+      const dialog = screen.getByRole('dialog', { name: 'Save your recovery key' });
+      expect(screen.getByTestId('settings-view')).toHaveAttribute('inert');
+      fireEvent.pointerDown(dialog.parentElement as HTMLElement);
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      // Escape with focus outside the dialog.
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(key()).toBeVisible();
+      act(() => {
+        app.openSettings('agents');
+      });
+      expect(key()).toBeVisible();
+      act(() => {
+        app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
+      });
+      expect(app.store.getState().showSettings).toBe(false);
+      expect(key()).toBeVisible();
+      expect(document.querySelector('main.detail-column')).toHaveAttribute('inert');
+
+      const next = within(dialog).getByRole('button', { name: 'Continue' });
+      expect(next).toBeDisabled();
+      fireEvent.click(within(dialog).getByRole('checkbox'));
+      fireEvent.click(next);
+      expect(key()).toBeNull();
+      expect(document.querySelector('main.detail-column')).not.toHaveAttribute('inert');
+    });
+
+    it('given Settings closes while the mesh is being made, should still show', async () => {
+      const { app, land } = creating();
+      act(() => {
+        app.setShowSettings(false);
+      });
+      expect(screen.queryByTestId('machines-create')).toBeNull();
+      await land();
+    });
   });
 
   it('given a new worktree to show, should close Settings and show it', () => {

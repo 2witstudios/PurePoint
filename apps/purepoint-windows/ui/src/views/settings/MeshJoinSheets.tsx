@@ -250,48 +250,55 @@ export function MeshApproveSheet({
 }
 
 /**
- * The first invite on a PC in no mesh: make one, then show its recovery key, which PurePoint never
- * shows again. It can't be closed until the person says they saved the key.
+ * A new mesh's recovery key, which PurePoint never shows again. The shell shows it above everything
+ * (`ContentView.tsx`) until the person says they saved it, whatever closed or opened meanwhile.
  */
+export function RecoveryKeySheet({
+  recoveryKey,
+  onSaved,
+}: {
+  recoveryKey: string;
+  onSaved: () => void;
+}) {
+  const [saved, setSaved] = useState(false);
+  return (
+    <Dialog title="Save your recovery key" testId="machines-recovery" onCancel={null}>
+      <p className="sidebar-confirm-message">
+        If you lose this PC, this key is the only way to manage your machines and devices again.
+        PurePoint shows it once and doesn&apos;t keep it. Write it down, or put it in a password
+        manager.
+      </p>
+      <code className="machines-code" data-testid="machines-recovery-key">
+        {recoveryKey}
+      </code>
+      <CopyButton text={recoveryKey} label="Copy Key" />
+      <label className="settings-row machines-saved">
+        <input
+          type="checkbox"
+          checked={saved}
+          onChange={(event) => {
+            setSaved(event.target.checked);
+          }}
+        />
+        <span>I&apos;ve saved the recovery key</span>
+      </label>
+      <DialogButtons confirm="Continue" disabled={!saved} onConfirm={onSaved} onCancel={null} />
+    </Dialog>
+  );
+}
+
+/** The first invite on a PC in no mesh makes one first; its recovery key then shows by itself. */
 export function CreateMeshSheet({
   create,
   onCreated,
   onCancel,
 }: {
-  create: () => Promise<{ readonly recoveryKey: string } | DaemonRefusal>;
+  create: () => Promise<DaemonRefusal | null>;
   onCreated: () => void;
   onCancel: () => void;
 }) {
-  const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  if (recoveryKey !== null) {
-    return (
-      <Dialog title="Save your recovery key" testId="machines-create" onCancel={null}>
-        <p className="sidebar-confirm-message">
-          If you lose this PC, this key is the only way to manage your machines and devices again.
-          PurePoint shows it once and doesn&apos;t keep it. Write it down, or put it in a password
-          manager.
-        </p>
-        <code className="machines-code" data-testid="machines-recovery-key">
-          {recoveryKey}
-        </code>
-        <CopyButton text={recoveryKey} label="Copy Key" />
-        <label className="settings-row machines-saved">
-          <input
-            type="checkbox"
-            checked={saved}
-            onChange={(event) => {
-              setSaved(event.target.checked);
-            }}
-          />
-          <span>I&apos;ve saved the recovery key</span>
-        </label>
-        <DialogButtons confirm="Continue" disabled={!saved} onConfirm={onCreated} onCancel={null} />
-      </Dialog>
-    );
-  }
   return (
     <Dialog
       title="Connect your machines and devices"
@@ -315,7 +322,7 @@ export function CreateMeshSheet({
           setFailure(null);
           void create().then((answer) => {
             setCreating(false);
-            if ('recoveryKey' in answer) setRecoveryKey(answer.recoveryKey);
+            if (answer === null) onCreated();
             else setFailure(answer.message);
           });
         }}

@@ -77,6 +77,16 @@ export interface MachineHelp {
   readonly steps: readonly string[];
 }
 
+/** What to say of a state the daemon gave no error for. */
+const HELP_WITHOUT_ERROR: Readonly<Record<string, string>> = {
+  version: 'It needs a newer PurePoint to work with this PC.',
+  identity: 'Another machine may have its address now. PurePoint keeps looking for it.',
+  expired: 'Remove it from the mesh, then add it again with a new code.',
+  revoked: 'To use it again, add it with a new code.',
+  not_granted: "The mesh doesn't let this PC use it. Ask an admin.",
+  not_listed: 'It will answer once it gets the mesh policy that added this PC.',
+};
+
 /** Null while the machine works or hasn't been checked yet. */
 export function machineHelp(row: MeshComputerRow): MachineHelp | null {
   if (row.state === null || row.state === 'ok' || row.state === 'self') return null;
@@ -92,8 +102,9 @@ export function machineHelp(row: MeshComputerRow): MachineHelp | null {
   }
   return {
     title: `${meshRowState(row) ?? 'Something went wrong'}.`,
-    text: meshRowProblem(row) ?? '',
-    steps: [],
+    text: meshRowProblem(row) ?? HELP_WITHOUT_ERROR[row.state] ?? "PurePoint can't use it for now.",
+    // The two share no protocol, so an update can't be asked for from here.
+    steps: row.state === 'version' ? [`Update PurePoint on ${row.name} itself.`] : [],
   };
 }
 
@@ -190,7 +201,7 @@ export function countLine(machines: number, devices: number): string {
 export const EVERY_MACHINE = '*computers';
 
 /** The mesh word for every phone and tablet, as who a grant is for. */
-const EVERY_DEVICE = '*devices';
+export const EVERY_DEVICE = '*devices';
 
 export const PRESETS: readonly MeshPreset[] = ['view', 'control', 'manage'];
 
@@ -353,7 +364,7 @@ export function setAccessRequests(
   const held = grants.filter((grant) => grant.from === member);
   const added = wanted.filter((want) => !held.some((grant) => matches(grant, want)));
   const stale = held.filter((grant) => !wanted.some((want) => matches(grant, want)));
-  // Two equal grants go with one request: the daemon removes every one equal to it.
+  // Equal grants are asked for once: the daemon removes one at a time, and `setAccess` asks again.
   const removals = new Map(
     meshMemberGrants(stale, member, {}).map(({ ungrant }) => [JSON.stringify(ungrant), ungrant]),
   );

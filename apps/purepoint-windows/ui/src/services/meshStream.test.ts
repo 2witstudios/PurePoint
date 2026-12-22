@@ -589,11 +589,16 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     });
   });
 
-  it('given a mesh made here, should return its recovery key once and read the roster', async () => {
+  it('given a mesh made here, should keep its recovery key until it is saved', async () => {
     const { subject, request, status } = withJoins(() =>
       Promise.resolve({ type: 'mesh_result', mesh: null, recovery_key: 'paper' } as Response),
     );
-    expect(await subject.create()).toEqual({ recoveryKey: 'paper' });
+    expect(await subject.create()).toBeNull();
+    subject.stop();
+    subject.handleStreamState('retrying');
+    expect(subject.store.getState().recoveryKey).toBe('paper');
+    subject.recoveryKeySaved();
+    expect(subject.store.getState().recoveryKey).toBeNull();
     expect(request).toHaveBeenCalledWith({ type: 'mesh_create' });
     expect(status).toHaveBeenCalledTimes(1);
   });
@@ -612,6 +617,9 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     subject.start();
     expect(await subject.join('CODE')).toBeNull();
     expect(request).toHaveBeenCalledWith({ type: 'mesh_join', code: 'CODE' });
+    expect(subject.store.getState().joining).toEqual(joining);
+    // It is still waiting while the daemon restarts.
+    subject.handleStreamState('retrying');
     expect(subject.store.getState().joining).toEqual(joining);
     const reads = status.mock.calls.length;
     send({ type: 'joining', joining: null });

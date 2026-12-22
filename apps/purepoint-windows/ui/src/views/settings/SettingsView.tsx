@@ -27,11 +27,14 @@ export function SettingsView({
   initialSection = 'general',
   loadVersion,
   mesh = sharedMeshFollower(),
+  inert = false,
 }: {
   app: AppState;
   initialSection?: SettingsSection;
   loadVersion?: () => Promise<string>;
   mesh?: MeshFollower;
+  /** A dialog of the shell's is above the page. */
+  inert?: boolean;
 }) {
   const page = useRef<HTMLDivElement>(null);
   const close = useCallback(() => {
@@ -77,6 +80,7 @@ export function SettingsView({
     <div
       className="settings-view"
       data-testid="settings-view"
+      inert={inert}
       role="region"
       aria-label="Settings"
       tabIndex={-1}

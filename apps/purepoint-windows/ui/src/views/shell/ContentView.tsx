@@ -24,6 +24,8 @@ import { Icon } from '../../theme/Icon.tsx';
 import { startHotkeyMonitor } from '../../services/hotkeys.ts';
 import { runWindowAction } from '../../services/windowChrome.ts';
 import { DetailView } from '../detail/DetailView.tsx';
+import { RecoveryKeySheet } from '../settings/MeshJoinSheets.tsx';
+import { sharedMeshFollower } from '../../services/meshStream.ts';
 import { SettingsView } from '../settings/SettingsView.tsx';
 import { SidebarView } from '../sidebar/SidebarView.tsx';
 import { NewWorktreeLocationDialog } from '../sidebar/NewWorktreeLocationDialog.tsx';
@@ -395,6 +397,9 @@ export function ContentView() {
     [runCommand],
   );
 
+  const savingKey = useStore(sharedMeshFollower().store, (state) => state.recoveryKey !== null);
+  const covered = showSettings || savingKey;
+
   const style = { '--sidebar-width': `${String(sidebarWidth)}px` } as CSSProperties;
 
   return (
@@ -408,7 +413,7 @@ export function ContentView() {
       >
         {sidebarShown && (
           <>
-            <aside className="sidebar-column" ref={sidebarRef} tabIndex={-1} inert={showSettings}>
+            <aside className="sidebar-column" ref={sidebarRef} tabIndex={-1} inert={covered}>
               <SidebarView
                 selection={selection}
                 onSelectionChange={select}
@@ -416,10 +421,10 @@ export function ContentView() {
                 onOpenProjects={openProjects}
               />
             </aside>
-            <SidebarResizer maximum={maximum} inert={showSettings} />
+            <SidebarResizer maximum={maximum} inert={covered} />
           </>
         )}
-        <main className="detail-column" ref={detailRef} tabIndex={-1} inert={showSettings}>
+        <main className="detail-column" ref={detailRef} tabIndex={-1} inert={covered}>
           <DetailView selection={selection} />
         </main>
         <WindowChrome>
@@ -444,10 +449,29 @@ export function ContentView() {
         <TabCloseConfirmationDialog />
         <CommandPaletteHost />
         <NewWorktreeLocationHost />
-        {showSettings && <SettingsView app={app} />}
+        {showSettings && <SettingsView app={app} inert={savingKey} />}
         <UpdateDialog />
+        <RecoveryKeyHost />
       </div>
     </TitlebarClearanceProvider>
+  );
+}
+
+/**
+ * A new mesh's recovery key, above everything until it is saved: PurePoint can't show it again, so
+ * no section change, new agent or notification may take it away.
+ */
+function RecoveryKeyHost() {
+  const mesh = sharedMeshFollower();
+  const recoveryKey = useStore(mesh.store, (state) => state.recoveryKey);
+  if (recoveryKey === null) return null;
+  return (
+    <RecoveryKeySheet
+      recoveryKey={recoveryKey}
+      onSaved={() => {
+        mesh.recoveryKeySaved();
+      }}
+    />
   );
 }
 
