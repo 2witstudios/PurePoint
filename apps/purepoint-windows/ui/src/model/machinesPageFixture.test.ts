@@ -1,0 +1,128 @@
+// What Settings › Machines & devices says, against the table the Apple apps read too
+// (docs/reference/fixtures/machines-page).
+
+import { describe, expect, it } from 'vitest';
+import fixtureText from '../../../../../docs/reference/fixtures/machines-page/page.json?raw';
+import type { Request } from '../protocol';
+import type { MeshComputerRow } from './meshDeviceCatalog.ts';
+import { MESH_PRESETS, type MeshPolicyGrant, type MeshPreset } from './meshGrants.ts';
+import {
+  capabilities,
+  type Capability,
+  deviceAccess,
+  deviceLine,
+  isOlderVersion,
+  joinCodeFrom,
+  machineLine,
+  machineStatus,
+  reachableAddresses,
+  setAccessRequests,
+} from './machinesPage.ts';
+
+interface FixtureGrant {
+  readonly from: string;
+  readonly to: string;
+  readonly preset?: MeshPreset;
+  readonly ops?: readonly string[];
+  readonly projects: string[] | null;
+  readonly expires_at: number | null;
+}
+
+const fixture = JSON.parse(fixtureText) as {
+  now: number;
+  machines: {
+    name: string;
+    row: Pick<MeshComputerRow, 'state' | 'route' | 'rttMs' | 'lastSeen'>;
+    disconnected: boolean;
+    expect: { line: string; tone: string };
+  }[];
+  devices: {
+    name: string;
+    grants: FixtureGrant[];
+    active: boolean;
+    expect: { level: string; targets: string[]; line: string };
+  }[];
+  capabilities: Record<MeshPreset, Capability[]>;
+  changes: {
+    name: string;
+    grants: FixtureGrant[];
+    preset: MeshPreset | null;
+    targets: string[];
+    expect: { add: string[]; remove: number[] };
+  }[];
+  versions: { version: string | null; mine: string; older: boolean }[];
+  networks: { address: string; network: string }[];
+  joinCodes: { pasted: string; code: string }[];
+};
+
+const policyGrant = ({ preset, ops = [], ...grant }: FixtureGrant): MeshPolicyGrant => ({
+  ...grant,
+  ops: [...(preset === undefined ? ops : MESH_PRESETS[preset])],
+});
+
+describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
+  it.each(fixture.machines)('a machine: $name', ({ row: fields, disconnected, expect: want }) => {
+    const row: MeshComputerRow = {
+      id: 'm-b',
+      memberId: 'm-b',
+      name: 'studio',
+      source: 'mesh',
+      admin: false,
+      certNotAfter: null,
+      checking: fields.state === null,
+      address: null,
+      since: null,
+      daemonVersion: null,
+      policyVersion: null,
+      tried: [],
+      error: null,
+      offline: !['ok', 'self', 'not_listed', 'not_granted', 'error', null].includes(fields.state),
+      ...fields,
+    };
+    expect(machineLine(row, disconnected, fixture.now)).toBe(
+      want.line.replace('<this>', 'This PC'),
+    );
+    expect(machineStatus(row, disconnected).tone).toBe(want.tone);
+  });
+
+  it.each(fixture.devices)('a phone: $name', ({ grants, active, expect: want }) => {
+    const access = deviceAccess(grants.map(policyGrant), 'd-phone', fixture.now);
+    expect({
+      level: access.level,
+      targets: access.targets,
+      line: deviceLine(access, active),
+    }).toEqual(want);
+  });
+
+  it('what each preset allows', () => {
+    for (const preset of Object.keys(MESH_PRESETS) as MeshPreset[]) {
+      expect(capabilities(new Set(MESH_PRESETS[preset]))).toEqual(fixture.capabilities[preset]);
+    }
+  });
+
+  it.each(fixture.changes)('a change: $name', ({ grants, preset, targets, expect: want }) => {
+    const held = grants.map(policyGrant);
+    const ops = preset === null ? [] : [...MESH_PRESETS[preset]];
+    const expected: Request[] = [
+      ...want.add.map((to): Request => ({
+        type: 'mesh_grant',
+        grant: { from: 'd-phone', to, ops, projects: null, expires_at: null },
+      })),
+      ...want.remove.map((index): Request => {
+        const exact = held[index] as Extract<Request, { type: 'mesh_grant' }>['grant'];
+        return { type: 'mesh_ungrant', from: 'd-phone', to: exact.to, exact };
+      }),
+    ];
+    expect(setAccessRequests(held, 'd-phone', ops, targets)).toEqual(expected);
+  });
+
+  it('versions, networks and pasted codes', () => {
+    for (const { version, mine, older } of fixture.versions) {
+      expect(isOlderVersion(version, mine), `${String(version)} < ${mine}`).toBe(older);
+    }
+    expect(reachableAddresses(fixture.networks.map(({ address }) => address))).toEqual(
+      fixture.networks,
+    );
+    for (const { pasted, code } of fixture.joinCodes) expect(joinCodeFrom(pasted)).toBe(code);
+  });
+});

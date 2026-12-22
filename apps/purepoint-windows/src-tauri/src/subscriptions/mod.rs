@@ -11,7 +11,7 @@
 //! - [`projects`]: `subscribe_projects` for the app and for each connected machine, raising
 //!   `projects-changed` (a machine's with its `machineId`); it never gives up while running.
 //! - [`mesh`]: `subscribe_mesh` on the local daemon (C44), raising `mesh-changed` with each raw
-//!   `MeshFrame` for Settings › Devices; it never gives up while running.
+//!   `MeshFrame` for Settings › Machines & devices; it never gives up while running.
 //!
 //! Every stream also raises `subscription-state` (`subscribed`, `retrying`, `daemon_lost`,
 //! `failed`). Stopping a stream aborts its task, which closes its connection.

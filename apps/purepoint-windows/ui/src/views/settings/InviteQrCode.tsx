@@ -1,4 +1,4 @@
-// The QR Settings › Devices shows for a device invite (C46): dark modules on white, with a quiet
+// The QR Settings › Machines & devices shows for a device invite (C46): dark modules on white, with a quiet
 // zone, drawn as SVG from `uqr` (the Mac uses Core Image, `QRCodeImage.swift`).
 import { useMemo } from 'react';
 import { encode } from 'uqr';
@@ -17,7 +17,7 @@ export function InviteQrCode({ payload, size = 240 }: { payload: string; size?: 
   }, [payload]);
   return (
     <svg
-      className="devices-qr"
+      className="machines-qr"
       role="img"
       aria-label="Invite QR code"
       width={size}

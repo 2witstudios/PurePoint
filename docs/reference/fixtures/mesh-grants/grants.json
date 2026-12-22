@@ -2983,7 +2983,7 @@
         },
         {
           "to": "Studio",
-          "label": "Manage",
+          "label": "Full access",
           "projects": ["p-aaaaaaaaaaaaaaaa"],
           "expiresAt": 1900000000,
           "ungrant": {
@@ -3369,7 +3369,7 @@
     "presets": {
       "view": "View: read everything, change nothing.",
       "control": "Control: View, plus driving agents and terminals.",
-      "manage": "Manage: Control, plus the machine's projects, files, git and shells."
+      "manage": "Full access: Control, plus the machine's projects, files, git and shells."
     },
     "revokeGrant": "Revoke…",
     "revokeGrantTitle": "Revoke <grant> from <name>?",
@@ -3379,7 +3379,7 @@
     "draftMessage": "This signs a new mesh policy that lets this machine run <op> on <name><projects>.",
     "draftProjects": " in <projects>",
     "draftConfirm": "Grant",
-    "remove": "Remove from Mesh…",
+    "remove": "Remove from mesh…",
     "removeTitle": "Remove <name> from the mesh?",
     "removeMessage": "<name> is revoked at once: no machine in the mesh accepts it again, and it keeps nothing it could use to reconnect. Rejoining needs a new invite.",
     "removeConfirm": "Remove",
@@ -3387,13 +3387,13 @@
     "recoveryMessage": "<name> is an admin. Removing an admin takes the mesh's paper key, printed once when the mesh was created. PurePoint doesn't keep it.",
     "recoveryField": "Paper key",
     "recoveryConfirm": "Remove",
-    "restart": "Restart Daemon…",
-    "restartTitle": "Restart the daemon on <name>?",
-    "restartMessage": "Its agents stop, and can be resumed once the daemon is back in a few seconds.",
+    "restart": "Restart PurePoint…",
+    "restartTitle": "Restart PurePoint on <name>?",
+    "restartMessage": "Its agents stop, and can be resumed once PurePoint is back in a few seconds.",
     "restartConfirm": "Restart",
     "update": "Update…",
     "updateTitle": "Update PurePoint on <name>?",
-    "updateMessage": "<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back.",
+    "updateMessage": "<name> installs the latest release, then restarts. Its agents stop, and can be resumed once it is back.",
     "updateConfirm": "Update",
     "wake": "Wake",
     "rename": "Rename…",
@@ -3406,6 +3406,6 @@
     "nameColon": "A name can't contain “:”.",
     "nameReserved": "“local” always means this machine. Choose another name.",
     "nameTaken": "<name> already has this name.",
-    "notAdmin": "Only an admin can change grants or remove members. Ask an admin."
+    "notAdmin": "Only an admin can change access or remove a machine or device. Ask an admin."
   }
 }

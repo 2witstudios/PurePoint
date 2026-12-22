@@ -29,6 +29,10 @@ function roster(thisMember: string, names: Record<string, string>): MeshRoster {
     unboundSockets: [],
     grants: [],
     devices: null,
+    meshName: 'Home',
+    listening: [],
+    hub: null,
+    conflict: null,
   };
 }
 

@@ -239,7 +239,7 @@ nonisolated enum MeshDeviceJoin {
         static let addDevice = "Add a phone or tablet\u{2026}"
         static let inviteTitle = "Add a phone or tablet"
         static let inviteHelp =
-            "On the phone or tablet, open PurePoint and scan this code. It works once, within 5 minutes. An admin then approves it here in Devices."
+            "On the phone or tablet, open PurePoint and scan this code. It works once, within 5 minutes. An admin then approves it in Machines & devices."
         static let inviteExpires = "Expires at <time>"
         static let inviteExpired = "This code has expired. Choose New code."
         static let inviteNew = "New code"
@@ -247,7 +247,7 @@ nonisolated enum MeshDeviceJoin {
         static let pendingHeader = "Waiting to join"
         static let usedAt = "Invite used at <time>"
         static let via = "via <computer>"
-        static let pendingNotAdmin = "An admin approves it in Settings \u{203A} Devices on their machine."
+        static let pendingNotAdmin = "An admin approves it in Settings \u{203A} Machines & devices on their machine."
         static let approve = "Approve\u{2026}"
         static let approveTitle = "Add <name> to the mesh?"
         static let approveCompare =
@@ -260,6 +260,7 @@ nonisolated enum MeshDeviceJoin {
         static let refuse = "Refuse\u{2026}"
         static let refuseTitle = "Refuse <name>?"
         static let refuseMessage = "<name> won't join the mesh, and the phone is told its request was refused."
+        static let refuseMessageMachine = "<name> won't join the mesh. To ask again, it needs a new code."
         static let refuseConfirm = "Refuse"
         static let accessNotOffered = "Phones and tablets can't connect to this machine: <reason>"
         static let accessDefault = "the mesh port isn't open"

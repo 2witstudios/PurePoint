@@ -146,6 +146,7 @@ struct MeshDeviceJoinFixtureTests {
             "approveReturningAdmin": MeshDeviceJoin.Text.approveReturningAdmin,
             "approveConfirm": MeshDeviceJoin.Text.approveConfirm, "refuse": MeshDeviceJoin.Text.refuse,
             "refuseTitle": MeshDeviceJoin.Text.refuseTitle, "refuseMessage": MeshDeviceJoin.Text.refuseMessage,
+            "refuseMessageMachine": MeshDeviceJoin.Text.refuseMessageMachine,
             "refuseConfirm": MeshDeviceJoin.Text.refuseConfirm,
             "accessNotOffered": MeshDeviceJoin.Text.accessNotOffered,
             "accessDefault": MeshDeviceJoin.Text.accessDefault,

@@ -35,9 +35,7 @@
   --pp-window-min-height: 400px; /* PurePointTheme.windowMinHeight */
   --pp-window-default-width: 1000px; /* PurePointTheme.windowDefaultWidth */
   --pp-window-default-height: 700px; /* PurePointTheme.windowDefaultHeight */
-  --pp-settings-width: 680px; /* PurePointTheme.settingsWidth */
-  --pp-settings-height: 480px; /* PurePointTheme.settingsHeight */
-  --pp-settings-sidebar-width: 180px; /* PurePointTheme.settingsSidebarWidth */
+  --pp-settings-sidebar-width: 220px;
   --pp-chat-content-width: 720px; /* PurePointTheme.chatContentWidth */
   --pp-chat-horizontal-padding: 24px; /* PurePointTheme.chatHorizontalPadding */
   --pp-composer-corner-radius: 24px; /* PurePointTheme.composerCornerRadius */

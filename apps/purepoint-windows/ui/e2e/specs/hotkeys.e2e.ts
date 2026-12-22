@@ -256,9 +256,9 @@ describe('Hotkeys', () => {
     await expect(palette()).not.toBeExisting({ wait: 10_000 });
 
     await press('Control', ',');
-    await expect($('[role="dialog"][aria-label="Settings"]')).toBeDisplayed({ wait: 10_000 });
+    await expect($('[data-testid="settings-view"]')).toBeDisplayed({ wait: 10_000 });
     await press('Escape');
-    await expect($('[role="dialog"][aria-label="Settings"]')).not.toBeExisting({ wait: 10_000 });
+    await expect($('[data-testid="settings-view"]')).not.toBeExisting({ wait: 10_000 });
 
     // The folder picker takes a queued answer (services/dialog.ts); a cancel opens nothing.
     await browser.execute(() => {

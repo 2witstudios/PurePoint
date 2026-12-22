@@ -1,10 +1,11 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Settings/SettingsView.swift (WIN-8.11): the
-// section sidebar (with the version under it) and the selected pane. ContentView shows it in the
-// Settings overlay (Swift `appState.showSettings`).
-import { useEffect, useState } from 'react';
+// section sidebar (with the version under it) and the selected pane. It is a page (V4): it fills the
+// window under the title bar, over the workspace, until "Back to workspace" or Escape.
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import type { AppState } from '../../state/appState.ts';
 import { agentConfigStateFor } from '../../state/agentConfigState.ts';
+import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import {
   SECTION_ICONS,
@@ -14,7 +15,7 @@ import {
 } from './SettingsSection.ts';
 import { SettingsAboutView, useAppVersion } from './SettingsAboutView.tsx';
 import { SettingsAgentsView } from './SettingsAgentsView.tsx';
-import { SettingsDevicesView } from './SettingsDevicesView.tsx';
+import { MachinesView } from './MachinesView.tsx';
 import { SettingsDisplayView } from './SettingsDisplayView.tsx';
 import { SettingsGeneralView } from './SettingsGeneralView.tsx';
 import { SettingsHotkeysView } from './SettingsHotkeysView.tsx';
@@ -25,11 +26,35 @@ export function SettingsView({
   app,
   initialSection = 'general',
   loadVersion,
+  mesh = sharedMeshFollower(),
 }: {
   app: AppState;
   initialSection?: SettingsSection;
   loadVersion?: () => Promise<string>;
+  mesh?: MeshFollower;
 }) {
+  const page = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => {
+    app.setShowSettings(false);
+  }, [app]);
+  useEffect(() => {
+    page.current?.focus();
+  }, []);
+  // Esc closes Settings wherever focus is (a saving field can drop it to the body). The hotkey
+  // recorder takes its keys in the capture phase first, so Esc there only cancels the recording.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.stopPropagation();
+      close();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [close]);
+  // Someone is waiting to be let in: a dot beside Machines & devices.
+  const waiting = useStore(mesh.store, (state) => (state.pending ?? []).length > 0);
   // A link or a shortcut (Agents) asks for a section, open or not: shown as it arrives (adjusted
   // during render), then cleared.
   const requested = useStore(app.store, (state) => state.requestedSettingsSection);
@@ -46,8 +71,19 @@ export function SettingsView({
   const config = agentConfigStateFor(app);
 
   return (
-    <div className="settings-view" data-testid="settings-view">
+    <div
+      className="settings-view"
+      data-testid="settings-view"
+      role="region"
+      aria-label="Settings"
+      tabIndex={-1}
+      ref={page}
+    >
       <nav className="settings-sidebar" aria-label="Settings sections">
+        <button type="button" className="settings-back" data-testid="settings-back" onClick={close}>
+          <Icon name="chevron.left" size={14} />
+          <span>Back to workspace</span>
+        </button>
         <div className="settings-sidebar-title">Settings</div>
         {SETTINGS_SECTIONS.map((item) => (
           <button
@@ -62,20 +98,31 @@ export function SettingsView({
           >
             <Icon name={SECTION_ICONS[item]} size={14} />
             <span>{SECTION_TITLES[item]}</span>
+            {item === 'machines' && waiting && (
+              <span
+                className="settings-sidebar-dot"
+                role="img"
+                aria-label="Waiting to join"
+                data-testid="settings-machines-waiting"
+              />
+            )}
           </button>
         ))}
         <span className="settings-spacer" />
-        <div className="settings-sidebar-version">{`v${version}`}</div>
+        <div className="settings-sidebar-version">{`PurePoint ${version}`}</div>
       </nav>
-      <div className="settings-content">
-        <QuietScrollLayer axis="y" />
-        {section === 'general' && <SettingsGeneralView app={app} />}
-        {section === 'devices' && <SettingsDevicesView app={app} />}
-        {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
-        {section === 'hotkeys' && <SettingsHotkeysView />}
-        {section === 'display' && <SettingsDisplayView />}
-        {section === 'about' && <SettingsAboutView version={version} />}
-      </div>
+      {section === 'machines' ? (
+        <MachinesView app={app} version={version} mesh={mesh} />
+      ) : (
+        <div className="settings-content">
+          <QuietScrollLayer axis="y" />
+          {section === 'general' && <SettingsGeneralView app={app} />}
+          {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
+          {section === 'hotkeys' && <SettingsHotkeysView />}
+          {section === 'display' && <SettingsDisplayView />}
+          {section === 'about' && <SettingsAboutView version={version} />}
+        </div>
+      )}
     </div>
   );
 }

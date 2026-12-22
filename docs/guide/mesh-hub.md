@@ -61,7 +61,7 @@ pu mesh update studio           # install the latest release, then restart
 pu mesh wake studio             # wake it from sleep with Wake-on-LAN
 ```
 
-Settings › Devices has the same actions under each machine: Restart Daemon… and Update… while it's online, Wake while it's offline. A restart stops the machine's agents; resume them once its daemon is back, a few seconds later.
+Settings › Machines & devices has the same actions in each machine's ⋯ menu: Restart PurePoint… and Update… while it's online, Wake while it's offline. A restart stops the machine's agents; resume them once its daemon is back, a few seconds later.
 
 - **Update** works on a machine installed from a release (`pu` and `pu-engine` in `~/.pu/bin`). Give `--version 0.9.2` for a particular release. A Mac running the app updates from the app.
 - **Wake** needs Wake-on-LAN turned on for the sleeping machine's network adapter, and another machine in the mesh on the same network, online: the hub, or any other. The sleeping machine must have been online once since joining, so the mesh knows its adapter's address. Give `--via <machine>` to choose which machine sends the packet.

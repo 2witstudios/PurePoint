@@ -31,6 +31,10 @@ function roster(admin: boolean): MeshRoster {
     policyVersion: 1,
     unboundSockets: [],
     devices: null,
+    meshName: 'Home',
+    listening: [],
+    hub: null,
+    conflict: null,
     grants: [],
   };
 }

@@ -192,9 +192,21 @@ describe('ContentView', () => {
     // Ctrl+, opens Settings; Escape closes it.
     fireEvent.keyDown(window, { code: 'Comma', ctrlKey: true });
     expect(app.store.getState().showSettings).toBe(true);
-    const dialog = screen.getByRole('dialog', { name: 'Settings' });
-    fireEvent.keyDown(dialog, { key: 'Escape' });
+    const page = screen.getByRole('region', { name: 'Settings' });
+    // The workspace stays mounted under the page, out of reach.
+    expect(document.querySelector('main.detail-column')).toHaveAttribute('inert');
+    fireEvent.keyDown(page, { key: 'Escape' });
     expect(app.store.getState().showSettings).toBe(false);
+  });
+
+  it('given a new worktree to show, should close Settings and show it', () => {
+    const { app } = renderShell();
+    act(() => {
+      app.setShowSettings(true);
+      app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
+    });
+    expect(app.store.getState().showSettings).toBe(false);
+    expect(app.store.getState().pendingWorktreeDestination).toBeNull();
   });
 
   it('follows rebound accelerators', () => {

@@ -12,5 +12,5 @@ export async function openAgentsHub(tab: HubTab): Promise<void> {
   await expect($('[data-testid="agents-hub"]')).toBeDisplayed();
 }
 
-/** A hub creation sheet: Settings, around it, is a dialog too. */
+/** A hub creation sheet. */
 export const hubSheet = () => $('.hub-sheet[role="dialog"]');

@@ -1,6 +1,6 @@
 //! The local daemon's mesh stream (C44, `SubscribeMesh`): a snapshot of every roster computer
 //! but this one, then one event per change, each replacing its member's whole entry (Rev 2.8.1
-//! ruling 8). Settings › Devices builds its rows from it (`ui/src/model/meshDeviceCatalog.ts`).
+//! ruling 8). Settings › Machines & devices builds its rows from it (`ui/src/model/meshDeviceCatalog.ts`).
 //!
 //! Frames are raw `MeshFrame` JSON lines, not `Response`s. There is no acknowledgement: the
 //! first snapshot is the subscription. A daemon that refuses (an `error` line, as a daemon

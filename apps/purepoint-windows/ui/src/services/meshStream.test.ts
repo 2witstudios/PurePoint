@@ -542,7 +542,7 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
         expires_at: 1900000300,
       } as Response),
     );
-    expect(await subject.invite()).toEqual({
+    expect(await subject.invite('device')).toEqual({
       payload: '{"type":"pu-mesh-invite"}',
       expiresAt: 1900000300,
     });
@@ -550,12 +550,15 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     const refused = withJoins(() =>
       Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'no mesh' } as Response),
     );
-    expect(await refused.subject.invite()).toEqual({ code: 'NOT_IN_MESH', message: 'no mesh' });
+    expect(await refused.subject.invite('device')).toEqual({
+      code: 'NOT_IN_MESH',
+      message: 'no mesh',
+    });
   });
 
   it('given Approve, should send the preset on its target and read the roster again', async () => {
     const { subject, request, status } = withJoins();
-    expect(await subject.approveDevice('d-aaaaaaaa', 'control', 'm-studio')).toBeNull();
+    expect(await subject.approve('d-aaaaaaaa', 'control', 'm-studio')).toBeNull();
     expect(request.mock.calls.map(([sent]) => sent)).toEqual([
       { type: 'mesh_approve', member: 'd-aaaaaaaa', preset: 'control', to: 'm-studio' },
     ]);
@@ -568,7 +571,7 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     );
     subject.start();
     send(snapshotWith('d-aaaaaaaa'));
-    expect(await subject.refuseDevice('d-aaaaaaaa')).toBeNull();
+    expect(await subject.refuse('d-aaaaaaaa')).toBeNull();
     expect(request.mock.calls.map(([sent]) => sent)).toEqual([
       { type: 'mesh_refuse', member: 'd-aaaaaaaa' },
     ]);
@@ -580,9 +583,50 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
     const refused = withJoins(() =>
       Promise.resolve({ type: 'error', code: 'NOT_ADMIN', message: 'not an admin' } as Response),
     );
-    expect(await refused.subject.refuseDevice('d-aaaaaaaa')).toEqual({
+    expect(await refused.subject.refuse('d-aaaaaaaa')).toEqual({
       code: 'NOT_ADMIN',
       message: 'not an admin',
+    });
+  });
+
+  it('given a mesh made here, should return its recovery key once and read the roster', async () => {
+    const { subject, request, status } = withJoins(() =>
+      Promise.resolve({ type: 'mesh_result', mesh: null, recovery_key: 'paper' } as Response),
+    );
+    expect(await subject.create()).toEqual({ recoveryKey: 'paper' });
+    expect(request).toHaveBeenCalledWith({ type: 'mesh_create' });
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
+  it('given a code, should hold the join until it ends, then read the roster', async () => {
+    const joining = {
+      member_id: 'm-new',
+      fingerprint: 'm-abcdef',
+      via: 'm-studio',
+      state: 'waiting' as const,
+      expires_at: 1900000300,
+    };
+    const { subject, request, status, send } = withJoins(() =>
+      Promise.resolve({ type: 'mesh_join_result', joining } as Response),
+    );
+    subject.start();
+    expect(await subject.join('CODE')).toBeNull();
+    expect(request).toHaveBeenCalledWith({ type: 'mesh_join', code: 'CODE' });
+    expect(subject.store.getState().joining).toEqual(joining);
+    const reads = status.mock.calls.length;
+    send({ type: 'joining', joining: null });
+    expect(subject.store.getState().joining).toBeNull();
+    await vi.waitFor(() => {
+      expect(status.mock.calls.length).toBeGreaterThan(reads);
+    });
+    subject.stop();
+
+    const refused = withJoins(() =>
+      Promise.resolve({ type: 'error', code: 'JOIN_EXPIRED', message: 'expired' } as Response),
+    );
+    expect(await refused.subject.join('CODE')).toEqual({
+      code: 'JOIN_EXPIRED',
+      message: 'expired',
     });
   });
 });

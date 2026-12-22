@@ -1,4 +1,4 @@
-// C46 joins on the desktop (Rev 2.8.5 rulings 17, 23 and 28; V8): Settings › Devices shows an
+// C46 joins on the desktop (Rev 2.8.5 rulings 17, 23 and 28; V8): Settings › Machines & devices shows an
 // invite (`mesh_invite`) as a QR, lists the joins waiting for an admin
 // (`mesh_pending`), and on an admin approves one (`mesh_approve`; a phone or tablet with a preset
 // on every computer or one) or refuses it (`mesh_refuse`). The words and cases are the shared
@@ -8,20 +8,18 @@
 import type { MeshJoining, PendingMember, Request, Response } from '../protocol';
 import type { MeshPreset } from './meshGrants.ts';
 
-/** The fixture's `texts`. */
+/** From the fixture's `texts`. */
 export const MESH_DEVICE_JOIN_TEXTS = {
   addDevice: 'Add a phone or tablet…',
   inviteTitle: 'Add a phone or tablet',
   inviteHelp:
-    'On the phone or tablet, open PurePoint and scan this code. It works once, within 5 minutes. An admin then approves it here in Devices.',
+    'On the phone or tablet, open PurePoint and scan this code. It works once, within 5 minutes. An admin then approves it in Machines & devices.',
   inviteExpires: 'Expires at <time>',
   inviteExpired: 'This code has expired. Choose New code.',
   inviteNew: 'New code',
   inviteDone: 'Done',
-  pendingHeader: 'Waiting to join',
-  usedAt: 'Invite used at <time>',
   via: 'via <computer>',
-  pendingNotAdmin: 'An admin approves it in Settings › Devices on their machine.',
+  pendingNotAdmin: 'An admin approves it in Settings › Machines & devices on their machine.',
   approve: 'Approve…',
   approveTitle: 'Add <name> to the mesh?',
   approveCompare:
@@ -34,6 +32,7 @@ export const MESH_DEVICE_JOIN_TEXTS = {
   refuse: 'Refuse…',
   refuseTitle: 'Refuse <name>?',
   refuseMessage: "<name> won't join the mesh, and the phone is told its request was refused.",
+  refuseMessageMachine: "<name> won't join the mesh. To ask again, it needs a new code.",
   refuseConfirm: 'Refuse',
   accessNotOffered: "Phones and tablets can't connect to this machine: <reason>",
   accessDefault: "the mesh port isn't open",

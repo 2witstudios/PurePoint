@@ -169,7 +169,7 @@ The app then types the returned path, shell-escaped, into the agent's terminal w
 
 ## Home sessions
 
-The desktop sidebar ([desktop-app.md](desktop-app.md) APP-020) lists each machine by name above the projects; machines are not a level of the project tree. A machine's row holds the sessions running at its root, and its **+** opens that machine's launcher. Each machine's row in Settings › Devices (this machine and the other machines of its mesh) has **Home**, which opens that machine's newest Home session, else the terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
+The desktop sidebar ([desktop-app.md](desktop-app.md) APP-020) lists each machine by name above the projects; machines are not a level of the project tree. A machine's row holds the sessions running at its root, and its **+** opens that machine's launcher. That launcher starts at the signed-in account's home directory. Settings › Machines & devices has no way to open one: it is for the machines themselves. Project and worktree rows keep their own launch targets.
 
 **Add Project…** in the machine launcher asks for a folder on that machine. An existing repository keeps its current history. A newly initialized Git repository gets an empty first commit so its first worktree can open without automatically staging files from the chosen folder. The registered folder appears as a checkout under its project (or as a new project) after Git and PurePoint initialization succeed.
 

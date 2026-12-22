@@ -213,7 +213,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 
 ### Remote machines
 
-- REQ-WINAPP-053: Given the mesh roster, should show every other machine in it, each reached at its virtual machine socket, and a machine leaving the roster should go with its cached checkouts. Settings › Devices is the list of machines; there is no other registry.
+- REQ-WINAPP-053: Given the mesh roster, should show every other machine in it, each reached at its virtual machine socket, and a machine leaving the roster should go with its cached checkouts. Settings › Machines & devices is the list of machines; there is no other registry. Settings is a page over the workspace, not a dialog; the workspace stays mounted under it.
 - REQ-WINAPP-054: Given a machine that cannot be reached, should show why in the words of the shared mesh error table (`docs/reference/fixtures/mesh-errors`), and tell this PC's own daemon being stopped apart from the other machine being offline. It should never start a daemon on another machine (MACH-003).
 - REQ-WINAPP-055: Given `pu --machine <name>` on Windows, should reach the machine through the local daemon, as on Unix.
 - REQ-WINAPP-088: Given the sidebar, should show the project-first tree of desktop-app APP-020 (MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2) with Mac parity:

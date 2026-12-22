@@ -1,7 +1,7 @@
 // This computer's mesh, followed (C41, C44): the roster from the local daemon's `mesh_status`,
 // and each computer's state from its `SubscribeMesh` stream (`src-tauri/src/subscriptions/mesh.rs`,
 // the `mesh-changed` event). The machines list takes its mesh computers from the roster; Settings ›
-// Devices builds its rows from both (`model/meshDeviceCatalog.ts`).
+// Machines & devices builds its rows from both (`model/meshDeviceCatalog.ts`).
 //
 // The roster is read when following starts, on every snapshot, and on an event for a member the
 // roster doesn't list. The daemon sends a snapshot when the stream opens, after a lag, after a
@@ -10,7 +10,7 @@
 // last roster, so a busy daemon never drops a mesh computer from the sidebar.
 //
 // While the stream is down (`subscription-state` retrying, daemon_lost or failed) the entries are
-// cleared and `live` is false: Devices then waits for this computer's daemon rather than showing
+// cleared and `live` is false: the page then waits for this computer's daemon rather than showing
 // states it can no longer vouch for.
 //
 // What this computer may do on each mesh computer (`mesh_effective_grants`, C43 "Before acting")
@@ -18,7 +18,7 @@
 // version change, and when a mesh computer's daemon comes up. An error (an older daemon's
 // PARSE_ERROR included) leaves that computer's grants unknown, and nothing is greyed for it.
 //
-// Devices' admin actions (grant, revoke a grant, remove a member; Grant… on a refusal) go to the
+// The page's admin actions (grant, revoke a grant, remove a member; Grant… on a refusal) go to the
 // local daemon through `adminRequests`, which reads the roster again afterwards.
 //
 // Device joins (C46, ruling 31): `invite` asks for a new QR. The joins waiting for an admin come
@@ -33,7 +33,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { MeshJoining, PendingMember, Request, Response } from '../protocol';
+import type { MemberKind, MeshJoining, PendingMember, Request, Response } from '../protocol';
 import {
   EMPTY_PROJECT_SETTINGS,
   type ProjectSettings,
@@ -69,7 +69,7 @@ import type { MeshPreset } from '../model/meshGrants';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
-/** What Devices' admin actions send. */
+/** What The page's admin actions send. */
 export type MeshAdminRequest = Request;
 
 /** Raised by the backend with each `SubscribeMesh` frame. */
@@ -210,20 +210,43 @@ export class MeshFollower {
     return refusal;
   }
 
-  /** A new device invite (C46): the QR's payload and expiry, or why not. */
-  async invite(): Promise<MeshDeviceInvite | DaemonRefusal> {
-    const reply = await this.send({ type: 'mesh_invite', for: 'device' });
+  /** A new invite (C46, V8): a phone's QR payload or a machine's code, or why not. */
+  async invite(kind: MemberKind): Promise<MeshDeviceInvite | DaemonRefusal> {
+    const reply = await this.send({ type: 'mesh_invite', for: kind });
     if (reply.refusal !== null) return reply.refusal;
     return inviteFrom(reply.response) ?? { code: '', message: 'The daemon sent no invite.' };
   }
 
-  /** Approve… : sign the device in with `preset` on `to`; the stream then drops it from the list. */
-  approveDevice(member: string, preset: MeshPreset, to: string): Promise<DaemonRefusal | null> {
+  /**
+   * Make a mesh with this computer as its first admin: the recovery key, which the daemon sends
+   * this once and never keeps, or why not.
+   */
+  async create(): Promise<{ readonly recoveryKey: string } | DaemonRefusal> {
+    const { response, refusal } = await this.send({ type: 'mesh_create' });
+    if (refusal !== null) return refusal;
+    await this.rereadRoster();
+    if (response.type !== 'mesh_result' || response.recovery_key === undefined) {
+      return { code: '', message: 'The daemon sent no recovery key.' };
+    }
+    return { recoveryKey: response.recovery_key };
+  }
+
+  /** Join a mesh with a code (V8); the daemon then waits for an admin (`joining`). */
+  async join(code: string): Promise<DaemonRefusal | null> {
+    const { response, refusal } = await this.send({ type: 'mesh_join', code });
+    if (refusal !== null) return refusal;
+    if (response.type === 'mesh_join_result') this.store.setState({ joining: response.joining });
+    await this.rereadRoster();
+    return null;
+  }
+
+  /** Approve… : sign the member in, a device with `preset` on `to`; the stream then drops it from the list. */
+  approve(member: string, preset: MeshPreset, to: string): Promise<DaemonRefusal | null> {
     return this.adminRequests([approveRequest(member, preset, to)]);
   }
 
-  /** Refuse… : the phone is told; the stream then drops it from the list. */
-  async refuseDevice(member: string): Promise<DaemonRefusal | null> {
+  /** Refuse… : the member is told; the stream then drops it from the list. */
+  async refuse(member: string): Promise<DaemonRefusal | null> {
     return (await this.send(refuseRequest(member))).refusal;
   }
 
@@ -305,10 +328,14 @@ export class MeshFollower {
         if (refusal !== null) break;
       }
     }
-    // A read already under way may predate the change: wait for it, then read again.
+    await this.rereadRoster();
+    return refusal;
+  }
+
+  /** Read the roster after a change: a read already under way may predate it, so wait for it first. */
+  private async rereadRoster(): Promise<void> {
     await this.reading;
     await this.refreshRoster();
-    return refusal;
   }
 
   get roster(): MeshRoster | null {
@@ -443,7 +470,12 @@ export class MeshFollower {
     const pending = pendingFromFrame(message);
     if (pending !== undefined) this.store.setState({ pending });
     const joining = joiningFromFrame(message);
-    if (joining !== undefined) this.store.setState({ joining });
+    if (joining !== undefined) {
+      const ended = joining === null && this.store.getState().joining !== null;
+      this.store.setState({ joining });
+      // Approved: this machine is in the mesh now, so there is a roster to read.
+      if (ended && message.type !== 'snapshot') void this.rereadRoster();
+    }
     // So do this computer's device sessions (ruling 33).
     const sessions = sessionsFromFrame(message);
     if (sessions !== undefined) this.store.setState({ sessions });

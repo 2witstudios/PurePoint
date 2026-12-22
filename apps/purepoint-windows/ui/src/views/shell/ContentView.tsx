@@ -3,7 +3,8 @@
 // The window: a flush sidebar column and the detail, both running the full window height under a
 // transparent title bar band (WindowChrome) that holds the menu bar, the sidebar toggle and the
 // caption buttons. The sidebar is resizable (its width persists, sidebarWidth.ts); the banners
-// overlay the top; Settings overlays everything. Layout is CSS (layout.css), which replaces the
+// overlay the top; Settings is a page over both columns, which stay mounted (and inert) under it,
+// so terminals keep their size and state. Layout is CSS (layout.css), which replaces the
 // Mac's Auto Layout helper (Services/NSView+Constraints.swift).
 //
 // Differences from Swift:
@@ -84,7 +85,11 @@ function followSelection(app: AppState, selection: SidebarSelection | null): voi
 }
 
 /** The drag handle between the sidebar and the detail. */
-export function SidebarResizer({ store = useSidebarWidthStore, maximum = SIDEBAR_MAX_WIDTH }) {
+export function SidebarResizer({
+  store = useSidebarWidthStore,
+  maximum = SIDEBAR_MAX_WIDTH,
+  inert = false,
+}) {
   const width = useStore(
     store,
     (state) => state.previewWidth ?? visibleSidebarWidth(state.width, maximum),
@@ -113,6 +118,7 @@ export function SidebarResizer({ store = useSidebarWidthStore, maximum = SIDEBAR
   return (
     <div
       className="sidebar-resizer"
+      inert={inert}
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize sidebar"
@@ -171,46 +177,6 @@ export function SidebarResizer({ store = useSidebarWidthStore, maximum = SIDEBAR
         event.preventDefault();
       }}
     />
-  );
-}
-
-/** Settings as an overlay (Swift `appState.showSettings`); the screen is views/settings (WIN-8.11). */
-function SettingsOverlay({ app, onClose }: { app: AppState; onClose: () => void }) {
-  const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    panel.current?.focus();
-  }, []);
-  // Esc closes Settings wherever focus is (a saving field can drop it to the body). The hotkey
-  // recorder takes its keys in the capture phase first, so Esc there only cancels the recording.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [onClose]);
-  return (
-    <div
-      className="settings-backdrop"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="settings-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Settings"
-        tabIndex={-1}
-        ref={panel}
-      >
-        <SettingsView app={app} />
-      </div>
-    </div>
   );
 }
 
@@ -322,7 +288,10 @@ export function ContentView() {
       const destination = pending ?? app.takeRestorableWorktreeDestination();
       if (destination === null) return;
       select(sidebarSelection.worktree(destination.worktreeId, destination.projectId));
-      if (pending !== null) app.setPendingWorktreeDestination(null);
+      if (pending === null) return;
+      // Cleared first: each store change below runs this again.
+      app.setPendingWorktreeDestination(null);
+      app.setShowSettings(false);
     };
     const unsubscribe = app.store.subscribe(selectPending);
     selectPending();
@@ -341,6 +310,7 @@ export function ContentView() {
       if (workspaceId === null) return;
       app.setPendingSelectAgentId(null);
       app.setPendingFocusAgentId(agentId);
+      app.setShowSettings(false);
       select(sidebarSelection.workspace(workspaceId));
       clearTimeout(clearFocus);
       clearFocus = setTimeout(() => {
@@ -364,6 +334,7 @@ export function ContentView() {
         if (state.pendingSignalDestination === null) return;
         const target = app.takeSignalDestination();
         if (target === null) return;
+        app.setShowSettings(false);
         // takeSignalDestination already selected the agent's tab and focused its pane.
         select(sidebarSelection.workspace(target.workspaceId));
       }),
@@ -437,7 +408,7 @@ export function ContentView() {
       >
         {sidebarShown && (
           <>
-            <aside className="sidebar-column" ref={sidebarRef} tabIndex={-1}>
+            <aside className="sidebar-column" ref={sidebarRef} tabIndex={-1} inert={showSettings}>
               <SidebarView
                 selection={selection}
                 onSelectionChange={select}
@@ -445,10 +416,10 @@ export function ContentView() {
                 onOpenProjects={openProjects}
               />
             </aside>
-            <SidebarResizer maximum={maximum} />
+            <SidebarResizer maximum={maximum} inert={showSettings} />
           </>
         )}
-        <main className="detail-column" ref={detailRef} tabIndex={-1}>
+        <main className="detail-column" ref={detailRef} tabIndex={-1} inert={showSettings}>
           <DetailView selection={selection} />
         </main>
         <WindowChrome>
@@ -473,14 +444,7 @@ export function ContentView() {
         <TabCloseConfirmationDialog />
         <CommandPaletteHost />
         <NewWorktreeLocationHost />
-        {showSettings && (
-          <SettingsOverlay
-            app={app}
-            onClose={() => {
-              app.setShowSettings(false);
-            }}
-          />
-        )}
+        {showSettings && <SettingsView app={app} />}
         <UpdateDialog />
       </div>
     </TitlebarClearanceProvider>

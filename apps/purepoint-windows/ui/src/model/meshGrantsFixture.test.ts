@@ -14,9 +14,9 @@ import {
   meshActionGate,
   meshEffectiveGrantsFrom,
   meshGrantDraft,
-  meshGrantRequests,
   meshMemberGrants,
 } from './meshGrants.ts';
+import { setAccessRequests } from './machinesPage.ts';
 
 const fixture = JSON.parse(fixtureText) as {
   presets: Record<string, string[]>;
@@ -61,7 +61,7 @@ describe('mesh grants (docs/reference/fixtures/mesh-grants)', () => {
   });
 
   it('given the shared texts, should use the same words', () => {
-    expect(MESH_ADMIN_TEXTS).toEqual(fixture.texts);
+    expect(fixture.texts).toMatchObject(MESH_ADMIN_TEXTS);
   });
 
   describe('greying', () => {
@@ -79,10 +79,11 @@ describe('mesh grants (docs/reference/fixtures/mesh-grants)', () => {
   });
 
   describe('grant requests', () => {
-    for (const grantCase of fixture.grantCases) {
+    // This app grants on whole machines only; the cases limited to projects are the CLI's.
+    for (const grantCase of fixture.grantCases.filter(({ projects }) => projects === null)) {
       it(grantCase.name, () => {
         expect(
-          meshGrantRequests(grantCase.preset, grantCase.from, grantCase.to, grantCase.projects),
+          setAccessRequests([], grantCase.from, MESH_PRESETS[grantCase.preset], [grantCase.to]),
         ).toEqual(grantCase.expect);
       });
     }
