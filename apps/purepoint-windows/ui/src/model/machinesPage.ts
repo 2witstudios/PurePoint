@@ -236,9 +236,6 @@ export interface DeviceAccess {
   readonly uniform: boolean;
 }
 
-/** An op older policies still name; it allows nothing (`meshGrants.ts`). */
-const REMOVED_OP = 'point_guard';
-
 function sameOps(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return a.size === b.size && [...a].every((op) => b.has(op));
 }
@@ -254,7 +251,7 @@ export function deviceAccess(
     .filter((grant) => grant.expires_at == null || grant.expires_at > nowSeconds)
     .map((grant) => ({
       to: grant.to,
-      ops: new Set(grant.ops.filter((op) => op !== REMOVED_OP)),
+      ops: new Set(grant.ops),
       limited: grant.projects != null || grant.expires_at != null,
     }))
     .filter((grant) => grant.ops.size > 0);

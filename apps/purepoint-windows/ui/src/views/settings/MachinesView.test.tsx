@@ -13,7 +13,8 @@ import {
   type MeshBackend,
   MeshFollower,
 } from '../../services/meshStream.ts';
-import { MESH_PRESETS, type MeshPolicyGrant } from '../../model/meshGrants.ts';
+import { MESH_PRESETS, type MeshPolicyGrant, type MeshPreset } from '../../model/meshGrants.ts';
+import { PRESETS } from '../../model/machinesPage.ts';
 import type { Response } from '../../protocol';
 import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
 import type { SubscriptionStateEvent } from '../../services/subscriptions.ts';
@@ -179,6 +180,20 @@ function grantingDaemon(
   });
   mesh.status.mockImplementation(() => Promise.resolve(rosterReply({ grants })));
   return { ...mesh, grants: () => grants };
+}
+
+/** A preset as v0.17 signed it (`v017` in crates/pu-core/src/mesh/policy.rs). */
+function v017Preset(preset: MeshPreset): string[] {
+  const since = ['machine_stats', 'subscribe_machine_stats'];
+  return [...MESH_PRESETS[preset].filter((op) => !since.includes(op)), 'point_guard'];
+}
+
+/** What a signature does to each grant it carries over (`upgrade_v017_grants`). */
+function upgradeV017(held: MeshPolicyGrant): MeshPolicyGrant {
+  const same = (ops: readonly string[]) =>
+    ops.length === held.ops.length && ops.every((op) => held.ops.includes(op));
+  const preset = PRESETS.find((candidate) => same(v017Preset(candidate)));
+  return preset === undefined ? held : { ...held, ops: [...MESH_PRESETS[preset]] };
 }
 
 const ONLINE = {
@@ -576,24 +591,31 @@ describe('a phone or tablet', () => {
     ]);
   });
 
-  it('given v0.17 grants, which the first signature rewrites, should still end with the new access', async () => {
-    const old = grant([...MESH_PRESETS.manage, 'v017']);
-    const mesh = grantingDaemon([old, old], (held) => ({
-      ...held,
-      ops: held.ops.filter((op) => op !== 'v017'),
-    }));
-    renderPage({ mesh: mesh.follower });
-    const detail = await openDetail('d-phone');
-    fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
-    // Until it is rewritten it is none of today's presets.
-    fireEvent.click(
-      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Replace' }),
-    );
-    await waitFor(() => {
-      expect(mesh.grants()).toEqual([grant(MESH_PRESETS.view)]);
-    });
-    expect(screen.queryByTestId('machines-error')).toBeNull();
-  });
+  it.each(['control', 'manage'] as const)(
+    'given two equal v0.17 %s grants, which the first signature rewrites, should end with only View',
+    async (preset) => {
+      const old = grant(v017Preset(preset));
+      const mesh = grantingDaemon([old, old], upgradeV017);
+      renderPage({ mesh: mesh.follower });
+      const detail = await openDetail('d-phone');
+      fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
+      // Until it is rewritten it is none of today's presets.
+      fireEvent.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Replace' }),
+      );
+      await waitFor(() => {
+        expect(mesh.grants()).toEqual([grant(MESH_PRESETS.view)]);
+      });
+      expect(screen.queryByTestId('machines-error')).toBeNull();
+      // The new access came first, and the old was removed as today's preset, one grant at a time.
+      expect(sent(mesh).map((request) => request.type)).toEqual([
+        'mesh_grant',
+        'mesh_ungrant',
+        'mesh_ungrant',
+      ]);
+      expect(sent(mesh)[1]).toMatchObject({ exact: { ops: MESH_PRESETS[preset] } });
+    },
+  );
 
   it('given custom access, should ask before a preset replaces it', async () => {
     const custom = [grant(MESH_PRESETS.view, 'm-studio'), grant(['read', 'input'], 'm-attic')];

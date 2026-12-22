@@ -138,7 +138,7 @@ describe("a machine's words", () => {
 
 describe("a device's access", () => {
   it('given a preset on every machine, should name it', () => {
-    const access = deviceAccess([grant([...MESH_PRESETS.control, 'point_guard'])], 'd-1', 0);
+    const access = deviceAccess([grant(MESH_PRESETS.control)], 'd-1', 0);
     expect(access).toMatchObject({ level: 'control', targets: ['*computers'], uniform: true });
   });
 

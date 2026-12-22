@@ -9,7 +9,7 @@ pu status --mesh          # each machine: whether it answers, and by which route
 pu mesh status            # this machine's membership, and its link to the hub
 ```
 
-In the desktop app, open **Settings › Devices**. A machine that can't be reached says why, and its connection log lists the last 50 drops with their cause.
+In the desktop app, open **Settings › Machines & devices** and choose the machine. One that can't be reached says why, **What PurePoint tried** lists each address, and its connection log lists the last 50 drops with their cause.
 
 ## Why connections drop
 
