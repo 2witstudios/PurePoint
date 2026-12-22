@@ -276,11 +276,7 @@ struct AgentChatTranscriptRowView: View, Equatable {
         case .agent(_, let blocks):
             AgentChatAgentSection(blocks: blocks, context: context)
         case .compaction(let item):
-            if case .compaction(_, let stats) = item.body {
-                AgentChatCompactionDivider(stats: stats)
-            } else {
-                AgentChatCompactionDivider()
-            }
+            AgentChatCompactionDivider(item: item)
         }
     }
 }
@@ -1992,7 +1988,12 @@ private struct AgentChatSubagentTool: View {
 /// "Compacted automatically · 165.2k → 13.6k tokens · 0:24" between two rules, or "Earlier
 /// messages summarized" when the agent says nothing about it (REQ-CHATUI-015).
 struct AgentChatCompactionDivider: View {
-    var stats: ConversationCompactionStats? = nil
+    let stats: ConversationCompactionStats?
+
+    /// From the item, so every transcript says what the compaction freed.
+    init(item: ConversationItem) {
+        if case .compaction(_, let stats) = item.body { self.stats = stats } else { stats = nil }
+    }
 
     var body: some View {
         HStack(spacing: AgentChatTheme.space12) {
