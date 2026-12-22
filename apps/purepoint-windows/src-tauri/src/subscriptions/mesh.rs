@@ -3,8 +3,8 @@
 //! ruling 8). Settings › Machines & devices builds its rows from it (`ui/src/model/meshDeviceCatalog.ts`).
 //!
 //! Frames are raw `MeshFrame` JSON lines, not `Response`s. There is no acknowledgement: the
-//! first snapshot is the subscription. A daemon that refuses (an `error` line, as a daemon
-//! outside a mesh or an older one sends) is retried with the backoff, like the local projects
+//! first snapshot is the subscription. A daemon that refuses (an `error` line, as an
+//! older one sends) is retried with the backoff, like the local projects
 //! stream; the daemon is local, so there is no gate. It never gives up while running.
 
 use std::time::Instant;

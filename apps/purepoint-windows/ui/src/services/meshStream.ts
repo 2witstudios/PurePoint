@@ -70,7 +70,7 @@ import { PAGE_WORDS, setAccessRequests } from '../model/machinesPage';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
-/** What The page's admin actions send. */
+/** What the page's admin actions send. */
 export type MeshAdminRequest = Request;
 
 /** Raised by the backend with each `SubscribeMesh` frame. */

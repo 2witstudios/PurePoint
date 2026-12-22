@@ -6,6 +6,7 @@ import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
 import { MeshInviteSheet } from './MeshJoinSheets.tsx';
 import { localTime } from '../../model/meshDeviceJoin.ts';
+import { meshDay } from '../../model/meshDeviceText.ts';
 import { MachinesView } from './MachinesView.tsx';
 import { SettingsView } from './SettingsView.tsx';
 import {
@@ -1247,7 +1248,9 @@ describe('first run', () => {
     const waiting = await screen.findByTestId('machines-joining');
     expect(sent(mesh).at(-1)).toEqual({ type: 'mesh_join', code: 'ABCDEF' });
     expect(waiting).toHaveTextContent('m-abcdef');
-    expect(waiting).toHaveTextContent(`The request waits until ${localTime(joining.expires_at)}.`);
+    expect(waiting).toHaveTextContent(
+      `The request waits until ${meshDay(joining.expires_at)}, ${localTime(joining.expires_at)}.`,
+    );
     // The daemon restarts: this PC is still waiting, not back at the start.
     mesh.streamState('retrying');
     expect(screen.getByTestId('machines-joining')).toBeVisible();

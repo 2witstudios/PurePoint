@@ -14,6 +14,7 @@ import {
   type MeshDeviceRow,
   buildMeshDeviceCatalog,
 } from '../../model/meshDeviceCatalog.ts';
+import { meshDay } from '../../model/meshDeviceText.ts';
 import {
   type DaemonRefusal,
   meshIsAdmin,
@@ -989,7 +990,12 @@ function FirstRun({
         <h2>{pageWords(PAGE_WORDS.waitingTitle)}</h2>
         <p>{pageWords(PAGE_WORDS.waitingText)}</p>
         <b className="settings-mono">{joining.fingerprint}</b>
-        <p>{pageWords(PAGE_WORDS.waitingKeeps, { time: localTime(joining.expires_at) })}</p>
+        <p>
+          {pageWords(PAGE_WORDS.waitingKeeps, {
+            // It lasts a day, so the hour alone would not say which.
+            time: `${meshDay(joining.expires_at)}, ${localTime(joining.expires_at)}`,
+          })}
+        </p>
         <button type="button" className="settings-button" onClick={onCancelJoin}>
           {PAGE_WORDS.waitingCancel}
         </button>
