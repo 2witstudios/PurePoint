@@ -64,6 +64,10 @@ pub enum NotKept {
         "the browser did not close in time and was stopped, so what it had not saved may be gone"
     )]
     Killed,
+    #[error("the daemon is shutting down, so nothing checked that cookies were kept")]
+    Unchecked,
+    #[error("the browser that took the cookies exited before it could be asked to save them")]
+    Gone,
     #[error("the browser did not take {lost} of {of} cookies: {error}")]
     Restore {
         lost: usize,
@@ -175,17 +179,32 @@ pub async fn restore(cdp: &Cdp, profile: &Path) -> Result<(), NotKept> {
     let consumed = || {
         let _ = std::fs::remove_file(&file);
     };
-    let cookies: Vec<Value> = serde_json::from_slice(&bytes).map_err(|error| {
+    let mut cookies: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| {
         consumed(); // no later browser could read it either
-        NotKept::Saved(error.to_string())
+        NotKept::Saved("not a list of cookies".into())
     })?;
+    // A development build before v0.18 wrote persistent cookies here too. Off the disk first.
+    let all = cookies.len();
+    cookies.retain(|cookie| cookie.get("expires").is_none());
+    let rewritten = if cookies.len() < all {
+        save(profile, &cookies)
+    } else {
+        Ok(())
+    };
+    if rewritten.is_err() {
+        consumed(); // rather no file than persistent cookies in it
+    }
+    if cookies.is_empty() {
+        consumed();
+        return rewritten;
+    }
     let set = set(cdp, cookies).await;
     match &set {
         // It did not answer. One that refuses a cookie would do so each time.
         Err(NotKept::Restore { error, .. }) if !matches!(error, CdpError::Protocol { .. }) => {}
         _ => consumed(),
     }
-    set
+    set.and(rewritten)
 }
 
 /// Sets back the persistent `cookies` of the last browser that this one does not have, and
@@ -209,7 +228,8 @@ pub async fn put_back(cdp: &Cdp, mut cookies: Vec<Value>) -> Result<(), NotKept>
     if cookies.is_empty() {
         return Ok(());
     }
-    tracing::info!(
+    // A count only: names, values and sites stay out of the log.
+    tracing::warn!(
         "setting back {} cookies Chromium had not kept",
         cookies.len()
     );
@@ -426,6 +446,38 @@ mod tests {
         assert_eq!(set[0]["expires"], LATER);
     }
 
+    // The same cookie of an embedded site, kept apart for each site that embeds it.
+    #[tokio::test]
+    async fn given_cookies_that_differ_only_by_partition_should_set_back_the_missing_one() {
+        let under = |site: &str| {
+            let mut cookie = persistent("token", site, LATER);
+            cookie["partitionKey"] = json!({ "topLevelSite": site, "hasCrossSiteAncestor": true });
+            cookie
+        };
+        let set = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cdp = browser({
+            let (set, there) = (set.clone(), under("https://one.test"));
+            move |command| {
+                if command["method"] == "Storage.getCookies" {
+                    return Ok(json!({ "cookies": [there] }));
+                }
+                let cookies = command["params"]["cookies"].as_array().unwrap();
+                set.lock().unwrap().extend(cookies.clone());
+                Ok(json!({}))
+            }
+        });
+        let carried = params(&[
+            under("https://one.test"),
+            under("https://two.test"),
+            persistent("token", "unpartitioned", LATER),
+        ]);
+        put_back(&cdp, carried.persistent).await.unwrap();
+        let set = set.lock().unwrap().clone();
+        let values: Vec<_> = set.iter().map(|cookie| &cookie["value"]).collect();
+        assert_eq!(values, ["https://two.test", "unpartitioned"]);
+        assert_eq!(set[0]["partitionKey"]["topLevelSite"], "https://two.test");
+    }
+
     #[tokio::test]
     async fn given_a_cookie_that_cannot_be_put_back_or_checked_should_say_so() {
         let refusing = browser(|command| match command["method"].as_str() {
@@ -458,6 +510,43 @@ mod tests {
             "{kept:?}"
         );
         assert_eq!(saved(dir.path()), ["sid"]);
+    }
+
+    #[tokio::test]
+    async fn given_a_file_with_persistent_cookies_should_take_them_off_the_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cookies = json!([{ "name": "sid" }, { "name": "token", "expires": LATER }]);
+        std::fs::write(path(dir.path()), cookies.to_string()).unwrap();
+        // This browser never takes the file, which stays for the next one.
+        assert!(restore(&browser(|_| Err(EXIT)), dir.path()).await.is_err());
+        assert_eq!(saved(dir.path()), ["sid"]);
+    }
+
+    #[tokio::test]
+    async fn given_a_file_that_cannot_be_rewritten_should_still_set_the_session_cookies() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = path(dir.path());
+        let cookies = json!([{ "name": "sid" }, { "name": "token", "expires": LATER }]);
+        std::fs::write(&file, cookies.to_string()).unwrap();
+        // A folder where the new file is written first.
+        std::fs::create_dir_all(file.with_extension("json.tmp").join("in-the-way")).unwrap();
+        let set = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+        let cdp = browser({
+            let set = set.clone();
+            move |command| {
+                *set.lock().unwrap() = command["params"]["cookies"].clone();
+                Ok(json!({}))
+            }
+        });
+        let kept = restore(&cdp, dir.path()).await;
+        assert!(matches!(kept, Err(NotKept::Write(_))), "{kept:?}");
+        assert_eq!(*set.lock().unwrap(), json!([{ "name": "sid" }]));
+        assert!(!file.exists());
+
+        // Nor does it stay for a browser that never takes it.
+        std::fs::write(&file, cookies.to_string()).unwrap();
+        assert!(restore(&browser(|_| Err(EXIT)), dir.path()).await.is_err());
+        assert!(!file.exists());
     }
 
     #[tokio::test]

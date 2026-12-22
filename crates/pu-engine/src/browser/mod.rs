@@ -1089,8 +1089,7 @@ impl Shared {
     /// Remembers what `browser` lost of the session cookies as it last started or closed.
     fn note_lost(&self, browser: &Instance) {
         if let Some(lost) = browser.not_kept() {
-            let mut first = self.sign_in_lost.lock().unwrap_or_else(|e| e.into_inner());
-            first.get_or_insert(lost);
+            self.lose(lost);
         }
     }
 
@@ -1413,6 +1412,14 @@ impl Shared {
             .clone()
     }
 
+    /// Notes a loss for Done to report. An earlier one keeps its reason.
+    fn lose(&self, lost: NotKept) {
+        self.sign_in_lost
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(lost);
+    }
+
     /// Whether the sign-ins all made it through.
     fn sign_ins_kept(&self) -> Result<()> {
         let lost = self
@@ -1439,9 +1446,13 @@ impl Shared {
             }
         }
         let tabs = self.tabs.all();
-        // With no tab to show, a browser still starts to take the cookies, then stops below.
-        let nothing_to_do = tabs.is_empty() && self.carried().is_empty();
-        if nothing_to_do || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+        // With no tab to show, a browser still starts to take the cookies.
+        let unchecked = !self.carried().is_empty();
+        let closing = self.closing.load(std::sync::atomic::Ordering::SeqCst);
+        if closing || (tabs.is_empty() && !unchecked) {
+            if unchecked {
+                self.lose(NotKept::Unchecked);
+            }
             return self.finish_sign_in(self.sign_ins_kept());
         }
         let not_reopened = |error: BrowserError| {
@@ -1458,6 +1469,21 @@ impl Shared {
             Err(error) => return not_reopened(error),
         };
         self.note_lost(&instance);
+        if tabs.is_empty() {
+            // Closed before the sign-in ends, so Done can say what that lost.
+            if !instance.is_usable() {
+                self.lose(NotKept::Gone); // by itself: nothing asks it for its cookies
+            }
+            if !instance.stop_and_wait(self.exit_wait).await {
+                *self.browser.lock().await = Some(instance);
+                return self.abandon_tabs(BrowserError::new(
+                    "BROWSER_LAUNCH_FAILED",
+                    "the sign-in ended, but its browser has not exited; open the page again shortly",
+                ));
+            }
+            self.note_lost(&instance);
+            return self.finish_sign_in(self.sign_ins_kept());
+        }
         *self.browser.lock().await = Some(instance.clone());
         let mut loading = tokio::task::JoinSet::new();
         let (mut shown, mut failure) = (0, None);
@@ -3115,6 +3141,26 @@ mod tests {
         let files = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(files, 0, "nothing persistent on disk");
         assert!(shared.finish_sign_in(Ok(())).is_ok());
+        assert!(shared.carried().is_empty());
+    }
+
+    // No browser starts any more to see whether Chromium kept the cookies.
+    #[tokio::test]
+    async fn given_a_sign_in_ending_as_the_daemon_stops_should_not_say_ok() {
+        let manager = BrowserManager::new(None);
+        let shared = &manager.shared;
+        let (out, _) = tokio::io::duplex(64);
+        let (_, input) = tokio::io::duplex(64);
+        let window = sign_in_window(shared, Cdp::start(input, out), PathBuf::new());
+        window.cdp.closed().await;
+        *shared.browser.lock().await = Some(window.clone());
+        shared.set_signing_in(Some("/a"));
+        *shared.carried() = vec![json!({ "name": "token" })];
+        shared
+            .closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ended = shared.close_window(&window).await;
+        assert_eq!(ended.unwrap_err().code, "BROWSER_SIGN_IN_NOT_KEPT");
         assert!(shared.carried().is_empty());
     }
 

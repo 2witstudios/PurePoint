@@ -776,7 +776,8 @@ async fn given_a_sign_in_browser_that_has_to_be_killed_should_tell_done_and_keep
 }
 
 // Chromium exits in time, but none of its cookies are on disk: every start here finds them
-// gone. They are carried from the headless browser to the window and back.
+// gone. They are carried from the headless browser to the window and back, and what is on
+// disk meanwhile (each start here copies it) holds only the session cookie.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_in() {
@@ -785,8 +786,11 @@ async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_i
     let tmp = TempDir::new().unwrap();
     let forgets = format!(
         "for arg in \"$@\"; do case \"$arg\" in --user-data-dir=*) \
-         rm -f \"${{arg#*=}}\"/Default/Cookies* \"${{arg#*=}}\"/Default/Network/Cookies*;; esac; done\n\
+         rm -f \"${{arg#*=}}\"/Default/Cookies* \"${{arg#*=}}\"/Default/Network/Cookies*; \
+         cp \"${{arg#*=}}/{}\" '{}'/on-disk.$$ 2>/dev/null;; esac; done\n\
          exec '{}' \"$@\"",
+        pu_engine::browser::session_cookies::FILE,
+        tmp.path().display(),
         installed_browser().display()
     );
     let manager = manager(&tmp).with_executable(wrapper(tmp.path(), &forgets));
@@ -797,6 +801,8 @@ async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_i
         async move { value(eval(manager, (A, caller), Some(tab), &script).await) }
     };
     set(Caller::Agent, "before").await;
+    let session = "document.cookie = 'pu_sid=1; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Agent), Some(&a.tab_id), session).await);
     let started = manager
         .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
         .await;
@@ -817,7 +823,136 @@ async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_i
     );
     let kept = value(kept.await).to_string();
     assert!(
+        ["before=1", "in_window=1", "pu_sid=1"]
+            .iter()
+            .all(|cookie| kept.contains(cookie)),
+        "{kept}"
+    );
+    let on_disk: Vec<String> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("on-disk."))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
+    assert_eq!(on_disk.len(), 2, "one for each hand-over: {on_disk:?}");
+    for file in on_disk {
+        assert!(file.contains("pu_sid"), "{file}");
+        assert!(
+            !["before", "in_window", "expires"]
+                .iter()
+                .any(|p| file.contains(p)),
+            "{file}"
+        );
+    }
+    manager.shutdown().await;
+}
+
+// The same on every system, Windows too: with a folder where Chromium keeps its cookies, no
+// browser here can write one, so each knows only those it was given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_that_cannot_write_its_cookies_should_still_be_signed_in() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let profile = tmp.path().join("browser/profile/Default");
+    let databases = [profile.join("Cookies"), profile.join("Network/Cookies")];
+    for database in &databases {
+        std::fs::create_dir_all(database.join("in-the-way")).unwrap();
+    }
+    let manager = manager(&tmp);
+    let a = open_in(&manager, A, &url).await;
+    let set = "document.cookie = 'before=1; max-age=86400; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Agent), Some(&a.tab_id), set).await);
+    let started = manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
+        .await;
+    assert!(
+        matches!(started, Response::BrowserTab { .. }),
+        "{started:?}"
+    );
+    let set = "document.cookie = 'in_window=1; max-age=86400; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Viewer), Some(&a.tab_id), set).await);
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert!(matches!(done, Response::Ok), "{done:?}");
+    let kept = eval(
+        &manager,
+        (A, Caller::Agent),
+        Some(&a.tab_id),
+        "document.cookie",
+    );
+    let kept = value(kept.await).to_string();
+    assert!(
         kept.contains("before=1") && kept.contains("in_window=1"),
+        "{kept}"
+    );
+    manager.shutdown().await;
+    assert!(
+        databases.iter().all(|d| d.join("in-the-way").is_dir()),
+        "Chromium could write its cookies after all"
+    );
+}
+
+// An agent asked to close the only tab meanwhile, so none comes back. A browser still starts,
+// to take the cookies, and is gone again when Done answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_done_with_no_tab_left_should_keep_the_cookies_and_leave_no_browser() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    #[cfg(unix)]
+    let starts = tmp.path().join("starts");
+    #[cfg(unix)]
+    let manager = manager.with_executable(wrapper(
+        tmp.path(),
+        &format!(
+            "echo start >> '{}'\nexec '{}' \"$@\"",
+            starts.display(),
+            installed_browser().display()
+        ),
+    ));
+    let a = open_in(&manager, A, &url).await;
+    manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
+        .await;
+    let set = "document.cookie = 'pu_kept=1; max-age=86400; path=/'; \
+               document.cookie = 'pu_sid=1; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Viewer), Some(&a.tab_id), set).await);
+    let refused = manager.handle(A, close(&a), Caller::Agent).await;
+    assert_eq!(code(&refused), "BROWSER_SIGNING_IN");
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert!(matches!(done, Response::Ok), "{done:?}");
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_to_string(&starts).unwrap().lines().count(),
+        3,
+        "the headless browser, the window, and the one that took the cookies"
+    );
+    assert!(tabs(&manager, A).await.is_empty());
+    // Its session cookies are saved as it closes: written only once it has been asked.
+    let file = tmp
+        .path()
+        .join("browser/profile")
+        .join(pu_engine::browser::session_cookies::FILE);
+    let saved = std::fs::read_to_string(file).expect("saved by the browser that took them");
+    assert!(
+        saved.contains("pu_sid") && !saved.contains("pu_kept"),
+        "{saved}"
+    );
+    let b = open_in(&manager, A, &url).await;
+    let kept = eval(
+        &manager,
+        (A, Caller::Agent),
+        Some(&b.tab_id),
+        "document.cookie",
+    );
+    let kept = value(kept.await).to_string();
+    assert!(
+        kept.contains("pu_kept=1") && kept.contains("pu_sid=1"),
         "{kept}"
     );
     manager.shutdown().await;
