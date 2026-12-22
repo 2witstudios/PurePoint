@@ -3001,10 +3001,12 @@ mod tests {
                 }
             }
         });
-        let running = platform::spawn(Path::new("/bin/sleep"), &["60".into()], None, false);
+        let running = platform::spawn(Path::new("/bin/sleep"), &["60".into()], None, false)
+            .await
+            .unwrap();
         let mut browser = sign_in_window(shared, Cdp::start(input, out), profile.into());
         let instance = Arc::get_mut(&mut browser).unwrap();
-        instance.child = std::sync::Mutex::new(Some(running.await.unwrap().child));
+        instance.child = std::sync::Mutex::new(Some(running.child));
         instance.graceful_exit = Duration::from_millis(50);
         instance.sign_in = sign_in.map(str::to_string);
         browser
