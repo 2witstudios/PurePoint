@@ -25,6 +25,7 @@ nonisolated enum MeshDeviceText {
         case .identity: "\(row.name) answered with the wrong identity"
         case .version: "\(row.name) runs an older PurePoint"
         case .expired: "Certificate expired"
+        case .notListed: "\(row.name) doesn't know this machine yet"
         case .error: "Error"
         case .current: "This machine"
         }
@@ -35,6 +36,8 @@ nonisolated enum MeshDeviceText {
     /// never as offline (#561 gate ruling).
     static func problem(_ row: MeshDeviceCatalog.ComputerRow) -> String? {
         guard let error = row.error else { return nil }
+        // Not a failure: the policy that added this machine is on its way (V9).
+        if row.state == .notListed { return "It will once it gets the mesh policy that added this machine." }
         guard let shown = MeshErrors.present(code: error.code, computerName: row.name, detail: nil) else {
             return "\(error.message) (\(error.code))"
         }

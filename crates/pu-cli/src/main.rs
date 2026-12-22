@@ -1714,6 +1714,29 @@ fn local_only_command(command: &Commands) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    /// Run `parse` on the stack build.rs gives `pu`: a debug parse of the
+    /// whole command tree needs about the 2 MiB a test thread has, and more
+    /// on Windows.
+    fn on_pus_stack<T: Send + 'static>(parse: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(parse)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    impl Cli {
+        /// Every parse here, in place of clap's own.
+        fn try_parse_from<T>(args: impl IntoIterator<Item = T>) -> Result<Self, clap::Error>
+        where
+            T: Into<std::ffi::OsString> + Clone,
+        {
+            let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+            on_pus_stack(move || <Self as clap::Parser>::try_parse_from(args))
+        }
+    }
+
     #[test]
     fn given_an_addressable_command_should_expose_its_target_slot() {
         let slot = |args: &[&str]| {
@@ -1759,20 +1782,20 @@ mod tests {
 
     #[test]
     fn given_an_address_only_in_free_text_should_not_refuse_the_command() {
-        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let elsewhere = |list: &[&str]| {
+            let args: Vec<String> = list.iter().map(|s| s.to_string()).collect();
+            on_pus_stack(move || addressed_elsewhere(args))
+        };
         assert_eq!(
-            addressed_elsewhere(args(&["pu", "spawn", "--name", "fix:ag-12", "hi"])),
+            elsewhere(&["pu", "spawn", "--name", "fix:ag-12", "hi"]),
             None
         );
+        assert_eq!(elsewhere(&["pu", "spawn", "look at mini:ag-1"]), None);
         assert_eq!(
-            addressed_elsewhere(args(&["pu", "spawn", "look at mini:ag-1"])),
-            None
-        );
-        assert_eq!(
-            addressed_elsewhere(args(&["pu", "stop", "mini:ag-1"])).as_deref(),
+            elsewhere(&["pu", "stop", "mini:ag-1"]).as_deref(),
             Some("stop")
         );
-        assert_eq!(addressed_elsewhere(args(&["pu", "stop", "ag-1"])), None);
+        assert_eq!(elsewhere(&["pu", "stop", "ag-1"]), None);
     }
 
     /// C42: a preset stands in for `--ops`; one of them is needed.

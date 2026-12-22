@@ -59,10 +59,23 @@ fn given_the_router_and_member_codes_should_name_each_state() {
         ("PEER_VERSION", State::Version),
         ("PARSE_ERROR", State::Version),
         ("CERT_EXPIRED", State::Expired),
+        ("NOT_IN_ROSTER", State::NotListed),
         ("AGENT_NOT_FOUND", State::Error),
     ] {
         assert_eq!(State::of_code(code), state, "{code}");
     }
+}
+
+#[test]
+fn given_a_machine_that_does_not_know_this_one_yet_should_say_so_without_a_code() {
+    let row = Row::new(&computer("m-b", "bravo"), false).fail("NOT_IN_ROSTER", "refused");
+    let shown = table("home", &[row]);
+    assert!(shown.contains("not_listed"), "{shown}");
+    assert!(
+        shown.contains("bravo doesn't know this machine yet."),
+        "{shown}"
+    );
+    assert!(!shown.contains("NOT_IN_ROSTER"), "{shown}");
 }
 
 #[tokio::test(start_paused = true)]

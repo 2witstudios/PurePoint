@@ -3260,7 +3260,7 @@ fn given_a_join_with_a_code_should_have_v8s_wire() {
         "message": "an admin refused this machine", "expires_at": 7});
     assert_eq!(
         serde_json::to_value(MeshFrame::Joining {
-            joining: Some(joining.clone())
+            joining: Some(Box::new(joining.clone()))
         })
         .unwrap(),
         serde_json::json!({"type": "joining", "joining": wire})

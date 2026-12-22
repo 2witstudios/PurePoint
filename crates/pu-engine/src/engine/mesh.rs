@@ -428,7 +428,7 @@ impl Engine {
         let joining = self
             .mesh_store_if_any()
             .and_then(|store| store.joining().ok().flatten())
-            .map(|joining| joining.report());
+            .map(|joining| Box::new(joining.report()));
         self.mesh_monitor.set_joining(joining);
     }
 

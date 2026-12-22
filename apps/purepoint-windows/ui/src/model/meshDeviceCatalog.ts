@@ -18,6 +18,7 @@ export type MeshComputerState =
   | 'identity'
   | 'version'
   | 'expired'
+  | 'not_listed'
   | 'error';
 
 const STATES: ReadonlySet<string> = new Set<MeshComputerState>([
@@ -29,6 +30,7 @@ const STATES: ReadonlySet<string> = new Set<MeshComputerState>([
   'identity',
   'version',
   'expired',
+  'not_listed',
   'error',
 ]);
 
@@ -44,7 +46,7 @@ export interface MeshTriedRoute {
   readonly route: 'direct' | 'hub' | null;
 }
 
-/** States whose row turns offline; not_granted stays online (C43). */
+/** States whose row turns offline; not_granted (C43) and not_listed (V9) stay online. */
 const OFFLINE: ReadonlySet<string> = new Set([
   'unreachable',
   'timeout',

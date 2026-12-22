@@ -1359,7 +1359,7 @@ pub enum MeshFrame {
         /// The hub-side project settings this computer serves (MESH-PROJ.6).
         project_settings: ProjectSettings,
         /// This machine's own join, waiting or ended (V8).
-        joining: Option<MeshJoining>,
+        joining: Option<Box<MeshJoining>>,
     },
     Event(Box<MeshMemberState>),
     Pending {
@@ -1374,7 +1374,7 @@ pub enum MeshFrame {
     },
     /// This machine's own join changed (V8): waiting, ended, or none.
     Joining {
-        joining: Option<MeshJoining>,
+        joining: Option<Box<MeshJoining>>,
     },
 }
 
@@ -1478,7 +1478,8 @@ pub struct MeshDeviceSession {
 pub struct MeshMemberState {
     pub member_id: String,
     /// A C31 state: `ok`, `unreachable`, `timeout`, `not_granted`,
-    /// `revoked`, `identity`, `version`, `expired` or `error`.
+    /// `revoked`, `identity`, `version`, `expired`, `not_listed` (it doesn't
+    /// know this computer yet) or `error`.
     #[serde(default)]
     pub state: Option<String>,
     /// `direct` or `hub`.

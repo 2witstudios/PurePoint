@@ -500,8 +500,19 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
         );
     }
     for row in rows {
-        if let Some((code, message)) = &row.error {
-            let _ = writeln!(out, "{}: {code}: {message}", row.name);
+        match &row.error {
+            // Not a failure: the policy that added this machine is on its way.
+            Some(_) if row.state == State::NotListed => {
+                let _ = writeln!(
+                    out,
+                    "{} doesn't know this machine yet. It will once it gets the mesh policy that added this machine.",
+                    row.name
+                );
+            }
+            Some((code, message)) => {
+                let _ = writeln!(out, "{}: {code}: {message}", row.name);
+            }
+            None => {}
         }
     }
     for row in rows.iter().filter(|row| !agents_of(row).is_empty()) {

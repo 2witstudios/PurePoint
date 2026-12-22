@@ -71,7 +71,7 @@ struct Inner {
     /// (MESH-NAME) is a reset, so clients read the roster again.
     names: Option<Vec<(String, String)>>,
     /// This computer's own join, as last told (V8).
-    joining: Option<MeshJoining>,
+    joining: Option<Box<MeshJoining>>,
     subscribers: usize,
     /// When the last subscriber left.
     idle_since: Option<Instant>,
@@ -92,7 +92,7 @@ pub enum Change {
     /// The whole project settings document, changed (MESH-PROJ.6).
     ProjectSettings(Box<ProjectSettings>),
     /// This computer's own join, changed (V8).
-    Joining(Option<MeshJoining>),
+    Joining(Option<Box<MeshJoining>>),
 }
 
 /// The mesh monitor an engine keeps.
@@ -129,7 +129,7 @@ pub struct Subscription {
     /// The project settings when it opened (MESH-PROJ.6).
     pub project_settings: ProjectSettings,
     /// This computer's own join when it opened (V8).
-    pub joining: Option<MeshJoining>,
+    pub joining: Option<Box<MeshJoining>>,
     pub events: broadcast::Receiver<Change>,
     monitor: Arc<Monitor>,
 }
@@ -307,7 +307,7 @@ impl Monitor {
 
     /// This computer's own join now: subscribers hear it when it differs
     /// from the last one told (V8).
-    pub fn set_joining(&self, joining: Option<MeshJoining>) {
+    pub fn set_joining(&self, joining: Option<Box<MeshJoining>>) {
         let mut inner = self.lock();
         if inner.joining == joining {
             return;

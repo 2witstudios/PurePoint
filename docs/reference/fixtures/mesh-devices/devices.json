@@ -792,7 +792,7 @@
       }
     },
     {
-      "name": "every offline state, and not_granted stays online",
+      "name": "every offline state; not_granted and not_listed stay online",
       "thisMember": "m-this",
       "thisName": "",
       "roster": [
@@ -819,6 +819,12 @@
           "id": "m-not_granted",
           "kind": "computer",
           "name": "not_granted",
+          "admin": false
+        },
+        {
+          "id": "m-not_listed",
+          "kind": "computer",
+          "name": "not_listed",
           "admin": false
         },
         {
@@ -864,6 +870,15 @@
               "member_id": "m-not_granted",
               "state": "not_granted",
               "since": 3
+            },
+            {
+              "member_id": "m-not_listed",
+              "state": "not_listed",
+              "since": 3,
+              "error": {
+                "code": "NOT_IN_ROSTER",
+                "message": "not_listed doesn't know this machine yet."
+              }
             },
             {
               "member_id": "m-revoked",
@@ -970,6 +985,30 @@
             "sshHost": null
           },
           {
+            "id": "m-not_listed",
+            "memberId": "m-not_listed",
+            "name": "not_listed",
+            "source": "mesh",
+            "admin": false,
+            "certNotAfter": null,
+            "state": "not_listed",
+            "checking": false,
+            "route": null,
+            "address": null,
+            "rttMs": null,
+            "since": 3,
+            "lastSeen": null,
+            "daemonVersion": null,
+            "policyVersion": null,
+            "tried": [],
+            "error": {
+              "code": "NOT_IN_ROSTER",
+              "message": "not_listed doesn't know this machine yet."
+            },
+            "offline": false,
+            "sshHost": null
+          },
+          {
             "id": "m-revoked",
             "memberId": "m-revoked",
             "name": "revoked",
@@ -1060,6 +1099,13 @@
             "id": "m-not_granted",
             "state": "Not allowed on not_granted",
             "problem": null,
+            "details": [],
+            "tried": null
+          },
+          {
+            "id": "m-not_listed",
+            "state": "not_listed doesn't know this machine yet",
+            "problem": "It will once it gets the mesh policy that added this machine.",
             "details": [],
             "tried": null
           },

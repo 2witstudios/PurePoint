@@ -339,7 +339,7 @@ To add back a machine you removed with `pu mesh revoke`, use a new code. A remov
 
 **Add a phone or tablet.** `pu mesh invite --phone` shows a QR code to scan in the app within 5 minutes. Approve it the same way; without `--preset` it gets `manage`.
 
-`pu status --mesh` shows a session's route as `direct` or `hub`.
+`pu status --mesh` shows a session's route as `direct` or `hub`. Just after a join, a machine that has not got the new mesh policy yet shows `not_listed`: it doesn't know the new machine yet, and will once the policy reaches it.
 
 A change you sign on an admin (a grant, a new name, a revocation) spreads to the other machines by itself, with or without a hub. Each machine passes it on to every other it can reach, so the admin doesn't need to reach them all. One that is offline catches up when it reconnects.
 

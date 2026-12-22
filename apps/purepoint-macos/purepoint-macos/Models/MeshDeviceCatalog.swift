@@ -10,15 +10,17 @@ nonisolated enum MeshDeviceCatalog {
     enum State: String, Sendable {
         case ok, unreachable, timeout, revoked, identity, version, expired, error
         case notGranted = "not_granted"
+        /// It has no policy that lists this machine yet, as just after a join (V9).
+        case notListed = "not_listed"
         /// This computer.
         case current = "self"
 
-        /// Not granted stays online (C43). `error` is shown as an error with its code's table row and
+        /// Not granted (C43) and not listed (V9) stay online. `error` is shown as an error with its code's table row and
         /// message, never as offline (#561 gate ruling).
         var isOffline: Bool {
             switch self {
             case .unreachable, .timeout, .revoked, .identity, .version, .expired: true
-            case .ok, .notGranted, .current, .error: false
+            case .ok, .notGranted, .notListed, .current, .error: false
             }
         }
     }
