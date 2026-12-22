@@ -252,6 +252,74 @@ async fn given_a_conflict_should_show_on_both_and_end_with_the_next_signature() 
     assert!(shown(&a).await.is_none() && shown(&b).await.is_none());
 }
 
+/// An admin's daemon re-signs grants as it starts, before it has heard
+/// that another admin revoked a machine at the same version. Its first
+/// session shows the fork; the next signature, on either side, keeps the
+/// revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_grants_signed_at_start_over_a_missed_revocation_should_keep_the_revocation() {
+    for signs_next in ["the one that re-signed", "the one that revoked"] {
+        let a = MeshComputer::create();
+        let b = MeshComputer::join(&a, "b");
+        let x = MeshComputer::join(&a, "x");
+        b.learn(&a).await;
+        b.store
+            .recover(a.paper.as_deref().unwrap(), unix_now())
+            .unwrap();
+        b.engine.invalidate_mesh_edge();
+        a.learn(&b).await;
+        b.engine
+            .handle_request(Request::MeshRevoke {
+                member: x.member_id.clone(),
+                reason: Some("lost".into()),
+                recovery_key: None,
+            })
+            .await;
+        let signed = a.engine.mesh_policy().unwrap();
+        let mut regranted = signed.next(unix_now());
+        regranted.grants[0].ops.push("get_template".into());
+        let regranted = a.store.sign(&regranted).unwrap();
+        a.engine.apply_mesh_policy(&regranted).await.unwrap();
+        assert!(standing(&a).forks_from(&standing(&b)));
+        let revoked = |computer: &MeshComputer| {
+            let policy = computer.engine.mesh_policy().unwrap();
+            policy.is_revoked(&x.member_id, "-")
+        };
+        assert!(revoked(&b) && !revoked(&a));
+
+        let (_listener, address) = listen(&b).await;
+        a.store
+            .add_peer(&b.member_id, &address.to_string())
+            .unwrap();
+        tokio::spawn(run(Arc::downgrade(&a.engine)));
+        until("A refuses the revoked machine", || revoked(&a)).await;
+        until("both note the conflict", || {
+            [&a, &b]
+                .iter()
+                .all(|computer| computer.store.conflict().unwrap().is_some())
+        })
+        .await;
+
+        let next = if signs_next == "the one that revoked" {
+            rename(&b, &b, "studio").await
+        } else {
+            rename(&a, &b, "studio").await
+        };
+        // In what is signed, not only carried beside it.
+        let listed = next.policy["revoked"].as_array().unwrap();
+        assert!(
+            listed.iter().any(|entry| entry["id"] == x.member_id),
+            "{signs_next}: {listed:?}"
+        );
+        until("both hold it", || standing(&a) == standing(&b)).await;
+        for computer in [&a, &b] {
+            assert!(computer.store.conflict().unwrap().is_none(), "{signs_next}");
+            let policy = computer.engine.mesh_policy().unwrap();
+            assert!(revoked(computer) && policy.member(&x.member_id).is_none());
+        }
+    }
+}
+
 async fn listen(computer: &MeshComputer) -> (Listener, SocketAddr) {
     let listener = Listener::start(
         computer.engine.clone(),
