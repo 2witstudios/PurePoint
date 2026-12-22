@@ -2,8 +2,9 @@
 //! once, when the daemon that owns it starts (a later start finds nothing to
 //! delete): the registry with its lock and interrupted writes, and
 //! `machines/`, the forwards' folder. Mesh machines' sockets are in
-//! `mesh/machines/` and stay. Nothing outside `~/.pu` was PurePoint's:
-//! `~/.ssh` is never touched.
+//! `mesh/machines/` and stay. The iPads and iPhones that registered for
+//! pushes over SSH are dropped from `push/devices.json`. Nothing outside
+//! `~/.pu` was PurePoint's: `~/.ssh` is never touched.
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -11,8 +12,14 @@ use super::Engine;
 use super::point_guard_removal::remove;
 
 impl Engine {
-    /// `pu_dir` is `~/.pu`: call this only from the daemon that owns it.
+    /// `pu_dir` is `~/.pu`: call this only from the daemon that owns it, and
+    /// before the push dispatcher starts. The push devices are dropped when
+    /// this returns.
     pub fn start_ssh_removal(&self, pu_dir: PathBuf) {
+        let dropped = self.push.drop_unowned();
+        if dropped > 0 {
+            tracing::info!(dropped, "dropped push devices registered over SSH");
+        }
         tokio::task::spawn_blocking(move || remove_ssh_files(&pu_dir));
     }
 }
@@ -79,6 +86,34 @@ mod tests {
             );
             assert_eq!(names(&mesh), ["daemon.sock"]);
         }
+    }
+
+    #[test]
+    fn given_push_devices_registered_over_ssh_should_drop_only_those_once() {
+        use crate::push::{PushService, registry::tests::registration};
+        let tmp = tempfile::tempdir().unwrap();
+        let service = || PushService::new(Some(tmp.path().join("push")));
+        let ids = |push: &PushService| -> Vec<String> {
+            let devices = push.devices().into_iter();
+            devices.map(|device| device.device_id).collect()
+        };
+        let before = service();
+        for (id, member) in [
+            ("ssh-ipad-1", None),
+            ("device-d-phone", Some("d-phone")),
+            ("ssh-phone-1", None),
+        ] {
+            before.register_as(registration(id), 1, member).unwrap();
+        }
+
+        // The next daemon start, with what is saved.
+        let started = service();
+        assert_eq!(started.drop_unowned(), 2);
+        assert_eq!(ids(&started), ["device-d-phone"]);
+        let again = service();
+        assert_eq!(ids(&again), ["device-d-phone"]);
+        assert_eq!(again.drop_unowned(), 0);
+        assert_eq!(ids(&again), ["device-d-phone"]);
     }
 
     #[test]

@@ -248,7 +248,6 @@ async fn daemon_run() {
 
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
-    server.engine().start_push_dispatcher();
 
     // Refresh managed Git hooks and evaluate idle triggers
     server
@@ -264,6 +263,9 @@ async fn daemon_run() {
         server.engine().start_point_guard_removal(dir.clone());
         server.engine().start_ssh_removal(dir);
     }
+    // After the SSH removal: its first look pushes the questions still open,
+    // and a device registered over SSH must not get them.
+    server.engine().start_push_dispatcher();
     // The first spawn should not wait on the login shell or agent probes.
     server.engine().start_probe_warmup();
 

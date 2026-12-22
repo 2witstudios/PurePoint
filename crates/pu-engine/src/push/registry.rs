@@ -222,6 +222,19 @@ impl Registry {
         self.save().map(|()| dropped)
     }
 
+    /// Drop every registration no mesh member made. Only the iPad and iPhone
+    /// apps register, so these came over SSH, and their apps can no longer
+    /// reach this daemon to unregister. How many went.
+    pub fn drop_unowned(&mut self) -> Result<usize, String> {
+        let before = self.devices.len();
+        self.devices.retain(|d| d.mesh_member.is_some());
+        let dropped = before - self.devices.len();
+        if dropped == 0 {
+            return Ok(0);
+        }
+        self.save().map(|()| dropped)
+    }
+
     /// Drop `tried` if it is still the registration held (not replaced or
     /// removed since it was read). Whether it was. One that can't be saved
     /// is still gone from memory, and tried again after a restart.
