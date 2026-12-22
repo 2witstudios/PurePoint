@@ -1023,6 +1023,62 @@ async fn given_an_upstream_read_that_hangs_the_identity_should_be_read_without_u
     .await;
 }
 
+/// The upstream count runs out of time, at registration and then after a
+/// change, and what held it up clears with nothing in `.git` changing:
+/// ahead and behind come back by themselves.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_upstream_read_that_ran_out_of_time_should_read_it_again_unprompted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let (app, _) = tracked_clone(tmp.path());
+    commit(&app, "local 1");
+    let first = git(&app, &["rev-parse", "HEAD"]);
+    commit(&app, "local 2");
+    let second = git(&app, &["rev-parse", "HEAD"]);
+    let branch = app.join(".git/refs/heads/main");
+    std::fs::write(&branch, format!("{first}\n")).unwrap();
+    // `rev-list` blocks opening this FIFO, and so would `git commit`: the
+    // change below is written by hand. The FIFO's folder isn't watched.
+    let alternates = app.join(".git/objects/info/alternates");
+    let block = || {
+        let made = std::process::Command::new("mkfifo")
+            .arg(&alternates)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    };
+
+    block();
+    let root = register(&engine, &app).await;
+    let late = kept_identity(&engine, &root).await;
+    assert_eq!(late.head.as_ref(), Some(&first));
+    assert_eq!(late.upstream, None, "the slow upstream is dropped");
+    std::fs::remove_file(&alternates).unwrap();
+    until_cached(&engine, &root, |i| {
+        upstream(i) == Some(("origin/main".into(), 1, 0))
+    })
+    .await;
+
+    block();
+    std::fs::write(&branch, format!("{second}\n")).unwrap();
+    until_cached(&engine, &root, |i| {
+        i.head.as_ref() == Some(&second) && i.upstream.is_none()
+    })
+    .await;
+    std::fs::remove_file(&alternates).unwrap();
+    until_cached(&engine, &root, |i| {
+        upstream(i) == Some(("origin/main".into(), 2, 0))
+    })
+    .await;
+}
+
+#[test]
+fn given_more_attempts_should_wait_longer_up_to_a_limit() {
+    let waits = [0, 1, 2, 8, 9, 40, u32::MAX].map(|attempt| retry_wait(attempt).as_secs());
+    assert_eq!(waits, [1, 2, 4, 256, 300, 300, 300]);
+}
+
 // Multi-threaded: the test thread blocks in `git commit` (slow on Windows),
 // and the recorder must stamp each push as it arrives meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
