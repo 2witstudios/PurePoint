@@ -35,7 +35,7 @@ import SwiftUI
         | Desktop | Native Markdown | Codex | Worktree | Available | Final column visible |
 
         ```swift
-        let conversation = PointGuard()
+        let conversation = Conversation()
         conversation.send("Hello, Markdown")
         ```
 
@@ -72,7 +72,7 @@ import SwiftUI
     @MainActor private static func capture(_ host: NSView, name: String) {
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { fatalError("No bitmap") }
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/pointguard-\(name).png"))
+        try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/chat-markdown-\(name).png"))
     }
 
     @MainActor private static func checkTables(_ host: NSView, name: String) -> Bool {

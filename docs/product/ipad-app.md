@@ -1,6 +1,6 @@
 # iPad App
 
-**Maturity: SPECIFIED** | ID Prefix: IPAD | Dependencies: `product/desktop-app.md`, `product/machines.md`, `product/point-guard-setup.md`, `architecture/desktop-app-integration.md`, `architecture/ipc-api.md`, `research/ipad-ssh-transport.md`
+**Maturity: SPECIFIED** | ID Prefix: IPAD | Dependencies: `product/desktop-app.md`, `product/machines.md`, `architecture/desktop-app-integration.md`, `architecture/ipc-api.md`, `research/ipad-ssh-transport.md`
 
 ## Purpose
 
@@ -9,12 +9,11 @@ The iPad app is the macOS app minus the local machine. It is the desktop app as 
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and the menu bar;
-- Agents hub, Triggers and Settings;
-- Point Guard.
+- Settings, with the Agents hub and Triggers.
 
-Every project lives on an SSH-reachable machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). Point Guard chat pairs with a Mac's Point Guard bridge, the same way the iPhone app does. When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
+Every project lives on an SSH-reachable machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
 
-This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app stays a Point Guard chat client with a drawer-based agent viewer.
+This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app is a drawer-based agent viewer.
 
 ## Conceptual Model
 
@@ -27,7 +26,6 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
     └─ exec channel per daemon connection: `pu daemon proxy` ⇄ remote ~/.pu/daemon.sock
   DaemonTransport     SSHExecTransport (iPad) | UnixSocketTransport (Mac)
   Projects            always machine-backed: (machineId, projectRoot), DaemonProjectHost
-  Point Guard         paired client of a Mac bridge: pinned WSS + device credential
 ```
 
 - **Machine** has the same meaning as in `machines.md`: a user-chosen name plus an SSH destination. On iPad the destination is always `user@host[:port]`, because iOS has no `~/.ssh/config`, ssh agent or system `ssh`.
@@ -48,7 +46,7 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
 Mac-side facts this spec builds on:
 
 - Remote machines (APP-016, `machines.md`) already have full project parity through `DaemonProjectHost`, for files and git over daemon RPC (protocol ≥ 9).
-- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach a machine's Point Guard over its `pu-device/1` session (`apps/shared/AgentControl/MeshAgentControl.swift`), under the device's mesh grants (PGSET-004, PGSET-012).
+- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach a machine's agents over its `pu-device/1` session (`apps/shared/AgentControl/MeshAgentControl.swift`), under the device's mesh grants.
 
 Alternatives considered:
 
@@ -77,15 +75,11 @@ Alternatives considered:
 
 ! [IPAD-010] Container registry, not synced — the iPad keeps its own registry with the `machines.json` schema in its app container, without flock or `~/.ssh/config` (DEC-8). The schema stays one format across platforms, and it is not synced, because a Mac entry's ssh alias and key would not work from the iPad.
 
-! [IPAD-011] Point Guard is a mesh client. On iPad, `PiChatModel` is the `DeviceSessionClient` of the iPad's `DeviceMesh`: it uses Point Guard on the machine open in Devices, over that machine's `pu-device/1` session, under this device's grants. It has no pairing, credential or LAN TLS of its own. The iPad never hosts Point Guard. Rationale: C47 (2026-12-15) deleted LANP pairing on phones and tablets; the mesh is the one way a device reaches a machine. The earlier QR pairing (2026-10-20) is gone.
-
 ! [IPAD-012] Machine-scoped daemon views. Agents Hub, Triggers and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine in its header, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this machine".
-
-! [IPAD-013] Point Guard has no local workspace. On the Mac, the Point Guard item opens a folder-root workspace whose terminals, agents and files run on the local daemon (APP-004). On iPad the Point Guard item opens the chat alone. Agent, terminal and file tabs are not offered in that workspace, because it has no machine. The chat surface itself (transcript, composer, sessions, run controls) is the same shared view. Rationale: there is no machine to own those processes. Spawning on a paired Mac would need a registered machine, and the owner can open that machine's projects directly.
 
 ! [IPAD-014] Local notifications while running, pushes otherwise — agent-signal notifications and the app badge are posted with `UNUserNotificationCenter` while the app is running or suspended (DEC-10). Machines whose daemons push to this iPad ([push notifications](push-notifications.md)) reach it while the app is closed or the device is locked, and the iPad skips local alerts for those machines so nothing arrives twice (REQ-PUSH-015).
 
-! [IPAD-015] Legacy chat guarded — `SessionListState`, `StreamAccumulator` and `ConversationSidebarView` are unused in the Mac app and are guarded `#if os(macOS)`, not ported (DEC-9). `ChatState`, `ChatAreaView`, `ChatInputView` and the views only they reached were deleted in CHAT-3.1; the iPad shows chat agents in the shared `apps/shared/AgentChat` views.
+! [IPAD-015] Legacy chat guarded — `SessionListState` and `StreamAccumulator` are unused in the Mac app and are guarded `#if os(macOS)`, not ported (DEC-9). `ChatState`, `ChatAreaView`, `ChatInputView` and the views only they reached were deleted in CHAT-3.1, and `ConversationSidebarView` with Point Guard; the iPad shows chat agents in the shared `apps/shared/AgentChat` views.
 
 ! [IPAD-016] iPadOS 26 minimum, multiple scenes — matches the macOS 26.1 baseline for the menu bar, windowing and SwiftUI parity (DEC-7); each window gets its own shell like the Mac `WindowGroup`.
 
@@ -105,7 +99,7 @@ Alternatives considered:
 - REQ-IPAD-007: Given multiple iPad windows, should give each window its own shell, as each Mac window has.
 - REQ-IPAD-008: Given a Mac action that opens something locally (Reveal in Finder, Open Local Copy, open in default app), should present a share sheet or Quick Look of the fetched local copy. "Reveal in Finder" itself is not offered.
 - REQ-IPAD-009: Given Open Project, should pick a machine and browse its folders through daemon `fs_list` in folder-browsing mode (`directories_only`, `machines.md`), then open the chosen folder as a project root on that machine with the daemon's `reopen_project` request. The picker follows the Mac open panel: back/forward, a folder pop-up and path bar, a show-hidden toggle, Cancel/Open, and the panel's keys. It offers no New Folder, because the daemon creates no directories on request. `/`, the home folder and its ancestors cannot be opened, matching the daemon's rule.
-- REQ-IPAD-042: Given Remove Project, should unregister the project on its machine for every connected device. The checkout, Git data, worktrees, layouts and `.pu/` are kept for explicit Open Project. Refresh and reconnect follow the machine's registry and keep unrelated projects when metadata is partial. The local Hide action and paired Point Guard chat are independent.
+- REQ-IPAD-042: Given Remove Project, should unregister the project on its machine for every connected device. The checkout, Git data, worktrees, layouts and `.pu/` are kept for explicit Open Project. Refresh and reconnect follow the machine's registry and keep unrelated projects when metadata is partial. The local Hide action is independent.
 - REQ-IPAD-010: Given Agents Hub, Triggers or agent settings, should act on the daemon of the machine that owns the current selection and name that machine (IPAD-012).
 - REQ-IPAD-011: Given the app moving to the background, should pause polling and save the workspace layouts and selection a Mac quit saves, since iOS may end a suspended app without notice. Given it returning to the foreground, should refresh state and resume streams. Stream reconnect loops wait for the foreground rather than spend their retries while suspended.
 
@@ -138,16 +132,6 @@ Alternatives considered:
 - REQ-IPAD-030: Given Add Machine's first connect, should run the host-key confirmation, then a health probe. It should save the machine only after the probe succeeds, then list the machine's projects in the sidebar.
 - REQ-IPAD-031: Given a registered machine, should show the Mac machine-row states (Connecting, project count, Daemon stopped, Incompatible, Offline, Disconnected), plus Host key changed while a pin mismatch is refusing.
 
-### Point Guard over the mesh
-
-- REQ-IPAD-032: Given a machine opened in Devices, should reach its Point Guard over that machine's `pu-device/1` session, with no pairing of its own.
-- REQ-IPAD-033: Given a session whose device_hello features lack `point_guard`, should send it no Point Guard request and say the machine's PurePoint needs updating.
-- REQ-IPAD-034: Given a session that serves Point Guard, should read this device's chat grant (`permissions`) before syncing, and lock the chat when the grant is Off.
-- REQ-IPAD-035: Given another machine opened, should keep drafts and message recovery per machine (`mesh:<mesh>/<computer>`).
-- REQ-IPAD-036: Given the session ending, should stop sending and keep the last transcript until a session opens again.
-- REQ-IPAD-037: Given the Point Guard composer, should attach photos through `PhotosPicker` and files through `fileImporter`, with the Mac's attachment limits.
-- REQ-IPAD-038: Given Point Guard setup on iPad, should offer no hosting, Tailnet setup or phone management.
-
 ### Notifications
 
 - REQ-IPAD-039: Given an agent signal while the app is running or suspended, should post the same local notification as the Mac through `UNUserNotificationCenter`. It should set the app badge to the unread count in place of the dock tile.
@@ -158,7 +142,7 @@ Alternatives considered:
 
 ## Sum Sheet
 
-iPad = Mac − local machine. Projects ⇒ machine-backed. Daemon connection = exec channel running `pu daemon proxy`. Channels share one SSH connection per machine, with overflow connections on refusal. No daemon ⇒ explicit Start. Identity = device-only Keychain Ed25519. Host key = TOFU pin, and a mismatch ⇒ refuse until reset. Registry = container `machines.json`, unsynced. Point Guard = paired client over pinned WSS, never a host. Notifications are local only.
+iPad = Mac − local machine. Projects ⇒ machine-backed. Daemon connection = exec channel running `pu daemon proxy`. Channels share one SSH connection per machine, with overflow connections on refusal. No daemon ⇒ explicit Start. Identity = device-only Keychain Ed25519. Host key = TOFU pin, and a mismatch ⇒ refuse until reset. Registry = container `machines.json`, unsynced. Notifications are local only.
 
 ## Interfaces
 
@@ -230,8 +214,7 @@ Debug builds (`#if DEBUG`) take launch arguments that let scripts connect a simu
 | `-PUDebugTrustHostKey YES` | Confirms a first-use host key as if the user tapped Trust and Connect, both in Add Machine and for registered machines that ask. A changed host key is still refused (IPAD-009). |
 | `-PUDebugSelectAgent <agent id>` | Selects the workspace holding that agent once a machine's layout lists it, as if the user clicked its sidebar row, so its terminal opens. Gives up after a minute. |
 | `-PUDebugTerminalInput "<keys>"` | Types the keys into the first terminal that shows output, through the same input path as the keyboard, 1.5 s after that output. Text is typed as is; `<Enter>`, `<Esc>`, `<Tab>`, `<BS>`, `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<C-x>` (Ctrl) and `<M-x>` (Alt) are keys. |
-| `-PUDebugPointGuardSetup YES` | Opens Point Guard setup from the pane controls, as if the user chose Setup. |
-| `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `dashboard`, `agents` (the sidebar nav rows); `settings` or `settings/<section>` with `general`, `pointGuard`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it) and `worktree/<project>/<branch>` (worktree detail and review), each for the first machine project with that name; `add-machine` (the empty Add Machine sheet, as the footer button shows it); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
+| `-PUDebugOpen <route>` | Opens a screen through the navigation the UI uses, once what it names has loaded (gives up after a minute). Routes: `settings` or `settings/<section>` with `general`, `agents`, `hotkeys` or `display`; `project/<name>` (project detail; Root checkout opens from it) and `worktree/<project>/<branch>` (worktree detail and review), each for the first machine project with that name; `add-machine` (the empty Add Machine sheet, as the footer button shows it); `open-project` (the Open Project folder picker). No route selects a workspace, because that attaches its terminals; use `-PUDebugSelectAgent` with an agent you spawned. |
 
 `apps/purepoint-macos/scripts/ipad-test-sshd.sh start <worktree> [--port N] [--sim <udid>]` runs a throwaway sshd for these:
 - It is the system's `/usr/sbin/sshd` binary, run unprivileged on 127.0.0.1 only, with its own host key, `authorized_keys` and config in a temp dir. It never touches `~/.ssh` or the system sshd.
@@ -253,9 +236,8 @@ These Mac features are excluded on iPad:
 
 - **Local machine.** No local daemon (`DaemonLifecycle`, `--managed` auto-start, quit-time shutdown), and no local projects or `LocalProjectHost`. Also excluded: the `ManifestWatcher`, `WorktreeWatcher` and `FileTreeWatcher` local watchers, and `shutdownWithSuspend`.
 - **Installers and updates.** No CLI install (`CLIInstaller`) and no Sparkle updates (`CheckForUpdatesViewModel`, About/updates rows).
-- **Point Guard hosting.** No hosting Point Guard (`PointGuardServiceModel`, `PointGuardApplicationDelegate`), no `PointGuardTailnet` setup, and no pairing phones to the iPad or managing devices. The Point Guard local workspace's terminals, agents and files are also excluded (IPAD-013).
 - **Local conversation indexes.** No Claude, Codex or OpenCode indexes over `~/.claude`, `~/.codex` or `~/.local/share/opencode`, and no `ClaudeProcess`.
-- **Legacy chat (DEC-9).** `SessionListState`, `StreamAccumulator` and `ConversationSidebarView` are excluded (`ChatState`, `ChatAreaView` and `ChatInputView` were deleted in CHAT-3.1).
+- **Legacy chat (DEC-9).** `SessionListState` and `StreamAccumulator` are excluded (`ChatState`, `ChatAreaView` and `ChatInputView` were deleted in CHAT-3.1).
 - **Local-only features.** Excluded: the system ssh, ssh config aliases, the ssh agent, and the `ssh -L` forward with its `forward.lock`. Also excluded: `HotkeyMonitor` global hotkeys (replaced by `UIKeyCommand`) and Reveal in Finder (replaced by share sheet or Quick Look).
 - **Belongs to other plans.** MESH peer-daemon federation, APNs or background notifications after termination, and syncing the machine registry with a Mac.
 - **The iPhone app.** No changes to the iPhone app's UI.
@@ -272,5 +254,3 @@ These Mac features are excluded on iPad:
 - **Key import while machines are connected.** Existing SSH connections keep running. New connections use the imported key, and the app reconnects machines that fail authentication with it.
 - **App suspended with streams open.** iOS may drop the TCP connection. On foreground the app probes each connected machine at once; a probe that times out replaces the connection, and the streams resubscribe (REQ-IPAD-011, REQ-IPAD-015). Remote agents keep running (MACH-004).
 - **Connection dies without closing** (a NAT drop, a network change). TCP keepalive (30 s idle, then 3 probes 10 s apart) fails the connection within about a minute. Before that, two health probes in a row that time out (a "no daemon" answer does not count) replace it through the reconnect backoff, so the machine never reads as Daemon stopped because of a dead connection.
-- **Pi bridge revokes the iPad.** The bridge closes with 4001, and the iPad requires re-pairing (REQ-IPAD-034). Machines and SSH are unaffected.
-- **Paired Mac is also a registered machine.** They are independent: Point Guard uses the bridge's WSS, and projects use SSH. Revoking one leaves the other working.

@@ -6,7 +6,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 
 /// Devices: this iPhone's mesh, its computers, and joining one from an invite (C47). The computer
-/// opened here is the one whose Point Guard and agents the app shows.
+/// opened here is the one whose agents the app shows.
 struct ConnectionView: View {
     @ObservedObject var mesh: DeviceMesh
     @ObservedObject var membership: MeshMembershipModel

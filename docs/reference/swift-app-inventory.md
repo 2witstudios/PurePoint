@@ -39,19 +39,17 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | AgentConfigState.swift | Per-agent configuration loading, launch args management via daemon |
 | AgentsHubState.swift | Templates, agent defs, swarm defs, selection state |
 | AppState.swift | @Observable @MainActor — multi-project container with projects array, pendingSelectAgentId/pendingSelectWorkspaceId/pendingSelectWorktreeId, activeProjectRoot, sidebar selection, daemon error |
-| PiChatModel.swift | App-owned Pi bridge chat: authoritative snapshots, native history, queue/Stop, extension dialogs, private draft and submission recovery |
-| PiChatDomain.swift | Desktop types and projection for the merged Pi bridge v1 contract |
-| PiPairingSecret.swift | Desktop Keychain pairing credential |
+| PointGuardCleanup.swift | Deletes, at launch, what Point Guard saved on this device before it was removed |
 | AgentConversation.swift | One chat agent's conversation (`ConversationSnapshot` subscription, draft, send, interrupt, answers) |
 | AgentConversation+Composer.swift | The composer's uploads (`attach_file`), `@` files (`FileIndex`) and saved prompts for a chat agent's workspace |
 | DiffState.swift | Diff viewing state |
 | WorkspaceRegistry.swift | @Observable — the canonical workspace list per project. Reconciles the manifest against the stored layout so every agent occupies exactly one tab, of one pane, of exactly one workspace; the sidebar renders these and nothing else |
 | KeyBindingState.swift | Hotkey-to-key mappings, delegates to HotkeyMonitor |
 | ProjectState.swift | @Observable @MainActor — per-project: rootAgents, worktrees, manifest watcher, weak refs to registry/appState |
-| SessionListState.swift | Session list management for Point Guard conversation sidebar |
-| SettingsState.swift | User preferences: appearance, font sizes, pointGuardLaunchCommand, pointGuardSkipPermissions |
+| SessionListState.swift | Session list grouping and search (legacy chat, unused by the app) |
+| SettingsState.swift | User preferences: appearance, font sizes, agent naming |
 | SpawnTargetResolver.swift | Resolves spawn targets for command palette agent creation |
-| StreamAccumulator.swift | Accumulates streaming content for chat display |
+| StreamAccumulator.swift | Accumulates streaming content for chat display (legacy chat, unused by the app) |
 | TriggersState.swift | Triggers list management, CRUD operations via daemon IPC |
 
 ## Services
@@ -95,7 +93,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | File | Purpose |
 |---|---|
 | DraggableSplit.swift | Draggable split handle for pane resizing |
-| WorkspacePersistence.swift | Workspace layout save/load (`.pu/workspaces.json`, version 4 with per-leaf tab stacks, Point Guard tabs and each tab's `openedBy`/`openedAtMs`), including version 3 compatibility and migration from version 2 and the legacy `grid-layout.json` |
+| WorkspacePersistence.swift | Workspace layout save/load (`.pu/workspaces.json`, version 4 with per-leaf tab stacks and each tab's `openedBy`/`openedAtMs`), including version 3 compatibility and migration from version 2 and the legacy `grid-layout.json` |
 | PaneCellView.swift | Individual pane cell in grid: tab strip above the active tab's content (terminal, file navigator, or empty-tab placeholder) |
 | FileTabStore.swift (State/) | Per-tab file navigator/editor sessions (`FileTabSession`), kept while a file tab is hidden or moved; pruned by WorkspaceRegistry when tabs close |
 | PaneTabBar.swift | A pane's always-visible tab strip: tabs (status icon, unseen-output dot, close, drag to reorder/move) and pane actions; also the close confirmation (unsaved edits, several running agents) |
@@ -117,7 +115,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 
 | File | Purpose |
 |---|---|
-| DetailView.swift | Detail content area (terminal, dashboard, project/worktree detail) |
+| DetailView.swift | Detail content area (terminal, project/worktree detail) |
 | DiffCardView.swift | Inline diff card display |
 | DiffContentNSView.swift | AppKit NSView for diff content rendering |
 | DiffListView.swift | List of diffs |
@@ -130,8 +128,6 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | File | Purpose |
 |---|---|
 | AgentChatPane.swift | A chat agent's pane: the shared `AgentChatScreenContent` (`apps/shared/AgentChat/`) filled from `AgentConversation`, with tree-sitter code highlighting |
-| ConversationSidebarView.swift | Session list with search and timeline grouping |
-| PointGuardView.swift | Root terminal with conversation sidebar — spawns shell via daemon, auto-launches configured agent, handles conversation switching |
 
 The legacy Claude chat (`ChatAreaView`, `ChatInputView`, `MessageStreamView`, `ContentBlockView`, `ToolCallCardView`, `MarkdownTextView`, `CodeBlockView`, `State/ChatState.swift`) was deleted in CHAT-3.1.
 
@@ -141,7 +137,7 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 
 | File | Purpose |
 |---|---|
-| ChatMarkdown/ChatMarkdown.swift, ChatMarkdownView.swift, ChatBubble.swift | Chat Markdown parsing and rendering; `ChatMarkdownCodeView` takes an injectable `ChatCodeHighlighter` |
+| ChatMarkdown/ChatMarkdown.swift, ChatMarkdownView.swift | Chat Markdown parsing and rendering; `ChatMarkdownCodeView` takes an injectable `ChatCodeHighlighter` |
 | AgentChat/AgentChatView.swift | Agent chat shell: header, transcript and composer slots, welcome state |
 | AgentChat/AgentChatScreen.swift | The whole chat screen from `AgentConversationControls` or a snapshot plus `AgentChatActions` |
 | AgentChat/AgentChatTranscriptModel.swift, AgentChatTranscriptViews.swift | Streaming transcript, grouped activity, diffs and banners |
@@ -176,7 +172,6 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | SettingsDisplayView.swift | Appearance, font sizes |
 | SettingsGeneralView.swift | General preferences |
 | SettingsHotkeysView.swift | Hotkey customization |
-| SettingsPointGuardView.swift | Point Guard settings (Pi bridge connection; Shell launch command and skip permissions) |
 | SettingsSection.swift | Reusable settings section component |
 | SettingsView.swift | Modal settings panel |
 

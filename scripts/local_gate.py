@@ -27,7 +27,6 @@ HEAVY = str(ROOT / "scripts" / "heavy-build.sh")
 # Never run here: it builds the macOS app, whose build phase replaces the
 # pu-engine binary the daemon runs from (AGENTS.md).
 MACOS_APP_PROJECT = "purepoint-macos.xcodeproj"
-LOCK_HELPER = "cargo build --locked -p pu-cli --bin pu-point-guard-lock"
 # heavy-build.sh's exit when it refuses to start: under its free-disk floor.
 HEAVY_REFUSED = 75
 
@@ -135,21 +134,17 @@ def lane_steps(lane):
                 f"swiftc -typecheck -sdk \"$(xcrun --show-sdk-path)\" -F \"{platform}/Developer/Library/Frameworks\" "
                 f"-I \"{platform}/Developer/usr/lib\" apps/purepoint-macos/purepoint-macosUITests/*.swift",
             ),
-            local("npm ci (mobile bridge)", "npm ci --ignore-scripts --prefix apps/purepoint-mobile"),
-            step(mac, "macos", "Check shared actual phone and desktop Point Guard integration"),
-            step(mac, "macos", "Check managed Point Guard service model"),
-            step(mac, "macos", "Check pane-local Point Guard conversation sidebar"),
+            step(mac, "macos", "Check the workspace files sidebar"),
             step(mac, "macos", "Check app bundle seal before bridge launch"),
             step(mac, "macos", "Check native agent signal policy, wire and routing"),
         ]
     if lane == "mobile_swift":
         job = "mobile-swift"
         return [
-            step(mac, job, "npm ci --ignore-scripts"),
             step(mac, job, "Shared chat Markdown parser tests"),
             step(mac, job, "Shared agent chat tests (composer, highlighter, tokens)"),
             step(mac, job, "Shared push sources (preview decryption, registration, extension typecheck)"),
-            step(mac, job, "Swift domain and recovery checks"),
+            step(mac, job, "Swift agent control and navigation checks"),
             step(mac, job, "Prepare pinned iPhone tree-sitter grammars"),
             step(mac, job, "Resolve pinned iOS Swift packages"),
             dict(step(mac, job, "iOS simulator tests"), heavy=True),
@@ -158,7 +153,6 @@ def lane_steps(lane):
 
 
 LANES = ("rust", "windows", "macos", "mobile_swift")
-NEEDS_LOCK_HELPER = {"macos", "mobile_swift"}
 
 
 # ---- Running ----
@@ -182,14 +176,6 @@ def tail(log, lines=40):
     except OSError:
         return []
     return text[-lines:]
-
-
-def target_dir():
-    """The worktree's own cargo target directory (never a new one)."""
-    import json
-
-    meta = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT)
-    return json.loads(meta)["target_directory"]
 
 
 def run(item, env, log):
@@ -263,12 +249,9 @@ def main():
             print(f"  {lane:13} {item['label']}")
         return 0
 
-    target = target_dir()
     temp = runner_temp()
     env = dict(os.environ, RUNNER_TEMP=str(temp), CI="true")
-    if NEEDS_LOCK_HELPER & set(chosen):
-        plan.insert(0, ("setup", local("pu-point-guard-lock helper", LOCK_HELPER)))
-        env["POINT_GUARD_LOCK_HELPER_PATH"] = f"{target}/debug/pu-point-guard-lock"
+    if "macos" in chosen:
         env["PP_WORKSPACE_FILES_EVIDENCE"] = str(temp / "macos-diagnostics" / "sidebar" / "fixture")
         (temp / "macos-diagnostics" / "sidebar").mkdir(parents=True, exist_ok=True)
 

@@ -67,7 +67,6 @@
 		C3B600000000000000000903 /* AgentChatControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000901 /* AgentChatControlsTests.swift */; };
 		BB1122334455667788990000 /* ChatMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990000 /* ChatMarkdown.swift */; };
 		BB1122334455667788990001 /* ChatMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990001 /* ChatMarkdownView.swift */; };
-		BB1122334455667788990002 /* ChatBubble.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990002 /* ChatBubble.swift */; };
 		FB0A00012F60000000000001 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = FB0A00022F60000000000001 /* SwiftTerm */; };
 		FB0A00062F60000000000002 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = FB0A00072F60000000000002 /* Sparkle */; };
 		FB57075A2F6834CC0077135F /* TreeSitterPHP in Frameworks */ = {isa = PBXBuildFile; productRef = FB5707592F6834CC0077135F /* TreeSitterPHP */; };
@@ -94,7 +93,6 @@
 		FB57E13B2F67BD900077135F /* TreeSitterTypeScript in Frameworks */ = {isa = PBXBuildFile; productRef = FB57E13A2F67BD900077135F /* TreeSitterTypeScript */; };
 		FBAD00152F80000000000000 /* Citadel in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD00142F80000000000000 /* Citadel */; };
 		FBAD00182F80000000000000 /* ChatMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990001 /* ChatMarkdownView.swift */; };
-		FBAD00192F80000000000000 /* ChatBubble.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990002 /* ChatBubble.swift */; };
 		FBAD001A2F80000000000000 /* ChatMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990000 /* ChatMarkdown.swift */; };
 		FBAD02002F80000000000000 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01002F80000000000000 /* SwiftTerm */; };
 		FBAD02012F80000000000000 /* TreeSitterPHP in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01012F80000000000000 /* TreeSitterPHP */; };
@@ -187,7 +185,6 @@
 		C3B600000000000000000901 /* AgentChatControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatControlsTests.swift; path = ../shared/AgentChat/AgentChatControlsTests.swift; sourceTree = SOURCE_ROOT; };
 		AA1122334455667788990000 /* ChatMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatMarkdown.swift; path = ../shared/ChatMarkdown/ChatMarkdown.swift; sourceTree = SOURCE_ROOT; };
 		AA1122334455667788990001 /* ChatMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatMarkdownView.swift; path = ../shared/ChatMarkdown/ChatMarkdownView.swift; sourceTree = SOURCE_ROOT; };
-		AA1122334455667788990002 /* ChatBubble.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatBubble.swift; path = ../shared/ChatMarkdown/ChatBubble.swift; sourceTree = SOURCE_ROOT; };
 		FBAD00032F80000000000000 /* purepoint-ipad.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = "purepoint-ipad.app"; path = PurePoint.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FBAD00042F80000000000000 /* purepoint-ipadTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "purepoint-ipadTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		FBC7CFBA2F53F1FD00F8E0A1 /* purepoint-macos.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = "purepoint-macos.app"; path = PurePoint.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -396,7 +393,6 @@
 				DD0900000000000000000FF0 /* AgentControl */,
 				C4D5E60000000000000000F0 /* Notifications */,
 				AA1122334455667788990001 /* ChatMarkdownView.swift */,
-				AA1122334455667788990002 /* ChatBubble.swift */,
 				AA1122334455667788990000 /* ChatMarkdown.swift */,
 				FBC7CFBC2F53F1FD00F8E0A1 /* purepoint-macos */,
 				FBC7CFCA2F53F1FE00F8E0A1 /* purepoint-macosTests */,
@@ -781,7 +777,6 @@
 				FBAD00A52F80000000000000 /* ChatImagePicker.swift in Sources */,
 				FBAD00A62F80000000000000 /* ChatRegexHighlighter.swift in Sources */,
 				FBAD00182F80000000000000 /* ChatMarkdownView.swift in Sources */,
-				FBAD00192F80000000000000 /* ChatBubble.swift in Sources */,
 				FBAD001A2F80000000000000 /* ChatMarkdown.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -829,7 +824,6 @@
 				BB11223344556677889900A5 /* ChatImagePicker.swift in Sources */,
 				BB11223344556677889900A6 /* ChatRegexHighlighter.swift in Sources */,
 				BB1122334455667788990001 /* ChatMarkdownView.swift in Sources */,
-				BB1122334455667788990002 /* ChatBubble.swift in Sources */,
 				BB1122334455667788990000 /* ChatMarkdown.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

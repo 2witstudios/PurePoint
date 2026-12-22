@@ -51,11 +51,8 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentControl/PhoneConversation.swift` | 640 | — | — | excluded | Phone and tablet agent control over the bridge v1 wire (LANP or `pu-device/1`), one model for iPhone and iPad; Windows drives agents through its own daemon client. |
 | `apps/shared/Browser/BrowserCanvas+iOS.swift` | 268 | — | — | excluded | `+iOS` file (iPad and iPhone touch and UIKit input). |
 | `apps/shared/Browser/BrowserInput.swift` | 89 | `ui/src/model/browser.ts`, `ui/src/protocol/generated/` | WIN-5.2 | ported | Browser tab info and input events, moved from `Services/DaemonProtocol+Browser.swift`. |
-| `apps/shared/ChatMarkdown/ChatBubble.swift` | 120 | `ui/src/views/chat/pointGuardParts.tsx`, `ui/src/views/chat/AgentChatTranscript.tsx` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/ChatMarkdown.swift` | 336 | `ui/src/model/chatMarkdown.ts` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/ChatMarkdownView.swift` | 280 | `ui/src/views/chat/ChatMarkdown.tsx` | WIN-9.6 | ported | — |
-| `apps/shared/ChatMarkdown/DesktopChatPreview.swift` | 79 | — | — | excluded | Apple-only standalone SwiftUI/AppKit preview harness. |
-| `apps/shared/ChatMarkdown/PhonePreview.swift` | 73 | — | — | excluded | Apple-only standalone SwiftUI/AppKit preview harness. |
 | `apps/shared/ChatMarkdown/RenderPreview.swift` | 53 | — | — | excluded | Apple-only standalone SwiftUI/AppKit preview harness. |
 | `apps/shared/Notifications/NotificationService.swift` | 43 | — | — | excluded | iOS Notification Service Extension entry point. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
 | `apps/shared/Notifications/PushDevice.swift` | 143 | — | — | excluded | Push registration, settings and relay client. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
@@ -98,9 +95,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/MeshMachines.swift` | 243 | `ui/src/model/meshMachines.ts`, `src-tauri/src/daemon/mesh.rs` (the virtual socket path, the probe) | WIN-9.5 | ported | MESH-APP (C41): roster machines as machines; macOS keys them by a UUID derived from the member ID, Windows by the member ID itself; R14 merge by `Health.machine_id` |
 | `Models/MeshModels.swift` | 203 | `ui/src/model/machineAddress.ts` | WIN-9.5 | ported | MESH-APP (C43 Labels, C28): the `<machine>:<id>` grammar, resolution order and roster-name rule over `docs/reference/fixtures/machine-address`. `MeshMemberID` (a device deriving its `d-` ID) is device-only. |
 | `Models/PRModel.swift` | 33 | `ui/src/model/pr.ts` (`PullRequestInfo` from `ui/src/services/git.ts`) | WIN-6.0 | ported | — |
-| `Models/PiChatDomain.swift` | 286 | `ui/src/model/piChatDomain.ts`, `ui/src/model/composerAttachment.ts`, `ui/src/services/pointGuardChat.ts` (recovery store, coalesced writer) | WIN-9.4 | ported | — |
-| `Models/PointGuardPlays.swift` | 219 | `ui/src/model/pointGuardPlays.ts` | WIN-8.13 | ported | — |
-| `Models/PointGuardRuntime.swift` | 96 | `src-tauri/src/pointguard/runtime.rs` (manifest, descriptor, private files, startup failure and working folder checks live in the backend, WIN-9.3) | WIN-8.13 | ported | — |
 | `Models/OpenAtComputerModel.swift` | 218 | `ui/src/model/openAtComputer.ts` (the C5 request and reply shapes in `ui/src/services/subscriptions.ts`, decoded by `ui/src/services/daemonConnection.ts`; the machines offered, the clone, the refresh and the pinned selection in `AppState.openAtTargets`, `suggestCloneDir`, `cloneProject` and `cancelClone`) | WIN-6.5 | ported | MESH-PROJ.4. The C5 wire types are hand-written until the daemon lane generates them (protocol 24); the clone's frames come through the backend's streamed request (`backendStreamRequester`, the default `cloneStreams`); placement requests go only to a daemon at `PROJECT_PLACEMENT_PROTOCOL` (24) or later. |
 | `Models/PublishProjectModel.swift` | 107 | `ui/src/model/publishProject.ts` (the C4 request and result shapes in `ui/src/services/subscriptions.ts`, decoded by `ui/src/services/daemonConnection.ts`; sent and applied by `AppState.publishProject`, which carries the project's order, closed row and selection from its `l-` ID to its `p-` ID) | WIN-6.5 | ported | MESH-PROJ.3. The C4 wire types are hand-written until the daemon lane generates them (protocol 24). |
 | `Models/ProjectGroup.swift` | 397 | `ui/src/model/projectGroup.ts` (identity decoding, locations, the location filter, grouping, order and the expansion migration; the order is the hub-side one, sent by `ui/src/state/appState.ts` (MESH-PROJ.6), the filter by `ui/src/state/sidebarLocationFilterStore.ts`) | WIN-6.5 | ported | MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2. The Windows app has one main window, so the location filter is stored once rather than per window. |
@@ -170,10 +164,8 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/NSView+Constraints+iOS.swift` | 18 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/NSView+Constraints.swift` | 18 | `ui/src/views/shell/layout.css` (CSS layout replaces Auto Layout pinning) | WIN-7.1 | ported | — |
 | `Services/OpenCodeConversationIndex.swift` | 116 | `src-tauri/src/conversations/opencode.rs` | WIN-8.12 | ported | — |
-| `Services/PiAttachmentImport.swift` | 72 | `ui/src/services/attachmentImport.ts` (canvas JPEG pipeline; PDFs refused, no PDFKit text extraction) | WIN-9.7 | ported | — |
-| `Services/PiPairingSecret.swift` | 41 | `src-tauri/src/secrets/chat.rs` (Credential Manager via `keyring`, loopback chat only), `ui/src/services/chatSecret.ts` | WIN-9.7 | ported | — |
-| `Services/PointGuardApplicationDelegate.swift` | 51 | `src-tauri/src/pointguard/lifecycle.rs` (main window `CloseRequested`) | WIN-9.3 | ported | — |
 | `Services/ProjectHost.swift` | 719 | `src-tauri/src/git/host.rs` (`GitExec` daemon client wired by WIN-5.3; directory watchers live with `watchers/` and `subscriptions/`) | WIN-8.1 | ported | — |
+| `Services/PurePointApplicationDelegate.swift` | 17 | — | — | excluded | macOS application delegate: installs the notification responder and the CLI before the first window; Windows does both in its Tauri setup. |
 | `Services/PushRegistrar+iOS.swift` | 146 | — | — | excluded | `+iOS` file (iPad push registration, PUSH-4.1) |
 | `Services/SSH/CitadelSSH.swift` | 257 | — | — | excluded | Whole-file `#if os(iOS)`; Citadel SSH, replaced by system `ssh.exe` (DEC-5, DEC-11) |
 | `Services/SSH/DebugLaunchArguments+iOS.swift` | 214 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -201,7 +193,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/AppState+Home.swift` | 23 | `ui/src/views/settings/SettingsDevicesView.tsx` (each machine's Home… button) | WIN-9.5 | ported | MESH-ONE: Devices' Home opens the machine's newest Home session, else its Home launcher; Windows opens the launcher |
 | `State/AppState+LibraryScope+iOS.swift` | 123 | — | — | excluded | `+iOS` file (iPad build only) |
 | `State/AppState+Mesh.swift` | 89 | `ui/src/services/meshStream.ts` (`MeshFollower`), `ui/src/state/machineState.ts` (`TauriMachineDirectory`) | WIN-9.5 | ported | MESH-APP (C41, C44): the roster read at start, on each snapshot and on an event for an unlisted member; mesh machines merged into the machines list |
-| `State/AppState+PointGuardPlays.swift` | 20 | `ui/src/state/appStatePointGuardPlays.ts`, `ui/src/state/pointGuardSession.ts` (the app's chat, service and playbook) | WIN-8.13 | ported | — |
 | `State/AppState.swift` | 1617 | `ui/src/state/appState.ts` | WIN-6.0 | ported | — |
 | `State/BrowserSession.swift` | 460 | `ui/src/state/browserSession.ts`, `src-tauri/src/browser/session.rs` | WIN-7.4 | ported | Reconnection and stream ownership apply to the existing Windows remote browser client. |
 | `State/CommandPaletteOpenCoordinator.swift` | 18 | `ui/src/state/commandPaletteOpenCoordinator.ts` | WIN-6.6 | ported | — |
@@ -216,8 +207,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/MachineState+OpenProject.swift` | 67 | `ui/src/state/machineStateOpenProject.ts` (with `fsBrowseRequest`; the picker is `ui/src/state/remoteFolderBrowser.ts`, `ui/src/views/sidebar/RemoteFolderPicker.tsx`) | WIN-8.14 | ported | — |
 | `State/MachineState.swift` | 716 | `ui/src/state/machineState.ts` (`LiveMachineState`, `TauriMachineDirectory`; the project list is polled, not streamed) | WIN-8.14 | ported | — |
 | `State/OptimisticAgents.swift` | 208 | — | — | excluded | PERF-AG-1 follow-up: Windows has the same gap, a spawn or kill waits for the daemon before the sidebar shows it. Port to `ui/src/state/optimisticAgents.ts` beside `projectState.ts` (PERF epic, not a WIN leaf) |
-| `State/PiChatModel.swift` | 827 | `ui/src/state/piChat.ts`, `src-tauri/src/pointguard/chat.rs` (WebSocket held by the backend), `src-tauri/src/pointguard/recovery.rs` | WIN-9.4 | ported | — |
-| `State/PointGuardServiceModel.swift` | 516 | `src-tauri/src/pointguard/service.rs`, `src-tauri/src/pointguard/runtime.rs`, `src-tauri/src/pointguard/admin.rs`, `ui/src/services/pointguard.ts`, `ui/src/state/pointGuardService.ts` | WIN-9.3 | ported | — |
+| `State/PointGuardCleanup.swift` | 39 | — | — | excluded | Launch deletes what Point Guard saved on a Mac or iPad before it was removed. The Windows app deletes its own (C4). |
 | `State/ProjectState.swift` | 748 | `ui/src/state/projectState.ts`, `ui/src/state/remoteLayoutSaver.ts`, `ui/src/state/cachedWorkspacePersistence.ts`, `ui/src/services/fs.ts`, `src-tauri/src/files/text.rs` | WIN-6.0 | ported | Not yet ported: the optimistic spawn placeholder and kill (PERF-AG-1, `State/OptimisticAgents.swift`) |
 | `State/RemoteFolderBrowser.swift` | 240 | `ui/src/state/remoteFolderBrowser.ts` | WIN-8.14 | ported | Shared folder browser |
 | `State/SessionListState.swift` | 164 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
@@ -248,19 +238,8 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Agents/SwarmCreationSheet.swift` | 144 | `ui/src/views/agents/SwarmCreationSheet.tsx` | WIN-8.7 | ported | — |
 | `Views/Browser/BrowserCanvas.swift` | 219 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/model/browser.ts` | WIN-7.4 | ported | — |
 | `Views/Browser/BrowserPaneView.swift` | 170 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/views/browser/browser.css` | WIN-7.4 | ported | — |
-| `Views/Chat/AcpPointGuardChatView.swift` | 278 | `ui/src/views/chat/AcpPointGuardChat.tsx` uses the shared rich agent chat and dedicated Point Guard routing | WIN-9.5 | ported | — |
 | `Views/Chat/AgentChatPane.swift` | 106 | — | — | excluded | CHAT-3.1: the Mac/iPad host of the shared `apps/shared/AgentChat/AgentChatView.swift`; Windows has its own port, `ui/src/views/chat/AgentChatView.tsx`, under the CHAT epic (CHAT-4.x), not a WIN leaf |
-| `Views/Chat/ConversationSidebarView.swift` | 200 | — | — | excluded | DEC-11: legacy chat (iPad DEC-9) |
-| `Views/Chat/PiPointGuardChatView.swift` | 776 | `ui/src/views/chat/PiPointGuardChatView.tsx`, `ui/src/views/chat/chatSidebarEvents.ts` (Toggle Chat Sidebar); e2e `ui/e2e/specs/pointGuard.e2e.ts` | WIN-9.5 | ported | — |
-| `Views/Chat/PiTranscriptScrollCoordinator.swift` | 65 | `ui/src/views/chat/piTranscriptScrollCoordinator.ts` | WIN-9.5 | ported | — |
-| `Views/Chat/PointGuardConversationLayout.swift` | 165 | `ui/src/views/chat/PointGuardConversationLayout.tsx` | WIN-8.13 | ported | — |
-| `Views/Chat/PointGuardCourtView.swift` | 481 | `ui/src/views/chat/PointGuardCourtView.tsx`, `ui/src/views/chat/pointGuardParts.tsx`, `ui/src/views/chat/pointGuard.css` | WIN-8.13 | ported | — |
-| `Views/Chat/PointGuardPaneControls.swift` | 86 | `ui/src/views/chat/PointGuardPaneControls.tsx` | WIN-8.13 | ported | — |
-| `Views/Chat/PointGuardSetupView+iOS.swift` | 152 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Chat/PointGuardSetupView+iOSScanner.swift` | 110 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Mesh/MeshMembershipViews+iOS.swift` | 234 | — | — | excluded | `+iOS` file (iPhone and iPad builds only) |
-| `Views/Chat/PointGuardSetupView.swift` | 240 | `ui/src/views/chat/PointGuardSetupView.tsx` (agent options and Allow phones on this network; pairing and devices are in Settings › Devices) | WIN-9.5 | ported | — |
-| `Views/Chat/PointGuardView.swift` | 84 | `ui/src/views/chat/PointGuardView.tsx` | WIN-8.13 | ported | — |
 | `Views/CommandPalette/CommandPalettePanel+iOS.swift` | 195 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/CommandPalette/CommandPalettePanel+iOSContent.swift` | 809 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/CommandPalette/CommandPalettePanel.swift` | 887 | `ui/src/views/palette/CommandPalettePanel.tsx`, `ui/src/views/palette/paletteStore.ts`, `ui/src/views/palette/paletteFilter.ts`, `ui/src/views/palette/openPalette.ts` (in-window overlay; entry points from AppCommands, SidebarFooter, sidebar callbacks and EmptyTabView) | WIN-7.5 | ported | — |
@@ -312,6 +291,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/PaneGrid/WorkspacePersistence.swift` | 562 | `ui/src/model/workspacePersistence.ts`, `ui/src/model/swiftJson.ts`, `ui/src/model/workspaceSelection.ts` | WIN-6.3 | ported | — |
 | `Views/PresentedControlDefaults.swift` | 17 | — | — | excluded | DEC-11: unreferenced |
 | `Views/Settings/AddDeviceSheet+iOS.swift` | 150 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Views/Settings/DeviceQRScanner+iOS.swift` | 108 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/MeshDevices+iOS.swift` | 283 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/QRCodeImage.swift` | 19 | `ui/src/views/settings/InviteQrCode.tsx` (`uqr` SVG), shown by `ui/src/views/settings/MeshDeviceJoin.tsx` | WIN-9.5 | ported | the Core Image QR of the C46 device invite (LANP pairing is gone, C47) |
 | `Views/Settings/DeviceRows.swift` | 64 | `ui/src/views/settings/DeviceRows.tsx` (LANP-15) | WIN-9.5 | ported | — |
@@ -324,7 +304,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Settings/SettingsGeneralView.swift` | 128 | `ui/src/views/settings/SettingsGeneralView.tsx` (notification sound toggles not ported: toasts play the Windows sound) | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsHotkeysView+iOS.swift` | 106 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/SettingsHotkeysView.swift` | 221 | `ui/src/views/settings/SettingsHotkeysView.tsx`, `ui/src/views/settings/hotkeyRecorder.ts` (records `KeyboardEvent.code`; refuses reserved terminal chords) | WIN-8.11 | ported | — |
-| `Views/Settings/SettingsPointGuardView.swift` | 20 | `ui/src/views/settings/SettingsPointGuardView.tsx` (hosts `PointGuardSetupView` above the agent launch group) | WIN-9.5 | ported | — |
 | `Views/Settings/SettingsSection.swift` | 41 | `ui/src/views/settings/SettingsSection.ts` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsView.swift` | 138 | `ui/src/views/settings/SettingsView.tsx`, `ui/src/views/settings/SettingsGroup.tsx`, `ui/src/views/settings/settings.css` | WIN-8.11 | ported | — |
 | `Views/Sidebar/AddMachineSheet+iOS.swift` | 390 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -451,11 +430,6 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `OptimisticSpawnTests.swift` | all | — | — | excluded | PERF-AG-1 follow-up: Windows has the same gap, a spawn or kill waits for the daemon before the sidebar shows it. Port to `ui/src/state/optimisticAgents.ts` beside `projectState.ts` (PERF epic, not a WIN leaf) |
 | `PaneTabDragIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `PaneTabStackTests.swift` | all | `ui/src/state/workspaceRegistry.tabs.test.ts` | WIN-6.2 | ported | — |
-| `PointGuardAttachmentIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
-| `PointGuardPlaysTests.swift` | all | `ui/src/model/pointGuardPlays.test.ts` | WIN-8.13 | ported | — |
-| `PointGuardPresentationTests.swift` | all | `ui/e2e/specs/pointGuard.e2e.ts` | WIN-9.5 | ported | Disposable bundled Pi and ordinary-renderer captures; live Restore scoped to its originating Pi session. Paired-device grants and trust are iPad-only. |
-| `PointGuardRoutingTests.swift` | all | `ui/src/state/pointGuardRouting.test.ts` | WIN-8.13 | ported | — |
-| `PointGuardWorkspaceTests.swift` | all | `ui/src/state/pointGuardWorkspace.test.ts` | WIN-8.13 | ported | — |
 | `ProjectGroupTests.swift` | all | `ui/src/model/projectGroup.test.ts` (with `ui/src/state/appState.test.ts` for the identity push and `ui/src/state/sidebarExpansionStore.test.ts` for the expansion migration) | WIN-6.5 | ported | MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2 |
 | `PushPayloadTests.swift` | all | — | — | excluded | Apple push client (PUSH-4.1): preview decryption, registration encoding, relay config. Windows is not an APNs push target. |
 | `ProjectOrderTests.swift` | all | `ui/src/model/projectOrder.test.ts` | WIN-6.5 | ported | — |
@@ -465,6 +439,8 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `UpstreamStatusTests.swift` | all | `ui/src/model/upstreamStatus.test.ts` | WIN-6.5 | ported | C16: the same wire fixtures on both platforms |
 | `LocationPickerTests.swift` | all | `ui/src/model/locationPicker.test.ts` (with `ui/src/state/appStateNewWorktree.test.ts` for the picker default, the request each location gets and the failure, and `ui/src/views/sidebar/NewWorktreeLocationDialog.test.tsx` for the dialog) | WIN-6.5 | ported | MESH-PROJ.5: the same C6 fixtures on both platforms |
 | `OpenAtComputerTests.swift` | all | `ui/src/model/openAtComputer.test.ts` (with `ui/src/state/appStateOpenAt.test.ts` for the clone, join and pinned selection, `ui/src/views/sidebar/OpenAtComputerSheet.test.tsx` for the dialog, and the stream cases in `ui/src/services/daemonConnection.test.ts`) | WIN-6.5 | ported | MESH-PROJ.4: the same C5 fixtures on both platforms |
+| `PointGuardCleanupTests.swift` | all | — | — | excluded | Tests `State/PointGuardCleanup.swift`, which deletes Mac and iPad data. |
+| `ProjectRestoreTests.swift` | all | — | — | excluded | Which projects the Mac and iPad reopen at launch, from what they saved. |
 | `PublishProjectTests.swift` | all | `ui/src/model/publishProject.test.ts` (with `ui/src/state/appStatePublish.test.ts` for the regroup and the UI-state move, and `ui/src/views/sidebar/PublishProjectSheet.test.tsx` for the sheet) | WIN-6.5 | ported | MESH-PROJ.3: the same C4 request and result fixtures on both platforms |
 | `RemoteFolderPickerTests.swift` | `FsBrowseRequestTests` | `ui/src/state/machineState.fsBrowse.test.ts` (the Windows picker's browsing: `ui/src/state/remoteFolderBrowser.test.ts`) | WIN-8.14 | ported | Only `FsBrowseRequestTests` is platform-neutral; the rest is `#if os(iOS)` |
 | `SSHIdentityTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
@@ -500,6 +476,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `purepoint_macosTests.swift` | `GlobalAgentSettingsTests` | `ui/src/state/agentConfigState.test.ts` | WIN-8.7 | ported | — |
 | `purepoint_macosTests.swift` | `PaneSplitNodeTests` | `ui/src/model/paneSplit.test.ts` | WIN-6.2 | ported | — |
 | `purepoint_macosTests.swift` | `GridLayoutPersistenceTests` | `ui/src/model/workspacePersistence.test.ts` (legacy grid-layout.json migration) | WIN-6.3 | ported | — |
+| `WorkspacePersistenceTests.swift` | all | `ui/src/model/workspacePersistence.test.ts` | WIN-6.3 | ported | Loading a layout drops Point Guard's tabs and workspaces |
 
 ## SF Symbols
 
@@ -507,11 +484,11 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 
 | SF Symbol | Lucide icon | Used in |
 |---|---|---|
-| `arrow.clockwise` | `rotate-cw` | `Views/Chat/PiPointGuardChatView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
+| `arrow.clockwise` | `rotate-cw` | `Views/Browser/BrowserPaneView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
 | `arrow.counterclockwise` | `rotate-ccw` | `Views/Settings/SettingsHotkeysView.swift` |
-| `arrow.down` | `arrow-down` | `Views/Chat/PiPointGuardChatView.swift`, `apps/shared/AgentChat/AgentChatTranscriptViews.swift`, `apps/shared/AgentChat/AgentChatVirtualTranscript.swift` |
+| `arrow.down` | `arrow-down` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift`, `apps/shared/AgentChat/AgentChatVirtualTranscript.swift` |
 | `arrow.right.arrow.left` | `arrow-right-left` | `Models/EditorTab.swift` |
-| `arrow.triangle.branch` | `git-branch` | `Models/AgentVariant.swift`, `Views/Chat/ConversationSidebarView.swift`, `Views/Detail/DetailView.swift` (+5) |
+| `arrow.triangle.branch` | `git-branch` | `Models/AgentVariant.swift`, `Views/Detail/DetailView.swift`, `Views/Detail/PRRowView.swift` (+4) |
 | `arrow.turn.up.right` | `corner-up-right` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `arrow.up` | `arrow-up` | `Views/Sidebar/MachineHomeLauncher.swift`, `apps/shared/AgentChat/AgentChatComposerBox.swift`, `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `arrow.up.circle` | `circle-arrow-up` | `Models/TriggerItem.swift` |
@@ -519,13 +496,12 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `arrow.uturn.backward` | `undo-2` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `bolt` | `zap` | `Views/Triggers/TriggerDetailView.swift` |
 | `bubble.left` | `message-circle` | `Views/Settings/SettingsAgentsView.swift` |
-| `bubble.left.and.bubble.right` | `messages-square` | `Views/Chat/PointGuardConversationLayout.swift`, `Views/PaneGrid/PaneTabBar.swift` |
 | `bubble.left.and.bubble.right.fill` | `messages-square` | `Models/SidebarItem.swift` |
 | `c.square` | `square-code` | `Models/EditorTab.swift` |
 | `chart.pie` | `chart-pie` | `apps/shared/AgentChat/AgentChatHeaderBar.swift` |
 | `checkmark` | `check` | `Platform/MacControlStyles+iOS.swift`, `State/AppState+LibraryScope+iOS.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
-| `checkmark.circle` | `circle-check` | `Models/TriggerItem.swift`, `Views/Chat/PointGuardSetupView+iOS.swift`, `Views/Chat/PointGuardSetupView.swift` (+3) |
-| `checkmark.circle.fill` | `circle-check` | `Views/Chat/PointGuardSetupView.swift`, `Views/Detail/PRRowView.swift` |
+| `checkmark.circle` | `circle-check` | `Models/TriggerItem.swift`, `Views/Detail/DiffListView.swift`, `Views/Sidebar/AddMachineSheet+iOS.swift` (+1) |
+| `checkmark.circle.fill` | `circle-check` | `Views/Detail/PRRowView.swift`, `Views/Mesh/MeshMembershipViews+iOS.swift` |
 | `checkmark.shield` | `shield-check` | `Views/Settings/SettingsDevicesView+iOS.swift` |
 | `checkmark.square.fill` | `square-check` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `chevron.down` | `chevron-down` | `Views/Detail/DiffCardView.swift`, `Views/Detail/WorkspaceFilesSidebar.swift`, `Views/Settings/SettingsGeneralView.swift` |
@@ -534,7 +510,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `chevron.right` | `chevron-right` | `Views/Detail/DiffCardView.swift`, `Views/Detail/ProjectDetailView.swift`, `Views/Detail/RootCheckoutDetailView.swift` (+6) |
 | `chevron.up` | `chevron-up` | `Views/Settings/SettingsGeneralView.swift` |
 | `chevron.up.chevron.down` | `chevrons-up-down` | `State/AppState+LibraryScope+iOS.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
-| `circle` | `circle` | `Views/Chat/PointGuardSetupView+iOS.swift`, `Views/Chat/PointGuardSetupView.swift`, `Views/Detail/PRRowView.swift` |
+| `circle` | `circle` | `Views/Detail/PRRowView.swift`, `Views/Sidebar/SidebarOutlineModel.swift` |
 | `circle.fill` | `circle` | `Models/AgentVariant.swift` |
 | `clock` | `clock` | `apps/shared/AgentChat/AgentChatHeaderBar.swift`, `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `command` | `command` | `Views/Agents/AgentsHubView.swift` |
@@ -542,7 +518,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `cup.and.saucer` | `coffee` | `Models/EditorTab.swift` |
 | `curlybraces` | `braces` | `Models/EditorTab.swift` |
 | `delete.left` | `delete` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
-| `desktopcomputer` | `monitor` | `State/AppState+LibraryScope+iOS.swift`, `Views/Chat/PointGuardSetupView+iOS.swift`, `Views/Settings/SettingsAgentsView.swift` (+5) |
+| `desktopcomputer` | `monitor` | `Models/DeviceCatalog.swift`, `State/AppState+LibraryScope+iOS.swift`, `Views/Detail/DetailView.swift` (+7) |
 | `desktopcomputer.trianglebadge.exclamationmark` | `monitor-x` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `diamond` | `diamond` | `Models/AgentVariant.swift`, `Models/EditorTab.swift` |
 | `doc` | `file` | `Models/EditorTab.swift`, `Views/Editor/FileTreeOutlineViewController+iOSCells.swift`, `Views/Editor/FileTreeOutlineViewController.swift` |
@@ -551,28 +527,27 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `doc.badge.plus` | `file-plus` | `Views/Detail/DiffCardView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
 | `doc.fill` | `file` | `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift`, `Views/FilePane/FilePaneView.swift` |
 | `doc.on.doc` | `copy` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
-| `doc.text` | `file-text` | `Models/EditorTab.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/Detail/DiffCardView.swift` (+5) |
-| `ellipsis` | `ellipsis` | `Views/Chat/PointGuardPaneControls.swift`, `Views/Sidebar/SidebarOutlineModel.swift`, `apps/shared/AgentChat/AgentChatSessionViews.swift` |
+| `doc.text` | `file-text` | `Models/EditorTab.swift`, `Views/Detail/DiffCardView.swift`, `Views/Detail/DiffListView.swift` (+4) |
+| `ellipsis` | `ellipsis` | `Views/Sidebar/SidebarOutlineModel.swift`, `apps/shared/AgentChat/AgentChatSessionViews.swift` |
 | `ellipsis.circle` | `circle-ellipsis` | `Views/Detail/WorkspaceFilesSidebar.swift` |
 | `exclamationmark.circle` | `circle-exclamation-point` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
-| `exclamationmark.triangle` | `triangle-exclamation-point` | `Views/Chat/PointGuardView.swift`, `Views/Detail/DiffListView.swift`, `Views/Detail/ReviewChangesView.swift` (+2) |
+| `exclamationmark.triangle` | `triangle-exclamation-point` | `Views/Detail/DiffListView.swift`, `Views/Detail/ProjectDetailView.swift`, `Views/Detail/ReviewChangesView.swift` (+5) |
 | `exclamationmark.triangle.fill` | `triangle-exclamation-point` | `Views/ErrorViews.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` (+5) |
 | `eye` | `eye` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `eye.slash` | `eye-off` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
-| `folder` | `folder` | `Models/CommandPaletteItem.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/Detail/ProjectDetailView.swift` (+4) |
+| `folder` | `folder` | `Models/CommandPaletteItem.swift`, `Views/Detail/ProjectDetailView.swift`, `Views/Detail/WorkspaceFilesSidebar.swift` (+8) |
 | `folder.badge.questionmark` | `folder-search` | `Views/Settings/SettingsAgentsView.swift` |
 | `folder.fill` | `folder` | `Views/Detail/DetailView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Editor/FileTreeOutlineViewController+iOSCells.swift` (+4) |
 | `function` | `square-function` | `Models/EditorTab.swift` |
 | `gauge.with.dots.needle.33percent` | `gauge` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `gear` | `settings` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/SidebarFooter.swift` |
-| `gearshape` | `settings` | `Views/Chat/PiPointGuardChatView.swift` |
+| `gearshape` | `settings` | `Views/Sidebar/SidebarFooter.swift`, `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `gearshape.2` | `cog` | `Models/EditorTab.swift` |
 | `globe` | `globe` | `Models/CommandPaletteItem.swift`, `Models/EditorTab.swift`, `Views/Agents/AgentsHubView.swift` |
 | `hand.raised` | `hand` | `Views/Browser/BrowserPaneView.swift` |
 | `hourglass` | `hourglass` | `Views/PaneGrid/PaneTabBar.swift` |
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/AddMachineSheet+iOS.swift` |
-| `ipad` | `tablet` | `Views/Chat/PointGuardSetupView.swift` |
-| `iphone` | `smartphone` | `Views/Chat/PointGuardSetupView.swift` |
+| `iphone` | `smartphone` | `Views/Settings/SettingsDevicesView.swift` |
 | `key` | `key` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `keyboard` | `keyboard` | `Views/Settings/SettingsSection.swift` |
 | `keyboard.chevron.compact.down` | `keyboard-off` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
@@ -581,7 +556,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `largecircle.fill.circle` | `circle-dot` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `line.3.horizontal.decrease` | `list-filter` | `Views/Sidebar/SidebarView.swift` |
 | `list.bullet.clipboard` | `clipboard-list` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
-| `lock.fill` | `lock` | `Views/Chat/PiPointGuardChatView.swift`, `Views/Editor/EditorNoticeBanners.swift` |
+| `lock.fill` | `lock` | `Views/Editor/EditorNoticeBanners.swift` |
 | `lock.shield` | `shield-check` | `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `magnifyingglass` | `search` | `Views/PaneGrid/PaneTabBar.swift` |
 | `minus.circle` | `circle-minus` | `Views/Triggers/TriggerCreationSheet.swift` |
@@ -598,10 +573,9 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `person.3` | `users-round` | `Models/CommandPaletteItem.swift` |
 | `person.badge.key` | `key` | `Views/Browser/BrowserPaneView.swift` |
 | `person.fill` | `user` | `Views/Browser/BrowserPaneView.swift` |
-| `photo` | `image` | `Views/Chat/PiPointGuardChatView.swift` |
+| `photo` | `image` | `Views/Terminal/TerminalPaneView+iOS.swift`, `apps/shared/AgentChat/AgentChatComposerBox.swift`, `apps/shared/AgentChat/AgentChatTranscriptViews.swift` (+2) |
 | `photo.on.rectangle` | `images` | `apps/shared/AgentChat/ChatImagePicker.swift` |
-| `plus` | `plus` | `Views/Agents/AgentsHubView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+3) |
-| `plus.bubble` | `message-circle-plus` | `Views/Chat/ConversationSidebarView.swift` |
+| `plus` | `plus` | `Views/Agents/AgentsHubView.swift`, `Views/Agents/SkillsTabView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+7) |
 | `plus.circle` | `circle-plus` | `Views/Agents/SwarmCreationSheet.swift`, `Views/Sidebar/SidebarOutlineViewController+iOSCells.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` (+1) |
 | `point.3.connected.trianglepath.dotted` | `git-commit-horizontal` | `Views/Detail/ReviewChangesView.swift`, `Views/Settings/MeshDevices+iOS.swift`, `Views/Settings/SettingsDevicesView.swift` |
 | `rectangle.dashed` | `square-dashed` | `Views/PaneGrid/PaneCellView.swift` |
@@ -609,28 +583,22 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `rectangle.split.2x1` | `columns-2` | `Views/PaneGrid/PaneTabBar.swift` |
 | `rectangle.split.2x2` | `grid-2x2` | `Views/Detail/DetailView.swift`, `Views/Sidebar/SidebarOutlineViewController+iOS.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` |
 | `s.square` | `square-code` | `Models/EditorTab.swift` |
-| `safari` | `compass` | `Models/PointGuardPlays.swift` |
 | `server.rack` | `server` | `Models/EditorTab.swift` |
 | `shield` | `shield` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `shield.checkered` | `shield` | `Views/Triggers/TriggerDetailView.swift` |
-| `sidebar.left` | `panel-left` | `ContentView.swift`, `Views/Chat/ConversationSidebarView.swift`, `Views/Chat/PointGuardConversationLayout.swift` (+5) |
+| `sidebar.left` | `panel-left` | `ContentView.swift`, `Views/Detail/DetailView.swift`, `Views/Detail/RootCheckoutDetailView.swift` (+3) |
 | `sidebar.right` | `panel-right` | `Views/Detail/DiffListView.swift`, `Views/Detail/WorkspaceFilesLayout.swift` |
 | `square` | `square` | `Views/Sidebar/SidebarOutlineModel.swift` |
-| `square.and.pencil` | `square-pen` | `Views/Chat/PiPointGuardChatView.swift` |
-| `square.grid.2x2` | `layout-grid` | `Models/PointGuardPlays.swift` |
 | `square.stack` | `square-stack` | `Views/Sidebar/SidebarOutlineViewController+iOS.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` |
-| `square.stack.3d.up` | `layers` | `Models/PointGuardPlays.swift` |
-| `stop.fill` | `square` | `Views/Chat/PiPointGuardChatView.swift` |
+| `stop.fill` | `square` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `swift` | `bird` | `Models/EditorTab.swift` |
 | `terminal` | `terminal` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/ErrorViews.swift` (+2) |
-| `text.alignleft` | `text-align-start` | `Views/Agents/AgentsHubView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
-| `text.bubble` | `message-square-text` | `Models/PointGuardPlays.swift`, `Views/Chat/ConversationSidebarView.swift` |
+| `text.alignleft` | `text-align-start` | `Views/Agents/AgentsHubView.swift` |
 | `text.cursor` | `text-cursor` | `Views/Triggers/TriggerDetailView.swift` |
 | `tray` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `tray.full` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
-| `waveform.path.ecg` | `activity` | `Models/PointGuardPlays.swift` |
 | `wifi` | `wifi` | `Models/DeviceCatalog.swift` |
-| `xmark` | `x` | `Views/Browser/BrowserPaneView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+3) |
+| `xmark` | `x` | `Views/Agents/SkillsTabView.swift`, `Views/Browser/BrowserPaneView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+3) |
 | `xmark.circle` | `circle-x` | `Views/PaneGrid/PaneTabBar.swift` |
 | `xmark.circle.fill` | `circle-x` | `Views/Detail/PRRowView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
 | `xmark.octagon` | `octagon-x` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |

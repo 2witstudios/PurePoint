@@ -3,7 +3,7 @@
 from pathlib import Path
 import tempfile, subprocess, os
 root = Path(__file__).resolve().parent
-with tempfile.TemporaryDirectory(prefix='pointguard-markdown-') as folder:
+with tempfile.TemporaryDirectory(prefix='chat-markdown-') as folder:
     p = Path(folder)
     (p/'Sources/ChatMarkdown').mkdir(parents=True)
     (p/'Tests/ChatMarkdownTests').mkdir(parents=True)

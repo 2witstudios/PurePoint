@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Git and filesystem data are synthetic. The inspector and compact chat are production views.
+// Git and filesystem data are synthetic. The files sidebar and window chrome are production views.
 protocol ProjectHost: Sendable {
     var identity: String { get }
     var isLocal: Bool { get }
@@ -115,6 +115,27 @@ struct InlineCodeView: NSViewRepresentable {
     }
 }
 
+/// The app state the sidebar reads, stubbed.
+@MainActor @Observable final class AppState {
+    let workspaceFiles = WorkspaceFilesCache()
+}
+
+@MainActor final class Probes { var views: [String: NSView] = [:] }
+struct Probe: NSViewRepresentable {
+    let name: String
+    let probes: Probes
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        probes.views[name] = view
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+extension View {
+    func chatFileDrag(path: String?, host: String) -> some View { self }
+}
+
 enum PaneTabBar { static let height: CGFloat = 30 }
 struct TabBarButton: View {
     let icon: String
@@ -159,8 +180,20 @@ private struct WorkspaceHeaderFixture: View {
     }
 }
 
+@main struct Checks {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+        let suite = "WorkspaceFilesSidebarChecks-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        checkWorkspaceFilesSidebar(appState: AppState(), defaults: defaults)
+    }
+}
+
 @MainActor
-func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
+func checkWorkspaceFilesSidebar(appState: AppState, defaults: UserDefaults) {
     let state = WorkspaceFilesState(rootPath: "/fixture")
     let probes = Probes()
     let host = NSHostingView(
@@ -455,16 +488,16 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
             "Mode labels and count must render as at the wide width, for \(count) changes")
         checkHeaderTargets()
     }
-    let smallCount = headerImage(width: 222, count: 1)
+    let smallCount = headerImage(width: 152, count: 1)
     checkHeaderTargets()
-    let largeCount = headerImage(width: 222, count: 99_999)
+    let largeCount = headerImage(width: 152, count: 99_999)
     checkHeaderTargets(compact: true)
-    let compact = headerImage(width: 160, count: 12)
+    let compact = headerImage(width: 120, count: 12)
     precondition(
-        leadingHeaderPixels(largeCount, width: 100) == leadingHeaderPixels(compact, width: 100),
+        leadingHeaderPixels(largeCount, width: 80) == leadingHeaderPixels(compact, width: 80),
         "A large count should trigger the same compact selector as a tighter width")
     precondition(
-        leadingHeaderPixels(smallCount, width: 100) != leadingHeaderPixels(compact, width: 100),
+        leadingHeaderPixels(smallCount, width: 80) != leadingHeaderPixels(compact, width: 80),
         "A small count should keep the full selector when it fits")
     checkHeaderTargets(compact: true)
 
@@ -577,9 +610,6 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     settle()
     precondition(!descendants(of: changes).contains { $0 is NSTextView }, "Diff did not collapse")
 
-    state.mode = .pointGuard
-    settle()
-    checkHeaderTargets()
     state.mode = .files
     settle()
     precondition(

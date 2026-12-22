@@ -10,7 +10,6 @@ enum HotkeyCategory: String, CaseIterable, Identifiable {
     case navigation
     case panes
     case tabs
-    case chat
 
     var id: String { rawValue }
 
@@ -20,7 +19,6 @@ enum HotkeyCategory: String, CaseIterable, Identifiable {
         case .navigation: "Navigation"
         case .panes: "Panes"
         case .tabs: "Tabs"
-        case .chat: "Chat"
         }
     }
 }

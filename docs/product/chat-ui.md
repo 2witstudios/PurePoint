@@ -140,10 +140,6 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-064 (iPhone): More groups full workspace context, conversation status and elapsed time when available, real usage, saved tabs, workspace actions, and agent actions. Usage and plan details remain available from More when supported. Keep the agent title in its tab and the status, timer, and usage numbers in More. The menu preserves the existing grants and confirmations, including stopping an agent. Use the genuine PurePoint mark when an agent mark is needed.
 - REQ-CHATUI-059 (all): Given light appearance, should use the app's light theme colours on the same scale; the design's colours are the dark appearance.
 
-### Point Guard (CONV-014)
-
-Point Guard uses the ordinary chat transcript and composer presentation on macOS, iPad, iPhone and Windows. The desktop workspace keeps its conversation rail and pane tabs. ACP uses normalized items and actions for the controls its adapter supplies. Bundled Pi keeps its court and onboarding, native session browser, history, workflows, attachment drafts, extension dialogs and send modes. Pi's native bridge supplies the transcript and queue data it can display. For paired-device access, both backends enforce the Point Guard chat grant. View permits read-only transcripts, history and queue previews. Off, including after revocation, locks chat on the paired device.
-
 ## Interfaces
 
 ### Token scale
@@ -161,7 +157,7 @@ From the design. Apple: constants beside the existing theme (`Theme`); Windows: 
 | Surfaces | #1B1B1F, #1E1E23 (composer, raised), #1A1A1E (card headers, welcome ring), #17171A (card bodies), #19191D (plan panel), #101012 (code), #26262C (user bubble, chips, Send now), #222227 (inline code), #2C2C33 (highlighted menu row) |
 | Borders | #232328 (header rule, code), #26262C (cards), #2E2E35 (composer, choices), #33333B (outline buttons) |
 | Text | #EDEDEF primary · #E4E4E8 assistant body · #D4D4DA monospace · #C9C9D0 buttons · #B4B4BC secondary · #9A9AA3 tertiary · #8E8E98 muted, line numbers |
-| Accent | the existing `Theme.pointGuardAccent` (design #FF8A3D; light-accent text #FFB07A; text on accent #1A0E05) |
+| Accent | the existing `Theme.accent` (design #FF8A3D; light-accent text #FFB07A; text on accent #1A0E05) |
 | Status | success #56D364 (added lines, Ready, connected) · danger #F47067 (removed lines, lost connection) · warning #F2B84B (usage limit; text #F4D9A6) · info #7CB7FF |
 | Diff rows | added background rgba(86,211,100,0.10), text #C9E8CC · removed background rgba(244,112,103,0.10), text #E4C6C3 |
 | Code tokens | keyword #FF8F7A · type and member #7CB7FF · comment #8E8E98 · string #C9E8CC · number #F2B84B · other #D4D4DA |
