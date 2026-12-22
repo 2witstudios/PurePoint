@@ -415,7 +415,7 @@ impl Engine {
         }])
     }
 
-    /// `MeshApprove` on an admin: sign the device in with its grants,
+    /// `MeshApprove` on an admin: sign the joining member in with its grants,
     /// here or for the computer holding the join (ruling 23).
     async fn join_approve(
         &self,
