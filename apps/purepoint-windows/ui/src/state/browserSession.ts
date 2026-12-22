@@ -1,5 +1,5 @@
 // Port of apps/purepoint-macos/purepoint-macos/State/BrowserSession.swift (the session's state and
-// actions): one browser pane's live view of a tab of the project's browser.
+// actions): one browser pane's live view of a project's tab.
 //
 // The browser runs on the project's daemon's machine. The stream itself (open a tab if the pane
 // has none, attach, reopen a lost tab on its last page, reconnect) runs in the backend
@@ -174,32 +174,25 @@ export class BrowserSession {
   // MARK: - Actions
 
   /**
-   * Opens this page in a visible browser window on this computer, to sign in with Google, a
-   * passkey or a password manager (Swift `BrowserSession.signIn`). The pane follows the
-   * window's tab and returns to the headless browser when the window closes.
+   * Moves this tab to a visible browser window on this machine, to sign in with Google, a
+   * passkey or a password manager (Swift `BrowserSession.signIn`). It keeps its id, so the
+   * pane's stream carries on and shows it again when the window closes. `url` is where to
+   * start: the tab's `sign_in_needed.url`, else its own page.
    */
-  signIn(): void {
-    const url = this.state.tab?.url ?? this.lastUrl;
-    this.signInRequest({ action: 'sign_in', url: url ?? null }, true);
+  signIn(url: string | null = this.state.tab?.sign_in_needed?.url ?? null): void {
+    this.signInRequest({ action: 'sign_in', tab_id: this.tabId, url });
   }
 
-  /** Closes the sign-in window; the pane reopens the page headless. */
+  /** Closes the sign-in window; every tab comes back in the pane that showed it. */
   finishSignIn(): void {
-    this.signInRequest({ action: 'sign_in', done: true }, false);
+    this.signInRequest({ action: 'sign_in', done: true });
   }
 
-  private signInRequest(op: BrowserOp, follow: boolean): void {
+  private signInRequest(op: BrowserOp): void {
     const request = this.options.request ?? daemonRequest;
     request({ type: 'browser', project_root: this.projectRoot, op }).then(
       (reply) => {
-        if (reply.type === 'browser_tab' && follow) {
-          // The old tab closed with the headless browser: follow the window's tab.
-          this.stop();
-          this.tabId = reply.tab.tab_id;
-          this.start();
-        } else if (reply.type === 'error') {
-          this.showNotice(reply.message);
-        }
+        if (reply.type === 'error') this.showNotice(reply.message);
       },
       (error: unknown) => {
         this.showNotice(errorText(error));
@@ -314,12 +307,6 @@ export class BrowserSession {
         return;
       case 'closed':
         this.ended();
-        if (this.state.tab?.sign_in === true) {
-          // The sign-in window closed: show the page again in the headless browser, which
-          // now has what the person signed in to.
-          this.reopen();
-          return;
-        }
         this.store.setState({ phase: { kind: 'closed' }, frame: null });
         return;
       case 'failed':

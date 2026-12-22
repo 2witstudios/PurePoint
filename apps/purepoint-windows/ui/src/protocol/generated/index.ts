@@ -30,6 +30,8 @@ export type * from './BrowserKeyAction';
 export type * from './BrowserMouseAction';
 export type * from './BrowserMouseButton';
 export type * from './BrowserOp';
+export type * from './BrowserSignInNeeded';
+export type * from './BrowserSignInReason';
 export type * from './BrowserTabInfo';
 export type * from './Capabilities';
 export type * from './ChatSupport';
