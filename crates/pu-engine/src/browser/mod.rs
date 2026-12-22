@@ -1246,7 +1246,9 @@ impl Shared {
         {
             // A window with no page of its own would never be closed by hand.
             if window.own_tabs().is_empty() {
-                self.close_window(&window).await?;
+                let closed = self.close_window(&window).await;
+                self.take_sign_in_failure(project); // said here
+                closed?;
             }
             return Err(error);
         }
@@ -1317,10 +1319,12 @@ impl Shared {
             self.note_lost(&current);
             if !exited {
                 *self.browser.lock().await = Some(current);
-                return self.abandon_tabs(BrowserError::new(
+                let failed = self.abandon_tabs(BrowserError::new(
                     "BROWSER_LAUNCH_FAILED",
                     "the sign-in did not start, because the browser has not exited, and every project's tabs are closed; open them again shortly",
                 ));
+                self.take_sign_in_failure(project); // said here
+                return failed;
             }
         }
         match self.launch(Some(project)).await {
@@ -1332,7 +1336,9 @@ impl Shared {
             }
             Err(error) => {
                 // The caller hears why there is no window, and what that cost.
-                Err(match self.reopen_tabs().await {
+                let reopened = self.reopen_tabs().await;
+                self.take_sign_in_failure(project); // said here
+                Err(match reopened {
                     Ok(()) => error,
                     Err(back) => BrowserError::new(
                         error.code,
@@ -1349,10 +1355,9 @@ impl Shared {
     async fn save_open_window(&self, window: &Instance) {
         if let Ok(_starting) = self.startup.try_lock()
             && window.is_usable()
+            && let Some(persistent) = window.save_cookies(&[]).await
         {
-            if let Some(persistent) = window.save_cookies(&[]).await {
-                *self.carried() = persistent;
-            }
+            *self.carried() = persistent;
         }
     }
 
@@ -3069,6 +3074,8 @@ mod tests {
                 if message.contains("may ask to sign in again")),
             "{started:?}"
         );
+        let done = manager.handle("/a", sign_in_op(None), Caller::Viewer).await;
+        assert!(matches!(done, Response::Ok), "said once: {done:?}");
     }
 
     // Closed by hand where Chromium goes with its last window: it is gone before it can be
