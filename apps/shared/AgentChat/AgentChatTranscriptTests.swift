@@ -1996,6 +1996,19 @@ final class AgentChatVirtualTranscriptModelTests: XCTestCase {
         XCTAssertEqual(working.map(\.id), ["working"], "without a compaction the typing dots stay")
     }
 
+    @MainActor
+    func testGivenAFinishedCompactionShouldKeepWhatItFreedInTheVirtualRowsDivider() {
+        let stats = ConversationCompactionStats(
+            trigger: "auto", tokensBefore: 165_200, tokensAfter: 13_600, durationMs: 24_000)
+        let rows = AgentChatTranscriptCache().rows(for: [item("c1", .compaction(summary: nil, stats: stats))])
+        let display = AgentChatDisplayItemBuilder.build(rows: rows)
+        guard case .compaction(let shown) = display.first?.kind else {
+            return XCTFail("Expected the compaction divider")
+        }
+        XCTAssertEqual(AgentChatCompactionDivider(item: shown).stats, stats)
+        XCTAssertNil(AgentChatCompactionDivider(item: item("c2", .compaction(summary: nil))).stats)
+    }
+
     func testGivenTheDisplayCacheShouldRebuildWhenACompactionStartsOrEnds() {
         let cache = AgentChatDisplayItemCache()
         XCTAssertEqual(cache.items(rows: [], showsWorkingIndicator: true).map(\.id), ["working"])

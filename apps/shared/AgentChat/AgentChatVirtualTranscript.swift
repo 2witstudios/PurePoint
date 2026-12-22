@@ -1534,8 +1534,8 @@ private struct VirtualTranscriptRowContent: View {
             }
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-        case .compaction:
-            AgentChatCompactionDivider()
+        case .compaction(let item):
+            AgentChatCompactionDivider(item: item)
         case .undo(let undo, let disabled):
             HStack(spacing: 6) {
                 Image(systemName: "arrow.uturn.backward").font(.system(size: 12)).accessibilityHidden(true)
