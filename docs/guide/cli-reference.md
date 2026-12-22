@@ -307,12 +307,7 @@ pu mesh wake <member> [--via <member>] [--json]
 
 `pu status --mesh` shows a session's route as `direct` or `hub`.
 
-A change you sign on an admin (a grant, a new name, a revocation) reaches the other machines through the [hub](mesh-hub.md), at once or when they next link to it. Without a hub, carry it to each of them yourself:
-
-```sh
-pu mesh revoke <member> --json | jq .envelope > policy.json   # on the admin; any signing command works
-pu mesh policy apply policy.json                              # on each other machine
-```
+A change you sign on an admin (a grant, a new name, a revocation) spreads to the other machines by itself. One that is offline catches up when it reconnects.
 
 Machines may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every machine that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin also takes it out of the admins, which needs the paper recovery key: `pu mesh revoke` asks for it. The last admin can't be revoked. `pu mesh rename` gives a member (by ID or name) a new name: one word, without `:`, not `local`, and no other member's in any case. Every machine shows it once the new policy reaches it, and `<name>:<id>` addresses that use the old name stop resolving. To add an admin, run `pu mesh recover` on that machine. A machine refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the machine that created it unless `--name` is given.
 

@@ -39,7 +39,7 @@ It installs the service first and only then names this machine the hub, so a hub
 
 `pu mesh status` shows the service and whether it starts at boot. `pu daemon uninstall` removes it.
 
-The new policy reaches the other machines through the current hub. A machine the hub can't reach gets it by file: `pu mesh policy apply <file>`.
+The new policy spreads to the other machines by itself. One that is offline catches up when it reconnects.
 
 ## See it working
 
