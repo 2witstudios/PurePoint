@@ -138,7 +138,7 @@ pub fn is_lost_tab(code: &str) -> bool {
 pub fn describe(code: &str, message: &str) -> String {
     match code {
         "BROWSER_NOT_FOUND" => "No Chrome, Chromium, Edge or Brave on the project's machine. Install one there, or set PU_BROWSER for its daemon.".into(),
-        "BROWSER_UNSUPPORTED" => "This daemon does not support project browsers. Update PurePoint on the project’s machine and restart its daemon.".into(),
+        "BROWSER_UNSUPPORTED" => "This daemon does not support browser panes. Update PurePoint on the project’s machine and restart its daemon.".into(),
         _ => message.to_string(),
     }
 }
