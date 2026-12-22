@@ -657,8 +657,9 @@ export function MachinesView({
             message: `This PC stops reaching your other machines, and they stop reaching it. Its projects and agents stay.${onlyAdmin ? ' It is the only admin: without your recovery key, nobody can manage this mesh again.' : ''}`,
             confirmTitle: 'Leave',
           },
-          // An admin may hold the mesh's root key, which the daemon forgets only when told to.
-          [{ type: 'mesh_leave', forget_root: admin }],
+          // The daemon refuses to leave with the mesh's root key on disk unless told to forget it,
+          // and a PC that is no longer an admin may still hold it.
+          [{ type: 'mesh_leave', forget_root: true }],
           thisName,
         );
       }}

@@ -756,6 +756,19 @@ describe('this PC', () => {
     });
   });
 
+  it('given Leave… where it is no longer an admin, should still forget a root it may hold', async () => {
+    const mesh = meshFollower(rosterReply({ admin: false }));
+    renderPage({ mesh: mesh.follower });
+    const detail = await screen.findByTestId('machines-this-pc');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Leave…' }));
+    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh?' });
+    expect(asked).not.toHaveTextContent('only admin');
+    fireEvent.click(within(asked).getByRole('button', { name: 'Leave' }));
+    await waitFor(() => {
+      expect(sent(mesh)).toEqual([{ type: 'mesh_leave', forget_root: true }]);
+    });
+  });
+
   it('given Use This PC…, should make it the hub after asking', async () => {
     const mesh = meshFollower(rosterReply());
     renderPage({ mesh: mesh.follower });
