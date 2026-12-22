@@ -75,6 +75,10 @@ const GRACEFUL_EXIT: Duration = Duration::from_secs(20);
 const CLOSE_CALL: Duration = Duration::from_secs(5);
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
+/// How long a tab nobody watches or uses keeps drawing behind the others. Longer than any
+/// one op (`MAX_WAIT`), so a page never goes to sleep under one.
+const REST_AFTER: Duration = Duration::from_secs(3 * 60);
+
 /// Who sent an op. Ops from a viewer's attach stream are the person at the pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
@@ -425,6 +429,7 @@ impl Instance {
             return Ok(());
         }
         refuse_passkeys(page).await;
+        tab.wake();
         let _resizing = tab.lock_resize().await;
         let viewport = tab.viewport();
         apply_viewport(page, viewport).await?;
@@ -745,6 +750,8 @@ struct Shared {
     /// How long a starting browser may take to answer ([`STARTUP_TIMEOUT`]).
     startup_timeout: Duration,
     idle_stop: Duration,
+    /// How long an unused tab keeps drawing ([`REST_AFTER`]).
+    rest_after: Duration,
     /// How long a stopped browser may take to exit before it counts as still running.
     exit_wait: Duration,
 }
@@ -777,6 +784,7 @@ impl BrowserManager {
                 windowless_sign_in: false,
                 startup_timeout: STARTUP_TIMEOUT,
                 idle_stop: IDLE_STOP,
+                rest_after: REST_AFTER,
                 exit_wait: EXIT_WAIT,
             }),
         }
@@ -795,6 +803,12 @@ impl BrowserManager {
     /// Stop the browser after `idle` unused instead of 30 minutes.
     pub fn with_idle_stop(self, idle: Duration) -> Self {
         self.configure(|shared| shared.idle_stop = idle)
+    }
+
+    /// Let an unused tab sleep after `after` instead of 3 minutes.
+    #[doc(hidden)]
+    pub fn with_rest_after(self, after: Duration) -> Self {
+        self.configure(|shared| shared.rest_after = after)
     }
 
     /// How long a stopped browser may take to exit (5 s). A zero wait never
@@ -1082,6 +1096,7 @@ impl Shared {
             tab.begin_sign_in(starter);
         }
         tab.set_kept(true);
+        tab.use_now();
         if tab.page().is_none()
             && let Err(error) = window.show(&tab).await
         {
@@ -1191,6 +1206,11 @@ impl Shared {
     /// Shows the waiting tabs in a new headless browser, each at its last address and with
     /// the id it had. The caller holds the startup lock.
     async fn reopen_tabs(&self) {
+        for tab in self.tabs.all() {
+            if tab.take_close_due() {
+                self.tabs.close(&tab);
+            }
+        }
         let tabs = self.tabs.all();
         if tabs.is_empty() || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             self.set_signing_in(None);
@@ -1381,7 +1401,11 @@ impl Shared {
             sign_in: sign_in.map(str::to_string),
         });
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
-        tokio::spawn(stop_when_idle(Arc::downgrade(&instance), self.idle_stop));
+        tokio::spawn(stop_when_idle(
+            Arc::downgrade(&instance),
+            self.idle_stop,
+            self.rest_after,
+        ));
         Ok(instance)
     }
 
@@ -1531,18 +1555,24 @@ impl Shared {
             BrowserOp::Close { tab_id } => {
                 let tab = self.tabs.resolve(project, tab_id.as_deref())?;
                 // Whoever asks: the window ends with its last page, and the person may be
-                // typing there.
-                if self.signing_in().is_some() {
-                    return Err(signing_in_error());
-                }
+                // typing there. The close is remembered, or a pane closed meanwhile would
+                // leave its tab open with nothing showing it.
+                let refuse = || {
+                    tab.want_close();
+                    Err(BrowserError::new(
+                        "BROWSER_SIGNING_IN",
+                        "a person is signing in to a site in this machine's browser window; this tab closes when they finish, unless it is used again before",
+                    ))
+                };
                 let (page, instance) = {
-                    // Not while the tab moves into a sign-in window.
+                    // Not while a sign-in starts or ends: a close is either remembered before
+                    // the tabs are put back, or waits until they are and then goes through.
                     let _starting = self.startup.lock().await;
                     if self.signing_in().is_some() {
-                        return Err(signing_in_error());
+                        return refuse();
                     }
                     match tab.page() {
-                        Some(page) if page.window => return Err(signing_in_error()),
+                        Some(page) if page.window => return refuse(),
                         Some(page) => (page, self.running().await),
                         None => {
                             self.tabs.close(&tab);
@@ -1597,6 +1627,7 @@ impl Shared {
         {
             return Err(signing_in_error());
         }
+        tab.use_now();
         let Some(page) = page else {
             return match op {
                 // Saying so for every key would not help.
@@ -1816,6 +1847,7 @@ impl Shared {
             if let Some(tab) = open
                 && let Some(page) = tab.page()
             {
+                tab.use_now();
                 if tab.driver() != BrowserDriver::Human {
                     navigate(&page, &tab, url).await?;
                 }
@@ -1950,14 +1982,17 @@ async fn watch_sign_in(shared: Weak<Shared>, window: Weak<Instance>) {
 /// Stops the browser once it has gone unused, by closing it (or ending its process
 /// tree if it does not close): the pump then closes its tabs, and the next op
 /// starts a fresh browser.
-async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
+async fn stop_when_idle(instance: Weak<Instance>, idle: Duration, rest_after: Duration) {
     loop {
-        tokio::time::sleep(IDLE_CHECK.min(idle)).await;
+        tokio::time::sleep(IDLE_CHECK.min(idle).min(rest_after)).await;
         let Some(instance) = instance.upgrade() else {
             return;
         };
         if !instance.cdp.is_alive() {
             return;
+        }
+        for tab in instance.own_tabs() {
+            tab.rest(rest_after);
         }
         if instance.is_idle(idle) {
             tracing::info!(pid = instance.pid, "stopping idle browser");

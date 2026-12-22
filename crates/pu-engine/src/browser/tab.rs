@@ -80,6 +80,12 @@ impl Page {
     }
 }
 
+/// Whether the page is kept visible and drawing behind other tabs ([`Tab::wake`]).
+struct Attention {
+    used: tokio::time::Instant,
+    awake: bool,
+}
+
 pub struct Tab {
     /// The daemon's own id for the tab, not Chromium's: it stays the same when a
     /// restarted browser shows the tab on a new target.
@@ -91,6 +97,10 @@ pub struct Tab {
     /// Someone holds this tab's id (a pane, an agent), so it comes back after a sign-in
     /// even if its page in the window was closed. False for the window's own extra tabs.
     kept: AtomicBool,
+    /// Someone closed it during a sign-in, and was refused: it closes when the sign-in
+    /// ends, unless it is used again before ([`Tab::use_now`]).
+    close_wanted: AtomicBool,
+    attention: Mutex<Attention>,
     /// The page has just been replaced and has loaded nothing yet: the new page's
     /// `about:blank` must not pass for the tab's address.
     reopening: AtomicBool,
@@ -150,6 +160,11 @@ impl Tab {
             project,
             page: Mutex::default(),
             kept: AtomicBool::new(true),
+            close_wanted: AtomicBool::new(false),
+            attention: Mutex::new(Attention {
+                used: tokio::time::Instant::now(),
+                awake: false,
+            }),
             reopening: AtomicBool::new(false),
             before_google: Mutex::default(),
             info: watch::Sender::new(info),
@@ -186,7 +201,65 @@ impl Tab {
     pub fn bind(&self, page: Arc<Page>) {
         self.reopening.store(true, Ordering::SeqCst);
         self.viewport_unknown();
+        let mut attention = self.attention.lock().unwrap_or_else(|e| e.into_inner());
+        attention.awake = false;
         *self.page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+    }
+
+    /// A pane or an op uses the tab, so it is not to be closed after all.
+    pub fn use_now(&self) {
+        self.close_wanted.store(false, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Remembers a close refused because of a sign-in.
+    pub fn want_close(&self) {
+        self.close_wanted.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether to close the tab now that the sign-in has ended: asked for, not used since,
+    /// and no pane shows it. Asked once: what is kept now is not closed after a later one.
+    pub fn take_close_due(&self) -> bool {
+        self.close_wanted.swap(false, Ordering::SeqCst) && !self.has_viewers()
+    }
+
+    /// Keeps the page visible and drawing behind other tabs, until [`Tab::rest`].
+    ///
+    /// Chromium hides, and stops drawing, every tab but the front one, and all projects'
+    /// tabs share one window. Without this a pane would freeze whenever another project
+    /// opened a tab. Panes are not enough, though: an agent often works in a tab with no
+    /// pane, and on a hidden page animation frames stop, so menus and content that wait for
+    /// one never appear. Hence also every tab used in the last minutes (`REST_AFTER`).
+    pub fn wake(&self) {
+        let mut attention = self.attention.lock().unwrap_or_else(|e| e.into_inner());
+        attention.used = tokio::time::Instant::now();
+        if attention.awake {
+            return;
+        }
+        if let Some(page) = self.page().filter(|page| !page.window) {
+            attention.awake = true;
+            page.send(
+                "Emulation.setFocusEmulationEnabled",
+                json!({ "enabled": true }),
+            );
+        }
+    }
+
+    /// Lets the page sleep behind the others once nobody has watched or used it for
+    /// `after`, so forgotten tabs do not keep animating and polling.
+    pub fn rest(&self, after: std::time::Duration) {
+        let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut attention = self.attention.lock().unwrap_or_else(|e| e.into_inner());
+        if *viewers > 0 || !attention.awake || attention.used.elapsed() < after {
+            return;
+        }
+        attention.awake = false;
+        if let Some(page) = self.page() {
+            page.send(
+                "Emulation.setFocusEmulationEnabled",
+                json!({ "enabled": false }),
+            );
+        }
     }
 
     /// Casts the tab's new page, once it is ready, to the viewers already there.
@@ -651,6 +724,7 @@ impl Tab {
     pub fn add_viewer(&self) {
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         *viewers += 1;
+        self.use_now();
         if *viewers == 1 {
             self.start_screencast();
         }
@@ -660,12 +734,10 @@ impl Tab {
     pub fn remove_viewer(&self) {
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         *viewers = viewers.saturating_sub(1);
+        self.wake(); // in use until now
         if *viewers == 0 {
             if let Some(page) = self.page() {
                 page.send("Page.stopScreencast", json!({}));
-                if !page.window {
-                    show_behind_others(&page, false);
-                }
             }
             // The last frame of the ended cast is stale by the time anyone attaches
             // again: the next viewer waits for the new cast's first frame instead.
@@ -695,9 +767,6 @@ impl Tab {
         let Some(page) = self.page() else {
             return; // starts with the tab's next page (`bind`)
         };
-        if !page.window {
-            show_behind_others(&page, true);
-        }
         let viewport = self.viewport();
         let max_width = (f64::from(viewport.width) * viewport.scale).min(MAX_FRAME_EDGE);
         let max_height = (f64::from(viewport.height) * viewport.scale).min(MAX_FRAME_EDGE);
@@ -816,17 +885,6 @@ impl Tab {
         }
         false
     }
-}
-
-/// Chromium hides, and stops drawing, every tab but the front one, and all projects' tabs
-/// share one window: a page with a pane on it is told to behave as if it were in front, or
-/// the pane would freeze whenever another tab opened. Only then, so that forgotten tabs do
-/// not keep animating and polling.
-fn show_behind_others(page: &Page, shown: bool) {
-    page.send(
-        "Emulation.setFocusEmulationEnabled",
-        json!({ "enabled": shown }),
-    );
 }
 
 /// A console argument as text: strings bare, other values as Chromium describes them.

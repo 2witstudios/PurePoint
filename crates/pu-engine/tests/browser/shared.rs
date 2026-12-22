@@ -617,10 +617,6 @@ async fn given_a_sign_in_should_let_nobody_else_close_or_drive_the_window() {
     manager
         .handle(A, sign_in_op(None, None, true), Caller::Viewer)
         .await;
-    for (project, tab) in [(A, &a), (B, &b)] {
-        let closed = manager.handle(project, close(tab), Caller::Agent).await;
-        assert!(matches!(closed, Response::Ok), "{closed:?}");
-    }
     manager.shutdown().await;
 }
 
@@ -721,26 +717,74 @@ async fn given_a_resize_while_tabs_come_back_should_reach_the_page() {
     manager.shutdown().await;
 }
 
-// REQ-BROWSER-047: a page behind the others draws while a pane shows it, and only then.
+// BSI-6: a pane closed during a sign-in must not leave its tab open with nothing showing it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_a_tab_without_a_pane_should_rest_behind_the_others() {
+async fn given_a_close_refused_during_a_sign_in_should_close_the_tab_after_unless_used() {
     let _permit = browser_or_skip!();
     let url = serve().await;
     let tmp = TempDir::new().unwrap();
     let manager = manager(&tmp);
-    let tab = open_in(&manager, A, &url).await;
-    open_in(&manager, B, &url).await; // in front
-    let pane = manager.attach(A, Some(&tab.tab_id)).await.unwrap();
-    let becomes = async |state: &str| {
-        eventually(state, async || {
-            look(&pane, "document.visibilityState").await == state
-        })
+    let a = open_in(&manager, A, &url).await;
+    let closed = open_in(&manager, B, &url).await;
+    let reused = open_in(&manager, B, &format!("http://{url}/second")).await;
+    manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
         .await;
-    };
-    becomes("hidden").await;
+    for (project, tab) in [(A, &a), (B, &closed), (B, &reused)] {
+        let refused = manager.handle(project, close(tab), Caller::Agent).await;
+        assert_eq!(code(&refused), "BROWSER_SIGNING_IN", "{project}");
+    }
+    assert_eq!(tabs(&manager, B).await.len(), 2, "not closed yet");
+    // The person shows one of them again.
+    let pane = manager.attach(B, Some(&reused.tab_id)).await.unwrap();
     pane.add_viewer();
-    becomes("visible").await;
     pane.remove_viewer();
-    becomes("hidden").await;
+
+    manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert!(tabs(&manager, A).await.is_empty(), "the window's own tab");
+    let left = tabs(&manager, B).await;
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].tab_id, reused.tab_id);
+    manager.shutdown().await;
+}
+
+// REQ-BROWSER-047: a page draws behind the others while it is used, and only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_tab_nobody_uses_should_let_it_sleep_until_it_is_used_again() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp).with_rest_after(Duration::from_millis(500));
+    let mut open = Vec::new();
+    for project in [A, B, "/front"] {
+        let tab = open_in(&manager, project, &url).await;
+        open.push(manager.attach(project, Some(&tab.tab_id)).await.unwrap());
+    }
+    let (watched, unused) = (&open[0], &open[1]);
+    watched.add_viewer();
+    eventually("an unused tab sleeps", async || {
+        look(unused, "document.visibilityState").await == "hidden"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        look(watched, "document.visibilityState").await,
+        "visible",
+        "a watched tab stays awake"
+    );
+    eventually("an agent wakes its tab", async || {
+        let seen = eval(
+            &manager,
+            (B, Caller::Agent),
+            None,
+            "document.visibilityState",
+        )
+        .await;
+        value(seen) == "visible"
+    })
+    .await;
+    watched.remove_viewer();
     manager.shutdown().await;
 }
