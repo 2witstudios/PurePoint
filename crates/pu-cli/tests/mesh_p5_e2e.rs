@@ -683,12 +683,6 @@ async fn given_revocation_or_leave_should_close_the_virtual_sockets() {
         "closed in {:?}",
         revoked_at.elapsed()
     );
-    // B learns its revocation (P4 carries it through the hub; here it is
-    // applied directly): its endpoints go.
-    b.send(json!({"type": "mesh_policy_apply", "envelope": revoked["envelope"]}))
-        .await;
-    until("B's socket to A removed", || !b_to_a.exists()).await;
-
     // C leaves: an idle connection to A gets NOT_IN_MESH, and the
     // endpoint goes.
     let mut idle = Machine::connect(&c_to_a).await;
@@ -1027,9 +1021,7 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         .pu(&["mesh", "hub", "on", "--address", &hub_address])
         .await;
     assert!(on.status.success(), "{on:?}");
-    let policy = h.send(json!({"type": "mesh_policy_get"})).await;
-    b.send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
-        .await;
+    sync_policy(&h, &b).await;
     let deadline = Instant::now() + Duration::from_secs(15);
     while b.send(json!({"type": "mesh_status"})).await["hub"]["linked"] != true {
         assert!(Instant::now() < deadline, "B never linked");
@@ -1566,16 +1558,14 @@ async fn device_sessions(stream: &mut Machine) -> Value {
     }
 }
 
-/// H's policy in force, on `on` too (applied, unless the hub link brought
-/// it first).
+/// Waits until `on` holds H's policy, which reaches it by itself (V9).
 async fn sync_policy(h: &Daemon, on: &Daemon) {
-    let policy = h.send(json!({"type": "mesh_policy_get"})).await;
-    let version = &policy["envelope"]["policy"]["version"];
-    let applied = on
-        .send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
-        .await;
-    let held = on.send(json!({"type": "mesh_policy_get"})).await;
-    assert_eq!(&held["envelope"]["policy"]["version"], version, "{applied}");
+    let version = h.send(json!({"type": "mesh_policy_get"})).await["version"].clone();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while on.send(json!({"type": "mesh_policy_get"})).await["version"] != version {
+        assert!(Instant::now() < deadline, "policy {version} never arrived");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// C49 steps 4–5 (C45, C1): an enrolled device reaches A through the hub on
@@ -1588,7 +1578,13 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     use pu_core::mesh::root::MemberKind;
     let port = free_port();
     let hub_address = format!("127.0.0.1:{port}");
-    let mut h = Daemon::start_with("hotel", &format!("meshPort: {port}\n")).await;
+    // Everything here dials the hub from 127.0.0.1, dial-backs too: more
+    // than C25's per-source rate (20 new sessions a minute).
+    let mut h = Daemon::start_with(
+        "hotel",
+        &format!("meshPort: {port}\nmeshLimits:\n  newSessionsPerMinute: 1000\n"),
+    )
+    .await;
     let mut a = Daemon::start("alpha").await;
     let mut b = Daemon::start("bravo").await;
     let (h_id, ids) = mesh(&h, &[&a, &b]).await;

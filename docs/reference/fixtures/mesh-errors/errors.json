@@ -43,6 +43,14 @@
       "securityEvent": true
     },
     {
+      "code": "NOT_IN_ROSTER",
+      "title": "<name> doesn't know this machine yet",
+      "message": "It will once the mesh policy that added this machine reaches it. Trying again shortly.",
+      "offline": true,
+      "retry": "backoff",
+      "action": null
+    },
+    {
       "code": "PEER_VERSION",
       "title": "<name> runs an older PurePoint",
       "message": "<name> needs a newer PurePoint to work with this machine.",
@@ -337,6 +345,23 @@
         "offline": true,
         "retry": "none",
         "line": "Studio runs an older PurePoint. Studio needs a newer PurePoint to work with this machine."
+      }
+    },
+    {
+      "name": "not in its roster yet: offline, retried with backoff",
+      "code": "NOT_IN_ROSTER",
+      "computerName": "Studio",
+      "detail": {
+        "op": "health",
+        "member_id": "m-studio"
+      },
+      "expect": {
+        "title": "Studio doesn't know this machine yet",
+        "message": "It will once the mesh policy that added this machine reaches it. Trying again shortly.",
+        "action": null,
+        "offline": true,
+        "retry": "backoff",
+        "line": "Studio doesn't know this machine yet. It will once the mesh policy that added this machine reaches it. Trying again shortly."
       }
     },
     {
@@ -702,6 +727,30 @@
           "title": "Certificate expired",
           "message": "studio's mesh certificate has expired.",
           "retry": "none"
+        }
+      },
+      {
+        "name": "not in its roster yet: offline, probed again with backoff",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connecting",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "NOT_IN_ROSTER",
+            "message": "daemon words"
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "refused",
+            "code": "NOT_IN_ROSTER"
+          },
+          "verdict": "offline",
+          "title": "studio doesn't know this machine yet",
+          "message": "It will once the mesh policy that added this machine reaches it. Trying again shortly.",
+          "retry": "backoff"
         }
       },
       {

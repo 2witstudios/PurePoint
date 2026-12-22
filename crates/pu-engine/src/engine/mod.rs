@@ -187,6 +187,8 @@ pub struct Engine {
     mesh_changed: tokio::sync::watch::Sender<u64>,
     /// This member's link to the hub (C35).
     mesh_link: crate::mesh::link::LinkState,
+    /// Which policy each machine is known to hold (V9).
+    mesh_spread: crate::mesh::spread::Spread,
     /// Every roster computer's state for Devices (C44).
     mesh_monitor: Arc<crate::mesh::monitor::Monitor>,
     /// The hub-side project settings this computer serves, read from disk
@@ -461,6 +463,7 @@ impl Engine {
             mesh_self: std::sync::OnceLock::new(),
             mesh_changed: tokio::sync::watch::channel(0).0,
             mesh_link: Default::default(),
+            mesh_spread: Default::default(),
             mesh_monitor,
             project_settings: std::sync::Mutex::new(None),
             mesh_hub_links: Default::default(),
@@ -1059,7 +1062,6 @@ impl Engine {
             | Request::MeshSign { .. }
             | Request::MeshJoin { .. }
             | Request::MeshLeave { .. }
-            | Request::MeshPolicyApply { .. }
             | Request::MeshGrant { .. }
             | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }

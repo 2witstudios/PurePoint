@@ -201,21 +201,30 @@ async fn join(admin: &Daemon, computer: &Daemon) {
         .send(json!({"type": "mesh_join", "bundle": signed["bundle"]}))
         .await;
     assert_eq!(joined["type"], "mesh_result", "{joined}");
+    // Where to dial the admin, as discovery would say.
+    eventually("the admin listens", Duration::from_secs(10), async || {
+        admin.status().await["listening"][0].is_string()
+    })
+    .await;
+    let status = admin.status().await;
+    let added = computer
+        .send(
+            json!({"type": "mesh_peer_add", "member": status["mesh"]["member_id"],
+                     "address": status["listening"][0]}),
+        )
+        .await;
+    assert_ne!(added["type"], "error", "{added}");
 }
 
-/// The admin's newest policy, applied on each of `members` (P1's file
-/// path; the hub hands on everything after the first link).
-async fn push_policy(admin: &Daemon, members: &[&Daemon]) {
-    let policy = admin.send(json!({"type": "mesh_policy_get"})).await;
+/// Waits until each of `members` holds the admin's newest policy, which
+/// reaches it by itself (V9).
+async fn policy_reaches(admin: &Daemon, members: &[&Daemon]) {
+    let version = admin.status().await["mesh"]["policy_version"].clone();
     for member in members {
-        let applied = member
-            .send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
-            .await;
-        // A joiner's bundle may already carry the newest policy.
-        let current = applied["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("not newer"));
-        assert!(applied["type"] != "error" || current, "{applied}");
+        eventually("the policy arrives", Duration::from_secs(15), async || {
+            member.status().await["mesh"]["policy_version"] == version
+        })
+        .await;
     }
 }
 
@@ -357,7 +366,7 @@ async fn given_a_hub_should_meet_c40() {
         .pu(&["mesh", "hub", "on", "--address", &hub_address])
         .await;
     assert!(on.ok, "{on:?}");
-    push_policy(&h, &[&a, &b]).await;
+    policy_reaches(&h, &[&a, &b]).await;
     eventually("A and B link", Duration::from_secs(5), async || {
         a.linked().await && b.linked().await
     })
@@ -475,7 +484,7 @@ async fn given_a_hub_should_meet_c40() {
     // which the revocation reaches through the hub) all end.
     let c = Daemon::start("charlie", "meshPort: 0\n", &[("PU_MESH_LISTEN", "off")]).await;
     join(&h, &c).await;
-    push_policy(&h, &[&c]).await;
+    policy_reaches(&h, &[&c]).await;
     eventually("C links", Duration::from_secs(5), async || c.linked().await).await;
     let c_id = c.member_id().await;
     let (_c_project, c_agent) = agent_on(&c).await;
@@ -582,7 +591,7 @@ async fn given_a_new_hub_down_for_the_move_should_take_every_link_when_it_return
         .pu(&["mesh", "hub", "on", "--address", &hub_address])
         .await;
     assert!(on.ok, "{on:?}");
-    push_policy(&h, &[&a, &b]).await;
+    policy_reaches(&h, &[&a, &b]).await;
     eventually("A and B link", Duration::from_secs(5), async || {
         a.linked().await && b.linked().await
     })

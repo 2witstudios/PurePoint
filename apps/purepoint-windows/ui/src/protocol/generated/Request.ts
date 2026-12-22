@@ -5,7 +5,6 @@ import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
 import type { ConversationAction } from './ConversationAction';
 import type { Decision } from './Decision';
-import type { Envelope } from './Envelope';
 import type { GitHookInput } from './GitHookInput';
 import type { Grant } from './Grant';
 import type { InventoryKind } from './InventoryKind';
@@ -467,7 +466,6 @@ export type Request =
   | { type: 'mesh_sign'; request: SignedJoinRequest }
   | { type: 'mesh_join'; bundle?: JoinBundle | null }
   | { type: 'mesh_leave'; forget_root?: boolean }
-  | { type: 'mesh_policy_apply'; envelope: Envelope }
   | { type: 'mesh_grant'; grant: Grant }
   | {
       type: 'mesh_ungrant';

@@ -336,7 +336,6 @@ request_classes! {
         MeshSign,
         MeshJoin,
         MeshLeave,
-        MeshPolicyApply,
         MeshGrant,
         MeshUngrant,
         MeshRevoke,

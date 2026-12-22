@@ -1,0 +1,230 @@
+//! V9: a signed policy spreads by itself between real `pu-engine` daemons
+//! in a mesh with no hub. The daemons are the `pu-engine` binary beside `pu`
+//! (see `mesh_p3_e2e.rs`); discovery is off, so each machine dials only the
+//! addresses a test gives it.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use pu_core::protocol::{Request, Response};
+use pu_transport::Endpoint;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+struct Daemon {
+    name: String,
+    home: TempDir,
+    child: Option<tokio::process::Child>,
+}
+
+impl Daemon {
+    async fn start(name: &str) -> Self {
+        let home = TempDir::new_in("/tmp").unwrap();
+        std::fs::create_dir_all(home.path().join(".pu")).unwrap();
+        std::fs::write(home.path().join(".pu/agent-settings.yaml"), "meshPort: 0\n").unwrap();
+        let mut daemon = Self {
+            name: name.into(),
+            home,
+            child: None,
+        };
+        daemon.run().await;
+        daemon
+    }
+
+    /// Start the daemon on its home, as after a stop.
+    async fn run(&mut self) {
+        let engine = Path::new(env!("CARGO_BIN_EXE_pu")).with_file_name("pu-engine");
+        assert!(engine.exists(), "build pu-engine first: {engine:?}");
+        self.child = Some(
+            tokio::process::Command::new(engine)
+                .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+                .arg("--socket")
+                .arg(self.socket())
+                .env("HOME", self.home.path())
+                .env("PU_MACHINE_KEY", "file")
+                .env("PU_MESH_HOSTS", "127.0.0.1")
+                .env("PU_MESH_DISCOVERY", "off")
+                .env("PU_COMPUTER_NAME", &self.name)
+                .env_remove("PU_MESH_PEER_VERSIONS")
+                .env_remove("PU_MESH_LISTEN")
+                .env_remove("PU_MESH_HUB_ADDRESSES")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
+        );
+        eventually("the daemon answers", async || {
+            matches!(
+                try_send(&self.socket(), &Request::Health).await,
+                Ok(Response::HealthReport { .. })
+            )
+        })
+        .await;
+    }
+
+    async fn stop(&mut self) {
+        let _ = try_send(&self.socket(), &Request::Shutdown).await;
+        let mut child = self.child.take().unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.home.path().join(".pu/daemon.sock")
+    }
+
+    async fn send(&self, request: Value) -> Value {
+        let request: Request = serde_json::from_value(request).unwrap();
+        serde_json::to_value(try_send(&self.socket(), &request).await.unwrap()).unwrap()
+    }
+
+    async fn ok(&self, request: Value) -> Value {
+        let answer = self.send(request).await;
+        assert_ne!(answer["type"], "error", "{}: {answer}", self.name);
+        answer
+    }
+
+    async fn version(&self) -> Value {
+        self.ok(json!({"type": "mesh_policy_get"})).await["version"].clone()
+    }
+
+    async fn id(&self) -> String {
+        let status = self.ok(json!({"type": "mesh_status"})).await;
+        status["mesh"]["member_id"].as_str().unwrap().to_string()
+    }
+
+    /// Join `admin`'s mesh, with no address for anyone.
+    async fn join(&self, admin: &Daemon) {
+        let request = self.ok(json!({"type": "mesh_join"})).await["request"].clone();
+        let signed = admin
+            .ok(json!({"type": "mesh_sign", "request": request}))
+            .await;
+        self.ok(json!({"type": "mesh_join", "bundle": signed["bundle"]}))
+            .await;
+    }
+
+    /// Know where to dial `other`.
+    async fn can_dial(&self, other: &Daemon) {
+        eventually("it listens", async || {
+            other.ok(json!({"type": "mesh_status"})).await["listening"][0].is_string()
+        })
+        .await;
+        let status = other.ok(json!({"type": "mesh_status"})).await;
+        self.ok(json!({"type": "mesh_peer_add", "member": other.id().await,
+                       "address": status["listening"][0]}))
+            .await;
+    }
+
+    async fn has(&self, version: &Value) {
+        eventually(&format!("{} has {version}", self.name), async || {
+            self.version().await == *version
+        })
+        .await;
+    }
+
+    async fn call(&self, member: &str) -> Value {
+        self.send(
+            json!({"type": "mesh_peer_call", "member": member, "request": {"type": "health"}}),
+        )
+        .await
+    }
+
+    fn audit(&self) -> String {
+        std::fs::read_to_string(self.home.path().join(".pu/mesh/audit.log")).unwrap_or_default()
+    }
+}
+
+async fn try_send(socket: &Path, request: &Request) -> std::io::Result<Response> {
+    let stream = pu_transport::connect(&Endpoint::for_socket(socket)?).await?;
+    let (reader, mut writer) = stream.into_split();
+    writer
+        .write_all((serde_json::to_string(request)? + "\n").as_bytes())
+        .await?;
+    let mut reply = String::new();
+    BufReader::new(reader).read_line(&mut reply).await?;
+    Ok(serde_json::from_str(&reply)?)
+}
+
+async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check().await {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `alpha` (the admin) and `charlie` can't reach each other: only `bravo`
+/// reaches both. A revocation signed on alpha gets to charlie through
+/// bravo, which then refuses the revoked machine. One that was off for the
+/// next change catches up when it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_no_hub_should_carry_a_revocation_through_another_machine() {
+    let (a, b, mut c, d) = tokio::join!(
+        Daemon::start("alpha"),
+        Daemon::start("bravo"),
+        Daemon::start("charlie"),
+        Daemon::start("delta")
+    );
+    a.ok(json!({"type": "mesh_create", "name": "home"})).await;
+    for joiner in [&b, &c, &d] {
+        joiner.join(&a).await;
+    }
+    b.can_dial(&a).await;
+    c.can_dial(&b).await;
+    d.can_dial(&c).await;
+    let all = a.version().await;
+    c.has(&all).await;
+    let (c_id, d_id) = (c.id().await, d.id().await);
+    let before = d.call(&c_id).await;
+    assert_eq!(before["type"], "health_report", "{before}");
+
+    a.ok(json!({"type": "mesh_revoke", "member": d_id, "reason": "lost"}))
+        .await;
+    c.has(&a.version().await).await;
+    let refused = d.call(&c_id).await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    eventually("charlie refuses delta as revoked", async || {
+        let _ = d.call(&c_id).await;
+        c.audit().lines().any(|line| {
+            line.contains(&format!("peer={d_id}")) && line.contains("outcome=error:REVOKED")
+        })
+    })
+    .await;
+    assert!(
+        !c.audit().contains(&format!("peer={}", a.id().await)),
+        "alpha never reached charlie itself"
+    );
+
+    c.stop().await;
+    a.ok(json!({"type": "mesh_rename", "member": c_id, "name": "attic"}))
+        .await;
+    let latest = a.version().await;
+    b.has(&latest).await;
+    c.run().await;
+    c.has(&latest).await;
+}
+
+/// A machine that runs but can't be reached misses the change, and gets it
+/// as soon as there is a way to reach the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_machine_out_of_reach_should_catch_up_once_it_is_reachable() {
+    let (a, c, d) = tokio::join!(
+        Daemon::start("alpha"),
+        Daemon::start("charlie"),
+        Daemon::start("delta")
+    );
+    a.ok(json!({"type": "mesh_create", "name": "home"})).await;
+    d.join(&a).await;
+    c.join(&a).await;
+    let old = c.version().await;
+    a.ok(json!({"type": "mesh_revoke", "member": d.id().await, "reason": "lost"}))
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(c.version().await, old, "nobody can reach charlie yet");
+    c.can_dial(&a).await;
+    c.has(&a.version().await).await;
+}

@@ -133,13 +133,16 @@ async fn given_a_kept_address_should_relay_a_call_to_the_member_and_its_answer_b
 async fn given_an_admin_relaying_a_refusal_should_add_its_grant_hint() {
     let a = MeshComputer::create_read_only();
     let b = MeshComputer::join(&a, "b");
-    // B becomes an admin with the paper key (MESH-ISSUE.23); A hasn't
-    // heard yet, so its policy grants B nothing: A refuses, B may sign the
-    // grant.
-    b.store
-        .recover(a.paper.as_deref().unwrap(), crate::mesh::unix_now())
-        .unwrap();
-    b.engine.invalidate_mesh_edge();
+    // B becomes an admin with the paper key (MESH-ISSUE.23), and so does A,
+    // at once: neither takes the other's admin set (V9), so A's policy
+    // still grants B nothing. A refuses, and B may sign the grant.
+    for computer in [&a, &b] {
+        computer
+            .store
+            .recover(a.paper.as_deref().unwrap(), crate::mesh::unix_now())
+            .unwrap();
+        computer.engine.invalidate_mesh_edge();
+    }
     let listener = Listener::start(
         a.engine.clone(),
         ListenConfig {

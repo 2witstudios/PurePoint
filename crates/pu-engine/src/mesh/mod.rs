@@ -26,6 +26,7 @@ pub mod route;
 #[cfg(test)]
 mod session_tests;
 pub mod sessions;
+pub mod spread;
 pub mod verify;
 pub mod wake;
 
@@ -35,9 +36,9 @@ pub mod wake;
 pub struct Identity {
     pub trust: verify::Trust,
     pub me: edge::Credentials,
-    /// Where the policy in force stands, for the hello (C22,
-    /// MESH-ISSUE.23).
-    pub policy: pu_core::mesh::policy::Rank,
+    /// Where the policy in force stands and which it is, for the hello
+    /// (C22, MESH-ISSUE.23, V9).
+    pub policy: pu_core::mesh::policy::Standing,
 }
 
 /// What a session presents, cached by the engine: the identity, its TLS

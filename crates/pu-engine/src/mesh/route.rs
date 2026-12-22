@@ -34,7 +34,9 @@ use super::edge::{client_config, system_clock};
 use super::peer::{Hello, Outbound, PeerError};
 use super::sessions::{Caps, Direction, RouteKind};
 use crate::engine::Engine;
-use crate::engine_state::codes::{CERT_EXPIRED, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION};
+use crate::engine_state::codes::{
+    CERT_EXPIRED, NOT_IN_ROSTER, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION,
+};
 use pu_core::protocol::TriedRoute;
 
 /// How a dial is bounded (C22, C23).
@@ -198,7 +200,7 @@ pub(crate) fn skip_reason(error: &PeerError) -> &'static str {
 /// one (an identity or expiry beats an unreachable address).
 fn most_telling(errors: Vec<PeerError>, hub_tried: bool) -> PeerError {
     let rank = |error: &PeerError| match error.code.as_str() {
-        PEER_IDENTITY => 0,
+        PEER_IDENTITY | NOT_IN_ROSTER => 0,
         CERT_EXPIRED => 1,
         _ => 2,
     };
@@ -264,6 +266,7 @@ async fn open_session(
         })?;
     engine.mesh_sessions().set_route(guard.id, route);
     Outbound::start(
+        Arc::downgrade(&engine),
         reached.tls,
         reached.cert,
         Hello::ours(&identity),

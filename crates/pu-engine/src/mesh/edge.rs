@@ -1168,6 +1168,26 @@ async fn serve_tls<S>(
                 _ => "refused".into(),
             };
             audit("-", &format!("error:{code}"));
+            use crate::engine_state::codes;
+            // An unlisted machine still gets no session and no policy, but
+            // it is told why: the policy that added it may not be here yet.
+            if !link && code == codes::PEER_IDENTITY && cert.mesh_id == identity.trust.mesh_id {
+                let name = engine
+                    .mesh_policy()
+                    .and_then(|policy| {
+                        policy
+                            .member(&identity.me.member_id)
+                            .map(|m| m.name.clone())
+                    })
+                    .unwrap_or_else(|| "The other machine".into());
+                let closing = super::peer::Closing {
+                    code: codes::NOT_IN_ROSTER.into(),
+                    message: Some(format!(
+                        "{name} doesn't know this machine yet. It will once it gets the mesh policy that added this machine."
+                    )),
+                };
+                super::peer::refuse_unlisted(tls, closing, shared.limits.hello).await;
+            }
             return;
         }
     };

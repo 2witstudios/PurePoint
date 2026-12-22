@@ -298,7 +298,6 @@ pu mesh leave [--forget-root]
 pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
 pu mesh revoke <member> [--reason <text>] [--json]
 pu mesh rename <member> <name> [--json]   # on an admin: the name every machine shows
-pu mesh policy apply <file> | --stdin
 pu mesh recover                          # make this machine an admin; reads the paper key, not echoed
 pu mesh restart <member> [--json]        # restart its daemon (an admin)
 pu mesh update <member> [--version <v>] [--json]
@@ -307,9 +306,13 @@ pu mesh wake <member> [--via <member>] [--json]
 
 `pu status --mesh` shows a session's route as `direct` or `hub`.
 
-A change you sign on an admin (a grant, a new name, a revocation) spreads to the other machines by itself. One that is offline catches up when it reconnects.
+A change you sign on an admin (a grant, a new name, a revocation) spreads to the other machines by itself, with or without a hub. Each machine passes it on to every other it can reach, so the admin doesn't need to reach them all. One that is offline catches up when it reconnects.
 
-Machines may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every machine that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin also takes it out of the admins, which needs the paper recovery key: `pu mesh revoke` asks for it. The last admin can't be revoked. `pu mesh rename` gives a member (by ID or name) a new name: one word, without `:`, not `local`, and no other member's in any case. Every machine shows it once the new policy reaches it, and `<name>:<id>` addresses that use the old name stop resolving. To add an admin, run `pu mesh recover` on that machine. A machine refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the machine that created it unless `--name` is given.
+If two admins make a change at the same moment, the two policies conflict. `pu mesh status` then shows a `policy conflict` line on the machines that have seen both. Machines that either admin revoked are refused there straight away. To settle it, make the missing change again on one admin machine. If nothing is missing, run the `pu mesh rename` command the line gives. That signs one policy with both admins' revocations, and it replaces the other two.
+
+Only revocations are kept from both sides. A grant, a name or an `ungrant` signed from an older policy can be replaced by another admin's newer one without a conflict being shown, so check that they are still there after two admins have worked at once.
+
+Machines may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every machine that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin also takes it out of the admins, which needs the paper recovery key: `pu mesh revoke` asks for it. The last admin can't be revoked. `pu mesh rename` gives a member (by ID or name) a new name: one word, without `:`, not `local`, and no other member's in any case. Every machine shows it once the new policy reaches it, and `<name>:<id>` addresses that use the old name stop resolving. To add an admin, run `pu mesh recover` on that machine. A machine refuses a policy that drops a revocation it already has, so an admin's change made from an old copy never undoes one. The mesh is named after the machine that created it unless `--name` is given.
 
 ## daemon
 

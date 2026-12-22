@@ -348,20 +348,18 @@ async fn grant_on(w: &World, from: &str, to: &str, ops: &[&str]) {
         }}))
         .await;
     assert_ne!(granted["type"], "error", "{granted}");
-    hand_on_policy(w).await;
+    policy_reaches_bravo(w).await;
 }
 
-/// bravo gets alpha's newest policy (as `pu mesh policy apply` would).
-async fn hand_on_policy(w: &World) {
-    let policy = w.a.send(json!({"type": "mesh_policy_get"})).await;
-    let applied =
-        w.b.send(json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}))
-            .await;
-    // Once alpha is the hub, its link may have handed it on already.
-    let already = applied["message"]
-        .as_str()
-        .is_some_and(|m| m.contains("is not newer than"));
-    assert!(applied["type"] != "error" || already, "{applied}");
+/// Waits until bravo holds alpha's newest policy, which reaches it by
+/// itself (V9).
+async fn policy_reaches_bravo(w: &World) {
+    let version = w.a.send(json!({"type": "mesh_policy_get"})).await["version"].clone();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while w.b.send(json!({"type": "mesh_policy_get"})).await["version"] != version {
+        assert!(Instant::now() < deadline, "policy {version} never arrived");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// `--machine` names the machine and `--project` its root there: nothing
@@ -479,7 +477,7 @@ async fn grant_in(w: &World, ops: &[&str], projects: Value) {
         }}))
         .await;
     assert_ne!(granted["type"], "error", "{granted}");
-    hand_on_policy(w).await;
+    policy_reaches_bravo(w).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

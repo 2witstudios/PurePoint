@@ -2,12 +2,11 @@
 //! C17–C20). Every command talks to this machine's daemon on its admin
 //! surface.
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use pu_core::mesh::join::{JoinBundle, SignedJoinRequest};
-use pu_core::mesh::policy::{Envelope, Grant};
+use pu_core::mesh::policy::Grant;
 use pu_core::mesh::store::MeshSummary;
 use pu_core::protocol::{Request, Response};
 
@@ -116,11 +115,6 @@ pub enum MeshAction {
         name: String,
         #[arg(long)]
         json: bool,
-    },
-    /// Apply a signed policy
-    Policy {
-        #[command(subcommand)]
-        action: PolicyAction,
     },
     /// Phones and tablets: invites and an admin's approvals (C46)
     Device {
@@ -245,16 +239,6 @@ pub enum PeerAction {
 }
 
 #[derive(Subcommand)]
-pub enum PolicyAction {
-    /// Apply a signed policy (a file, or stdin with --stdin)
-    Apply {
-        file: Option<PathBuf>,
-        #[arg(long)]
-        stdin: bool,
-    },
-}
-
-#[derive(Subcommand)]
 pub enum DeviceAction {
     /// Show a single-use invite for a phone or tablet to scan (5 minutes)
     Invite {
@@ -363,9 +347,13 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                     sessions,
                     listening,
                     hub,
+                    policy_conflict,
                     ..
                 } => {
                     print_summary(mesh);
+                    if let Some(conflict) = policy_conflict {
+                        println!("  policy conflict   {}", conflict.message);
+                    }
                     if let Some(policy) = policy {
                         for member in &policy.members {
                             println!(
@@ -580,18 +568,6 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 _ => print_policy(&reply, json),
             }
         }
-        MeshAction::Policy { action } => match action {
-            PolicyAction::Apply { file, stdin } => {
-                let text = match (file, stdin) {
-                    (Some(path), false) => std::fs::read_to_string(path)?,
-                    (None, true) => read_stdin()?,
-                    _ => return Err(CliError::Other("give a policy file or --stdin".into())),
-                };
-                let envelope: Envelope = serde_json::from_str(&text)?;
-                let reply = send(socket, Request::MeshPolicyApply { envelope }, false).await?;
-                print_policy(&reply, false)
-            }
-        },
         MeshAction::Device { action } => device(socket, action).await,
         MeshAction::Peer { action } => {
             let (request, json) = match action {
@@ -874,12 +850,6 @@ async fn join_request(socket: &Path) -> Result<SignedJoinRequest, CliError> {
         Response::MeshJoinRequestResult { request } => Ok(request),
         other => unexpected(other),
     }
-}
-
-fn read_stdin() -> Result<String, CliError> {
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text)?;
-    Ok(text)
 }
 
 fn print_summary(mesh: &MeshSummary) {

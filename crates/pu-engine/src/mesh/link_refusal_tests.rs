@@ -81,7 +81,7 @@ async fn dial(
     claimed: u64,
 ) -> Result<Raw, PeerError> {
     let mut identity = m.engine.mesh_identity().unwrap();
-    identity.policy.version = claimed;
+    identity.policy.rank.version = claimed;
     let opened = super::open(&m.engine, &identity, &r.member_id, address).await?;
     Ok(Raw {
         lines: opened.lines,
@@ -403,7 +403,9 @@ async fn given_an_older_member_should_be_offered_the_policy_and_never_asked_for_
     );
     assert_eq!(
         raw.next().await,
-        Some(Control::PolicyAvailable { policy: rank(mine) })
+        Some(Control::PolicyAvailable {
+            policy: r.engine.mesh_standing()
+        })
     );
     raw.send(&Control::Policy { envelope: unasked }).await;
     raw.send(&Control::PolicyGet).await;

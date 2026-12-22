@@ -53,6 +53,24 @@ impl std::fmt::Display for Rank {
     }
 }
 
+/// Where a policy stands and which policy it is, as machines tell each
+/// other (V9). Two admins who sign from one version at the same time make
+/// two policies of equal rank: the digest tells them apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    #[serde(flatten)]
+    pub rank: Rank,
+    /// [`Envelope::digest`].
+    pub digest: String,
+}
+
+impl Standing {
+    /// Whether `other` is a different policy of the same rank.
+    pub fn forks_from(&self, other: &Self) -> bool {
+        self.rank == other.rank && self.digest != other.digest
+    }
+}
+
 /// What every computer may do on every other: read-only metadata and
 /// transcripts, never input or a change. A new mesh signs all of them into
 /// its first policy, so an admin can narrow any of them by re-signing.
@@ -580,6 +598,26 @@ impl Policy {
 }
 
 impl Envelope {
+    /// The signed policy's SHA-256 over its canonical bytes, in hex. The
+    /// signature is left out: signing one policy twice gives one digest.
+    pub fn digest(&self) -> Result<String, MeshError> {
+        use sha2::Digest as _;
+        let bytes = jcs::canonicalize(&self.policy).map_err(policy_error)?;
+        Ok(sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
+    }
+
+    /// Where this envelope's policy says it stands, unchecked.
+    pub fn standing(&self) -> Result<Standing, MeshError> {
+        let policy: Policy = serde_json::from_value(self.policy.clone()).map_err(policy_error)?;
+        Ok(Standing {
+            rank: policy.rank(),
+            digest: self.digest()?,
+        })
+    }
+
     /// The policy, if this envelope is well formed, its admin set is
     /// signed by the recovery key the pinned root certificate `root_der`
     /// names, and its signer is an admin of that set, for `mesh_id`. Fails

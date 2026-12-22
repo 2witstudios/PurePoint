@@ -110,9 +110,6 @@ fn admin_samples() -> Vec<Request> {
             "nonce": "n", "issued_at": 0}, "sig": ""}}),
         json!({"type": "mesh_join"}),
         json!({"type": "mesh_leave"}),
-        json!({"type": "mesh_policy_apply", "envelope": {
-            "format": 2, "alg": "ES256", "policy": {}, "signer": "m-x", "sig": "",
-            "admins": {"set": {}, "sig": ""}}}),
         json!({"type": "mesh_grant", "grant": {"from": "m-x", "to": "m-y", "ops": ["status"]}}),
         json!({"type": "mesh_ungrant", "from": "m-x", "to": "m-y"}),
         json!({"type": "mesh_revoke", "member": "m-x"}),
