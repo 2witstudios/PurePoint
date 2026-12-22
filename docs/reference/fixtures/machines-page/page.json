@@ -1,0 +1,943 @@
+{
+  "about": "What Settings › Machines & devices says (V5), the same in the Apple apps (MachinesPageFixtureTests, `Models/MachinesPage.swift`) and on Windows (`ui/src/model/machinesPage.ts`). `now` is Unix seconds. `machines`: a machine's SubscribeMesh row, the line under its name and the tone of its dot (`<this>` is \"This Mac\", \"This iPad\" or \"This PC\"). `devices`: the phone d-phone's access level, targets and line, read from the policy's `grants`; a grant's `preset` stands for that preset's ops (../mesh-grants/grants.json). `capabilities`: what each preset allows, in order. `changes`: the grants signed (`add`, by target, each with the preset's ops), then the grants removed exactly (`remove`, by index in `grants`) to leave the phone with `preset` on `targets`. `versions`: whether `version` is an older release than `mine`. `networks`: the network an address is on. `joinCodes`: the code in what was pasted.",
+  "now": 100000,
+  "machines": [
+    {
+      "name": "this one",
+      "row": {
+        "state": "self",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "<this>",
+        "tone": "ok"
+      }
+    },
+    {
+      "name": "not checked yet",
+      "row": {
+        "state": null,
+        "route": null,
+        "rttMs": null,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Checking…",
+        "tone": "off"
+      }
+    },
+    {
+      "name": "direct",
+      "row": {
+        "state": "ok",
+        "route": "direct",
+        "rttMs": 10,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Connected · 10 ms",
+        "tone": "ok"
+      }
+    },
+    {
+      "name": "through the hub",
+      "row": {
+        "state": "ok",
+        "route": "hub",
+        "rttMs": 40,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Connected · through the hub",
+        "tone": "ok"
+      }
+    },
+    {
+      "name": "no round trip yet",
+      "row": {
+        "state": "ok",
+        "route": "direct",
+        "rttMs": null,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Connected",
+        "tone": "ok"
+      }
+    },
+    {
+      "name": "can't be reached",
+      "row": {
+        "state": "unreachable",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": 82000
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Can't reach · last seen 5 h ago",
+        "tone": "error"
+      }
+    },
+    {
+      "name": "timed out, never seen",
+      "row": {
+        "state": "timeout",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Can't reach",
+        "tone": "error"
+      }
+    },
+    {
+      "name": "has no policy that lists this machine yet",
+      "row": {
+        "state": "not_listed",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Getting ready",
+        "tone": "warn"
+      }
+    },
+    {
+      "name": "refuses this machine",
+      "row": {
+        "state": "not_granted",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": 99940
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Not allowed",
+        "tone": "warn"
+      }
+    },
+    {
+      "name": "runs an older PurePoint",
+      "row": {
+        "state": "version",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": 99940
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Needs an update · last seen 1 min ago",
+        "tone": "warn"
+      }
+    },
+    {
+      "name": "another machine answered",
+      "row": {
+        "state": "identity",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Wrong identity",
+        "tone": "error"
+      }
+    },
+    {
+      "name": "its certificate ended",
+      "row": {
+        "state": "expired",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": 13600
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Certificate expired · last seen 1 d ago",
+        "tone": "error"
+      }
+    },
+    {
+      "name": "no longer in the mesh",
+      "row": {
+        "state": "revoked",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Removed",
+        "tone": "off"
+      }
+    },
+    {
+      "name": "any other refusal",
+      "row": {
+        "state": "error",
+        "route": null,
+        "rttMs": null,
+        "lastSeen": null
+      },
+      "disconnected": false,
+      "expect": {
+        "line": "Problem",
+        "tone": "error"
+      }
+    },
+    {
+      "name": "disconnected here",
+      "row": {
+        "state": "ok",
+        "route": "direct",
+        "rttMs": 10,
+        "lastSeen": null
+      },
+      "disconnected": true,
+      "expect": {
+        "line": "Disconnected",
+        "tone": "off"
+      }
+    }
+  ],
+  "devices": [
+    {
+      "name": "no grants",
+      "grants": [],
+      "active": false,
+      "expect": {
+        "level": "none",
+        "targets": [],
+        "line": "No access"
+      }
+    },
+    {
+      "name": "View everywhere",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "view",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Can view"
+      }
+    },
+    {
+      "name": "Control everywhere, in use now",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": true,
+      "expect": {
+        "level": "control",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Can control · active now"
+      }
+    },
+    {
+      "name": "Full access on two machines",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "manage",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "m-b",
+          "preset": "manage",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "manage",
+        "targets": [
+          "m-a",
+          "m-b"
+        ],
+        "line": "Full access"
+      }
+    },
+    {
+      "name": "a grant another covers changes nothing",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "control",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Can control"
+      }
+    },
+    {
+      "name": "different on each machine",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "m-b",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "m-a",
+          "m-b"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "one op more than a preset",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "ops": [
+            "wake"
+          ],
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "limited to a project",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": [
+            "p-a"
+          ],
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "limited to a date",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": 100060
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "ended",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": 100000
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "none",
+        "targets": [],
+        "line": "No access"
+      }
+    },
+    {
+      "name": "another device's",
+      "grants": [
+        {
+          "from": "d-other",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "none",
+        "targets": [],
+        "line": "No access"
+      }
+    },
+    {
+      "name": "one every device has",
+      "grants": [
+        {
+          "from": "*devices",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "view",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Can view"
+      }
+    }
+  ],
+  "capabilities": {
+    "view": [
+      {
+        "text": "See agents, terminals and chats",
+        "allowed": true
+      },
+      {
+        "text": "Read files and changes",
+        "allowed": true
+      },
+      {
+        "text": "Type into terminals and send prompts",
+        "allowed": false
+      },
+      {
+        "text": "Start, stop and rename agents",
+        "allowed": false
+      },
+      {
+        "text": "Watch and drive browsers",
+        "allowed": false
+      },
+      {
+        "text": "Get notifications",
+        "allowed": false
+      },
+      {
+        "text": "Change files and use git",
+        "allowed": false
+      },
+      {
+        "text": "Create or delete worktrees",
+        "allowed": false
+      },
+      {
+        "text": "Add or remove projects",
+        "allowed": false
+      }
+    ],
+    "control": [
+      {
+        "text": "See agents, terminals and chats",
+        "allowed": true
+      },
+      {
+        "text": "Read files and changes",
+        "allowed": true
+      },
+      {
+        "text": "Type into terminals and send prompts",
+        "allowed": true
+      },
+      {
+        "text": "Start, stop and rename agents",
+        "allowed": true
+      },
+      {
+        "text": "Watch and drive browsers",
+        "allowed": true
+      },
+      {
+        "text": "Get notifications",
+        "allowed": false
+      },
+      {
+        "text": "Change files and use git",
+        "allowed": false
+      },
+      {
+        "text": "Create or delete worktrees",
+        "allowed": false
+      },
+      {
+        "text": "Add or remove projects",
+        "allowed": false
+      }
+    ],
+    "manage": [
+      {
+        "text": "See agents, terminals and chats",
+        "allowed": true
+      },
+      {
+        "text": "Read files and changes",
+        "allowed": true
+      },
+      {
+        "text": "Type into terminals and send prompts",
+        "allowed": true
+      },
+      {
+        "text": "Start, stop and rename agents",
+        "allowed": true
+      },
+      {
+        "text": "Watch and drive browsers",
+        "allowed": true
+      },
+      {
+        "text": "Get notifications",
+        "allowed": true
+      },
+      {
+        "text": "Change files and use git",
+        "allowed": true
+      },
+      {
+        "text": "Create or delete worktrees",
+        "allowed": true
+      },
+      {
+        "text": "Add or remove projects",
+        "allowed": true
+      }
+    ]
+  },
+  "changes": [
+    {
+      "name": "the first access",
+      "grants": [],
+      "preset": "control",
+      "targets": [
+        "*computers"
+      ],
+      "expect": {
+        "add": [
+          "*computers"
+        ],
+        "remove": []
+      }
+    },
+    {
+      "name": "already so",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "preset": "control",
+      "targets": [
+        "*computers"
+      ],
+      "expect": {
+        "add": [],
+        "remove": []
+      }
+    },
+    {
+      "name": "another preset: the new grant first, then the old one goes",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "preset": "view",
+      "targets": [
+        "*computers"
+      ],
+      "expect": {
+        "add": [
+          "*computers"
+        ],
+        "remove": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "fewer machines",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "preset": "control",
+      "targets": [
+        "m-a",
+        "m-b"
+      ],
+      "expect": {
+        "add": [
+          "m-a",
+          "m-b"
+        ],
+        "remove": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "one of them is kept",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "m-b",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "preset": "view",
+      "targets": [
+        "m-a"
+      ],
+      "expect": {
+        "add": [],
+        "remove": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "two equal grants go with one request",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "preset": "control",
+      "targets": [
+        "m-a"
+      ],
+      "expect": {
+        "add": [
+          "m-a"
+        ],
+        "remove": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "a limited grant goes too",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": [
+            "p-a"
+          ],
+          "expires_at": null
+        }
+      ],
+      "preset": "control",
+      "targets": [
+        "*computers"
+      ],
+      "expect": {
+        "add": [
+          "*computers"
+        ],
+        "remove": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "no access",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "m-b",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "preset": null,
+      "targets": [
+        "*computers"
+      ],
+      "expect": {
+        "add": [],
+        "remove": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "name": "another device's, and every device's, stay",
+      "grants": [
+        {
+          "from": "d-other",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "*devices",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "preset": "view",
+      "targets": [
+        "*computers"
+      ],
+      "expect": {
+        "add": [
+          "*computers"
+        ],
+        "remove": []
+      }
+    }
+  ],
+  "versions": [
+    {
+      "version": "0.16.6",
+      "mine": "0.18.0",
+      "older": true
+    },
+    {
+      "version": "0.18.0",
+      "mine": "0.18.0",
+      "older": false
+    },
+    {
+      "version": "0.18.1",
+      "mine": "0.18.0",
+      "older": false
+    },
+    {
+      "version": "0.9.0",
+      "mine": "0.18.0",
+      "older": true
+    },
+    {
+      "version": "v0.17.0",
+      "mine": "0.18.0",
+      "older": true
+    },
+    {
+      "version": "0.17.0-beta.1",
+      "mine": "0.18.0",
+      "older": true
+    },
+    {
+      "version": null,
+      "mine": "0.18.0",
+      "older": false
+    },
+    {
+      "version": "dev",
+      "mine": "0.18.0",
+      "older": false
+    },
+    {
+      "version": "0.17.0",
+      "mine": "–",
+      "older": false
+    }
+  ],
+  "networks": [
+    {
+      "address": "100.70.12.4:47950",
+      "network": "Tailscale"
+    },
+    {
+      "address": "[fd7a:115c:a1e0::1]:47950",
+      "network": "Tailscale"
+    },
+    {
+      "address": "192.168.1.20:47950",
+      "network": "Local network"
+    },
+    {
+      "address": "10.0.0.2:47950",
+      "network": "Local network"
+    },
+    {
+      "address": "[fd12:3456::1]:47950",
+      "network": "Local network"
+    },
+    {
+      "address": "0.0.0.0:47950",
+      "network": "Every network"
+    },
+    {
+      "address": "[::]:47950",
+      "network": "Every network"
+    },
+    {
+      "address": "127.0.0.1:47950",
+      "network": "This machine only"
+    },
+    {
+      "address": "203.0.113.5:47950",
+      "network": "Address"
+    }
+  ],
+  "joinCodes": [
+    {
+      "pasted": "abc123",
+      "code": "abc123"
+    },
+    {
+      "pasted": "  abc123\n",
+      "code": "abc123"
+    },
+    {
+      "pasted": "pu mesh join abc123",
+      "code": "abc123"
+    },
+    {
+      "pasted": "PU  mesh join\nabc123",
+      "code": "abc123"
+    },
+    {
+      "pasted": "abc\n123",
+      "code": "abc123"
+    },
+    {
+      "pasted": "",
+      "code": ""
+    }
+  ]
+}
