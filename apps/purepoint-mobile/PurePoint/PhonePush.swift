@@ -131,7 +131,7 @@ import UserNotifications
     }
 
     /// The machine that sent a push, by the tag it was registered with: its member ID.
-    private func open(_ route: PushRoute) {
+    func open(_ route: PushRoute) {
         guard let mesh, let membership = mesh.membership.membership,
             let computer = membership.computers.first(where: { $0.id == route.hostTag })
         else { return }

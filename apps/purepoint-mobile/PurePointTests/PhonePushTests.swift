@@ -58,16 +58,37 @@ final class PhonePushTests: XCTestCase {
         }
     }
 
+    func testGivenAPushItsMachineShouldBeOpenedOnlyWhenTheOpenSessionCannotReachIt() async throws {
+        try await turnOff(laptopPush: true, laptopOff: true) { _, _, mesh in
+            var dialled: [String] = []
+            mesh.connection.dial = { dialled.append($0.id); throw MeshDeviceDialer.Failure.notInMesh }
+            @MainActor func tap(_ machine: String) throws {
+                self.push?.open(try XCTUnwrap(PushRoute(userInfo: ["pp": ["v": 1, "h": machine, "a": "ag-1", "k": "question", "e": "e-1"] as [String: Any]])))
+            }
+            for _ in 0..<500 where mesh.agentControl.machines.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(mesh.agentControl.machines.first { $0.id == "laptop" }?.online, false)
+            XCTAssertEqual(mesh.agentControl.machines.first { $0.id == "studio" }?.online, true)
+            try tap("studio")
+            try await Task.sleep(for: .milliseconds(30))
+            XCTAssertNil(mesh.connection.computer, "the open session reaches it")
+            try tap("laptop")
+            XCTAssertEqual(mesh.connection.computer?.id, "laptop")
+            for _ in 0..<500 where dialled.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(dialled, ["laptop"])
+            mesh.connection.close()
+        }
+    }
+
     /// A mesh of Studio and Laptop, connected with push turned off on this phone.
     private func turnOff(
-        laptopPush: Bool, silent: Bool = false, _ check: (ScriptedMachine, ScriptedMachine, DeviceMesh) async throws -> Void
+        laptopPush: Bool, silent: Bool = false, laptopOff: Bool = false, _ check: @MainActor (ScriptedMachine, ScriptedMachine, DeviceMesh) async throws -> Void
     ) async throws {
         typealias F = MeshEnrollmentFixtures
         let suite = "test.push.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: PushSettings.enabledKey)
-        let policy = try JSONSerialization.data(withJSONObject: ["format": 2, "alg": "ES256", "sig": "x", "policy": ["mesh_id": F.meshId, "version": 7, "members": [Any]()] as [String: Any]])
+        let policy = try JSONSerialization.data(withJSONObject: ["format": 2, "alg": "ES256", "sig": "x", "policy": ["mesh_id": F.meshId, "version": 7, "members": ["studio", "laptop"].map { ["id": $0, "kind": "computer", "name": $0] }] as [String: Any]])
         let store = Store(MeshMembership(
             enrollment: MeshEnrollment(meshID: F.meshId, memberID: F.device, memberCertDER: F.deviceCert, rootCertDER: F.root,
                                        policyEnvelope: policy, policy: MeshPolicyRank(adminEpoch: 1, version: 7)),
@@ -81,6 +102,7 @@ final class PhonePushTests: XCTestCase {
             machine.always("inventory", #"{"type":"inventory","complete":true}"#)
             machine.always("push_unregister", #"{"type":"ok"}"#)
         }
+        if laptopOff { laptop.always("health", #"{"type":"error","code":"PEER_UNREACHABLE","message":"No route answered"}"#) }
         if silent { laptop.always("push_unregister") { _ in nil } }
         let service = DeviceMachines(sessionMachine: "studio", roster: MachineRoster([.init(id: "studio", name: "Studio"), .init(id: "laptop", name: "Laptop")])) {
             ($0 == "laptop" ? laptop : studio).daemon.client($0)

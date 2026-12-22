@@ -947,3 +947,28 @@ extension AgentControlScenarios {
             "An oversized file is refused before anything is sent")
     }
 }
+
+extension AgentControlScenarios {
+    static func homeDoesNotComeBackFromTheCache() async throws {
+        let (before, mesh, defaults, suite) = try await setup()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        mesh.inventoryJSON = #"{"machines":[{"id":"studio","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"metadataStatus":"complete","agents":[{"id":"ag-home-1","name":"Home agent","agentType":"claude","state":"running","projectRoot":"/home","screenAware":true},{"id":"a","name":"Agent","agentType":"claude","state":"running","projectRoot":"/repo","screenAware":true}],"projects":[{"id":"/repo","name":"Repo","available":true}],"machineHome":{"id":"/home","name":"Home","available":true},"worktrees":[]}]}"#
+        await before.refresh()
+        try check(before.machines[0].machineHome != nil, "Home is listed while the machine shares it")
+        before.transport(host: "", connected: false)
+        // The app starts again, and the machine no longer shares Home. Only the cache has answered.
+        for shared in [true, false] {
+            let model = AgentControlModel(defaults: defaults)
+            mesh.holdInventory = true
+            mesh.granted = DeviceGrants(terminals: .control, machineTerminals: .control, workspaceManagement: true, machineHome: shared, push: false)
+            model.transport(host: "host-a", connected: true, service: mesh)
+            try await wait { !model.machines.isEmpty }
+            try check(!model.machines[0].online, "The list is the cached one")
+            try check((model.machines[0].machineHome != nil) == shared, "Cached Home follows the grant")
+            try check(model.machines[0].agents.map(\.id) == (shared ? ["ag-home-1", "a"] : ["a"]), "Only Home's agents go with it")
+            model.transport(host: "", connected: false)
+            mesh.inventories.forEach { $0.resume(throwing: CancellationError()) }
+            mesh.inventories = []
+        }
+    }
+}

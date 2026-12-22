@@ -301,6 +301,9 @@ extension AgentControlTests {
     @MainActor func testGivenSkippedOfflineOrFailedRefreshShouldNotPermitSeparateLaunch() async throws {
         try await AgentControlScenarios.authoritativeReviewRequiresSuccessfulFreshInventory()
     }
+    @MainActor func testGivenHomeNoLongerSharedTheCachedListShouldNotShowIt() async throws {
+        try await AgentControlScenarios.homeDoesNotComeBackFromTheCache()
+    }
 }
 
 extension AgentControlTests {

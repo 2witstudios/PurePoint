@@ -415,19 +415,27 @@ final class MeshDeviceConnectionTests: XCTestCase {
         XCTAssertEqual(dials, 1)
     }
 
-    /// A machine whose roster doesn't list the device answers its hello with PEER_IDENTITY.
-    func testGivenADeviceNoRosterListsItShouldSayItWasRemovedAndNotDialAgain() async throws {
+    /// A machine that was asleep when the device was approved answers its hello with PEER_IDENTITY.
+    func testGivenAMachineThatDoesNotKnowTheDeviceYetItShouldSaySoAndWaitForTryAgain() async throws {
         let waits = Waits(passes: 5)
         let connection = connection(model(), waits: waits, failure: MeshDeviceDialer.Failure.refused(code: "PEER_IDENTITY", message: "not in this machine's roster"))
         connection.open(computer)
-        let removed = MeshDeviceConnection.Status.failed(MeshSessionEnd.removed.message)
-        try await waitUntil { connection.status == removed }
-        connection.setForeground(false)
-        connection.setForeground(true)
+        let unknown = MeshDeviceConnection.Status.failed(MeshSessionEnd.unknownDevice.message)
+        try await waitUntil { connection.status == unknown }
         try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(connection.status, removed)
         XCTAssertEqual(dials, 1)
-        XCTAssertEqual(waits.asked, [])
+        XCTAssertEqual(waits.asked, [], "it doesn't try again by itself")
+        XCTAssertFalse(MeshSessionEnd.unknownDevice.message.contains("Leave mesh"), "its membership is good")
+        XCTAssertFalse(MeshSessionEnd.unknownDevice.message.contains("removed"))
+        connection.dial = { [unowned self] _ in
+            dials += 1
+            let machine = Machine()
+            machines.append(machine)
+            return try await machine.session()
+        }
+        connection.retry()
+        try await waitUntil { connection.status == .connected }
+        XCTAssertEqual(dials, 2, "Try again works once the machine has the policy")
     }
 
     func testGivenThisDevicesCertificateExpiredItShouldSaySoAndNotDial() async throws {
@@ -473,7 +481,7 @@ final class MeshDeviceConnectionTests: XCTestCase {
 
     /// The daemon says why on every open request before it hangs up.
     func testGivenTheDaemonEndsTheSessionItsReasonShouldShowAndDecideTheRetry() async throws {
-        for (code, message, tries) in [("REVOKED", "removed from the mesh", 0), ("PEER_IDENTITY", "removed from the mesh", 0), ("CERT_EXPIRED", "has expired", 0), ("SHUTDOWN", "restarting", 1)] {
+        for (code, message, tries) in [("REVOKED", "removed from the mesh", 0), ("PEER_IDENTITY", "doesn't know this device yet", 0), ("CERT_EXPIRED", "has expired", 0), ("SHUTDOWN", "restarting", 1)] {
             let waits = Waits()
             let connection = connection(model(), waits: waits)
             var followed = false

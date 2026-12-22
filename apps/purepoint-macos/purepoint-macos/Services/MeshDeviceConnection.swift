@@ -287,6 +287,11 @@ nonisolated struct MeshSessionEnd: Equatable, Sendable {
 
     private static let rejoin = "To add it again, choose Leave mesh on this device. Then, on one of your machines, open Settings › Devices, choose Add a phone or tablet and scan its code."
     static let removed = MeshSessionEnd(message: "This device was removed from the mesh. \(rejoin)", retries: false)
+    /// The machine's policy neither lists this device nor revokes it: most often it was asleep when the
+    /// device was approved. Not a removal, so it never suggests leaving the mesh.
+    static let unknownDevice = MeshSessionEnd(
+        message: "That machine doesn't know this device yet. It may not have the latest mesh settings. Open PurePoint on it, or wait for it to sync, then try again.",
+        retries: false)
     /// A machine that hangs up on every try before its hello. It does that to a device removed while it
     /// was away, and gives no reason; it does the same for a moment when it has no room for a session.
     static let turnedAway = MeshSessionEnd(
@@ -300,9 +305,10 @@ nonisolated struct MeshSessionEnd: Equatable, Sendable {
 
     init(code: String, message: String) {
         switch code {
-        // On a device's own session PEER_IDENTITY says the machine's roster doesn't list this device.
-        case "REVOKED", "PEER_IDENTITY":
+        case "REVOKED":
             self = .removed
+        case "PEER_IDENTITY":
+            self = .unknownDevice
         case "CERT_EXPIRED":
             self.init(message: "This device's mesh certificate has expired. \(Self.rejoin)", retries: false)
         case "PROTOCOL_MISMATCH":
