@@ -735,7 +735,10 @@ fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
         (
             "view",
             "watch a browser tab",
-            vec![json!({"type": "browser_attach", "project_root": "/p", "tab_id": "t1"})],
+            vec![
+                json!({"type": "browser", "project_root": "/p", "op": {"action": "list"}}),
+                json!({"type": "browser_attach", "project_root": "/p", "tab_id": "t1"}),
+            ],
         ),
         (
             "control",

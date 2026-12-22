@@ -1,6 +1,13 @@
 // ProjectState (WIN-6.0): open sequence, status-event application, kill suppression, spawns and
 // the remote layout restore, with the daemon and backend events stood in for.
 import { describe, expect, it, vi } from 'vitest';
+import {
+  adoptingWorkspace,
+  browserContent,
+  setSurfaceContent,
+  worktreeContainer,
+  type Workspace,
+} from '../model/workspace';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
@@ -267,6 +274,22 @@ describe('ProjectState', () => {
     await until(() => o.toasts.length > 0);
     expect(requests.map((request) => request.type)).toEqual(['reopen_project']);
     expect(o.toasts).toEqual([`Could not open ${root}: pipe closed`]);
+  });
+
+  it('drops a browser from a removed worktree on a status, never on the last-known worktrees', async () => {
+    const { project, registry, layout } = setup(() => ({ type: 'ok' }));
+    await layout.open(root);
+    project.applyStatusEvent([worktreeEntry('wt-1', ['ag-1'])], []);
+    await until(() => registry.workspace('ws-ag-1') !== null);
+    registry.newTab('ws-ag-1', 0, browserContent('T-1', null));
+
+    // The worktrees shown until the daemon answers, then a change made on them here.
+    project.restoreWorktrees([]);
+    project.removeAndKillAgent('ag-1');
+    expect(registry.workspaces(root).map((w) => w.id)).toEqual(['ws-ag-1']);
+
+    project.applyStatusEvent([], []);
+    await until(() => registry.workspaces(root).length === 0);
   });
 
   it('applies status events and drops a killed agent until the manifest catches up', async () => {
@@ -818,6 +841,67 @@ describe('ProjectState remote projects', () => {
     expect(errorSeen).toBe("Could not restore this project's layout: ssh dropped");
     expect(registry.layoutErrorsByProject[projectId]).toBeUndefined();
     expect(registry.workspaces(projectId)).toEqual([]);
+  });
+
+  it('drops a saved browser only on a live status: not on a close before the first one, offline, or while adopting', async () => {
+    const registry = new WorkspaceRegistry({
+      persistence: new MemoryWorkspacePersistence(),
+      scheduler: new ManualScheduler(),
+    });
+    const project = new ProjectState({
+      projectRoot: '/srv/app',
+      machineId,
+      client: daemon(() => ({ type: 'ok' })).client,
+      registry,
+      environment: environment().env,
+    });
+    let live = false;
+    project.reportsLiveInventory = () => live;
+    const id = project.projectId;
+    const left = (agentId: string, worktree: string): Workspace =>
+      setSurfaceContent(
+        adoptingWorkspace(agentId, worktreeContainer(worktree)),
+        browserContent('T-1', null),
+        0,
+      );
+    const shown = () => registry.workspaces(id).map((w) => w.id);
+    const saves: string[][] = [];
+    registry.registerRemoteProject(id, [left('ag-old', 'wt-old')], (workspaces) => {
+      saves.push(workspaces.map((w) => w.id));
+    });
+
+    // Loading: an agent tab is closed before any status, with no worktrees, then with last launch's.
+    live = true;
+    project.removeAndKillAgent('ag-x');
+    project.restoreWorktrees([]);
+    project.removeAndKillAgent('ag-y');
+    expect(shown()).toEqual(['ws-ag-old']);
+
+    // Online: a status that lists it, then the machine goes away and a stale status is applied.
+    project.applyStatusEvent([worktreeEntry('wt-old', [])], []);
+    await tick();
+    live = false;
+    project.applyStatusEvent([], []);
+    await tick();
+    expect(shown()).toEqual(['ws-ag-old']);
+
+    // Back online, before a new status: another machine's layout names a worktree not seen here.
+    live = true;
+    registry.adoptExternalLayout(id, [left('ag-old', 'wt-old'), left('ag-new', 'wt-new')]);
+    project.removeAndKillAgent('ag-z');
+    expect(shown()).toEqual(['ws-ag-old', 'ws-ag-new']);
+    registry.saveAll();
+    expect(saves).toEqual([]);
+
+    // The next live status decides, and what it drops is saved once.
+    project.applyStatusEvent([worktreeEntry('wt-new', [])], []);
+    await tick();
+    registry.saveAll();
+    project.applyStatusEvent([worktreeEntry('wt-new', [])], []);
+    await tick();
+    registry.saveAll();
+    expect(shown()).toEqual(['ws-ag-new']);
+    expect(saves).toEqual([['ws-ag-new']]);
   });
 
   it('follows a remote project through its own client and never inits it', async () => {

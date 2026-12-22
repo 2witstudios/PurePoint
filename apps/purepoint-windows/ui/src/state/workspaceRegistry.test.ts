@@ -7,19 +7,21 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  adoptingWorkspace,
   agentContent,
   browserContent,
   fileContent,
   focusedSurface,
   locationOfAgent,
   paneCount,
+  setSurfaceContent,
   splitPane,
   surfaceById,
   tabCount,
   workspaceAgentIds,
   type Workspace,
 } from '../model/workspace';
-import { makeAgentModel, type AgentModel } from '../model/workspaceModel';
+import { makeAgentModel, makeWorktreeModel, type AgentModel } from '../model/workspaceModel';
 import {
   ManualScheduler,
   MemoryWorkspacePersistence,
@@ -85,6 +87,80 @@ function writeLayoutFromAnotherMac(
 }
 
 describe('WorkspaceRegistryTests', () => {
+  const worktree = (agents: AgentModel[]) =>
+    makeWorktreeModel({
+      id: 'wt-1',
+      name: 'wt-1',
+      path: '/tmp/wt-1',
+      branch: 'pu/wt-1',
+      status: 'active',
+      agents,
+    });
+
+  it('removingAWorktreeDropsTheBrowserLeftOpenInIt', () => {
+    const registry = newRegistry();
+    registry.reconcile(root, [], [worktree([agent('ag-a')])]);
+    registry.newTab('ws-ag-a', 0, browserContent('T-1', null));
+    registry.reconcile(root, [], [worktree([])], true);
+    expect(ids(registry)).toEqual(['ws-ag-a']);
+
+    // Not reported by its machine just now (offline, loading, a snapshot): nothing is dropped.
+    registry.reconcile(root, [], []);
+    expect(ids(registry)).toEqual(['ws-ag-a']);
+
+    registry.reconcile(root, [], [], true);
+
+    expect(ids(registry)).toEqual([]);
+  });
+
+  it('removingAWorktreeKeepsATabWithUnsavedEdits', () => {
+    const registry = newRegistry();
+    registry.reconcile(root, [], [worktree([agent('ag-a')])]);
+    const tab = required(registry.newTab('ws-ag-a', 0, fileContent('/tmp/wt-1/a.md')));
+    const session = registry.fileTabs.session('ws-ag-a', tab, '/tmp/wt-1/a.md');
+    Object.defineProperty(session, 'hasUnsavedChanges', { value: true });
+
+    registry.reconcile(root, [], [], true);
+
+    expect(ids(registry)).toEqual(['ws-ag-a']);
+  });
+
+  it('aDroppedWorkspaceIsSavedOnce', () => {
+    const persistence = new MemoryWorkspacePersistence();
+    const registry = newRegistry(persistence);
+    registry.reconcile(root, [], [worktree([agent('ag-a')])]);
+    registry.newTab('ws-ag-a', 0, browserContent('T-1', null));
+    registry.saveAll();
+
+    registry.reconcile(root, [], [], true);
+    expect(registry.hasPendingSave(root)).toBe(true);
+    registry.saveAll();
+    expect(persistence.loadForRegistry(root)).toEqual([]);
+
+    registry.reconcile(root, [], [], true);
+    expect(registry.hasPendingSave(root)).toBe(false);
+  });
+
+  it('aLayoutAdoptedInTheSamePassKeepsAWorktreeTheStatusDoesNotListYet', () => {
+    const project = root + '-adopted-worktree';
+    const persistence = new MemoryWorkspacePersistence();
+    const registry = makeRegistry(project, ['ag-a'], persistence);
+    registry.saveAll();
+    const theirs = adoptingWorkspace('ag-gone', { kind: 'worktree', worktreeId: 'wt-new' });
+    writeLayoutFromAnotherMac(
+      persistence,
+      [ws(registry, 'ws-ag-a'), setSurfaceContent(theirs, browserContent('T-1', null), 0)],
+      project,
+    );
+
+    registry.reconcile(project, [agent('ag-a')], [], true);
+    expect(ids(registry, project)).toEqual(['ws-ag-a', 'ws-ag-gone']);
+
+    // Nothing new to adopt: this status is the later word.
+    registry.reconcile(project, [agent('ag-a')], [], true);
+    expect(ids(registry, project)).toEqual(['ws-ag-a']);
+  });
+
   // MARK: - Reservations
 
   it('pendingReservationDoesNotAdoptUnrelatedAgent', () => {

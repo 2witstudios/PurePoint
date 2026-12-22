@@ -929,6 +929,7 @@ nonisolated enum DaemonResponse: Decodable {
     case workspaceSubscribed
     case workspaceEvent(WorkspaceEvent)
     case browserTab(BrowserTabInfo)
+    case browserTabs([BrowserTabInfo])
     case browserAttached(BrowserTabInfo)
     case browserTabState(BrowserTabInfo)
     case browserFrame(BrowserFramePayload)
@@ -1074,6 +1075,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .workspaceEvent(try WorkspaceEvent(from: decoder))
         case "browser_tab":
             self = .browserTab(try BrowserTabPayload(from: decoder).tab)
+        case "browser_tabs":
+            self = .browserTabs(try BrowserTabsPayload(from: decoder).tabs)
         case "browser_attached":
             self = .browserAttached(try BrowserTabPayload(from: decoder).tab)
         case "browser_tab_state":

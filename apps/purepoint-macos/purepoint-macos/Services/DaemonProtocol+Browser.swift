@@ -10,6 +10,10 @@ nonisolated struct BrowserTabPayload: Decodable {
     let tab: BrowserTabInfo
 }
 
+nonisolated struct BrowserTabsPayload: Decodable {
+    let tabs: [BrowserTabInfo]
+}
+
 /// One screencast frame: a base64 JPEG and the CSS viewport it shows.
 nonisolated struct BrowserFramePayload: Decodable, Sendable {
     let tabId: String
@@ -59,6 +63,8 @@ nonisolated enum BrowserJSONValue: Decodable, Sendable {
 /// The browser ops a pane sends. A `nil` tab id means the stream's tab.
 nonisolated enum BrowserOp: Encodable, Equatable, Sendable {
     case open(url: String?)
+    /// The project's open tabs. Never starts its browser.
+    case list
     /// Restart the project's browser in a visible window to sign in; `done` closes it.
     case signIn(url: String?, done: Bool)
     case close(tabId: String?)
@@ -79,6 +85,8 @@ nonisolated enum BrowserOp: Encodable, Equatable, Sendable {
         case .open(let url):
             try c.encode("open", forKey: .key("action"))
             try c.encodeIfPresent(url, forKey: .key("url"))
+        case .list:
+            try c.encode("list", forKey: .key("action"))
         case .signIn(let url, let done):
             try c.encode("sign_in", forKey: .key("action"))
             try c.encodeIfPresent(url, forKey: .key("url"))

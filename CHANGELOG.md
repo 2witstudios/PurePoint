@@ -58,6 +58,11 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- The iPhone no longer shows a "Browser" row when no browser is open. It lists a browser only while its tab is open on the machine, and never one left behind by a removed worktree. A device allowed only to view agents and terminals can now list a project's open browser tabs, and still can't drive one. That needs this version on the machine too; until then, a view-only iPhone keeps showing a closed browser's row.
+- Removing a worktree also removes the file and browser tabs left open in it from the project's saved layout, on the Mac and Windows. Before, they stayed saved with no sidebar row to show or close them. This happens only when the machine that owns the project is online, is reached directly rather than through the hub, and has just reported that the worktree is gone. Tabs with unsaved edits are kept.
+
 ## [0.18.0] — 2026-12-22
 
 ### Added

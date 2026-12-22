@@ -241,6 +241,93 @@ struct ManifestWriteRefreshTests {
         await waitUntil { !project.isRefreshing }
     }
 
+    /// Dropping a saved workspace can't be undone, so only its machine's live inventory may.
+    @Test(arguments: [true, false])
+    func aBrowserInAMissingWorktreeIsDroppedOnlyOnALiveInventory(live: Bool) {
+        let registry = WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        let project = ProjectState(
+            projectRoot: "/tmp/pu-gone", service: GatedWorkspaceService(), registry: registry, endpoint: .machine(UUID()),
+            host: UnavailableProjectHost())
+        project.reportsLiveInventory = { live }
+        var saved = Workspace.adopting(agentId: "ag-a", container: .worktree("wt-1"))
+        saved.setContent(.browser(tabId: "T-1", url: nil), forSurface: 0)
+        registry.registerRemoteProject(project.projectId, restored: [saved], save: { _, _ in })
+
+        project.applyStatusEvent(rootAgents: [], worktrees: [])
+
+        #expect(registry.workspaces(forProject: project.projectId).isEmpty == live)
+    }
+
+    /// Loading, offline, reconnecting and adopting a layout must not drop anything; the next live
+    /// status decides, and what it drops is saved once.
+    @Test func aSavedBrowserIsDroppedOnlyByALiveStatus() {
+        let registry = WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        let project = ProjectState(
+            projectRoot: "/tmp/pu-lifecycle", service: GatedWorkspaceService(), registry: registry,
+            endpoint: .machine(UUID()), host: UnavailableProjectHost())
+        var live = true
+        project.reportsLiveInventory = { live }
+        let id = project.projectId
+        func left(_ agentId: String, _ worktree: String) -> Workspace {
+            var saved = Workspace.adopting(agentId: agentId, container: .worktree(worktree))
+            saved.setContent(.browser(tabId: "T-1", url: nil), forSurface: 0)
+            return saved
+        }
+        func worktree(_ id: String) -> WorktreeModel {
+            WorktreeModel(id: id, name: id, path: "/tmp/" + id, branch: "pu/" + id, status: "active", agents: [])
+        }
+        var shown: [String] { registry.workspaces(forProject: id).map(\.id) }
+        var saves: [[String]] = []
+        registry.registerRemoteProject(id, restored: [left("ag-old", "wt-old")]) { workspaces, _ in
+            saves.append(workspaces.map(\.id))
+        }
+
+        // Loading: an agent tab is closed before any status.
+        project.removeAndKillAgent("ag-x")
+        #expect(shown == ["ws-ag-old"])
+
+        // Online: a status that lists it, then the machine goes away and a stale status is applied.
+        project.applyStatusEvent(rootAgents: [], worktrees: [worktree("wt-old")])
+        live = false
+        project.applyStatusEvent(rootAgents: [], worktrees: [])
+        #expect(shown == ["ws-ag-old"])
+
+        // Back online, before a new status: another Mac's layout names a worktree not seen here.
+        live = true
+        registry.adoptExternalLayout(id, workspaces: [left("ag-old", "wt-old"), left("ag-new", "wt-new")])
+        project.removeAndKillAgent("ag-z")
+        #expect(shown == ["ws-ag-old", "ws-ag-new"])
+        registry.saveAll()
+        #expect(saves.isEmpty)
+
+        project.applyStatusEvent(rootAgents: [], worktrees: [worktree("wt-new")])
+        registry.saveAll()
+        project.applyStatusEvent(rootAgents: [], worktrees: [worktree("wt-new")])
+        registry.saveAll()
+        #expect(shown == ["ws-ag-new"])
+        #expect(saves == [["ws-ag-new"]])
+        registry.forgetProject(id)
+    }
+
+    #if os(macOS)
+    @Test func aMachineReportsALiveInventoryOnlyOnlineLoadedAndReachedDirectly() {
+        func known(online: Bool = true, loaded: Bool = true, ssh: Bool = false, state: String = "ok", route: String?) -> Bool {
+            MachineState.reportsLiveInventory(
+                online: online, loaded: loaded, overSSH: ssh,
+                entry: MeshDeviceCatalog.Entry(memberId: "m-a", state: state, route: route, since: 1))
+        }
+        #expect(known(route: "direct"))
+        #expect(known(ssh: true, route: nil))
+        #expect(!known(online: false, route: "direct"))
+        #expect(!known(loaded: false, route: "direct"))
+        #expect(!known(online: false, ssh: true, route: nil))
+        #expect(!known(state: "unreachable", route: "direct"))
+        #expect(!known(route: "hub"))
+        #expect(!known(route: nil))
+        #expect(!MachineState.reportsLiveInventory(online: true, loaded: true, overSSH: false, entry: nil))
+    }
+    #endif
+
     @Test func givenALiveStatusStreamAManifestWriteSendsNoSecondStatusRequest() async {
         let service = GatedWorkspaceService()
         let app = AppState(service: service, followsLocalDaemon: false)

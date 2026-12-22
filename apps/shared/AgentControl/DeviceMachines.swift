@@ -133,7 +133,7 @@ nonisolated final class DeviceMachines: AgentService {
         }
         async let projects = try? inventory(machine.id, "projects")
         async let worktrees = try? inventory(machine.id, "worktrees")
-        async let layouts = layouts(machine.id, agents.projects)
+        async let layouts = layouts(machine.id, agents)
         async let home = home(machine.id, grants)
         let metadata = ProjectMetadata(projects: await projects, worktrees: await worktrees, agents: agents, layouts: await layouts)
         let homeFound = await home
@@ -155,18 +155,42 @@ nonisolated final class DeviceMachines: AgentService {
 
     /// Each available project's saved workspaces. One that can't be read is left out, and its
     /// agents are listed instead.
-    private func layouts(_ machine: String, _ projects: [InventoryProjectPayload]) async -> [String: [SavedWorkspace]] {
-        await withTaskGroup(of: (String, [SavedWorkspace])?.self) { group in
-            for project in projects.filter(\.available).prefix(Self.maxLayouts) {
+    private func layouts(_ machine: String, _ report: InventoryReportPayload) async -> [String: [SavedWorkspace]] {
+        let agents = Set(report.agents.map(\.id))
+        return await withTaskGroup(of: (String, [SavedWorkspace])?.self) { group in
+            for project in report.projects.filter(\.available).prefix(Self.maxLayouts) {
                 group.addTask {
                     await self.layoutSlots.take()
-                    let layout = Task.isCancelled ? nil : try? await self.layoutFile(machine, project.projectRoot)
+                    var saved = Task.isCancelled ? nil : try? await self.layoutFile(machine, project.projectRoot).file.summaries
+                    if let all = saved {
+                        saved = await self.withOpenBrowsers(all, machine: machine, project: project.projectRoot, agents: agents)
+                    }
                     await self.layoutSlots.give()
-                    guard let layout else { return nil }
-                    return (project.projectRoot, layout.file.summaries)
+                    return saved.map { (project.projectRoot, $0) }
                 }
             }
             return await group.reduce(into: [:]) { found, one in if let one { found[one.0] = one.1 } }
+        }
+    }
+
+    /// `saved` with only the browser tabs the machine still has open: a saved tab outlives its
+    /// browser. Asked only when a workspace has nothing else to show, and as saved if it can't be
+    /// told.
+    private func withOpenBrowsers(
+        _ saved: [SavedWorkspace], machine: String, project: String, agents: Set<String>
+    ) async -> [SavedWorkspace] {
+        let browserOnly = saved.contains { workspace in
+            workspace.browserTabs?.isEmpty == false
+                && !workspace.panes.joined().contains { $0.map(agents.contains) ?? false }
+        }
+        guard browserOnly,
+              case let .browserTabs(tabs)? = try? await ask(machine, .browser(projectRoot: project, op: .list), within: Limit.layout)
+        else { return saved }
+        let open = Set(tabs.map(\.tabId))
+        return saved.map { workspace in
+            var workspace = workspace
+            workspace.browserTabs = workspace.browserTabs?.filter(open.contains)
+            return workspace
         }
     }
 

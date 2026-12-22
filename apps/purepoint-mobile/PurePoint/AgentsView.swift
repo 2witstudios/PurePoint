@@ -1094,14 +1094,21 @@ struct HomeView: View {
             .disabled(!online || !model.canManage(machine.id) || (machine.protocolVersion ?? 0) < 13)
     }
 
+    private func sidebarRows(_ checkout: PhoneProjectCheckout) -> [String?: [WorkspaceSidebarRow]] {
+        WorkspaceSidebarRow.rows(
+            saved: checkout.project.workspaces, agents: checkout.machine.agents.filter { $0.projectRoot == checkout.project.id },
+            worktrees: Set(checkout.worktrees.map(\.id)))
+    }
+
     /// The sessions in a checkout's main folder, one level under the project (there is no row for
     /// the main checkout). An unreachable computer's stay, greyed, with their last-known state.
     @ViewBuilder private func checkoutSessions(_ checkout: PhoneProjectCheckout) -> some View {
         let machine = checkout.machine, project = checkout.project
-        let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
+        let rows = sidebarRows(checkout)
         Group {
             ForEach(rows[nil] ?? []) { row in sidebarRow(machine, project, row, indent: 50, location: checkout.location) }
             startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 50)
+            // Agents whose worktree the machine didn't list.
             let orphans = rows.filter { key, _ in key != nil && !checkout.worktrees.contains { $0.id == key } }
                 .sorted { ($0.key ?? "") < ($1.key ?? "") }.flatMap(\.value)
             if !orphans.isEmpty {
@@ -1114,7 +1121,7 @@ struct HomeView: View {
     /// A checkout's worktrees, nested under their parents.
     @ViewBuilder private func checkoutWorktrees(_ checkout: PhoneProjectCheckout) -> some View {
         let machine = checkout.machine, project = checkout.project
-        let rows = WorkspaceSidebarRow.rows(saved: project.workspaces, agents: machine.agents.filter { $0.projectRoot == project.id })
+        let rows = sidebarRows(checkout)
         ForEach(WorkspaceWorktreeRow.hierarchy(checkout.worktrees)) { row in
             if !row.ancestors.contains(where: { collapsed.contains(key(machine.id, project.id, $0)) }) {
                 worktreeTree(machine, project, row.worktree, rows: rows[row.worktree.id] ?? [], available: checkout.isReachable,

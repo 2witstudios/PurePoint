@@ -492,12 +492,14 @@ nonisolated enum WorkspaceReconciler {
     /// Guarantees on the returned list:
     /// 1. Every live agent occupies exactly one tab of exactly one workspace.
     /// 2. No tab references an agent that is no longer in the manifest.
-    /// 3. Every workspace holds a live agent or a file tab, or is waiting on a spawn
-    ///    (`reserved`) — no ghost rows.
+    /// 3. Every workspace holds a live agent, or a file or browser tab in a checkout that still
+    ///    exists, or is kept by `reserved` (a spawn pending into it, unsaved edits) — no ghost
+    ///    rows, and nothing left behind by a removed worktree. `worktrees` are the project's
+    ///    worktree IDs; nil when they aren't known.
     /// 4. Each workspace's container matches where its agents actually live.
     /// 5. An agent no tab holds yet goes into the empty tab it was spawned for, when that tab
     ///    is still there — so every app showing the project places it the same way.
-    static func reconcile(stored: [Workspace], live: [LiveAgent], reserved: Set<String> = []) -> [Workspace] {
+    static func reconcile(stored: [Workspace], live: [LiveAgent], reserved: Set<String> = [], worktrees: Set<String>? = nil) -> [Workspace] {
         let containerByAgent = Dictionary(live.map { ($0.id, $0.container) }, uniquingKeysWith: { first, _ in first })
         let storedAgentIds = Set(stored.flatMap(\.agentIds))
         var agentByPlacement: [SpawnPlacement: LiveAgent] = [:]
@@ -550,6 +552,10 @@ nonisolated enum WorkspaceReconciler {
 
             if let primary = workspace.agentIds.first {
                 workspace.container = containerByAgent[primary] ?? workspace.container
+            } else if case .worktree(let id) = workspace.container, worktrees?.contains(id) == false,
+                !reserved.contains(workspace.id)
+            {
+                continue  // its worktree was removed: no row could show it
             }
             workspace.normalize()
             result.append(workspace)

@@ -1695,8 +1695,12 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     .await;
     assert_eq!(occurrences(&a, &agent, "c45-view").await, 0);
     assert_eq!(occurrences(&a, &agent, "c45-prompt").await, 0);
-    // C49 step 6, browsers: View watches a tab (`browser_attach`; no such
-    // tab there), but never drives one.
+    // C49 step 6, browsers: View lists the tabs and watches one
+    // (`browser_attach`; no such tab there), but never drives one.
+    let listed = on_a
+        .call(json!({"type": "browser", "project_root": root, "op": {"action": "list"}}))
+        .await;
+    assert_eq!(listed["type"], "browser_tabs", "{listed}");
     let watched = on_a
         .call(json!({"type": "browser_attach", "project_root": root, "tab_id": "c49-no-tab"}))
         .await;

@@ -33,6 +33,7 @@ import {
   type Machine,
   connectionStatesEqual,
   machineStatusText,
+  relaysOverSsh,
 } from '../model/machine';
 import {
   type ConnectionLogEntry,
@@ -45,6 +46,7 @@ import {
   isMemberId,
   mergeMachineLists,
 } from '../model/meshMachines';
+import type { MeshMemberEntry } from '../model/meshDeviceCatalog';
 import { type MeshFollower, sharedMeshFollower } from '../services/meshStream';
 import { type ProjectIdentity, identitiesByRoot } from '../model/projectGroup';
 import {
@@ -160,6 +162,8 @@ export interface LiveMachineStateOptions {
   readonly projectsStream?: MachineProjectsStream;
   /** Where a mesh computer's effective grants are read again when it comes up (default: the follower). */
   readonly meshGrants?: Pick<MeshFollower, 'refreshGrants'>;
+  /** A mesh computer's last `SubscribeMesh` entry (default: the follower's). */
+  readonly meshEntry?: (member: string) => MeshMemberEntry | undefined;
   /**
    * Records in the registry the mesh member a trusted machine's daemon reports it is (R14;
    * default: `machines_set_member`).
@@ -268,6 +272,7 @@ export class LiveMachineState implements MachineState {
   private daemonRunRevision = 0;
   private pendingDisconnect: Promise<void> = Promise.resolve();
   private readonly meshGrants: Pick<MeshFollower, 'refreshGrants'> | null;
+  private readonly meshEntry: (member: string) => MeshMemberEntry | undefined;
   private readonly recordMember: (machineId: string, memberId: string) => Promise<unknown>;
 
   constructor(options: LiveMachineStateOptions) {
@@ -284,6 +289,8 @@ export class LiveMachineState implements MachineState {
     this.now = options.now ?? Date.now;
     this.projectsStream = options.projectsStream ?? relayProjectsStream;
     this.meshGrants = options.meshGrants ?? null;
+    this.meshEntry =
+      options.meshEntry ?? ((member) => sharedMeshFollower().store.getState().entries.get(member));
     this.recordMember = options.recordMember ?? setMachineMember;
     this.client = this.makeClient(options.machine.id);
     this.hiddenRoots = new Set(readList(this.storage, hiddenKey(options.machine.id)));
@@ -853,8 +860,22 @@ export class LiveMachineState implements MachineState {
       ...(this.projectEnvironment === undefined ? {} : { environment: this.projectEnvironment }),
     });
     project.owner = this.owner;
+    project.reportsLiveInventory = () => !project.isUnavailable && this.reportsLiveInventory();
     this.owner.followProject(project);
     return project;
+  }
+
+  /**
+   * Whether a worktree missing from this machine's status is known to be gone: it is online, its
+   * projects are loaded, and it is reached directly (trusted SSH, or the mesh's direct route).
+   * Through the hub, or by a route not known yet, nothing is.
+   */
+  private reportsLiveInventory(): boolean {
+    const s = this.store.getState();
+    if (!isDaemonRunning(s.state) || !s.hasLoadedProjects || s.showsSnapshot) return false;
+    if (relaysOverSsh(s.machine)) return true;
+    const entry = this.meshEntry(this.id);
+    return entry?.state === 'ok' && entry.route === 'direct';
   }
 
   /**

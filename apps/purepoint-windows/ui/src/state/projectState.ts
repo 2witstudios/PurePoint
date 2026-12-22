@@ -240,6 +240,12 @@ export class ProjectState {
   registry: WorkspaceRegistry | null;
   owner: ProjectStateOwner | null = null;
   /**
+   * Whether a status applied now is its machine's own live inventory, so a worktree missing from it
+   * is known to be gone. Always for this PC's daemon; `MachineState` answers for a remote project,
+   * and until it does nothing is known gone.
+   */
+  reportsLiveInventory: () => boolean = () => !this.isRemote;
+  /**
    * Leaves suspended agents paused on the next open: a project another device or the CLI added
    * was not suspended by this app's quit, so its benched agents stay benched.
    */
@@ -1214,7 +1220,7 @@ export class ProjectState {
       }));
     }
     this.merge(filteredRoot, filteredWorktrees);
-    this.reconcile();
+    this.reconcile(this.reportsLiveInventory());
   }
 
   /**
@@ -1235,11 +1241,12 @@ export class ProjectState {
     if (Object.keys(next).length > 0) this.store.setState(next);
   }
 
-  private reconcile(): void {
+  /** `worktreesConfirmed`: the owning machine reported the worktrees just now. */
+  private reconcile(worktreesConfirmed = false): void {
     // A local layout that has not been read yet would surface as a restore error; the snapshot
     // reconciles once it has.
     if (this.layout !== null && !this.layout.isOpen(this.projectId)) return;
-    this.registry?.reconcile(this.projectId, this.rootAgents, this.worktrees);
+    this.registry?.reconcile(this.projectId, this.rootAgents, this.worktrees, worktreesConfirmed);
   }
 
   // MARK: Daemon requests

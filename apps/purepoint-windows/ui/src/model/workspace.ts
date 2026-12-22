@@ -895,8 +895,10 @@ function placementKey(placement: SpawnPlacement): string {
  * Guarantees on the returned list:
  * 1. Every live agent occupies exactly one tab of exactly one workspace.
  * 2. No tab references an agent that is no longer in the manifest.
- * 3. Every workspace holds a live agent or a file tab, or is waiting on a spawn (`reserved`):
- *    no ghost rows.
+ * 3. Every workspace holds a live agent, or a file or browser tab in a checkout that still exists,
+ *    or is kept by `reserved` (a spawn pending into it, unsaved edits): no ghost rows, and nothing
+ *    left behind by a removed worktree. `worktrees` are the project's worktree IDs; null when they
+ *    aren't known.
  * 4. Each workspace's container matches where its agents actually live.
  * 5. An agent no tab holds yet goes into the empty tab it was spawned for, when that tab is still
  *    there, so every app showing the project places it the same way.
@@ -905,6 +907,7 @@ export function reconcileWorkspaces(
   stored: readonly Workspace[],
   live: readonly LiveAgent[],
   reserved: ReadonlySet<string> = new Set(),
+  worktrees: ReadonlySet<string> | null = null,
 ): Workspace[] {
   const containerByAgent = new Map<string, WorkspaceContainer>();
   for (const agent of live) {
@@ -967,7 +970,15 @@ export function reconcileWorkspaces(
     if (isGhost(workspace) && !reserved.has(workspace.id)) continue;
 
     const primary = draftAgentIds(d)[0];
-    if (primary !== undefined) d.container = containerByAgent.get(primary) ?? d.container;
+    if (primary !== undefined) {
+      d.container = containerByAgent.get(primary) ?? d.container;
+    } else if (
+      d.container.kind === 'worktree' &&
+      worktrees?.has(d.container.worktreeId) === false &&
+      !reserved.has(d.id)
+    ) {
+      continue; // its worktree was removed: no row could show it
+    }
     draftNormalize(d);
     result.push(fromDraft(d));
   }

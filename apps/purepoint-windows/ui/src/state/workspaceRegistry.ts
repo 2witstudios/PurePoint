@@ -502,13 +502,13 @@ export class WorkspaceRegistry {
   /**
    * Adopt a local project's layout document if something other than this app wrote it since this
    * app last read or wrote it: a machine that opened the project over SSH. Cheap when nothing
-   * changed: one stat.
+   * changed: one stat. Returns whether it adopted one.
    */
-  adoptLocalLayoutIfChanged(projectRoot: string): void {
-    if (isRemoteProjectKey(projectRoot) || !this.isLoaded(projectRoot)) return;
-    if (!this.localLayoutStamps.has(projectRoot)) return;
+  adoptLocalLayoutIfChanged(projectRoot: string): boolean {
+    if (isRemoteProjectKey(projectRoot) || !this.isLoaded(projectRoot)) return false;
+    if (!this.localLayoutStamps.has(projectRoot)) return false;
     const known = this.localLayoutStamps.get(projectRoot) ?? null;
-    if (this.persistence.localModifiedMs(projectRoot) === known) return;
+    if (this.persistence.localModifiedMs(projectRoot) === known) return false;
     let read;
     try {
       read = this.persistence.readLocal(
@@ -516,23 +516,26 @@ export class WorkspaceRegistry {
         this.persistence.maxRemoteLayoutBytes,
       );
     } catch {
-      return;
+      return false;
     }
-    if (read.truncated || this.persistence.isNewerThanSupported(read.data)) return;
+    if (read.truncated || this.persistence.isNewerThanSupported(read.data)) return false;
     this.localLayoutStamps.set(projectRoot, read.modifiedMs);
     this.adoptExternalLayout(projectRoot, this.persistence.workspaces(read.data));
+    return true;
   }
 
   /** Names of file tabs in this project's workspaces holding unsaved edits. */
   unsavedFileNames(projectRoot: string): string[] {
-    return this.workspaces(projectRoot).flatMap((workspace) =>
-      workspaceSurfaces(workspace).flatMap(({ surface }) => {
-        if (surface.content.kind !== 'file') return [];
-        const session = this.fileTabs.existingSession(workspace.id, surface.id);
-        if (session === null || !session.hasUnsavedChanges) return [];
-        return [session.editor.currentFile?.name ?? 'a file'];
-      }),
-    );
+    return this.workspaces(projectRoot).flatMap((workspace) => this.unsavedFileNamesIn(workspace));
+  }
+
+  private unsavedFileNamesIn(workspace: Workspace): string[] {
+    return workspaceSurfaces(workspace).flatMap(({ surface }) => {
+      if (surface.content.kind !== 'file') return [];
+      const session = this.fileTabs.existingSession(workspace.id, surface.id);
+      if (session === null || !session.hasUnsavedChanges) return [];
+      return [session.editor.currentFile?.name ?? 'a file'];
+    });
   }
 
   /** Load a local project's layout on first sight. */
@@ -603,6 +606,7 @@ export class WorkspaceRegistry {
     projectRoot: string,
     rootAgents: readonly AgentModel[],
     worktrees: readonly WorktreeModel[],
+    worktreesConfirmed = false,
   ): void {
     const live = liveAgents(rootAgents, worktrees);
     this.agentNames.set(
@@ -629,27 +633,34 @@ export class WorkspaceRegistry {
     }
     // A machine working on this project over SSH may have just written the tab this new agent was
     // spawned for; take its layout first so the agent lands there.
-    this.adoptLocalLayoutIfChanged(projectRoot);
+    const adopted = this.adoptLocalLayoutIfChanged(projectRoot);
     // This manifest is current: an agent a document names that it lacks has exited.
     this.unconfirmedAgents.delete(projectRoot);
-    this.publish(projectRoot, this.workspaces(projectRoot), live);
+    // A layout another machine just wrote may name a worktree newer than this manifest.
+    const known = worktreesConfirmed && !adopted ? new Set(worktrees.map((w) => w.id)) : null;
+    this.publish(projectRoot, this.workspaces(projectRoot), live, known);
   }
 
   private withUnconfirmed(live: readonly LiveAgent[], projectRoot: string): LiveAgent[] {
     return withUnconfirmed(live, this.unconfirmedAgents.get(projectRoot) ?? []);
   }
 
-  /** Reconcile `stored` against `live` and publish the result if it changed. */
+  /**
+   * Reconcile `stored` against `live` and publish the result if it changed. `worktrees` are the
+   * project's, when its machine has just reported them.
+   */
   private publish(
     projectRoot: string,
     stored: readonly Workspace[],
     live: readonly LiveAgent[],
+    worktrees: ReadonlySet<string> | null = null,
   ): void {
     const withHeld = this.withUnconfirmed(live, projectRoot);
     const reconciled = reconcileWorkspaces(
       stored,
       deferringReservedAgents(this.reservationsByProject.get(projectRoot) ?? [], stored, withHeld),
-      this.reservedWorkspaceIds(projectRoot),
+      new Set([...this.reservedWorkspaceIds(projectRoot), ...this.unsavedWorkspaceIds(stored)]),
+      worktrees,
     );
     const current = this.workspacesByProject[projectRoot];
     if (current !== undefined && structurallyEqual(reconciled, current)) return;
@@ -660,6 +671,11 @@ export class WorkspaceRegistry {
 
   private reservedWorkspaceIds(projectRoot: string): Set<string> {
     return new Set((this.reservationsByProject.get(projectRoot) ?? []).map((r) => r.workspaceId));
+  }
+
+  /** Workspaces with a file tab holding unsaved edits, which must not go with their worktree. */
+  private unsavedWorkspaceIds(workspaces: readonly Workspace[]): string[] {
+    return workspaces.filter((w) => this.unsavedFileNamesIn(w).length > 0).map((w) => w.id);
   }
 
   /** Drop the active selection if its workspace no longer exists. */

@@ -205,8 +205,9 @@ final class WorkspaceRegistry {
 
     /// Adopt a local project's layout document if something other than this app wrote it
     /// since this app last read or wrote it — a Mac that opened the project over SSH. Cheap
-    /// when nothing changed: one `stat`.
-    func adoptLocalLayoutIfChanged(projectRoot: String) {
+    /// when nothing changed: one `stat`. Returns whether it adopted one.
+    @discardableResult
+    func adoptLocalLayoutIfChanged(projectRoot: String) -> Bool {
         guard !ProjectKey(id: projectRoot).isRemote, loadedProjects.contains(projectRoot),
             let known = localLayoutStamps[projectRoot],
             WorkspacePersistence.localModifiedMs(projectRoot: projectRoot) != known,
@@ -214,22 +215,25 @@ final class WorkspaceRegistry {
                 path: WorkspacePersistence.filePath(projectRoot: projectRoot),
                 maxBytes: WorkspacePersistence.maxRemoteLayoutBytes),
             !read.truncated, !WorkspacePersistence.isNewerThanSupported(data: read.data)
-        else { return }
+        else { return false }
         localLayoutStamps[projectRoot] = read.modifiedMs
         adoptExternalLayout(
             projectRoot, workspaces: WorkspacePersistence.workspaces(from: read.data))
+        return true
     }
 
     /// Names of file tabs in this project's workspaces holding unsaved edits.
     func unsavedFileNames(inProject projectRoot: String) -> [String] {
-        (workspacesByProject[projectRoot] ?? []).flatMap { workspace in
-            workspace.surfaces.compactMap { _, surface -> String? in
-                guard case .file = surface.content,
-                    let session = fileTabs.existingSession(workspaceId: workspace.id, surfaceId: surface.id),
-                    session.hasUnsavedChanges
-                else { return nil }
-                return session.editor.currentFile?.name ?? "a file"
-            }
+        (workspacesByProject[projectRoot] ?? []).flatMap(unsavedFileNames(in:))
+    }
+
+    private func unsavedFileNames(in workspace: Workspace) -> [String] {
+        workspace.surfaces.compactMap { _, surface -> String? in
+            guard case .file = surface.content,
+                let session = fileTabs.existingSession(workspaceId: workspace.id, surfaceId: surface.id),
+                session.hasUnsavedChanges
+            else { return nil }
+            return session.editor.currentFile?.name ?? "a file"
         }
     }
 
@@ -296,8 +300,14 @@ final class WorkspaceRegistry {
     /// `pending` are agents a spawn reply named that the manifest does not list yet
     /// (`OptimisticAgents.pendingLive`): they count as live, so the tab bound to one is kept
     /// until the manifest catches up.
+    ///
+    /// `worktreesConfirmed` says the owning machine reported `worktrees` just now
+    /// (`ProjectState.reportsLiveInventory`). Only then does a worktree missing from them count as
+    /// removed, and what was left open in it leave the saved layout for good. A snapshot, or any
+    /// other pass over the layout, drops nothing.
     func reconcile(
-        projectRoot: String, rootAgents: [AgentModel], worktrees: [WorktreeModel], pending: [LiveAgent] = []
+        projectRoot: String, rootAgents: [AgentModel], worktrees: [WorktreeModel], pending: [LiveAgent] = [],
+        worktreesConfirmed: Bool = false
     ) {
         var live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
         let listed = Set(live.map(\.id))
@@ -316,10 +326,13 @@ final class WorkspaceRegistry {
         do { _ = try loadProjectIfNeeded(projectRoot) } catch { return }
         // A Mac working on this project over SSH may have just written the tab this new agent
         // was spawned for; take its layout first so the agent lands there.
-        adoptLocalLayoutIfChanged(projectRoot: projectRoot)
+        let adopted = adoptLocalLayoutIfChanged(projectRoot: projectRoot)
         // This manifest is current: an agent a document names that it lacks has exited.
         unconfirmedAgents[projectRoot] = nil
-        publish(projectRoot: projectRoot, stored: workspacesByProject[projectRoot] ?? [], live: live)
+        // A layout another Mac just wrote may name a worktree newer than this manifest.
+        publish(
+            projectRoot: projectRoot, stored: workspacesByProject[projectRoot] ?? [], live: live,
+            worktrees: worktreesConfirmed && !adopted ? Set(worktrees.map(\.id)) : nil)
     }
 
     /// `live` plus the agents an adopted document placed before the manifest listed them.
@@ -328,12 +341,16 @@ final class WorkspaceRegistry {
         return live + (unconfirmedAgents[projectRoot] ?? []).filter { !known.contains($0.id) }
     }
 
-    /// Reconcile `stored` against `live` and publish the result if it changed.
-    private func publish(projectRoot: String, stored: [Workspace], live: [LiveAgent]) {
+    /// Reconcile `stored` against `live` and publish the result if it changed. `worktrees` are
+    /// the project's, when its machine has just reported them.
+    private func publish(
+        projectRoot: String, stored: [Workspace], live: [LiveAgent], worktrees: Set<String>? = nil
+    ) {
         let live = withUnconfirmed(live, projectRoot: projectRoot)
         let reconciled = WorkspaceReconciler.reconcile(
             stored: stored, live: deferringReservedAgents(projectRoot: projectRoot, stored: stored, live: live),
-            reserved: reservedWorkspaceIds(projectRoot: projectRoot))
+            reserved: reservedWorkspaceIds(projectRoot: projectRoot).union(unsavedWorkspaceIds(stored)),
+            worktrees: worktrees)
         guard reconciled != workspacesByProject[projectRoot] else { return }
 
         workspacesByProject[projectRoot] = reconciled
@@ -362,6 +379,11 @@ final class WorkspaceRegistry {
 
     private func reservedWorkspaceIds(projectRoot: String) -> Set<String> {
         Set((reservationsByProject[projectRoot] ?? []).map(\.workspaceId))
+    }
+
+    /// Workspaces with a file tab holding unsaved edits, which must not go with their worktree.
+    private func unsavedWorkspaceIds(_ workspaces: [Workspace]) -> Set<String> {
+        Set(workspaces.filter { !unsavedFileNames(in: $0).isEmpty }.map(\.id))
     }
 
     /// Drop the active selection if its workspace no longer exists.

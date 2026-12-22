@@ -254,7 +254,8 @@ macro_rules! request_classes {
 
 /// The MESH-OPS operation name of `request`: its wire tag (`FsWrite` is
 /// `fs_write`), which is what a grant names, or for C42's groups the
-/// group's name (`AddProject` is `projects`).
+/// group's name (`AddProject` is `projects`). Listing browser tabs is
+/// `browser_attach`.
 pub fn operation_name(request: &Request) -> String {
     use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_MESH_JOIN, OP_PROJECTS, OP_PUSH_REGISTER};
     match request {
@@ -272,6 +273,11 @@ pub fn operation_name(request: &Request) -> String {
         Request::PushRegister { .. } | Request::PushUnregister { .. } => {
             return OP_PUSH_REGISTER.into();
         }
+        // Listing tabs only reads, so it goes with watching one, not with driving.
+        Request::Browser {
+            op: pu_core::protocol::BrowserOp::List,
+            ..
+        } => return snake("BrowserAttach"),
         _ => {}
     }
     snake(variant_name(request))

@@ -232,6 +232,21 @@ struct WorkspaceReconcilerTests {
         #expect(result.first?.container == .worktree("wt-1"))
     }
 
+    /// A removed worktree has no row, so what was left open in it could be neither seen nor closed.
+    @Test func givenItsWorktreeIsGoneShouldDropAWorkspaceWithNoLiveAgent() {
+        var workspace = Workspace.adopting(agentId: "ag-a", container: .worktree("wt-1"))
+        workspace.newTab(leafId: 0, content: .browser(tabId: "T-1", url: "http://localhost:3000"))
+        func kept(_ live: [LiveAgent] = [], worktrees: Set<String>?, keeping: Set<String> = []) -> Int {
+            WorkspaceReconciler.reconcile(stored: [workspace], live: live, reserved: keeping, worktrees: worktrees).count
+        }
+
+        #expect(kept(worktrees: ["wt-2"]) == 0)
+        #expect(kept(worktrees: ["wt-1"]) == 1)
+        #expect(kept(worktrees: nil) == 1, "the worktrees aren't known")
+        #expect(kept(worktrees: [], keeping: [workspace.id]) == 1, "a spawn or unsaved edits hold it")
+        #expect(kept(live(worktrees: [("wt-1", ["ag-a"])]), worktrees: []) == 1, "its agent is live")
+    }
+
     @Test func givenOnlyEmptyTabsLeftShouldDropTheWorkspaceUnlessASpawnIsPending() {
         var workspace = Workspace.adopting(agentId: "ag-a", container: .projectRoot)
         workspace.newTab(leafId: 0)
