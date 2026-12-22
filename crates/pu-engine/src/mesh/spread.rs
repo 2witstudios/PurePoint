@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use pu_core::mesh::policy::{Envelope, Rank, Standing};
+use pu_core::mesh::policy::{Envelope, Policy, Rank, RosterEntry, Standing};
 use pu_core::mesh::root::MemberKind;
 use tokio::io::AsyncWrite;
 use tokio::sync::{Notify, mpsc};
@@ -45,10 +45,11 @@ const STRIKES: u32 = 8;
 const DIALS: usize = 8;
 /// One dial, over every address the machine has.
 const DIAL_DEADLINE: Duration = Duration::from_secs(15);
-/// How long an admin waits to catch up before it signs v0.17's preset
-/// grants again all the same, so a machine that is gone can't hold that up
-/// for ever. Signing over a policy it missed makes a conflict, which still
-/// enforces every revocation.
+/// How long an admin that [may stop waiting](Spread::may_stop_waiting)
+/// waits to catch up before it signs v0.17's preset grants again all the
+/// same, so a hub that is gone, or a machine that says it holds a newer
+/// policy and never sends it, can't hold that up for ever. A policy it
+/// missed then makes a conflict, which still enforces every revocation.
 const CATCH_UP_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// The longest wait between two tries, in seconds.
 const LONGEST_WAIT: u64 = 15 * 60;
@@ -126,30 +127,53 @@ impl Spread {
     /// machine in the mesh. [`run`] asks after each round of dials, so every
     /// machine has had its chance to answer.
     pub(crate) fn caught_up(&self, engine: &Engine) -> bool {
-        let (Some(policy), Ok(identity)) = (engine.mesh_policy(), engine.mesh_identity()) else {
+        let Some((policy, me)) = in_force(engine) else {
             return false;
         };
-        let me = &identity.me.member_id;
-        let others: Vec<&str> = policy
-            .members
-            .iter()
-            .filter(|m| m.kind == MemberKind::Computer && m.id != *me)
-            .filter(|m| !policy.is_revoked(&m.id, &m.cert_serial))
-            .map(|m| m.id.as_str())
-            .collect();
-        if others.is_empty() {
+        if others(&policy, &me).next().is_none() {
             return true;
         }
         let known = self.known();
         if let Some(hub) = &policy.hub
-            && hub != me
+            && *hub != me
             && !known.contains_key(hub)
         {
             return false;
         }
-        let heard: Vec<&Standing> = others.iter().filter_map(|id| known.get(*id)).collect();
+        let heard: Vec<&Standing> = others(&policy, &me)
+            .filter_map(|m| known.get(&m.id))
+            .collect();
         !heard.is_empty() && !heard.iter().any(|theirs| wanted(engine, theirs))
     }
+
+    /// Whether an admin that can't catch up may sign all the same after
+    /// [`CATCH_UP_LIMIT`]: another machine has answered, or no other admin
+    /// could have signed what it missed. One that is only offline keeps
+    /// waiting, or it would make a conflict with nobody's change but its own.
+    fn may_stop_waiting(&self, engine: &Engine) -> bool {
+        let Some((policy, me)) = in_force(engine) else {
+            return false;
+        };
+        let known = self.known();
+        others(&policy, &me).any(|m| known.contains_key(&m.id))
+            || !others(&policy, &me).any(|m| m.admin)
+    }
+}
+
+/// The policy in force here, and this machine's member ID.
+fn in_force(engine: &Engine) -> Option<(Arc<Policy>, String)> {
+    let me = engine.mesh_identity().ok()?.me.member_id.clone();
+    Some((engine.mesh_policy()?, me))
+}
+
+/// The other machines in the roster, not revoked. Phones are none: they
+/// don't say where a policy stands.
+fn others<'a>(policy: &'a Policy, me: &'a str) -> impl Iterator<Item = &'a RosterEntry> {
+    policy
+        .members
+        .iter()
+        .filter(move |m| m.kind == MemberKind::Computer && m.id != me)
+        .filter(move |m| !policy.is_revoked(&m.id, &m.cert_serial))
 }
 
 /// Whether to ask for the policy standing at `theirs`: it is newer, or a
@@ -396,7 +420,10 @@ pub(crate) async fn run(engine: Weak<Engine>) {
 }
 
 async fn run_with(engine: Weak<Engine>, catch_up_limit: Duration) {
-    let started = tokio::time::Instant::now();
+    // Since when this machine may stop waiting. Not since it started: after
+    // a long time offline, the first answer must leave time to pull what it
+    // names.
+    let mut waiting: Option<tokio::time::Instant> = None;
     let mut attempt = 0u32;
     let mut current = Rank::default();
     loop {
@@ -426,14 +453,17 @@ async fn run_with(engine: Weak<Engine>, catch_up_limit: Duration) {
         };
         // Not caught up: a newer policy ends the wait below as it applies,
         // a round nobody answered is tried again, and the limit ends it too.
-        let left = catch_up_limit.saturating_sub(started.elapsed());
-        if left.is_zero() || strong.mesh_spread().caught_up(&strong) {
+        waiting = strong
+            .mesh_spread()
+            .may_stop_waiting(&strong)
+            .then(|| waiting.unwrap_or_else(tokio::time::Instant::now));
+        let left = waiting.map(|since| catch_up_limit.saturating_sub(since.elapsed()));
+        if left == Some(Duration::ZERO) || strong.mesh_spread().caught_up(&strong) {
             strong.upgrade_v017_grants().await;
         }
-        let wait = if left.is_zero() {
-            wait
-        } else {
-            Some(wait.map_or(left, |wait| wait.min(left)))
+        let wait = match left {
+            Some(left) if !left.is_zero() => Some(wait.map_or(left, |wait| wait.min(left))),
+            _ => wait,
         };
         drop(strong);
         let woken = tokio::select! {
