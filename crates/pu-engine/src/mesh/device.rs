@@ -714,6 +714,97 @@ where
     }
 }
 
+/// How long a refused `pu-device/2` device has to open its first channel,
+/// ask, and take the answer ([`refuse`]).
+pub(crate) const REFUSAL_DEADLINE: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(3)
+};
+
+/// The most a refused device may send. The mux queues what it answers with
+/// no limit of its own (an `open` or a `ping` is at least 9 bytes and queues
+/// one small frame), so this is what bounds the memory a refused device that
+/// floods and never reads can take: at most ~900 small frames. A `DeviceHello`
+/// needs well under 200 bytes.
+pub(crate) const REFUSAL_INPUT: u64 = 8 * 1024;
+
+/// Whether `cert` has expired. The handshake checked it; the proof may have
+/// taken it past its end.
+pub(crate) fn expired(cert: &MemberCert) -> bool {
+    until(cert.expires_at, &cert.member_id).is_zero()
+}
+
+/// C2.2: tell a device this machine won't serve why. On `pu-device/2` the
+/// mux runs just long enough for the first channel: its first line is read
+/// and dropped unparsed, whatever it asks, and answered with one
+/// `Error{code}`; any other channel is refused; then the session closes. All
+/// of it within [`REFUSAL_DEADLINE`] and [`REFUSAL_INPUT`] (past which it
+/// ends at once), and with no place in [`DeviceSessions`],
+/// no channel permit and no task of its own: the caller's handshake permit is
+/// what bounds it. `pu-device/1` just closes, as before.
+pub(crate) async fn refuse<S>(tls: &mut S, wire: Wire, code: &str)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    use pu_transport::mux::{self, OpenRefusal, ServerConfig, frame};
+    use tokio::io::AsyncReadExt as _;
+    if wire != Wire::Protocol {
+        return;
+    }
+    let message = format!("this machine refused the device session ({code})");
+    // The first channel's far end, taken by the channel that opens first.
+    let (mut ours, theirs) = tokio::io::duplex(4 * 1024);
+    let mut first = Some(theirs);
+    let connect = || {
+        std::future::ready(first.take().ok_or_else(|| {
+            std::io::Error::other(OpenRefusal {
+                reason: frame::REASON_OTHER,
+                message: code.into(),
+            })
+        }))
+    };
+    // Resolves, closing the mux, once the first channel has its answer.
+    let answered = async {
+        if skip_line(&mut ours).await {
+            let answer = pu_core::protocol::Response::error(code, message.as_str());
+            if let Ok(mut line) = serde_json::to_vec(&answer) {
+                line.push(b'\n');
+                let _ = ours.write_all(&line).await;
+            }
+        }
+        drop(ours);
+    };
+    let told = async {
+        let (read, write) = tokio::io::split(&mut *tls);
+        let _ = mux::serve_until(
+            read.take(REFUSAL_INPUT),
+            write,
+            connect,
+            ServerConfig::default(),
+            answered,
+            CLOSING_GRACE,
+        )
+        .await;
+        let _ = tls.shutdown().await;
+    };
+    let _ = tokio::time::timeout(REFUSAL_DEADLINE, told).await;
+}
+
+/// Read past the first newline, keeping nothing; `false` when the stream
+/// ended before one.
+async fn skip_line(stream: &mut (impl AsyncRead + Unpin)) -> bool {
+    use tokio::io::AsyncReadExt as _;
+    let mut buffer = [0u8; 1024];
+    loop {
+        match stream.read(&mut buffer).await {
+            Ok(0) | Err(_) => return false,
+            Ok(read) if buffer[..read].contains(&b'\n') => return true,
+            Ok(_) => {}
+        }
+    }
+}
+
 /// How long until `expires_at` (unix seconds), from now; at once in tests
 /// for a member in [`EXPIRING`].
 fn until(expires_at: i64, member_id: &str) -> Duration {
