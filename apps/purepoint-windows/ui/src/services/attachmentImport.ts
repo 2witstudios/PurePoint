@@ -8,10 +8,10 @@
 // WebView2 has no text extraction short of bundling pdf.js.
 import {
   bytesToBase64,
-  PiComposerError,
+  ComposerError,
   prefixCharacters,
-  type PiComposerAttachment,
-} from '../model/piChatDomain';
+  type ComposerAttachment,
+} from '../model/composerAttachment.ts';
 
 export const FILE_LIMIT = 20 * 1024 * 1024;
 export const TEXT_LIMIT = 32 * 1024;
@@ -77,15 +77,15 @@ export async function importImage(
   name: string,
   prepare: ImagePreparer = canvasImagePreparer,
   uuid: () => string = () => crypto.randomUUID(),
-): Promise<PiComposerAttachment> {
-  if (data.size > FILE_LIMIT) throw new PiComposerError('Choose an image smaller than 20 MB.');
+): Promise<ComposerAttachment> {
+  if (data.size > FILE_LIMIT) throw new ComposerError('Choose an image smaller than 20 MB.');
   const image = await prepare(data);
-  if (image === null) throw new PiComposerError('This image could not be opened.');
+  if (image === null) throw new ComposerError('This image could not be opened.');
   try {
     for (const dimension of DIMENSIONS) {
       for (const quality of QUALITIES) {
         const jpeg = await image.jpeg(dimension, quality);
-        if (jpeg === null) throw new PiComposerError('This image could not be prepared.');
+        if (jpeg === null) throw new ComposerError('This image could not be prepared.');
         if (jpeg.size <= IMAGE_LIMIT) {
           const bytes = new Uint8Array(await jpeg.arrayBuffer());
           return { id: uuid(), name, mimeType: 'image/jpeg', data: bytesToBase64(bytes) };
@@ -95,7 +95,7 @@ export async function importImage(
   } finally {
     image.close();
   }
-  throw new PiComposerError('This image could not be prepared. Choose a smaller image.');
+  throw new ComposerError('This image could not be prepared. Choose a smaller image.');
 }
 
 /** Prepare a picked, dropped or pasted file for the composer. */
@@ -103,26 +103,26 @@ export async function importAttachment(
   file: File,
   prepare: ImagePreparer = canvasImagePreparer,
   uuid: () => string = () => crypto.randomUUID(),
-): Promise<PiComposerAttachment> {
-  if (file.size > FILE_LIMIT) throw new PiComposerError('Choose a file smaller than 20 MB.');
+): Promise<ComposerAttachment> {
+  if (file.size > FILE_LIMIT) throw new ComposerError('Choose a file smaller than 20 MB.');
   const name = prefixCharacters(file.name, 120);
   if (isImageFile(file)) return importImage(file, name, prepare, uuid);
   if (isPdfFile(file))
-    throw new PiComposerError(
+    throw new ComposerError(
       'PDF attachments are not supported on Windows yet. Attach the text as a .txt file, or the pages as images.',
     );
   const failure = 'Choose a UTF-8 text file smaller than 32 KiB.';
-  if (file.size > TEXT_LIMIT) throw new PiComposerError(failure);
+  if (file.size > TEXT_LIMIT) throw new ComposerError(failure);
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
   } catch {
-    throw new PiComposerError(failure);
+    throw new ComposerError(failure);
   }
-  if (text.includes('\0')) throw new PiComposerError(failure);
+  if (text.includes('\0')) throw new ComposerError(failure);
   const bytes = new TextEncoder().encode(text);
   if (bytes.length > TEXT_LIMIT)
-    throw new PiComposerError('The extracted text exceeds 32 KiB. Choose a shorter document.');
+    throw new ComposerError('The extracted text exceeds 32 KiB. Choose a shorter document.');
   return { id: uuid(), name, mimeType: 'text/plain', data: bytesToBase64(bytes) };
 }
 
@@ -132,7 +132,7 @@ export async function importAttachment(
  */
 export async function attachToComposer(
   files: readonly File[],
-  composer: { addAttachment(file: PiComposerAttachment): void; error: string | null },
+  composer: { addAttachment(file: ComposerAttachment): void; error: string | null },
   prepare: ImagePreparer = canvasImagePreparer,
 ): Promise<void> {
   for (const file of files) {

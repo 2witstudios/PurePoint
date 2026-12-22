@@ -1,9 +1,8 @@
-// Port of the PiChatDomain cases (WIN-9.4): composer payloads, addresses, pairing codes,
+// Port of the PiChatDomain cases (WIN-9.4): composer payloads, chat addresses,
 // transcript rows and windows, strict snapshot decoding.
 import { describe, expect, it } from 'vitest';
+import { bytesToBase64, type ComposerAttachment } from './composerAttachment.ts';
 import {
-  base64Bytes,
-  bytesToBase64,
   decodeIncoming,
   decodeSnapshot,
   makeComposerPayload,
@@ -12,11 +11,9 @@ import {
   PiDraftState,
   PiSnapshotCursor,
   PiTranscriptWindow,
-  prefixCharacters,
-  type PiComposerAttachment,
 } from './piChatDomain';
 
-const text = (name: string, body: string): PiComposerAttachment => ({
+const text = (name: string, body: string): ComposerAttachment => ({
   id: name,
   name,
   mimeType: 'text/plain',
@@ -73,14 +70,9 @@ describe('makeComposerPayload', () => {
     expect(() => makeComposerPayload(' ', [])).toThrow('64 KiB');
     expect(() => makeComposerPayload('x'.repeat(65537), [])).toThrow('64 KiB');
   });
-
-  it('given base64 should count decoded bytes', () => {
-    expect(base64Bytes(bytesToBase64(new Uint8Array(10)))).toBe(10);
-    expect(base64Bytes('')).toBe(0);
-  });
 });
 
-describe('addresses and pairing', () => {
+describe('chat addresses', () => {
   it('given chat addresses should accept loopback, the tailnet, private networks and .local (LANP-1)', () => {
     expect(piEndpoint(' ws://127.0.0.1:8787/v1 ')).toBe('ws://127.0.0.1:8787/v1');
     expect(piEndpoint('wss://192.168.1.20:8787/v1')).toBe('wss://192.168.1.20:8787/v1');
@@ -101,10 +93,6 @@ describe('addresses and pairing', () => {
       'ws://user:pw@127.0.0.1:1/v1',
     ])
       expect(piEndpoint(bad), bad).toBeNull();
-  });
-
-  it('given a long text should cut it by characters, not code units', () => {
-    expect(prefixCharacters('👍🏽👍🏽', 1)).toBe('👍🏽');
   });
 });
 

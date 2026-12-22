@@ -48,7 +48,7 @@ enum LaunchLog { static let logger = Logger(subsystem: "PointGuardMarkdownPrevie
     }
     var body: some Scene {
         WindowGroup {
-            ChatView(model: model)
+            PhoneRootView(chat: model)
                 .safeAreaInset(edge: .bottom) {
                     Menu("Preview controls") {
                         Button("Overview") { model.snapshot = Self.snapshot(code: false, revision: (model.snapshot?.revision ?? 0) + 1) }

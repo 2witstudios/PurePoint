@@ -610,7 +610,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 Response::Error { code, message, .. } if code == RECOVERY_KEY_NEEDED => {
                     eprintln!("{message}");
                     warn_without_hub(socket).await;
-                    let key = super::phone::read_secret("Enter the recovery key: ")?;
+                    let key = crate::tty::read_secret("Enter the recovery key: ")?;
                     send(socket, request(Some(key.trim().to_string())), json).await?
                 }
                 other => output::check_response(other, json)?,
@@ -683,7 +683,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         MeshAction::Recover { json } => {
             warn_without_hub(socket).await;
             // One line, not echoed on a terminal.
-            let key = super::phone::read_secret("Enter the recovery key: ")?;
+            let key = crate::tty::read_secret("Enter the recovery key: ")?;
             let reply = send(
                 socket,
                 Request::MeshRecover {
@@ -1120,7 +1120,7 @@ async fn device(socket: &Path, action: DeviceAction) -> Result<(), CliError> {
             let Response::MeshDeviceInviteResult { payload, .. } = reply else {
                 return unexpected(reply);
             };
-            let (qr, _) = crate::phone::render_qr(&payload)?;
+            let (qr, _) = crate::tty::render_qr(&payload)?;
             println!("{qr}");
             println!("Scan it in PurePoint on the phone or tablet within 5 minutes.");
             println!("Then approve it on an admin: pu mesh device approve <d-…>");

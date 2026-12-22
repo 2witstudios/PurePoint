@@ -22,6 +22,10 @@ import {
   attachmentBytes,
   COMPOSER_LIMIT_BYTES,
   COMPOSER_LIMIT_COUNT,
+  prefixCharacters,
+  type ComposerAttachment,
+} from '../model/composerAttachment.ts';
+import {
   decodeConversations,
   decodeHistory,
   decodeIncoming,
@@ -29,11 +33,9 @@ import {
   makeComposerPayload,
   makeTranscriptRows,
   piEndpoint,
-  prefixCharacters,
   PiDraftState,
   PiSnapshotCursor,
   type JsonValue,
-  type PiComposerAttachment,
   type PiConversation,
   type PiExtensionDialog,
   type PiHistory,
@@ -81,7 +83,7 @@ export interface PiChatFields {
   readonly connectionStatus: string;
   readonly error: string | null;
   readonly draft: string;
-  readonly attachments: readonly PiComposerAttachment[];
+  readonly attachments: readonly ComposerAttachment[];
   readonly submissions: readonly PiSubmission[];
   readonly conversations: readonly PiConversation[];
   readonly browsing: PiHistory | null;
@@ -162,7 +164,7 @@ export function retainedSubmissions(items: readonly PiSubmission[]): PiSubmissio
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function validAttachment(value: unknown): value is PiComposerAttachment {
+function validAttachment(value: unknown): value is ComposerAttachment {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
@@ -172,8 +174,8 @@ function validAttachment(value: unknown): value is PiComposerAttachment {
   );
 }
 
-function parseAttachmentDrafts(json: string | null): Map<string, PiComposerAttachment[]> {
-  const drafts = new Map<string, PiComposerAttachment[]>();
+function parseAttachmentDrafts(json: string | null): Map<string, ComposerAttachment[]> {
+  const drafts = new Map<string, ComposerAttachment[]>();
   if (json === null) return drafts;
   try {
     const value: unknown = JSON.parse(json);
@@ -254,7 +256,7 @@ export class PiChatModel {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private pending = new Map<string, Pending>();
   private drafts = new Map<string, string>();
-  private attachmentDrafts = new Map<string, PiComposerAttachment[]>();
+  private attachmentDrafts = new Map<string, ComposerAttachment[]>();
   private readonly recoveryTask: Promise<void>;
   private connectionTask: object | null = null;
   private recoveryLoaded = false;
@@ -333,7 +335,7 @@ export class PiChatModel {
   get draft(): string {
     return this.s.draft;
   }
-  get attachments(): readonly PiComposerAttachment[] {
+  get attachments(): readonly ComposerAttachment[] {
     return this.s.attachments;
   }
   get submissions(): readonly PiSubmission[] {
@@ -507,7 +509,7 @@ export class PiChatModel {
     this.saveDraft();
   }
 
-  setAttachments(value: readonly PiComposerAttachment[]): void {
+  setAttachments(value: readonly ComposerAttachment[]): void {
     this.set({ attachments: [...value] });
     this.saveAttachmentDraft();
   }
@@ -520,7 +522,7 @@ export class PiChatModel {
     this.saveSubmissions();
   }
 
-  addAttachment(file: PiComposerAttachment): void {
+  addAttachment(file: ComposerAttachment): void {
     if (
       this.s.attachments.length >= COMPOSER_LIMIT_COUNT ||
       attachmentBytes([...this.s.attachments, file]) > COMPOSER_LIMIT_BYTES
@@ -859,7 +861,7 @@ export class PiChatModel {
 
   private async send(
     text: string,
-    files: PiComposerAttachment[],
+    files: ComposerAttachment[],
     mode: string,
     fromDraft: boolean,
   ): Promise<void> {

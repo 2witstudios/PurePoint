@@ -67,19 +67,6 @@ final class ChatDomainTests: XCTestCase {
         XCTAssertEqual(blocks[1], .code(language: "swift", text: "let x = 1"))
         XCTAssertEqual(MarkdownBlocks.split("```\npartial").last, .code(language: "", text: "partial"))
     }
-    func testGivenNumericLookingPublicHostnameShouldBeRejected() {
-        for host in ["100.64.1.2.attacker.example", "100.attacker.64.1.2", "100..64.1.2", "100.064.1.2", "100.63.1.2", "100.128.1.2", "100.64.1.256"] {
-            XCTAssertNil(ConnectionAddress.url("ws://" + host + "/v1"))
-        }
-        XCTAssertNotNil(ConnectionAddress.url("ws://100.64.0.1/v1"))
-        XCTAssertNotNil(ConnectionAddress.url("ws://100.127.255.254/v1"))
-    }
-    func testGivenUnsafeEndpointShouldRejectPublicAndWildcardHosts() {
-        XCTAssertNotNil(ConnectionAddress.url("ws://100.100.1.2:8787/v1"))
-        XCTAssertNotNil(ConnectionAddress.url("wss://mac.example.ts.net/v1"))
-        XCTAssertNil(ConnectionAddress.url("ws://0.0.0.0:8787/v1"))
-        XCTAssertNil(ConnectionAddress.url("ws://example.com/v1"))
-    }
     func testGivenChatAccessShouldFailClosedOnUnknownValues() throws {
         XCTAssertEqual(ChatGrant.from("read"), .read)
         XCTAssertEqual(ChatGrant.from("admin"), .off)
@@ -321,48 +308,6 @@ extension ChatDomainTests {
         }
     }
     #endif
-}
-
-/// The address rule (LANP-1) mesh invites check their routes with, shared with the bridge and the iPad.
-final class AddressRuleTests: XCTestCase {
-    private struct Vector: Decodable {
-        let host: String; var hostClass: String?
-        enum CodingKeys: String, CodingKey { case host, hostClass = "class" }
-    }
-    private struct Vectors: Decodable { let accept: [Vector]; let reject: [Vector] }
-    /// The bridge's table, read from the repository rather than copied into the test bundle.
-    private func vectors() throws -> Vectors {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("address-rule/vectors.json")
-        try XCTSkipUnless(FileManager.default.isReadableFile(atPath: url.path),
-                          "vectors.json is read from the source checkout; run on a simulator or the Mac")
-        return try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
-    }
-    private static func wss(_ host: String) -> String { "wss://" + (host.contains(":") ? "[" + host + "]" : host) + ":8787/v1" }
-
-    func testGivenSharedVectorsShouldAcceptAndRejectExactlyAsTheBridge() throws {
-        let table = try vectors()
-        XCTAssertFalse(table.accept.isEmpty || table.reject.isEmpty)
-        for vector in table.accept {
-            XCTAssertEqual(ConnectionAddress.hostClass(vector.host)?.rawValue, vector.hostClass, "accept " + vector.host)
-            XCTAssertNotNil(ConnectionAddress.url(Self.wss(vector.host)), "accept URL for " + vector.host)
-        }
-        for vector in table.reject {
-            XCTAssertNil(ConnectionAddress.hostClass(vector.host), "reject " + vector.host)
-            XCTAssertNil(ConnectionAddress.url(Self.wss(vector.host)), "reject URL for " + vector.host)
-        }
-    }
-    func testGivenEndpointURLShouldKeepSchemePathAndNoCredentialsOrQuery() {
-        XCTAssertNotNil(ConnectionAddress.url("ws://192.168.1.20:8787/v1"))
-        XCTAssertNotNil(ConnectionAddress.url("wss://[fd12:3456:789a::42]:8787/v1"))
-        XCTAssertNotNil(ConnectionAddress.url("wss://studio.local:8787/v1"))
-        XCTAssertNil(ConnectionAddress.url("https://192.168.1.20:8787/v1"))
-        XCTAssertNil(ConnectionAddress.url("wss://192.168.1.20:8787/v2"))
-        XCTAssertNil(ConnectionAddress.url("wss://user:pw@192.168.1.20:8787/v1"))
-        XCTAssertNil(ConnectionAddress.url("wss://192.168.1.20:8787/v1?x=1"))
-        XCTAssertNil(ConnectionAddress.url("wss://192.168.1.20:8787/v1#x"))
-        XCTAssertNil(ConnectionAddress.url("wss://[fe80::1]:8787/v1"))
-    }
 }
 
 /// Point Guard over the mesh device session (C47): the session is the chat's transport, and the chat

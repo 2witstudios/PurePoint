@@ -3,7 +3,7 @@
 // session's undelivered-input case belongs to WIN-5.4's attach tests.
 import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from '../protocol';
-import { base64ToBytes } from '../model/piChatDomain';
+import { base64ToBytes } from '../model/composerAttachment.ts';
 import {
   attachFileRequests,
   attachFileResult,

@@ -16,7 +16,7 @@ struct AcpPointGuardChatView: View {
     @State private var changing = false
 
     private var dropHost: String? {
-        guard let host = PiConnectionAddress.url(model.endpoint)?.host?.lowercased(),
+        guard let host = MeshAddressRule.url(model.endpoint)?.host?.lowercased(),
               ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) else { return nil }
         return "local"
     }

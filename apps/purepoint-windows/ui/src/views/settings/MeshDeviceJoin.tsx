@@ -14,7 +14,7 @@ import {
 } from '../../model/meshDeviceJoin.ts';
 import { MESH_ADMIN_TEXTS, MESH_PRESETS, type MeshPreset } from '../../model/meshGrants.ts';
 import type { DaemonRefusal } from '../../model/meshMachines.ts';
-import { ChatSheet } from '../chat/pointGuardParts.tsx';
+import { ModalSheet } from '../shell/ModalSheet.tsx';
 import { InviteQrCode } from './InviteQrCode.tsx';
 import type { MeshGrantTarget } from './MeshMemberAdmin.tsx';
 
@@ -79,7 +79,7 @@ export function MeshInviteSheet({
 
   const expired = shown !== null && nowSeconds >= shown.expiresAt;
   return (
-    <ChatSheet title={TEXTS.inviteTitle} onDone={onDone} width={420} testId="devices-mesh-invite">
+    <ModalSheet title={TEXTS.inviteTitle} onDone={onDone} width={420} testId="devices-mesh-invite">
       <div className="devices-add">
         <p className="settings-caption">{TEXTS.inviteHelp}</p>
         {failure !== null && (
@@ -114,7 +114,7 @@ export function MeshInviteSheet({
           </button>
         </div>
       </div>
-    </ChatSheet>
+    </ModalSheet>
   );
 }
 

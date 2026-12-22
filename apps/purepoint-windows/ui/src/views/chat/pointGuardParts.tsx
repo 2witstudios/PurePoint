@@ -1,7 +1,7 @@
 // Small pieces the Point Guard views share (WIN-8.13): the typing dots and bubble
 // (apps/shared/ChatMarkdown/ChatBubble.swift's `TypingDots`/`TypingIndicatorBubble`), a button
-// that opens a menu (SwiftUI `Menu`), a context menu, a sheet with a Done button (`.sheet`) and a
-// confirmation dialog (`.confirmationDialog`).
+// that opens a menu (SwiftUI `Menu`), a context menu and a confirmation dialog
+// (`.confirmationDialog`). The sheet with a Done button is `views/shell/ModalSheet.tsx`.
 import {
   type ReactNode,
   useCallback,
@@ -11,7 +11,6 @@ import {
   useState,
   type CSSProperties,
 } from 'react';
-import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** Three dots rising in turn; static under reduced motion (CSS). */
 export function TypingDots({ diameter = 7, spacing = 5 }: { diameter?: number; spacing?: number }) {
@@ -166,62 +165,6 @@ export function useContextMenu(items: () => readonly MenuEntry[]) {
       </div>
     );
   return { onContextMenu, element };
-}
-
-/** A modal sheet with a title and Done (Escape closes it). */
-export function ChatSheet({
-  title,
-  onDone,
-  children,
-  testId,
-  width = 620,
-}: {
-  title: string;
-  onDone: () => void;
-  children: ReactNode;
-  testId?: string;
-  width?: number;
-}) {
-  const sheet = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    sheet.current?.focus();
-  }, []);
-  return (
-    <div
-      className="pg-sheet-backdrop"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onDone();
-      }}
-    >
-      <div
-        ref={sheet}
-        tabIndex={-1}
-        className="pg-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        data-testid={testId}
-        style={{ width }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation();
-            onDone();
-          }
-        }}
-      >
-        <div className="pg-sheet-header">
-          <h2>{title}</h2>
-          <button type="button" className="pg-button" onClick={onDone}>
-            Done
-          </button>
-        </div>
-        <div className="pg-sheet-body">
-          <QuietScrollLayer axis="both" />
-          {children}
-        </div>
-      </div>
-    </div>
-  );
 }
 
 /** A confirmation with one action and Cancel. */

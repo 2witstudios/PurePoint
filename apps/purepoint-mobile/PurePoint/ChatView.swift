@@ -3,165 +3,8 @@ import SwiftUI
 import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
-
-/// Screens pushed over the sidebar home.
-enum MobileRoute: Hashable { case pointGuard, history, agent, browser(PhoneBrowserRoute) }
-
-/// App root: the open mesh computer's sidebar is the home screen; its Point Guard, history and agents
-/// push over it. Devices opens a computer (C47).
-struct ChatView: View {
-    @StateObject private var model: ChatModel
-    @StateObject private var actions = WorkspaceActions()
-    @StateObject private var mesh = DeviceMesh()
-    @MainActor init(model: ChatModel? = nil) { _model = StateObject(wrappedValue: model ?? ChatModel()) }
-    /// The computer last opened, reopened at launch.
-    @AppStorage("mesh.lastComputer") private var lastComputer = ""
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var path: [MobileRoute] = []
-    @State private var showConnection = false
-    /// The computer whose Home Devices asked to open: its launch sheet opens once Devices has
-    /// closed (MESH-ONE).
-    @State private var pendingHome: AgentMachine?
-    @State private var homeLaunch: AgentMachine?
-    @State private var showPhotos = false
-    @State private var showFiles = false
-    @State private var dialogSelection = 0
-    @State private var presentedDialog: ExtensionDialog?
-
-    var body: some View {
-        NavigationStack(path: $path) {
-            HomeView(
-                model: mesh.agentControl, actions: actions,
-                pointGuardStatus: model.statusLabel, pointGuardTone: model.statusTone,
-                openPointGuard: {
-                    mesh.agentControl.cancelPendingAgentRestore()
-                    path = [.pointGuard]
-                },
-                openAgent: openAgent,
-                openBrowser: { route in
-                    mesh.agentControl.cancelPendingAgentRestore()
-                    path = [.browser(route)]
-                },
-                openConnections: {
-                    mesh.agentControl.cancelPendingAgentRestore()
-                    showConnection = true
-                },
-                showsPointGuard: model.demo || model.served,
-                connectionNotice: model.demo ? nil : AnyView(MeshConnectionNotice(connection: mesh.connection)),
-                homeLaunch: $homeLaunch)
-            .navigationDestination(for: MobileRoute.self) { route in
-                switch route {
-                case .pointGuard:
-                    PointGuardRouteView(model: model, showPhotos: $showPhotos, showFiles: $showFiles,
-                                     openHistory: openHistory, openConnection: { showConnection = true })
-                case .history:
-                    ConversationView(model: model, selection: model.selectionToken, closeOverlay: { if path.last == .history { path.removeLast() } })
-                case .agent:
-                    AgentScreen(model: mesh.agentControl, actions: actions, open: openAgent)
-                case .browser(let route):
-                    PhoneBrowserWorkspaceScreen(model: mesh.agentControl, route: route)
-                }
-            }
-        }
-        .tint(Theme.accentText)
-        .sheet(isPresented: $showConnection, onDismiss: {
-            if let machine = pendingHome { pendingHome = nil; homeLaunch = machine } else { presentPendingDialog() }
-        }) {
-            ConnectionView(mesh: mesh, openHome: { machine in pendingHome = machine; showConnection = false })
-        }
-        .sheet(item: dialogBinding) { dialog in ExtensionDialogView(model: model, dialog: dialog, selection: dialogSelection) }
-        .sheet(item: $actions.review, onDismiss: presentPendingDialog) { launch in LaunchStatusSheet(model: mesh.agentControl, actions: actions, launch: launch) }
-        .onChange(of: model.snapshot?.dialogs.first?.id) { _, _ in
-            if model.snapshot?.dialogs.first != nil && (showPhotos || showFiles) {
-                showPhotos = false; showFiles = false
-                let token = model.selectionToken
-                Task { try? await Task.sleep(nanoseconds: 400_000_000); if model.isSelected(token) { presentPendingDialog() } }
-            } else { presentPendingDialog() }
-        }
-        .onChange(of: model.chatGrant) { _, grant in
-            if !grant.canRead { path.removeAll { $0 == .history } }
-            presentPendingDialog()
-        }
-        .onChange(of: model.selectionToken) { _, _ in
-            presentedDialog = nil; showPhotos = false; showFiles = false; path = []
-        }
-        .onReceive(mesh.agentControl.$pushOpenRevision.dropFirst()) { _ in
-            showConnection = false
-            if path.last != .agent { path = [.agent] }
-        }
-        .onReceive(mesh.agentControl.$selected) { selected in
-            if selected != nil && path.isEmpty && !showConnection { path = [.agent] }
-        }
-        .onChange(of: path) { previous, next in
-            if previous.last == .agent && next.last != .agent && mesh.agentControl.selected != nil {
-                mesh.agentControl.closeScreen()
-            }
-            updateInventoryVisibility()
-        }
-        // Only a real background pauses; .inactive (Notification Center, sheets, app switcher) keeps the agent open.
-        .onChange(of: scenePhase) { _, phase in guard phase != .inactive else { return }; setForeground(phase == .active) }
-        .task {
-            while !Task.isCancelled {
-                mesh.agentControl.updateSignalBadge()
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
-        }
-        .onReceive(mesh.connection.$status.combineLatest(mesh.connection.$computer)) { status, computer in
-            model.show(status, computer: computer)
-        }
-        // Closing a computer, or its leaving the mesh, forgets it; the background keeps it.
-        .onReceive(mesh.connection.$computer.dropFirst()) { computer in lastComputer = computer?.id ?? "" }
-        .onReceive(mesh.$session) { session in if !model.demo { PhonePush.shared.connected(session) } }
-        .onAppear {
-            LaunchLog.logger.notice("Chat view appeared"); updateInventoryVisibility()
-            if !model.demo {
-                mesh.client = model
-                mesh.membership.resumePendingJoin()
-                PhonePush.shared.mesh = mesh
-                PhonePush.shared.start()
-            }
-        }
-        .task {
-            guard !model.demo, mesh.connection.computer == nil else { return }
-            // Reopen the computer last open; with none, Devices is where one is chosen or a mesh joined.
-            if let computer = mesh.membership.membership?.computers.first(where: { $0.id == lastComputer }) {
-                mesh.connection.open(computer)
-            } else { showConnection = true }
-        }
-    }
-
-    private func setForeground(_ active: Bool) {
-        model.setForeground(active); mesh.setForeground(active)
-    }
-    // Inventory polls while the sidebar or an agent is on screen, not under Point Guard.
-    private func updateInventoryVisibility() { mesh.agentControl.setInventoryVisible(path.last == nil || path.last == .agent) }
-    private func openAgent(_ machine: AgentMachine, _ agent: ControlledAgent) {
-        let control = mesh.agentControl
-        control.open(machine: machine, agent: agent, context: control.contextToken)
-        guard control.selected?.machine == machine.id && control.selected?.agent == agent.id else { return }
-        if path.last != .agent { path = [.agent] }
-    }
-    private func openHistory() {
-        guard model.chatGrant.canRead else { return }
-        if path.last != .history { path.append(.history) }
-        let token = model.selectionToken
-        Task { await model.loadConversations(selection: token) }
-    }
-    private func presentPendingDialog() {
-        // Read-only phones cannot answer extension requests; the computer or a Send phone does.
-        guard model.chatGrant.canSend else { presentedDialog = nil; return }
-        guard !showConnection, !showPhotos, !showFiles, actions.review == nil else { return }
-        dialogSelection = model.selectionToken; presentedDialog = model.snapshot?.dialogs.first
-    }
-    private var dialogBinding: Binding<ExtensionDialog?> {
-        Binding(get: { presentedDialog }, set: { newValue in
-            let previous = presentedDialog
-            let token = dialogSelection
-            presentedDialog = newValue
-            if newValue == nil, let previous, model.snapshot?.dialogs.contains(where: { $0.id == previous.id }) == true { Task { await model.answer(previous, cancelled: true, selection: token) } }
-        })
-    }
-}
+import PDFKit
+import ImageIO
 
 /// One Point Guard summary for the sidebar's Point Guard row and the Point Guard toolbar.
 extension ChatModel {
@@ -756,7 +599,7 @@ extension TranscriptRow {
     }
 }
 
-#Preview { let model = ChatModel(); model.exploreDemo(); return ChatView(model: model) }
+#Preview { let model = ChatModel(); model.exploreDemo(); return PhoneRootView(chat: model) }
 
 // Geometry preferences support iOS 17 without treating streaming layout as a user scroll.
 private struct TranscriptBottomKey: PreferenceKey {
@@ -773,7 +616,7 @@ private struct TranscriptHeightKey: PreferenceKey {
 }
 
 /// Keep the host selection and the grant bound to the same authenticated connection.
-private struct PointGuardRouteView: View {
+struct PointGuardRouteView: View {
     @ObservedObject var model: ChatModel
     @Binding var showPhotos: Bool
     @Binding var showFiles: Bool
@@ -909,6 +752,210 @@ private struct PointGuardRouteView: View {
             } catch {
                 actionError = error.localizedDescription
             }
+        }
+    }
+}
+
+// MARK: - Attachments, history and extension dialogs
+
+enum AttachmentImport {
+    static func image(_ data: Data, name: String) throws -> ComposerAttachment {
+        guard data.count <= 20 * 1024 * 1024, let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw ComposerError("Choose an image smaller than 20 MB.") }
+        for dimension in [1600, 1200, 800] {
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: dimension]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw ComposerError("This image could not be opened.") }
+            for quality in [0.8, 0.6, 0.4] {
+                if let encoded = UIImage(cgImage: image).jpegData(compressionQuality: CGFloat(quality)), encoded.count <= 256 * 1024 {
+                    return ComposerAttachment(id: UUID().uuidString, name: name, mimeType: "image/jpeg", data: encoded)
+                }
+            }
+        }
+        throw ComposerError("This image could not be prepared. Choose a smaller image.")
+    }
+    static func file(_ url: URL) throws -> ComposerAttachment {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
+        guard (values.fileSize ?? Int.max) <= 20 * 1024 * 1024 else { throw ComposerError("Choose a file smaller than 20 MB.") }
+        let name = String(url.lastPathComponent.prefix(120))
+        if values.contentType?.conforms(to: .image) == true { return try image(Data(contentsOf: url), name: name) }
+        let text: String
+        if values.contentType?.conforms(to: .pdf) == true {
+            guard let document = PDFDocument(url: url), document.pageCount <= 30, let extracted = document.string, !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ComposerError("Choose a PDF with selectable text and up to 30 pages. For scanned pages, attach images instead.") }
+            text = extracted
+        } else {
+            guard (values.fileSize ?? Int.max) <= 32 * 1024, let decoded = String(data: try Data(contentsOf: url), encoding: .utf8), !decoded.contains("\0") else { throw ComposerError("Choose a UTF-8 text file smaller than 32 KiB.") }
+            text = decoded
+        }
+        guard text.utf8.count <= 32 * 1024 else { throw ComposerError("The extracted text exceeds 32 KiB. Choose a shorter document.") }
+        return ComposerAttachment(id: UUID().uuidString, name: name, mimeType: "text/plain", data: Data(text.utf8))
+    }
+}
+/// Point Guard history, pushed over the chat. Reading a past conversation keeps it read-only until resumed.
+struct ConversationView: View {
+    @ObservedObject var model: ChatModel
+    let selection: Int
+    var closeOverlay: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmResume = false
+    @State private var confirmNew = false
+    @State private var search = ""
+    var body: some View {
+        // A ZStack, not a Group: Group would apply onDisappear to each branch, so switching
+        // from the list to a transcript would clear `browsing` immediately.
+        ZStack {
+            if let history = model.browsing {
+                ScrollView {
+                    AgentChatTranscriptItems(
+                        items: TranscriptRows.make(messages: history.messages, tools: []).flatMap(\.chatItems),
+                        context: AgentChatTranscriptContext(agentName: "Point Guard"))
+                        .agentChatColumn(width: AgentChatTheme.transcriptWidth)
+                        .padding(.vertical, AgentChatTheme.space32)
+                }
+                .background(AgentChatTheme.background)
+                .foregroundStyle(AgentChatTheme.textPrimary)
+                    .safeAreaInset(edge: .bottom) {
+                        Button(model.busy ? "Stop and resume this conversation" : "Resume this conversation") {
+                            if model.busy { confirmResume = true } else { Task { await model.changeSession(to: history.sessionId, selection: selection); if model.browsing == nil { finish() } } }
+                        }.buttonStyle(NeutralPrimaryButtonStyle()).disabled(!model.connected || model.demo || model.changingSession || !model.chatGrant.canSend).padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity).background(Theme.ground.ignoresSafeArea(edges: .bottom))
+                    }
+            } else {
+                List {
+                    if model.conversations.isEmpty { ContentUnavailableView("No conversations", systemImage: "bubble.left.and.bubble.right").listRowBackground(Color.clear) }
+                    ForEach(model.conversations.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }) { conversation in
+                        Button { Task { await model.browse(conversation, selection: selection) } } label: {
+                            HistoryRow(title: conversation.title, date: conversation.date.map { String($0.prefix(10)) }, preview: conversation.preview, current: conversation.id == model.snapshot?.sessionId)
+                        }.listRowBackground(Theme.ground).listRowSeparatorTint(Theme.line)
+                    }
+                }
+                .listStyle(.plain).scrollContentBackground(.hidden)
+                .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a conversation").refreshable { await model.loadConversations(selection: selection) }
+                .safeAreaInset(edge: .bottom) {
+                    Button {
+                        if model.busy { confirmNew = true } else { Task { await model.changeSession(selection: selection); finish() } }
+                    } label: { Label("New conversation", systemImage: "square.and.pencil").font(.body.weight(.semibold)).foregroundStyle(Theme.ink).frame(maxWidth: .infinity, minHeight: 50).background(Theme.surface, in: RoundedRectangle(cornerRadius: 14)) }
+                        .buttonStyle(.plain).disabled(!model.connected || model.demo || model.changingSession || !model.chatGrant.canSend)
+                        .padding(.horizontal, 12).padding(.vertical, 10).background(Theme.ground.ignoresSafeArea(edges: .bottom))
+                }
+            }
+        }
+        .background(Theme.ground)
+        .safeAreaInset(edge: .top) { if let error = model.error { NoticeBanner(text: error).padding(.horizontal, 12).padding(.vertical, 6).background(Theme.ground) } }
+        .navigationTitle(model.browsing?.title ?? "History").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(model.browsing != nil)
+        .toolbar {
+            if model.browsing != nil {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { model.browsing = nil } label: { Image(systemName: "chevron.backward").fontWeight(.semibold) }.accessibilityLabel("Back to history")
+                }
+            }
+        }
+        .onDisappear { model.browsing = nil }
+        .confirmationDialog("Stop Point Guard before starting a new conversation?", isPresented: $confirmNew, titleVisibility: .visible) {
+            Button("Stop and start new", role: .destructive) { Task { await model.changeSession(stopFirst: true, selection: selection); finish() } }
+            Button("Keep working", role: .cancel) {}
+        } message: { Text("Queued messages remain recoverable. Delegated workers keep running.") }
+        .confirmationDialog("Stop Point Guard and resume this conversation?", isPresented: $confirmResume, titleVisibility: .visible) {
+            Button("Stop and resume", role: .destructive) { if let history = model.browsing { Task { await model.changeSession(to: history.sessionId, stopFirst: true, selection: selection); if model.browsing == nil { finish() } } } }
+            Button("Keep working", role: .cancel) {}
+        } message: { Text("Queued messages will be recoverable. Delegated workers keep running.") }
+    }
+    private func finish() { model.browsing = nil; if let closeOverlay { closeOverlay() } else { dismiss() } }
+}
+private struct HistoryRow: View {
+    let title: String
+    let date: String?
+    let preview: String?
+    let current: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(2)
+                Spacer(minLength: 4)
+                if let date { Text(date).font(.caption).foregroundStyle(Theme.muted).fixedSize() }
+            }
+            if let preview, !preview.isEmpty { Text(preview).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2) }
+            if current {
+                HStack(spacing: 5) { StatusDot(color: Theme.accent, size: 6); Text("Current conversation") }.font(.caption.weight(.semibold)).foregroundStyle(Theme.accentText)
+            }
+        }.padding(.vertical, 6).accessibilityElement(children: .combine)
+    }
+}
+struct NeutralPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.body.weight(.semibold))
+            .foregroundStyle(Theme.ground)
+            .padding(.horizontal, 18).padding(.vertical, 15).frame(maxWidth: .infinity)
+            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
+            .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+    }
+}
+struct ExtensionDialogView: View {
+    @ObservedObject var model: ChatModel
+    let dialog: ExtensionDialog
+    let selection: Int
+    @State private var text = ""
+    @State private var answering = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let message = dialog.message, !message.isEmpty {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            LogoRing(size: 32)
+                            Text(message).textSelection(.enabled)
+                        }
+                    }.listRowBackground(Color.clear)
+                }
+                if dialog.method == "select" {
+                    Section("Choose one") { ForEach(Array((dialog.options ?? []).enumerated()), id: \.offset) { index, option in
+                        Button(option) {
+                            if let ids = dialog.optionIds, ids.indices.contains(index) { answer(optionId: ids[index]) }
+                            else if model.isSelected(selection) { model.error = "This dialog has no option ID. Refresh the conversation." }
+                        }.foregroundStyle(Theme.ink).disabled(answering)
+                    } }.listRowBackground(Theme.surface)
+                } else if dialog.method == "confirm" {
+                    Section {
+                        Button("Allow") { answer(confirmed: true) }.fontWeight(.semibold).foregroundStyle(Theme.accentText)
+                        Button("Decline", role: .cancel) { answer(confirmed: false) }.foregroundStyle(Theme.muted)
+                    }.disabled(answering).listRowBackground(Theme.surface)
+                } else {
+                    Section {
+                        if dialog.method == "editor" { TextEditor(text: $text).frame(minHeight: 240).scrollContentBackground(.hidden).accessibilityLabel(dialog.title ?? "Extension editor") }
+                        else { TextField(dialog.placeholder ?? "Your answer", text: $text).accessibilityLabel(dialog.title ?? "Extension input") }
+                        Button("Send answer") { answer(value: text) }.fontWeight(.semibold).foregroundStyle(Theme.accentText).disabled(answering)
+                    }.listRowBackground(Theme.surface)
+                }
+            }
+            .scrollContentBackground(.hidden).background(Theme.ground)
+            .safeAreaInset(edge: .top) { if let error = model.error { Text(error).font(.footnote).foregroundStyle(Theme.danger).padding(12).frame(maxWidth: .infinity).background(Theme.ground) } }
+            .navigationTitle(dialog.title ?? "Point Guard needs your input").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { answer(cancelled: true) }.disabled(answering) } }
+            .onAppear { text = dialog.prefill ?? "" }
+        }
+    }
+    private func answer(value: String? = nil, optionId: String? = nil, confirmed: Bool? = nil, cancelled: Bool = false) {
+        answering = true; Task { await model.answer(dialog, value: value, optionId: optionId, confirmed: confirmed, cancelled: cancelled, selection: selection); answering = false }
+    }
+}
+
+
+/// The device session drives the Point Guard chat beside the agent model (C47).
+extension ChatModel: DeviceSessionClient {
+    func sessionOpened(_ link: DeviceSessionLink) {
+        open(host: link.host, clientId: link.memberID, pointGuard: link.features.contains(DeviceFeature.pointGuard), request: link.request)
+    }
+    func sessionEnded(host: String) { end(host: host) }
+    func sessionEvent(_ bytes: Data) { receive(event: bytes) }
+
+    /// The connection's state as the chat shows it.
+    func show(_ status: MeshDeviceConnection.Status, computer: MeshComputer?) {
+        switch status {
+        case .idle: show(.none, computer: computer?.name)
+        case .connecting: show(.connecting, computer: computer?.name)
+        case .connected: show(.open, computer: computer?.name)
+        case let .failed(message): show(.failed(message), computer: computer?.name)
         }
     }
 }

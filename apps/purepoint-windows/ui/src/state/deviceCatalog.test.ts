@@ -2,7 +2,7 @@
 // tablets are mesh devices only (C47).
 import { describe, expect, it } from 'vitest';
 import vectorsJson from '../../../../purepoint-mobile/address-rule/vectors.json?raw';
-import { endpointHostClass, hostClass } from '../model/piChatDomain.ts';
+import { endpointHostClass, hostClass } from '../model/meshAddressRule.ts';
 import { SECTION_TITLES, SETTINGS_SECTIONS } from '../views/settings/SettingsSection.ts';
 import { buildDeviceCatalog } from './deviceCatalog.ts';
 

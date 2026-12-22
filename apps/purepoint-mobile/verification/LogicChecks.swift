@@ -14,15 +14,6 @@ import Foundation
         precondition(draft.text == "Later\n\nFirst")
         var cursor = SnapshotCursor(); precondition(cursor.accept(epoch: "a", revision: 2)); precondition(!cursor.accept(epoch: "a", revision: 1)); precondition(cursor.accept(epoch: "b", revision: 1))
         precondition(MarkdownBlocks.split("Prose\n```swift\nlet x = 1\n```")[1] == .code(language: "swift", text: "let x = 1"))
-        precondition(ConnectionAddress.url("ws://100.100.1.2:8787/v1") != nil)
-        precondition(ConnectionAddress.url("ws://0.0.0.0/v1") == nil)
-        precondition(ConnectionAddress.url("ws://example.com/v1") == nil)
-        for host in ["100.64.1.2.attacker.example", "100.attacker.64.1.2", "100..64.1.2", "100.064.1.2", "100.63.1.2", "100.128.1.2", "100.64.1.256"] {
-            precondition(ConnectionAddress.url("ws://" + host + "/v1") == nil, "Reject public or malformed IPv4 hosts")
-        }
-        for host in ["100.64.0.1", "100.127.255.254"] { precondition(ConnectionAddress.url("ws://" + host + "/v1") != nil) }
-        for host in ["192.168.1.20", "10.0.0.1", "172.16.0.1", "studio.local", "[fd12:3456:789a::42]"] { precondition(ConnectionAddress.url("wss://" + host + ":8787/v1") != nil, "Accept private-network and .local hosts") }
-        for host in ["169.254.10.20", "[fe80::1]", "8.8.8.8", "a.b.local", "127.0.0.2"] { precondition(ConnectionAddress.url("wss://" + host + ":8787/v1") == nil, "Reject link-local, public and malformed hosts") }
         let nativeTools = [ChatMessage(id: "toolResult-1-call-a", role: "toolResult", text: "First output", activity: "read"), ChatMessage(id: "assistant-2", role: "assistant", text: ""), ChatMessage(id: "toolResult-3-call-b", role: "toolResult", text: "Second output", activity: "bash")]
         let liveTools = [ToolActivity(id: "call-a", name: "read", state: "finished", text: "First output"), ToolActivity(id: "call-b", name: "bash", state: "finished", text: "Second output"), ToolActivity(id: "call-c", name: "read", state: "running", text: "Working")]
         let grouped = TranscriptRows.make(messages: nativeTools, tools: liveTools)

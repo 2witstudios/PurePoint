@@ -111,22 +111,3 @@ struct MeshJoinTarget: Identifiable {
     let id = UUID()
     let invite: MeshInvite?
 }
-
-/// The device session drives the Point Guard chat beside the agent model (C47).
-extension ChatModel: DeviceSessionClient {
-    func sessionOpened(_ link: DeviceSessionLink) {
-        open(host: link.host, clientId: link.memberID, pointGuard: link.features.contains(DeviceFeature.pointGuard), request: link.request)
-    }
-    func sessionEnded(host: String) { end(host: host) }
-    func sessionEvent(_ bytes: Data) { receive(event: bytes) }
-
-    /// The connection's state as the chat shows it.
-    func show(_ status: MeshDeviceConnection.Status, computer: MeshComputer?) {
-        switch status {
-        case .idle: show(.none, computer: computer?.name)
-        case .connecting: show(.connecting, computer: computer?.name)
-        case .connected: show(.open, computer: computer?.name)
-        case let .failed(message): show(.failed(message), computer: computer?.name)
-        }
-    }
-}

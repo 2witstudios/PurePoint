@@ -75,7 +75,6 @@ import { ConnectionLogDialog } from '../sidebar/ConnectionLogDialog.tsx';
 import { DeviceRowLabel, machineDeviceStatus } from './DeviceRows.tsx';
 import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
 import { Icon } from '../../theme/Icon.tsx';
-import '../chat/pointGuard.css';
 import './settings.css';
 
 export function SettingsDevicesView({

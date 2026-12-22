@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory(prefix="point-guard-sidebar-checks-") as folder
     subprocess.run([
         "xcrun", "swiftc", "-parse-as-library", "-strict-concurrency=complete", "-warnings-as-errors", "-swift-version", "5",
         str(source / "Models/PiChatDomain.swift"),
+        str(source / "Models/MeshAddressRule.swift"),
         str(source / "../../shared/AgentControl/BridgeWire.swift"),
         str(source / "Services/PiPairingSecret.swift"),
         str(source / "State/PiChatModel.swift"),
