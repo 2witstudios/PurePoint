@@ -53,8 +53,11 @@ export function SettingsView({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [close]);
-  // Someone is waiting to be let in: a dot beside Machines & devices.
-  const waiting = useStore(mesh.store, (state) => (state.pending ?? []).length > 0);
+  // Someone is waiting to be let in, or a conflict to be settled: a dot beside Machines & devices.
+  const attention = useStore(
+    mesh.store,
+    (state) => (state.pending ?? []).length > 0 || state.roster?.conflict != null,
+  );
   // A link or a shortcut (Agents) asks for a section, open or not: shown as it arrives (adjusted
   // during render), then cleared.
   const requested = useStore(app.store, (state) => state.requestedSettingsSection);
@@ -98,12 +101,12 @@ export function SettingsView({
           >
             <Icon name={SECTION_ICONS[item]} size={14} />
             <span>{SECTION_TITLES[item]}</span>
-            {item === 'machines' && waiting && (
+            {item === 'machines' && attention && (
               <span
                 className="settings-sidebar-dot"
                 role="img"
-                aria-label="Waiting to join"
-                data-testid="settings-machines-waiting"
+                aria-label="Needs attention"
+                data-testid="settings-machines-attention"
               />
             )}
           </button>

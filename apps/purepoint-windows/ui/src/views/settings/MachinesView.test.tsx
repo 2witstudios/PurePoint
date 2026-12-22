@@ -253,23 +253,54 @@ describe('the list', () => {
     expect(row('m-studio')).toHaveTextContent('Checking…');
   });
 
-  it("given a policy conflict, should show the daemon's words above everything (V9)", async () => {
-    const mesh = meshFollower(
-      rosterReply({
-        status: {
-          policy_conflict: {
-            signer: 'm-studio',
-            version: 5,
-            recovery: false,
-            message: 'studio signed a mesh policy that conflicts.',
+  describe('given a policy conflict (V9)', () => {
+    const conflicted = (recovery: boolean, admin = true) =>
+      meshFollower(
+        rosterReply({
+          admin,
+          status: {
+            policy_conflict: {
+              signer: 'm-studio',
+              version: 5,
+              recovery,
+              message: 'studio signed a mesh policy that conflicts.',
+            },
           },
-        },
-      }),
-    );
-    renderPage({ mesh: mesh.follower });
-    expect(await screen.findByTestId('machines-conflict')).toHaveTextContent(
-      'studio signed a mesh policy that conflicts.',
-    );
+        }),
+      );
+
+    it("should show the daemon's words, and sign again on an admin", async () => {
+      const mesh = conflicted(false);
+      renderPage({ mesh: mesh.follower });
+      const notice = await screen.findByTestId('machines-conflict');
+      expect(notice).toHaveTextContent('studio signed a mesh policy that conflicts.');
+      fireEvent.click(within(notice).getByRole('button', { name: 'Sign again' }));
+      await waitFor(() => {
+        // Its own name: a new signature that changes nothing else.
+        expect(sent(mesh)).toEqual([{ type: 'mesh_rename', member: 'm-this', name: 'laptop' }]);
+      });
+    });
+
+    it('should send anyone else to an admin', async () => {
+      renderPage({ mesh: conflicted(false, false).follower });
+      const notice = await screen.findByTestId('machines-conflict');
+      expect(notice).toHaveTextContent('Ask an admin to sign again.');
+      expect(within(notice).queryByRole('button')).toBeNull();
+    });
+
+    it('should ask for the recovery key when only that settles it', async () => {
+      const mesh = conflicted(true);
+      renderPage({ mesh: mesh.follower });
+      const notice = await screen.findByTestId('machines-conflict');
+      expect(within(notice).queryByRole('button', { name: 'Sign again' })).toBeNull();
+      fireEvent.click(within(notice).getByRole('button', { name: 'Use the recovery key…' }));
+      const dialog = screen.getByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Paper key'), { target: { value: 'paper' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Make Admin' }));
+      await waitFor(() => {
+        expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
+      });
+    });
   });
 });
 
@@ -944,7 +975,7 @@ describe('SettingsView', () => {
     app.setShowSettings(true);
     const mesh = meshFollower();
     render(<SettingsView app={app} mesh={mesh.follower} />);
-    expect(screen.queryByTestId('settings-machines-waiting')).toBeNull();
+    expect(screen.queryByTestId('settings-machines-attention')).toBeNull();
     act(() => {
       mesh.follower.handle(
         meshSnapshot({
@@ -962,7 +993,7 @@ describe('SettingsView', () => {
         }),
       );
     });
-    expect(screen.getByTestId('settings-machines-waiting')).toBeVisible();
+    expect(screen.getByTestId('settings-machines-attention')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Back to workspace' }));
     expect(app.store.getState().showSettings).toBe(false);
   });

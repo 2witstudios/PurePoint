@@ -336,12 +336,52 @@ export function MachinesView({
     .filter((member) => member.kind === 'computer' && !roster?.revoked.has(member.id))
     .map(({ id, name }) => ({ id, name }));
 
+  /**
+   * Settles a policy conflict by signing the policy in force here again: renaming this PC to the
+   * name it has changes nothing else.
+   */
+  const signAgain = () => {
+    const me = roster?.members.find((member) => member.id === roster.thisMember);
+    if (me === undefined) return;
+    void run([{ type: 'mesh_rename', member: me.id, name: me.name }], me.name);
+  };
+
   const messages = (
     <>
       {roster?.conflict != null && (
         <div className="machines-notice" role="alert" data-testid="machines-conflict">
           <Icon name="exclamationmark.triangle" size={16} />
-          <p>{roster.conflict.message}</p>
+          <p>
+            <b>Two admins made different changes</b>
+            <br />
+            {roster.conflict.message}
+            {!roster.conflict.recovery && (
+              <>
+                <br />
+                {admin
+                  ? 'Signing again keeps what this PC has now. Make any missing change afterwards.'
+                  : 'Ask an admin to sign again.'}
+              </>
+            )}
+          </p>
+          {roster.conflict.recovery ? (
+            <button
+              type="button"
+              className="settings-button"
+              disabled={busy}
+              onClick={() => {
+                open({ kind: 'becomeAdmin' });
+              }}
+            >
+              Use the recovery key…
+            </button>
+          ) : (
+            admin && (
+              <button type="button" className="settings-button" disabled={busy} onClick={signAgain}>
+                Sign again
+              </button>
+            )
+          )}
         </div>
       )}
       {failure !== null && (
