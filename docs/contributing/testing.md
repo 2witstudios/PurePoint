@@ -36,7 +36,7 @@ The `Build & Test` workflow (`.github/workflows/macos.yml`) is the required chec
 
 | Job | Runs on a pull request when |
 |---|---|
-| macOS Build & Test, iPad Build | the macOS app or the Rust crates change |
+| macOS Build & Test, iPad Build & Test | the macOS app or the Rust crates change |
 | Mobile Swift & iOS tests | the iOS app, its tests or verification checks, a macOS file the iOS project compiles, or the shared address rule changes |
 | Rust full checks | the Rust crates, the workspace manifests or the shared address rule change |
 | Release archive | anything under `apps/purepoint-macos/` changes |
