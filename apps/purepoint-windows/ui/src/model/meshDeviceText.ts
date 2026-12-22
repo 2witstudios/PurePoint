@@ -41,6 +41,8 @@ export function meshRowState(row: MeshComputerRow): string | null {
       return `${row.name} runs an older PurePoint`;
     case 'expired':
       return 'Certificate expired';
+    case 'not_listed':
+      return `${row.name} doesn't know this machine yet`;
     case 'error':
       return 'Error';
     case 'self':
@@ -55,6 +57,9 @@ export function meshRowState(row: MeshComputerRow): string | null {
  */
 export function meshRowProblem(row: MeshComputerRow): string | null {
   if (row.error === null) return null;
+  // Not a failure: the policy that added this machine is on its way (V9).
+  if (row.state === 'not_listed')
+    return 'It will once it gets the mesh policy that added this machine.';
   const shown = presentMeshError(row.error.code, row.name, null);
   return shown === null ? `${row.error.message} (${row.error.code})` : shown.message;
 }

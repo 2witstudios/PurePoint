@@ -65,7 +65,7 @@ struct ConnectionView: View {
                         }.tint(Theme.muted).accessibilityIdentifier("devices-add-manual")
                         if let scanError { Text(scanError).foregroundStyle(Theme.danger).textSelection(.enabled) }
                     } header: { Text("Join a mesh") } footer: {
-                        Text("On a machine in your mesh, open Devices in PurePoint and show an invite, or run pu mesh device invite. Scan it here, or copy it and tap Paste invite.")
+                        Text("On a machine in your mesh, open Devices in PurePoint and show an invite, or run pu mesh invite --phone. Scan it here, or copy it and tap Paste invite.")
                     }.listRowBackground(Theme.surface)
                 }
             }

@@ -39,9 +39,9 @@ pub struct MeshJoinRequest {
     pub kind: MemberKind,
     pub name: String,
     pub spki_der_b64: String,
-    /// Not checked against a replay cache, on purpose: submitting a request
-    /// takes the admin's socket, and a replay only re-issues a
-    /// certificate for the joiner's own key.
+    /// Not checked against a replay cache, on purpose: an admin approves a
+    /// request at most a day old, and a replay only re-issues a certificate
+    /// for the joiner's own key.
     pub nonce: String,
     /// Unix seconds.
     pub issued_at: i64,
@@ -195,6 +195,24 @@ impl SignedJoinRequest {
         if !within_skew(self.request.issued_at, now) {
             return Err(MeshError::Request(
                 "issued more than 10 minutes from this machine's clock".into(),
+            ));
+        }
+        Ok(verified)
+    }
+
+    /// [`Self::verify`] for a request that waited up to `held` seconds for an
+    /// admin: older than that, or from a clock ahead of this one, it is
+    /// refused, so an old request can't be brought back.
+    pub fn verify_held(
+        &self,
+        now: i64,
+        held: i64,
+    ) -> Result<(MeshJoinRequest, Vec<u8>), MeshError> {
+        let verified = self.verify_key()?;
+        let age = now.saturating_sub(self.request.issued_at);
+        if age > held.saturating_add(SKEW_SECONDS) || age < -SKEW_SECONDS {
+            return Err(MeshError::Request(
+                "the join request is too old, or from a clock ahead of this machine's: start the join again with a new code".into(),
             ));
         }
         Ok(verified)

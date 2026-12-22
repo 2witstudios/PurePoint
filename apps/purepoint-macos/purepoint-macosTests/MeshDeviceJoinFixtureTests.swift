@@ -41,13 +41,22 @@ struct MeshDeviceJoinFixtureTests {
         }
     }
 
+    @Test func givenAMachineThatLeftAsAnAdminShouldSaySo() throws {
+        for (returning, admin) in [(#","returning":"admin""#, true), (#","returning":"member""#, false), ("", false)] {
+            let line = #"{"member_id":"m-abc12345","name":"attic","at":1,"expires_at":2,"via":"m-desk"\#(returning)}"#
+            let pending = try JSONDecoder().decode(MeshDeviceJoin.Pending.self, from: Data(line.utf8))
+            let row = try #require(MeshDeviceJoin.rows([pending], thisMember: nil, names: [:]).first)
+            #expect(row.isMachine && row.returningAdmin == admin, "\(returning)")
+        }
+    }
+
     @Test func givenAnApprovalShouldSendTheRequestTheDaemonReads() throws {
         let cases = try #require(try Self.fixture()["approveCases"] as? [[String: Any]])
         #expect(!cases.isEmpty)
         for test in cases {
             let name = test["name"] as? String ?? "?"
             let preset = try #require(MeshGrants.Preset(rawValue: test["preset"] as? String ?? ""), "\(name)")
-            let request = DaemonRequest.meshDeviceApprove(
+            let request = DaemonRequest.meshApproval(
                 member: test["member"] as? String ?? "", preset: preset, to: test["to"] as? String ?? "")
             let actual = try #require(
                 try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? NSDictionary)
@@ -132,6 +141,9 @@ struct MeshDeviceJoinFixtureTests {
             "usedAt": MeshDeviceJoin.Text.usedAt, "via": MeshDeviceJoin.Text.via,
             "pendingNotAdmin": MeshDeviceJoin.Text.pendingNotAdmin, "approve": MeshDeviceJoin.Text.approve,
             "approveTitle": MeshDeviceJoin.Text.approveTitle, "approveCompare": MeshDeviceJoin.Text.approveCompare,
+            "approveCompareMachine": MeshDeviceJoin.Text.approveCompareMachine,
+            "approveMachineAccess": MeshDeviceJoin.Text.approveMachineAccess,
+            "approveReturningAdmin": MeshDeviceJoin.Text.approveReturningAdmin,
             "approveConfirm": MeshDeviceJoin.Text.approveConfirm, "refuse": MeshDeviceJoin.Text.refuse,
             "refuseTitle": MeshDeviceJoin.Text.refuseTitle, "refuseMessage": MeshDeviceJoin.Text.refuseMessage,
             "refuseConfirm": MeshDeviceJoin.Text.refuseConfirm,
@@ -153,7 +165,7 @@ struct MeshDeviceJoinFixtureTests {
     }
 
     @Test func givenTheInviteReplyShouldReadIt() {
-        let invite = Data(#"{"type":"mesh_device_invite_result","payload":"{\"type\":\"pu-mesh-invite\"}","expires_at":1900000300}"#.utf8)
+        let invite = Data(#"{"type":"mesh_invite_result","payload":"{\"type\":\"pu-mesh-invite\"}","expires_at":1900000300}"#.utf8)
         #expect(MeshDeviceJoin.Invite.decode(invite)
             == .init(payload: #"{"type":"pu-mesh-invite"}"#, expiresAt: 1_900_000_300))
         let refused = Data(#"{"type":"error","code":"NOT_ADMIN","message":"x"}"#.utf8)
@@ -183,6 +195,24 @@ struct MeshDeviceJoinFixtureTests {
         #expect(MeshDeviceJoin.pending(after: event, current: [Self.ipad]) == [Self.ipad])
     }
 
+    @Test func givenThisMachinesOwnJoinShouldReadItLikeWindows() throws {
+        let cases = try #require(try Self.fixture()["joiningCases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for test in cases {
+            let name = test["name"] as? String ?? "?"
+            let frame = try JSONDecoder().decode(
+                MeshDeviceCatalog.StreamMessage.self,
+                from: JSONSerialization.data(withJSONObject: test["frame"] ?? [:]))
+            let expect = try (test["expect"] as? [String: Any]).map {
+                try JSONDecoder().decode(
+                    MeshDeviceJoin.Joining.self, from: JSONSerialization.data(withJSONObject: $0))
+            }
+            #expect(frame == .joining(expect), "\(name)")
+            #expect(MeshDeviceJoin.joining(after: frame, current: nil) == expect, "\(name)")
+            #expect(MeshDeviceJoin.joining(after: .pending([]), current: expect) == expect, "\(name)")
+        }
+    }
+
     @Test func givenATimeShouldSayItAsLocalHoursAndMinutes() throws {
         let utc = try #require(TimeZone(identifier: "UTC"))
         #expect(MeshDeviceJoin.time(1_900_000_000, timeZone: utc) == "17:46")
@@ -194,8 +224,11 @@ struct MeshDeviceJoinFixtureTests {
         func json(_ request: DaemonRequest) throws -> NSDictionary {
             try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? NSDictionary)
         }
-        #expect(try json(.meshDeviceInvite) == ["type": "mesh_device_invite"])
-        #expect(try json(.meshDeviceRefuse(member: "d-x")) == ["type": "mesh_device_refuse", "member": "d-x"])
+        #expect(try json(.meshInvite(for: .device)) == ["type": "mesh_invite", "for": "device"])
+        #expect(try json(.meshInvite(for: .computer)) == ["type": "mesh_invite", "for": "computer"])
+        #expect(try json(.meshJoin(code: "pu-x")) == ["type": "mesh_join", "code": "pu-x"])
+        #expect(try json(.meshApprove(member: "m-x")) == ["type": "mesh_approve", "member": "m-x"])
+        #expect(try json(.meshRefuse(member: "d-x")) == ["type": "mesh_refuse", "member": "d-x"])
         // C51: a computer's restart, update and wake.
         #expect(try json(.meshRestart(member: "m-x")) == ["type": "mesh_restart", "member": "m-x"])
         #expect(try json(.meshUpdate(member: "m-x")) == ["type": "mesh_update", "member": "m-x"])

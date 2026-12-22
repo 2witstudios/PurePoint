@@ -7,9 +7,9 @@ export type MeshJoinRequest = {
   name: string;
   spki_der_b64: string;
   /**
-   * Not checked against a replay cache, on purpose: submitting a request
-   * takes the admin's socket, and a replay only re-issues a
-   * certificate for the joiner's own key.
+   * Not checked against a replay cache, on purpose: an admin approves a
+   * request at most a day old, and a replay only re-issues a certificate
+   * for the joiner's own key.
    */
   nonce: string;
   /**

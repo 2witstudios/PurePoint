@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt as _;
 use pu_core::mesh::reach::State;
 use pu_core::protocol::{
-    MeshDeviceSession, MeshFrame, MeshMemberError, MeshMemberState, PendingDevice, ProjectSettings,
-    Response,
+    MeshDeviceSession, MeshFrame, MeshJoining, MeshMemberError, MeshMemberState, PendingMember,
+    ProjectSettings, Response,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
@@ -62,7 +62,7 @@ struct Inner {
     entries: BTreeMap<String, MeshMemberState>,
     /// The pending device joins last told (ruling 31); kept while the
     /// prober stops, since no probe finds them.
-    pending: Vec<PendingDevice>,
+    pending: Vec<PendingMember>,
     /// This computer's device sessions (ruling 33), as last told.
     device_sessions: Vec<MeshDeviceSession>,
     /// The project settings this computer serves (MESH-PROJ.6).
@@ -70,6 +70,8 @@ struct Inner {
     /// Every roster member's name, by ID, as last seen: a rename
     /// (MESH-NAME) is a reset, so clients read the roster again.
     names: Option<Vec<(String, String)>>,
+    /// This computer's own join, as last told (V8).
+    joining: Option<Box<MeshJoining>>,
     subscribers: usize,
     /// When the last subscriber left.
     idle_since: Option<Instant>,
@@ -84,11 +86,13 @@ pub enum Change {
     /// Computers were dropped, or a member renamed: send a fresh snapshot.
     Reset,
     /// The whole pending list, changed.
-    Pending(Vec<PendingDevice>),
+    Pending(Vec<PendingMember>),
     /// The whole list of this computer's device sessions, changed.
     DeviceSessions(Vec<MeshDeviceSession>),
     /// The whole project settings document, changed (MESH-PROJ.6).
     ProjectSettings(Box<ProjectSettings>),
+    /// This computer's own join, changed (V8).
+    Joining(Option<Box<MeshJoining>>),
 }
 
 /// The mesh monitor an engine keeps.
@@ -119,11 +123,13 @@ impl Default for Monitor {
 pub struct Subscription {
     pub snapshot: Vec<MeshMemberState>,
     /// The pending device joins when it opened (ruling 31).
-    pub pending: Vec<PendingDevice>,
+    pub pending: Vec<PendingMember>,
     /// This computer's device sessions when it opened (ruling 33).
     pub device_sessions: Vec<MeshDeviceSession>,
     /// The project settings when it opened (MESH-PROJ.6).
     pub project_settings: ProjectSettings,
+    /// This computer's own join when it opened (V8).
+    pub joining: Option<Box<MeshJoining>>,
     pub events: broadcast::Receiver<Change>,
     monitor: Arc<Monitor>,
 }
@@ -133,12 +139,13 @@ impl Subscription {
     /// computers were dropped.
     pub fn resnapshot(&mut self) -> MeshFrame {
         self.events = self.monitor.events.subscribe();
-        let (pending, device_sessions, project_settings) = {
+        let (pending, device_sessions, project_settings, joining) = {
             let inner = self.monitor.lock();
             (
                 inner.pending.clone(),
                 inner.device_sessions.clone(),
                 inner.project_settings.clone(),
+                inner.joining.clone(),
             )
         };
         MeshFrame::Snapshot {
@@ -146,6 +153,7 @@ impl Subscription {
             pending,
             device_sessions,
             project_settings,
+            joining,
         }
     }
 
@@ -161,6 +169,7 @@ impl Subscription {
             Ok(Change::ProjectSettings(settings)) => Some(MeshFrame::ProjectSettings {
                 settings: *settings,
             }),
+            Ok(Change::Joining(joining)) => Some(MeshFrame::Joining { joining }),
             Ok(Change::Reset) | Err(RecvError::Lagged(_)) => Some(self.resnapshot()),
             Err(RecvError::Closed) => None,
         }
@@ -247,12 +256,13 @@ impl Monitor {
         // Listen before the snapshot is read, so no change falls between.
         let events = self.events.subscribe();
         let snapshot = self.snapshot();
-        let (pending, device_sessions, project_settings) = {
+        let (pending, device_sessions, project_settings, joining) = {
             let inner = self.lock();
             (
                 inner.pending.clone(),
                 inner.device_sessions.clone(),
                 inner.project_settings.clone(),
+                inner.joining.clone(),
             )
         };
         if start {
@@ -267,6 +277,7 @@ impl Monitor {
             pending,
             device_sessions,
             project_settings,
+            joining,
             events,
             monitor: self.clone(),
         }
@@ -285,13 +296,24 @@ impl Monitor {
 
     /// The pending device joins now: subscribers hear the whole list when
     /// it differs from the last one told (ruling 31).
-    pub fn set_pending(&self, pending: Vec<PendingDevice>) {
+    pub fn set_pending(&self, pending: Vec<PendingMember>) {
         let mut inner = self.lock();
         if inner.pending == pending {
             return;
         }
         inner.pending = pending.clone();
         let _ = self.events.send(Change::Pending(pending));
+    }
+
+    /// This computer's own join now: subscribers hear it when it differs
+    /// from the last one told (V8).
+    pub fn set_joining(&self, joining: Option<Box<MeshJoining>>) {
+        let mut inner = self.lock();
+        if inner.joining == joining {
+            return;
+        }
+        inner.joining = joining.clone();
+        let _ = self.events.send(Change::Joining(joining));
     }
 
     /// The project settings now: subscribers hear the whole document when

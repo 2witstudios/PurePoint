@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[path = "../../pu-engine/tests/support/mesh_join.rs"]
+mod mesh_join;
+
 const SETTINGS: &str = "meshPort: 0\n";
 
 fn engine_binary() -> PathBuf {
@@ -262,7 +265,7 @@ fn audit_ops(audit: &str, op: &str) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_two_computers_should_meet_c32() {
-    // The C27 setup: A makes the mesh, B joins with a bundle, B knows A's
+    // The C27 setup: A makes the mesh, B joins with a code, B knows A's
     // address.
     let mut a = Daemon::start("alpha").await;
     let b = Daemon::start("bravo").await;
@@ -276,13 +279,7 @@ async fn given_two_computers_should_meet_c32() {
         "ops": ["status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health"],
     }}))
     .await;
-    let request = b.send(json!({"type": "mesh_join"})).await["request"].clone();
-    let signed = a
-        .send(json!({"type": "mesh_sign", "request": request}))
-        .await;
-    let b_id = signed["member_id"].as_str().unwrap().to_string();
-    b.send(json!({"type": "mesh_join", "bundle": signed["bundle"]}))
-        .await;
+    let b_id = mesh_join::join(&a.socket, &b.socket).await;
     let a_address = a.listening().await;
     b.listening().await;
     b.send(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
@@ -446,10 +443,7 @@ async fn given_two_computers_should_meet_c32() {
     // 5. status --mesh: A ok, B self, and a roster member with no known
     // address unreachable, in parallel.
     let c = Daemon::start("charlie").await;
-    let request = c.send(json!({"type": "mesh_join"})).await["request"].clone();
-    a.send(json!({"type": "mesh_sign", "request": request}))
-        .await;
-    // B gets the policy that lists C by itself (V9).
+    mesh_join::join(&a.socket, &c.socket).await;
     let policy = a.send(json!({"type": "mesh_policy_get"})).await;
     let deadline = Instant::now() + Duration::from_secs(15);
     while b.send(json!({"type": "mesh_policy_get"})).await["version"] != policy["version"] {

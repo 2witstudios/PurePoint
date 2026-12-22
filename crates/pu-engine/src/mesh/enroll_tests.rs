@@ -49,7 +49,7 @@ fn invited(computer: &MeshComputer, token: &str) {
     computer
         .engine
         .mesh_enrolment()
-        .set_invite(token, now() + 300);
+        .set_invite(MemberKind::Device, token, now() + 300);
 }
 
 /// Ruling 4: the live token is spent on its first use, even when the proof
@@ -82,12 +82,12 @@ async fn given_an_expired_or_replaced_invite_should_refuse_its_token() {
     let a = MeshComputer::create();
     let key = TestKey::generate();
     let enrolment = a.engine.mesh_enrolment();
-    enrolment.set_invite("old", now() - 1);
+    enrolment.set_invite(MemberKind::Device, "old", now() - 1);
     assert!(!enrolment.invite_live(now()));
     assert_eq!(reason(&a, Some("old"), &device(&key)), Some(Reason::Token));
 
-    enrolment.set_invite("one", now() + 300);
-    enrolment.set_invite("two", now() + 300);
+    enrolment.set_invite(MemberKind::Device, "one", now() + 300);
+    enrolment.set_invite(MemberKind::Device, "two", now() + 300);
     assert_eq!(reason(&a, Some("one"), &device(&key)), Some(Reason::Token));
     assert_eq!(reason(&a, Some("two"), &device(&key)), None);
 }
@@ -117,7 +117,7 @@ async fn given_each_failed_check_should_refuse_with_its_reason() {
     // In the roster already, then revoked.
     let member = TestKey::generate();
     a.store
-        .approve_device(&device(&member), Vec::new(), now())
+        .approve_member(&device(&member), Vec::new(), now())
         .unwrap();
     a.engine.invalidate_mesh_edge();
     assert_eq!(check(&device(&member)), Some(Reason::Member));
@@ -246,15 +246,15 @@ async fn given_an_approval_should_answer_the_waiting_device_and_drop_the_entry()
         matches!(next(&mut rx).await, ToDevice::JoinPending { member_id, .. } if member_id == member)
     );
 
-    let listed = a.engine.handle_request(Request::MeshDevicePending).await;
+    let listed = a.engine.handle_request(Request::MeshPending).await;
     assert!(
-        matches!(&listed, Response::MeshDevicePendingResult { pending }
+        matches!(&listed, Response::MeshPendingResult { pending }
             if pending.len() == 1 && pending[0].member_id == member && pending[0].via == a.member_id),
         "{listed:?}"
     );
     let approved = a
         .engine
-        .handle_request(Request::MeshDeviceApprove {
+        .handle_request(Request::MeshApprove {
             member: member.clone(),
             preset: None,
             ops: None,
@@ -314,7 +314,7 @@ async fn given_an_unconfirmed_approval_should_answer_the_redial_again() {
     assert_eq!(reason(&a, Some("tok"), &request), None);
     let approved = a
         .engine
-        .handle_request(Request::MeshDeviceApprove {
+        .handle_request(Request::MeshApprove {
             member: member.clone(),
             preset: None,
             ops: None,
@@ -376,12 +376,12 @@ async fn given_a_refusal_should_answer_a_redialled_device() {
 
     let refused = a
         .engine
-        .handle_request(Request::MeshDeviceRefuse {
+        .handle_request(Request::MeshRefuse {
             member: member.clone(),
         })
         .await;
     assert!(
-        matches!(&refused, Response::MeshDevicePendingResult { pending } if pending.is_empty()),
+        matches!(&refused, Response::MeshPendingResult { pending } if pending.is_empty()),
         "{refused:?}"
     );
     let (mut rx, _keep) = session(&a.engine, enroll_line(None, &request));
@@ -441,24 +441,24 @@ fn given_announcements_should_keep_sixteen_per_holder() {
     let until = now() + 600;
     let at = now();
     for n in 0..ANNOUNCED_PER_HOLDER {
-        assert!(enrolment.announce(&format!("d-{n}"), "p", at, until, "m-b", 64));
+        assert!(enrolment.announce(&format!("d-{n}"), "p", at, until, "m-b", None, 64));
     }
-    assert!(!enrolment.announce("d-new", "p", at, until, "m-b", 64));
+    assert!(!enrolment.announce("d-new", "p", at, until, "m-b", None, 64));
     assert!(
-        enrolment.announce("d-0", "p", at, until, "m-b", 64),
+        enrolment.announce("d-0", "p", at, until, "m-b", None, 64),
         "an announced join again"
     );
     assert!(
-        !enrolment.announce("d-0", "p", at, until, "m-c", 64),
+        !enrolment.announce("d-0", "p", at, until, "m-c", None, 64),
         "another computer never takes over a kept join's holder"
     );
     assert_eq!(enrolment.holder("d-0", now()).as_deref(), Some("m-b"));
     assert!(
-        enrolment.announce("d-new", "p", at, until, "m-c", 64),
+        enrolment.announce("d-new", "p", at, until, "m-c", None, 64),
         "another holder"
     );
     assert_eq!(enrolment.holder("d-new", now()).as_deref(), Some("m-c"));
-    enrolment.announce("d-old", "p", at, now() - 1, "m-c", 64);
+    enrolment.announce("d-old", "p", at, now() - 1, "m-c", None, 64);
     assert_eq!(enrolment.holder("d-old", now()), None, "expired");
     enrolment.forget("d-new");
     assert_eq!(enrolment.holder("d-new", now()), None);
@@ -478,8 +478,12 @@ async fn given_a_non_admin_should_keep_no_announced_join() {
         "never its own"
     );
     assert!(
-        !a.engine.join_announced("m-z", "p", at, until, &b.member_id),
-        "devices only"
+        a.engine.join_announced("m-z", "p", at, until, &b.member_id),
+        "a machine's join too (V8)"
+    );
+    assert!(
+        !a.engine.join_announced("x-z", "p", at, until, &b.member_id),
+        "no member ID"
     );
 }
 
@@ -817,7 +821,17 @@ fn given_announcements_from_many_holders_should_keep_at_most_the_total() {
     let enrolment = Enrolment::default();
     let at = now();
     let kept = (0..100)
-        .filter(|n| enrolment.announce(&format!("d-{n}"), "p", at, at + 600, &format!("m-{n}"), 20))
+        .filter(|n| {
+            enrolment.announce(
+                &format!("d-{n}"),
+                "p",
+                at,
+                at + 600,
+                &format!("m-{n}"),
+                None,
+                20,
+            )
+        })
         .count();
     assert_eq!(kept, 20);
 }
@@ -839,7 +853,8 @@ async fn heard(subscription: &mut crate::mesh::monitor::Subscription) -> Vec<Str
             }
             MeshFrame::Event(_)
             | MeshFrame::DeviceSessions { .. }
-            | MeshFrame::ProjectSettings { .. } => {}
+            | MeshFrame::ProjectSettings { .. }
+            | MeshFrame::Joining { .. } => {}
         }
     }
 }
@@ -888,7 +903,7 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
     // Decided.
     let approved = a
         .engine
-        .handle_request(Request::MeshDeviceApprove {
+        .handle_request(Request::MeshApprove {
             member: held.clone(),
             preset: None,
             ops: None,
@@ -1018,4 +1033,138 @@ fn given_c48s_enrolment_caps_should_admit_up_to_each_and_refuse_the_next() {
             "the refused source's enrolment {n}: no rate spent while full"
         );
     }
+}
+
+/// A machine's join request, `edit`ed before it is signed.
+fn machine_with(key: &TestKey, edit: impl FnOnce(&mut MeshJoinRequest)) -> SignedJoinRequest {
+    let mut request =
+        MeshJoinRequest::new(MemberKind::Computer, "box", key.public_key_spki(), now()).unwrap();
+    edit(&mut request);
+    request.sign(|bytes| key.sign(bytes)).unwrap()
+}
+
+fn machine(key: &TestKey) -> SignedJoinRequest {
+    machine_with(key, |_| {})
+}
+
+fn coded(computer: &MeshComputer, token: &str, expires_at: i64) {
+    computer
+        .engine
+        .mesh_enrolment()
+        .set_invite(MemberKind::Computer, token, expires_at);
+}
+
+/// V8: one live code for a machine and one live invite for a phone, each
+/// taking its own kind only.
+#[tokio::test]
+async fn given_a_code_should_take_only_the_kind_it_was_made_for() {
+    let a = MeshComputer::create();
+    coded(&a, "code", now() + 900);
+    invited(&a, "qr");
+    assert_eq!(
+        reason(&a, Some("code"), &device(&TestKey::generate())),
+        Some(Reason::Kind)
+    );
+    assert_eq!(
+        reason(&a, Some("qr"), &machine(&TestKey::generate())),
+        Some(Reason::Kind)
+    );
+    coded(&a, "code", now() + 900);
+    invited(&a, "qr");
+    assert_eq!(
+        reason(&a, Some("code"), &machine(&TestKey::generate())),
+        None
+    );
+    assert_eq!(reason(&a, Some("qr"), &device(&TestKey::generate())), None);
+}
+
+/// V8 (C2.2): a machine's code that no longer works says what became of it.
+#[tokio::test]
+async fn given_a_code_that_ended_should_say_how() {
+    let a = MeshComputer::create();
+    let key = TestKey::generate();
+    let [one, two, late, never] = std::array::from_fn(|_| pu_core::mesh::invite::new_token());
+    coded(&a, &one, now() + 900);
+    coded(&a, &two, now() + 900);
+    assert_eq!(
+        reason(&a, Some(&one), &machine(&key)),
+        Some(Reason::Replaced)
+    );
+    assert_eq!(reason(&a, Some(&two), &machine(&key)), None);
+    assert_eq!(reason(&a, Some(&two), &machine(&key)), Some(Reason::Used));
+    coded(&a, &late, now() - 1);
+    assert_eq!(
+        reason(&a, Some(&late), &machine(&key)),
+        Some(Reason::Expired)
+    );
+    assert_eq!(
+        reason(&a, Some(&never), &machine(&key)),
+        Some(Reason::Token)
+    );
+}
+
+/// V8: a member's name is taken, unless it is the member coming back.
+#[tokio::test]
+async fn given_a_machine_with_a_members_name_should_be_refused_unless_it_is_that_member() {
+    let a = MeshComputer::create();
+    let key = TestKey::generate();
+    a.store
+        .approve_member(&machine(&key), Vec::new(), now())
+        .unwrap();
+    a.engine.invalidate_mesh_edge();
+    coded(&a, "one", now() + 900);
+    assert_eq!(
+        reason(&a, Some("one"), &machine(&TestKey::generate())),
+        Some(Reason::NameTaken)
+    );
+    coded(&a, "two", now() + 900);
+    assert_eq!(
+        reason(&a, Some("two"), &machine(&key)),
+        None,
+        "it left and comes back with its key"
+    );
+}
+
+/// V8: a machine's code offers `pu-enroll/1` only to a caller naming it,
+/// and still does once it ended, to say so.
+#[test]
+fn given_a_machines_code_should_offer_enrolment_only_to_its_hint() {
+    let enrolment = Enrolment::default();
+    let token = pu_core::mesh::invite::new_token();
+    let hint = pu_core::mesh::invite::redial_hint(&token).unwrap();
+    let other = pu_core::mesh::invite::redial_hint(&pu_core::mesh::invite::new_token()).unwrap();
+    enrolment.set_invite(MemberKind::Computer, &token, now() + 900);
+    assert!(!enrolment.offered(now(), None));
+    assert!(!enrolment.offered(now(), Some(&other)));
+    assert!(enrolment.offered(now(), Some(&hint)));
+    assert_eq!(enrolment.spend(&token, now()), Ok(MemberKind::Computer));
+    assert!(enrolment.offered(now(), Some(&hint)), "to say it was used");
+    assert!(!enrolment.offered(now() + 900 + ENDED_KEPT, Some(&hint)));
+}
+
+/// V8: a machine whose key was revoked asks again with a new key on the
+/// same session, once; the code isn't spent twice.
+#[tokio::test]
+async fn given_a_removed_machine_should_take_a_second_request_with_a_new_key() {
+    let a = MeshComputer::create();
+    let old = machine(&TestKey::generate());
+    a.store.approve_member(&old, Vec::new(), now()).unwrap();
+    a.store
+        .revoke(&old.request.member_id, "removed", None, now())
+        .unwrap();
+    a.engine.invalidate_mesh_edge();
+    coded(&a, "code", now() + 900);
+    let (mut rx, says, _keep) = talk(&a.engine, enroll_line(Some("code"), &old), None);
+    assert_eq!(
+        next(&mut rx).await,
+        ToDevice::JoinRefused {
+            reason: "revoked".into()
+        }
+    );
+    let new = machine(&TestKey::generate());
+    says.send(enroll_line(Some("code"), &new)).unwrap();
+    assert!(
+        matches!(next(&mut rx).await, ToDevice::JoinPending { member_id, .. }
+            if member_id == new.request.member_id)
+    );
 }

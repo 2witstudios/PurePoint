@@ -20,6 +20,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[path = "../../pu-engine/tests/support/mesh_join.rs"]
+mod mesh_join;
+
 const SETTINGS: &str = "meshPort: 0\n";
 
 fn engine_binary() -> PathBuf {
@@ -35,6 +38,8 @@ fn engine_binary() -> PathBuf {
 struct Daemon {
     home: PathBuf,
     socket: PathBuf,
+    name: String,
+    env: Vec<(String, PathBuf)>,
     child: Option<tokio::process::Child>,
     _dir: TempDir,
 }
@@ -56,34 +61,46 @@ impl Daemon {
         std::fs::create_dir_all(home.join(".pu")).unwrap();
         std::fs::write(home.join(".pu/agent-settings.yaml"), settings).unwrap();
         let socket = home.join(".pu").join("daemon.sock");
+        let mut daemon = Self {
+            home,
+            socket,
+            name: name.into(),
+            env: env
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect(),
+            child: None,
+            _dir: dir,
+        };
+        daemon.launch().await;
+        daemon
+    }
+
+    /// Start (or start again) this daemon in its home.
+    async fn launch(&mut self) {
         let child = tokio::process::Command::new(engine_binary())
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
-            .arg(&socket)
-            .env("HOME", &home)
+            .arg(&self.socket)
+            .env("HOME", &self.home)
             .env("PU_MACHINE_KEY", "file")
             .env("PU_MESH_HOSTS", "127.0.0.1")
             .env("PU_MESH_DISCOVERY", "off")
-            .env("PU_COMPUTER_NAME", name)
+            .env("PU_COMPUTER_NAME", &self.name)
             .env_remove("PU_MESH_PEER_VERSIONS")
             .env_remove("PU_MESH_LISTEN")
             .env_remove("PU_MESH_HUB_ADDRESSES")
-            .envs(env.iter().map(|(key, value)| (*key, value.as_os_str())))
+            .envs(self.env.iter().map(|(key, value)| (key, value.as_os_str())))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let daemon = Self {
-            home,
-            socket,
-            child: Some(child),
-            _dir: dir,
-        };
+        self.child = Some(child);
         tokio::time::timeout(Duration::from_secs(20), async {
             while !matches!(
-                try_send(&daemon.socket, &Request::Health).await,
+                try_send(&self.socket, &Request::Health).await,
                 Ok(Response::HealthReport { .. })
             ) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -91,7 +108,6 @@ impl Daemon {
         })
         .await
         .expect("the daemon never answered health");
-        daemon
     }
 
     async fn send(&self, request: Value) -> Value {
@@ -241,14 +257,7 @@ async fn mesh(a: &Daemon, joiners: &[&Daemon]) -> (String, Vec<String>) {
     let a_address = a.listening().await;
     let mut ids = Vec::new();
     for joiner in joiners {
-        let request = joiner.send(json!({"type": "mesh_join"})).await["request"].clone();
-        let signed = a
-            .send(json!({"type": "mesh_sign", "request": request}))
-            .await;
-        ids.push(signed["member_id"].as_str().unwrap().to_string());
-        joiner
-            .send(json!({"type": "mesh_join", "bundle": signed["bundle"]}))
-            .await;
+        ids.push(mesh_join::join(&a.socket, &joiner.socket).await);
         joiner
             .send(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
             .await;
@@ -974,9 +983,9 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// `pu mesh device invite --json` on `daemon`, parsed as a phone would.
+/// `pu mesh invite --phone --json` on `daemon`, parsed as a phone would.
 async fn invite(daemon: &Daemon) -> pu_core::mesh::invite::Invite {
-    let output = daemon.pu(&["mesh", "device", "invite", "--json"]).await;
+    let output = daemon.pu(&["mesh", "invite", "--phone", "--json"]).await;
     assert!(output.status.success(), "{output:?}");
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     pu_core::mesh::invite::Invite::parse(reply["payload"].as_str().unwrap(), now()).unwrap()
@@ -1017,6 +1026,10 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
     let mut b = Daemon::start("bravo").await;
     let (h_id, ids) = mesh(&h, &[&b]).await;
     let b_id = ids[0].clone();
+    // B's own join counted against C48's rate for this source at H, which
+    // this test takes to its boundary: H starts again with none.
+    h.stop().await;
+    h.launch().await;
     let on = h
         .pu(&["mesh", "hub", "on", "--address", &hub_address])
         .await;
@@ -1056,7 +1069,7 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
     // 28); H approves it with View.
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let listed = h.pu(&["mesh", "device", "pending", "--json"]).await;
+        let listed = h.pu(&["mesh", "pending", "--json"]).await;
         let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
         if listed["pending"].as_array().is_some_and(|p| {
             p.iter().any(|d| {
@@ -1071,15 +1084,13 @@ async fn given_an_invite_at_a_non_admin_should_enrol_a_device_through_the_hub() 
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let listed = h.pu(&["mesh", "device", "pending"]).await;
+    let listed = h.pu(&["mesh", "pending"]).await;
     let listed = String::from_utf8_lossy(&listed.stdout);
     assert!(
         listed.contains(&member[2..10]) && listed.contains("invite used at"),
         "{listed}"
     );
-    let approved = h
-        .pu(&["mesh", "device", "approve", &member, "--json"])
-        .await;
+    let approved = h.pu(&["mesh", "approve", &member, "--json"]).await;
     assert!(approved.status.success(), "{approved:?}");
 
     // Ruling 32 (MESH-ISSUE.65): with the invite gone, a redial that
@@ -1509,7 +1520,7 @@ mod phone {
     }
 }
 
-/// Sign `phone`'s join of `kind` on the admin `h`: what it holds then.
+/// `phone` joins as a `kind` at the admin `h`: what it holds then.
 async fn signed(
     h: &Daemon,
     phone: &device::Device,
@@ -1519,29 +1530,80 @@ async fn signed(
     signed_request(h, phone, phone.request_as(kind, name)).await
 }
 
-/// Sign `request` on the admin `h`, for the TLS key `phone`.
+/// `request` enrolled and approved at the admin `h`, for the TLS key
+/// `phone`. It gets no grant of its own: each test gives what it needs.
 async fn signed_request(
     h: &Daemon,
     phone: &device::Device,
     request: pu_core::mesh::join::SignedJoinRequest,
 ) -> (String, phone::Identity) {
-    let signed = h
-        .send(json!({"type": "mesh_sign", "request": request}))
+    use pu_core::mesh::root::MemberKind;
+    let address = h.listening().await;
+    let mut at = invite(h).await;
+    let hint = if request.request.kind == MemberKind::Computer {
+        let code = mesh_join::code(&h.socket).await;
+        at.token = pu_core::mesh::join_code::JoinCode::parse(&code, now())
+            .unwrap()
+            .token;
+        pu_core::mesh::invite::redial_hint(&at.token)
+    } else {
+        None
+    };
+    let mut session =
+        device::enroll_naming(&at, &address, Some(&at.token), hint.as_deref(), &request)
+            .await
+            .unwrap();
+    let held = device::next(&mut session.answers).await;
+    assert_eq!(held["type"], "join_pending", "{held}");
+    let member = held["member_id"].as_str().unwrap().to_string();
+    let approved = h
+        .send(json!({"type": "mesh_approve", "member": member}))
         .await;
-    let bundle = &signed["bundle"];
+    assert_eq!(approved["type"], "mesh_policy_result", "{approved}");
+    let bundle = device::next(&mut session.answers).await;
+    assert_eq!(bundle["type"], "join_approved", "{bundle}");
+    session.received().await;
+    let ungranted = h
+        .send(json!({"type": "mesh_ungrant", "from": member, "to": "*computers"}))
+        .await;
+    assert_ne!(ungranted["type"], "error", "{ungranted}");
     let pem = |key: &str| {
         pu_core::mesh::root::from_pem("CERTIFICATE", bundle[key].as_str().unwrap()).unwrap()
     };
-    let root = pem("root_cert_pem");
-    (
-        signed["member_id"].as_str().unwrap().to_string(),
-        phone::Identity {
-            cert: pem("member_cert_pem"),
-            pkcs8: phone.pkcs8.clone(),
-            mesh_id: pu_core::mesh::root::mesh_id_of_root(&root).unwrap(),
-            root,
-        },
-    )
+    let identity = identity(phone, pem("member_cert_pem"), pem("root_cert_pem"));
+    (member, identity)
+}
+
+fn identity(phone: &device::Device, cert: Vec<u8>, root: Vec<u8>) -> phone::Identity {
+    phone::Identity {
+        cert,
+        pkcs8: phone.pkcs8.clone(),
+        mesh_id: pu_core::mesh::root::mesh_id_of_root(&root).unwrap(),
+        root,
+    }
+}
+
+/// `count` devices approved in the stopped admin `a`'s store: more than
+/// C48 lets one source enrol in a minute.
+fn approved_offline(a: &Daemon, count: usize) -> Vec<(String, phone::Identity)> {
+    assert!(a.child.is_none(), "its daemon is stopped");
+    let pu_dir = a.home.join(".pu");
+    let key = pu_core::identity::open_existing(&pu_dir).unwrap().unwrap();
+    let store = pu_core::mesh::store::MeshStore::new(&pu_dir).with_key(std::sync::Arc::from(key));
+    let root = store.pinned_root().unwrap().unwrap();
+    (0..count)
+        .map(|i| {
+            let phone = device::Device::new();
+            let request = phone.request(&format!("phone{i}"));
+            let (bundle, _) = store.approve_member(&request, Vec::new(), now()).unwrap();
+            let cert =
+                pu_core::mesh::root::from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
+            (
+                request.request.member_id.clone(),
+                identity(&phone, cert, root.clone()),
+            )
+        })
+        .collect()
 }
 
 /// The next `device_sessions` list a SubscribeMesh stream sends (ruling
@@ -1578,8 +1640,8 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     use pu_core::mesh::root::MemberKind;
     let port = free_port();
     let hub_address = format!("127.0.0.1:{port}");
-    // Everything here dials the hub from 127.0.0.1, dial-backs too: more
-    // than C25's per-source rate (20 new sessions a minute).
+    // The joins and every session here dial H from 127.0.0.1: more than
+    // C25's 20 new sessions a minute from one source.
     let mut h = Daemon::start_with(
         "hotel",
         &format!("meshPort: {port}\nmeshLimits:\n  newSessionsPerMinute: 1000\n"),
@@ -1969,7 +2031,6 @@ async fn device_session(
 /// `ipc_server/device_tests.rs`, `mesh/enroll_tests.rs`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_c48s_device_caps_should_hold_at_their_boundaries_and_keep_status_within_c15() {
-    use pu_core::mesh::root::MemberKind;
     // Every test device dials from 127.0.0.1: C25's per-source rate (20 new
     // sessions a minute) would refuse the 21st before any device cap.
     let mut a = Daemon::start_with(
@@ -1978,13 +2039,11 @@ async fn given_c48s_device_caps_should_hold_at_their_boundaries_and_keep_status_
     )
     .await;
     let (a_id, _) = mesh(&a, &[]).await;
+    a.stop().await;
+    let devices = approved_offline(&a, 17);
+    a.launch().await;
     let address = a.listening().await;
     let (_dir, root, _agent, _project) = project_with_agent(&a).await;
-    let mut devices = Vec::new();
-    for i in 0..17 {
-        let key = device::Device::new();
-        devices.push(signed(&a, &key, MemberKind::Device, &format!("phone{i}")).await);
-    }
 
     // One device: 4 sessions, and its 5th is refused.
     let (first, me) = &devices[0];

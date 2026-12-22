@@ -42,7 +42,7 @@ fn mesh() -> (Computer, Computer, String) {
     let member = computer();
     let (bundle, entry) = admin
         .store
-        .sign_join(&member.request("laptop"), now())
+        .approve_member(&member.request("laptop"), Vec::new(), now())
         .unwrap();
     assert_eq!(entry.name, "laptop");
     let joined = member.store.join(&bundle, &member.spki, now()).unwrap();
@@ -73,21 +73,21 @@ fn given_create_and_an_offline_join_should_pin_the_root_and_share_the_policy() {
     other.store.create("other", None, now()).unwrap();
     let (bundle, _) = other
         .store
-        .sign_join(&member.request("laptop"), now())
+        .approve_member(&member.request("laptop"), Vec::new(), now())
         .unwrap();
     assert!(member.store.join(&bundle, &member.spki, now()).is_err());
     // A bundle for another key is refused.
     let stranger = computer();
     let (bundle, _) = admin
         .store
-        .sign_join(&member.request("laptop"), now())
+        .approve_member(&member.request("laptop"), Vec::new(), now())
         .unwrap();
     assert!(stranger.store.join(&bundle, &stranger.spki, now()).is_err());
     // A member without the root cannot sign.
     assert!(
         member
             .store
-            .sign_join(&stranger.request("x"), now())
+            .approve_member(&stranger.request("x"), Vec::new(), now())
             .is_err()
     );
 }
@@ -267,7 +267,7 @@ fn given_a_revocation_should_report_it_once_and_deny_the_member() {
     assert!(
         admin
             .store
-            .sign_join(&member.request("laptop"), now())
+            .approve_member(&member.request("laptop"), Vec::new(), now())
             .is_err()
     );
 }
@@ -342,7 +342,10 @@ fn given_a_concurrent_revoke_and_sign_should_keep_both() {
             });
             scope.spawn(|| {
                 barrier.wait();
-                admin.store.sign_join(&request, now()).unwrap();
+                admin
+                    .store
+                    .approve_member(&request, Vec::new(), now())
+                    .unwrap();
             });
         });
         let policy = admin.store.policy().unwrap().unwrap();
@@ -452,13 +455,13 @@ fn given_names_should_be_unique_and_refuse_an_ambiguous_revoke() {
     let rogue = computer();
     let error = admin
         .store
-        .sign_join(&rogue.request("laptop"), now())
+        .approve_member(&rogue.request("laptop"), Vec::new(), now())
         .unwrap_err();
     assert!(error.to_string().contains("taken"), "{error}");
     // The same member signing again keeps its name.
     admin
         .store
-        .sign_join(&member.request("laptop"), now())
+        .approve_member(&member.request("laptop"), Vec::new(), now())
         .unwrap();
 
     // A roster that already has two members with one name (signed before
@@ -504,7 +507,7 @@ fn given_a_create_or_join_that_stopped_part_way_should_run_again() {
     let member = computer();
     let (bundle, _) = admin
         .store
-        .sign_join(&member.request("laptop"), now())
+        .approve_member(&member.request("laptop"), Vec::new(), now())
         .unwrap();
     create_private_dir(&member.store.dir).unwrap();
     write_private_file(&member.store.dir.join("member.pem"), b"half").unwrap();
@@ -694,7 +697,7 @@ mod windows_dacl {
 
         let (bundle, _) = admin
             .store
-            .sign_join(&member.request("member"), now())
+            .approve_member(&member.request("member"), Vec::new(), now())
             .unwrap();
         member.store.join(&bundle, &member.spki, now()).unwrap();
         assert_private(member.store.dir(), "after join");
@@ -716,7 +719,7 @@ mod windows_dacl {
         assert_ne!(flags & 0x4, 0, "not machine-scoped: flags {flags:#x}");
         admin
             .store
-            .sign_join(&member.request("member"), now())
+            .approve_member(&member.request("member"), Vec::new(), now())
             .unwrap();
     }
 
@@ -800,7 +803,7 @@ fn given_a_loose_mesh_directory_should_be_private_after_start_create_and_join() 
 
     let (bundle, _) = admin
         .store
-        .sign_join(&member.request("member"), now())
+        .approve_member(&member.request("member"), Vec::new(), now())
         .unwrap();
     member.store.join(&bundle, &member.spki, now()).unwrap();
     assert_eq!(mode(member.store.dir()), 0o700, "after join");
@@ -1074,7 +1077,7 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
     // the proof is checked again, not the ±10 minutes.
     let (bundle, entry) = admin
         .store
-        .approve_device(&request, vec![grant(&id)], now() + 6 * 3600)
+        .approve_member(&request, vec![grant(&id)], now() + 6 * 3600)
         .unwrap();
     assert_eq!(entry.kind, MemberKind::Device);
     let policy = admin.store.policy().unwrap().unwrap();
@@ -1086,16 +1089,21 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
         before + 1
     );
 
+    let machine = computer().request("mini");
+    // Longer than a join may wait, or from a clock well ahead: refused.
+    for wrong in [now() + PENDING_TTL + 11 * 60, now() - 11 * 60] {
+        assert!(admin.store.approve_member(&machine, vec![], wrong).is_err());
+    }
+    admin.store.approve_member(&machine, vec![], now()).unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
     assert!(
-        admin
-            .store
-            .approve_device(&computer().request("mini"), vec![], now())
-            .is_err()
+        policy.member(&machine.request.member_id).is_some(),
+        "a machine too (V8)"
     );
     assert!(
         admin
             .store
-            .approve_device(
+            .approve_member(
                 &computer().device_request("tablet"),
                 vec![grant("m-other")],
                 now()
@@ -1105,7 +1113,7 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
     assert!(
         member
             .store
-            .approve_device(&computer().device_request("pad"), vec![], now())
+            .approve_member(&computer().device_request("pad"), vec![], now())
             .is_err()
     );
 }
@@ -1127,7 +1135,7 @@ fn given_a_b2_device_approval_should_carry_its_secure_enclave_key() {
         )
         .unwrap();
 
-    let (bundle, entry) = admin.store.approve_device(&request, vec![], now()).unwrap();
+    let (bundle, entry) = admin.store.approve_member(&request, vec![], now()).unwrap();
 
     let se_id = crate::mesh::root::member_id_from_spki(MemberKind::Device, &se.spki);
     assert_eq!(entry.id, se_id);
@@ -1156,13 +1164,14 @@ fn given_an_undelivered_approval_should_withdraw_it() {
         projects: None,
         expires_at: None,
     };
+    let before = admin.store.policy().unwrap().unwrap();
     let (_, first) = admin
         .store
-        .approve_device(&request, vec![grant.clone()], now())
+        .approve_member(&request, vec![grant.clone()], now())
         .unwrap();
     let (_, second) = admin
         .store
-        .approve_device(&request, vec![grant.clone()], now())
+        .approve_member(&request, vec![grant.clone()], now())
         .unwrap();
     let policy = admin.store.policy().unwrap().unwrap();
     assert_eq!(policy.grants.iter().filter(|g| **g == grant).count(), 1);
@@ -1170,7 +1179,7 @@ fn given_an_undelivered_approval_should_withdraw_it() {
     assert!(
         admin
             .store
-            .withdraw_device(&id, &first.cert_serial, now())
+            .withdraw_member(&id, &first.cert_serial, &before, now())
             .unwrap()
             .is_none(),
         "the roster holds the newer certificate"
@@ -1178,7 +1187,7 @@ fn given_an_undelivered_approval_should_withdraw_it() {
     assert!(
         admin
             .store
-            .withdraw_device(&id, &second.cert_serial, now())
+            .withdraw_member(&id, &second.cert_serial, &before, now())
             .unwrap()
             .is_some()
     );
@@ -1189,10 +1198,63 @@ fn given_an_undelivered_approval_should_withdraw_it() {
     assert!(
         admin
             .store
-            .approve_device(&request, vec![grant], now())
+            .approve_member(&request, vec![grant.clone()], now())
             .is_ok(),
         "it may be approved again"
     );
+
+    // V8: a member that came back keeps what it had when its new
+    // certificate never reached it.
+    let had = admin.store.policy().unwrap().unwrap();
+    let extra = Grant {
+        ops: vec!["read".into()],
+        ..grant.clone()
+    };
+    let (_, third) = admin
+        .store
+        .approve_member(&request, vec![extra.clone()], now())
+        .unwrap();
+    admin
+        .store
+        .withdraw_member(&id, &third.cert_serial, &had, now())
+        .unwrap()
+        .unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    assert_eq!(policy.member(&id), had.member(&id));
+    assert!(policy.grants.contains(&grant));
+    assert!(!policy.grants.contains(&extra));
+
+    // So is a preset grant v0.17 signed, which the approval made today's.
+    let todays = crate::mesh::policy::presets::ops("view").unwrap();
+    let mut v017: Vec<String> = todays
+        .iter()
+        .filter(|op| !op.ends_with("machine_stats"))
+        .cloned()
+        .collect();
+    v017.push("point_guard".into());
+    let old = Grant {
+        ops: v017,
+        ..grant.clone()
+    };
+    admin.store.grant(old.clone(), now()).unwrap();
+    let had = admin.store.policy().unwrap().unwrap();
+    assert!(had.grants.contains(&old));
+    let (_, fourth) = admin
+        .store
+        .approve_member(&request, vec![extra.clone()], now())
+        .unwrap();
+    admin
+        .store
+        .withdraw_member(&id, &fourth.cert_serial, &had, now())
+        .unwrap()
+        .unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    let view = Grant {
+        ops: todays,
+        ..grant
+    };
+    assert!(policy.grants.contains(&view), "{:?}", policy.grants);
+    assert!(!policy.grants.contains(&extra));
 }
 
 /// Code review 6: the root key's seal opens again in the same process
@@ -1212,7 +1274,10 @@ fn given_a_sealed_root_key_should_unseal_to_the_same_bytes() {
 /// applies the policy that adds it.
 fn join_third(admin: &Computer, others: &[&Computer], name: &str) -> Computer {
     let third = computer();
-    let (bundle, _) = admin.store.sign_join(&third.request(name), now()).unwrap();
+    let (bundle, _) = admin
+        .store
+        .approve_member(&third.request(name), Vec::new(), now())
+        .unwrap();
     third.store.join(&bundle, &third.spki, now()).unwrap();
     let envelope = admin.store.envelope().unwrap().unwrap();
     for other in others {
@@ -1455,7 +1520,9 @@ fn given_a_rename_on_an_admin_should_re_sign_with_only_that_name_changed() {
 fn given_a_name_taken_in_another_case_a_join_should_refuse() {
     let (admin, _member, _) = mesh();
     let other = computer();
-    let refused = admin.store.sign_join(&other.request("LAPTOP"), now());
+    let refused = admin
+        .store
+        .approve_member(&other.request("LAPTOP"), Vec::new(), now());
     assert!(refused.is_err(), "{refused:?}");
 }
 

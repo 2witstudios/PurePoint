@@ -46,6 +46,7 @@ function renderBanners(admin: boolean, refused: { code: string; message: string 
       live: true,
       grants: new Map(),
       pending: null,
+      joining: null,
       sessions: null,
       projectSettings: EMPTY_PROJECT_SETTINGS,
     })),

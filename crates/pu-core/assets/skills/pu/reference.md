@@ -32,6 +32,17 @@ pu spawn "fix bug" --name fix --at studio         # this project's checkout ther
 
 A machine is named by its mesh name or member ID; `local` is this one. Requests go through this machine's daemon, and grants decide what is allowed there. With `--machine` (conflicts with `--socket`), project commands need `--project <root on that machine>`; cwd and PU_PROJECT_ROOT are ignored. `init`, `gate` and `mesh` reject `--machine`.
 
+Add a machine to the mesh (its machines then reach each other without SSH):
+
+```bash
+pu mesh invite                                    # on a machine in the mesh: prints `pu mesh join <code>`, good once, for 15 minutes
+pu mesh join <code>                               # on the new machine: shows a short code, waits for an admin
+pu mesh pending                                   # on an admin: what is waiting
+pu mesh approve m-abc123                          # or refuse; compare the short code first
+```
+
+Joining and approving change who can use the person's machines: do either only when they ask for it, and let them compare the short code.
+
 ## Status Model
 
 Agents have two observable states:

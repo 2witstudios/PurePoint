@@ -873,15 +873,16 @@ pub enum Request {
     },
     /// This computer's mesh membership and policy.
     MeshStatus,
-    /// On an admin: check a join request and sign its certificate.
-    MeshSign {
-        request: crate::mesh::join::SignedJoinRequest,
-    },
-    /// Without `bundle`, this computer's signed join request; with one, join
-    /// by pinning its root (the one local approval).
+    /// Join a mesh with the code `pu mesh invite` printed on one of its
+    /// machines (V8). Running it is the one local approval: the mesh's
+    /// machines may then use this one. Answered by `MeshJoinResult` once the
+    /// other machine holds the join for an admin, or by an `Error` whose
+    /// `JOIN_…` code says why not; the daemon does the waiting, over
+    /// restarts, and tells `SubscribeMesh` (`joining`). A machine that was
+    /// removed from its mesh leaves it and gets a new key first.
+    /// `MeshLeave` cancels a join that waits.
     MeshJoin {
-        #[serde(default)]
-        bundle: Option<crate::mesh::join::JoinBundle>,
+        code: String,
     },
     /// Forget this computer's certificate, pin and policy (the machine key
     /// stays). A root holder must pass `forget_root`.
@@ -986,18 +987,23 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         via: Option<String>,
     },
-    /// Show a device invite (C46): a new single-use token for 5 minutes,
-    /// replacing any live one; `pu-enroll/1` is offered while it lives
-    /// (Rev 2.8 ruling 4). Answered by `MeshDeviceInviteResult`.
-    MeshDeviceInvite,
-    /// The device joins waiting for an admin: held here, and on an admin
-    /// those other computers announced (C46). `MeshDevicePendingResult`.
-    MeshDevicePending,
-    /// On an admin: approve a pending device with a preset (`view`,
-    /// `control`, `manage`; `view` by default) or named `ops`, granted on
-    /// `to` (`*computers` by default). The first approval wins (Rev 2.8.5
-    /// ruling 23). Answered by `MeshPolicyResult`.
-    MeshDeviceApprove {
+    /// Invite a member (C46, V8), from any machine in the mesh: a new
+    /// single-use token, replacing a live one of the same kind.
+    /// `computer`: the code for `MeshJoin`, for 15 minutes. `device`: the QR
+    /// a phone or tablet scans, for 5. Answered by `MeshInviteResult`.
+    MeshInvite {
+        r#for: crate::mesh::root::MemberKind,
+    },
+    /// The joins waiting for an admin: held here, and on an admin those
+    /// other machines announced (C46). `MeshPendingResult`.
+    MeshPending,
+    /// On an admin: approve a pending member with a preset (`view`,
+    /// `control`, `manage`) or named `ops`, granted on `to` (`*computers` by
+    /// default); without either, a device gets `manage`. All three are for
+    /// devices: a machine is a full member (V5.1), so it is refused with any
+    /// of them. The first approval wins (Rev 2.8.5 ruling 23). Answered by
+    /// `MeshPolicyResult`.
+    MeshApprove {
         member: String,
         #[serde(default)]
         preset: Option<String>,
@@ -1006,11 +1012,11 @@ pub enum Request {
         #[serde(default)]
         to: Option<String>,
     },
-    /// On an admin: refuse a pending device. `MeshDevicePendingResult`.
-    MeshDeviceRefuse {
+    /// On an admin: refuse a pending member. `MeshPendingResult`.
+    MeshRefuse {
         member: String,
     },
-    /// From a roster computer to an admin: a device join it holds (C46,
+    /// From a roster computer to an admin: a join it holds (C46,
     /// ruling 23; a default operation, at most 16 per announcer). The
     /// holder is the caller. Answered by `Ok`.
     MeshJoinAnnounce {
@@ -1019,7 +1025,7 @@ pub enum Request {
         at: i64,
         expires_at: i64,
     },
-    /// From an admin to the computer holding a device join: the signed
+    /// From an admin to the computer holding a join: the signed
     /// request, and a 60 s lease on approving it (`mesh_join`; ruling 23).
     /// Answered by `MeshJoinClaimResult`, or `OP_CONFLICT` while another
     /// admin holds the lease.
@@ -1336,27 +1342,29 @@ pub struct MeshPolicyConflict {
 /// A `SubscribeMesh` frame (C44, Rev 2.8.1 ruling 8): the first is a
 /// snapshot of every roster computer but this one; each event replaces
 /// its member's whole entry (no partial merges). The snapshot also carries
-/// the device joins `MeshDevicePending` would list, and `pending` replaces
+/// the device joins `MeshPending` would list, and `pending` replaces
 /// that whole list on every change to it (Rev 2.8.6 ruling 31). It also
 /// carries the device sessions open on this computer, and
 /// `device_sessions` replaces that whole list on every open or close
 /// (C45, ruling 33). It carries the hub-side project settings too, and
 /// `project_settings` replaces the whole document on every change
-/// (MESH-PROJ.6).
+/// (MESH-PROJ.6). `joining` is this machine's own join (V8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MeshFrame {
     Snapshot {
         members: Vec<MeshMemberState>,
-        pending: Vec<PendingDevice>,
+        pending: Vec<PendingMember>,
         device_sessions: Vec<MeshDeviceSession>,
         /// The hub-side project settings this computer serves (MESH-PROJ.6).
         project_settings: ProjectSettings,
+        /// This machine's own join, waiting or ended (V8).
+        joining: Option<Box<MeshJoining>>,
     },
     Event(Box<MeshMemberState>),
     Pending {
-        pending: Vec<PendingDevice>,
+        pending: Vec<PendingMember>,
     },
     /// The whole project settings document, on every change (MESH-PROJ.6).
     ProjectSettings {
@@ -1364,6 +1372,10 @@ pub enum MeshFrame {
     },
     DeviceSessions {
         sessions: Vec<MeshDeviceSession>,
+    },
+    /// This machine's own join changed (V8): waiting, ended, or none.
+    Joining {
+        joining: Option<Box<MeshJoining>>,
     },
 }
 
@@ -1467,7 +1479,8 @@ pub struct MeshDeviceSession {
 pub struct MeshMemberState {
     pub member_id: String,
     /// A C31 state: `ok`, `unreachable`, `timeout`, `not_granted`,
-    /// `revoked`, `identity`, `version`, `expired` or `error`.
+    /// `revoked`, `identity`, `version`, `expired`, `not_listed` (it doesn't
+    /// know this computer yet) or `error`.
     #[serde(default)]
     pub state: Option<String>,
     /// `direct` or `hub`.
@@ -1530,12 +1543,24 @@ pub struct MeshMemberError {
     pub message: String,
 }
 
-/// A device join waiting for an admin (C46).
+/// What a waiting machine already is in the mesh (V8): it left without being
+/// removed, and an approval gives it that back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PendingReturn {
+    Member,
+    Admin,
+}
+
+/// A join waiting for an admin (C46, V8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct PendingDevice {
+pub struct PendingMember {
     pub member_id: String,
-    /// What the device shows while it waits, to compare before approving
+    /// A machine, or a phone or tablet.
+    pub kind: crate::mesh::root::MemberKind,
+    /// What the member shows while it waits, to compare before approving
     /// (Rev 2.8.6 ruling 28): `pu_core::mesh::join::fingerprint`.
     pub fingerprint: String,
     pub name: String,
@@ -1544,6 +1569,46 @@ pub struct PendingDevice {
     pub expires_at: i64,
     /// The computer holding the request.
     pub via: String,
+    /// Set when the mesh lists it already: a machine that left comes back as
+    /// what it was, an admin included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub returning: Option<PendingReturn>,
+}
+
+/// Where this machine's own join stands (V8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum JoiningState {
+    /// Held, waiting for an admin.
+    Waiting,
+    /// It ended without a membership; `reason` and `message` say why.
+    Refused,
+    /// No admin decided within a day.
+    Expired,
+}
+
+/// This machine's own join, until it is in the mesh (V8). An ended one stays
+/// until the next `MeshJoin`, `MeshCreate` or `MeshLeave`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshJoining {
+    pub member_id: String,
+    /// What the admin compares before approving.
+    pub fingerprint: String,
+    /// The machine that made the code.
+    pub via: String,
+    pub state: JoiningState,
+    /// The refusal's code, as `MeshJoin`'s `Error` has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reason: Option<String>,
+    /// The refusal in words, to show as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub message: Option<String>,
+    pub expires_at: i64,
 }
 
 /// One member as the hub reports it (C36). Addresses are hints, never
@@ -2064,26 +2129,35 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         devices: Option<MeshDeviceAccess>,
+        /// This machine's own join, waiting or ended (`MeshStatus` only, V8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        joining: Option<Box<MeshJoining>>,
         /// Another admin's policy conflicts with the one in force here
         /// (`MeshStatus` only, V9); left out when none does.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         policy_conflict: Option<MeshPolicyConflict>,
     },
-    /// A device invite (C46): `payload` is the QR's compact JSON.
-    MeshDeviceInviteResult {
+    /// An invite (C46, V8): the code for `MeshJoin`, or the phone's QR as
+    /// compact JSON.
+    MeshInviteResult {
         payload: String,
         expires_at: i64,
     },
-    /// Device joins waiting for an admin (C46).
-    MeshDevicePendingResult {
-        pending: Vec<PendingDevice>,
+    /// Joins waiting for an admin (C46).
+    MeshPendingResult {
+        pending: Vec<PendingMember>,
+    },
+    /// This machine's join is held and waits for an admin (`MeshJoin`).
+    MeshJoinResult {
+        joining: MeshJoining,
     },
     /// The hub-side project settings (MESH-PROJ.6).
     ProjectSettingsResult {
         settings: ProjectSettings,
     },
-    /// A held device join, for the admin who claimed it (C46).
+    /// A held join, for the admin who claimed it (C46).
     MeshJoinClaimResult {
         request: crate::mesh::join::SignedJoinRequest,
     },
@@ -2137,16 +2211,6 @@ pub enum Response {
     /// The addresses kept for members (C23).
     MeshPeersResult {
         peers: Vec<crate::mesh::store::PeerHint>,
-    },
-    /// This computer's join request, signed by its machine key.
-    MeshJoinRequestResult {
-        request: crate::mesh::join::SignedJoinRequest,
-    },
-    /// What an admin signed for a joiner.
-    MeshSigned {
-        bundle: crate::mesh::join::JoinBundle,
-        member_id: String,
-        name: String,
     },
     /// The policy now in force here, and the members it newly revoked.
     MeshPolicyResult {

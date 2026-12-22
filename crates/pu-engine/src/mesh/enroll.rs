@@ -1,10 +1,16 @@
-//! Device sign-in on an admin's approval (C46, MESH-PHONE; Rev 2.8 ruling
-//! 4, Rev 2.8.5 rulings 20–23).
+//! Joining on an admin's approval (C46, MESH-PHONE; Rev 2.8 ruling 4, Rev
+//! 2.8.5 rulings 20–23; V8): a phone or tablet that scanned an invite, or a
+//! machine given a code ([`super::join`] is its side). "Device" below is
+//! either, unless it says otherwise.
 //!
-//! - **Invite.** `MeshDeviceInvite` makes one live token for 5 minutes; a
-//!   new one replaces it. Only its SHA-256 is kept. While it lives the edge
-//!   offers `pu-enroll/1`; otherwise that ALPN meets
-//!   `no_application_protocol`.
+//! - **Invite.** `MeshInvite` makes one live token of its kind, for 5
+//!   minutes (a phone's QR) or 15 (a machine's code); a new one replaces it,
+//!   and each admits only its own kind. Only its SHA-256 is kept. While a
+//!   phone's lives the edge offers `pu-enroll/1`; a machine's is offered
+//!   only to a ClientHello naming it by its hint (ruling 32). Otherwise
+//!   that ALPN meets `no_application_protocol`. A machine's code is
+//!   remembered for [`ENDED_KEPT`] after it ended, so whoever holds it hears
+//!   whether it was used, replaced or expired.
 //! - **Session** (`pu-enroll/1`, TLS 1.3 server-authenticated only). The
 //!   server presents its member certificate *and the root*, so the device
 //!   can check the root against the invite's `root_sha256` and the member
@@ -17,8 +23,10 @@
 //!   entry in canonical form (RFC 8785).
 //! - **Checks**, in order, each audited: C48's caps (before TLS), the token
 //!   (constant time, spent on its first use even if a later check fails),
-//!   the proof of possession, the time, the name, a device, not revoked,
-//!   not in the roster, and a free pending slot.
+//!   the proof of possession, the time, the name, the invite's kind, not
+//!   revoked, not in the roster (a machine may be: one that left keeps its
+//!   key and comes back), and a free pending slot. A machine refused as
+//!   revoked may send one more request on the same session, with its new key.
 //! - **Approval** (ruling 23). A computer that isn't an admin announces the
 //!   join to every admin (`MeshJoinAnnounce`, and `join_pending` over the
 //!   hub link). An admin claims it from the holder (`MeshJoinClaim`, a 60 s
@@ -34,7 +42,7 @@ use std::time::{Duration, Instant};
 use pu_core::mesh::join::{JoinBundle, SignedJoinRequest};
 use pu_core::mesh::root::MemberKind;
 use pu_core::mesh::store::{PENDING_TTL, PendingJoin, PendingOutcome, PendingRefusal};
-use pu_core::protocol::{PendingDevice, Request, Response};
+use pu_core::protocol::{PendingMember, Request, Response};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -62,7 +70,12 @@ pub const ANNOUNCED_PER_HOLDER: usize = 16;
 /// (Rev 2.8.6 ruling 30).
 pub const RECEIPT_DEADLINE: Duration = Duration::from_secs(10);
 /// The longest line a device may send.
-const MAX_LINE: u64 = 64 * 1024;
+pub(super) const MAX_LINE: u64 = 64 * 1024;
+/// How long an ended machine code is remembered, to say what became of it.
+pub const ENDED_KEPT: i64 = 60 * 60;
+/// How long a machine refused as revoked has to make its new key and ask
+/// again (a hardware key can take a while).
+pub const NEW_KEY_DEADLINE: Duration = Duration::from_secs(30);
 /// How long a call to another computer may take.
 pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -74,13 +87,22 @@ pub enum Reason {
     /// No live invite, a wrong or spent token, or a redial with no pending
     /// entry for exactly this request.
     Token,
+    /// The code was used already (a machine's only, as the next two).
+    Used,
+    /// A newer code replaced it.
+    Replaced,
+    /// It ran out.
+    Expired,
     /// The proof of possession failed (a signature or the ID).
     Proof,
     /// Issued more than 10 minutes from this computer's clock.
     Time,
     /// Not a roster name (C28 rulings 10 and 12).
     Name,
-    /// Not a device.
+    /// Another member has the name (a machine's only: a device hears it
+    /// from the admin).
+    NameTaken,
+    /// Not the kind the invite is for.
     Kind,
     /// The member is revoked.
     Revoked,
@@ -97,9 +119,13 @@ impl Reason {
         match self {
             Self::Malformed => "malformed",
             Self::Token => "token",
+            Self::Used => "used",
+            Self::Replaced => "replaced",
+            Self::Expired => "expired",
             Self::Proof => "proof",
             Self::Time => "time",
             Self::Name => "name",
+            Self::NameTaken => "name_taken",
             Self::Kind => "kind",
             Self::Revoked => "revoked",
             Self::Member => "member",
@@ -148,10 +174,51 @@ pub enum ToDevice {
     JoinExpired,
 }
 
-/// The live invite: the token's hash and when it ends.
+/// A live invite: the token's hash and when it ends.
 struct LiveInvite {
     token_sha256: [u8; 32],
     expires_at: i64,
+    /// What a machine names its code by in the ClientHello (V8).
+    hint: Option<String>,
+}
+
+/// The live invites, one of each kind, and the machine codes that ended.
+#[derive(Default)]
+struct Invites {
+    device: Option<LiveInvite>,
+    /// Kept past its expiry, until replaced: it then says `expired`.
+    machine: Option<LiveInvite>,
+    /// Hint, why it ended, and until when that is remembered.
+    ended: Vec<(String, Reason, i64)>,
+}
+
+impl Invites {
+    /// The machine code ended for `reason`: remember it by its hint.
+    fn end_machine(&mut self, reason: Reason, now: i64) {
+        self.ended.retain(|(_, _, until)| *until > now);
+        if let Some(LiveInvite {
+            hint: Some(hint),
+            expires_at,
+            ..
+        }) = self.machine.take()
+        {
+            // One that had run out by itself stays expired.
+            let reason = if now >= expires_at {
+                Reason::Expired
+            } else {
+                reason
+            };
+            self.ended.push((hint, reason, now + ENDED_KEPT));
+        }
+    }
+
+    /// Why the machine code `hint` names no longer admits anyone.
+    fn ended(&self, hint: &str, now: i64) -> Option<Reason> {
+        self.ended
+            .iter()
+            .find(|(ended, _, until)| *until > now && same_hint(ended, hint))
+            .map(|(_, reason, _)| *reason)
+    }
 }
 
 /// A join another computer announced to this admin.
@@ -161,11 +228,14 @@ struct Announced {
     at: i64,
     expires_at: i64,
     via: String,
+    /// The certificate the roster had for this member when the join was
+    /// first announced (a machine coming back): another one means decided.
+    serial: Option<String>,
 }
 
 /// The engine's enrolment state.
 pub struct Enrolment {
-    invite: Mutex<Option<LiveInvite>>,
+    invites: Mutex<Invites>,
     in_flight: Arc<tokio::sync::Semaphore>,
     per_source: super::edge::RateLimit,
     /// Bumped whenever a held join is decided, so its long poll answers.
@@ -188,7 +258,7 @@ pub struct Enrolment {
 impl Default for Enrolment {
     fn default() -> Self {
         Self {
-            invite: Mutex::new(None),
+            invites: Mutex::default(),
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
             per_source: super::edge::RateLimit::new(PER_SOURCE_PER_MINUTE),
             decided: tokio::sync::watch::channel(0).0,
@@ -202,7 +272,7 @@ impl Default for Enrolment {
     }
 }
 
-fn sha256(bytes: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes).into()
 }
@@ -228,31 +298,57 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Enrolment {
-    /// Keep `token` as the one live invite until `expires_at`.
-    pub fn set_invite(&self, token: &str, expires_at: i64) {
-        *lock(&self.invite) = Some(LiveInvite {
+    /// Keep `token` as the one live invite for a `kind` until `expires_at`.
+    pub fn set_invite(&self, kind: MemberKind, token: &str, expires_at: i64) {
+        let live = LiveInvite {
             token_sha256: sha256(token.as_bytes()),
             expires_at,
-        });
+            hint: pu_core::mesh::invite::redial_hint(token),
+        };
+        let mut invites = lock(&self.invites);
+        match kind {
+            MemberKind::Device => invites.device = Some(live),
+            MemberKind::Computer => {
+                invites.end_machine(Reason::Replaced, super::unix_now());
+                invites.machine = Some(live);
+            }
+        }
     }
 
-    /// Whether an invite is live at `now`.
+    /// Whether a phone's or tablet's invite is live at `now`.
     pub fn invite_live(&self, now: i64) -> bool {
-        lock(&self.invite)
+        lock(&self.invites)
+            .device
             .as_ref()
             .is_some_and(|invite| now < invite.expires_at)
     }
 
+    /// Whether `hint` names a machine code of this computer's, live or
+    /// ended less than [`ENDED_KEPT`] ago (V8).
+    fn code_known(&self, hint: &str, now: i64) -> bool {
+        let invites = lock(&self.invites);
+        invites.ended(hint, now).is_some()
+            || invites.machine.as_ref().is_some_and(|live| {
+                now < live.expires_at + ENDED_KEPT
+                    && live
+                        .hint
+                        .as_deref()
+                        .is_some_and(|live| same_hint(live, hint))
+            })
+    }
+
     /// Whether `pu-enroll/1` is offered at `now` to a ClientHello naming
-    /// `hint` (ruling 32): while an invite lives, or to a token-less redial
-    /// whose hint is a join's held here (ruling 22). Nobody else learns
-    /// the computer's certificates or that a join is waiting.
+    /// `hint` (ruling 32): while a device's invite lives, to a token-less
+    /// redial whose hint is a join's held here (ruling 22), or to a machine
+    /// naming a code made here (V8). Nobody else learns the computer's
+    /// certificates or that a join is waiting.
     pub fn offered(&self, now: i64, hint: Option<&str>) -> bool {
         self.invite_live(now)
             || hint.is_some_and(|hint| {
-                lock(&self.held).values().any(|(until, held)| {
-                    *until > now && held.as_deref().is_some_and(|held| same_hint(held, hint))
-                })
+                self.code_known(hint, now)
+                    || lock(&self.held).values().any(|(until, held)| {
+                        *until > now && held.as_deref().is_some_and(|held| same_hint(held, hint))
+                    })
             })
     }
 
@@ -306,17 +402,32 @@ impl Enrolment {
         }
     }
 
-    /// Spend `token`: `true` once, for the live invite's own token, which
-    /// is then gone whatever the request's later checks say (ruling 4).
-    pub fn spend(&self, token: &str, now: i64) -> bool {
-        let mut invite = lock(&self.invite);
-        let matches = invite.as_ref().is_some_and(|live| {
-            now < live.expires_at && same(&live.token_sha256, &sha256(token.as_bytes()))
-        });
-        if matches {
-            *invite = None;
+    /// Spend `token`: the kind its invite is for, once, for a live invite's
+    /// own token, which is then gone whatever the request's later checks say
+    /// (ruling 4). Otherwise why not: for a machine's code, what became of
+    /// it.
+    pub fn spend(&self, token: &str, now: i64) -> Result<MemberKind, Reason> {
+        let mut invites = lock(&self.invites);
+        let hash = sha256(token.as_bytes());
+        let ours = |live: &Option<LiveInvite>| {
+            live.as_ref()
+                .filter(|live| same(&live.token_sha256, &hash))
+                .map(|live| now < live.expires_at)
+        };
+        if ours(&invites.device) == Some(true) {
+            invites.device = None;
+            return Ok(MemberKind::Device);
         }
-        matches
+        match ours(&invites.machine) {
+            Some(true) => {
+                invites.end_machine(Reason::Used, now);
+                Ok(MemberKind::Computer)
+            }
+            Some(false) => Err(Reason::Expired),
+            None => Err(pu_core::mesh::invite::redial_hint(token)
+                .and_then(|hint| invites.ended(&hint, now))
+                .unwrap_or(Reason::Token)),
+        }
     }
 
     /// C48 before TLS: a slot among the sessions in flight, and the
@@ -340,6 +451,7 @@ impl Enrolment {
     /// [`PENDING_TTL`]. `false` past [`ANNOUNCED_PER_HOLDER`] for `via` or
     /// `total` in all, or when another computer's live announcement of the
     /// same join is kept: a holder is never replaced (#578 review 2).
+    #[allow(clippy::too_many_arguments)]
     pub fn announce(
         &self,
         member_id: &str,
@@ -347,6 +459,7 @@ impl Enrolment {
         at: i64,
         expires_at: i64,
         via: &str,
+        serial: Option<&str>,
         total: usize,
     ) -> bool {
         let mut announced = lock(&self.announced);
@@ -358,10 +471,12 @@ impl Enrolment {
             return false;
         }
         announced.retain(|_, entry| entry.expires_at > now);
+        let mut serial = serial.map(str::to_string);
         if let Some(kept) = announced.get(member_id) {
             if kept.via != via {
                 return false;
             }
+            serial = kept.serial.clone();
         } else {
             let held = announced.values().filter(|entry| entry.via == via).count();
             if held >= ANNOUNCED_PER_HOLDER || announced.len() >= total {
@@ -375,6 +490,7 @@ impl Enrolment {
                 at,
                 expires_at,
                 via: via.to_string(),
+                serial,
             },
         );
         true
@@ -388,23 +504,30 @@ impl Enrolment {
             .map(|entry| entry.via.clone())
     }
 
+    /// The roster certificate `member_id` had when its join was announced.
+    pub fn announced_serial(&self, member_id: &str) -> Option<String> {
+        lock(&self.announced).get(member_id)?.serial.clone()
+    }
+
     /// Forget an announced join (decided).
     pub fn forget(&self, member_id: &str) {
         lock(&self.announced).remove(member_id);
     }
 
     /// The announced joins, as listed.
-    pub fn announced(&self, now: i64) -> Vec<PendingDevice> {
+    pub fn announced(&self, now: i64) -> Vec<PendingMember> {
         lock(&self.announced)
             .iter()
             .filter(|(_, entry)| entry.expires_at > now)
-            .map(|(member_id, entry)| PendingDevice {
+            .map(|(member_id, entry)| PendingMember {
                 member_id: member_id.clone(),
+                kind: kind_of(member_id),
                 fingerprint: pu_core::mesh::join::fingerprint(member_id),
                 name: entry.name.clone(),
                 at: entry.at,
                 expires_at: entry.expires_at,
                 via: entry.via.clone(),
+                returning: None,
             })
             .collect()
     }
@@ -472,15 +595,27 @@ pub(crate) fn may_sign(claimed_at: Instant) -> bool {
     claimed_at.elapsed() + 2 * CALL_DEADLINE < CLAIM_LEASE
 }
 
+/// The kind a member ID says it is: `m-` or `d-`, part of what the ID is
+/// derived from, so the signed request can't disagree.
+fn kind_of(member_id: &str) -> MemberKind {
+    if member_id.starts_with("m-") {
+        MemberKind::Computer
+    } else {
+        MemberKind::Device
+    }
+}
+
 /// The open joins held here, as listed.
-pub fn listed(entry: &PendingJoin) -> PendingDevice {
-    PendingDevice {
+pub fn listed(entry: &PendingJoin) -> PendingMember {
+    PendingMember {
         member_id: entry.member_id.clone(),
+        kind: entry.kind,
         fingerprint: pu_core::mesh::join::fingerprint(&entry.member_id),
         name: entry.name.clone(),
         at: entry.at,
         expires_at: entry.expires_at,
         via: entry.via.clone(),
+        returning: None,
     }
 }
 
@@ -525,24 +660,39 @@ pub(crate) async fn serve<S>(
             super::ingress::field(outcome)
         ));
     };
-    let mut line = Vec::new();
-    let mut limited = (&mut read).take(MAX_LINE + 1);
-    let read_line = limited.read_until(b'\n', &mut line);
     let refuse = |reason: Reason| ToDevice::JoinRefused {
         reason: reason.as_str().into(),
     };
-    let parsed = match tokio::time::timeout(REQUEST_DEADLINE, read_line).await {
-        Ok(Ok(n)) if n > 0 && (n as u64) <= MAX_LINE => {
-            serde_json::from_slice::<FromDevice>(&line).ok()
-        }
-        _ => None,
-    };
-    let Some(FromDevice::Enroll { token, request }) = parsed else {
+    let Some((token, request)) = read_enroll(&mut read, REQUEST_DEADLINE).await else {
         audit("-", "error:malformed");
         let _ = send(&mut write, &refuse(Reason::Malformed)).await;
         return;
     };
-    let admitted = admit(&engine, token.as_deref(), hint.as_deref(), &request);
+    let mut admitted = admit(&engine, token.as_deref(), hint.as_deref(), &request);
+    // A removed machine's key is barred for good, and it may only learn so
+    // here: it makes a new key and asks once more. The token it spent on
+    // this session is still this session's (V8).
+    if let Err((member, Reason::Revoked)) = &admitted
+        && token.is_some()
+        && kind_of(member) == MemberKind::Computer
+    {
+        audit(member, "error:revoked");
+        let _ = send(&mut write, &refuse(Reason::Revoked)).await;
+        let Some((again, request)) = read_enroll(&mut read, NEW_KEY_DEADLINE).await else {
+            return;
+        };
+        admitted = if again == token {
+            admit_request(
+                &engine,
+                MemberKind::Computer,
+                token.as_deref(),
+                &request,
+                super::unix_now(),
+            )
+        } else {
+            Err(("-".into(), Reason::Token))
+        };
+    }
     drop(slot);
     let entry = match admitted {
         Ok(entry) => entry,
@@ -591,6 +741,24 @@ pub(crate) async fn serve<S>(
     let _ = write.shutdown().await;
 }
 
+/// One `enroll` line within `deadline`: its token and request.
+async fn read_enroll<R: AsyncRead + Unpin>(
+    read: &mut BufReader<R>,
+    deadline: Duration,
+) -> Option<(Option<String>, serde_json::Value)> {
+    let mut line = Vec::new();
+    let mut limited = read.take(MAX_LINE + 1);
+    match tokio::time::timeout(deadline, limited.read_until(b'\n', &mut line)).await {
+        Ok(Ok(n)) if n > 0 && (n as u64) <= MAX_LINE => {
+            match serde_json::from_slice::<FromDevice>(&line).ok()? {
+                FromDevice::Enroll { token, request } => Some((token, request)),
+                FromDevice::JoinReceived => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Whether the device confirms its outcome with `join_received` in time.
 async fn received<R: AsyncRead + Unpin>(read: &mut BufReader<R>) -> bool {
     let mut line = Vec::new();
@@ -613,45 +781,70 @@ fn admit(
 ) -> Result<PendingJoin, (String, Reason)> {
     let now = super::unix_now();
     let refused = |member: &str, reason| Err((member.to_string(), reason));
-    let Some(canonical) = canonical(request) else {
-        return refused("-", Reason::Malformed);
-    };
-    let Ok(signed) = serde_json::from_value::<SignedJoinRequest>(request.clone()) else {
-        return refused("-", Reason::Malformed);
-    };
+    let (canonical, signed) = parse_request(request)?;
     let member = signed.request.member_id.clone();
     let Some(store) = engine.mesh_store_if_any() else {
         return refused(&member, Reason::Token);
     };
+    // The entry holding exactly this request, named by its hint.
+    let held = |hint: Option<&str>| {
+        let named = |entry: &PendingJoin| match (entry.redial_hint.as_deref(), hint) {
+            (Some(held), Some(hint)) => same_hint(held, hint),
+            // An entry from before ruling 32 has none, and is reached only
+            // while an invite is live, with none named.
+            (None, None) => true,
+            _ => false,
+        };
+        let entry = store.pending_get(&member, now).ok().flatten()?;
+        if entry.request_json != canonical || !named(&entry) {
+            return None;
+        }
+        engine.mesh_enrolment().hold(
+            &entry.member_id,
+            entry.expires_at,
+            entry.redial_hint.as_deref(),
+        );
+        Some(entry)
+    };
     match token {
         // The token is spent before anything else is checked (ruling 4).
-        Some(token) => {
-            if !engine.mesh_enrolment().spend(token, now) {
-                return refused(&member, Reason::Token);
-            }
-        }
-        // A redial: only to the entry holding exactly this request, named
-        // by its hint (an entry from before ruling 32 has none, and is
-        // reached only while an invite is live, with none named).
-        None => {
-            let named = |entry: &PendingJoin| match (entry.redial_hint.as_deref(), hint) {
-                (Some(held), Some(hint)) => same_hint(held, hint),
-                (None, None) => true,
-                _ => false,
-            };
-            return match store.pending_get(&member, now) {
-                Ok(Some(entry)) if entry.request_json == canonical && named(&entry) => {
-                    engine.mesh_enrolment().hold(
-                        &entry.member_id,
-                        entry.expires_at,
-                        entry.redial_hint.as_deref(),
-                    );
-                    Ok(entry)
-                }
-                _ => refused(&member, Reason::Token),
-            };
-        }
+        Some(text) => match engine.mesh_enrolment().spend(text, now) {
+            Ok(kind) => admit_request(engine, kind, token, request, now),
+            // A machine whose session was lost before it heard its join is
+            // held asks again the same way, and gets that join (V8).
+            Err(Reason::Used) => held(pu_core::mesh::invite::redial_hint(text).as_deref())
+                .ok_or((member, Reason::Used)),
+            Err(reason) => refused(&member, reason),
+        },
+        None => held(hint).ok_or((member, Reason::Token)),
     }
+}
+
+/// A request's canonical text and what it says.
+fn parse_request(
+    request: &serde_json::Value,
+) -> Result<(String, SignedJoinRequest), (String, Reason)> {
+    let malformed = || ("-".to_string(), Reason::Malformed);
+    let canonical = canonical(request).ok_or_else(malformed)?;
+    let signed = serde_json::from_value(request.clone()).map_err(|_| malformed())?;
+    Ok((canonical, signed))
+}
+
+/// The checks on a request whose `token`, for a `kind`, this session just
+/// spent; the join is then held.
+fn admit_request(
+    engine: &Engine,
+    kind: MemberKind,
+    token: Option<&str>,
+    request: &serde_json::Value,
+    now: i64,
+) -> Result<PendingJoin, (String, Reason)> {
+    let refused = |member: &str, reason| Err((member.to_string(), reason));
+    let (canonical, signed) = parse_request(request)?;
+    let member = signed.request.member_id.clone();
+    let Some(store) = engine.mesh_store_if_any() else {
+        return refused(&member, Reason::Token);
+    };
     if let Err(error) = signed.verify(now) {
         let reason = if pu_core::mesh::join::check_member_name(&signed.request.name).is_err() {
             Reason::Name
@@ -663,10 +856,10 @@ fn admit(
         tracing::debug!(%error, member, "an enrolment request was refused");
         return refused(&member, reason);
     }
-    // Not a device: told now, not held for a day (#578 review 8). A B2
-    // device (its Secure Enclave key beside the TLS key) is held like any
-    // other since C45 (ruling 34).
-    if signed.request.kind != MemberKind::Device {
+    // Not what the invite is for: told now, not held for a day (#578 review
+    // 8). A B2 device (its Secure Enclave key beside the TLS key) is held
+    // like any other since C45 (ruling 34).
+    if signed.request.kind != kind {
         return refused(&member, Reason::Kind);
     }
     if let Some(policy) = engine.mesh_policy() {
@@ -677,8 +870,15 @@ fn admit(
         {
             return refused(&member, Reason::Revoked);
         }
-        if policy.member(&member).is_some() {
+        // A machine that left comes back with the key it kept: the admin's
+        // approval gives it a new certificate (V8).
+        if kind == MemberKind::Device && policy.member(&member).is_some() {
             return refused(&member, Reason::Member);
+        }
+        if kind == MemberKind::Computer
+            && pu_core::mesh::store::name_holder(&policy, &signed.request.name, &member).is_some()
+        {
+            return refused(&member, Reason::NameTaken);
         }
     }
     let Ok(identity) = engine.mesh_identity() else {

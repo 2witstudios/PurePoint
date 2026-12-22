@@ -33,7 +33,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { PendingDevice, Request, Response } from '../protocol';
+import type { MeshJoining, PendingMember, Request, Response } from '../protocol';
 import {
   EMPTY_PROJECT_SETTINGS,
   type ProjectSettings,
@@ -60,6 +60,7 @@ import {
   type MeshDeviceInvite,
   approveRequest,
   inviteFrom,
+  joiningFromFrame,
   pendingFromFrame,
   refuseRequest,
   sessionsFromFrame,
@@ -155,7 +156,9 @@ export interface MeshFollowState {
    */
   readonly grants: ReadonlyMap<string, MeshEffectiveGrants | null>;
   /** The device joins waiting for an admin (C46), from the stream; null when not known (none listed). */
-  readonly pending: readonly PendingDevice[] | null;
+  readonly pending: readonly PendingMember[] | null;
+  /** This machine's own join (V8), from the stream; null when there is none. */
+  readonly joining: MeshJoining | null;
   /** This computer's device sessions (C45, ruling 33), from the stream; null when not known. */
   readonly sessions: readonly DeviceSession[] | null;
   /** The hub-side project settings (MESH-PROJ.6) as shown: the daemon's, with a change in flight. */
@@ -185,6 +188,7 @@ export class MeshFollower {
       live: false,
       grants: new Map(),
       pending: null,
+      joining: null,
       sessions: null,
       projectSettings: EMPTY_PROJECT_SETTINGS,
     }));
@@ -208,7 +212,7 @@ export class MeshFollower {
 
   /** A new device invite (C46): the QR's payload and expiry, or why not. */
   async invite(): Promise<MeshDeviceInvite | DaemonRefusal> {
-    const reply = await this.send({ type: 'mesh_device_invite' });
+    const reply = await this.send({ type: 'mesh_invite', for: 'device' });
     if (reply.refusal !== null) return reply.refusal;
     return inviteFrom(reply.response) ?? { code: '', message: 'The daemon sent no invite.' };
   }
@@ -342,7 +346,13 @@ export class MeshFollower {
   stop(): void {
     this.stopListening?.();
     this.stopListening = null;
-    this.store.setState({ entries: new Map(), live: false, pending: null, sessions: null });
+    this.store.setState({
+      entries: new Map(),
+      live: false,
+      pending: null,
+      joining: null,
+      sessions: null,
+    });
     void this.backend.stop().catch(() => false);
   }
 
@@ -417,7 +427,13 @@ export class MeshFollower {
       this.store.setState({ live: true });
       return;
     }
-    this.store.setState({ entries: new Map(), live: false, pending: null, sessions: null });
+    this.store.setState({
+      entries: new Map(),
+      live: false,
+      pending: null,
+      joining: null,
+      sessions: null,
+    });
   }
 
   /** One stream frame (exposed for tests). */
@@ -426,6 +442,8 @@ export class MeshFollower {
     // a snapshot always does.
     const pending = pendingFromFrame(message);
     if (pending !== undefined) this.store.setState({ pending });
+    const joining = joiningFromFrame(message);
+    if (joining !== undefined) this.store.setState({ joining });
     // So do this computer's device sessions (ruling 33).
     const sessions = sessionsFromFrame(message);
     if (sessions !== undefined) this.store.setState({ sessions });

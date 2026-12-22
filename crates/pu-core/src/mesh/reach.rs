@@ -15,6 +15,9 @@ pub enum State {
     Identity,
     Version,
     Expired,
+    /// It has no policy that lists this computer yet: a computer that has just
+    /// joined, until the policy that added it spreads (V9). Not a failure.
+    NotListed,
     /// Any other refusal or failure, with its code alongside.
     Error,
 }
@@ -31,6 +34,7 @@ impl State {
             Self::Identity => "identity",
             Self::Version => "version",
             Self::Expired => "expired",
+            Self::NotListed => "not_listed",
             Self::Error => "error",
         }
     }
@@ -45,6 +49,7 @@ impl State {
             // An older daemon there doesn't know the call.
             "PEER_VERSION" | "PARSE_ERROR" => Self::Version,
             "CERT_EXPIRED" => Self::Expired,
+            "NOT_IN_ROSTER" => Self::NotListed,
             _ => Self::Error,
         }
     }

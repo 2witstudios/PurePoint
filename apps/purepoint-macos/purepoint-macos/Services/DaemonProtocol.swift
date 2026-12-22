@@ -135,12 +135,18 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case meshJoinSSH(machine: String)
     /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
     case meshUngrant(MeshGrants.Ungrant)
-    /// Show a phone or tablet invite (C46): a new single-use token for 5 minutes.
-    case meshDeviceInvite
-    /// On an admin: add a pending device with a preset on `to` (C46, ruling 17).
-    case meshDeviceApprove(member: String, preset: MeshGrants.Preset, to: String)
-    /// On an admin: refuse a pending device (C46).
-    case meshDeviceRefuse(member: String)
+    /// What a mesh invite is for (`MeshInvite.for`).
+    enum MeshInviteKind: String, Sendable { case computer, device }
+    /// A new single-use invite (C46, V8): a phone or tablet's QR for 5 minutes, or a machine's code
+    /// for 15.
+    case meshInvite(for: MeshInviteKind)
+    /// Join the mesh a machine's code is for (V8); the join then waits for an admin.
+    case meshJoin(code: String)
+    /// On an admin: add a pending member (C46, ruling 17). `preset` and `to` are a device's only: see
+    /// `meshApproval`.
+    case meshApprove(member: String, preset: MeshGrants.Preset? = nil, to: String? = nil)
+    /// On an admin: refuse a pending member (C46).
+    case meshRefuse(member: String)
     /// On an admin: restart `member`'s daemon (C51).
     case meshRestart(member: String)
     /// On an admin: update `member` to the latest release, then restart its daemon (C51).
@@ -371,15 +377,19 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .meshJoinSSH(let machine):
             try container.encode("mesh_join_ssh", forKey: .key("type"))
             try container.encode(machine, forKey: .key("machine"))
-        case .meshDeviceInvite:
-            try container.encode("mesh_device_invite", forKey: .key("type"))
-        case .meshDeviceApprove(let member, let preset, let to):
-            try container.encode("mesh_device_approve", forKey: .key("type"))
+        case .meshInvite(let kind):
+            try container.encode("mesh_invite", forKey: .key("type"))
+            try container.encode(kind.rawValue, forKey: .key("for"))
+        case .meshJoin(let code):
+            try container.encode("mesh_join", forKey: .key("type"))
+            try container.encode(code, forKey: .key("code"))
+        case .meshApprove(let member, let preset, let to):
+            try container.encode("mesh_approve", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
-            try container.encode(preset.rawValue, forKey: .key("preset"))
-            try container.encode(to, forKey: .key("to"))
-        case .meshDeviceRefuse(let member):
-            try container.encode("mesh_device_refuse", forKey: .key("type"))
+            try container.encodeIfPresent(preset?.rawValue, forKey: .key("preset"))
+            try container.encodeIfPresent(to, forKey: .key("to"))
+        case .meshRefuse(let member):
+            try container.encode("mesh_refuse", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
         case .meshRestart(let member):
             try container.encode("mesh_restart", forKey: .key("type"))

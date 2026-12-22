@@ -25,6 +25,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[path = "../../pu-engine/tests/support/mesh_join.rs"]
+mod mesh_join;
+
 const SETTINGS: &str = "meshPort: 0\n";
 
 fn engine_binary() -> PathBuf {
@@ -287,13 +290,7 @@ async fn mesh() -> (Daemon, Daemon, String, String) {
     let b = Daemon::start("bravo").await;
     let created = a.send(json!({"type": "mesh_create", "name": "home"})).await;
     let a_id = created["mesh"]["member_id"].as_str().unwrap().to_string();
-    let request = b.send(json!({"type": "mesh_join"})).await["request"].clone();
-    let signed = a
-        .send(json!({"type": "mesh_sign", "request": request}))
-        .await;
-    let b_id = signed["member_id"].as_str().unwrap().to_string();
-    b.send(json!({"type": "mesh_join", "bundle": signed["bundle"]}))
-        .await;
+    let b_id = mesh_join::join(&a.socket, &b.socket).await;
     let a_address = a.listening().await;
     b.listening().await;
     b.send(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))

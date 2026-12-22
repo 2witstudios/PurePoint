@@ -20,6 +20,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[path = "../../pu-engine/tests/support/mesh_join.rs"]
+mod mesh_join;
+
 fn engine_binary() -> PathBuf {
     let engine = Path::new(env!("CARGO_BIN_EXE_pu")).with_file_name("pu-engine");
     assert!(
@@ -191,29 +194,9 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// `computer` joins `admin`'s mesh offline.
+/// `computer` joins `admin`'s mesh, and so knows where to dial it.
 async fn join(admin: &Daemon, computer: &Daemon) {
-    let request = computer.send(json!({"type": "mesh_join"})).await["request"].clone();
-    let signed = admin
-        .send(json!({"type": "mesh_sign", "request": request}))
-        .await;
-    let joined = computer
-        .send(json!({"type": "mesh_join", "bundle": signed["bundle"]}))
-        .await;
-    assert_eq!(joined["type"], "mesh_result", "{joined}");
-    // Where to dial the admin, as discovery would say.
-    eventually("the admin listens", Duration::from_secs(10), async || {
-        admin.status().await["listening"][0].is_string()
-    })
-    .await;
-    let status = admin.status().await;
-    let added = computer
-        .send(
-            json!({"type": "mesh_peer_add", "member": status["mesh"]["member_id"],
-                     "address": status["listening"][0]}),
-        )
-        .await;
-    assert_ne!(added["type"], "error", "{added}");
+    mesh_join::join(&admin.socket, &computer.socket).await;
 }
 
 /// Waits until each of `members` holds the admin's newest policy, which

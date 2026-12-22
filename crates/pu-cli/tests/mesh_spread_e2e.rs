@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[path = "../../pu-engine/tests/support/mesh_join.rs"]
+mod mesh_join;
+
 struct Daemon {
     name: String,
     home: TempDir,
@@ -97,14 +100,17 @@ impl Daemon {
         status["mesh"]["member_id"].as_str().unwrap().to_string()
     }
 
-    /// Join `admin`'s mesh, with no address for anyone.
+    /// Join `admin`'s mesh with its code, which leaves its address here.
     async fn join(&self, admin: &Daemon) {
-        let request = self.ok(json!({"type": "mesh_join"})).await["request"].clone();
-        let signed = admin
-            .ok(json!({"type": "mesh_sign", "request": request}))
+        mesh_join::join(&admin.socket(), &self.socket()).await;
+    }
+
+    /// Lose the address of `other`, and any session with it.
+    async fn forget(&mut self, other: &Daemon) {
+        self.ok(json!({"type": "mesh_peer_remove", "member": other.id().await}))
             .await;
-        self.ok(json!({"type": "mesh_join", "bundle": signed["bundle"]}))
-            .await;
+        self.stop().await;
+        self.run().await;
     }
 
     /// Know where to dial `other`.
@@ -173,7 +179,11 @@ async fn given_no_hub_should_carry_a_revocation_through_another_machine() {
     for joiner in [&b, &c, &d] {
         joiner.join(&a).await;
     }
-    b.can_dial(&a).await;
+    // The join is the last charlie hears from alpha itself.
+    let a_id = a.id().await;
+    c.forget(&a).await;
+    let from_alpha = |c: &Daemon| c.audit().matches(&format!("peer={a_id}")).count();
+    let while_joining = from_alpha(&c);
     c.can_dial(&b).await;
     d.can_dial(&c).await;
     let all = a.version().await;
@@ -194,8 +204,9 @@ async fn given_no_hub_should_carry_a_revocation_through_another_machine() {
         })
     })
     .await;
-    assert!(
-        !c.audit().contains(&format!("peer={}", a.id().await)),
+    assert_eq!(
+        from_alpha(&c),
+        while_joining,
         "alpha never reached charlie itself"
     );
 
@@ -212,7 +223,7 @@ async fn given_no_hub_should_carry_a_revocation_through_another_machine() {
 /// as soon as there is a way to reach the others.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_machine_out_of_reach_should_catch_up_once_it_is_reachable() {
-    let (a, c, d) = tokio::join!(
+    let (a, mut c, d) = tokio::join!(
         Daemon::start("alpha"),
         Daemon::start("charlie"),
         Daemon::start("delta")
@@ -220,6 +231,7 @@ async fn given_a_machine_out_of_reach_should_catch_up_once_it_is_reachable() {
     a.ok(json!({"type": "mesh_create", "name": "home"})).await;
     d.join(&a).await;
     c.join(&a).await;
+    c.forget(&a).await;
     let old = c.version().await;
     a.ok(json!({"type": "mesh_revoke", "member": d.id().await, "reason": "lost"}))
         .await;

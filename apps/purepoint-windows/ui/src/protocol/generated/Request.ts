@@ -10,12 +10,12 @@ import type { Grant } from './Grant';
 import type { InventoryKind } from './InventoryKind';
 import type { JoinBundle } from './JoinBundle';
 import type { KillTarget } from './KillTarget';
+import type { MemberKind } from './MemberKind';
 import type { Mention } from './Mention';
 import type { ProjectSettings } from './ProjectSettings';
 import type { ProjectSettingsChange } from './ProjectSettingsChange';
 import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
-import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
@@ -465,8 +465,7 @@ export type Request =
   | { type: 'recover_run'; agent_id: string; mark_interrupted?: boolean }
   | { type: 'mesh_create'; name?: string | null }
   | { type: 'mesh_status' }
-  | { type: 'mesh_sign'; request: SignedJoinRequest }
-  | { type: 'mesh_join'; bundle?: JoinBundle | null }
+  | { type: 'mesh_join'; code: string }
   | { type: 'mesh_leave'; forget_root?: boolean }
   | { type: 'mesh_grant'; grant: Grant }
   | {
@@ -498,16 +497,16 @@ export type Request =
   | { type: 'mesh_restart'; member: string }
   | { type: 'mesh_update'; member: string; version?: string | null }
   | { type: 'mesh_wake'; member: string; via?: string | null }
-  | { type: 'mesh_device_invite' }
-  | { type: 'mesh_device_pending' }
+  | { type: 'mesh_invite'; for: MemberKind }
+  | { type: 'mesh_pending' }
   | {
-      type: 'mesh_device_approve';
+      type: 'mesh_approve';
       member: string;
       preset?: string | null;
       ops?: Array<string> | null;
       to?: string | null;
     }
-  | { type: 'mesh_device_refuse'; member: string }
+  | { type: 'mesh_refuse'; member: string }
   | { type: 'mesh_join_announce'; member_id: string; name: string; at: number; expires_at: number }
   | { type: 'mesh_join_claim'; member: string }
   | { type: 'mesh_join_deliver'; member: string; bundle?: JoinBundle | null }

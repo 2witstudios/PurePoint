@@ -57,7 +57,7 @@ Machines talk to each other on TCP port 47950. If the server is behind a firewal
 
 ## 5. Phones and iPads (optional)
 
-Phones and iPads join your mesh as devices: show an invite with `pu mesh device invite`, then approve the join with `pu mesh device approve` on an admin. They reach this server through the mesh, talking to the daemon itself, so nothing else needs installing. What each device may do is its mesh grant: set it when approving (`--preset view|control|manage`) or change it with `pu mesh grant` / `pu mesh ungrant`, and remove a device with `pu mesh revoke`.
+Phones and iPads join your mesh as devices: show an invite with `pu mesh invite --phone`, then approve the join with `pu mesh approve` on an admin. They reach this server through the mesh, talking to the daemon itself, so nothing else needs installing. What each device may do is its mesh grant: set it when approving (`--preset view|control|manage`) or change it with `pu mesh grant` / `pu mesh ungrant`, and remove a device with `pu mesh revoke`.
 
 ## Upgrading
 

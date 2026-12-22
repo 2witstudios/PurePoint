@@ -38,7 +38,7 @@ Give each peer a fixed address in a private range (e.g. `10.8.0.0/24`), and set 
 
 ### Tell the mesh the address
 
-On the machine that connects, add the other machine's overlay name or address:
+A machine that joins with a code already knows the addresses of the machine that made it. For any other machine, or after an address changes, add its overlay name or address on the machine that connects:
 
 ```sh
 pu mesh peer add studio studio.example.ts.net     # port 47950 unless you add :<port>

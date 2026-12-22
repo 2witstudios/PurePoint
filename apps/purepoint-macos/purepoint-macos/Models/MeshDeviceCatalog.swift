@@ -10,15 +10,17 @@ nonisolated enum MeshDeviceCatalog {
     enum State: String, Sendable {
         case ok, unreachable, timeout, revoked, identity, version, expired, error
         case notGranted = "not_granted"
+        /// It has no policy that lists this machine yet, as just after a join (V9).
+        case notListed = "not_listed"
         /// This computer.
         case current = "self"
 
-        /// Not granted stays online (C43). `error` is shown as an error with its code's table row and
+        /// Not granted (C43) and not listed (V9) stay online. `error` is shown as an error with its code's table row and
         /// message, never as offline (#561 gate ruling).
         var isOffline: Bool {
             switch self {
             case .unreachable, .timeout, .revoked, .identity, .version, .expired: true
-            case .ok, .notGranted, .current, .error: false
+            case .ok, .notGranted, .notListed, .current, .error: false
             }
         }
     }
@@ -84,10 +86,11 @@ nonisolated enum MeshDeviceCatalog {
     enum StreamMessage: Decodable, Equatable, Sendable {
         /// Every other roster computer, with the joins waiting for an admin (C46, ruling 31), this
         /// computer's open device sessions (C45, ruling 33) and the hub-side project settings
-        /// (MESH-PROJ.6): a snapshot always carries all four.
+        /// (MESH-PROJ.6): a snapshot always carries all four. `joining` is this machine's own join
+        /// (V8), when there is one.
         case snapshot(
             [Entry], pending: [MeshDeviceJoin.Pending], sessions: [MeshDeviceJoin.Session],
-            projectSettings: ProjectSettings)
+            projectSettings: ProjectSettings, joining: MeshDeviceJoin.Joining? = nil)
         case event(Entry)
         /// Every change to the pending joins sends the whole list (C46, ruling 31).
         case pending([MeshDeviceJoin.Pending])
@@ -95,9 +98,11 @@ nonisolated enum MeshDeviceCatalog {
         case deviceSessions([MeshDeviceJoin.Session])
         /// Every change to the hub-side project settings sends the whole document (MESH-PROJ.6).
         case projectSettings(ProjectSettings)
+        /// Every change to this machine's own join; nil when it joined or was cancelled (V8).
+        case joining(MeshDeviceJoin.Joining?)
 
         private enum CodingKeys: String, CodingKey {
-            case type, members, pending, sessions, settings
+            case type, members, pending, sessions, settings, joining
             case deviceSessions = "device_sessions"
             case projectSettings = "project_settings"
         }
@@ -110,13 +115,16 @@ nonisolated enum MeshDeviceCatalog {
                     try c.decode([Entry].self, forKey: .members),
                     pending: try c.decode([MeshDeviceJoin.Pending].self, forKey: .pending),
                     sessions: try c.decode([MeshDeviceJoin.Session].self, forKey: .deviceSessions),
-                    projectSettings: try c.decode(ProjectSettings.self, forKey: .projectSettings))
+                    projectSettings: try c.decode(ProjectSettings.self, forKey: .projectSettings),
+                    joining: try c.decodeIfPresent(MeshDeviceJoin.Joining.self, forKey: .joining))
             case "event": self = .event(try Entry(from: decoder))
             case "pending": self = .pending(try c.decode([MeshDeviceJoin.Pending].self, forKey: .pending))
             case "device_sessions":
                 self = .deviceSessions(try c.decode([MeshDeviceJoin.Session].self, forKey: .sessions))
             case "project_settings":
                 self = .projectSettings(try c.decode(ProjectSettings.self, forKey: .settings))
+            case "joining":
+                self = .joining(try c.decodeIfPresent(MeshDeviceJoin.Joining.self, forKey: .joining))
             case let other:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown \(other)")
             }
@@ -179,13 +187,13 @@ nonisolated enum MeshDeviceCatalog {
     /// and a pending or device-sessions frame none.
     static func apply(_ message: StreamMessage, to entries: [String: Entry]) -> [String: Entry] {
         switch message {
-        case .snapshot(let members, _, _, _):
+        case .snapshot(let members, _, _, _, _):
             return Dictionary(members.map { ($0.memberId, $0) }, uniquingKeysWith: { _, last in last })
         case .event(let entry):
             var next = entries
             next[entry.memberId] = entry
             return next
-        case .pending, .deviceSessions, .projectSettings:
+        case .pending, .deviceSessions, .projectSettings, .joining:
             return entries
         }
     }
@@ -243,9 +251,9 @@ nonisolated extension ProjectSettings {
     /// or a project-settings frame replaces it; nil for any other frame, which changes nothing.
     static func carried(by frame: MeshDeviceCatalog.StreamMessage) -> ProjectSettings? {
         switch frame {
-        case .snapshot(_, _, _, let settings): settings
+        case .snapshot(_, _, _, let settings, _): settings
         case .projectSettings(let settings): settings
-        case .event, .pending, .deviceSessions: nil
+        case .event, .pending, .deviceSessions, .joining: nil
         }
     }
 }

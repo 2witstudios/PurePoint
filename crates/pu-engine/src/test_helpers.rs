@@ -283,7 +283,10 @@ impl TestMesh {
             .unwrap()
             .sign(|bytes| key.sign(bytes))
             .unwrap();
-        let (bundle, entry) = self.store.sign_join(&request, unix_now()).unwrap();
+        let (bundle, entry) = self
+            .store
+            .approve_member(&request, Vec::new(), unix_now())
+            .unwrap();
         if !ops.is_empty() {
             self.store
                 .grant(
@@ -404,7 +407,10 @@ impl MeshComputer {
             .unwrap()
             .sign(|bytes| key.sign(bytes))
             .unwrap();
-            let (bundle, _) = admin.store.sign_join(&request, unix_now()).unwrap();
+            let (bundle, _) = admin
+                .store
+                .approve_member(&request, Vec::new(), unix_now())
+                .unwrap();
             let member_id = store
                 .join(&bundle, key.public_key_spki(), unix_now())
                 .unwrap()

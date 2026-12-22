@@ -5,6 +5,7 @@ pub mod address;
 pub mod invite;
 pub mod jcs;
 pub mod join;
+pub mod join_code;
 pub mod machine_address;
 pub mod policy;
 pub mod reach;

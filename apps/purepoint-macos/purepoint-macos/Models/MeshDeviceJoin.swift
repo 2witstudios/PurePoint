@@ -4,7 +4,7 @@ import Foundation
 /// waiting for an admin, and the words, all from the shared table
 /// `docs/reference/fixtures/mesh-device-join/join.json` (Windows: `meshDeviceJoin.ts`).
 nonisolated enum MeshDeviceJoin {
-    /// `mesh_device_invite_result`: the QR's compact JSON and when it stops working.
+    /// `mesh_invite_result`: the QR's compact JSON and when it stops working.
     struct Invite: Equatable, Sendable {
         let payload: String
         /// Unix seconds.
@@ -12,7 +12,7 @@ nonisolated enum MeshDeviceJoin {
 
         static func decode(_ line: Data) -> Invite? {
             guard let reply = try? JSONDecoder().decode(InviteReply.self, from: line),
-                reply.type == "mesh_device_invite_result"
+                reply.type == "mesh_invite_result"
             else { return nil }
             return Invite(payload: reply.payload, expiresAt: reply.expires_at)
         }
@@ -24,7 +24,7 @@ nonisolated enum MeshDeviceJoin {
         }
     }
 
-    /// A device join waiting for an admin (`PendingDevice`).
+    /// A join waiting for an admin (`PendingMember`).
     struct Pending: Equatable, Sendable, Decodable, Identifiable {
         let memberId: String
         /// What the device shows (`pu_core::mesh::join::fingerprint`); nil from an older daemon.
@@ -35,11 +35,15 @@ nonisolated enum MeshDeviceJoin {
         let expiresAt: Int64
         /// The computer holding the request.
         let via: String
+        /// Set when the mesh lists it already: a machine that left comes back as what it was (V8).
+        var returning: Returning? = nil
+
+        enum Returning: String, Sendable, Decodable { case member, admin }
 
         var id: String { memberId }
 
         private enum CodingKeys: String, CodingKey {
-            case name, at, via, fingerprint
+            case name, at, via, fingerprint, returning
             case memberId = "member_id"
             case expiresAt = "expires_at"
         }
@@ -49,9 +53,42 @@ nonisolated enum MeshDeviceJoin {
     /// source). A snapshot or a pending frame replaces the list; any other frame keeps it.
     static func pending(after frame: MeshDeviceCatalog.StreamMessage, current: [Pending]) -> [Pending] {
         switch frame {
-        case .snapshot(_, let pending, _, _): pending
+        case .snapshot(_, let pending, _, _, _): pending
         case .pending(let pending): pending
-        case .event, .deviceSessions, .projectSettings: current
+        case .event, .deviceSessions, .projectSettings, .joining: current
+        }
+    }
+
+    /// This machine's own join, until it is in the mesh (`MeshJoining`, V8).
+    struct Joining: Equatable, Sendable, Decodable {
+        enum State: String, Sendable, Decodable { case waiting, refused, expired }
+
+        let memberId: String
+        /// What the admin compares before approving.
+        let fingerprint: String
+        /// The machine that made the code.
+        let via: String
+        let state: State
+        /// Why it ended: the refusal's code, and the words to show as they are.
+        var reason: String? = nil
+        var message: String? = nil
+        /// Unix seconds.
+        let expiresAt: Int64
+
+        private enum CodingKeys: String, CodingKey {
+            case fingerprint, via, state, reason, message
+            case memberId = "member_id"
+            case expiresAt = "expires_at"
+        }
+    }
+
+    /// This machine's own join after one SubscribeMesh frame: a snapshot or a joining frame
+    /// replaces it; any other frame keeps it.
+    static func joining(after frame: MeshDeviceCatalog.StreamMessage, current: Joining?) -> Joining? {
+        switch frame {
+        case .snapshot(_, _, _, _, let joining): joining
+        case .joining(let joining): joining
+        case .event, .pending, .deviceSessions, .projectSettings: current
         }
     }
 
@@ -97,9 +134,9 @@ nonisolated enum MeshDeviceJoin {
     /// frame keeps it.
     static func sessions(after frame: MeshDeviceCatalog.StreamMessage, current: [Session]) -> [Session] {
         switch frame {
-        case .snapshot(_, _, let sessions, _): sessions
+        case .snapshot(_, _, let sessions, _, _): sessions
         case .deviceSessions(let sessions): sessions
-        case .event, .pending, .projectSettings: current
+        case .event, .pending, .projectSettings, .joining: current
         }
     }
 
@@ -171,14 +208,21 @@ nonisolated enum MeshDeviceJoin {
         /// The computer holding it, by roster name (else its ID); nil when it is this one.
         let via: String?
         let at: Int64
+        /// A machine that left as an admin: approving makes it one again (V8).
+        let returningAdmin: Bool
 
         var id: String { memberId }
+        var isMachine: Bool { MeshDeviceJoin.isMachine(memberId) }
     }
+
+    /// Whether a waiting join is a machine's: a full member, with no preset to choose (V5.1).
+    static func isMachine(_ memberId: String) -> Bool { memberId.hasPrefix("m-") }
 
     static func rows(_ pending: [Pending], thisMember: String?, names: [String: String]) -> [Row] {
         pending.map {
             Row(memberId: $0.memberId, name: $0.name, fingerprint: $0.fingerprint ?? fingerprint($0.memberId),
-                via: $0.via == thisMember ? nil : names[$0.via] ?? $0.via, at: $0.at)
+                via: $0.via == thisMember ? nil : names[$0.via] ?? $0.via, at: $0.at,
+                returningAdmin: $0.returning == .admin)
         }
     }
 
@@ -208,6 +252,10 @@ nonisolated enum MeshDeviceJoin {
         static let approveTitle = "Add <name> to the mesh?"
         static let approveCompare =
             "Check that the phone shows <fingerprint> before you approve. Invite used at <time>."
+        static let approveCompareMachine =
+            "Check that the new machine shows <fingerprint> before you approve. Invite used at <time>."
+        static let approveMachineAccess = "It can use every machine in the mesh, and they can use it."
+        static let approveReturningAdmin = "It was an admin in this mesh. Approving makes it one again."
         static let approveConfirm = "Approve"
         static let refuse = "Refuse\u{2026}"
         static let refuseTitle = "Refuse <name>?"
@@ -232,5 +280,15 @@ nonisolated enum MeshDeviceJoin {
             if let address { result = result.replacingOccurrences(of: "<address>", with: address) }
             return result
         }
+    }
+}
+
+// Here, not in DaemonProtocol.swift: the iPhone app compiles that file without this one.
+nonisolated extension DaemonRequest {
+    /// Approve… : a phone or tablet with `preset` on `to`; a machine is a full member, so neither
+    /// is sent for it (V5.1).
+    static func meshApproval(member: String, preset: MeshGrants.Preset, to: String) -> DaemonRequest {
+        MeshDeviceJoin.isMachine(member)
+            ? .meshApprove(member: member) : .meshApprove(member: member, preset: preset, to: to)
     }
 }

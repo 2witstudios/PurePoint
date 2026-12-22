@@ -198,6 +198,13 @@ impl MeshStore {
         self.pending_sweep_locked(now)?;
         if let Some(mut held) = self.pending_read(&entry.member_id)? {
             if held.request_json != entry.request_json {
+                // A machine keeps its key for good, so one that starts again
+                // with a new code signs a new request: it takes the old
+                // one's place (V8). A device starting again has a new key.
+                if entry.kind == MemberKind::Computer {
+                    self.pending_write(entry)?;
+                    return Ok(Ok(entry.clone()));
+                }
                 return Ok(Err(PendingRefusal::Different));
             }
             if entry.redial_hint.is_some() && entry.redial_hint != held.redial_hint {
@@ -218,7 +225,7 @@ impl MeshStore {
         self.audit(
             now,
             &format!(
-                "device_pending member={} name={:?}",
+                "join_pending member={} name={:?}",
                 entry.member_id, entry.name
             ),
         );
@@ -272,7 +279,7 @@ impl MeshStore {
         };
         entry.outcome = Some(outcome);
         self.pending_write(&entry)?;
-        self.audit(now, &format!("device_{what} member={member_id}"));
+        self.audit(now, &format!("join_{what} member={member_id}"));
         Ok(true)
     }
 

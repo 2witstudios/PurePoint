@@ -63,7 +63,7 @@ pub(super) fn mesh_error(error: MeshError) -> Response {
 
 /// This computer's name for the roster: `PU_COMPUTER_NAME` when set (two
 /// computers with the same host name), else the host name.
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     if let Ok(name) = std::env::var("PU_COMPUTER_NAME")
         && !name.trim().is_empty()
     {
@@ -83,6 +83,22 @@ fn computer_name() -> String {
         }
     }
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "computer".into())
+}
+
+/// Whether the mesh this machine is in removed it: the policy it holds
+/// revokes its member ID or certificate.
+fn removed(store: &MeshStore, key: &dyn pu_core::identity::MachineIdentity) -> bool {
+    let Ok(Some(policy)) = store.policy() else {
+        return false;
+    };
+    let me = key.machine_id();
+    let serial = store
+        .member_cert()
+        .ok()
+        .flatten()
+        .and_then(|cert| pu_core::mesh::root::serial_of(&cert).ok())
+        .unwrap_or_default();
+    policy.is_revoked(&me, &serial)
 }
 
 /// Whether `grants` still give `member` `push_register`: by the roster's
@@ -119,7 +135,7 @@ impl Engine {
         // The machine key signs this computer's policies when it is an
         // admin (MESH-ISSUE.23).
         let store = match self.machine_identity() {
-            Some(Ok(key)) => MeshStore::new(pu_dir).with_key(key.clone()),
+            Some(Ok(key)) => MeshStore::new(pu_dir).with_key(key),
             _ => MeshStore::new(pu_dir),
         };
         // Once per start, never per write (MESH-ISSUE.46).
@@ -399,6 +415,130 @@ impl Engine {
         let _ = self.mesh_self.set(Arc::downgrade(self));
         self.refresh_mesh_edge();
         self.start_mesh_link();
+        crate::mesh::join::resume(self);
+    }
+
+    /// This machine's own join, while it waits (V8).
+    pub(crate) fn mesh_join_wait(&self) -> &crate::mesh::join::JoinWait {
+        &self.mesh_join_wait
+    }
+
+    /// Tell `SubscribeMesh` where this machine's own join stands (V8).
+    pub(crate) fn mesh_joining_changed(&self) {
+        let joining = self
+            .mesh_store_if_any()
+            .and_then(|store| store.joining().ok().flatten())
+            .map(|joining| Box::new(joining.report()));
+        self.mesh_monitor.set_joining(joining);
+    }
+
+    /// `MeshJoin` (V8): the join once another machine holds it, or why not.
+    pub(super) async fn mesh_join(&self, code: String) -> Response {
+        let Some(engine) = self.mesh_arc() else {
+            return Response::error("MESH", "the mesh edge is not running");
+        };
+        match crate::mesh::join::start(engine, code).await {
+            Ok(joining) => Response::MeshJoinResult { joining },
+            Err(failure) => failure.into(),
+        }
+    }
+
+    /// The machine key to join a mesh with. A machine still in a mesh is
+    /// refused, unless that mesh removed it: it then leaves, and gets a new
+    /// key, since the removed one is barred for good (V8).
+    pub(crate) async fn identity_to_join(
+        &self,
+    ) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, crate::mesh::join::Failure> {
+        use crate::mesh::join::Failure;
+        let failed = |error: MeshError| Failure {
+            code: "MESH",
+            message: error.to_string(),
+        };
+        let store = self.mesh_store().map_err(|refusal| Failure {
+            code: "MESH",
+            message: format!("{refusal:?}"),
+        })?;
+        let key = self.member_key();
+        if let Some(root) = store.pinned_root().map_err(failed)? {
+            if !key.as_ref().is_ok_and(|key| removed(store, key.as_ref())) {
+                let mesh = pu_core::mesh::root::mesh_id_of_root(&root).map_err(failed)?;
+                return Err(Failure {
+                    code: "ALREADY_IN_MESH",
+                    message: format!(
+                        "this machine is already in mesh {mesh}: run `pu mesh leave` first"
+                    ),
+                });
+            }
+            if let Response::Error { message, .. } = self
+                .handle_mesh(Request::MeshLeave { forget_root: false })
+                .await
+            {
+                return Err(Failure {
+                    code: "MESH",
+                    message,
+                });
+            }
+            tracing::info!("this machine was removed from its mesh: it left it to join again");
+            return self.renew_machine_identity(None).await;
+        }
+        match key {
+            Ok(key) => Ok(key),
+            Err(_) if self.machine_identity_lost() => self.renew_machine_identity(None).await,
+            Err(refusal) => Err(Failure {
+                code: "MESH",
+                message: match *refusal {
+                    Response::Error { message, .. } => message,
+                    other => format!("{other:?}"),
+                },
+            }),
+        }
+    }
+
+    /// An admin approved this machine's own join: pin the root the code
+    /// named and take the membership. `false` when the join was cancelled
+    /// meanwhile.
+    pub(crate) async fn join_approved(
+        &self,
+        joining: &pu_core::mesh::store::Joining,
+        bundle: &pu_core::mesh::join::JoinBundle,
+    ) -> Result<bool, MeshError> {
+        {
+            let _edit = self.mesh_edits.lock().await;
+            let store = self
+                .mesh_store_if_any()
+                .ok_or_else(|| MeshError::Key("this daemon has no mesh state home".into()))?;
+            if store
+                .joining()?
+                .is_none_or(|now| now.hint != joining.hint || !now.is_waiting())
+            {
+                return Ok(false);
+            }
+            let root = pu_core::mesh::root::from_pem("CERTIFICATE", &bundle.root_cert_pem)?;
+            if pu_core::mesh::invite::root_sha256(&root) != joining.root_sha256 {
+                return Err(MeshError::Certificate(
+                    "it names another mesh than the code".into(),
+                ));
+            }
+            let (_, spki) = joining.request.verify_key()?;
+            store.join(bundle, &spki, now())?;
+            if let Ok(Some(policy)) = store.policy() {
+                // Where this machine reached the one that made the code, as
+                // `pu mesh peer add` would keep it: with no hub and no
+                // discovery, nothing else says where any member is.
+                if policy.member(&joining.via).is_some() {
+                    for address in &joining.endpoints {
+                        if let Err(error) = store.add_peer(&joining.via, address) {
+                            tracing::warn!(%error, "joined, but an address of the machine that made the code was not kept");
+                        }
+                    }
+                }
+                self.refuse_members(&revoked_members(&policy.revoked, &[&policy]));
+            }
+            self.refresh_mesh_edge();
+        }
+        self.mesh_spread.retry_now();
+        self.mesh_joining_changed();
+        Ok(true)
     }
 
     fn refresh_mesh_edge(&self) {
@@ -720,7 +860,7 @@ impl Engine {
         &self,
         key: Arc<dyn pu_core::identity::MachineIdentity>,
     ) {
-        let _ = self.machine_identity.set(Ok(key));
+        self.set_machine_identity(Ok(key));
     }
 
     /// The live mesh sessions (C22).
@@ -757,6 +897,8 @@ impl Engine {
         // The snapshot's pending list is read now, not trusted from the
         // last change (ruling 31).
         self.mesh_pending_changed();
+        // And its own join (V8).
+        self.mesh_joining_changed();
         // And the project settings it serves (MESH-PROJ.6).
         self.project_settings_told();
         self.mesh_monitor.subscribe(self)
@@ -1682,7 +1824,7 @@ impl Engine {
 
     fn member_key(&self) -> Result<Arc<dyn pu_core::identity::MachineIdentity>, Refusal> {
         match self.machine_identity() {
-            Some(Ok(key)) => Ok(key.clone()),
+            Some(Ok(key)) => Ok(key),
             Some(Err(error)) => Err(Box::new(Response::Error {
                 code: "MESH".into(),
                 message: format!("no machine identity: {error}"),
@@ -1705,7 +1847,6 @@ impl Engine {
                 | Request::MeshPresence
                 | Request::MeshPeers
                 | Request::MeshPolicyGet
-                | Request::MeshJoin { bundle: None }
         );
         let response = match self.mesh_request(request).await {
             Ok(response) => response,
@@ -1720,6 +1861,12 @@ impl Engine {
         response
     }
 
+    /// Drop this machine's own join, waiting or ended (V8).
+    fn joining_dropped(&self) {
+        self.mesh_join_wait.stop();
+        self.mesh_joining_changed();
+    }
+
     async fn mesh_request(&self, request: Request) -> Result<Response, Refusal> {
         let store = self.mesh_store()?.clone();
         // Every mesh request but a status or a join request changes the
@@ -1727,7 +1874,6 @@ impl Engine {
         let _edit = match request {
             Request::MeshStatus
             | Request::MeshPresence
-            | Request::MeshJoin { bundle: None }
             | Request::MeshPolicyGet
             | Request::MeshPeers => None,
             _ => Some(self.mesh_edits.lock().await),
@@ -1742,6 +1888,7 @@ impl Engine {
                 let (mesh, recovery_key) = store
                     .create(&computer_name(), name.as_deref(), now)
                     .map_err(mesh_error)?;
+                self.joining_dropped();
                 self.refresh_mesh_edge();
                 Response::MeshResult {
                     mesh: Some(mesh),
@@ -1752,6 +1899,7 @@ impl Engine {
                     hub: None,
                     unbound_machine_sockets: None,
                     devices: None,
+                    joining: None,
                     policy_conflict: None,
                 }
             }
@@ -1770,6 +1918,10 @@ impl Engine {
                     unbound_machine_sockets: Some(self.unbound_machine_sockets())
                         .filter(|unbound| !unbound.is_empty()),
                     devices: Some(self.mesh_device_access()),
+                    joining: store
+                        .joining()
+                        .map_err(mesh_error)?
+                        .map(|joining| Box::new(joining.report())),
                     policy_conflict: self.mesh_policy_conflict(),
                 }
             }
@@ -1820,53 +1972,9 @@ impl Engine {
                 }
                 policy_result(envelope, Vec::new())?
             }
-            Request::MeshSign { request } => {
-                let (bundle, entry) = store.sign_join(&request, now).map_err(mesh_error)?;
-                tracing::info!(member_id = %entry.id, name = %entry.name, "signed a mesh member");
-                Response::MeshSigned {
-                    bundle,
-                    member_id: entry.id,
-                    name: entry.name,
-                }
-            }
-            Request::MeshJoin { bundle: None } => {
-                let key = self.member_key()?;
-                let request = pu_core::mesh::join::MeshJoinRequest::new(
-                    pu_core::mesh::root::MemberKind::Computer,
-                    &computer_name(),
-                    key.public_key_spki(),
-                    now,
-                )
-                .map_err(mesh_error)?
-                .sign(|bytes| key.sign(bytes))
-                .map_err(mesh_error)?;
-                Response::MeshJoinRequestResult { request }
-            }
-            Request::MeshJoin {
-                bundle: Some(bundle),
-            } => {
-                let key = self.member_key()?;
-                let mesh = store
-                    .join(&bundle, key.public_key_spki(), now)
-                    .map_err(mesh_error)?;
-                if let Ok(Some(policy)) = store.policy() {
-                    self.refuse_members(&revoked_members(&policy.revoked, &[&policy]));
-                }
-                self.refresh_mesh_edge();
-                Response::MeshResult {
-                    mesh: Some(mesh),
-                    recovery_key: None,
-                    policy: store.policy().map_err(mesh_error)?,
-                    sessions: None,
-                    listening: None,
-                    hub: None,
-                    unbound_machine_sockets: None,
-                    devices: None,
-                    policy_conflict: None,
-                }
-            }
             Request::MeshLeave { forget_root } => {
                 store.leave(forget_root, now).map_err(mesh_error)?;
+                self.joining_dropped();
                 self.stop_mesh_edge();
                 self.mesh_pending_changed();
                 self.revocations
@@ -1882,6 +1990,7 @@ impl Engine {
                     hub: None,
                     unbound_machine_sockets: None,
                     devices: None,
+                    joining: None,
                     policy_conflict: None,
                 }
             }
@@ -1966,6 +2075,7 @@ impl Engine {
                     hub: None,
                     unbound_machine_sockets: None,
                     devices: None,
+                    joining: None,
                     policy_conflict: None,
                 }
             }

@@ -89,7 +89,7 @@ nonisolated enum MeshMachines {
             if !listed.contains(entry.memberId) { return true }
             guard let theirs = entry.policyVersion, let ours = policyVersion else { return false }
             return theirs > ours
-        case .pending, .deviceSessions, .projectSettings:
+        case .pending, .deviceSessions, .projectSettings, .joining:
             return false
         }
     }

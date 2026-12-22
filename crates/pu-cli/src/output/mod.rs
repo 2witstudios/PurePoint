@@ -382,12 +382,11 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::MeshPresenceResult { .. }
         | Response::MeshAdminResult { .. }
         | Response::MeshEffectiveGrantsResult { .. }
-        | Response::MeshJoinRequestResult { .. }
-        | Response::MeshSigned { .. }
         | Response::MeshPolicyResult { .. }
         | Response::MeshPeersResult { .. }
-        | Response::MeshDeviceInviteResult { .. }
-        | Response::MeshDevicePendingResult { .. }
+        | Response::MeshInviteResult { .. }
+        | Response::MeshJoinResult { .. }
+        | Response::MeshPendingResult { .. }
         | Response::ProjectSettingsResult { .. }
         | Response::MeshJoinClaimResult { .. }
         | Response::DeviceHello(_)

@@ -20,15 +20,15 @@ import type { ErrorDetail } from './ErrorDetail';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
-import type { JoinBundle } from './JoinBundle';
 import type { MachineStats } from './MachineStats';
 import type { MeshDeviceAccess } from './MeshDeviceAccess';
 import type { MeshHubStatus } from './MeshHubStatus';
+import type { MeshJoining } from './MeshJoining';
 import type { MeshPolicyConflict } from './MeshPolicyConflict';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
 import type { PeerHint } from './PeerHint';
-import type { PendingDevice } from './PendingDevice';
+import type { PendingMember } from './PendingMember';
 import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
@@ -433,13 +433,18 @@ export type Response =
        */
       devices?: MeshDeviceAccess;
       /**
+       * This machine's own join, waiting or ended (`MeshStatus` only, V8).
+       */
+      joining?: MeshJoining;
+      /**
        * Another admin's policy conflicts with the one in force here
        * (`MeshStatus` only, V9); left out when none does.
        */
       policy_conflict?: MeshPolicyConflict;
     }
-  | { type: 'mesh_device_invite_result'; payload: string; expires_at: number }
-  | { type: 'mesh_device_pending_result'; pending: Array<PendingDevice> }
+  | { type: 'mesh_invite_result'; payload: string; expires_at: number }
+  | { type: 'mesh_pending_result'; pending: Array<PendingMember> }
+  | { type: 'mesh_join_result'; joining: MeshJoining }
   | { type: 'project_settings_result'; settings: ProjectSettings }
   | { type: 'mesh_join_claim_result'; request: SignedJoinRequest }
   | {
@@ -457,8 +462,6 @@ export type Response =
   | ({ type: 'device_grants' } & DeviceGrantsReport)
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
-  | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
-  | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }
   | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | {

@@ -67,7 +67,7 @@ Choose **Browser** beside **Files** in the create dialog or **Open Browser** in 
 
 ## Phones and iPads
 
-Phones and iPads reach this PC through your mesh as devices: show an invite with `pu mesh device invite`, then approve it with `pu mesh device approve`. They talk to the daemon itself, so the app doesn't need to be running.
+Phones and iPads reach this PC through your mesh as devices: show an invite with `pu mesh invite --phone`, then approve it with `pu mesh approve`. They talk to the daemon itself, so the app doesn't need to be running.
 
 ## Where things live
 

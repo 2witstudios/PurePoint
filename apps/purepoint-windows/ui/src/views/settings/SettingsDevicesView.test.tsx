@@ -730,6 +730,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       at: USED,
       expires_at: USED + 86_400,
       via,
+      kind: 'device' as const,
       fingerprint: member.slice(0, 8),
     });
     // The joins come only from the stream (ruling 31): a snapshot's `pending`.
@@ -746,8 +747,8 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         reply ??
           ((request) =>
             Promise.resolve(
-              (request.type === 'mesh_device_invite'
-                ? { type: 'mesh_device_invite_result', payload: INVITE, expires_at: EXPIRES }
+              (request.type === 'mesh_invite'
+                ? { type: 'mesh_invite_result', payload: INVITE, expires_at: EXPIRES }
                 : { type: 'ok' }) as Response,
             )),
       );
@@ -769,7 +770,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         `Expires at ${localTime(EXPIRES)}`,
       );
       expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
-        { type: 'mesh_device_invite' },
+        { type: 'mesh_invite', for: 'device' },
       ]);
     });
 
@@ -784,8 +785,8 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
         expect(mesh.request).toHaveBeenCalledTimes(2);
       });
       expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
-        { type: 'mesh_device_invite' },
-        { type: 'mesh_device_invite' },
+        { type: 'mesh_invite', for: 'device' },
+        { type: 'mesh_invite', for: 'device' },
       ]);
     });
 
@@ -891,7 +892,37 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       ]);
     });
 
-    it('given Refuse…, should ask first and send mesh_device_refuse only on confirm', async () => {
+    it('given Approve… on a machine, should offer no preset and send none', async () => {
+      const mesh = joinsFollower(true);
+      await studioRow(mesh);
+      const attic = {
+        ...join('m-q7k2m4p9zzzzzzzz', 'attic-2', 'm-this'),
+        kind: 'computer' as const,
+        returning: 'admin' as const,
+      };
+      mesh.send(meshSnapshot({ pending: [attic] }));
+      await screen.findByTestId('devices-mesh-joins');
+      fireEvent.click(screen.getByRole('button', { name: 'Approve… attic-2' }));
+      const sheet = screen.getByRole('dialog', { name: 'Add attic-2 to the mesh?' });
+      expect(sheet).toHaveTextContent(
+        `Check that the new machine shows m-q7k2m4 before you approve. Invite used at ${localTime(USED)}.`,
+      );
+      expect(sheet).toHaveTextContent('It can use every machine in the mesh, and they can use it.');
+      expect(sheet).toHaveTextContent(
+        'It was an admin in this mesh. Approving makes it one again.',
+      );
+      expect(within(sheet).queryByRole('radio')).toBeNull();
+      expect(within(sheet).queryByRole('combobox')).toBeNull();
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Approve' }));
+      await waitFor(() => {
+        expect(mesh.request).toHaveBeenCalled();
+      });
+      expect(mesh.request.mock.calls.map(([sent]) => sent)).toEqual([
+        { type: 'mesh_approve', member: attic.member_id },
+      ]);
+    });
+
+    it('given Refuse…, should ask first and send mesh_refuse only on confirm', async () => {
       const mesh = joinsFollower(true);
       await withJoins(mesh);
       fireEvent.click(screen.getByRole('button', { name: 'Refuse… iPad' }));
@@ -908,7 +939,7 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       );
       await waitFor(() => {
         expect(mesh.request).toHaveBeenCalledWith({
-          type: 'mesh_device_refuse',
+          type: 'mesh_refuse',
           member: TABLET.member_id,
         });
       });
