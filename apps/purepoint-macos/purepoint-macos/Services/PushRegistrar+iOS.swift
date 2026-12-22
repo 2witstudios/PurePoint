@@ -77,12 +77,15 @@ import UserNotifications
     /// machine is told once it has said this iPad's grants there (`grantsRead`).
     func machineRunning(_ machine: MachineState) {
         told.remove(machine.id)
-        if let appState, appState.mergedSSHMachinesByMember.values.contains(where: { $0 === machine }) {
-            // Reached through the mesh: it only has its SSH registration to forget.
-            return appState.settleMergedMachines()
-        }
+        // Reached through the mesh: it only has its SSH registration to forget.
+        if isMerged(machine) { appState?.settleMergedMachines(); return }
         guard !machine.machine.isMesh || machine.allowsPush != nil else { return }
         Task { await sync(machine) }
+    }
+
+    /// Whether it's an SSH machine reached through the mesh instead (R14).
+    private func isMerged(_ machine: MachineState) -> Bool {
+        appState?.mergedSSHMachinesByMember.values.contains { $0 === machine } ?? false
     }
 
     /// A mesh machine said what this iPad may do there: tell it if it hasn't been, or withdraw.
@@ -98,8 +101,10 @@ import UserNotifications
     }
 
     /// An SSH machine is reached through the mesh from now on: it forgets its SSH registration.
-    /// False while it still has it: it isn't up, or didn't take the request.
+    /// False while it still has it: it isn't up, didn't take the request, or is just being told
+    /// (`sync` settles it after).
     func withdraw(_ machine: MachineState) async -> Bool {
+        guard !working.contains(machine.id) else { return false }
         guard registeredMachines.contains(machine.id) else { return true }
         guard machine.state.isDaemonRunning else { return false }
         let client = machine.endpoint.makeClient()
@@ -159,7 +164,7 @@ import UserNotifications
 
     private func sync(_ machine: MachineState) async {
         let id = machine.id
-        guard let config else { return }
+        guard let config, !isMerged(machine) else { return }
         guard !working.contains(id) else {
             again.insert(id)
             return
@@ -167,7 +172,12 @@ import UserNotifications
         working.insert(id)
         defer {
             working.remove(id)
-            if again.remove(id) != nil { Task { await sync(machine) } }
+            let changed = again.remove(id) != nil
+            if isMerged(machine) {
+                appState?.settleMergedMachines()
+            } else if changed {
+                Task { await sync(machine) }
+            }
         }
         let deviceID: String
         if machine.machine.isMesh {

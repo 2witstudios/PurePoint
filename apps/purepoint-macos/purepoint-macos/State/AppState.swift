@@ -1163,6 +1163,11 @@ final class AppState {
         else { return nil }
         pendingSelectAgentId = nil
         pendingSelectAgentMachineId = nil
+        // Its tab may be behind another in its pane.
+        if let location = registry.workspace(id: workspaceId)?.location(ofAgent: agentId) {
+            registry.selectTab(workspaceId: workspaceId, surfaceId: location.surfaceId)
+            registry.setFocus(workspaceId: workspaceId, leafId: location.leafId)
+        }
         return (agentId, workspaceId)
     }
 

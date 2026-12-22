@@ -429,6 +429,21 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         XCTAssertFalse(app.sidebarMachines.contains { $0 === ssh })
     }
 
+    /// At launch its SSH connection is queued before the mesh's machines are known: it ends too,
+    /// and what was chosen on it is its mesh machine's from then on.
+    func testGivenAnSSHMachineNotYetConnectedItShouldEndAndTheLibraryShouldUseItsMeshMachine() async throws {
+        let app = try await app()
+        var machine = Machine(id: UUID(), name: "studio-ssh", sshHost: "studio")
+        machine.enrolledMemberId = Fleet.studio
+        let ssh = MachineState(machine: machine, appState: app, registry: nil)
+        XCTAssertEqual(ssh.state, .disconnected)
+        app.machines.append(ssh)
+        app.pickedLibraryMachineId = ssh.id
+        app.settleMergedMachines()
+        try await until("its connection to end") { ssh.isUserDisconnecting }
+        XCTAssertTrue(app.libraryMachine === (try self.machine(Fleet.studio, in: app)))
+    }
+
     // MARK: Push
 
     private let config = PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "sandbox", keychainGroup: nil)

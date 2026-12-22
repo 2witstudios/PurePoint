@@ -11,7 +11,7 @@ extension AppState {
     /// The machine whose daemon the library screens use.
     var libraryMachine: MachineState? {
         selectedLibraryMachine
-            ?? pickedLibraryMachineId.flatMap { id in machines.first { $0.machine.id == id } }
+            ?? pickedLibraryMachineId.flatMap(reachedMachine)
             ?? sidebarMachines.first { $0.state.isDaemonRunning }
             ?? sidebarMachines.first
     }
@@ -22,7 +22,7 @@ extension AppState {
 
     private var selectedLibraryMachine: MachineState? {
         guard let activeProjectRoot, let id = ProjectKey(id: activeProjectRoot).machineId else { return nil }
-        return machines.first { $0.machine.id == id }
+        return reachedMachine(id)
     }
 
     /// Identifies the library's daemon, so screens reload when it changes.

@@ -66,7 +66,7 @@ final class MachineState: Identifiable {
     @ObservationIgnored private var hiddenRoots: Set<String>
     /// Closing the forward after pending layout saves were flushed; a reconnect waits for it.
     @ObservationIgnored private var disconnectTask: Task<Void, Never>?
-    @ObservationIgnored private var isUserDisconnecting = false
+    @ObservationIgnored private(set) var isUserDisconnecting = false
     @ObservationIgnored private let snapshots: MachineCheckoutSnapshotStore
     /// Set by Remove Machine: nothing this computer still reports may write its snapshot back.
     @ObservationIgnored private var isForgotten = false
@@ -282,10 +282,10 @@ final class MachineState: Identifiable {
     }
 
     /// Names of files with unsaved edits in this machine's projects — file-pane tabs and the
-    /// editors of worktree and checkout views — which disconnecting would drop.
+    /// editors of worktree and checkout views — and in its Home, which disconnecting would drop.
     var unsavedFileNames: [String] {
         var names: [String] = []
-        for project in projects {
+        for project in projects + [homeWorkspace].compactMap({ $0 }) {
             for name in unsavedFileNames(in: project) where !names.contains(name) { names.append(name) }
         }
         return names

@@ -35,6 +35,16 @@ extension AppState {
         return ids.compactMapValues { id in machines.first { $0.machine.id == id } }
     }
 
+    #if os(iOS)
+    /// The machine `id` is reached as: a merged SSH machine's is its mesh machine (R14).
+    func reachedMachine(_ id: UUID) -> MachineState? {
+        if let member = mergedSSHMachinesByMember.first(where: { $0.value.id == id })?.key {
+            return machines.first { $0.machine.meshMemberId == member }
+        }
+        return machines.first { $0.id == id }
+    }
+    #endif
+
     /// Each SSH machine's enrolled member ID (`machines.json` `member_id`).
     private var enrolledMembers: [UUID: String] {
         var enrolled: [UUID: String] = [:]
@@ -96,7 +106,8 @@ extension AppState {
         let merged = Set(mergedSSHMachinesByMember.values.map(\.id))
         for state in machines where !state.machine.isMesh {
             if merged.contains(state.id) {
-                guard state.state != .disconnected else { continue }
+                // Not its state: a connection still queued hasn't changed that.
+                guard !state.isUserDisconnecting else { continue }
                 Task {
                     guard await PushRegistrar.shared.withdraw(state),
                         self.mergedSSHMachinesByMember.values.contains(where: { $0 === state })
