@@ -25,6 +25,7 @@ import {
   joinCodeFrom,
 } from '../../model/machinesPage.ts';
 import type { MemberKind } from '../../protocol';
+import { onCloseHeld, quitWindow } from '../../services/windowChrome.ts';
 import { ModalSheet } from '../shell/ModalSheet.tsx';
 import { InviteQrCode } from './InviteQrCode.tsx';
 import type { MachineTarget } from './MeshDialogs.tsx';
@@ -261,6 +262,7 @@ export function MeshApproveSheet({
 /**
  * A new mesh's recovery key, which PurePoint never shows again. The shell shows it above everything
  * (`ContentView.tsx`) until the person says they saved it, whatever closed or opened meanwhile.
+ * Closing PurePoint asks first: the key is nowhere else.
  */
 export function RecoveryKeySheet({
   recoveryKey,
@@ -270,13 +272,66 @@ export function RecoveryKeySheet({
   onSaved: () => void;
 }) {
   const [saved, setSaved] = useState(false);
+  const [quitting, setQuitting] = useState(false);
+  /** Shown again, after closing PurePoint was called off. */
+  const [again, setAgain] = useState(false);
+
+  useEffect(() => {
+    const listening = onCloseHeld(() => {
+      setQuitting(true);
+    });
+    listening.catch((error: unknown) => {
+      console.error('PurePoint: closing with an unsaved recovery key will not ask', error);
+    });
+    return () => {
+      listening.then(
+        (stop) => {
+          stop();
+        },
+        () => undefined,
+      );
+    };
+  }, []);
+
+  if (quitting) {
+    const goBack = () => {
+      setQuitting(false);
+      setAgain(true);
+    };
+    return (
+      <Dialog
+        key="quit"
+        title="Quit without saving the recovery key?"
+        testId="machines-recovery-quit"
+        onCancel={goBack}
+      >
+        <p className="sidebar-confirm-message">
+          PurePoint doesn&apos;t keep it and can&apos;t show it again. Without it, nobody can manage
+          your machines and devices if you lose this PC.
+        </p>
+        <div className="sidebar-confirm-buttons">
+          <button type="button" onClick={quitWindow}>
+            Quit Anyway
+          </button>
+          <button type="button" data-default="true" autoFocus onClick={goBack}>
+            Go Back
+          </button>
+        </div>
+      </Dialog>
+    );
+  }
   return (
-    <Dialog title="Save your recovery key" testId="machines-recovery" onCancel={null}>
+    <Dialog key="save" title="Save your recovery key" testId="machines-recovery" onCancel={null}>
       <p className="sidebar-confirm-message">
         If you lose this PC, this key is the only way to manage your machines and devices again.
         PurePoint shows it once and doesn&apos;t keep it. Write it down, or put it in a password
         manager.
       </p>
+      {again && (
+        <p className="sidebar-confirm-message settings-warning" role="alert">
+          {PAGE_WORDS.recoveryKeyAgain}
+        </p>
+      )}
       <code className="machines-code" data-testid="machines-recovery-key">
         {recoveryKey}
       </code>

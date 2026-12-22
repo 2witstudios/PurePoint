@@ -58,6 +58,26 @@ export function runWindowAction(action: WindowAction): void {
   });
 }
 
+/**
+ * Holds the window open while the returned listener lives: closing it calls `handler` instead, and
+ * `quitWindow` closes it for good.
+ */
+export async function onCloseHeld(handler: () => void): Promise<UnlistenFn> {
+  return await getCurrentWindow().onCloseRequested((event) => {
+    event.preventDefault();
+    handler();
+  });
+}
+
+/** Closes the main window without asking again. */
+export function quitWindow(): void {
+  getCurrentWindow()
+    .destroy()
+    .catch((error: unknown) => {
+      console.error('PurePoint: closing the window failed', error);
+    });
+}
+
 export function isMaximized(): Promise<boolean> {
   return getCurrentWindow().isMaximized();
 }

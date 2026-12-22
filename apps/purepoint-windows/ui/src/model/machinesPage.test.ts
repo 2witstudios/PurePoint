@@ -66,6 +66,17 @@ describe("a machine's words", () => {
     expect(machineStatus(busy, false).tone).toBe('error');
   });
 
+  it('should say what to do about a machine that answered and refused', () => {
+    const steps = (state: MeshComputerRow['state']) => machineHelp(row({ state }))?.steps;
+    expect(steps('version')).toEqual(['Update PurePoint on that machine.']);
+    expect(steps('identity')).toEqual([
+      'If PurePoint was set up again on studio, remove it from the mesh and add it with a new code.',
+    ]);
+    expect(steps('expired')).toHaveLength(2);
+    expect(steps('revoked')).toEqual(['Add the removed machine again with a new code.']);
+    expect(steps('not_granted')).toEqual([]);
+  });
+
   it('should list the address in use, then those skipped, one a row', () => {
     const tried = [
       { candidate: '192.168.1.7:1', skipped: 'unreachable', route: 'direct' as const },

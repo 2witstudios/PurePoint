@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { sharedMeshFollower } from '../../services/meshStream.ts';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as windowChrome from '../../services/windowChrome.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts';
 import { AppStateContext } from './appContext.ts';
@@ -274,6 +275,44 @@ describe('ContentView', () => {
       fireEvent.click(next);
       expect(key()).toBeNull();
       expect(document.querySelector('main.detail-column')).not.toHaveAttribute('inert');
+    });
+
+    it('given PurePoint is closed before it is saved, should ask first', async () => {
+      let close = () => {};
+      const stop = vi.fn();
+      const quit = vi.spyOn(windowChrome, 'quitWindow').mockReturnValue();
+      vi.spyOn(windowChrome, 'onCloseHeld').mockImplementation((handler) => {
+        close = handler;
+        return Promise.resolve(stop);
+      });
+      const { land } = creating();
+      expect(windowChrome.onCloseHeld).not.toHaveBeenCalled();
+      await land();
+      act(() => {
+        close();
+      });
+      const asked = screen.getByRole('dialog', { name: 'Quit without saving the recovery key?' });
+      const goBack = within(asked).getByRole('button', { name: 'Go Back' });
+      expect(goBack).toHaveFocus();
+      fireEvent.click(goBack);
+      expect(quit).not.toHaveBeenCalled();
+      expect(key()).toHaveTextContent('paper-key');
+      expect(screen.getByTestId('machines-recovery')).toHaveTextContent(
+        "You haven't confirmed saving this key.",
+      );
+      act(() => {
+        close();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Quit Anyway' }));
+      expect(quit).toHaveBeenCalledOnce();
+
+      // Once saved, closing no longer asks.
+      act(() => {
+        mesh.recoveryKeySaved();
+      });
+      await waitFor(() => {
+        expect(stop).toHaveBeenCalledOnce();
+      });
     });
 
     it('given Settings closes while the mesh is being made, should still show', async () => {

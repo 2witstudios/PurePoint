@@ -119,10 +119,7 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
   });
 
   it("the page's words", () => {
-    // Windows never shows the recovery key again: its sheet stays up until the key is saved.
-    const { recoveryKeyAgain, ...words } = fixture.words;
-    expect(recoveryKeyAgain).toBeDefined();
-    expect(PAGE_WORDS).toEqual(words);
+    expect(PAGE_WORDS).toEqual(fixture.words);
   });
 
   it('versions, networks and pasted codes', () => {

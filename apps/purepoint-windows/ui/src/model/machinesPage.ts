@@ -81,8 +81,6 @@ export interface MachineHelp {
 const HELP_WITHOUT_ERROR: Readonly<Record<string, string>> = {
   version: 'It needs a newer PurePoint to work with this PC.',
   identity: 'Another machine may have its address now. PurePoint keeps looking for it.',
-  expired: 'Remove it from the mesh, then add it again with a new code.',
-  revoked: 'To use it again, add it with a new code.',
   not_granted: "The mesh doesn't let this PC use it. Ask an admin.",
   not_listed: 'It will answer once it gets the mesh policy that added this PC.',
 };
@@ -103,9 +101,30 @@ export function machineHelp(row: MeshComputerRow): MachineHelp | null {
   return {
     title: `${meshRowState(row) ?? 'Something went wrong'}.`,
     text: meshRowProblem(row) ?? HELP_WITHOUT_ERROR[row.state] ?? "PurePoint can't use it for now.",
-    // The two share no protocol, so an update can't be asked for from here.
-    steps: row.state === 'version' ? [PAGE_WORDS.needsUpdate] : [],
+    steps: refusedSteps(row),
   };
+}
+
+/** What to do about a machine that answered and refused. */
+function refusedSteps(row: MeshComputerRow): string[] {
+  switch (row.state) {
+    // The two share no protocol, so an update can't be asked for from here.
+    case 'version':
+      return [PAGE_WORDS.needsUpdate];
+    case 'identity':
+      return [
+        `If PurePoint was set up again on ${row.name}, remove it from the mesh and add it with a new code.`,
+      ];
+    case 'expired':
+      return [
+        'Check that the date is right on both machines.',
+        'If it is, add the machine whose certificate expired again with a new code.',
+      ];
+    case 'revoked':
+      return ['Add the removed machine again with a new code.'];
+    default:
+      return [];
+  }
 }
 
 /** One address PurePoint dialled, and how it went. */
@@ -309,10 +328,7 @@ export function accessInForce(
 
 // MARK: - Words
 
-/**
- * The page's words, the same in the Apple apps (docs/reference/fixtures/machines-page, `words`).
- * The fixture's `recoveryKeyAgain` has no place here: the key's sheet never closes until it is saved.
- */
+/** The page's words, the same in the Apple apps (docs/reference/fixtures/machines-page, `words`). */
 export const PAGE_WORDS = {
   hubMakeOpen: 'Make It the Hub…',
   hubMakeTitle: 'Make <here> the hub?',
@@ -337,6 +353,7 @@ export const PAGE_WORDS = {
   replaceCustomTitle: 'Replace custom access?',
   replaceCustomText: 'Its limits on projects, dates and machines are lost.',
   replaceCustomConfirm: 'Replace',
+  recoveryKeyAgain: "You haven't confirmed saving this key. PurePoint shows it only until you do.",
   needsUpdate: 'Update PurePoint on that machine.',
   leaveTitle: 'Leave the mesh on <here>?',
   leaveText:
