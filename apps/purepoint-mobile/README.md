@@ -1,6 +1,6 @@
 # PurePoint Mobile
 
-The iPhone app shows the agents, terminals and browsers of the machines in your mesh. Each device's grants come from the mesh's signed policy; the owner sets them in Devices on any machine in the mesh.
+The iPhone app shows the agents, terminals and browsers of the machines in your mesh. Each device's grants come from the mesh's signed policy; the owner sets them in Settings › Machines & devices on any machine in the mesh.
 
 ## Setup with the Mac app
 

@@ -218,6 +218,11 @@ nonisolated enum MeshDeviceJoin {
     /// Whether a waiting join is a machine's: a full member, with no preset to choose (V5.1).
     static func isMachine(_ memberId: String) -> Bool { memberId.hasPrefix("m-") }
 
+    /// The join a new code brought: the first of its kind that wasn't waiting already.
+    static func arrived(_ rows: [Row], machine: Bool, earlier: Set<String>) -> Row? {
+        rows.first { $0.isMachine == machine && !earlier.contains($0.memberId) }
+    }
+
     static func rows(_ pending: [Pending], thisMember: String?, names: [String: String]) -> [Row] {
         pending.map {
             Row(memberId: $0.memberId, name: $0.name, fingerprint: $0.fingerprint ?? fingerprint($0.memberId),

@@ -142,17 +142,7 @@ struct MeshGrantsFixtureTests {
     @Test func givenTheSharedWordsShouldUseThem() throws {
         let texts = try #require(try Self.fixture()["texts"] as? [String: Any])
         #expect(texts["grant"] as? String == MeshGrants.Text.grant)
-        #expect(texts["grantTitle"] as? String == MeshGrants.Text.grantTitle)
-        #expect(texts["grantTarget"] as? String == MeshGrants.Text.grantTarget)
         #expect(texts["everyComputer"] as? String == MeshGrants.Text.everyComputer)
-        let presets = try #require(texts["presets"] as? [String: String])
-        for preset in MeshGrants.Preset.allCases {
-            #expect(presets[preset.rawValue] == MeshGrants.Text.preset(preset))
-        }
-        #expect(texts["revokeGrant"] as? String == MeshGrants.Text.revokeGrant)
-        #expect(texts["revokeGrantTitle"] as? String == MeshGrants.Text.revokeGrantTitle)
-        #expect(texts["revokeGrantMessage"] as? String == MeshGrants.Text.revokeGrantMessage)
-        #expect(texts["revokeGrantConfirm"] as? String == MeshGrants.Text.revokeGrantConfirm)
         #expect(texts["draftTitle"] as? String == MeshGrants.Text.draftTitle)
         #expect(texts["draftMessage"] as? String == MeshGrants.Text.draftMessage)
         #expect(texts["draftProjects"] as? String == MeshGrants.Text.draftProjects)

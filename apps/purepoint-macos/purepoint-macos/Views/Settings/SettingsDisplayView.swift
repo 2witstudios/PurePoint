@@ -7,9 +7,6 @@ struct SettingsDisplayView: View {
         @Bindable var settings = settingsState
 
         VStack(alignment: .leading, spacing: 24) {
-            Text("Display")
-                .font(.system(size: 18, weight: .semibold))
-
             GroupBox("Appearance") {
                 Picker("", selection: $settings.appearance) {
                     ForEach(AppAppearance.allCases, id: \.self) { option in

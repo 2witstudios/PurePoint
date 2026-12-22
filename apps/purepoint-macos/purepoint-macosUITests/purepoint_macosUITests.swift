@@ -44,6 +44,37 @@ final class purepoint_macosUITests: XCTestCase {
         try exerciseChatChrome(active: true)
     }
 
+    /// Settings is a page in the main window: it takes the workspace's place, and gives it back.
+    @MainActor
+    func testSettingsIsAPageWithEachSectionAndAWayBack() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+
+        let welcome = app.staticTexts["agent-chat-welcome-title"]
+        XCTAssertTrue(welcome.waitForExistence(timeout: 12))
+        app.typeKey(",", modifierFlags: .command)
+
+        let back = app.buttons["settings-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        for section in ["general", "devices", "agents", "hotkeys", "display", "about"] {
+            XCTAssertTrue(app.buttons["settings-section-\(section)"].exists, section)
+        }
+        app.buttons["settings-section-devices"].click()
+        XCTAssertTrue(app.descendants(matching: .any)["machines-page"].firstMatch.waitForExistence(timeout: 5))
+
+        back.click()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(welcome.exists)
+
+        // Escape leaves it too.
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor
     func testDraggingSidebarDividerReleasesKeyboardFocus() throws {
         let app = XCUIApplication()

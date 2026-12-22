@@ -69,7 +69,7 @@ struct DebugLaunchArguments {
 /// No route selects a workspace: that attaches its terminals, which claims their size for
 /// whoever else is watching. `-PUDebugSelectAgent` names the agent explicitly instead.
 /// | `worktree/<project>/<branch>` | the worktree's detail |
-/// | `add-machine` | the Add machine sheet, which joins a mesh |
+/// | `add-machine` | Settings › Machines & devices, which joins a mesh |
 /// | `open-project` | the Open Project remote folder picker |
 enum DebugOpenRoute: Equatable, CustomStringConvertible {
     case settings(SettingsSection?)
@@ -100,12 +100,6 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
 
     var description: String { "\(self)" }
 
-    /// The settings section to show first, when this route opens Settings at one.
-    var settingsSection: SettingsSection? {
-        if case .settings(let section) = self { return section }
-        return nil
-    }
-
     /// What opening the route does now, or nil while what it names has not loaded.
     @MainActor
     func resolve(appState: AppState) -> Action? {
@@ -113,8 +107,8 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
             appState.remoteProjects.first { $0.projectName == name }
         }
         switch self {
-        case .settings:
-            return .run { appState.showSettings = true }
+        case .settings(let section):
+            return .run { appState.openSettings(section ?? .general) }
         case .project(let name):
             return project(name).map { .select(.project($0.projectId)) }
         case .worktree(let name, let branch):
@@ -122,20 +116,12 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
             else { return nil }
             return .select(.worktree(worktree.id))
         case .addMachine:
-            return .run { DebugAddMachinePresenter.shared.show = true }
+            return .run { appState.openSettings(.devices) }
         case .openProject:
             guard let open = AppLifecycleHooks.openProject, !appState.machines.isEmpty else { return nil }
             return .run { open() }
         }
     }
-}
-
-/// Asks the sidebar footer to show its Add machine sheet, as its button does.
-@Observable
-@MainActor
-final class DebugAddMachinePresenter {
-    static let shared = DebugAddMachinePresenter()
-    var show = false
 }
 #endif
 #endif

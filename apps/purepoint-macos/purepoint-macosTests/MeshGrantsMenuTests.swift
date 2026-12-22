@@ -83,29 +83,6 @@ struct MeshGrantsMenuTests {
     // MARK: - Devices admin actions (C44)
 
     #if os(macOS)
-    @Test func givenAnAdminShouldOfferGrantTargetsAndListEachMembersGrants() {
-        let members: [MeshDeviceCatalog.RosterMember] = [
-            .init(id: "m-me", kind: "computer", name: "desk", admin: true),
-            .init(id: "m-studio", kind: "computer", name: "studio", admin: false),
-            .init(id: "m-old", kind: "computer", name: "old", admin: false),
-            .init(id: "d-phone0000000000", kind: "device", name: "phone", admin: false),
-        ]
-        var roster = MeshRoster(thisMember: "m-me", members: members, revoked: ["m-old"])
-        roster.grants = [MeshGrants.Grant(from: "d-phone0000000000", to: "m-studio", ops: MeshGrants.Preset.view.ops,
-                                          expiresAt: nil)]
-        let admin = MeshAdminActions(roster: roster)
-        #expect(admin.isAdmin)
-        let phone = members[3]
-        // Every computer, then each computer still in the mesh: never a device or a revoked one.
-        #expect(admin.targets(for: phone).map(\.id) == ["*computers", "m-me", "m-studio"])
-        #expect(admin.targets(for: members[1]).map(\.id) == ["*computers", "m-me"])
-        #expect(admin.grants(of: phone.id).map(MeshAdminActions.describe) == ["View on studio"])
-        #expect(admin.grants(of: "m-studio").isEmpty)
-
-        roster.thisMember = "m-studio"
-        #expect(!MeshAdminActions(roster: roster).isAdmin)
-    }
-
     @Test func givenAnAdminRequestRefusedShouldSayWhyAndGivenAnyOtherReplyNothing() {
         #expect(AppState.meshAdminFailure(.error(code: "NOT_ADMIN", message: "not an admin")) == "not an admin")
         #expect(AppState.meshAdminFailure(.ok) == nil)
@@ -160,7 +137,7 @@ struct MeshGrantsMenuTests {
         app.meshAdminSendForTesting = { request in
             sent.append(request)
             if case .meshRevoke(_, nil) = request {
-                return Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"Revoking an admin takes the paper key."}"#.utf8)
+                return Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"Revoking an admin takes the recovery key."}"#.utf8)
             }
             return Data(#"{"type":"mesh_result","mesh":null}"#.utf8)
         }
@@ -172,9 +149,9 @@ struct MeshGrantsMenuTests {
         }
         // A wrong key is a failure to show, not another prompt.
         app.meshAdminSendForTesting = { _ in
-            Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"That isn't this mesh's paper key."}"#.utf8)
+            Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"That isn't this mesh's recovery key."}"#.utf8)
         }
-        #expect(await app.meshRemoveMember("m-admin", recoveryKey: "wrong") == .failed("That isn't this mesh's paper key."))
+        #expect(await app.meshRemoveMember("m-admin", recoveryKey: "wrong") == .failed("That isn't this mesh's recovery key."))
     }
 
     @Test func givenTheDialogClearedTheDraftAsItClosedConfirmingShouldStillSignIt() async throws {
@@ -201,47 +178,6 @@ struct MeshGrantsMenuTests {
         app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"NOT_ADMIN","message":"Not an admin."}"#.utf8) }
         await app.confirmMeshGrant(draft)
         #expect(app.toast?.text == "Not an admin.")
-    }
-
-    @Test func givenViewAndControlOnOneComputerRevokingControlShouldRemoveOnlyThatGrant() async throws {
-        let members: [MeshDeviceCatalog.RosterMember] = [
-            .init(id: "m-me", kind: "computer", name: "desk", admin: true),
-            .init(id: "m-studio", kind: "computer", name: "studio", admin: false),
-            .init(id: "m-mini", kind: "computer", name: "mini", admin: false),
-        ]
-        let view = MeshGrants.Grant(from: "m-studio", to: "m-mini", ops: MeshGrants.Preset.view.ops)
-        let control = MeshGrants.Grant(from: "m-studio", to: "m-mini", ops: MeshGrants.Preset.control.ops)
-        var roster = MeshRoster(thisMember: "m-me", members: members, revoked: [])
-        roster.grants = [view, control]
-        let rows = MeshAdminActions(roster: roster).grants(of: "m-studio")
-        // Two rows, each revoking exactly its own grant: Control's never names View's.
-        #expect(rows.map(\.label) == ["View", "Control"])
-        #expect(rows.map(\.ungrant.exact) == [view, control])
-
-        let app = AppState(service: GrantsTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
-        var sent: [DaemonRequest] = []
-        app.meshAdminSendForTesting = { request in
-            sent.append(request)
-            return Data(#"{"type":"ok"}"#.utf8)
-        }
-        #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio") == nil)
-        guard case .meshUngrant(let ungrant)? = sent.first else {
-            Issue.record("sent \(sent)")
-            return
-        }
-        #expect(ungrant == MeshGrants.Ungrant(from: "m-studio", to: "m-mini", exact: control))
-        #expect(app.meshAdminRefreshesForTesting == 1)
-
-        // The grant had already changed: re-read the grants and say so, not the daemon's code.
-        app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"MESH_GRANT_NOT_FOUND","message":"no such grant"}"#.utf8) }
-        #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio")
-            == "This grant already changed. The grant is no longer in the policy. Showing the current grants.")
-        #expect(app.meshAdminRefreshesForTesting == 2)
-
-        // Any other refusal says why and re-reads nothing.
-        app.meshAdminSendForTesting = { _ in Data(#"{"type":"error","code":"NOT_ADMIN","message":"Not an admin."}"#.utf8) }
-        #expect(await app.meshUngrant(rows[1].ungrant, memberName: "studio") == "Not an admin.")
-        #expect(app.meshAdminRefreshesForTesting == 2)
     }
     #endif
 }

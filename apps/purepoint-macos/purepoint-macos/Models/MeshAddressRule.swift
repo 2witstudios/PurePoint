@@ -1,7 +1,7 @@
 import Foundation
 
 /// The LANP address rule (LANP-1) the mesh models check endpoints with (`MeshInvite`,
-/// `MeshMembershipModel`, `DeviceCatalog`). The iPhone app holds an identical copy
+/// `MeshMembershipModel`). The iPhone app holds an identical copy
 /// (`purepoint-mobile/PurePoint/MeshAddressRule.swift`).
 // Nonisolated so the iPad's shared device-trust record can validate endpoints off the main actor.
 // BEGIN shared address rule (LANP-1). Keep identical to `MeshAddressRule` in

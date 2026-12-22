@@ -121,7 +121,7 @@ import UserNotifications
         // It just pushed, so it's on: when the open session can't reach it, go to it directly.
         let unreached = if case .offline = machine.state { true } else { false }
         if unreached || !appState.deviceMesh.connection.isOpen { appState.deviceMesh.reach(route.hostTag) }
-        appState.showSettings = false
+        appState.closeSettings()
         appState.selectWhenReady(agentId: route.agentID, machineId: machine.id)
     }
 

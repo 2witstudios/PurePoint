@@ -140,6 +140,13 @@ struct ContentView: View {
             .frame(height: sidebarToggleBand)
             .padding(.leading, sidebarToggleLeadingInset)
         }
+        // Settings takes the workspace's place; the workspace stays as it was behind it.
+        .opacity(appState.showSettings ? 0 : 1)
+        .allowsHitTesting(!appState.showSettings)
+        .accessibilityHidden(appState.showSettings)
+        .overlay {
+            if appState.showSettings { SettingsView(topInset: sidebarToggleBand) }
+        }
         #if os(macOS)
         // The configurator makes the content view span the title bar; this drops the inset that leaves.
         .ignoresSafeArea(.container, edges: .top)
@@ -193,24 +200,6 @@ struct ContentView: View {
             Text(draft.message)
         }
         .animation(.easeInOut(duration: 0.2), value: appState.toast)
-        .overlay {
-            if appState.showSettings {
-                Color.black.opacity(0.3)
-                    .ignoresSafeArea()
-                    .onTapGesture { appState.showSettings = false }
-
-                SettingsView()
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .shadow(color: .black.opacity(0.3), radius: 20, y: 10)
-                    #if os(macOS)
-                    .onExitCommand { appState.showSettings = false }
-                    #else
-                    .onKeyPress(.escape) { appState.showSettings = false; return .handled }
-                    #endif
-                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: appState.showSettings)
         .onReceive(NotificationCenter.default.publisher(for: .hotkeyAction)) { notification in
             guard let action = notification.userInfo?["action"] as? HotkeyAction else { return }
             handleHotkeyAction(action)
@@ -282,6 +271,7 @@ struct ContentView: View {
             destination.matches(agent.signal), agent.status.isAlive, !agent.suspended, !project.isUnavailable,
             let target = AgentSignalRouting.target(for: destination, among: appState.signalRoutingTargets)
         else { return }
+        appState.closeSettings()
         appState.activeProjectRoot = destination.projectID
         registry.selectTab(workspaceId: target.workspaceID, surfaceId: target.surfaceID)
         registry.setFocus(workspaceId: target.workspaceID, leafId: target.leafID)
@@ -292,6 +282,7 @@ struct ContentView: View {
     private func selectPendingAgentIfReady() {
         guard let (agentId, workspaceId) = appState.takePendingAgent(in: registry) else { return }
         appState.pendingFocusAgentId = agentId
+        appState.closeSettings()
         selection = .workspace(workspaceId)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             appState.pendingFocusAgentId = nil
@@ -330,6 +321,18 @@ struct ContentView: View {
     // MARK: - Hotkey Dispatch
 
     private func handleHotkeyAction(_ action: HotkeyAction) {
+        if appState.showSettings {
+            switch action {
+            // Close what is in front, never a tab behind it.
+            case .closeAgent:
+                appState.closeSettings()
+                return
+            case .focusSidebar, .focusContent:
+                appState.closeSettings()
+                if appState.showSettings { return }
+            default: break
+            }
+        }
         switch action {
         case .focusSidebar:
             if SidebarWidth.visible(preference: preferredSidebarWidth, capacity: sidebarCapacity) == SidebarWidth.rail {

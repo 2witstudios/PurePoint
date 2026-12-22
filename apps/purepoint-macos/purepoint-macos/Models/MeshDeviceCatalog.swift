@@ -1,6 +1,6 @@
 import Foundation
 
-/// The mesh rows for Settings › Devices (C44, plan §9 P5 block, Rev 2.8.1, ruling 8): from the
+/// The mesh rows for Settings › Machines & devices (C44, plan §9 P5 block, Rev 2.8.1, ruling 8): from the
 /// roster and the SubscribeMesh stream. Pure: no daemon. Shared fixture: docs/reference/fixtures/mesh-devices/devices.json. Windows:
 /// `ui/src/model/meshDeviceCatalog.ts`.
 nonisolated enum MeshDeviceCatalog {
@@ -192,7 +192,7 @@ nonisolated enum MeshDeviceCatalog {
         return left != right ? left < right : a.id < b.id
     }
 
-    /// Settings › Devices' mesh rows (C44). `thisMember` is nil outside a mesh; `thisName` names
+    /// Settings › Machines & devices' mesh rows (C44). `thisMember` is nil outside a mesh; `thisName` names
     /// this computer when the roster doesn't hold it.
     static func build(
         thisMember: String?, thisName: String, roster: [RosterMember], entries: [String: Entry]

@@ -67,11 +67,9 @@ struct MeshDeviceCatalogFixtureTests {
         }
     }
 
-    /// The words Settings › Devices shows for each computer row (the fixture's `expect.text`, at
-    /// `textNow`), so both platforms say the same thing.
+    /// The words Settings › Machines & devices shows for each computer row (the fixture's `expect.text`), so both platforms say the same thing.
     @Test func givenTheSharedCasesShouldWordTheRowsLikeWindows() throws {
         let fixture = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: Self.url)) as? [String: Any])
-        let now = Date(timeIntervalSince1970: try #require((fixture["textNow"] as? NSNumber)?.doubleValue))
         let cases = try #require(fixture["cases"] as? [[String: Any]])
         for input in cases {
             let name = input["name"] as? String ?? "?"
@@ -80,7 +78,6 @@ struct MeshDeviceCatalogFixtureTests {
                 [
                     "id": row.id, "state": MeshDeviceText.state(row) ?? NSNull(),
                     "problem": MeshDeviceText.problem(row) ?? NSNull(),
-                    "details": MeshDeviceText.details(row, now: now), "tried": MeshDeviceText.tried(row) ?? NSNull(),
                 ]
             }
             #expect(NSArray(array: actual) == NSArray(array: expected), "\(name)")

@@ -1,7 +1,7 @@
 import Foundation
 
 /// What this computer may do on a mesh computer before it asks (C43 "Before acting"), and the
-/// grants an admin gives from Settings › Devices (C42 presets, C44 actions). One table with
+/// grants an admin gives from Settings › Machines & devices (C42 presets, C44 actions). One table with
 /// Windows: `docs/reference/fixtures/mesh-grants/grants.json`; Windows: `ui/src/model/meshGrants.ts`.
 nonisolated enum MeshGrants {
     // MARK: - Effective grants (MeshEffectiveGrants)
@@ -270,21 +270,7 @@ nonisolated enum MeshGrants {
 
     enum Text {
         static let grant = "Grant\u{2026}"
-        static let grantTitle = "Grant <name> access"
-        static let grantTarget = "On"
         static let everyComputer = "Every machine"
-        static func preset(_ preset: Preset) -> String {
-            switch preset {
-            case .view: "View: read everything, change nothing."
-            case .control: "Control: View, plus driving agents and terminals."
-            case .manage: "Full access: Control, plus the machine's projects, files, git and shells."
-            }
-        }
-        static let revokeGrant = "Revoke\u{2026}"
-        static let revokeGrantTitle = "Revoke <grant> from <name>?"
-        static let revokeGrantMessage =
-            "<name> can no longer do these on <target> once the new policy is signed. Its other grants stay."
-        static let revokeGrantConfirm = "Revoke"
         static let draftTitle = "Allow <op> on <name>?"
         static let draftMessage = "This signs a new mesh policy that lets this machine run <op> on <name><projects>."
         static let draftProjects = " in <projects>"
@@ -324,15 +310,6 @@ nonisolated enum MeshGrants {
 
         static func named(_ text: String, _ name: String) -> String {
             text.replacingOccurrences(of: "<name>", with: name)
-        }
-
-        /// The revoke confirmation for `grant`, a grant of `member`'s.
-        static func revoke(_ grant: MemberGrant, member: String) -> (title: String, message: String) {
-            func fill(_ text: String) -> String {
-                named(text, member).replacingOccurrences(of: "<grant>", with: grant.label)
-                    .replacingOccurrences(of: "<target>", with: grant.to)
-            }
-            return (fill(revokeGrantTitle), fill(revokeGrantMessage))
         }
 
         /// The confirmation for a drafted grant on the computer named `name`.

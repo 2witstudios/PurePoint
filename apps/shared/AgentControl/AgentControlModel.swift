@@ -194,7 +194,7 @@ import UserNotifications
             return "Saved prompt recovery is full. Copy or recover and dismiss a saved prompt before sending."
         }
         if !connected { return "Connect to your machine to control agents." }
-        if selectedPermission != .control { return "Terminal access is view only. Change this device’s grants in Devices on a machine in your mesh." }
+        if selectedPermission != .control { return "Terminal access is view only. Change this device’s grants in Settings › Machines & devices on a machine in your mesh." }
         if streamId == nil { return "Open the terminal before sending." }
         guard let agent else { return "Agent status is unavailable. Refresh before sending a prompt." }
         if let reason = agent.promptBlockReason { return reason }
@@ -344,7 +344,7 @@ import UserNotifications
     /// no answer came.
     func workspaceRequest(_ request: WorkspaceRequest) async throws -> WorkspaceOperation {
         guard canManage(request.machine), let service else {
-            throw AgentControlFailure(message: "Managing workspaces needs Full access for this device, set in Devices on a machine in your mesh.")
+            throw AgentControlFailure(message: "Managing workspaces needs Full access for this device, set in Settings › Machines & devices on a machine in your mesh.")
         }
         let token = generation
         let result = await service.perform(request)
