@@ -3,9 +3,10 @@ import Foundation
 
 /// Watches a file for creation, atomic replacement, and writes using GCD file system events.
 /// When the file is absent, watches the containing directory until the file appears.
-/// All mutable state is accessed on a dedicated serial queue to prevent data races.
+/// All mutable state is accessed on a dedicated serial queue to prevent data races; `init` sets it
+/// before it resumes the first source, and touches nothing after.
 final class ManifestWatcher: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.purepoint.manifest-watcher")
+    private let queue: DispatchQueue
     private var source: DispatchSourceFileSystemObject?
     private var fileDescriptor: Int32 = -1
     private var watchingParent = false
@@ -16,8 +17,13 @@ final class ManifestWatcher: @unchecked Sendable {
 
     var isWatching: Bool { queue.sync { source != nil } }
 
-    init(path: String, onChange: @escaping @MainActor @Sendable () -> Void) {
+    /// `queue` is the watcher's own; a test passes one it can hold.
+    init(
+        path: String, queue: DispatchQueue = DispatchQueue(label: "com.purepoint.manifest-watcher"),
+        onChange: @escaping @MainActor @Sendable () -> Void
+    ) {
         self.path = path
+        self.queue = queue
         self.onChange = onChange
         startWatching()
     }
@@ -33,26 +39,24 @@ final class ManifestWatcher: @unchecked Sendable {
         }
     }
 
-    /// Must be called on `queue` (or from init, which is single-threaded).
+    /// Whether the file itself is watched; else its directory is, until the file appears.
+    /// Must be called on `queue` (or from init, before any source is resumed).
     @discardableResult
     private func startWatching() -> Bool {
         stopSource()
-        let fd = open(path, O_EVTONLY)
-        if fd >= 0 {
-            watch(fd, parent: false)
-            return true
-        }
+        if attachFileIfPresent() { return true }
 
         let parentPath = (path as NSString).deletingLastPathComponent
         let parentFD = open(parentPath, O_EVTONLY)
         guard parentFD >= 0 else { return false }
         watch(parentFD, parent: true)
-        // The file can appear between the failed open and installing the directory watch.
-        return attachFileIfPresent()
+        return false
     }
 
+    /// Resuming the source is its last step: from then on `queue` owns the state.
     private func watch(_ fd: Int32, parent: Bool) {
         stopSource()
+        let opened = parent ? nil : FileVersion(fd: fd)
         fileDescriptor = fd
         watchingParent = parent
         let source = DispatchSource.makeFileSystemObjectSource(
@@ -74,12 +78,65 @@ final class ManifestWatcher: @unchecked Sendable {
             }
         }
 
+        // The kernel watches only once the source is registered, some time after `resume`: look
+        // for what happened since the open, which no event will tell.
+        source.setRegistrationHandler { [weak self] in
+            guard let self, self.source === source else { return }
+            if parent {
+                self.followCreatedFile()
+            } else {
+                self.reportChange(since: opened)
+            }
+        }
+
         source.setCancelHandler {
             close(fd)
         }
 
-        source.resume()
         self.source = source
+        source.resume()
+    }
+
+    /// Reports the file only if it is no longer the one that was opened, as it was then.
+    private func reportChange(since opened: FileVersion?) {
+        let now = FileVersion(path: path)
+        guard now != opened else { return }
+        if let now, now.isSameFile(as: opened) {
+            scheduleDebounce()
+        } else {
+            reopenAfterReplace(attempt: 1)
+        }
+    }
+
+    /// Which file it is, and when and how it was last written.
+    nonisolated private struct FileVersion: Equatable {
+        private let device: dev_t
+        private let inode: ino_t
+        private let size: off_t
+        private let seconds: Int
+        private let nanoseconds: Int
+
+        init?(fd: Int32) {
+            var info = stat()
+            guard fstat(fd, &info) == 0 else { return nil }
+            self.init(info)
+        }
+
+        init?(path: String) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            self.init(info)
+        }
+
+        private init(_ info: stat) {
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            seconds = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+        }
+
+        func isSameFile(as other: FileVersion?) -> Bool { device == other?.device && inode == other?.inode }
     }
 
     private func attachFileIfPresent() -> Bool {
