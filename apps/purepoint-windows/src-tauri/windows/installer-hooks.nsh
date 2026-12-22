@@ -5,21 +5,18 @@
 ;   1. the app itself (so it does not restart the daemon in between),
 ;   2. the daemon, gracefully with `pu.exe daemon stop` (agents are suspended and resume on the
 ;      next start),
-;   3. what is still running of ours: a daemon that did not stop, the CLI, and the
-;      phone bridge's (`pu phone`) node.exe and lock helper.
+;   3. what is still running of ours: a daemon that did not stop, the CLI, and the phone bridge
+;      an earlier version shipped in PointGuard\.
 ; Only when $INSTDIR holds our app (an install over an empty or foreign folder, or an uninstaller
 ; pointed at the wrong one, stops nothing), and only the images we ship, each at its own path:
 ; another program that happens to run from under $INSTDIR is left alone.
-; Uninstall (not the uninstall an update runs) also deletes the HKCU Run values `pu daemon
-; install` and `pu phone` write. %USERPROFILE%\.pu (the installed CLI, projects, phone
-; bridge payloads) is never touched; Tauri's template already deletes the app's own Run value.
+; Install then deletes PointGuard\ (the bridge and its Node, removed from PurePoint), which the
+; new version's uninstaller no longer lists.
+; Uninstall (not the uninstall an update runs) also deletes the HKCU Run value `pu daemon
+; install` writes, and the one an earlier version's `pu phone` wrote (the app deletes it when it
+; starts, but may never have started since). %USERPROFILE%\.pu (the installed CLI, projects) is
+; never touched; Tauri's template already deletes the app's own Run value.
 ; scripts/installer-hooks.test.mjs checks these rules (the installer itself is never run there).
-;
-; Windows Firewall (LANP-7): the phone bridge's node.exe (`pu phone`) can listen on private LAN
-; addresses. The hooks add no firewall rule: this is a per-user install (installMode
-; currentUser) that runs, and updates silently, without elevation, and `netsh advfirewall` or
-; New-NetFirewallRule need an administrator. Windows itself asks once, the first time node.exe
-; listens, with Private networks checked and Public unchecked, so Public stays blocked.
 
 !define PUREPOINT_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define PUREPOINT_STARTUP_APPROVED_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
@@ -56,6 +53,9 @@
 
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro PUREPOINT_STOP_RUNNING
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    RMDir /r "$INSTDIR\PointGuard"
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

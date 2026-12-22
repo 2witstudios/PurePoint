@@ -19,7 +19,6 @@ pub mod machine;
 pub mod machine_view;
 pub mod mesh;
 pub mod mesh_status;
-pub mod phone;
 pub mod project_root;
 pub mod projects;
 pub mod prompt;

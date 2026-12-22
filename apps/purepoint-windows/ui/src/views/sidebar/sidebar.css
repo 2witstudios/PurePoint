@@ -177,7 +177,7 @@
 
 .sidebar-row-glyph[data-glyph='working'],
 .sidebar-row-glyph[data-glyph='attention'] {
-  color: var(--pp-point-guard-accent);
+  color: var(--pp-brand-accent);
 }
 
 .sidebar-row-glyph[data-glyph='error'] {
@@ -514,7 +514,7 @@
     --pp-computer-green: CanvasText;
     --pp-computer-indigo: CanvasText;
     --pp-computer-magenta: CanvasText;
-    --pp-point-guard-accent: CanvasText;
+    --pp-brand-accent: CanvasText;
   }
 
   .sidebar-row[aria-selected='false']:hover {

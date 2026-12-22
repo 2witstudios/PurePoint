@@ -76,7 +76,7 @@ fn unix(now: UnixTime) -> i64 {
 /// (its roster, revocation and grants are checked after the handshake,
 /// C22). A certificate of the other kind fails in the handshake with
 /// `bad_certificate`: a device on `pu-peer/1` or `pu-hub/1`, or a computer
-/// on `pu-device/1` (Rev 2.8.5 ruling 21).
+/// on `pu-device/2` (Rev 2.8.5 ruling 21).
 #[derive(Debug)]
 pub struct ClientVerifier {
     pub(super) trust: Trust,
@@ -110,7 +110,7 @@ impl ClientCertVerifier for ClientVerifier {
         let member = self.trust.verify(end_entity.as_ref(), unix(now))?;
         if member.kind != self.kind {
             // Ruling 21: a member of the other kind for the protocol it
-            // offered (a computer on `pu-device/1`, a device on
+            // offered (a computer on `pu-device/2`, a device on
             // `pu-peer/1`). rustls sends `bad_certificate` for this error
             // (`Other` would be `certificate_unknown`).
             tracing::debug!(

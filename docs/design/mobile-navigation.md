@@ -108,7 +108,7 @@ Open in project uses this metadata and local navigation only. No separate mutati
 
 ### Proposed fixed management API
 
-These are proposed wire additions, not existing endpoints. Final names and payloads belong in apps/purepoint-mobile/docs/contract.md before implementation.
+These are proposed wire additions, not existing endpoints.
 
 | Semantic operation | Daemon mechanism already present | Adapter responsibility |
 | --- | --- | --- |
@@ -185,7 +185,6 @@ At the audit baseline:
 - apps/purepoint-mobile/PurePoint/AgentTerminalView.swift: read-only SwiftTerm and geometry.
 - apps/purepoint-mobile/bridge/daemon.js and terminals.js: fleet socket resolution and current fixed agents API.
 - apps/purepoint-mobile/bridge/trust.js and admin.js: current device permissions.
-- apps/purepoint-mobile/docs/contract.md: shared Pi and Agents wire contracts.
 - crates/pu-core/src/protocol/inventory.rs: project/worktree metadata.
 - crates/pu-core/src/protocol/mod.rs: Spawn, SpawnShell, Rename, CreateWorktree, Kill.
 - crates/pu-core/src/protocol/targets.rs: explicit Agent versus bulk Kill targets.

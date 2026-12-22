@@ -37,7 +37,7 @@ Installed schema evidence: Claude JSONL message content/tool blocks; Codex rollo
 `session_meta` and `response_item` records (avoid duplicate `event_msg` messages);
 OpenCode v2 SQLite `session_v2`/`session_message` and legacy message/part storage;
 Pi native JSONL tree messages. Sources: existing `TranscriptParser.swift`,
-`CodexConversationIndex.swift`, bridge native/session code, and runtime transcript-binding research
+`CodexConversationIndex.swift`, and runtime transcript-binding research
 (2026-10-10). Private format changes require fixtures
 and explicit schema diagnostics, not a terminal fallback.
 

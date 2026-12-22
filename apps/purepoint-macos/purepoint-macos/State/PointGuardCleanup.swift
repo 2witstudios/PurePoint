@@ -13,6 +13,13 @@ nonisolated enum PointGuardCleanup {
             if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
                 removeFiles(in: support)
             }
+            #if os(macOS)
+            if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+                let bundleID = Bundle.main.bundleIdentifier
+            {
+                removeBundleSealCache(in: caches.appendingPathComponent(bundleID, isDirectory: true))
+            }
+            #endif
             removePairings()
         }
     }
@@ -31,13 +38,24 @@ nonisolated enum PointGuardCleanup {
         }
     }
 
+    #if os(macOS)
+    /// What the check of the bundled bridge remembered, in the app's own caches folder.
+    static func removeBundleSealCache(in appCaches: URL) {
+        try? FileManager.default.removeItem(at: appCaches.appendingPathComponent("bundle-seal", isDirectory: true))
+    }
+    #endif
+
     /// The pairing secrets kept in the Keychain, one per bridge address.
     static func removePairings(service: String = pairingService) {
-        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
         #if os(macOS)
         // The Mac deletes one match per call without this; iOS deletes them all and rejects it.
-        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        let limit: [String: Any] = [kSecMatchLimit as String: kSecMatchLimitAll]
+        #else
+        let limit: [String: Any] = [:]
         #endif
+        let query = limit.merging([
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+        ]) { _, new in new }
         _ = SecItemDelete(query as CFDictionary)
     }
 }

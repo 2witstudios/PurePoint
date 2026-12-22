@@ -238,14 +238,6 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional))]
         op_id: Option<String>,
     },
-    /// Local Point Guard bridge only. The inner request is an allowlisted conversation
-    /// operation; it cannot resolve a manifest agent or another host.
-    PointGuardConversation {
-        #[serde(default)]
-        authorization: String,
-        session: String,
-        request: Box<Request>,
-    },
     /// The current state of a chat agent's conversation.
     ConversationGet {
         agent_id: String,
@@ -1100,21 +1092,12 @@ pub enum Request {
         project_root: String,
         commit: String,
     },
-    /// From the bridge, the first request on a connection: act for the
-    /// device session `session` (the ID its `device_session` line named;
-    /// C45, R20). Answered by `Ok`, then every later request on the
-    /// connection is the device's, checked against its grants; the
-    /// connection ends with a `REVOKED` error when the session ends. An
-    /// unknown or ended session answers `REVOKED`. Local only, once.
-    BindDeviceSession {
-        session: String,
-    },
     /// Whether the caller may call `op` (an operation or C42 group name)
     /// on `project_id` by the signed policy in force (C45, Rev 2.8.5
     /// ruling 25): `Ok`, or `not_granted` with C43's detail. With
     /// `any_project`, whether it may on no project or on some project a
-    /// grant names (the bridge's View/Control and management, ruling 3).
-    /// Answered on a bound device connection, and locally (always `Ok`);
+    /// grant names (a device's View/Control and management, ruling 3).
+    /// Answered on a device's own connection, and locally (always `Ok`);
     /// never for a peer computer.
     CheckGrant {
         op: String,
@@ -1303,15 +1286,16 @@ pub struct UnboundMachineSocket {
     pub error: String,
 }
 
-/// Whether this computer takes phones and tablets (`pu-device/1`, C45),
-/// in `MeshStatus`. The daemon offers the protocol only when it finds the
-/// bridge it runs them through (Rev 2.8.5 ruling 26).
+/// Whether phones and tablets can connect to this computer (`pu-device/2`,
+/// C1), in `MeshStatus`: they can while its mesh listener is bound or its
+/// link to the hub is up (the hub splices them through, C34).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MeshDeviceAccess {
-    /// Whether the edge offers `pu-device/1`.
+    /// Whether a device can reach `pu-device/2` here, directly or through
+    /// the hub.
     pub offered: bool,
-    /// Why it doesn't, when it doesn't.
+    /// Why it isn't, when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub reason: Option<String>,
@@ -1442,13 +1426,13 @@ pub struct DeviceGrantsReport {
     pub push: bool,
 }
 
-/// A phone or tablet's `pu-device/1` session open on this computer (C45,
+/// A phone or tablet's `pu-device/2` session open on this computer (C45,
 /// ruling 33). Only this computer's: sessions never travel in peer state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MeshDeviceSession {
-    /// The session's ID (128 random bits, lowercase hex), as the bridge's
-    /// `device_session` line names it.
+    /// The session's ID (128 random bits, lowercase hex), as
+    /// `DeviceHello` names it.
     pub session: String,
     /// The device, `d-…`.
     pub member_id: String,

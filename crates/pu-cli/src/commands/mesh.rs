@@ -1302,10 +1302,7 @@ mod tests {
         let (groups, rest) = preset_split(&manage, &[], true);
         // Manage's group operations (an admin's own `mesh_join` is in no
         // preset).
-        assert_eq!(
-            groups,
-            ["point_guard", "projects", "machine_home", "push_register"]
-        );
+        assert_eq!(groups, ["projects", "machine_home", "push_register"]);
         assert!(groups.iter().all(|op| GROUP_OPS.contains(&op.as_str())));
         assert_eq!(
             groups.len(),
@@ -1325,10 +1322,10 @@ mod tests {
         let (groups, _) = preset_split(&manage, &named, true);
         assert!(!groups.contains(&"projects".to_string()));
 
-        // View's one group op, Point Guard chat, goes unscoped too.
+        // View and Control have no group operation.
         for preset in ["view", "control"] {
             let (groups, _) = preset_split(&presets::ops(preset).unwrap(), &[], true);
-            assert_eq!(groups, ["point_guard"], "{preset}");
+            assert!(groups.is_empty(), "{preset}: {groups:?}");
         }
     }
 }

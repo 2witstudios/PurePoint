@@ -60,7 +60,7 @@ test('every Stop-Process is fed by the known-image selection', () => {
   assert.doesNotMatch(NSH, /\.Name -eq/);
 });
 
-test('lists exactly the images PurePoint ships', () => {
+test('lists exactly the images PurePoint ships or shipped', () => {
   const d = defines();
   assert.equal(d.PUREPOINT_APP_IMAGE, `$k = @('${MAIN}.exe')`);
   assert.equal(
@@ -120,9 +120,21 @@ test(
   },
 );
 
-test('adds no firewall rule: the per-user install never elevates (LANP-7)', () => {
-  // Windows asks on the bridge's first LAN listen, Private checked and Public not; a rule here
-  // would need an administrator, which the currentUser install and its silent updates never are.
+test('an update deletes the removed phone bridge, only from our own install', () => {
+  const lines = macro('NSIS_HOOK_PREINSTALL')
+    .trim()
+    .split('\n')
+    .map((line) => line.trim());
+  assert.deepEqual(lines, [
+    '!insertmacro PUREPOINT_STOP_RUNNING',
+    '${If} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"',
+    'RMDir /r "$INSTDIR\\PointGuard"',
+    '${EndIf}',
+  ]);
+  assert.equal(NSH.match(/^\s*RMDir/gm).length, 1);
+});
+
+test('the per-user install never elevates', () => {
   assert.doesNotMatch(NSH.replace(/^;.*$/gm, ''), /netsh|advfirewall|NetFirewallRule/i);
   const conf = JSON.parse(
     fs.readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'),

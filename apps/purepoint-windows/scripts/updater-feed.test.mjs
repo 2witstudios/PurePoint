@@ -53,13 +53,13 @@ test('keys: a private key needs its public key; none is fine', () => {
 
 test('the release public key is merged over the placeholder', () => {
   assert.deepEqual(updaterConfig(null), {});
-  const merged = bundleConfig({ binDir: 'C:\\bin', pointGuard: 'C:\\pg', pubkey: 'KEY' });
+  const merged = bundleConfig({ binDir: 'C:\\bin', pubkey: 'KEY' });
   assert.equal(merged.plugins.updater.pubkey, 'KEY');
-  assert.equal(bundleConfig({ binDir: 'C:\\bin', pointGuard: 'C:\\pg' }).plugins, undefined);
+  assert.equal(bundleConfig({ binDir: 'C:\\bin' }).plugins, undefined);
 });
 
 test('a release build carries the tag version; a local one keeps tauri.conf.json', () => {
-  const dirs = { binDir: 'C:\\bin', pointGuard: 'C:\\pg' };
+  const dirs = { binDir: 'C:\\bin' };
   assert.equal(bundleConfig({ ...dirs, version: '1.2.3' }).version, '1.2.3');
   assert.equal('version' in bundleConfig(dirs), false);
 });

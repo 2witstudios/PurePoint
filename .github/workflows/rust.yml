@@ -13,12 +13,13 @@ on:
       - "deny.toml"
       - ".github/workflows/rust.yml"
       - "scripts/windows-smoke.ps1"
+      - "scripts/install.sh"
+      - ".github/scripts/smoke-linux-archive.sh"
       - "docs/reference/cli-commands-map.csv"
       # pu-core and pu-engine tests include the cross-client fixtures.
       - "docs/reference/fixtures/**"
-      # The device bridge runs under a real daemon in mesh_p5_e2e (C49).
-      - "apps/purepoint-mobile/bridge/**"
-      - "apps/purepoint-mobile/package-lock.json"
+      # pu-core compiles in the address rule's table.
+      - "apps/purepoint-mobile/address-rule/**"
   pull_request:
     paths: *rust-paths
 
@@ -68,15 +69,6 @@ jobs:
       - name: Isolate Rust output
         run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26.13.0"
-          cache: npm
-          cache-dependency-path: apps/purepoint-mobile/package-lock.json
-      # C49 steps 4–5 (mesh_p5_e2e) run the device bridge under a real daemon.
-      - name: Device bridge dependencies
-        working-directory: apps/purepoint-mobile
-        run: npm ci --ignore-scripts
       - run: cargo test --all-targets
       # C14: the run-lifetime proofs again inside a cgroup delegated to the
       # runner user, so the `cgroup` mechanism is exercised, not skipped.
@@ -183,6 +175,15 @@ jobs:
           key: musl
       # Release ships these as static musl binaries for Linux servers.
       - run: cargo build --locked --target x86_64-unknown-linux-musl -p pu-cli -p pu-engine
+        env:
+          PU_RELEASE_VERSION: 0.0.0-ci
+      # The check release.yml runs on each tarball before it can be published.
+      - name: Install the archive and run it
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist/purepoint-ci"
+          cp "$CARGO_TARGET_DIR"/x86_64-unknown-linux-musl/debug/{pu,pu-engine} "$RUNNER_TEMP/dist/purepoint-ci/"
+          tar -C "$RUNNER_TEMP/dist" -czf "$RUNNER_TEMP/dist/purepoint-ci.tar.gz" purepoint-ci
+          .github/scripts/smoke-linux-archive.sh "$RUNNER_TEMP/dist/purepoint-ci.tar.gz" 0.0.0-ci
 
   deny:
     name: Dependency Audit

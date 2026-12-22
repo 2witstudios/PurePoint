@@ -537,26 +537,6 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-fn targets_point_guard_authority(request: &Request, authority: Option<&Path>) -> bool {
-    let Some(authority) = authority else {
-        return false;
-    };
-    let path = match request {
-        Request::FsRead { path, .. }
-        | Request::FsWrite { path, .. }
-        | Request::FsDelete { path }
-        | Request::FsStat { path } => path,
-        _ => return false,
-    };
-    let (Ok(path), Ok(authority)) = (
-        resolve_existing_prefix(Path::new(path)),
-        resolve_existing_prefix(authority),
-    ) else {
-        return false;
-    };
-    pu_core::canon::same_path(&path, &authority)
-}
-
 /// Paths (of `candidates`) that git ignores in the repository containing `dir`.
 /// Non-repositories and git failures report nothing as ignored.
 fn git_ignored(
@@ -1702,10 +1682,6 @@ impl Engine {
             roots.all.push(layout.clone());
             roots.writable.push(layout);
         }
-        let authority = self
-            .project_registry_path
-            .as_deref()
-            .map(super::point_guard::owner_selection_path);
         let builtins: Vec<PathBuf> = match (&request, self.skill_home.get()) {
             (Request::FsWrite { .. } | Request::FsDelete { .. }, Some(home)) => {
                 pu_core::skills::builtin::BUILTINS
@@ -1725,9 +1701,6 @@ impl Engine {
                     "read_only",
                     "this skill is built into PurePoint and updates with the app; duplicate it to edit",
                 )
-            }
-            ref request if targets_point_guard_authority(request, authority.as_deref()) => {
-                fs_error("path_not_allowed", "Point Guard owner state is private")
             }
             Request::FsList {
                 path,

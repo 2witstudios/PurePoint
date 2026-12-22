@@ -24,7 +24,7 @@ Run from `apps/purepoint-windows`:
 | `npm run gen:protocol`                       | Regenerate the daemon protocol types in `ui/src/protocol/generated`.               |
 | `npm run e2e`                                | End-to-end tests against a real daemon (see below).                                |
 | `npm run tauri build -- --debug --no-bundle` | Build the debug app at `src-tauri/target/debug/purepoint-windows.exe`, as CI does. |
-| `npm run bundle`                             | Build the release NSIS installer with the bundled CLI and Point Guard runtime.     |
+| `npm run bundle`                             | Build the release NSIS installer with the bundled CLI.                             |
 
 Backend checks run from `apps/purepoint-windows/src-tauri`: `cargo fmt -- --check`, `cargo clippy --all-targets` and `cargo test`.
 
@@ -42,7 +42,7 @@ A `v<version>` tag runs `.github/workflows/release.yml`. Its Windows jobs (WIN-1
 | `PurePoint_<version>_<x64\|arm64>-setup.exe` (+ `.sha256`, `.minisig`)                | the NSIS installer                                                                       |
 | `latest-windows.json` on the fixed `appcast` release                                  | the updater feed for both architectures, the only Windows asset replaced on each release |
 
-- **`windows`** (no secrets, read-only token) runs `node scripts/build-release.mjs --arch <x64|arm64> --version <tag>` for both architectures on `windows-latest`. arm64 is cross-compiled to `aarch64-pc-windows-msvc` with the runner's MSVC ARM64 tools, not built on an arm64 runner, so the arm64 binaries are never run in CI. `--version` stamps the tag into the app, into `pu` (`PU_RELEASE_VERSION`) and into the Point Guard manifest's `puVersion`. The build job zips the CLI and installs the x64 zip with `install.ps1 -Archive` into a temp directory as a smoke test. The updater public key comes from the repository variable `TAURI_UPDATER_PUBKEY`.
+- **`windows`** (no secrets, read-only token) runs `node scripts/build-release.mjs --arch <x64|arm64> --version <tag>` for both architectures on `windows-latest`. arm64 is cross-compiled to `aarch64-pc-windows-msvc` with the runner's MSVC ARM64 tools, not built on an arm64 runner, so the arm64 binaries are never run in CI. `--version` stamps the tag into the app and into `pu` and `pu-engine` (`PU_RELEASE_VERSION`). The build job zips the CLI and installs the x64 zip with `install.ps1 -Archive` into a temp directory as a smoke test. The updater public key comes from the repository variable `TAURI_UPDATER_PUBKEY`.
 - **`sign-windows`** (the `release` environment) checks the builds' SHA-256 and then signs, in this order. Each signature is skipped with a warning until its secret exists:
   1. Authenticode with signtool when the `WINDOWS_CERTIFICATE_PFX` (+ `WINDOWS_CERTIFICATE_PASSWORD`) secret is set (WIN-10.6). It signs the zipped binaries and the setup exes. The app exe and the binaries inside the installer stay unsigned until signing moves into the bundle step.
   2. minisign, with `RELEASE_MINISIGN_KEY`, the Linux archives' key, through `.github/scripts/minisign.sh`. A key that doesn't match the one embedded in `install.sh` and `install.ps1` fails the job.

@@ -182,7 +182,6 @@ pub enum TabContent {
     Agent,
     Page,
     File,
-    PointGuard,
     Empty,
 }
 

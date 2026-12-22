@@ -68,14 +68,12 @@ What PurePoint does. Each domain captures behavior, requirements, and interfaces
 | Memory System | MEM | SEED |
 | Recovery & Resilience | REC | SEED |
 | Desktop App | APP | CONVERGING |
-| Point Guard Setup | PGSET | SPECIFIED |
 | Configuration | CFG | SEED |
 | Machines | MACH | SPECIFIED |
-| Linux Phone Host | LPH | SPECIFIED |
 | iPad App | IPAD | SPECIFIED |
 | Windows App | WINAPP | SPECIFIED |
 | Browser | BROWSER | SPECIFIED |
-| Chat Agents & Conversation | CONV | SPECIFIED (chat redesign and Point Guard ACP) |
+| Chat Agents & Conversation | CONV | SPECIFIED (chat redesign) |
 | Chat UI | CHATUI | SPECIFIED |
 
 ### Reference (Inventory)

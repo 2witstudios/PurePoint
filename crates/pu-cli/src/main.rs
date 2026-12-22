@@ -9,9 +9,6 @@ mod error;
 mod machine_identity;
 mod machine_target;
 mod output;
-mod phone;
-#[cfg(windows)]
-mod phone_windows;
 mod service;
 mod signal_helper;
 mod tty;
@@ -411,11 +408,6 @@ enum Commands {
     Daemon {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
-    },
-    /// Run Point Guard on this Linux or Windows host so mesh devices get its chat
-    Phone {
-        #[command(subcommand)]
-        action: commands::phone::PhoneAction,
     },
     /// The phones and iPads this machine sends push notifications to
     Push {
@@ -1576,7 +1568,6 @@ async fn async_main() {
         Commands::Health { json } => commands::health::run(&socket, json).await,
         Commands::Push { action } => commands::push::run(&socket, action).await,
         Commands::Daemon { action } => commands::daemon::run(&socket, custom_socket, action).await,
-        Commands::Phone { action } => commands::phone::run(action).await,
         Commands::Prompt { action } => match action {
             PromptAction::List { json } => commands::prompt::run_list(&socket, json).await,
             PromptAction::Show { name, json } => {

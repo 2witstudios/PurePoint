@@ -139,7 +139,6 @@ export type Request =
        */
       op_id?: string;
     }
-  | { type: 'point_guard_conversation'; authorization: string; session: string; request: Request }
   | {
       type: 'conversation_get';
       agent_id: string;
@@ -520,7 +519,6 @@ export type Request =
   | { type: 'mirror_fetch'; project_id: string; commit: string; have?: Array<string> }
   | { type: 'mirror_push'; project_id: string; commit: string }
   | { type: 'mirror_publish'; project_root: string; commit: string }
-  | { type: 'bind_device_session'; session: string }
   | { type: 'check_grant'; op: string; project_id?: string | null; any_project?: boolean }
   | { type: 'device_hello'; protocol_version: number }
   | { type: 'device_grants'; subscribe?: boolean }

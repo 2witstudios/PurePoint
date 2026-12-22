@@ -105,7 +105,7 @@ impl Ingress {
 }
 
 /// The audit line of one request `principal` made outside a peer channel:
-/// a device's on a bound connection (C45), or a frame refused inside an
+/// a device's on a session channel (C45), or a frame refused inside an
 /// open stream (MESH-ISSUE.56). Nothing for a local principal.
 pub(crate) fn audit_request(
     engine: &Engine,

@@ -525,16 +525,6 @@
   resize: vertical;
 }
 
-.settings-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  border: none;
-  min-width: 0;
-}
-
 .settings-unavailable {
   display: flex;
   flex-direction: column;

@@ -652,6 +652,19 @@ async fn given_bad_policies_from_the_hub_should_refuse_them() {
     );
 }
 
+/// `MeshStatus` says phones can connect to a computer with no open mesh
+/// port while its link to the hub is up: the hub splices them through (C34).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_link_and_no_listener_should_report_devices_as_offered() {
+    let m = mesh().await;
+    assert!(m.b.engine.mesh_listening_addresses().is_empty());
+
+    let access = m.b.engine.mesh_device_access();
+
+    assert!(access.offered);
+    assert_eq!(access.reason, None);
+}
+
 /// Case 9: a repeated splice. The hub can't reuse a dial-back (single
 /// use), and a target asked twice for one splice dials back once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

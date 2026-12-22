@@ -100,8 +100,6 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "delete_trigger", "project_root": root, "name": "t", "scope": "local"}),
         json!({"type": "push_devices"}),
         json!({"type": "push_test", "device_id": "device-0001"}),
-        json!({"type": "point_guard_conversation", "authorization": "x", "session": "s",
-               "request": health()}),
         json!({"type": "evaluate_hook_gate", "project_root": root, "worktree_path": root,
                "git_dir": root, "input": {"phase": "pre_push", "updates": ""}}),
         // Mesh membership and policy (MESH-ROOT): local admin only.
@@ -134,8 +132,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_device_pending"}),
         json!({"type": "mesh_device_approve", "member": "d-x"}),
         json!({"type": "mesh_device_refuse", "member": "d-x"}),
-        json!({"type": "bind_device_session", "session": "00"}),
-        json!({"type": "check_grant", "op": "point_guard"}),
+        json!({"type": "check_grant", "op": "status"}),
         json!({"type": "device_hello", "protocol_version": 24}),
         json!({"type": "device_grants", "subscribe": true}),
         json!({"type": "as_device", "device": "d-x", "request": {"type": "health"}}),

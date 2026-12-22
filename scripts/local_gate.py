@@ -135,7 +135,6 @@ def lane_steps(lane):
                 f"-I \"{platform}/Developer/usr/lib\" apps/purepoint-macos/purepoint-macosUITests/*.swift",
             ),
             step(mac, "macos", "Check the workspace files sidebar"),
-            step(mac, "macos", "Check app bundle seal before bridge launch"),
             step(mac, "macos", "Check native agent signal policy, wire and routing"),
         ]
     if lane == "mobile_swift":

@@ -1,5 +1,5 @@
-//! The one address rule (LANP-1), shared with the bridge and the iPhone and
-//! iPad apps through `apps/purepoint-mobile/address-rule/vectors.json`.
+//! The one address rule (LANP-1), shared with the iPhone and iPad apps
+//! through `apps/purepoint-mobile/address-rule/vectors.json`.
 //! Private-network, tailnet, loopback and single-label `.local` hosts are
 //! accepted; public, link-local, wildcard, multicast and malformed ones are
 //! not. The mesh listener binds only accepted IP addresses (C21), and an

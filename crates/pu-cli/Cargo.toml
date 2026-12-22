@@ -7,7 +7,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64 = { workspace = true }
 pu-core = { path = "../pu-core" }
 pu-transport = { path = "../pu-transport" }
 serde = { workspace = true }
@@ -26,11 +25,7 @@ qrcode = { version = "0.15", default-features = false }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
-    "Win32_Storage_FileSystem",
     "Win32_System_Console",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_IO",
-    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
@@ -40,11 +35,8 @@ windows-sys = { version = "0.101", features = [
 name = "pu"
 path = "src/main.rs"
 
-[[bin]]
-name = "pu-point-guard-lock"
-path = "src/bin/point_guard_lock.rs"
-
 [dev-dependencies]
+base64 = { workspace = true }
 # test-support: integration tests that embed an Engine keep worktrees out of ~/.pu (#594).
 pu-engine = { path = "../pu-engine", features = ["test-support"] }
 # C49 step 3's test device: a `pu-enroll/1` client (already built for the engine).

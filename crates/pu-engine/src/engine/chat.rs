@@ -883,14 +883,13 @@ impl Engine {
         self.chat_shutdown.store(true, Ordering::Release);
         let deadline = tokio::time::Instant::now() + budget;
         let stop_by = deadline - budget.min(crate::chat::FLUSH_RESERVE);
-        let mut sessions: Vec<Arc<ChatSession>> = self
+        let sessions: Vec<Arc<ChatSession>> = self
             .chats
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect();
-        sessions.extend(self.point_guard_chats.lock().await.values().cloned());
         let mut stops = tokio::task::JoinSet::new();
         for session in sessions {
             stops.spawn(async move {
@@ -3974,8 +3973,8 @@ done
         let (engine, project, _tmp) = project().await;
         let agent_id = spawned(&engine, &project, "list the files").await;
         let waiting = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
-        // Each input is 64 KiB. Its escaped JSON representation exceeds the
-        // bridge's 16 MiB receive cap across the burst, even without transcript items.
+        // Each input is 64 KiB. Its escaped JSON representation exceeds a
+        // 16 MiB frame across the burst, even without transcript items.
         let text = "\0".repeat(64 * 1024);
         let prefix = "a".repeat(511);
         let tracked_text = format!("{prefix}🙂{}", &text[515..]);

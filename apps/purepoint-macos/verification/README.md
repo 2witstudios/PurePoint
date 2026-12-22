@@ -29,12 +29,6 @@ Full target compilation and visual/keyboard acceptance remain owner-run in Xcode
 turn off Settings → General → Name agents automatically, launch via Cmd+N, pane tabs/splits
 and the sidebar's New Terminal action, then verify names and Escape navigation.
 
-The bundle seal check runs against throwaway ad-hoc signed bundles (intact, modified bridge script, re-signed, missing):
-
-```sh
-python3 apps/purepoint-macos/verification/check-bundle-seal.py
-```
-
 ## Performance signposts and the real-use perf log (PERF-MEASURE-2)
 
 `AppPerf` (`purepoint-macos/Utilities/AppPerf.swift`) emits the performance budgets' intervals at

@@ -1,7 +1,7 @@
 //! C1, C2.1: a device's `pu-device/2` session carries the daemon's own
 //! protocol, one daemon connection per mux channel, every request and
 //! stream frame authorized as the device. These drive a real device over
-//! TLS and the MACH-013 mux, with no bridge anywhere.
+//! TLS and the MACH-013 mux.
 
 use super::*;
 use crate::principal::NOT_GRANTED;
@@ -11,7 +11,7 @@ use pu_core::protocol::{
 use pu_transport::mux::{ClientConfig, MuxClient, MuxReader, MuxWriter};
 
 /// A phone on `pu-device/2`: its mux, from which it opens channels.
-struct Phone {
+pub(super) struct Phone {
     mux: MuxClient,
 }
 
@@ -22,19 +22,28 @@ struct Channel {
 }
 
 impl Phone {
-    async fn dial(a: &MeshComputer, address: SocketAddr, device: &Credentials) -> Self {
-        let tls = connect(a, address, device, crate::mesh::ALPN_DEVICE_PROTOCOL)
+    pub(super) async fn dial(a: &MeshComputer, address: SocketAddr, device: &Credentials) -> Self {
+        let tls = connect(a, address, device, crate::mesh::ALPN_DEVICE)
             .await
             .unwrap();
         Self::over(tls).await
     }
 
-    async fn over(tls: Tls) -> Self {
+    /// The mux over a session's `tls`, past any proof.
+    pub(super) async fn over(tls: Tls) -> Self {
         let (read, write) = tokio::io::split(tls);
         let mux = MuxClient::handshake(read, write, ClientConfig::default())
             .await
             .unwrap();
         Self { mux }
+    }
+
+    /// Its session's ID, as `DeviceHello` names it.
+    pub(super) async fn session(&self) -> String {
+        match self.call(&hello()).await {
+            Response::DeviceHello(hello) => hello.session,
+            other => panic!("{other:?}"),
+        }
     }
 
     async fn channel(&self) -> Channel {
@@ -170,10 +179,10 @@ fn push_registration(device_id: String) -> PushDeviceRegistration {
     crate::push::registry::tests::registration(&device_id)
 }
 
-/// C1: `pu-device/2` needs no bridge; `DeviceHello` names the session as
+/// C1: `DeviceHello` names the session as
 /// this machine holds it.
 #[tokio::test]
-async fn given_pu_device_2_should_serve_the_daemon_protocol_with_no_bridge() {
+async fn given_pu_device_2_should_serve_the_daemon_protocol() {
     let a = MeshComputer::create();
     let (_listener, address) = listen(&a).await;
     let device = device_of(&a, "phone");
@@ -217,23 +226,6 @@ async fn given_another_protocol_version_should_answer_protocol_mismatch() {
         unreachable!()
     };
     assert!(message.contains("update PurePoint"), "{message}");
-}
-
-/// Ruling 21 holds on `pu-device/2`: a computer's certificate fails the
-/// handshake.
-#[tokio::test]
-async fn given_a_computer_certificate_on_pu_device_2_should_fail_the_handshake() {
-    let a = MeshComputer::create();
-    let (_listener, address) = listen(&a).await;
-    let computer = computer_of(&a);
-
-    let tls = connect(&a, address, &computer, crate::mesh::ALPN_DEVICE_PROTOCOL).await;
-
-    let failed = match tls {
-        Err(_) => true,
-        Ok(mut tls) => received(&mut tls).await.is_empty(),
-    };
-    assert!(failed, "a computer got a device session");
 }
 
 /// C2.1 `DeviceGrants`: the report follows the grants, and a subscription
@@ -946,6 +938,8 @@ async fn given_a_full_device_pool_should_tell_the_device_peer_busy() {
 
     let refused = Phone::dial(&a, address, &device).await;
     assert_refused(&refused, crate::engine_state::codes::PEER_BUSY).await;
+    let audit = audit_lines(&a, |text| text.contains("error:PEER_BUSY")).await;
+    assert!(audit.contains("outcome=error:PEER_BUSY"), "{audit}");
 
     drop(budget);
     assert_eq!(
@@ -1043,7 +1037,7 @@ async fn given_a_refused_b2_device_should_tell_it_only_after_a_good_proof() {
     let (_listener, address) = listen(&a).await;
     let (device, se) = b2_device_of(&a, "phone");
     a.engine.revoke_now(&device.member_id);
-    let dial = || connect(&a, address, &device, crate::mesh::ALPN_DEVICE_PROTOCOL);
+    let dial = || connect(&a, address, &device, crate::mesh::ALPN_DEVICE);
 
     let mut unproven = dial().await.unwrap();
     let bad = proof_line(
@@ -1120,12 +1114,7 @@ async fn given_a_refused_device_flooding_should_take_a_bounded_input_and_end() {
     for ping in [false, true] {
         let (mut daemon, mut device) = tokio::io::duplex(PIPE);
         let refusal = tokio::spawn(async move {
-            crate::mesh::device::refuse(
-                &mut daemon,
-                crate::mesh::device::Wire::Protocol,
-                crate::engine_state::codes::REVOKED,
-            )
-            .await;
+            crate::mesh::device::refuse(&mut daemon, crate::engine_state::codes::REVOKED).await;
         });
         let began = tokio::time::Instant::now();
 

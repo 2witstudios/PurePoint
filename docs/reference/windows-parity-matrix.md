@@ -19,7 +19,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 404 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
-| `Models/DeviceCatalog.swift` | 167 | `ui/src/state/deviceCatalog.ts` (machines only: this PC and SSH machines; LANP phones are gone, C47) | WIN-9.5 | ported | — |
+| `Models/DeviceCatalog.swift` | 110 | `ui/src/state/deviceCatalog.ts` (machines only: this PC and SSH machines; LANP phones are gone, C47) | WIN-9.5 | ported | — |
 | `Services/ConversationEventCoalescer.swift` | 83 | — | — | excluded | macOS main-actor throttle for the conversation subscription stream (chat-lag Fix 1). Windows has no subscription transport: it polls `conversation_poll`, whose replies are already batches. |
 | `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 750 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 492 | `ui/src/views/chat/AgentChatApprovals.tsx`, `ui/src/model/conversation.ts` | WIN-8.16 | ported | — |
@@ -31,7 +31,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentChat/AgentChatReviewViews.swift` | 278 | `ui/src/views/chat/AgentChatReview.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatScreen.swift` | 182 | `ui/src/views/chat/AgentChatView.tsx`, `ui/src/views/chat/AgentChatPlan.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatSessionViews.swift` | 732 | `ui/src/views/chat/AgentChatMore.tsx`, `ui/src/views/chat/AgentChatHeader.tsx` | WIN-8.16 | ported | — |
-| `apps/shared/AgentChat/AgentChatTheme.swift` | 144 | `ui/src/theme/tokens.css`, `ui/src/views/chat/agentChat.css` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatTheme.swift` | 142 | `ui/src/theme/tokens.css`, `ui/src/views/chat/agentChat.css` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatTranscriptModel.swift` | 720 | `ui/src/model/agentChatTranscript.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` | 1493 | `ui/src/views/chat/AgentChatTranscript.tsx`, `ui/src/views/chat/AgentChatCards.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatVirtualTranscript.swift` | 640 | — | — | excluded | macOS AppKit `NSTableView` viewport virtualization (feature-flagged under `PU_VIRTUAL_TRANSCRIPT` / `PP_virtualTranscript`); Windows uses React DOM rendering for `AgentChatTranscript.tsx`. |
@@ -85,7 +85,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/MachineCheckoutSnapshot.swift` | 163 | `ui/src/state/machineCheckoutSnapshotStore.ts` (seeded and saved by `ui/src/state/machineState.ts`) | WIN-6.5 | ported | MESH-TREE.1 (#449 ruling): each machine's last report seeds greyed rows at launch. Windows keeps it in localStorage (`purepoint.machineCheckouts`) rather than UserDefaults, and a seeded worktree reads `active` (the wire has no neutral status). |
 | `Models/ManifestModel.swift` | 100 | `ui/src/protocol/generated/` (replaced by generated types; Swift's lenient decoding in `ui/src/services/daemonConnection.ts`) | WIN-6.0 | ported | — |
 | `Models/MeshDeviceCatalog.swift` | 220 | `ui/src/model/meshDeviceCatalog.ts` | WIN-9.5 | ported | MESH-APP (C44): the deviceCatalog's mesh rows, pure until `SubscribeMesh` lands; the shared `docs/reference/fixtures/mesh-devices` table |
-| `Models/MeshDeviceJoin.swift` | 127 | `ui/src/model/meshDeviceJoin.ts` | WIN-9.5 | ported | MESH-APP (C46, rulings 28 and 31): the invite, the pending joins from `SubscribeMesh`, the fingerprint and the words; the shared `docs/reference/fixtures/mesh-device-join` table |
+| `Models/MeshDeviceJoin.swift` | 236 | `ui/src/model/meshDeviceJoin.ts` | WIN-9.5 | ported | MESH-APP (C46, rulings 28 and 31): the invite, the pending joins from `SubscribeMesh`, the fingerprint and the words; the shared `docs/reference/fixtures/mesh-device-join` table |
 | `Models/MeshDeviceText.swift` | 95 | `ui/src/model/meshDeviceText.ts` | WIN-9.5 | ported | MESH-APP (C44): Settings › Devices' words for a mesh row, the same strings |
 | `Models/MeshAddressRule.swift` | 108 | — | — | excluded | The phones' and iPads' mesh address rule (LANP-1). Nothing in the Windows app connects to such an address. |
 | `Models/MeshDeviceKeys.swift` | 71 | — | — | excluded | The device's key arrangement (C45, ruling 20): outcome A or B2 and B2's `device_proof` line (ruling 34). Windows is a machine and never holds a `d-` device key (C45/C46). |
@@ -93,7 +93,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/MeshMembership.swift` | 180 | — | — | excluded | What an enrolled phone or tablet keeps of its mesh (C45, C46): the approval, the invite's routes, the roster's machines and the key mode read from its certificate. Windows is a machine and never joins as a `d-` device (C45/C46). |
 | `Models/MeshEnrollment.swift` | 504 | — | — | excluded | The phone's side of pu-enroll/1 (C46): its device key, signed join request and the checks on the machine's certificate and the approved bundle. Windows is a machine and never enrols as a `d-` device (C45/C46). |
 | `Models/MeshErrors.swift` | 159 | `ui/src/model/meshErrors.ts` | WIN-9.5 | ported | MESH-APP (C43): the shared `docs/reference/fixtures/mesh-errors` table |
-| `Models/MeshGrants.swift` | 311 | `ui/src/model/meshGrants.ts`, `ui/src/services/meshStream.ts` (effective grants per mesh machine, admin requests), `ui/src/views/settings/MeshMemberAdmin.tsx` | WIN-9.5 | ported | MESH-APP (C42–C44, rulings 16–17): presets, greying, grant and ungrant requests, Grant… on a refusal; the shared `docs/reference/fixtures/mesh-grants` table |
+| `Models/MeshGrants.swift` | 334 | `ui/src/model/meshGrants.ts`, `ui/src/services/meshStream.ts` (effective grants per mesh machine, admin requests), `ui/src/views/settings/MeshMemberAdmin.tsx` | WIN-9.5 | ported | MESH-APP (C42–C44, rulings 16–17): presets, greying, grant and ungrant requests, Grant… on a refusal; the shared `docs/reference/fixtures/mesh-grants` table |
 | `Models/MeshInvite.swift` | 265 | — | — | excluded | The device's invite parser (C46, `docs/reference/fixtures/mesh-invite`). Windows is a machine and never enrols as a `d-` device (C45/C46); the machine mints invites in pu-core. |
 | `Models/MeshMachines.swift` | 243 | `ui/src/model/meshMachines.ts`, `src-tauri/src/daemon/mesh.rs` (the virtual socket path, the probe) | WIN-9.5 | ported | MESH-APP (C41): roster machines as machines; macOS keys them by a UUID derived from the member ID, Windows by the member ID itself; R14 merge by `Health.machine_id` |
 | `Models/MeshModels.swift` | 203 | `ui/src/model/machineAddress.ts` | WIN-9.5 | ported | MESH-APP (C43 Labels, C28): the `<machine>:<id>` grammar, resolution order and roster-name rule over `docs/reference/fixtures/machine-address`. `MeshMemberID` (a device deriving its `d-` ID) is device-only. |
@@ -125,8 +125,6 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `PurePointiPadApp.swift` | 67 | — | — | excluded | Whole-file `#if os(iOS)` (iPad app entry point) |
 | `Services/AgentSignalNotifications.swift` | 173 | `ui/src/services/agentSignalNotifications.ts` (AppState glue in `ui/src/state/appState.ts`), `src-tauri/src/taskbar.rs` (taskbar overlay badge); toasts through `tauri-plugin-notification`, routed when the window next gains focus (the plugin delivers no toast click on Windows desktop) | WIN-7.7 | ported | — |
 | `Services/AttachmentUpload.swift` | 102 | `ui/src/services/attachmentUpload.ts` (Command-only paste is Ctrl-only) | WIN-9.7 | ported | — |
-| `Services/BundleFingerprint.swift` | 324 | — | — | excluded | PERF-LAUNCH-4: macOS-only perf cache that skips the code-signature check of an already verified installed bundle; the Windows seal (WIN-9.3) has no Authenticode check to skip |
-| `Services/BundleSeal.swift` | 52 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Services/CLIInstaller.swift` | 215 | `src-tauri/src/installer/cli.rs`, `src-tauri/src/installer/user_path.rs`, `src-tauri/src/installer/mod.rs`, `ui/src/services/installer.ts` | WIN-10.1 | ported | — |
 | `Services/ChatSyntaxHighlighting.swift` | 50 | — | — | excluded | CHAT-3.1: injects tree-sitter into the shared chat code view (`apps/shared/AgentChat`); Windows chat code is highlighted in its own port (CHAT epic, not a WIN leaf) |
 | `Services/CheckForUpdatesViewModel.swift` | 25 | `src-tauri/src/updater.rs` (tauri-plugin-updater; the daemon stops before the installer runs), `ui/src/services/updater.ts`, `ui/src/state/updaterStore.ts`, `ui/src/views/shell/UpdateDialog.tsx` (Sparkle's update window as an in-app dialog, and the About status) | WIN-10.3 | ported | — |
@@ -144,7 +142,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/DaemonProjectsSubscription.swift` | 69 | `src-tauri/src/subscriptions/projects.rs`, `ui/src/services/subscriptions.ts` | WIN-5.5 | ported | 0.5 s doubling to 10 s, never gives up; `projects-changed {projects}`; `subscriptions_start_projects` ensures the daemon first (`followLocalProjects`) |
 | `Services/MeshDeviceSession.swift` | 425 | — | — | excluded | The phone's `pu-device/2` dialer over Network.framework (C45, C47 route race) and its Secure Enclave keychain. Windows is a machine and never dials as a `d-` device (C45/C46). |
 | `Services/DeviceMux.swift` | 551 | — | — | excluded | The device's side of the `pu-device/2` mux (MACH-013). The mesh's own links multiplex in Rust (`crates/pu-transport`), and Windows never dials as a `d-` device (C45/C46). |
-| `Services/MeshDeviceConnection.swift` | 339 | — | — | excluded | The phone's and tablet's one `pu-device/2` session at a time: open, reopen, state, grants, newer-policy notice, background close. Windows never dials as a `d-` device (C45/C46). |
+| `Services/MeshDeviceConnection.swift` | 353 | — | — | excluded | The phone's and tablet's one `pu-device/2` session at a time: open, reopen, state, grants, newer-policy notice, background close. Windows never dials as a `d-` device (C45/C46). |
 | `Services/MeshEnrollClient.swift` | 476 | — | — | excluded | The phone's pu-enroll/1 client over Network.framework (C46, C47 route race). Windows is a machine and never enrols as a `d-` device (C45/C46). |
 | `Services/MeshMembershipModel.swift` | 210 | — | — | excluded | The phone's and tablet's join (scan, pending with fingerprint, resume, leave) and session opening (C46, rulings 20 and 28). Windows is a machine and never enrols as a `d-` device (C45/C46). |
 | `Services/MeshSubscription.swift` | 65 | `src-tauri/src/subscriptions/mesh.rs`, `ui/src/services/meshStream.ts` | WIN-9.5 | ported | MESH-APP (C44): raw `MeshFrame` lines, `mesh-changed`; followed for the app's lifetime (R18: one stream, no polling) |
@@ -214,7 +212,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/MachineState+OpenProject.swift` | 67 | `ui/src/state/machineStateOpenProject.ts` (with `fsBrowseRequest`; the picker is `ui/src/state/remoteFolderBrowser.ts`, `ui/src/views/sidebar/RemoteFolderPicker.tsx`) | WIN-8.14 | ported | — |
 | `State/MachineState.swift` | 716 | `ui/src/state/machineState.ts` (`LiveMachineState`, `TauriMachineDirectory`; the project list is polled, not streamed) | WIN-8.14 | ported | — |
 | `State/OptimisticAgents.swift` | 208 | — | — | excluded | PERF-AG-1 follow-up: Windows has the same gap, a spawn or kill waits for the daemon before the sidebar shows it. Port to `ui/src/state/optimisticAgents.ts` beside `projectState.ts` (PERF epic, not a WIN leaf) |
-| `State/PointGuardCleanup.swift` | 39 | — | — | excluded | Launch deletes what Point Guard saved on a Mac or iPad before it was removed. The Windows app deletes its own (C4). |
+| `State/PointGuardCleanup.swift` | 61 | — | — | excluded | Launch deletes what Point Guard saved on a Mac or iPad before it was removed. The Windows app deletes its own (C4). |
 | `State/ProjectState.swift` | 748 | `ui/src/state/projectState.ts`, `ui/src/state/remoteLayoutSaver.ts`, `ui/src/state/cachedWorkspacePersistence.ts`, `ui/src/services/fs.ts`, `src-tauri/src/files/text.rs` | WIN-6.0 | ported | Not yet ported: the optimistic spawn placeholder and kill (PERF-AG-1, `State/OptimisticAgents.swift`) |
 | `State/RemoteFolderBrowser.swift` | 240 | `ui/src/state/remoteFolderBrowser.ts` | WIN-8.14 | ported | Shared folder browser |
 | `State/SessionListState.swift` | 164 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
@@ -234,7 +232,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Theme/EditorTheme.swift` | 49 | `ui/src/theme/tokens.css` (`--pp-editor-*`) | WIN-5.8 | ported | — |
 | `Theme/PurePointTheme.swift` | 63 | `ui/src/theme/tokens.css` (metrics, fonts) | WIN-5.8 | ported | — |
 | `Theme/TerminalTheme.swift` | 118 | `ui/src/theme/tokens.css` (`--pp-terminal-*`) | WIN-5.8 | ported | — |
-| `Theme/Theme.swift` | 114 | `ui/src/theme/tokens.css` (colors) | WIN-5.8 | ported | — |
+| `Theme/Theme.swift` | 141 | `ui/src/theme/tokens.css` (colors) | WIN-5.8 | ported | — |
 | `Utilities/AppPerf.swift` | 475 | — | — | excluded | macOS-only perf instrumentation (os_signpost + `~/.pu/perf/macos.jsonl`, PERF-MEASURE-2); Windows has its own perf marks. |
 | `Utilities/DateParsing.swift` | 28 | `src-tauri/src/conversations/util.rs` (`parse_timestamp`) | WIN-8.12 | ported | Shared RFC 3339 / ISO 8601 timestamp helper (#58) |
 | `Utilities/WorktreeNameNormalizer.swift` | 24 | `ui/src/model/worktreeName.ts` | WIN-6.0 | ported | — |
@@ -329,14 +327,14 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Sidebar/SidebarOutlineView.swift` | 37 | `ui/src/views/sidebar/SidebarOutlineView.tsx` | WIN-7.2 | ported | — |
 | `Views/Sidebar/SidebarOutlineViewController+Actions.swift` | 128 | `ui/src/views/sidebar/sidebarOutlineViewControllerActions.ts`, `ui/src/views/sidebar/SidebarContextMenu.tsx` (in-page context and worktree add menus; right-click, the menu key or Shift+F10) | WIN-7.8 | ported | — |
 | `Views/Sidebar/SidebarOutlineViewController+ConnectionLog.swift` | 34 | `ui/src/views/sidebar/sidebarOutlineViewCallbacks.ts`, `ui/src/views/sidebar/machineSheets.ts` | WIN-8.14 | ported | — |
-| `Views/Sidebar/SidebarOutlineViewController+MacCells.swift` | 350 | — | — | excluded | Native AppKit row drawing. |
+| `Views/Sidebar/SidebarOutlineViewController+MacCells.swift` | 328 | — | — | excluded | Native AppKit row drawing. |
 | `Views/Sidebar/SidebarOutlineViewController+ProjectDrag.swift` | 54 | `ui/src/views/sidebar/sidebarOutlineViewControllerProjectDrag.ts` (HTML5 drag and drop; a project row's top or bottom half drops before or after it) | WIN-7.8 | ported | — |
 | `Views/Sidebar/SidebarOutlineViewController+iOS.swift` | 593 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Sidebar/SidebarOutlineViewController+iOSCells.swift` | 344 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Views/Sidebar/SidebarOutlineViewController+iOSCells.swift` | 372 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController+iOSKeys.swift` | 109 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController+iOSMenus.swift` | 219 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController.swift` | 841 | `ui/src/views/sidebar/SidebarOutlineViewController.tsx` | WIN-7.2 | ported | Windows uses the same row metrics, status glyphs, collapsed attention and counts, and neutral selection. Disclosure and Add appear on hover, selection, or keyboard focus and stay visible on touch. |
-| `Views/Sidebar/SidebarRowStyle.swift` | 91 | — | — | excluded | Native color and animation adapters. Shared theme tokens are recorded in Windows. |
+| `Views/Sidebar/SidebarRowStyle.swift` | 84 | — | — | excluded | Native color and animation adapters. Shared theme tokens are recorded in Windows. |
 | `Views/Sidebar/SidebarResizeHandle.swift` | 107 | `ui/src/views/shell/ContentView.tsx`, `ui/src/views/shell/layout.css` | WIN-7.1 | ported | Pointer and keyboard resize. |
 | `Views/Sidebar/SidebarView.swift` | 108 | `ui/src/views/sidebar/SidebarView.tsx` | WIN-7.2 | ported | No navigation rows or filter above the tree; the Agents hub is in Settings › Agents. |
 | `Views/Terminal/ScrollableTerminal+iOS.swift` | 648 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -429,7 +427,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MeshEnrollmentFixtures.swift` | all | — | — | excluded | Certificates and keys for `MeshEnrollmentTests.swift`, which tests excluded device-enrolment files. |
 | `MeshEnrollmentTests.swift` | all | — | — | excluded | Tests `MeshInvite`, `MeshEnrollment` and `MeshEnrollClient`, excluded device-enrolment files. |
 | `MeshMembershipTests.swift` | all | — | — | excluded | Tests `MeshMembership`, `MeshDeviceConnection` and `MeshMembershipModel`, excluded device files. |
-| `MeshErrorsFixtureTests.swift` | all | `ui/src/model/meshErrorsFixture.test.ts` | WIN-9.5 | ported | MESH-APP (C43): the shared `docs/reference/fixtures/mesh-errors` table, also loaded by the iPhone and bridge tests in the mobile lane |
+| `MeshErrorsFixtureTests.swift` | all | `ui/src/model/meshErrorsFixture.test.ts` | WIN-9.5 | ported | MESH-APP (C43): the shared `docs/reference/fixtures/mesh-errors` table, also loaded by the iPhone tests in the mobile lane |
 | `MeshGrantsFixtureTests.swift` | all | `ui/src/model/meshGrantsFixture.test.ts`, `src-tauri/src/daemon/mesh.rs` (`#[cfg(test)]`, presets and group ops against pu_core) | WIN-9.5 | ported | MESH-APP (C42–C44): the shared `docs/reference/fixtures/mesh-grants` table |
 | `MeshGrantsMenuTests.swift` | all | `ui/src/model/sidebarMenu.test.ts`, `ui/src/views/sidebar/sidebarMenus.test.tsx`, `ui/src/views/sidebar/SidebarOutline.test.tsx`, `ui/src/views/settings/SettingsDevicesView.test.tsx` | WIN-9.5 | ported | MESH-APP (C43 greying, ruling 17 Grant… on a refusal, C44 admin actions) |
 | `MeshMachinesTests.swift` | all | `ui/src/model/meshMachines.test.ts`, `ui/src/model/meshDeviceText.test.ts`, `ui/src/services/meshStream.test.ts`, `ui/src/state/machineDirectory.test.ts` | WIN-9.5 | ported | MESH-APP (C41, C44) |
@@ -444,7 +442,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `ProjectOrderTests.swift` | all | `ui/src/model/projectOrder.test.ts` | WIN-6.5 | ported | — |
 | `ProjectSettingsTests.swift` | all | `ui/src/model/projectSettings.test.ts` | WIN-6.5 | ported | MESH-PROJ.6 |
 | `ProjectRefreshTests.swift` | all | `ui/src/state/projectState.test.ts` | WIN-6.0 | ported | Tests cover the queued refresh, failure and stopping a project. |
-| `ProjectGroupingFixtureTests.swift` | all | `ui/src/model/projectGroupingFixture.test.ts` | WIN-6.5 | ported | MESH-ISSUE.17: the shared `docs/reference/fixtures/project-grouping` table, also loaded by the iPhone tests and the phone bridge tests |
+| `ProjectGroupingFixtureTests.swift` | all | `ui/src/model/projectGroupingFixture.test.ts` | WIN-6.5 | ported | MESH-ISSUE.17: the shared `docs/reference/fixtures/project-grouping` table, also loaded by the iPhone tests |
 | `UpstreamStatusTests.swift` | all | `ui/src/model/upstreamStatus.test.ts` | WIN-6.5 | ported | C16: the same wire fixtures on both platforms |
 | `LocationPickerTests.swift` | all | `ui/src/model/locationPicker.test.ts` (with `ui/src/state/appStateNewWorktree.test.ts` for the picker default, the request each location gets and the failure, and `ui/src/views/sidebar/NewWorktreeLocationDialog.test.tsx` for the dialog) | WIN-6.5 | ported | MESH-PROJ.5: the same C6 fixtures on both platforms |
 | `OpenAtComputerTests.swift` | all | `ui/src/model/openAtComputer.test.ts` (with `ui/src/state/appStateOpenAt.test.ts` for the clone, join and pinned selection, `ui/src/views/sidebar/OpenAtComputerSheet.test.tsx` for the dialog, and the stream cases in `ui/src/services/daemonConnection.test.ts`) | WIN-6.5 | ported | MESH-PROJ.4: the same C5 fixtures on both platforms |

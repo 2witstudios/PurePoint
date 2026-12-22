@@ -573,9 +573,6 @@ fn given_mesh_join_for_a_device_should_refuse_the_grant() {
 /// nothing for it.
 #[test]
 fn given_a_signed_group_operation_limited_to_projects_should_allow_nothing() {
-    // `point_guard` among them (P5b review #1): a grant limited to projects
-    // never opens this computer's Point Guard chat.
-    assert!(GROUP_OPS.contains(&OP_POINT_GUARD));
     for group in GROUP_OPS {
         let mut policy = policy();
         // Only the limited grant: full use between computers is the default.
@@ -599,6 +596,35 @@ fn given_a_signed_group_operation_limited_to_projects_should_allow_nothing() {
         let shown = effective_grants(&policy, &two, "m-admin", 0).unwrap();
         assert!(!shown.iter().any(|g| g.op == *group), "{shown:?}");
         assert!(shown.iter().any(|g| g.op == "spawn"), "{shown:?}");
+    }
+}
+
+/// C3: a policy signed before Point Guard was removed may still name its
+/// operation, which no request maps to any more. The policy verifies and its
+/// other operations count.
+#[test]
+fn given_a_signed_policy_naming_a_removed_operation_should_keep_its_other_operations() {
+    let signer = signer();
+    let mut policy = signer.policy();
+    let admin = signer.admin();
+    let ops = ["attach", "point_guard", "status"];
+    policy.grants.push(grant("d-phone", &admin, &ops, None));
+    let verified = signer
+        .envelope(&policy)
+        .unwrap()
+        .verify(signer.der(), signer.mesh_id())
+        .unwrap();
+    assert!(verified.grants.contains(policy.grants.last().unwrap()));
+
+    let phone = peer("d-phone", MemberKind::Device, "03");
+    let local = LocalRestrictions::default();
+    for op in ["attach", "status"] {
+        let scope = ProjectScope::Id("p-one");
+        assert_eq!(
+            authorize(&verified, &local, &phone, &admin, op, scope, 10),
+            Decision::Allowed,
+            "{op}"
+        );
     }
 }
 

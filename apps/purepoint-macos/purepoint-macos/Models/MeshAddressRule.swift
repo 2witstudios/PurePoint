@@ -6,7 +6,7 @@ import Foundation
 // Nonisolated so the iPad's shared device-trust record can validate endpoints off the main actor.
 // BEGIN shared address rule (LANP-1). Keep identical to `MeshAddressRule` in
 // purepoint-mobile/PurePoint/MeshAddressRule.swift; both are checked against
-// purepoint-mobile/address-rule/vectors.json, as is the bridge's endpoints.js.
+// purepoint-mobile/address-rule/vectors.json.
 /// Loopback, private-network (10/8, 172.16/12, 192.168/16, fc00::/7), tailnet (100.64/10,
 /// fd7a:115c:a1e0::/48, `*.ts.net`) and single-label `.local` hosts are accepted. Public,
 /// link-local, wildcard, multicast, zone-scoped, IPv4-mapped and malformed hosts are not.
@@ -62,7 +62,7 @@ nonisolated enum MeshAddressRule {
     }
 
     /// The endpoint list of one pairing: 1–8 WSS endpoints that each pass the rule, are unique
-    /// by `identity` (as the bridge compares normalized URLs) and include the single
+    /// by `identity` and include the single
     /// compatibility `endpoint`. The original strings are kept; only the comparison is canonical.
     static func validEndpoints(_ endpoints: [String], including endpoint: String) -> Bool {
         guard (1...maxEndpoints).contains(endpoints.count), endpoints.allSatisfy({ url($0)?.scheme == "wss" }) else { return false }

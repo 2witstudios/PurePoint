@@ -204,8 +204,7 @@ pub fn server_config(
 }
 
 /// A device's TLS configuration (C45, C1): as the listener's, for a device
-/// certificate only (ruling 21), offering only `pu-device/1` and
-/// `pu-device/2`.
+/// certificate only (ruling 21), offering only `pu-device/2`.
 pub fn device_config(
     trust: &Trust,
     me: &Credentials,
@@ -221,10 +220,7 @@ pub fn device_config(
             name: super::server_name(&me.member_id),
             key: me.certified_key(),
         }));
-    config.alpn_protocols = vec![
-        super::ALPN_DEVICE.to_vec(),
-        super::ALPN_DEVICE_PROTOCOL.to_vec(),
-    ];
+    config.alpn_protocols = vec![super::ALPN_DEVICE.to_vec()];
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.max_early_data_size = 0;
@@ -464,7 +460,7 @@ pub async fn hub_sockets(
 }
 
 /// This computer's addresses the listener binds by default: private IPv4
-/// and the tailnet, as the bridge does (C21 P2).
+/// and the tailnet (C21 P2).
 pub fn interface_addresses() -> Vec<IpAddr> {
     let Ok(interfaces) = if_addrs::get_if_addrs() else {
         return Vec::new();
@@ -575,8 +571,6 @@ impl Listener {
         config: ListenConfig,
         advertising: Option<Advertising>,
     ) -> Self {
-        // Bridges park at the hand-off socket while the edge listens (C45).
-        engine.mesh_bridge().listen(&engine);
         let listening = Arc::new(std::sync::Mutex::new(Vec::new()));
         let shared = Arc::new(Accepting {
             engine,
@@ -1109,19 +1103,14 @@ async fn serve_tls<S>(
         super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot), hint).await;
         return;
     }
-    // `pu-device/2` alone (C1: the daemon serves it), or `pu-device/1`
-    // alone with a bridge to serve it (ruling 26: one parked at
-    // `device.sock`, such as the app's, or one this daemon can run), takes
-    // the device configuration, whose verifier takes only a device
-    // certificate (ruling 21). Anything else gets the member
+    // `pu-device/2` alone (C1) takes the device configuration, whose
+    // verifier takes only a device certificate (ruling 21). Anything else gets the member
     // configuration, which answers `no_application_protocol` for an ALPN it
     // doesn't offer.
     let config = {
         let hello = start.client_hello();
         let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
-        if offered == [super::ALPN_DEVICE_PROTOCOL]
-            || (offered == [super::ALPN_DEVICE] && engine.mesh_bridge().serves_devices())
-        {
+        if offered == [super::ALPN_DEVICE] {
             device
         } else {
             config
@@ -1171,12 +1160,7 @@ async fn serve_tls<S>(
             super::ingress::field(outcome)
         ));
     };
-    let device_wire = match tls.get_ref().1.alpn_protocol() {
-        Some(alpn) if alpn == super::ALPN_DEVICE => Some(super::device::Wire::Bridge),
-        Some(alpn) if alpn == super::ALPN_DEVICE_PROTOCOL => Some(super::device::Wire::Protocol),
-        _ => None,
-    };
-    if let Some(wire) = device_wire {
+    if tls.get_ref().1.alpn_protocol() == Some(super::ALPN_DEVICE) {
         // Ruling 34: what a B2 device's proof signs, this session's alone.
         let Ok(exporter) = tls.get_ref().1.export_keying_material(
             [0u8; 32],
@@ -1189,7 +1173,6 @@ async fn serve_tls<S>(
         serve_device(
             &shared,
             tls,
-            wire,
             exporter,
             cert,
             address,
@@ -1202,7 +1185,7 @@ async fn serve_tls<S>(
         return;
     }
     // C21: nothing falls back to a default protocol, and `pu-peer/1` is
-    // between computers (a device speaks `pu-device/1`, above).
+    // between computers (a device speaks `pu-device/2`, above).
     let link = tls.get_ref().1.alpn_protocol() == Some(super::ALPN_HUB);
     if !link && tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
         audit("-", "error:alpn");
@@ -1333,12 +1316,11 @@ async fn serve_tls<S>(
 
 /// C45 after the handshake: a device is admitted as a peer is (step 4),
 /// registered beside the computers with its own caps (step 5), then served
-/// by the daemon or the bridge ([`super::device::serve`]).
+/// the daemon's protocol ([`super::device::serve`]).
 #[allow(clippy::too_many_arguments)]
 async fn serve_device<S>(
     shared: &Accepting,
     mut tls: S,
-    wire: super::device::Wire,
     exporter: [u8; 32],
     cert: pu_core::mesh::root::MemberCert,
     address: SocketAddr,
@@ -1368,7 +1350,7 @@ async fn serve_device<S>(
     if super::device::expired(&cert) {
         let code = crate::engine_state::codes::CERT_EXPIRED;
         audit("-", &format!("error:{code}"));
-        super::device::refuse(&mut tls, wire, code).await;
+        super::device::refuse(&mut tls, code).await;
         return;
     }
     let ticket = engine
@@ -1381,7 +1363,7 @@ async fn serve_device<S>(
             _ => "refused".into(),
         };
         audit("-", &format!("error:{code}"));
-        super::device::refuse(&mut tls, wire, &code).await;
+        super::device::refuse(&mut tls, &code).await;
         return;
     }
     // The device's place, checked and held at once (its own pool, C48).
@@ -1389,7 +1371,7 @@ async fn serve_device<S>(
         Ok(reservation) => reservation,
         Err(full) => {
             audit("-", &format!("error:PEER_BUSY:{}", full.as_str()));
-            super::device::refuse(&mut tls, wire, crate::engine_state::codes::PEER_BUSY).await;
+            super::device::refuse(&mut tls, crate::engine_state::codes::PEER_BUSY).await;
             return;
         }
     };
@@ -1422,7 +1404,7 @@ async fn serve_device<S>(
                 _ => crate::engine_state::codes::PEER_BUSY.into(),
             };
             audit("-", &format!("error:{code}"));
-            super::device::refuse(&mut tls, wire, &code).await;
+            super::device::refuse(&mut tls, &code).await;
             return;
         }
     };
@@ -1454,14 +1436,13 @@ async fn serve_device<S>(
             super::ingress::field(&session),
             super::ingress::field(&member),
             super::ingress::field(&address.to_string()),
-            super::ingress::field(wire.alpn()),
+            String::from_utf8_lossy(super::ALPN_DEVICE),
             super::ingress::field(outcome)
         ));
     };
     super::device::serve(
         engine.clone(),
         tls,
-        wire,
         cert,
         address,
         via_hub.clone(),

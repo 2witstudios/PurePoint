@@ -787,7 +787,7 @@ fn revoked_frame() -> Response {
 /// other ops run beside the stream, so a slow navigation never stalls frames.
 /// Any line that is not a `browser` request ends the stream.
 /// Whether a frame on a browser stream drives the tab: everything but an
-/// acknowledged frame (a resize too, as the bridge counts it).
+/// acknowledged frame (a resize too).
 pub(super) fn drives_tab(op: &pu_core::protocol::BrowserOp) -> bool {
     !matches!(op, pu_core::protocol::BrowserOp::FrameAck { .. })
 }

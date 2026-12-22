@@ -320,7 +320,7 @@ private final class SidebarMacArcView: NSView {
     @objc private func updateArc() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             arc?.update(
-                color: Theme.pointGuardAccent.cgColor,
+                color: Theme.brandAccent.cgColor,
                 animating: isRowVisible && window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         }
     }

@@ -349,7 +349,6 @@ fn render_tab(tab: &TabSnapshot, now_ms: i64) -> String {
         TabContent::Agent => "agent",
         TabContent::Page => "page",
         TabContent::File => "file",
-        TabContent::PointGuard => "point guard",
         TabContent::Empty => "empty",
     };
     let mut out = format!("  {marker} t{}  {kind}  {}", tab.id, tab.title);

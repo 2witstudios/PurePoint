@@ -127,13 +127,8 @@ jobs:
         with:
           node-version: "26.13.0"
           cache: npm
-          cache-dependency-path: |
-            apps/purepoint-windows/package-lock.json
-            apps/purepoint-mobile/package-lock.json
+          cache-dependency-path: apps/purepoint-windows/package-lock.json
       - run: npm ci --ignore-scripts
-      - name: Install the Point Guard bridge dependencies
-        working-directory: apps/purepoint-mobile
-        run: npm ci --ignore-scripts
       # Only the files holding quarantined tests, so an unrelated failure cannot hide the signal.
       - run: npx vitest run ${{ needs.find.outputs.vitest_files }}
         env:
@@ -156,9 +151,7 @@ jobs:
         with:
           node-version: "26.13.0"
           cache: npm
-          cache-dependency-path: |
-            apps/purepoint-windows/package-lock.json
-            apps/purepoint-mobile/package-lock.json
+          cache-dependency-path: apps/purepoint-windows/package-lock.json
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: "1.91"
@@ -172,9 +165,6 @@ jobs:
       - name: Build pu and pu-engine
         working-directory: .
         run: cargo build --locked -p pu-cli -p pu-engine
-      - name: Install the Point Guard bridge dependencies
-        working-directory: apps/purepoint-mobile
-        run: npm ci --ignore-scripts
       - name: End-to-end tests, quarantined included
         run: npm run e2e
         env:

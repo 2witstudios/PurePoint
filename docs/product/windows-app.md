@@ -258,16 +258,10 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 ### Platform services
 
 - REQ-WINAPP-074: Given Open Project, should use the Tauri dialog plugin's folder picker. Reveal and open-in-default-app should use the opener plugin (Explorer, `ShellExecute`).
-- REQ-WINAPP-093: Given state left by Point Guard, which the app no longer has, should delete what only the app used when it starts: `<app data>\PurePoint.PointGuard\`, the Credential Manager items ending `.PurePoint.PointGuard.Pairing`, and its `localStorage` keys. A saved layout drops `ws-point-guard:*` workspaces and `point_guard` tabs as it loads and is written back once; a layout from a newer build is left as it is. `~\.pi\agent` and what `pu phone` uses are never touched.
+- REQ-WINAPP-093: Given state left by Point Guard, which the app no longer has, should delete what only the app used when it starts: `<app data>\PurePoint.PointGuard\`, the Credential Manager items ending `.PurePoint.PointGuard.Pairing`, and its `localStorage` keys. It also deletes what the removed `pu phone` left: `%LOCALAPPDATA%\PurePoint\point-guard\`, and the HKCU Run value `PurePoint Point Guard` with its `StartupApproved` entry. A saved layout drops `ws-point-guard:*` workspaces and `point_guard` tabs as it loads and is written back once; a layout from a newer build is left as it is. `~\.pi\agent` is never touched.
 - REQ-WINAPP-076: Given a new release, should check the signed `latest.json` feed with `tauri-plugin-updater`, verify the update signature with the public key in the app config, and offer the Mac's Check for Updates menu item and About status.
-- REQ-WINAPP-077: Given the installer, should be an NSIS per-user install (no admin) that bundles `pu.exe`, `pu-engine.exe`, the Point Guard runtime and the WebView2 bootstrapper. Uninstall removes the app and the Run value, and leaves `%USERPROFILE%\.pu` intact.
+- REQ-WINAPP-077: Given the installer, should be an NSIS per-user install (no admin) that bundles `pu.exe`, `pu-engine.exe` and the WebView2 bootstrapper. Uninstall removes the app and the Run value, and leaves `%USERPROFILE%\.pu` intact.
 - REQ-WINAPP-078: Given a waiting or broken agent while the window is unfocused, should post a Windows toast that focuses the agent's pane when clicked, and show the unseen count as a taskbar overlay badge.
-
-### Headless phone host (`pu phone`, WIN-9.2)
-
-- REQ-WINAPP-081: Given `pu phone install|start|stop|restart|status|run|login|model|cwd|uninstall` on Windows, should behave as on Linux, with the Run value `PurePoint Point Guard` (`"<pu.exe>" phone start`) in place of the systemd unit, state in `%LOCALAPPDATA%\PurePoint\point-guard` and the owner pipe as the admin channel. The token is sent only after the pipe's server runs as this user; the state directory and token must pass `check_private`.
-- REQ-WINAPP-082: Given `pu-point-guard-lock` on Windows, should take `LockFileEx` on the lock handle its parent passed by inheritance (`--handle` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, or libuv's CRT descriptor 3), after the same checks as on Unix: owner SID and owner-only DACL on the file and its directory, no reparse point, one link, and the path naming the same file. The bridge opens the lock without sharing (`UV_FS_O_EXLOCK`), so a second owner fails with `lock_busy` until the first releases, as the shared Unix OFD does after a helper crash.
-- REQ-WINAPP-083: Given a headless Windows bridge started by `pu phone`, should listen on no network address: mesh devices reach its Point Guard chat through the mesh, and the launch environment carries no listener setting (`PI_MOBILE_*`).
 
 ### Unix unchanged and exclusions
 
@@ -369,8 +363,6 @@ Owner: the current user. `check_private` accepts the user, SYSTEM or Administrat
 | Status | installed when the value exists; `StartupApproved\Run` disabled ⇒ reported as "disabled in Startup apps" |
 | Optional | COM `TASK_TRIGGER_LOGON` task with `UserId = DOMAIN\user`, `LogonType = InteractiveToken`, `RunLevel = LUA`, used only if restart-on-failure is needed |
 
-`pu phone install` writes a second value through the same manager: `PurePoint Point Guard` = `"%USERPROFILE%\.pu\bin\pu.exe" phone start`. `start` runs only that exact entry (an older `pu` left registered must be moved with `pu phone restart`) and launches the payload's `node.exe` detached (`DETACHED_PROCESS | CREATE_NO_WINDOW`) with an explicit environment. `stop` and `restart` ask the bridge to stop while idle (`runtime.stop`) and wait for its process to exit; `--force` terminates the recorded process, matched by pid and creation time. Nothing restarts the bridge after a crash.
-
 ### Install layout
 
 | Path | Contents |
@@ -379,28 +371,25 @@ Owner: the current user. `check_private` accepts the user, SYSTEM or Administrat
 | `%USERPROFILE%\.pu\` | `daemon.sock.{pid,lock,projects.json}`, `daemon.log`, `machines.json`, `attachments\`, the same files as on Unix |
 | `<project>\.pu\` | manifest, `workspaces.json` v4 (byte-compatible with the Mac), worktrees |
 | Tauri app data dir | window geometry, sidebar width, selection, open projects, preferences, custom key bindings |
-| `%LOCALAPPDATA%\PurePoint\point-guard` | `pu phone` bridge state (WIN-9.1) |
-| `%USERPROFILE%\.pu\pointguard\<version>\` | `pu phone` payload: `runtime-manifest.json` (`layout: "windows"`), `bin\node.exe`, `bin\point-guard-lock.exe`, `bridge\main.js`; `phone-host.json` (pid and creation time) and `phone-host.log` beside the versions |
-| app install dir (NSIS per-user) | app exe, `pu.exe`/`pu-engine.exe` sidecars, Point Guard runtime in the resource dir's `PointGuard\` (WIN-9.3) |
+| app install dir (NSIS per-user) | app exe, `pu.exe`/`pu-engine.exe` sidecars |
 
 ### Installer (WIN-10.2)
 
-`npm run bundle` (`apps/purepoint-windows/scripts/build-release.mjs [--jobs N]`) builds the release installer in one step: `cargo build --release` of `pu-cli` and `pu-engine` at the repository root, the Point Guard runtime staged and sealed from that build's `pu-point-guard-lock.exe`, then `tauri build --bundles nsis` with the staged manifest's digest as `PUREPOINT_POINTGUARD_MANIFEST_SHA256` and a generated `--config` (`src-tauri/target/bundle-inputs/tauri.bundle.conf.json`) that adds the binaries and runtime as resources. They are resources, not `externalBin` sidecars, so they keep their names and land at the resource root, which in an NSIS install is the install dir beside the app exe: the installer, the daemon lifecycle and the Point Guard `pu.exe` search all look beside the exe, then in the resource dir, so a build-output exe (`src-tauri/target/release/`, where tauri-build copies resources) and an installed one resolve the same files. Tauri returns the resource dir as a verbatim `\\?\` path, from which `node.exe` cannot resolve its entry script, so the app normalizes it (`pu_core::canon::normalize`) before building any runtime or sidecar path. `tauri.conf.json` configures no resources of its own, because tauri-build copies every configured resource on each cargo build, and `cargo clippy`/`cargo test` must not need a staged runtime.
+`npm run bundle` (`apps/purepoint-windows/scripts/build-release.mjs [--jobs N]`) builds the release installer in one step: `cargo build --release` of `pu-cli` and `pu-engine` at the repository root, then `tauri build --bundles nsis` with a generated `--config` (`src-tauri/target/bundle-inputs/tauri.bundle.conf.json`) that adds the binaries as resources. They are resources, not `externalBin` sidecars, so they keep their names and land at the resource root, which in an NSIS install is the install dir beside the app exe: the installer and the daemon lifecycle both look beside the exe, then in the resource dir, so a build-output exe (`src-tauri/target/release/`, where tauri-build copies resources) and an installed one resolve the same files. Tauri returns the resource dir as a verbatim `\\?\` path, so the app normalizes it (`pu_core::canon::normalize`) before building any sidecar path. `tauri.conf.json` configures no resources of its own, because tauri-build copies every configured resource on each cargo build, and `cargo clippy`/`cargo test` must not need release binaries.
 
 | Install dir (`%LOCALAPPDATA%\PurePoint`, `installMode: currentUser`, no admin) | |
 |---|---|
 | `purepoint-windows.exe` | the app (Start menu and desktop shortcuts are named PurePoint) |
 | `pu.exe`, `pu-engine.exe` | CLI and daemon, copied into `%USERPROFILE%\.pu\bin` at first launch (REQ-WINAPP-036) |
-| `PointGuard\` | the sealed runtime above; `pu-point-guard-lock.exe` ships as its `bin\point-guard-lock.exe` |
 | `uninstall.exe` | |
 
 WebView2: `webviewInstallMode` is `embedBootstrapper` (silent), so the installer carries the ~2 MB Evergreen bootstrapper and runs it only when no WebView2 runtime is found (Windows 11 ships one); an offline installer would add ~180 MB for a case Windows 11 does not have. The installer is unsigned until signing is provisioned.
 
-`src-tauri/windows/installer-hooks.nsh` (`NSIS_HOOK_PREINSTALL`, `NSIS_HOOK_PREUNINSTALL`) stops what runs from the install dir before files are replaced or deleted: the app, then the daemon through `pu.exe daemon stop`, then any process whose image is still under the install dir (Point Guard's `node.exe` and lock helper). A real uninstall (not the one an update runs, `/UPDATE`) also deletes the HKCU Run values `PurePoint Engine` and `PurePoint Point Guard` and their `StartupApproved` entries; Tauri's template removes the app's own `PurePoint` value. `%USERPROFILE%\.pu` and `%LOCALAPPDATA%\PurePoint\point-guard` are left in place (the uninstaller removes only the files it installed and then the install dir if empty).
+`src-tauri/windows/installer-hooks.nsh` (`NSIS_HOOK_PREINSTALL`, `NSIS_HOOK_PREUNINSTALL`) stops what runs from the install dir before files are replaced or deleted: the app, then the daemon through `pu.exe daemon stop`, then any process whose image is still under the install dir. It also stops the bridge an older version installed in `PointGuard\` and deletes that folder. A real uninstall (not the one an update runs, `/UPDATE`) also deletes the HKCU Run values `PurePoint Engine` and `PurePoint Point Guard` (written by an older version) and their `StartupApproved` entries; Tauri's template removes the app's own `PurePoint` value. `%USERPROFILE%\.pu` is left in place (the uninstaller removes only the files it installed and then the install dir if empty).
 
 CI: the `installer` job in `windows-app.yml` runs `npm run bundle` on pushes to `main` and `pu/windows` and on `workflow_dispatch`, not on pull requests (two release builds, one with LTO), and uploads the setup exe as the `purepoint-windows-installer` artifact.
 
-Release (WIN-10.4): on a `v<version>` tag, `release.yml`'s `windows` job builds both architectures on `windows-latest`. arm64 is cross-compiled to `aarch64-pc-windows-msvc`. The job runs `build-release.mjs --version <tag>`, which stamps the app version, `pu`'s `PU_RELEASE_VERSION` and the runtime manifest's `puVersion`. It then zips `pu.exe` and `pu-engine.exe` as `purepoint-<version>-<arch>-pc-windows-msvc.zip`. `sign-windows` adds Authenticode when its certificate secret exists (WIN-10.6), then the release minisign signatures for the zips and setup exes, then the updater signatures and a two-architecture `latest-windows.json` (`scripts/sign-release-feed.mjs`, checked against `TAURI_UPDATER_PUBKEY`). `attest` and `publish` attest and publish them with the Unix artifacts. Details: `apps/purepoint-windows/README.md` (Releases).
+Release (WIN-10.4): on a `v<version>` tag, `release.yml`'s `windows` job builds both architectures on `windows-latest`. arm64 is cross-compiled to `aarch64-pc-windows-msvc`. The job runs `build-release.mjs --version <tag>`, which stamps the app version and `pu`'s `PU_RELEASE_VERSION`. It then zips `pu.exe` and `pu-engine.exe` as `purepoint-<version>-<arch>-pc-windows-msvc.zip`. `sign-windows` adds Authenticode when its certificate secret exists (WIN-10.6), then the release minisign signatures for the zips and setup exes, then the updater signatures and a two-architecture `latest-windows.json` (`scripts/sign-release-feed.mjs`, checked against `TAURI_UPDATER_PUBKEY`). `attest` and `publish` attest and publish them with the Unix artifacts. Details: `apps/purepoint-windows/README.md` (Releases).
 
 ### Updater (WIN-10.3)
 
@@ -412,19 +401,6 @@ Release (WIN-10.4): on a `v<version>` tag, `release.yml`'s `windows` job builds 
 - **Install.** Install and Relaunch first shuts the daemon down (`Shutdown`, terminate after 3 s), then the plugin writes the setup exe to a temp file and runs it passive (`/P /R /UPDATE`, relaunching the app) and the app exits. The installer hooks (Installer, above) still stop anything left running from the install dir.
 - **Permissions.** The window is granted none of the plugin's own commands; the app's `updater_*` commands are the only way to install, so an install always passes the release-key check and the shutdown above.
 - **Tests.** `src-tauri/tests/updater.rs` runs the plugin in a mock app against a feed served on 127.0.0.1, with a public key and signatures made by throwaway `tauri signer generate` keys (no private key is kept): newer version → available, then downloaded and verified; same version → up to date; a signature from another key, or for another version → error; the placeholder key → not configured with no request made; an unreachable feed → error. Nothing is installed. It is an integration test because the mock app links `TaskDialogIndirect`, and `build.rs` embeds the app manifest (Common Controls 6) in test executables only. `scripts/updater-feed.test.mjs` (in `npm test`) checks the feed and key handling and signs a file with a throwaway key.
-
-### Phone bridge payload (WIN-9.3)
-
-The installer still ships the `pu phone` bridge payload. The app does not run it:
-
-| Path in `<resource dir>\PointGuard\` | Contents |
-|---|---|
-| `runtime-manifest.json` | `schemaVersion` 1, `contractVersion` 1, `layout: "windows"`, `puVersion`, `piVersion` (1.3.0), `nodeVersion`, `architecture` (`x64`/`arm64`, must match the app), `sourceSHA`, `paths` (`node`, `lockHelper`, `entry`, `instructions`, `skills`), `seal: {algorithm: "sha256", files: {"<forward/slash/path>": "<hex>"}}` |
-| `bin\node.exe` | the official `node-v<version>-win-<arch>.zip` pinned in `apps/purepoint-mobile/runtime/node-release.json` (`win-x64`, `win-arm64`), the Mac's Node version |
-| `bin\point-guard-lock.exe` | `pu-point-guard-lock.exe` |
-| `bridge\`, `node_modules\`, `docs\`, `support\`, `package.json` | the bridge without tests, production dependencies (`npm ci --omit=dev --ignore-scripts`, other platforms' `pi-tui` natives removed) |
-
-`apps/purepoint-windows/scripts/stage-pointguard-runtime.mjs --out <dir> --lock-helper <exe>` stages it and prints the manifest's SHA-256; `--seal <dir>` rewrites only the seal. `npm run bundle` (WIN-10.2, see Installer) adds the directory to the Tauri resources and passes the digest as `PUREPOINT_POINTGUARD_MANIFEST_SHA256`. `pu.exe` is not in the payload.
 
 ### Chat attachments (WIN-9.7)
 
@@ -548,5 +524,4 @@ These Mac and iPad items are not ported. Each one's Windows replacement is liste
 | `ssh -L` Unix-socket forward, `forward.lock`, stale-forward sweep | the multiplexed exec relay, one `ssh.exe` per machine (WINAPP-013a; per connection for an older `pu`) |
 | `HotkeyMonitor` (`NSEvent` monitor) | a WebView `keydown` handler on `KeyboardEvent.code` (REQ-WINAPP-067) |
 | Dock tile badge, `NSUserNotification`/`UNUserNotificationCenter` | taskbar overlay badge and toasts through `tauri-plugin-notification` (REQ-WINAPP-078) |
-| `BundleSeal` (`SecStaticCodeCheckValidity`) | None: the app runs no bundled runtime |
 | launchd agent / systemd unit (`pu daemon install`) | HKCU `Run` value (WINAPP-011) |

@@ -12,7 +12,7 @@ extension SidebarTone {
         case .quiet: Theme.sidebarSecondaryText
         case .icon: Theme.sidebarIcon
         case .project: Theme.sidebarProjectIcon
-        case .accent: Theme.pointGuardAccent
+        case .accent: Theme.brandAccent
         case .error: Theme.sidebarError
         case .success: Theme.sidebarSuccess
         case .faint: Theme.sidebarSectionText

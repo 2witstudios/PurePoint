@@ -553,7 +553,7 @@ fn write_device_proof_fixture() {
              "member_cert_der_b64": b64(&elsewhere.issue_device(&tls_spki, &se_spki).unwrap()),
              "why": "the same keys, issued by another mesh's root"},
             {"name": "31-byte exporter", "exporter_b64": b64(&exporter[..31]),
-             "why": "an RFC 8446 exporter for pu-device/1 is 32 bytes"},
+             "why": "an RFC 8446 exporter for a device session is 32 bytes"},
         ],
     });
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

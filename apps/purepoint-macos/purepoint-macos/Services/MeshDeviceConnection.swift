@@ -37,8 +37,6 @@ import Foundation
     nonisolated static let reconnectDelays: [Double] = [1, 2, 4, 8, 15]
     /// A session that lasted this long starts the delays over.
     private static let settled: Duration = .seconds(30)
-    /// Tries in a row a machine may hang up on before its hello until the device stops dialling.
-    nonisolated static let turnedAwayLimit = 5
 
     private var session: MeshDeviceSession?
     private var openTask: Task<Void, Never>?
@@ -48,7 +46,6 @@ import Foundation
     private var host: String?
     private var opened: ContinuousClock.Instant?
     private var drops = 0
-    private var turnedAway = 0
     /// Why this device can't come back by itself. Only the person's own Try again dials past it.
     private var refusal: MeshSessionEnd?
     private var watch: AnyCancellable?
@@ -76,7 +73,6 @@ import Foundation
         end(reason: nil)
         computer = nil
         status = .idle
-        turnedAway = 0
         refusal = nil
     }
 
@@ -128,12 +124,7 @@ import Foundation
             } catch {
                 guard let self, token == attempt, !Task.isCancelled else { return }
                 openTask = nil
-                if case MeshDeviceDialer.Failure.closed = error {
-                    turnedAway += 1
-                    fail(refusal ?? (turnedAway >= Self.turnedAwayLimit ? .turnedAway : .closed))
-                } else {
-                    fail(MeshSessionEnd(error))
-                }
+                fail(MeshSessionEnd(error))
             }
         }
     }
@@ -143,7 +134,6 @@ import Foundation
         self.session = session
         self.host = host
         opened = .now
-        turnedAway = 0
         refusal = nil
         route = session.route
         policyNotice = session.policyNotice
@@ -238,7 +228,7 @@ import Foundation
     /// Shows why there is no session, and tries again unless trying can't help.
     private func fail(_ end: MeshSessionEnd) {
         guard computer != nil else { return }
-        if end == .removed || end == .turnedAway { refusal = end }
+        if end == .removed { refusal = end }
         status = .failed(end.message)
         guard end.retries, foreground else { return }
         let delay = Self.reconnectDelays[min(drops, Self.reconnectDelays.count - 1)]
@@ -291,11 +281,6 @@ nonisolated struct MeshSessionEnd: Equatable, Sendable {
     /// device was approved. Not a removal, so it never suggests leaving the mesh.
     static let unknownDevice = MeshSessionEnd(
         message: "That machine doesn't know this device yet. It may not have the latest mesh settings. Open PurePoint on it, or wait for it to sync, then try again.",
-        retries: false)
-    /// A machine that hangs up on every try before its hello. It does that to a device removed while it
-    /// was away, and gives no reason; it does the same for a moment when it has no room for a session.
-    static let turnedAway = MeshSessionEnd(
-        message: "That machine keeps turning this device away, most likely because the device was removed from the mesh. \(rejoin) If it wasn't removed, the machine may be busy: try again later.",
         retries: false)
 
     init(message: String, retries: Bool) {

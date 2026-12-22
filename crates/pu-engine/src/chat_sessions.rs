@@ -77,11 +77,6 @@ impl ChatSession {
         source: driver::GoalSource,
         turn_id: Option<&str>,
     ) -> (Vec<Effect>, Option<String>) {
-        let env = inner
-            .process
-            .as_ref()
-            .and_then(|process| process.provider_paths.as_deref())
-            .unwrap_or(&self.launch.env);
         let id = inner
             .conversation
             .snapshot()
@@ -89,7 +84,9 @@ impl ChatSession {
             .native_session_id
             .clone();
         let cwd = self.launch.cwd.clone();
-        let env: Vec<_> = env
+        let env: Vec<_> = self
+            .launch
+            .env
             .iter()
             .filter(|(key, _)| {
                 matches!(
@@ -198,11 +195,6 @@ impl ChatSession {
         inner: &Inner,
         picker_id: Option<&str>,
     ) -> Result<(), ChatError> {
-        if self.point_guard_login.is_some() {
-            return Err(ChatError::InvalidState(
-                "Select Point Guard conversations through its conversation controls.".into(),
-            ));
-        }
         if inner.session_switch.is_some() {
             return Err(switch_in_progress());
         }

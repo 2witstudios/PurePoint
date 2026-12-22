@@ -376,8 +376,6 @@ async fn handle_connection(
     let mut writer: IpcWriter = conn::ConnWriter::machine(writer);
     let mut pending = Vec::new();
     let mut first = true;
-    // The device session this connection is bound to, if any (MESH-AGG).
-    let mut device: Option<crate::mesh::device::Bound> = None;
     loop {
         let frame = tokio::select! {
             frame = async {
@@ -389,43 +387,17 @@ async fn handle_connection(
                     Some(read_frame(&mut reader, &mut pending).await)
                 }
             } => Ok(frame),
-            code = removed(&mut closed) => Err(Ended::Endpoint(code)),
-            code = session_closed(device.as_ref()) => Err(Ended::Session(code)),
+            code = removed(&mut closed) => Err(code),
         };
         let frame = match frame {
             Ok(frame) => frame,
-            Err(Ended::Endpoint(code)) => return end(&mut writer, &member, code).await,
-            Err(Ended::Session(code)) => {
-                return super::device::close(&mut writer, &code, false).await;
-            }
+            Err(code) => return end(&mut writer, &member, code).await,
         };
         let line = match frame {
             Some(Ok(Frame::Line(line))) => line,
             Some(Ok(Frame::TooLarge)) => return reject_frame_too_large(&mut writer).await,
             _ => return,
         };
-        // The bridge binds a connection to a device session with its first
-        // request (MESH-AGG, as on `daemon.sock`, C45): every later one is
-        // relayed for the device, and the connection ends with the session.
-        if first
-            && let Ok(Request::BindDeviceSession { session }) =
-                serde_json::from_str::<Request>(line.trim())
-        {
-            match super::device::bind(&engine, &session) {
-                Ok(bound) => {
-                    if write_response(&mut writer, &Response::Ok).await.is_err() {
-                        return;
-                    }
-                    device = Some(bound);
-                }
-                Err(refusal) => {
-                    let _ = write_response(&mut writer, &refusal).await;
-                    return;
-                }
-            }
-            first = false;
-            continue;
-        }
         first = false;
         let request: Request = match serde_json::from_str(line.trim()) {
             Ok(request) => request,
@@ -446,42 +418,14 @@ async fn handle_connection(
                 &member,
                 &request,
                 Carry::Socket,
-                device.as_ref().map(|bound| bound.cert.member_id.as_str()),
+                None,
             ) => Ok(keep),
-            code = removed(&mut closed) => Err(Ended::Endpoint(code)),
-            code = session_closed(device.as_ref()) => Err(Ended::Session(code)),
+            code = removed(&mut closed) => Err(code),
         };
         match relayed {
             Ok(true) => {}
             Ok(false) => return,
-            Err(Ended::Endpoint(code)) => return end(&mut writer, &member, code).await,
-            Err(Ended::Session(code)) => {
-                return super::device::close(&mut writer, &code, false).await;
-            }
-        }
-    }
-}
-
-/// Why a relay was cut short.
-enum Ended {
-    /// The endpoint was removed (its code).
-    Endpoint(&'static str),
-    /// The bound device session ended (its code).
-    Session(String),
-}
-
-/// Resolves when the bound device session ends; never without one.
-async fn session_closed(device: Option<&crate::mesh::device::Bound>) -> String {
-    let Some(bound) = device else {
-        return std::future::pending().await;
-    };
-    let mut watch = bound.closed.clone();
-    loop {
-        if let Some(code) = watch.borrow_and_update().clone() {
-            return code;
-        }
-        if watch.changed().await.is_err() {
-            return "ended".into();
+            Err(code) => return end(&mut writer, &member, code).await,
         }
     }
 }

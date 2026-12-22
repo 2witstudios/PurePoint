@@ -151,7 +151,7 @@ describe('agent chat tokens (CHAT-3.1)', () => {
   it('keeps the accent equal to the app accent in both appearances', () => {
     for (const appearance of ['light', 'dark'] as const)
       expect(valueIn(appearance, '--pp-agent-chat-accent')).toBe(
-        valueIn(appearance, '--pp-point-guard-accent'),
+        valueIn(appearance, '--pp-brand-accent'),
       );
   });
 });
@@ -182,7 +182,7 @@ describe('tokens.css', () => {
       /static let accent = Color\(hex: 0x([0-9A-F]{6})\)/.exec(agentControlViewSwift)?.[1] ?? '';
     const opacity =
       /static let selection = Theme\.accent\.opacity\(([\d.]+)\)/.exec(palette)?.[1] ?? '';
-    expect(`#${accent.toLowerCase()}`).toBe(dark.get('--pp-point-guard-accent'));
+    expect(`#${accent.toLowerCase()}`).toBe(dark.get('--pp-brand-accent'));
     expect(dark.get('--pp-sidebar-destination-selection')).toBe(`rgba(255, 122, 26, ${opacity})`);
   });
 
