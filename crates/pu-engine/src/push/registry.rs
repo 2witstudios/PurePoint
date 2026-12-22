@@ -1,5 +1,6 @@
 //! `~/.pu/push/devices.json`: the app installs this daemon pushes to. Private
 //! (0600): it holds relay tickets.
+use crate::principal::device_push_id;
 use pu_core::protocol::{PushDeviceRegistration, PushDeviceSummary};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -60,7 +61,7 @@ pub(crate) struct Registry {
 impl Registry {
     /// The devices saved at `path`; none when the file is missing or unreadable.
     pub fn load(path: PathBuf) -> Self {
-        let devices = std::fs::read(&path)
+        let devices: Vec<Device> = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
             .map(|stored| stored.devices)
@@ -69,7 +70,40 @@ impl Registry {
             .filter(|d| validate(&d.registration).is_ok())
             .take(MAX_DEVICES)
             .collect();
-        Self { path, devices }
+        let mut registry = Self { path, devices };
+        registry.rename_phones();
+        registry
+    }
+
+    /// Mesh phones registered as `phone-<member>` before V3.1: each becomes
+    /// [`device_push_id`] of its member, once.
+    fn rename_phones(&mut self) {
+        let mut renamed = false;
+        // One left beside its new name, by an older daemon run in between, goes.
+        let named: Vec<String> = self
+            .devices
+            .iter()
+            .map(|d| d.registration.device_id.clone())
+            .collect();
+        self.devices.retain(|d| {
+            let twice = d.mesh_member.as_ref().is_some_and(|member| {
+                d.registration.device_id == format!("phone-{member}")
+                    && named.contains(&device_push_id(member))
+            });
+            renamed |= twice;
+            !twice
+        });
+        for device in &mut self.devices {
+            if let Some(member) = &device.mesh_member
+                && device.registration.device_id == format!("phone-{member}")
+            {
+                device.registration.device_id = device_push_id(member);
+                renamed = true;
+            }
+        }
+        if renamed && let Err(error) = self.save() {
+            tracing::warn!(%error, "could not save the renamed push devices");
+        }
     }
 
     pub fn devices(&self) -> &[Device] {
@@ -116,6 +150,15 @@ impl Registry {
             label: registration.label.trim().to_owned(),
             ..registration
         };
+        // A relay ticket is one app install's: the same install registered
+        // under another ID would get every push twice (V3.1). Another
+        // member's registration is never touched.
+        self.devices.retain(|d| {
+            d.registration.device_id == registration.device_id
+                || d.registration.ticket != registration.ticket
+                || d.registration.relay != registration.relay
+                || (d.mesh_member.is_some() && d.mesh_member != mesh_member)
+        });
         if let Some(existing) = self
             .devices
             .iter_mut()
@@ -282,7 +325,7 @@ pub(crate) mod tests {
             device_id: id.into(),
             label: " Jono's iPad ".into(),
             relay: "https://push.example.dev".into(),
-            ticket: "pt1.ticket".into(),
+            ticket: format!("pt1.{id}"),
             preview_key: base64::engine::general_purpose::STANDARD.encode(key.as_bytes()),
             host_tag: "machine-1".into(),
             kinds: Default::default(),
@@ -309,6 +352,93 @@ pub(crate) mod tests {
         assert_eq!(loaded.get("local-0001").unwrap().mesh_member, None);
         assert_eq!(loaded.retain_members(|member| member != "d-phone"), Ok(1));
         assert_eq!(Registry::load(path).devices().len(), 1);
+    }
+
+    /// V3.1: a phone registered before the rename keeps its pushes, under the
+    /// ID it registers as now; nothing else is renamed.
+    #[test]
+    fn given_a_stored_phone_should_be_renamed_once_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("push/devices.json");
+        let mut before = Registry::load(path.clone());
+        for (id, member) in [
+            ("phone-d-one", Some("d-one")),
+            ("phone-d-two", Some("m-computer")),
+            ("phone-local", None),
+        ] {
+            before.upsert_as(registration(id), 7, member).unwrap();
+        }
+        let ids = |registry: &Registry| -> Vec<String> {
+            let devices = registry.devices().iter();
+            devices.map(|d| d.registration.device_id.clone()).collect()
+        };
+        let expected = ["device-d-one", "phone-d-two", "phone-local"];
+        assert_eq!(ids(&Registry::load(path.clone())), expected);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("\"device_id\": \"phone-d-one\""), "{saved}");
+        let again = Registry::load(path);
+        assert_eq!(ids(&again), expected);
+        assert_eq!(again.get("device-d-one").unwrap().registered_at_ms, 7);
+    }
+
+    /// V3.1: an older daemon run in between can leave a phone stored under both
+    /// IDs. The new one wins, so it isn't pushed to twice.
+    #[test]
+    fn given_a_phone_stored_under_both_ids_should_keep_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("push/devices.json");
+        let mut before = Registry::load(path.clone());
+        for (id, at) in [("phone-d-one", 7), ("device-d-one", 9)] {
+            let mut stored = registration(id);
+            stored.ticket = format!("ticket-{id}");
+            before.upsert_as(stored, at, Some("d-one")).unwrap();
+        }
+        assert_eq!(before.devices().len(), 2);
+        for _ in 0..2 {
+            let after = Registry::load(path.clone());
+            assert_eq!(after.devices().len(), 1);
+            assert_eq!(after.get("device-d-one").unwrap().registered_at_ms, 9);
+        }
+    }
+
+    /// V3.1: one app install is pushed to once. Its registration under another
+    /// ID goes, unless another member owns it (C2.3).
+    #[test]
+    fn given_the_same_ticket_should_drop_only_an_unowned_or_own_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = Registry::load(dir.path().join("push/devices.json"));
+        let same = |id: &str| PushDeviceRegistration {
+            ticket: "pt1.same".into(),
+            ..registration(id)
+        };
+        let elsewhere = PushDeviceRegistration {
+            relay: "https://other.example.dev".into(),
+            ..same("elsewhere-1")
+        };
+        for (device, member) in [
+            (same("ssh-era-1"), None),
+            (same("own-older-1"), Some("d-ipad")),
+            (same("others-1"), Some("d-phone")),
+            (elsewhere, None),
+            (registration("unrelated-1"), None),
+            (same("device-d-ipad"), Some("d-ipad")),
+        ] {
+            registry.upsert_as(device, 1, member).unwrap();
+        }
+        let ids: Vec<&str> = registry
+            .devices()
+            .iter()
+            .map(|d| d.registration.device_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["others-1", "elsewhere-1", "unrelated-1", "device-d-ipad"]
+        );
+
+        // This computer's own client drops no member's either.
+        registry.upsert(same("ssh-era-1"), 2).unwrap();
+        assert!(registry.get("device-d-ipad").is_some());
+        assert!(registry.get("others-1").is_some());
     }
 
     #[test]
@@ -342,7 +472,7 @@ pub(crate) mod tests {
         assert!(
             !serde_json::to_string(&summary)
                 .unwrap()
-                .contains("pt1.ticket")
+                .contains("pt1.device-0001")
         );
         let mut registry = loaded;
         assert!(registry.remove("device-0002").unwrap());

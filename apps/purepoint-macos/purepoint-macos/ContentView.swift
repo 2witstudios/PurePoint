@@ -290,11 +290,7 @@ struct ContentView: View {
 
     /// Resolve a just-spawned agent to the workspace that now holds it.
     private func selectPendingAgentIfReady() {
-        guard let agentId = appState.pendingSelectAgentId,
-            let workspaceId = registry.workspaceId(forAgent: agentId)
-        else { return }
-
-        appState.pendingSelectAgentId = nil
+        guard let (agentId, workspaceId) = appState.takePendingAgent(in: registry) else { return }
         appState.pendingFocusAgentId = agentId
         selection = .workspace(workspaceId)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {

@@ -412,7 +412,7 @@ async fn given_an_attach_stream_should_authorize_every_frame_and_own_the_client_
 }
 
 /// Approval point 5: a device registers and removes push only as
-/// `phone-<its member ID>`, and only with `push_register`.
+/// `device-<its member ID>` (V3.1), and only with `push_register`.
 #[tokio::test]
 async fn given_push_registration_should_take_only_the_devices_own_id() {
     let a = MeshComputer::create();
@@ -426,11 +426,14 @@ async fn given_push_registration_should_take_only_the_devices_own_id() {
 
     let ungranted = phone.call(&register(own.clone())).await;
     grant(&a, &device, &["push_register"]);
-    let other = phone.call(&register("phone-d-someoneelse".into())).await;
+    let other = phone.call(&register("device-d-someoneelse".into())).await;
+    let former = phone
+        .call(&register(format!("phone-{}", device.member_id)))
+        .await;
     let mine = phone.call(&register(own.clone())).await;
     let remove_other = phone
         .call(&Request::PushUnregister {
-            device_id: "phone-d-someoneelse".into(),
+            device_id: "device-d-someoneelse".into(),
         })
         .await;
     let remove_mine = phone
@@ -439,6 +442,7 @@ async fn given_push_registration_should_take_only_the_devices_own_id() {
 
     assert_eq!(code(&ungranted), Some(NOT_GRANTED), "{ungranted:?}");
     assert_eq!(code(&other), Some(NOT_GRANTED), "{other:?}");
+    assert_eq!(code(&former), Some(NOT_GRANTED), "{former:?}");
     assert!(matches!(mine, Response::PushDevices { .. }), "{mine:?}");
     assert_eq!(code(&remove_other), Some(NOT_GRANTED), "{remove_other:?}");
     assert!(
@@ -621,7 +625,6 @@ async fn given_a_revocation_mid_stream_should_end_every_channel_with_revoked() {
 }
 
 /// The `Bound` a phone's session holds here, from its own `DeviceHello`.
-#[cfg(unix)]
 async fn bound_of(a: &MeshComputer, phone: &Phone) -> crate::mesh::device::Bound {
     let Response::DeviceHello(hello) = phone.call(&hello()).await else {
         panic!("no hello")
@@ -631,7 +634,6 @@ async fn bound_of(a: &MeshComputer, phone: &Phone) -> crate::mesh::device::Bound
 
 /// Whether every channel permit of the device is back within `wait`: no
 /// channel task of it is left anywhere.
-#[cfg(unix)]
 async fn channels_all_back(bound: &crate::mesh::device::Bound, wait: Duration) -> bool {
     let until = tokio::time::Instant::now() + wait;
     while bound.channels.available_permits() != crate::mesh::device::CHANNELS {
@@ -772,6 +774,36 @@ async fn given_two_sessions_of_one_device_should_share_its_channel_budget() {
         }
     }
     assert!(again.is_some(), "a channel's end returns its permit");
+}
+
+/// V3.2: a channel keeps its permit for as long as the mux keeps it, not
+/// just its server task. Here the device, granted nothing, takes a window of
+/// answers it never reads, then sends a line that ends the server task.
+#[tokio::test]
+async fn given_a_channel_whose_server_ended_out_of_credit_should_keep_its_permit() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    let phone = Phone::dial(&a, address, &device).await;
+    let bound = bound_of(&a, &phone).await;
+    let answer = serde_json::to_vec(&phone.call(&Request::MeshPolicyGet).await).unwrap();
+    assert!(channels_all_back(&bound, Duration::from_secs(3)).await);
+
+    let mut left = phone.channel().await;
+    // Past the mux's window, and within the pipe behind it.
+    for _ in 0..(256 * 1024 / answer.len() + 2) {
+        left.send(&Request::MeshPolicyGet).await;
+    }
+    left.write.write_all(b"\xff\xfe\n").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let held = crate::mesh::device::CHANNELS - bound.channels.available_permits();
+    drop(left);
+
+    assert_eq!(held, 1, "the mux still holds the channel");
+    assert!(
+        channels_all_back(&bound, Duration::from_secs(3)).await,
+        "the device closing it gives the permit back"
+    );
 }
 
 /// A peer machine `a` knows at an address where nothing listens: a call

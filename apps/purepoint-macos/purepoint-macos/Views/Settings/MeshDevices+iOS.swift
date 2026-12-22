@@ -1,24 +1,26 @@
 #if os(iOS)
 import AVFoundation
-import Combine
 import SwiftUI
 import UIKit
 import VisionKit
 
-// The iPad's mesh (C45, C46; MESH-PHONE): joining from Add computer, the membership in Settings ›
-// Devices, and each mesh machine's agents and terminals over this iPad's own
-// `pu-device/2` session, on the same `DeviceMesh` and agent screens as the iPhone.
+// The iPad's mesh (C45, C46; MESH-PHONE): joining from Add machine, and Settings › Devices' mesh box:
+// its machines, the session they are reached over (`TabletMesh`), and the membership.
 
 /// Settings › Devices' mesh box on the iPad.
 struct MeshDevicesBox: View {
-    @ObservedObject var mesh: DeviceMesh
+    @ObservedObject var mesh: TabletMesh
     @ObservedObject var membership: MeshMembershipModel
+    let machines: [MachineState]
+    let showLog: (MachineState) -> Void
     @State private var showMesh = false
     @State private var showJoin = false
 
-    init(mesh: DeviceMesh) {
+    init(mesh: TabletMesh, machines: [MachineState], showLog: @escaping (MachineState) -> Void) {
         self.mesh = mesh
         membership = mesh.membership
+        self.machines = machines
+        self.showLog = showLog
     }
 
     var body: some View {
@@ -28,10 +30,19 @@ struct MeshDevicesBox: View {
                     HStack {
                         Text(current.meshName ?? "Member of a mesh").font(.headline)
                         Spacer()
-                        Button("Open mesh…") { showMesh = true }.accessibilityIdentifier("mesh-open")
+                        if case .failed = mesh.connection.status {
+                            Button("Try again") { mesh.retry(byPerson: true) }.accessibilityIdentifier("mesh-retry")
+                        }
+                        Button("Show mesh…") { showMesh = true }.accessibilityIdentifier("mesh-open")
                     }
-                    Text("\(current.computers.count) machine\(current.computers.count == 1 ? "" : "s") · fingerprint \(current.fingerprint)")
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text(mesh.statusText)
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    if let notice = mesh.connection.policyNotice { MeshPolicyNoticeView(notice: notice) }
+                    ForEach(machines) { machine in
+                        Divider()
+                        machineRow(machine)
+                    }
                 } else if membership.isJoining || membership.phase != .idle {
                     HStack {
                         Text(membership.isJoining ? "Waiting to join a mesh" : "Join ended")
@@ -49,144 +60,51 @@ struct MeshDevicesBox: View {
         }
         .groupBoxStyle(SettingsGroupBoxStyle())
         .sheet(isPresented: $showMesh) {
-            NavigationStack { IPadMeshScreen(mesh: mesh, membership: membership) }
+            NavigationStack { MeshMembershipScreen(mesh: mesh, membership: membership) }
                 .font(.body).presentationSizing(.page)
         }
         .sheet(isPresented: $showJoin) {
             NavigationStack { MeshJoinView(model: membership, invite: nil, done: { showJoin = false }) }
         }
     }
+
+    private func machineRow(_ machine: MachineState) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 20).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(machine.machine.name).lineLimit(1)
+                    Text(machine.state.offlineDescription ?? machine.deviceStatus)
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            SSHMachineControls(machine: machine, showLog: { showLog(machine) })
+        }
+    }
 }
 
-/// The mesh on the iPad: its computers, the open session, and that computer's agents.
-private struct IPadMeshScreen: View {
-    @ObservedObject var mesh: DeviceMesh
+/// The mesh this iPad is in: its machines, any of which can carry the session, and leaving it.
+private struct MeshMembershipScreen: View {
+    @ObservedObject var mesh: TabletMesh
     @ObservedObject var membership: MeshMembershipModel
-    @ObservedObject private var agents: AgentControlModel
-    @State private var showAgent = false
     @Environment(\.dismiss) private var dismiss
-
-    init(mesh: DeviceMesh, membership: MeshMembershipModel) {
-        self.mesh = mesh
-        self.membership = membership
-        agents = mesh.agentControl
-    }
 
     var body: some View {
         Form {
             if let current = membership.membership {
-                if mesh.connection.computer != nil { sessionSections }
-                MeshMembershipSections(model: membership, membership: current,
-                                       activeComputer: mesh.connection.computer?.id, activeStatus: statusText,
-                                       open: { mesh.connection.open($0) })
+                MeshMembershipSections(
+                    model: membership, membership: current, activeComputer: mesh.connection.computer?.id,
+                    activeStatus: mesh.statusText, open: { mesh.reach($0.id) })
             } else {
                 Text("This iPad isn't in a mesh.").foregroundStyle(.secondary)
             }
         }
         .navigationTitle(membership.membership?.meshName ?? "Mesh")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $showAgent) { IPadMeshAgentScreen(model: agents) }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Done") { mesh.connection.close(); dismiss() }.fontWeight(.semibold)
-            }
+            ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.fontWeight(.semibold) }
         }
-        .onAppear { agents.setInventoryVisible(true) }
-        .onDisappear { agents.setInventoryVisible(false) }
         .onChange(of: membership.membership == nil) { _, left in if left { dismiss() } }
-    }
-
-    @ViewBuilder private var sessionSections: some View {
-        Section {
-            HStack {
-                Text(statusText ?? "Not connected").foregroundStyle(.secondary)
-                Spacer()
-                if agents.loading { ProgressView() }
-                switch mesh.connection.status {
-                case .connected: Button("Refresh") { Task { await agents.refresh() } }
-                case .failed, .idle: Button("Try again") { mesh.connection.retry() }
-                case .connecting: EmptyView()
-                }
-                Button("Close", role: .destructive) { mesh.connection.close() }
-            }
-            if let notice = mesh.connection.policyNotice { MeshPolicyNoticeView(notice: notice) }
-            if agents.connected {
-                LabeledContent("Agents and terminals", value: agents.permission.rawValue.capitalized)
-            }
-            if let error = agents.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-        } header: {
-            Text(mesh.connection.computer?.name ?? "Machine")
-        }
-        ForEach(agents.machines) { machine in
-            Section {
-                if machine.agents.isEmpty {
-                    Text(machine.online ? "No agents running." : machine.error ?? "Offline").foregroundStyle(.secondary)
-                }
-                ForEach(machine.agents) { agent in agentRow(agent, on: machine) }
-            } header: {
-                Text("Agents on \(machine.name)")
-            }
-        }
-    }
-
-    private func agentRow(_ agent: ControlledAgent, on machine: AgentMachine) -> some View {
-        let opens = machine.online && agents.permission(on: machine.id) != .off && !agent.isChat
-        return Button {
-            agents.open(machine: machine, agent: agent, context: agents.contextToken)
-            showAgent = true
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.displayName).lineLimit(1)
-                    Text(agent.isChat ? "Chat agents open on the machine or iPhone" : agent.agentType)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(agent.phase ?? agent.state).font(.caption).foregroundStyle(.secondary)
-                if opens { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary) }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!opens)
-        .accessibilityIdentifier("mesh-agent-\(agent.id)")
-    }
-
-    private var statusText: String? {
-        switch mesh.connection.status {
-        case .idle: nil
-        case .connecting: "Connecting over the mesh…"
-        case .connected: mesh.connection.route.map { "Connected via \($0)" } ?? "Connected"
-        case let .failed(message): message
-        }
-    }
-}
-
-/// One agent's terminal over the mesh session: the iPhone's agent terminal screen.
-private struct IPadMeshAgentScreen: View {
-    @ObservedObject var model: AgentControlModel
-    @State private var visible = false
-    @State private var mountedScreen: Int?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        AgentControlView(model: model, screen: model.screenToken)
-            .navigationTitle(model.agent?.displayName ?? "Agent")
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                visible = true
-                mountedScreen = model.screenToken
-            }
-            .onChange(of: model.screenToken) { _, token in
-                if visible, model.selected != nil { mountedScreen = token }
-            }
-            .onDisappear {
-                visible = false
-                if let mountedScreen { model.closeScreen(screen: mountedScreen) }
-                mountedScreen = nil
-            }
-            // Losing the selection (permission off, session closed, agent stopped) returns to the list.
-            .onChange(of: model.selected) { _, selected in if selected == nil && visible { dismiss() } }
     }
 }
 

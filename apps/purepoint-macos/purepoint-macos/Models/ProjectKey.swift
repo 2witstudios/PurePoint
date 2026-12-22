@@ -81,9 +81,15 @@ nonisolated struct DaemonEndpoint: Hashable, Sendable {
 
     /// How this endpoint is reached. With no provider installed (macOS) it is the Unix socket
     /// at `socketPath`; a platform that reaches machines another way (the iPad, over SSH)
-    /// installs `transportProvider` and every client made from an endpoint uses it.
+    /// installs `transportProvider` and every client made from an endpoint uses it. The iPad
+    /// reaches a mesh machine over its mesh session instead.
     var transport: any DaemonTransport {
-        if let provided = (Self.transportOverride ?? Self.transportProvider)?(self) { return provided }
+        if let provided = Self.transportOverride?(self) { return provided }
+        #if os(iOS)
+        // A mesh machine is reached over this iPad's own mesh session.
+        if let machineId, MeshMachines.isMachineId(machineId) { return MeshMachineTransport(machineId: machineId) }
+        #endif
+        if let provided = Self.transportProvider?(self) { return provided }
         #if os(iOS)
         // iOS has no Unix-socket daemon: a machine is always reached over its SSH session (the
         // provider's transport, also when no provider is installed yet, as in unit tests), and

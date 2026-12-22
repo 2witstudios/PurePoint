@@ -15,6 +15,9 @@ final class AppActivity {
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private let backgroundTasks: any BackgroundTaskRunner
+    /// Called just before iOS may suspend the app: the grace period ended, or none was given. What
+    /// was still being sent has had its time.
+    var onSuspend: @MainActor () -> Void = {}
 
     init(backgroundTasks: (any BackgroundTaskRunner)? = nil) {
         self.backgroundTasks = backgroundTasks ?? UIApplication.shared
@@ -73,8 +76,12 @@ final class AppActivity {
             [weak self] in
             // iOS suspends the app once the handler returns, so the task ends before that,
             // not in a later main-actor turn. The handler runs on the main thread.
-            MainActor.assumeIsolated { self?.endBackgroundGrace() }
+            MainActor.assumeIsolated {
+                self?.onSuspend()
+                self?.endBackgroundGrace()
+            }
         }
+        if backgroundTask == .invalid { onSuspend() }
     }
 
     private func endBackgroundGrace() {

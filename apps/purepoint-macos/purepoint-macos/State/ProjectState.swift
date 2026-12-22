@@ -711,7 +711,7 @@ final class ProjectState: Identifiable {
                     if self.appState?.projectState(forId: self.projectId) != nil {
                         self.appState?.activeProjectRoot = self.projectId
                     }
-                    self.appState?.pendingSelectAgentId = agentId
+                    self.appState?.selectWhenReady(agentId: agentId, machineId: self.endpoint.machineId)
                 }
             }
         }

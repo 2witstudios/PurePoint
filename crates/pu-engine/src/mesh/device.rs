@@ -24,7 +24,9 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use pu_core::mesh::root::MemberCert;
@@ -38,8 +40,29 @@ pub const SESSIONS_PER_DEVICE: usize = 4;
 /// Devices that may hold sessions here at once (C45).
 pub const DEVICES: usize = 16;
 /// Requests one device may have running here at once, over all its
-/// sessions (C45); past it, `PEER_BUSY`.
-pub const IN_FLIGHT: usize = 32;
+/// sessions (C45, V3.2); past it, `PEER_BUSY`. A stream counts for as long
+/// as it is open, and an iPad follows two per project on this machine.
+///
+/// What a device's channels ([`CHANNELS`]) can make this machine hold of
+/// request bytes it hasn't acted on, at worst, with every channel sending
+/// lines it never ends:
+///
+/// - 128 channels × (256 KiB mux window + 64 KiB in-process pipe + 64 KiB
+///   [`FREE_LINE`]) = 48 MiB
+/// - [`LONG_LINES`]: 16 × 1 MiB (the longest request line) = 16 MiB
+///
+/// About 64 MiB for a device, over all its sessions. That is its input only:
+/// not the parsed copy of a long line, nor what the mux adds per channel
+/// (its 64 KiB copy buffer, and up to 256 KiB of answers the device doesn't
+/// read, with 64 KiB more in the pipe).
+pub const IN_FLIGHT: usize = 128;
+/// What a channel may hold of one request line before it needs one of the
+/// device's [`LONG_LINES`] places (V3.2).
+pub const FREE_LINE: usize = 64 * 1024;
+/// Request lines longer than [`FREE_LINE`] one device may have here at
+/// once, over all its sessions (V3.2). Past it the next one waits, unread,
+/// until one's request has ended: nothing is refused.
+pub const LONG_LINES: usize = 16;
 /// A live device session, which each of its channels is served for.
 #[derive(Clone)]
 pub struct Bound {
@@ -55,6 +78,9 @@ pub struct Bound {
     /// The device's open channels, shared by all its sessions
     /// ([`CHANNELS`]): each channel holds a permit for its whole life.
     pub channels: Arc<tokio::sync::Semaphore>,
+    /// The device's places for long request lines ([`LONG_LINES`]), shared
+    /// by all its sessions.
+    pub long_lines: Arc<tokio::sync::Semaphore>,
     /// Where it is from and since when, for SubscribeMesh (ruling 33).
     pub from: Where,
 }
@@ -200,7 +226,7 @@ impl DeviceSessions {
         if let Some(member) = reservation.member_id.take() {
             release(&mut live, &member);
         }
-        let (in_flight, channels) = live
+        let (in_flight, channels, long_lines) = live
             .open
             .values()
             .find(|bound| bound.cert.member_id == cert.member_id)
@@ -209,9 +235,16 @@ impl DeviceSessions {
                     (
                         Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT)),
                         Arc::new(tokio::sync::Semaphore::new(CHANNELS)),
+                        Arc::new(tokio::sync::Semaphore::new(LONG_LINES)),
                     )
                 },
-                |bound| (bound.in_flight.clone(), bound.channels.clone()),
+                |bound| {
+                    (
+                        bound.in_flight.clone(),
+                        bound.channels.clone(),
+                        bound.long_lines.clone(),
+                    )
+                },
             );
         live.open.insert(
             id.clone(),
@@ -222,6 +255,7 @@ impl DeviceSessions {
                 mesh_session,
                 in_flight,
                 channels,
+                long_lines,
                 from,
             },
         );
@@ -393,10 +427,48 @@ pub fn check_proof(line: &[u8], se_spki: &[u8], exporter: &[u8]) -> Result<(), &
 #[cfg(test)]
 pub(crate) static FAILING_PROOF: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Channels one device may hold open at once over all its sessions (C2.1: concurrency is channels, within the device's budget).
-/// Each holds a permit from its open to its end, so idle channels can't
-/// pile up buffers; past it, `open_fail` (too many channels).
+/// Channels one device may hold open at once over all its sessions (C2.1:
+/// concurrency is channels, within the device's budget). Each holds a permit
+/// until both the mux and its server task are done with it ([`Permitted`]),
+/// so idle or abandoned channels can't pile up buffers; past it, `open_fail`
+/// (too many channels).
 pub const CHANNELS: usize = IN_FLIGHT;
+
+/// The mux's end of a channel, holding the channel's permit. The mux can keep
+/// a channel, and up to a window of its input, long after its server task
+/// ended: until the device takes the answers it was sent.
+struct Permitted {
+    stream: tokio::io::DuplexStream,
+    _permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl AsyncRead for Permitted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Permitted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
 
 /// How long a closing session lets its channels write their
 /// last line (`REVOKED`, `CERT_EXPIRED`, …) and then the mux flush it.
@@ -485,6 +557,11 @@ where
                     })),
                     Ok(permit) => {
                         let (ours, theirs) = tokio::io::duplex(64 * 1024);
+                        let permit = Arc::new(permit);
+                        let theirs = Permitted {
+                            stream: theirs,
+                            _permit: permit.clone(),
+                        };
                         let engine = engine.clone();
                         let bound = bound.clone();
                         let task = tokio::spawn(async move {

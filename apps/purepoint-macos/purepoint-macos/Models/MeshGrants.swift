@@ -37,6 +37,18 @@ nonisolated enum MeshGrants {
         }
     }
 
+    /// What a device may do, as its `DeviceGrants` summarise it, in operations: the presets each
+    /// flag stands for. `projects` goes with managing workspaces, which no flag tells apart.
+    static func effective(_ grants: DeviceGrants) -> Effective {
+        var ops: [String] = []
+        if grants.terminals != .off { ops += view }
+        if grants.terminals == .control { ops += control }
+        if grants.workspaceManagement { ops += manage.filter { !groupOps.contains($0) } + ["projects"] }
+        if grants.machineHome { ops.append("machine_home") }
+        if grants.push { ops.append("push_register") }
+        return Effective(all: false, ops: ops.map { Effective.Op(op: $0) })
+    }
+
     /// Whether an action acts inside a project (so a project-limited grant can allow it) or on the
     /// whole computer.
     enum Scope: String, Sendable { case project, computer }

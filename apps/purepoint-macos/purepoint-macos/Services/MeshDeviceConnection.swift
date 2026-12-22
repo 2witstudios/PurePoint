@@ -28,6 +28,9 @@ import Foundation
     var onGrants: (_ grants: DeviceGrants) -> Void = { _ in }
     /// The session ended, from either side.
     var onEnd: (_ host: String) -> Void = { _ in }
+    /// The machine to open instead once `computer` failed or its session ended, at once or after the
+    /// usual delay. Nil stays with the machine: on the iPhone the person chooses it.
+    var alternate: (_ computer: MeshComputer, _ end: MeshSessionEnd) -> (computer: MeshComputer, now: Bool)? = { _, _ in nil }
     /// Opens the session; tests replace it.
     var dial: (MeshComputer) async throws -> MeshDeviceSession
     /// Waits between tries; tests replace it.
@@ -60,6 +63,8 @@ import Foundation
     }
 
     var isOpen: Bool { session?.mux.isOpen ?? false }
+    /// This device was removed: only the person's own Try again dials again.
+    var isRefused: Bool { refusal != nil }
 
     /// Opens a session to `computer`, closing any other first.
     func open(_ computer: MeshComputer) {
@@ -227,10 +232,16 @@ import Foundation
 
     /// Shows why there is no session, and tries again unless trying can't help.
     private func fail(_ end: MeshSessionEnd) {
-        guard computer != nil else { return }
+        guard let failed = computer else { return }
         if end == .removed { refusal = end }
+        // No other machine would take a device that this one refuses for what it is.
+        let next = end.isAboutThisDevice ? nil : alternate(failed, end)
+        if let next {
+            computer = next.computer
+            if next.now { return connect() }
+        }
         status = .failed(end.message)
-        guard end.retries, foreground else { return }
+        guard end.retries || next != nil, foreground else { return }
         let delay = Self.reconnectDelays[min(drops, Self.reconnectDelays.count - 1)]
         drops += 1
         connect(after: delay * Double.random(in: 0.5...1))
@@ -277,6 +288,9 @@ nonisolated struct MeshSessionEnd: Equatable, Sendable {
 
     private static let rejoin = "To add it again, choose Leave mesh on this device. Then, on one of your machines, open Settings › Devices, choose Add a phone or tablet and scan its code."
     static let removed = MeshSessionEnd(message: "This device was removed from the mesh. \(rejoin)", retries: false)
+    static let expired = MeshSessionEnd(message: "This device's mesh certificate has expired. \(rejoin)", retries: false)
+    /// Every machine of the mesh would say the same.
+    var isAboutThisDevice: Bool { self == .removed || self == .expired }
     /// The machine's policy neither lists this device nor revokes it: most often it was asleep when the
     /// device was approved. Not a removal, so it never suggests leaving the mesh.
     static let unknownDevice = MeshSessionEnd(
@@ -295,7 +309,7 @@ nonisolated struct MeshSessionEnd: Equatable, Sendable {
         case "PEER_IDENTITY":
             self = .unknownDevice
         case "CERT_EXPIRED":
-            self.init(message: "This device's mesh certificate has expired. \(Self.rejoin)", retries: false)
+            self = .expired
         case "PROTOCOL_MISMATCH":
             self.init(message: "This device and that machine have different versions of PurePoint. Update PurePoint on both.", retries: false)
         case "NOT_IN_MESH":

@@ -457,6 +457,8 @@ struct ProjectGroupTests {
         #expect(app.pinnedCheckoutUnavailableReason(alphaCheckout.projectId)?.contains("gone") == true)
     }
 
+    #if os(macOS)
+    // An iPad has no local daemon to lose.
     @Test func givenTheLocalDaemonLostMidSessionShouldGreyTheLocalCheckoutsAndRecover() throws {
         let app = AppState(service: GroupTestWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
         // applyLocalProjects opens only a folder that exists, so the checkout is a real one.
@@ -491,6 +493,7 @@ struct ProjectGroupTests {
         #expect(try !localRow().isDimmed)
         #expect(app.pinnedCheckoutUnavailableReason(local.projectId) == nil)
     }
+    #endif
 
     @Test func givenAHugeReportShouldKeepABoundedSnapshotWithoutTheRemoteURL() throws {
         let worktrees = (0..<250).map {

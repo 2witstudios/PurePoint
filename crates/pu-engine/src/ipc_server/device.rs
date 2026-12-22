@@ -78,7 +78,11 @@ pub(crate) async fn serve_channel(
 ) {
     use tokio::io::AsyncWriteExt as _;
     let (read, write) = tokio::io::split(stream);
-    let mut reader = tokio::io::BufReader::new(super::conn::ConnReader::peer(read));
+    let mut reader = tokio::io::BufReader::new(super::conn::ConnReader::device_channel(
+        read,
+        bound.long_lines.clone(),
+        crate::mesh::device::FREE_LINE,
+    ));
     let mut writer = super::conn::ConnWriter::device_channel(write);
     let mut pending = Vec::new();
     serve_requests(bound, &mut reader, &mut pending, &mut writer, &engine).await;
@@ -109,6 +113,9 @@ async fn serve_requests(
             }
             Step::Done(_) => return,
         };
+        // A long line keeps its place until the request ends, however it
+        // ends (V3.2): dropped with `line`.
+        let _place = reader.get_mut().take_line_place();
         let request = serde_json::from_str::<Request>(line.trim()).ok();
         let mut peer = PeerContext::new(bound.cert.clone());
         peer.session = bound.mesh_session;

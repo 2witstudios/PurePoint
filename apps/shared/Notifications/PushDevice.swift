@@ -23,6 +23,10 @@ nonisolated struct PushDeviceRegistration: Codable, Equatable, Sendable {
         case deviceID = "device_id", label, relay, ticket, previewKey = "preview_key"
         case hostTag = "host_tag", kinds, previews
     }
+
+    /// The `device_id` a phone or tablet registers as with every machine of its mesh (C2.1, V3.1:
+    /// `principal.rs` `device_push_id`): one device to each, whichever session it registers through.
+    static func deviceID(member: String) -> String { "device-" + member }
 }
 
 /// The person's push choices, kept in UserDefaults beside the other `PP_` settings.

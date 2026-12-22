@@ -6,10 +6,11 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, ReadHalf, WriteHalf};
+use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 
 /// The read half of an IPC connection.
 pub(crate) enum ConnReader {
@@ -91,17 +92,107 @@ struct PeerRead {
     peeked: Option<u8>,
     /// The poll that found the stream ended or failed; reads report it.
     ended: bool,
+    /// The bound on long lines, for a device's channel (V3.2).
+    lines: Option<LongLines>,
+}
+
+/// Waiting for a place, across polls: the wait keeps its turn.
+type PlaceWait = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
+
+/// The bound on what a device's channels hold of unfinished request lines
+/// (V3.2). A line is read freely up to `free` bytes; past that the channel
+/// needs one of the device's shared places, and until it has one it reads
+/// nothing more, so the mux gives the sender no more credit. Nothing is
+/// refused. The place a line took is [`ConnReader::take_line_place`]'s
+/// caller's once the line is whole, to keep as long as the line; a line no
+/// caller claims (a stream's input) gives it back at the next read.
+struct LongLines {
+    places: Arc<Semaphore>,
+    free: usize,
+    /// Bytes read of the line not yet ended.
+    unended: usize,
+    /// The unended line's place.
+    place: Option<OwnedSemaphorePermit>,
+    waiting: Option<PlaceWait>,
+    /// The place of the line that ended last.
+    ended: Option<OwnedSemaphorePermit>,
+}
+
+impl LongLines {
+    /// Ready when the line may be read on: how many bytes, at most.
+    fn poll_room(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        self.ended = None;
+        if self.place.is_some() {
+            return Poll::Ready(Ok(usize::MAX));
+        }
+        if self.unended < self.free {
+            return Poll::Ready(Ok(self.free - self.unended));
+        }
+        let waiting = self
+            .waiting
+            .get_or_insert_with(|| Box::pin(self.places.clone().acquire_owned()));
+        let place = std::task::ready!(waiting.as_mut().poll(cx));
+        self.waiting = None;
+        self.place = Some(place.map_err(io::Error::other)?);
+        Poll::Ready(Ok(usize::MAX))
+    }
+
+    /// Count the bytes just read.
+    fn read(&mut self, bytes: &[u8]) {
+        match bytes.iter().rposition(|&b| b == b'\n') {
+            Some(end) => {
+                self.unended = bytes.len() - end - 1;
+                self.ended = self.place.take();
+            }
+            None => self.unended += bytes.len(),
+        }
+    }
 }
 
 impl ConnReader {
     pub(crate) fn peer(half: ReadHalf<DuplexStream>) -> Self {
+        Self::peer_with(half, None)
+    }
+
+    /// A channel of a device's session (C1): a request line past `free`
+    /// bytes takes one of `places` (V3.2).
+    pub(crate) fn device_channel(
+        half: ReadHalf<DuplexStream>,
+        places: Arc<Semaphore>,
+        free: usize,
+    ) -> Self {
+        Self::peer_with(
+            half,
+            Some(LongLines {
+                places,
+                free,
+                unended: 0,
+                place: None,
+                waiting: None,
+                ended: None,
+            }),
+        )
+    }
+
+    fn peer_with(half: ReadHalf<DuplexStream>, lines: Option<LongLines>) -> Self {
         Self::Peer(PeerReader {
             inner: Mutex::new(PeerRead {
                 half,
                 peeked: None,
                 ended: false,
+                lines,
             }),
         })
+    }
+
+    /// The place the line just read whole took, if it was a long one (V3.2):
+    /// the caller drops it with the line.
+    pub(crate) fn take_line_place(&mut self) -> Option<OwnedSemaphorePermit> {
+        let Self::Peer(reader) = self else {
+            return None;
+        };
+        let read = reader.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        read.lines.as_mut()?.ended.take()
     }
 
     /// Whether the client sent more or hung up, without waiting.
@@ -192,8 +283,15 @@ impl AsyncRead for ConnReader {
             Self::Local(half) => Pin::new(half).poll_read(cx, buf),
             Self::Peer(reader) => {
                 let read = reader.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+                let room = match &mut read.lines {
+                    Some(lines) => std::task::ready!(lines.poll_room(cx))?,
+                    None => usize::MAX,
+                };
                 if let Some(byte) = read.peeked.take() {
                     buf.put_slice(&[byte]);
+                    if let Some(lines) = &mut read.lines {
+                        lines.read(&[byte]);
+                    }
                     return Poll::Ready(Ok(()));
                 }
                 if read.ended {
@@ -201,7 +299,16 @@ impl AsyncRead for ConnReader {
                     // next read reports the end again (EOF or the error).
                     read.ended = false;
                 }
-                Pin::new(&mut read.half).poll_read(cx, buf)
+                let Some(lines) = &mut read.lines else {
+                    return Pin::new(&mut read.half).poll_read(cx, buf);
+                };
+                let room = room.min(buf.remaining());
+                let mut limited = ReadBuf::new(buf.initialize_unfilled_to(room));
+                std::task::ready!(Pin::new(&mut read.half).poll_read(cx, &mut limited))?;
+                let got = limited.filled().len();
+                lines.read(limited.filled());
+                buf.advance(got);
+                Poll::Ready(Ok(()))
             }
         }
     }
@@ -295,6 +402,56 @@ mod tests {
         drop(theirs);
         assert!(reader.peer_sent_or_closed());
         assert_eq!(reader.read(&mut got).await.unwrap(), 0);
+    }
+
+    /// V3.2: past the free length a line needs a place, and nothing more of
+    /// it is read without one; its reader keeps the place it claims, and an
+    /// unclaimed one goes back at the next read.
+    #[tokio::test]
+    async fn given_a_long_line_should_read_on_only_with_a_place() {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+        let places = Arc::new(Semaphore::new(1));
+        let elsewhere = places.clone().try_acquire_owned().unwrap();
+        let (ours, mut theirs) = tokio::io::duplex(1024);
+        let (read, _write) = tokio::io::split(ours);
+        let mut reader = BufReader::new(ConnReader::device_channel(read, places.clone(), 8));
+        let mut line = Vec::new();
+
+        // Short lines count from their own newline, several in one read.
+        theirs.write_all(b"1234567\n1234567\n").await.unwrap();
+        for _ in 0..2 {
+            line.clear();
+            reader.read_until(b'\n', &mut line).await.unwrap();
+            assert_eq!(line, b"1234567\n");
+            assert!(reader.get_mut().take_line_place().is_none());
+        }
+
+        theirs.write_all(b"12345678, a long line\n").await.unwrap();
+        line.clear();
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            reader.read_until(b'\n', &mut line),
+        )
+        .await;
+        assert!(waited.is_err(), "{line:?}");
+        assert_eq!(line, b"12345678", "only the free part is read");
+
+        drop(elsewhere);
+        reader.read_until(b'\n', &mut line).await.unwrap();
+        assert_eq!(line, b"12345678, a long line\n");
+        assert_eq!(places.available_permits(), 0, "held by the line");
+        let claimed = reader.get_mut().take_line_place();
+        assert!(claimed.is_some());
+        drop(claimed);
+        assert_eq!(places.available_permits(), 1);
+
+        // Nobody claims a stream's input: the next read gives it back.
+        theirs.write_all(b"another long line\n").await.unwrap();
+        reader.read_until(b'\n', &mut Vec::new()).await.unwrap();
+        assert_eq!(places.available_permits(), 0);
+        theirs.write_all(b"x").await.unwrap();
+        assert_eq!(reader.read_u8().await.unwrap(), b'x');
+        assert_eq!(places.available_permits(), 1);
     }
 
     #[tokio::test]

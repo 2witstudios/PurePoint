@@ -1729,7 +1729,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     // C49 step 6, push: Control holds no `push_register`; Manage registers
     // this device's own ID.
     let registration = json!({"type": "push_register", "device": {
-        "device_id": format!("phone-{member}"),
+        "device_id": format!("device-{member}"),
         "label": "c49 phone",
         "relay": "https://push.example.dev",
         "ticket": "pt1.c49",
@@ -1959,7 +1959,7 @@ async fn device_session(
 /// devices on A keeping 32 requests in flight between them A's local
 /// `status` p99 stays within C15 of its own without them (the same
 /// process's baseline, MESH-ISSUE.43). Quiet and loaded samples alternate in
-/// rounds, so the host's own load (other builds) falls on both alike. The per-device in-flight cap (32) and the
+/// rounds, so the host's own load (other builds) falls on both alike. The per-device in-flight cap (128) and the
 /// enrolment caps are held by the daemon's own tests (`mesh/device_tests.rs`,
 /// `ipc_server/device_tests.rs`, `mesh/enroll_tests.rs`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

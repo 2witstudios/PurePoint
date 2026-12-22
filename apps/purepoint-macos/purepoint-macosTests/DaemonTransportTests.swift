@@ -56,7 +56,7 @@ private final class InMemoryPipe: @unchecked Sendable {
 }
 
 /// One end of an in-memory duplex stream: what it sends, the other end receives.
-private final class InMemoryByteStream: DaemonByteStream {
+final class InMemoryByteStream: DaemonByteStream {
     private let inbound: InMemoryPipe
     private let outbound: InMemoryPipe
 
@@ -80,7 +80,7 @@ private final class InMemoryByteStream: DaemonByteStream {
 }
 
 /// A transport whose every stream is served in-process by `serve`.
-private struct InMemoryTransport: DaemonTransport {
+struct InMemoryTransport: DaemonTransport {
     let serve: @Sendable (InMemoryByteStream) async throws -> Void
 
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {

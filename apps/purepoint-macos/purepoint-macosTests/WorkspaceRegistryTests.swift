@@ -187,6 +187,21 @@ struct WorkspaceRegistryTests {
         #expect(registry.workspace(id: "ws-ag-a")?.agentIds == ["ag-a"])
     }
 
+    /// A tapped push or a new agent: its tab comes forward, not just its workspace.
+    @Test func anAgentWaitedForShouldShowItsOwnTab() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a", "ag-b"])
+        registry.setAgent("ag-b", workspaceId: "ws-ag-a", surfaceId: registry.newTab(workspaceId: "ws-ag-a", leafId: 0)!)
+        let first = try #require(registry.workspace(id: "ws-ag-a")?.location(ofAgent: "ag-a"))
+        registry.selectTab(workspaceId: "ws-ag-a", surfaceId: first.surfaceId)
+        #expect(registry.workspace(id: "ws-ag-a")?.focusedAgentId == "ag-a")
+        let app = AppState(startProject: { _ in }, followsLocalDaemon: false)
+        app.selectWhenReady(agentId: "ag-b", machineId: nil)
+
+        #expect(app.takePendingAgent(in: registry)?.workspaceId == "ws-ag-a")
+
+        #expect(registry.workspace(id: "ws-ag-a")?.focusedAgentId == "ag-b")
+    }
+
     @Test func closingTheLastTabDropsTheWorkspace() {
         let registry = makeRegistry(root: root, agents: ["ag-a"])
         registry.activeWorkspaceId = "ws-ag-a"

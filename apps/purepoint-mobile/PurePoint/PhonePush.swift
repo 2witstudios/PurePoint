@@ -96,7 +96,7 @@ import UserNotifications
             for machine in granted {
                 let device = registration?(machine)
                 if let last = told[machine], last.device == device, last.taken || last.at.timeIntervalSinceNow > -Self.retryAfter { continue }
-                let request: DaemonRequest = device.map { .pushRegister(device: $0) } ?? .pushUnregister(deviceId: Self.deviceID(member: member))
+                let request: DaemonRequest = device.map { .pushRegister(device: $0) } ?? .pushUnregister(deviceId: PushDeviceRegistration.deviceID(member: member))
                 let client = session.service.client(for: machine)
                 let reply = try? await ReplyDeadline.within(replyLimit) { try await client.send(request) }
                 guard self.session?.host == session.host else { return }
@@ -105,15 +105,12 @@ import UserNotifications
         }
     }
 
-    /// One phone is one device to each machine, whichever session it registers through.
-    nonisolated static func deviceID(member: String) -> String { "phone-" + member }
-
     /// `machine` tags its pushes with its own member ID, which says where they are from.
     static func registration(
         member: String, machine: String, relay: String, ticket: String, previewKey: String, settings: PushSettings
     ) -> PushDeviceRegistration {
         PushDeviceRegistration(
-            deviceID: deviceID(member: member), label: UIDevice.current.name, relay: relay, ticket: ticket, previewKey: previewKey,
+            deviceID: PushDeviceRegistration.deviceID(member: member), label: UIDevice.current.name, relay: relay, ticket: ticket, previewKey: previewKey,
             hostTag: machine, kinds: settings.kinds, previews: settings.previews)
     }
 

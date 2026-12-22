@@ -171,10 +171,10 @@ async fn audit_of(mesh: &crate::test_helpers::TestMesh, engine: &Engine) -> Stri
         .unwrap_or_default()
 }
 
-/// C45: a device has at most 32 requests running here, over all its
-/// sessions; past that, `PEER_BUSY`, audited.
+/// C45, V3.2: a device has at most `IN_FLIGHT` requests running here, over
+/// all its sessions; past that, `PEER_BUSY`, audited.
 #[tokio::test(flavor = "current_thread")]
-async fn given_32_requests_running_should_tell_the_next_peer_busy() {
+async fn given_every_request_place_taken_should_tell_the_next_peer_busy() {
     let (mesh, engine, open, _close) = device_session(&["health"]);
     let bound = engine.mesh_device_sessions().get(&open.id).unwrap();
     // Another session of the same device shares the budget.
@@ -211,6 +211,134 @@ async fn given_32_requests_running_should_tell_the_next_peer_busy() {
         audit.contains(&format!("peer={member} session=8 op=health"))
             && audit.contains("outcome=error:PEER_BUSY"),
         "{audit}"
+    );
+}
+
+/// `request`'s line, padded with spaces to `len` bytes, without its newline.
+fn padded(request: &[u8], len: usize) -> Vec<u8> {
+    let mut line = request.to_vec();
+    line.resize(len, b' ');
+    line
+}
+
+/// V3.2: with every channel of a device sending a line it never ends, only
+/// `LONG_LINES` are read past the free length; the others wait, unread, and
+/// go on when one's line is done.
+#[tokio::test(flavor = "current_thread")]
+async fn given_every_channel_sending_a_long_line_should_read_only_the_places() {
+    use crate::mesh::device::{CHANNELS, FREE_LINE, LONG_LINES};
+    let (_mesh, engine, open, _close) = device_session(&["health"]);
+    let bound = engine.mesh_device_sessions().get(&open.id).unwrap();
+    // More than a waiting channel takes: its free length, its read buffer
+    // and its pipe.
+    let line = padded(br#"{"type":"health"}"#, 3 * FREE_LINE);
+    let mut writing = tokio::task::JoinSet::new();
+    for _ in 0..CHANNELS {
+        let mut client = channel(&engine, &open.id);
+        let line = line.clone();
+        writing.spawn(async move {
+            client.write.write_all(&line).await.unwrap();
+            client
+        });
+    }
+    let mut holders = Vec::new();
+    while let Ok(Some(client)) =
+        tokio::time::timeout(Duration::from_millis(500), writing.join_next()).await
+    {
+        holders.push(client.unwrap());
+    }
+    assert_eq!(holders.len(), LONG_LINES);
+    assert_eq!(bound.long_lines.available_permits(), 0);
+
+    let mut done = 0;
+    while let Some(mut client) = holders.pop() {
+        client.write.write_all(b"\n").await.unwrap();
+        let answer = client.next().await;
+        assert!(
+            matches!(answer, Some(Response::HealthReport { .. })),
+            "{answer:?}"
+        );
+        done += 1;
+        if let Some(next) = tokio::time::timeout(Duration::from_secs(5), writing.join_next())
+            .await
+            .expect("the freed place goes to a channel that waits")
+        {
+            holders.push(next.unwrap());
+        }
+    }
+    assert_eq!(done, CHANNELS);
+}
+
+/// V3.2: a long line gives its place back however its request ends:
+/// refused, busy, unreadable, too long or cut off by a hang-up.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_long_request_that_fails_should_give_its_place_back() {
+    use crate::mesh::device::{FREE_LINE, IN_FLIGHT, LONG_LINES};
+    let (_mesh, engine, open, _close) = device_session(&["health"]);
+    let bound = engine.mesh_device_sessions().get(&open.id).unwrap();
+    // One place left, so any that is kept stops the next long line.
+    let _others = bound
+        .long_lines
+        .clone()
+        .acquire_many_owned(LONG_LINES as u32 - 1)
+        .await
+        .unwrap();
+    let long = |request: &[u8]| {
+        let mut line = padded(request, 3 * FREE_LINE);
+        line.push(b'\n');
+        line
+    };
+    let health = br#"{"type":"health"}"#;
+    // Kept open, so no place comes back by its channel closing.
+    let mut open_channels = Vec::new();
+
+    for (request, expected) in [
+        (&br#"{"type":"shutdown"}"#[..], NOT_GRANTED),
+        (&b"not a request"[..], "PARSE_ERROR"),
+    ] {
+        let mut client = channel(&engine, &open.id);
+        client.write.write_all(&long(request)).await.unwrap();
+        let answer = client.next().await.unwrap();
+        assert_eq!(code(&answer), Some(expected), "{answer:?}");
+        open_channels.push(client);
+    }
+
+    let running = bound
+        .in_flight
+        .clone()
+        .acquire_many_owned(IN_FLIGHT as u32)
+        .await
+        .unwrap();
+    let mut client = channel(&engine, &open.id);
+    client.write.write_all(&long(health)).await.unwrap();
+    let busy = client.next().await.unwrap();
+    assert_eq!(code(&busy), Some(crate::engine_state::codes::PEER_BUSY));
+    drop(running);
+    open_channels.push(client);
+
+    let mut client = channel(&engine, &open.id);
+    let too_long = padded(health, MAX_MESSAGE_SIZE as usize);
+    client.write.write_all(&too_long).await.unwrap();
+    let refused = client.next().await.unwrap();
+    assert_eq!(code(&refused), Some("FRAME_TOO_LARGE"));
+
+    let mut client = channel(&engine, &open.id);
+    let cut = padded(health, 3 * FREE_LINE);
+    client.write.write_all(&cut).await.unwrap();
+    drop(client);
+
+    let mut client = channel(&engine, &open.id);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        client.write.write_all(&long(health)),
+    )
+    .await
+    .expect("the place is free again")
+    .unwrap();
+    let answer = client.next().await.unwrap();
+    assert!(
+        matches!(answer, Response::HealthReport { .. }),
+        "{answer:?}"
     );
 }
 

@@ -131,9 +131,10 @@ impl Principal {
     }
 }
 
-/// The push `device_id` of device `member_id` (C2.1): `phone-<member ID>`.
+/// The push `device_id` of device `member_id`, a phone or a tablet (V3.1):
+/// `device-<member ID>`.
 pub fn device_push_id(member_id: &str) -> String {
-    format!("phone-{member_id}")
+    format!("device-{member_id}")
 }
 
 /// The principal key of mesh member `member_id`.

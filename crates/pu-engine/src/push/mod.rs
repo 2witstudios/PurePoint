@@ -415,7 +415,7 @@ pub(crate) mod tests {
         assert_eq!(script.sent.lock().unwrap().len(), 2, "one per device, once");
         let first = script.sent.lock().unwrap()[0].clone();
         assert_eq!(first.relay, "https://push.example.dev");
-        assert_eq!(first.ticket, "pt1.ticket");
+        assert_eq!(first.ticket, "pt1.device-0001");
         assert_eq!(first.collapse_id, "pp-ag-1");
         assert_eq!(first.expiration, now / 1000 + EXPIRY_S);
         let id = first.payload["pp"]["e"].as_str().unwrap().to_owned();
