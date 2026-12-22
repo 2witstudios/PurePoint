@@ -12,12 +12,12 @@ import v2Expected from '../../../../../docs/reference/fixtures/workspaces/v2.exp
 import v3 from '../../../../../docs/reference/fixtures/workspaces/v3.json?raw';
 import v3Expected from '../../../../../docs/reference/fixtures/workspaces/v3.expected.json?raw';
 import v4 from '../../../../../docs/reference/fixtures/workspaces/v4.json?raw';
+import v4Expected from '../../../../../docs/reference/fixtures/workspaces/v4.expected.json?raw';
 import {
   compareSwiftKeys,
   encodeSwiftJson,
   swiftNumber,
   swiftString,
-  type JsonValue,
 } from './swiftJson';
 import { PROJECT_ROOT, adoptingWorkspace, browserContent, type Workspace } from './workspace';
 import {
@@ -102,10 +102,12 @@ describe('swiftJson (JSONEncoder [.prettyPrinted, .sortedKeys])', () => {
 });
 
 describe('WorkspacePersistence golden fixtures', () => {
-  it('givenVersionFourDocumentShouldReencodeByteIdenticallyWithoutPointGuard', () => {
-    const document = JSON.parse(v4) as { [key: string]: JsonValue; workspaces: { id: string }[] };
-    const kept = document.workspaces.filter(({ id }) => !id.startsWith('ws-point-guard:'));
-    expect(reencode(v4)).toBe(encodeSwiftJson({ ...document, workspaces: kept }));
+  it('givenVersionFourDocumentShouldRoundTripByteIdentically', () => {
+    expect(reencode(v4Expected)).toBe(v4Expected);
+  });
+
+  it('givenVersionFourDocumentWithPointGuardShouldDropItsWorkspace', () => {
+    expect(reencode(v4)).toBe(v4Expected);
   });
 
   it('givenVersionThreeDocumentShouldLoadAndSaveAsVersionFour', () => {
@@ -214,6 +216,30 @@ describe('WorkspacePersistence', () => {
     expect(mixed?.panes[1]?.tabs.map((tab) => tab.id)).toEqual([2]);
     expect(mixed?.panes[1]?.activeTabId).toBe(2);
     expect(mixed?.focusedLeafId).toBe(1);
+  });
+
+  it.each([
+    { active: 1, expected: 0, why: 'its left neighbour' },
+    { active: 3, expected: 2, why: 'its left neighbour past another chat' },
+    { active: 2, expected: 2, why: 'a kept active tab' },
+  ])('givenADroppedActiveTabShouldActivate $why', ({ active, expected }) => {
+    const file = (id: number) => ({ id, kind: 'file' });
+    const chat = (id: number) => ({ id, kind: 'point_guard' });
+    const tabs = active === 3 ? [file(0), file(2), chat(1), chat(3)] : [file(0), chat(1), file(2)];
+    const text = JSON.stringify({
+      version: 4,
+      workspaces: [
+        {
+          id: 'ws-a',
+          focusedLeafId: 0,
+          nextLeafId: 1,
+          nextSurfaceId: 4,
+          tree: { type: 'leaf', leafId: 0, activeTabId: active, tabs },
+        },
+      ],
+    });
+
+    expect(workspacesFromText(text)[0]?.panes[0]?.activeTabId).toBe(expected);
   });
 
   it('givenPointGuardInALayoutShouldWriteItBackWithoutItOnce', async () => {

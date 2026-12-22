@@ -508,10 +508,15 @@ function nodeWithoutPointGuard(node: GridLayoutNode): GridLayoutNode | null {
     if (first === null || second === null) return first ?? second;
     return first === node.first && second === node.second ? node : { ...node, first, second };
   }
-  const tabs = node.tabs?.filter((tab) => tab.kind !== POINT_GUARD_TAB);
-  if (tabs === undefined || tabs.length === node.tabs?.length) return node;
-  // A removed active tab hands over to the first one left (`normalizeWorkspace`).
-  return tabs.length === 0 ? null : { ...node, tabs };
+  if (node.tabs === undefined) return node;
+  const kept = (tab: PersistedSurface) => tab.kind !== POINT_GUARD_TAB;
+  const tabs = node.tabs.filter(kept);
+  if (tabs.length === node.tabs.length) return node;
+  if (tabs.length === 0) return null;
+  // A removed active tab hands over to its left neighbour, else the first one left (as the Mac).
+  const active = node.tabs.findIndex((tab) => tab.id === node.activeTabId);
+  const next = node.tabs.slice(0, active + 1).findLast(kept) ?? tabs[0];
+  return { ...node, tabs, ...present('activeTabId', next?.id) };
 }
 
 /**
