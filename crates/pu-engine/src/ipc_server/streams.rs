@@ -803,7 +803,7 @@ pub(super) async fn handle_browser_stream(
 ) -> bool {
     let browsers = engine.browsers().clone();
     let revoked = engine.revocation_fence(principal);
-    let (cdp, tab) = match browsers.attach(project_root, Some(tab_id)).await {
+    let tab = match browsers.attach(project_root, Some(tab_id)).await {
         Ok(attached) => attached,
         Err(_) => {
             let closed = Response::BrowserTabClosed {
@@ -812,7 +812,7 @@ pub(super) async fn handle_browser_stream(
             return write_bounded(writer, &closed).await.is_ok();
         }
     };
-    tab.add_viewer(&cdp);
+    tab.add_viewer();
     tracing::debug!(project_root, tab_id, "browser stream started");
     // Every frame that drives the tab is checked as its own `browser`
     // operation, so `browser_attach` alone only watches (as `attach` without
@@ -832,7 +832,7 @@ pub(super) async fn handle_browser_stream(
         &mut gate,
     )
     .await;
-    tab.remove_viewer(&cdp);
+    tab.remove_viewer();
     tracing::debug!(project_root, tab_id, "browser stream ended");
     result
 }
@@ -903,7 +903,7 @@ async fn browser_stream_loop(
             }
         });
     }
-    let tab_id = tab.target_id.clone();
+    let tab_id = tab.id.clone();
     let closed_response = || Response::BrowserTabClosed {
         tab_id: tab_id.clone(),
     };

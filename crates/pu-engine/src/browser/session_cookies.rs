@@ -1,7 +1,7 @@
 //! Session cookies across browser restarts.
 //!
 //! Chromium drops cookies without an expiry (session cookies) when it exits,
-//! and the project browser exits after 30 idle minutes, with its last tab, or
+//! and the machine browser exits after 30 idle minutes, with its last tab, or
 //! with the daemon. Sites whose sign-in is a session cookie would log the
 //! person out each time. `--restore-last-session` keeps them, but also reopens
 //! every old tab, so instead the daemon saves them as the browser closes and

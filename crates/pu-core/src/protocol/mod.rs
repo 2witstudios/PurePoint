@@ -543,7 +543,7 @@ pub enum Request {
         request_id: String,
         answer: WorkspaceAnswer,
     },
-    /// A browser operation on the project's headless browser (`docs/product/browser.md`).
+    /// A browser operation on the machine browser, in the project's tabs (`docs/product/browser.md`).
     Browser {
         project_root: String,
         op: BrowserOp,
