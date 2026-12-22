@@ -1649,14 +1649,6 @@ nonisolated enum ConversationAction: Encodable, Equatable, Sendable {
         case .listSessions, .redo, .contextBreakdown, .share, .unshare, .stats, .savedPermissions: break
         }
     }
-
-    /// The JSON object the bridge relay sends as `action`.
-    func jsonObject() -> [String: Any] {
-        guard let data = try? JSONEncoder().encode(self),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return ["type": name] }
-        return object
-    }
 }
 
 /// One of the agent's own sessions in this worktree. `label` is its title,

@@ -34,7 +34,6 @@ nonisolated enum MeshMachines {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var members: [UUID: String] = [:]
-    nonisolated(unsafe) private static var names: [String: String] = [:]
 
     /// Record the roster: computers' endpoints then resolve to their virtual sockets, and a
     /// refusal naming a member shows its name. Members are only ever added: a client made for a
@@ -44,19 +43,14 @@ nonisolated enum MeshMachines {
         lock.withLock {
             for member in roster {
                 if member.kind == "computer" { members[uuid(memberId: member.id)] = member.id }
-                names[member.id] = member.name
             }
         }
+        for member in roster { MeshNames.register(member.name, memberId: member.id) }
     }
 
     /// The member a machine ID stands for, nil for an SSH machine.
     static func memberId(for machineId: UUID) -> String? {
         lock.withLock { members[machineId] }
-    }
-
-    /// A roster member's name, nil when it is not known.
-    static func name(memberId: String) -> String? {
-        lock.withLock { names[memberId] }
     }
 
     // MARK: - Paths
@@ -422,49 +416,5 @@ nonisolated enum MeshProbe {
         case .noAnswer:
             return strike(Text.noAnswer)
         }
-    }
-}
-
-extension MeshErrors {
-    /// A daemon error as one line, for the typed reply's message: the C43 `line`, naming the
-    /// computer by the roster name of the relay-set `detail.member_id` (ruling 12), else the daemon's
-    /// own message (an older daemon, another code, a Devices-only code). The detail itself stays on
-    /// the reply for structured use (Grant…, greying).
-    nonisolated static func describe(code: String, message: String, detail: Detail?) -> String {
-        let name = detail?.memberId.flatMap { MeshMachines.name(memberId: $0) }
-        guard let line = line(code: code, computerName: name, detail: detail) else { return message }
-        if let detail { MeshRefusals.record(MeshRefusals.Refusal(line: line, code: code, detail: detail)) }
-        return line
-    }
-}
-
-/// The refusals lately decoded, by the line each reads as, so a toast showing one can offer
-/// Grant… (ruling 17): the reply's message travels as text to wherever the app shows it.
-nonisolated enum MeshRefusals {
-    struct Refusal: Equatable, Sendable {
-        let line: String
-        let code: String
-        let detail: MeshErrors.Detail
-    }
-
-    static let capacity = 16
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var recent: [Refusal] = []
-
-    static func record(_ refusal: Refusal) {
-        lock.withLock {
-            recent.removeAll { $0.line == refusal.line }
-            recent.append(refusal)
-            if recent.count > capacity { recent.removeFirst(recent.count - capacity) }
-        }
-    }
-
-    /// The latest refusal whose line `message` shows, alone or inside a longer message.
-    static func find(in message: String) -> Refusal? {
-        lock.withLock { recent.last { message.contains($0.line) } }
-    }
-
-    static func resetForTesting() {
-        lock.withLock { recent = [] }
     }
 }

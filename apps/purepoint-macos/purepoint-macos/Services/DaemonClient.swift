@@ -9,35 +9,12 @@ nonisolated final class DaemonClient: @unchecked Sendable {
     let socketPath: String
     let transport: any DaemonTransport
 
-    init(socketPath: String? = nil, transport: (any DaemonTransport)? = nil) {
-        #if os(iOS)
-        let namesNoDaemon = socketPath == nil && transport == nil
-        #endif
-        let socketPath =
-            socketPath
-            ?? {
-                #if os(macOS)
-                let home = FileManager.default.homeDirectoryForCurrentUser.path
-                #else
-                let home = NSHomeDirectory()
-                #endif
-                return "\(home)/.pu/daemon.sock"
-            }()
+    /// A client of the daemon `transport` reaches, identified by `socketPath`. The desktop and the
+    /// iPad resolve a transport from a path in DaemonClient+Endpoint.swift.
+    init(socketPath: String, over transport: any DaemonTransport) {
         self.socketPath = socketPath
-        #if os(iOS)
-        // No local daemon on iOS: a client that names neither a socket nor a transport fails
-        // loudly (see `UnreachableLocalTransport`). A socket path resolves to the endpoint it
-        // names, so a machine's socket path reaches that machine over SSH, never a Unix socket.
-        self.transport =
-            transport
-            ?? (namesNoDaemon ? UnreachableLocalTransport() : DaemonEndpoint(socketPath: socketPath).transport)
-        #else
-        self.transport = transport ?? UnixSocketTransport(socketPath: socketPath)
-        #endif
+        self.transport = transport
     }
-
-    /// The machine this client's daemon runs on, nil for the local daemon.
-    var machineId: UUID? { DaemonEndpoint(socketPath: socketPath).machineId }
 
     /// Send a single request and return the response.
     /// Cancellation-aware: cancelling the task aborts a pending connect and closes the

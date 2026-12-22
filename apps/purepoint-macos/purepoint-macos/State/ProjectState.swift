@@ -1023,7 +1023,7 @@ final class ProjectState: Identifiable {
 
     func deleteWorktree(_ worktreeId: String, localOnly: Bool) {
         sendDaemonRequest(.deleteWorktree(projectRoot: projectRoot, worktreeId: worktreeId, localOnly: localOnly)) { [weak self] response in
-            if case .deleteWorktreeResult(_, _, let error?) = response {
+            if case .deleteWorktreeResult(_, _, _, _, let error?) = response {
                 self?.appState?.showError(error)
             }
         }

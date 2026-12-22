@@ -42,7 +42,7 @@ enum MachineHomeLauncher {
     }
 
     private static func launchVariants(_ response: DaemonResponse) -> [AgentVariant] {
-        guard case .configReport(_, let agents) = response else { return [.terminal] }
+        guard case .configReport(_, let agents, _) = response else { return [.terminal] }
         let builtIns = [AgentVariant.claude, .codex, .opencode]
         return [.terminal] + agents.filter { $0.available == true }.map { agent in
             builtIns.first { $0.id == agent.agentType }

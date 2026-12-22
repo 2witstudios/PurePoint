@@ -1,12 +1,12 @@
 #if DEBUG
 import SwiftUI
 
-/// A disposable bridge substitute for the native header acceptance tests. Never dials a host.
+/// Disposable machines for the native header acceptance tests. Never dials a host.
 @MainActor struct ManagedChatAcceptanceFixture: View {
     let width: CGFloat?
     @StateObject private var control: AgentControlModel
     @StateObject private var actions: WorkspaceActions
-    @State private var bridge: ManagedChatFixtureBridge
+    @State private var fixture: ManagedChatFixtureMachine
     @State private var path: [MobileRoute] = []
 
     init(mode: String, width: CGFloat?, session: UUID) {
@@ -14,7 +14,7 @@ import SwiftUI
         let defaults = UserDefaults(suiteName: "managed-chat-acceptance-" + session.uuidString)!
         _control = StateObject(wrappedValue: AgentControlModel(defaults: defaults))
         _actions = StateObject(wrappedValue: WorkspaceActions(defaults: defaults))
-        _bridge = State(initialValue: ManagedChatFixtureBridge(mode: mode, defaults: defaults))
+        _fixture = State(initialValue: ManagedChatFixtureMachine(mode: mode, defaults: defaults))
     }
 
     var body: some View {
@@ -26,12 +26,12 @@ import SwiftUI
                         .frame(width: width)
                 }
         }
-        // Enter through the same fixture route once the disposable bridge is ready.
+        // Enter through the same fixture route once the disposable machine is ready.
         .onChange(of: control.machines.isEmpty) { _, isEmpty in
             if !isEmpty { openWorkspace() }
         }
         .task {
-            control.transport(host: "fixture-only", connected: true, request: bridge.request)
+            control.transport(host: "fixture-only", connected: true, service: fixture)
         }
     }
 
@@ -47,7 +47,7 @@ import SwiftUI
     }
 }
 
-@MainActor private final class ManagedChatFixtureBridge {
+@MainActor private final class ManagedChatFixtureMachine: AgentService {
     private struct SavedLayout: Codable {
         let names: [String: String]
         let tabs: [[Int]]
@@ -68,10 +68,13 @@ import SwiftUI
     private var next = 10
     private var deferredStandaloneRead: String?
     private var omitNotesInFirstInventory: Bool
+    nonisolated let sessionMachine = "studio"
+    nonisolated private let daemon: ScriptedDaemon
 
     init(mode: String, defaults: UserDefaults) {
         self.mode = mode
         self.defaults = defaults
+        daemon = ScriptedDaemon { request, connection in Self.answer(request, on: connection, mode: mode) }
         omitNotesInFirstInventory = mode == "inventory-gap"
         if let data = defaults.data(forKey: "fixture-layout"), let saved = try? JSONDecoder().decode(SavedLayout.self, from: data) {
             names = saved.names.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
@@ -94,86 +97,110 @@ import SwiftUI
         }
     }
 
-    func request(_ op: String, _ fields: [String: Any]) async throws -> JSONValue {
-        switch op {
-        case "permissions":
-            return try json([
-                "terminals": mode == "view" ? "view" : "control", "workspaceManagement": mode != "view",
-                "workspace": ["management": true, "layout": true, "layoutSelection": true],
-            ])
-        case "agents":
-            let root = mode == "fresh"
-            let visible = omitNotesInFirstInventory ? names.filter { $0.0 != "ag-second" } : names
-            omitNotesInFirstInventory = false
-            let rows = visible.map { id, name -> [String: Any] in
-                ["id": id, "name": name, "agentType": "codex", "state": "running", "mode": "chat",
-                 "projectRoot": project, "worktreeId": root ? NSNull() as Any : "wt-chat",
-                 "screenAware": false]
+    private var granted: DeviceGrants {
+        let access: DeviceGrants.Access = mode == "view" ? .view : .control
+        return DeviceGrants(
+            terminals: access, machineTerminals: access, workspaceManagement: mode != "view", machineHome: false, push: false)
+    }
+
+    @MainActor func grants() async throws -> DeviceGrants { granted }
+
+    @MainActor func inventory() async throws -> AgentInventory {
+        let root = mode == "fresh"
+        let visible = omitNotesInFirstInventory ? names.filter { $0.0 != "ag-second" } : names
+        omitNotesInFirstInventory = false
+        let agents = visible.map { id, name in
+            ControlledAgent(
+                id: id, name: name, agentType: "codex", state: "running", projectRoot: project, worktreeId: root ? nil : "wt-chat",
+                screenAware: false, phase: nil, idleSeconds: nil, startedAt: nil, mode: "chat", cwd: project)
+        }
+        let worktree = WorkspaceWorktree(
+            projectId: project, id: "wt-chat", name: "chat", path: project + "/chat", branch: "pu/chat", status: "active",
+            agentIds: visible.map { $0.0 })
+        return AgentInventory(machines: [AgentMachine(
+            id: sessionMachine, name: "Mac Studio", online: true, protocolVersion: 24, error: nil, complete: true, agents: agents,
+            registeredProjects: [WorkspaceProject(id: project, name: "PurePoint", available: true, error: nil)],
+            worktrees: root ? [] : [worktree], metadataStatus: "complete", metadataError: nil, grants: granted)])
+    }
+
+    @MainActor func catalog(machine: String, project: String, home: Bool) async throws -> WorkspaceCatalog {
+        WorkspaceCatalog(agents: [.init(id: "codex", name: "Codex", available: true)], presets: [], terminalAvailable: false, complete: true)
+    }
+
+    @MainActor func layout(machine: String, project: String, agent: String) async throws -> AgentWorkspaceLayout {
+        if deferredStandaloneRead == agent {
+            deferredStandaloneRead = nil
+            throw AgentControlFailure(message: "Standalone layout not ready")
+        }
+        func tab(_ surface: Int, _ agent: String) -> AgentWorkspaceLayout.Tab { .init(id: surface, kind: "agent", agentId: agent, path: nil) }
+        guard agents.values.contains(agent) else {
+            return AgentWorkspaceLayout(
+                id: "ws-" + agent, focusedLeafId: 0, canSplit: true, panes: [.init(leafId: 0, activeTabId: 0, tabs: [tab(0, agent)])])
+        }
+        let panes = tabs.enumerated().map { leaf, surfaces in
+            AgentWorkspaceLayout.Pane(
+                leafId: leaf, activeTabId: active[leaf], tabs: surfaces.compactMap { surface in agents[surface].map { tab(surface, $0) } })
+        }
+        return AgentWorkspaceLayout(id: "ws-ag-first", focusedLeafId: focused, canSplit: tabs.count < 6, panes: panes)
+    }
+
+    @MainActor func layout(machine: String, project: String, workspace: String) async throws -> AgentWorkspaceLayout { throw unsupported }
+
+    @MainActor func selectTab(
+        machine: String, project: String, workspace: String, anchor: String, selection: AgentWorkspaceLayout.Selection
+    ) async throws {
+        guard mode != "view", tabs.indices.contains(selection.leafId), tabs[selection.leafId].contains(selection.surfaceId)
+        else { throw AgentControlFailure(message: "Invalid fixture selection") }
+        active[selection.leafId] = selection.surfaceId
+        focused = selection.leafId
+        try save()
+    }
+
+    @MainActor func project(machine: String, project: String) async throws -> WorkspaceInventory { throw unsupported }
+
+    @MainActor func perform(_ request: WorkspaceRequest) async -> WorkspaceOperation {
+        guard mode != "view", case let .spawn(_, _, _, placement) = request.action else {
+            return WorkspaceOperation(operationId: request.id, state: "failed", message: "Unsupported fixture request", detail: nil)
+        }
+        let surface = next
+        let agent = "ag-new-\(surface)"
+        next += 1
+        if let placement, tabs.indices.contains(placement.leafId) {
+            let leaf = placement.leafId
+            agents[surface] = agent
+            if placement.action == .splitBelow {
+                focused = leaf + 1
+                tabs.insert([surface], at: focused)
+                active.insert(surface, at: focused)
+            } else {
+                focused = leaf
+                let index = tabs[leaf].firstIndex(of: active[leaf]) ?? tabs[leaf].count - 1
+                tabs[leaf].insert(surface, at: index + 1)
+                active[leaf] = surface
             }
-            let worktree: [String: Any] = [
-                "projectId": project, "id": "wt-chat", "name": "chat", "path": project + "/chat",
-                "branch": "pu/chat", "status": "active", "agentIds": visible.map { $0.0 },
-            ]
-            return try json(["machines": [[
-                "id": "studio", "name": "Mac Studio", "online": true, "complete": true,
-                "screenMayBeInexact": false, "agents": rows,
-                "projects": [["id": project, "name": "PurePoint", "available": true]],
-                "worktrees": root ? [] : [worktree],
-            ]]])
-        case "workspace.layout":
-            let id = fields["agentId"] as? String ?? ""
-            if deferredStandaloneRead == id {
-                deferredStandaloneRead = nil
-                throw AgentControlFailure(message: "Standalone layout not ready")
-            }
-            if !agents.values.contains(id) {
-                return try json(["id": "ws-" + id, "focusedLeafId": 0, "canSplit": true, "panes": [
-                    ["leafId": 0, "activeTabId": 0, "tabs": [["id": 0, "kind": "agent", "agentId": id]]]
-                ]])
-            }
-            let panes = tabs.enumerated().map { leaf, surfaceIds -> [String: Any] in
-                ["leafId": leaf, "activeTabId": active[leaf], "tabs":
-                    surfaceIds.compactMap { (surface) -> [String: Any]? in
-                        guard let agent = agents[surface] else { return nil }
-                        return ["id": surface, "kind": "agent", "agentId": agent]
-                    }]
-            }
-            return try json(["id": "ws-ag-first", "focusedLeafId": focused, "canSplit": tabs.count < 6, "panes": panes])
-        case "workspace.selectTab":
-            guard mode != "view", let leaf = fields["leafId"] as? Int, let surface = fields["surfaceId"] as? Int,
-                  tabs.indices.contains(leaf), tabs[leaf].contains(surface)
-            else { throw AgentControlFailure(message: "Invalid fixture selection") }
-            active[leaf] = surface
-            focused = leaf
-            try save()
-            return try json(["selected": true])
-        case "workspace.catalog":
-            return try json(["agents": [["id": "codex", "name": "Codex", "available": true]],
-                             "presets": [], "terminalAvailable": false, "complete": true])
-        case "workspace.spawn":
-            guard mode != "view" else { throw AgentControlFailure(message: "Management is off") }
-            let surface = next
-            let agent = "ag-new-\(surface)"
-            next += 1
-            if let leaf = fields["leafId"] as? Int, tabs.indices.contains(leaf) {
-                agents[surface] = agent
-                if fields["placementAction"] as? String == "splitBelow" {
-                    focused = leaf + 1
-                    tabs.insert([surface], at: focused)
-                    active.insert(surface, at: focused)
-                } else {
-                    focused = leaf
-                    let index = tabs[leaf].firstIndex(of: active[leaf]) ?? tabs[leaf].count - 1
-                    tabs[leaf].insert(surface, at: index + 1)
-                    active[leaf] = surface
-                }
-            }
-            if !agents.values.contains(agent) { deferredStandaloneRead = agent }
-            names.append((agent, "Codex \(surface)"))
-            try save()
-            return try json(["operationId": fields["operationId"] as? String ?? "", "state": "succeeded", "detail": ["agentId": agent]])
-        case "conversation_get", "conversation_poll":
-            let agent = fields["agent_id"] as? String ?? ""
+        }
+        if !agents.values.contains(agent) { deferredStandaloneRead = agent }
+        names.append((agent, "Codex \(surface)"))
+        try? save()
+        return WorkspaceOperation(operationId: request.id, state: "succeeded", message: nil, detail: .init(agentId: agent, worktreeId: nil))
+    }
+
+    nonisolated private var unsupported: AgentControlFailure { AgentControlFailure(message: "Unsupported fixture request") }
+    @MainActor func openTerminal(machine: String, agent: String) async throws -> any AgentTerminalStream { throw unsupported }
+    @MainActor func prompt(machine: String, agent: String, text: String) async throws -> AgentPromptResult { throw unsupported }
+    @MainActor func attach(machine: String, upload: String, name: String, offset: Int, data: Data, done: Bool) async throws -> AgentAttachReply {
+        throw unsupported
+    }
+    @MainActor func openBrowser(machine: String, project: String, tab: String) async throws -> (tab: BrowserTabInfo, stream: any AgentBrowserStream) {
+        throw unsupported
+    }
+    nonisolated func client(for machine: String) -> DaemonClient { daemon.client(machine) }
+
+    /// The machine's daemon, for the chats.
+    nonisolated private static func answer(_ request: [String: Any], on connection: ScriptedDaemon.Connection, mode: String) {
+        let agent = request["agent_id"] as? String ?? ""
+        switch request["type"] as? String {
+        case "conversation_subscribe":
             let known = agent == "ag-first" && mode != "fresh"
             let fresh = mode == "fresh" || agent.hasPrefix("ag-new-")
             var items: [[String: Any]] = fresh ? [] : [
@@ -194,34 +221,29 @@ import SwiftUI
                     "restores_files": false, "rewinds_conversation": true,
                 ]]
             }
-            return try json(["type": "conversation", "snapshot": [
+            connection.reply(["type": "conversation_subscribed", "snapshot": [
                 "agent_id": agent, "revision": 1, "thread": ["driver": "codex", "model": "fixture"],
                 "capabilities": capabilities, "items": items, "requests": [], "queued": [],
                 "session": session,
             ]])
         case "conversation_action" where mode == "actions":
-            let agent = fields["agent_id"] as? String ?? ""
-            let action = (fields["action"] as? [String: Any])?["type"] as? String
+            let action = (request["action"] as? [String: Any])?["type"] as? String
             let result: [String: Any] = action == "context_breakdown"
                 ? ["type": "context_breakdown", "total": 76000, "window": 200000, "categories": [
                     ["name": "System prompt", "tokens": 3100], ["name": "Messages", "tokens": 72900]]]
                 : ["type": "ok"]
-            return try json(["type": "conversation_action_result", "agent_id": agent, "result": result])
+            connection.reply(["type": "conversation_action_result", "agent_id": agent, "result": result])
         case "conversation_review_sources" where mode == "actions":
-            return try json(["type": "conversation_review_sources", "agent_id": fields["agent_id"] as? String ?? "",
-                             "sources": [
+            connection.reply(["type": "conversation_review_sources", "agent_id": agent,
+                              "sources": [
                                 "uncommitted": ["files": 2, "added": 10, "removed": 3], "base_branch": "main",
                                 "branches": ["main", "origin/main"],
                                 "commits": [["sha": "fb71e83d218b0a365c059d9f7c0daa7dba2c685c", "title": "Change add",
                                              "author": "Ada", "at_ms": 1796615396000]],
-                             ]])
+                              ]])
         default:
-            throw AgentControlFailure(message: "Unsupported fixture request")
+            connection.reply(["type": "error", "code": "PARSE_ERROR", "message": "Unsupported fixture request"])
         }
-    }
-
-    private func json(_ object: [String: Any]) throws -> JSONValue {
-        try JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     private func save() throws {

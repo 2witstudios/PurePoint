@@ -139,7 +139,7 @@ struct AgentTerminalView: UIViewRepresentable {
             let updates = model.drainTerminal()
             for update in updates {
                 switch update {
-                case .output(let text): terminal.feed(text: text)
+                case .output(let bytes): terminal.feed(byteArray: ArraySlice(bytes))
                 case .size(let cols, let rows): resize(cols: cols, rows: rows)
                 }
             }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A chat agent on the iPhone (CHAT-5.2): the shared `AgentChatScreen` (`apps/shared/AgentChat/`)
-/// driven by this agent's `PhoneConversation`, which reads and acts on it over the bridge.
+/// driven by this agent's `PhoneConversation`, which follows and acts on it through its machine's daemon.
 /// The host can supply the workspace header. With View only, the transcript stays live
 /// and the composer and approval controls are hidden.
 struct AgentConversationView: View {

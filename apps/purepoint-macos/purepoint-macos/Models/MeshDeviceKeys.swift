@@ -48,7 +48,7 @@ nonisolated struct MeshDeviceKeys: Sendable {
     }
 }
 
-/// What a device presents on `pu-device/1`: its TLS identity (its member certificate with the
+/// What a device presents on `pu-device/2`: its TLS identity (its member certificate with the
 /// Secure Enclave key under A, the keychain TLS key under B2) and, when its certificate carries
 /// ruling 34's extension, the Secure Enclave key that signs `device_proof`. The certificate decides,
 /// never the provider setting: a certificate without the extension is outcome A and sends no line.

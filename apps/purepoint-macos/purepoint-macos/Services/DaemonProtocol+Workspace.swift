@@ -7,10 +7,13 @@ nonisolated enum PaneSide: String, Codable, Equatable, Sendable {
     case right
     case below
 
-    var axis: PaneSplitNode.Axis { self == .right ? .vertical : .horizontal }
-
     /// "to the right" / "below", as the answer messages say it.
     var phrase: String { self == .right ? "to the right" : "below" }
+}
+
+/// `focus_pane`'s direction.
+nonisolated enum FocusDirection: String, Codable, Sendable {
+    case up, down, left, right
 }
 
 /// A workspace command from an agent (`pu workspace`, `pu pane`, `pu tab`, `pu browser show`).

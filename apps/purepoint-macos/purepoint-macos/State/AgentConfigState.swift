@@ -140,7 +140,7 @@ final class AgentConfigState {
         do {
             let response = try await sendRequest(.getConfig(projectRoot: projectRoot))
             switch response {
-            case .configReport(let defaultAgent, let agents):
+            case .configReport(let defaultAgent, let agents, _):
                 applyConfigReport(defaultAgent: defaultAgent, agents: agents)
             case .error(_, let message, _):
                 self.error = message
@@ -186,7 +186,7 @@ final class AgentConfigState {
         do {
             let response = try await sendRequest(request)
             switch response {
-            case .configReport(let defaultAgent, let agents):
+            case .configReport(let defaultAgent, let agents, _):
                 applyConfigReport(defaultAgent: defaultAgent, agents: agents)
             case .error(_, let message, _):
                 self.error = message

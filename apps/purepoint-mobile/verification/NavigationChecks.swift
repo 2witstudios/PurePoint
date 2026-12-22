@@ -29,12 +29,12 @@ import Foundation
         form.prompt = "Original launch"; form.operationId = UUID().uuidString; form.state = "pending"
         let savedForm = try JSONDecoder().decode(WorkspaceFormDraft.self, from: JSONEncoder().encode(form))
         precondition(savedForm == form && savedForm.operationId != nil, "relaunch retains operation identity and disables repeat launch")
-        let legacy = try JSONDecoder().decode(AgentInventory.self, from: Data(#"{"machines":[{"id":"m","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"agents":[]}]}"#.utf8))
+        let legacy = try JSONDecoder().decode(AgentInventory.self, from: Data(#"{"machines":[{"id":"m","name":"Mac","online":true,"complete":true,"agents":[]}]}"#.utf8))
         precondition(legacy.machines[0].registeredProjects == nil, "legacy metadata is absent, never fabricated")
         let location = WorkspaceLocation(host: "a", machine: "bc", project: "repo", worktree: "tree")
         let collisionLocation = WorkspaceLocation(host: "ab", machine: "c", project: "repo", worktree: "tree")
         precondition(location.storageKey != collisionLocation.storageKey)
-        let workspaceJSON = #"{"machines":[{"id":"machine","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"agents":[{"id":"agent","name":"Worker","agentType":"claude","state":"running","projectRoot":"/repo","worktreeId":"w","screenAware":false}],"projects":[{"id":"/repo","name":"Repo","available":true}],"worktrees":[{"projectId":"/repo","id":"w","name":"Task","path":"/repo/.pu/w","branch":"feature","status":"active","agentIds":["agent"]}]}]}"#
+        let workspaceJSON = #"{"machines":[{"id":"machine","name":"Mac","online":true,"complete":true,"agents":[{"id":"agent","name":"Worker","agentType":"claude","state":"running","projectRoot":"/repo","worktreeId":"w","screenAware":false}],"projects":[{"id":"/repo","name":"Repo","available":true}],"worktrees":[{"projectId":"/repo","id":"w","name":"Task","path":"/repo/.pu/w","branch":"feature","status":"active","agentIds":["agent"]}]}]}"#
         let inventory = try JSONDecoder().decode(AgentInventory.self, from: Data(workspaceJSON.utf8))
         let nested = try JSONDecoder().decode([WorkspaceWorktree].self, from: Data(#"""
           [
@@ -56,7 +56,7 @@ import Foundation
             precondition(terminal.sidebarStatus(available: true).label == status, "Use terminal phase when turn activity is unavailable")
         }
         let layoutJSON = #"""
-          {"machines":[{"id":"m","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,
+          {"machines":[{"id":"m","name":"Mac","online":true,"complete":true,
             "agents":[
               {"id":"a","name":"Alpha","agentType":"claude","state":"running","projectRoot":"/repo","screenAware":false},
               {"id":"b","name":"Beta","agentType":"claude","state":"running","projectRoot":"/repo","screenAware":false},
@@ -96,16 +96,7 @@ import Foundation
         precondition(PhoneBrowserPaste.text(from: ["a\nb"]) == "a\nb", "Keep inner line breaks")
         precondition(PhoneBrowserPaste.text(from: []) == nil && PhoneBrowserPaste.text(from: ["\n"]) == nil, "Nothing to paste")
         precondition(PhoneBrowserPaste.text(from: [String(repeating: "x", count: PhoneBrowserPaste.maxBytes)]) != nil)
-        precondition(PhoneBrowserPaste.text(from: [String(repeating: "é", count: PhoneBrowserPaste.maxBytes / 2 + 1)]) == nil, "Over the bridge's byte limit")
-        let frameEnvelope = try JSONDecoder().decode(WireEnvelope.self, from: Data(#"{"type":"browser.frame","streamId":"s","seq":3,"data":"AA==","width":390,"height":700}"#.utf8))
-        if case let .frame(seq, data, width, height)? = PhoneBrowserEvent(frameEnvelope)?.kind {
-            precondition(seq == 3 && data == "AA==" && width == 390 && height == 700)
-        } else { preconditionFailure("Decode browser.frame") }
-        let badFrame = try JSONDecoder().decode(WireEnvelope.self, from: Data(#"{"type":"browser.frame","streamId":"s","seq":3,"data":"AA==","width":0,"height":700}"#.utf8))
-        precondition(PhoneBrowserEvent(badFrame) == nil, "Refuse a frame without a size")
-        let closedEnvelope = try JSONDecoder().decode(WireEnvelope.self, from: Data(#"{"type":"browser.closed","streamId":"s","reason":"Browser tab closed"}"#.utf8))
-        if case let .closed(reason)? = PhoneBrowserEvent(closedEnvelope)?.kind { precondition(reason == "Browser tab closed") }
-        else { preconditionFailure("Decode browser.closed") }
+        precondition(PhoneBrowserPaste.text(from: [String(repeating: "é", count: PhoneBrowserPaste.maxBytes / 2 + 1)]) == nil, "Over the daemon's byte limit")
         let unsaved = WorkspaceSidebarRow.rows(saved: nil, agents: layoutMachine.agents)
         precondition(unsaved[nil]?.map(\.primary.id) == ["a", "b", "d"], "Without a saved layout, agents keep inventory order")
         let exact = WorkspaceLocation.locate(AgentScope(host: "bridge", machine: "machine", agent: "agent"), machines: inventory.machines)
@@ -141,25 +132,6 @@ import Foundation
         precondition(wrongMachine.worktreeLabel == "Location unavailable" && wrongMachine.status.contains("Unavailable"))
         let offlineContext = AgentDestinationContext.resolve(scope: AgentScope(host: "paired-bridge", machine: "machine", agent: "agent"), machines: inventory.machines, connected: false)
         precondition(offlineContext.agentName == context.agentName && offlineContext.status.contains("Unavailable"))
-        // Virtual stage budgets exercise the full admitted fleet without wall-clock waits.
-        let perMachineStageSeconds = Array(repeating: 5 + 5 + max(5, 5), count: 32)
-        let fleetBudgetSeconds = stride(from: 0, to: perMachineStageSeconds.count, by: 4).reduce(0) { budget, offset in
-            budget + perMachineStageSeconds[offset..<min(offset + 4, perMachineStageSeconds.count)].max()!
-        }
-        precondition(fleetBudgetSeconds == 120)
-        precondition(MobileRPCTiming.timeoutNanoseconds(for: "agents") >= UInt64(fleetBudgetSeconds + 30) * 1_000_000_000)
-        precondition(MobileRPCTiming.timeoutNanoseconds(for: "agent.prompt") == 390_000_000_000)
-        precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.spawn") >= UInt64(360 + 15 + 15) * 1_000_000_000)
-        precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.terminal") == 145_000_000_000)
-        precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.selectTab") == 50_000_000_000)
-        for operation in ["workspace.createWorktree", "workspace.rename", "workspace.stop"] {
-            precondition(MobileRPCTiming.timeoutNanoseconds(for: operation) == 100_000_000_000)
-        }
-        for operation in ["workspace.catalog", "workspace.layout", "workspace.operation", "workspace.unrecognized"] {
-            precondition(MobileRPCTiming.timeoutNanoseconds(for: operation) == 35_000_000_000)
-        }
-        precondition(MobileRPCTiming.timeoutNanoseconds(for: "permissions") == 35_000_000_000)
-        precondition(MobileRPCTiming.timeoutNanoseconds(for: "sync") == 35_000_000_000)
         print("Navigation preference checks passed")
     }
 }

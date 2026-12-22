@@ -11,19 +11,17 @@ import Foundation
         signal["observation"] = ["state": "current", "last_received_at_ms": now - 1, "expires_at_ms": now + 60_000]
         var agent: [String: Any] = ["id": "ag-root", "name": "Root", "agentType": "fixture", "state": "running", "screenAware": false, "signal": signal]
         var online = true
-        func payload() throws -> JSONValue {
-            try JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: ["machines": [["id": "local", "name": "Mac", "online": online, "screenMayBeInexact": false, "complete": true, "agents": [agent, agent]]]]))
+        let mesh = AgentControlScenarios.Mesh()
+        mesh.granted = AgentControlScenarios.view
+        func report() throws {
+            mesh.inventoryJSON = String(decoding: try JSONSerialization.data(withJSONObject: ["machines": [["id": "studio", "name": "Mac", "online": online, "complete": true, "agents": [agent, agent]]]]), as: UTF8.self)
         }
+        try report()
         let suite = "pu-native-signal-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AgentControlModel(defaults: defaults)
-        model.transport(host: "fixture", connected: true) { operation, _ in
-            if operation == "permissions" {
-                return try JSONDecoder().decode(JSONValue.self, from: Data(#"{"terminals":"view"}"#.utf8))
-            }
-            return try payload()
-        }
+        model.transport(host: "fixture", connected: true, service: mesh)
         for _ in 0..<100 where model.machines.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         precondition(model.signalAttentionCount == 1, "multiple request/agent rows count once")
         model.setInventoryForeground(false)
@@ -31,10 +29,12 @@ import Foundation
         model.setInventoryForeground(true)
         precondition(model.signalAttentionCount == 1)
         online = false
+        try report()
         _ = await model.refresh()
         precondition(model.signalAttentionCount == 0)
         online = true
         agent["worktreeId"] = "wrong-worktree"
+        try report()
         _ = await model.refresh()
         precondition(model.signalAttentionCount == 0)
         model.transport(host: "fixture", connected: false)

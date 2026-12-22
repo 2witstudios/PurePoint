@@ -425,10 +425,11 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Also the wire form of `focus_pane`'s `direction` (`left`, `right`, `up`, `down`).
-nonisolated enum FocusDirection: String, Codable, Sendable {
-    case up, down, left, right
+nonisolated extension PaneSide {
+    var axis: PaneSplitNode.Axis { self == .right ? .vertical : .horizontal }
+}
 
+nonisolated extension FocusDirection {
     var axisAndDirection: (PaneSplitNode.Axis, Bool) {
         switch self {
         case .up: (.horizontal, false)

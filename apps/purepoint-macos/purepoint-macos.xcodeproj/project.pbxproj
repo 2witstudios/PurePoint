@@ -117,8 +117,6 @@
 		FBAD02142F80000000000000 /* TreeSitterJSON in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01142F80000000000000 /* TreeSitterJSON */; };
 		FBAD02152F80000000000000 /* TreeSitterBash in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01152F80000000000000 /* TreeSitterBash */; };
 		FBAD02162F80000000000000 /* TreeSitterTypeScript in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01162F80000000000000 /* TreeSitterTypeScript */; };
-		DD0900000000000000000101 /* BridgeWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000001 /* BridgeWire.swift */; };
-		DD0900000000000000000201 /* BridgeWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000001 /* BridgeWire.swift */; };
 		DD0900000000000000000202 /* AgentControlDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000002 /* AgentControlDomain.swift */; };
 		DD0900000000000000000102 /* AgentControlDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000002 /* AgentControlDomain.swift */; };
 		DD0900000000000000000103 /* AgentControlModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000003 /* AgentControlModel.swift */; };
@@ -126,6 +124,10 @@
 		DD0900000000000000000105 /* MeshAgentControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000005 /* MeshAgentControl.swift */; };
 		DD0900000000000000000106 /* AgentControlView+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000006 /* AgentControlView+iOS.swift */; };
 		DD0900000000000000000107 /* AgentTerminalView+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000007 /* AgentTerminalView+iOS.swift */; };
+		DD0900000000000000001010 /* AgentService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000010 /* AgentService.swift */; };
+		DD0900000000000000001011 /* DeviceMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000011 /* DeviceMachines.swift */; };
+		DD0900000000000000001012 /* WorkspaceLayoutFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000012 /* WorkspaceLayoutFile.swift */; };
+		DD0900000000000000001013 /* AgentStateMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000013 /* AgentStateMigration.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -190,13 +192,16 @@
 		FBC7CFBA2F53F1FD00F8E0A1 /* purepoint-macos.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = "purepoint-macos.app"; path = PurePoint.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FBC7CFC72F53F1FE00F8E0A1 /* purepoint-macosTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "purepoint-macosTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		FBC7CFD12F53F1FE00F8E0A1 /* purepoint-macosUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "purepoint-macosUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
-		DD0900000000000000000001 /* BridgeWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BridgeWire.swift"; path = "../shared/AgentControl/BridgeWire.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000002 /* AgentControlDomain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentControlDomain.swift"; path = "../shared/AgentControl/AgentControlDomain.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000003 /* AgentControlModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentControlModel.swift"; path = "../shared/AgentControl/AgentControlModel.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000004 /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PhoneConversation.swift"; path = "../shared/AgentControl/PhoneConversation.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000005 /* MeshAgentControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MeshAgentControl.swift"; path = "../shared/AgentControl/MeshAgentControl.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000006 /* AgentControlView+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentControlView+iOS.swift"; path = "../shared/AgentControl/AgentControlView+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000007 /* AgentTerminalView+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentTerminalView+iOS.swift"; path = "../shared/AgentControl/AgentTerminalView+iOS.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000010 /* AgentService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentService.swift"; path = "../shared/AgentControl/AgentService.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000011 /* DeviceMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMachines.swift"; path = "../shared/AgentControl/DeviceMachines.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000012 /* WorkspaceLayoutFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceLayoutFile.swift"; path = "../shared/AgentControl/WorkspaceLayoutFile.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000013 /* AgentStateMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentStateMigration.swift"; path = "../shared/AgentControl/AgentStateMigration.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -416,7 +421,10 @@
 		DD0900000000000000000FF0 /* AgentControl */ = {
 			isa = PBXGroup;
 			children = (
-				DD0900000000000000000001 /* BridgeWire.swift */,
+				DD0900000000000000000013 /* AgentStateMigration.swift */,
+				DD0900000000000000000012 /* WorkspaceLayoutFile.swift */,
+				DD0900000000000000000011 /* DeviceMachines.swift */,
+				DD0900000000000000000010 /* AgentService.swift */,
 				DD0900000000000000000002 /* AgentControlDomain.swift */,
 				DD0900000000000000000003 /* AgentControlModel.swift */,
 				DD0900000000000000000004 /* PhoneConversation.swift */,
@@ -743,10 +751,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD0900000000000000001013 /* AgentStateMigration.swift in Sources */,
+				DD0900000000000000001012 /* WorkspaceLayoutFile.swift in Sources */,
+				DD0900000000000000001011 /* DeviceMachines.swift in Sources */,
+				DD0900000000000000001010 /* AgentService.swift in Sources */,
 				DD0900000000000000000105 /* MeshAgentControl.swift in Sources */,
 				DD0900000000000000000106 /* AgentControlView+iOS.swift in Sources */,
 				DD0900000000000000000107 /* AgentTerminalView+iOS.swift in Sources */,
-				DD0900000000000000000101 /* BridgeWire.swift in Sources */,
 				DD0900000000000000000102 /* AgentControlDomain.swift in Sources */,
 				DD0900000000000000000103 /* AgentControlModel.swift in Sources */,
 				DD0900000000000000000104 /* PhoneConversation.swift in Sources */,
@@ -795,7 +806,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				DD0900000000000000000201 /* BridgeWire.swift in Sources */,
 				DD0900000000000000000202 /* AgentControlDomain.swift in Sources */,
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
 				B7055E0000000000000000A2 /* BrowserInput.swift in Sources */,

@@ -1,27 +1,19 @@
 import Foundation
 
-/// What a computer's device bridge serves this device, by `device_hello.features` (C45, C47). The
-/// device uses each part only when its computer names it; an older computer simply lacks the newer.
-nonisolated enum DeviceFeature {
-    /// The agent list and their terminals (`permissions`, `agents`, `terminal.*`, `agent.*`).
-    static let terminals = "terminals"
-    /// Chat agents' conversations (`conversation_*`).
-    static let conversations = "conversations"
-    /// Workspace management (`workspace.*`).
-    static let workspaces = "workspaces"
-    /// Browser streams (`browser.*`).
-    static let browser = "browser"
-    /// Push registration (`push.register`, `push.unregister`).
-    static let push = "push"
-    /// `policy_get`, the signed policy in force on the computer (C19).
-    static let policy = "policy"
-    /// `mesh.presence`, where the hub hears each computer (C47's routes).
-    static let presence = "presence"
-    static let all: Set<String> = [terminals, conversations, workspaces, browser, push, policy, presence]
-}
-
 nonisolated enum AgentTerminalPermission: String, Decodable, Sendable {
     case off, view, control
+}
+
+nonisolated extension DeviceGrants {
+    static let denied = DeviceGrants(
+        terminals: .off, machineTerminals: .off, workspaceManagement: false, machineHome: false, push: false)
+
+    /// The most this device may do with agents on that machine: in some project, or on all of it.
+    /// The machine still authorizes every request.
+    var permission: AgentTerminalPermission {
+        let access = [terminals, machineTerminals]
+        return access.contains(.control) ? .control : access.contains(.view) ? .view : .off
+    }
 }
 
 nonisolated struct AgentInventory: Codable, Sendable {
@@ -31,11 +23,10 @@ nonisolated struct AgentInventory: Codable, Sendable {
 nonisolated struct AgentMachine: Codable, Identifiable, Sendable {
     let id: String
     let name: String
-    let online: Bool
-    let protocolVersion: Int?
-    let screenMayBeInexact: Bool
-    let error: String?
-    let complete: Bool
+    var online: Bool
+    var protocolVersion: Int?
+    var error: String?
+    var complete: Bool
     var agents: [ControlledAgent]
 
     var registeredProjects: [WorkspaceProject]?
@@ -44,10 +35,20 @@ nonisolated struct AgentMachine: Codable, Identifiable, Sendable {
     var metadataStatus: String?
     var metadataError: String?
     var projectListAuthoritative: Bool? = nil
+    /// What this device may do there, as that machine last said. Never cached.
+    var grants: DeviceGrants? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative, machineHome
+        case id, name, online, protocolVersion, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative, machineHome
         case registeredProjects = "projects"
+    }
+
+    /// What was last known of a machine that can't be read now.
+    func stale(error: String, status: String, metadataError: String) -> Self {
+        var machine = self
+        (machine.online, machine.complete, machine.error) = (false, false, error)
+        (machine.metadataStatus, machine.metadataError) = (status, metadataError)
+        return machine
     }
 
     var projects: [AgentProject] {
@@ -85,9 +86,10 @@ nonisolated struct ControlledAgent: Codable, Identifiable, Sendable {
     let idleSeconds: Double?
     let startedAt: String?
     var signal: AgentSignalSnapshot? = nil
-    /// `chat` for a chat agent, which opens as a conversation; terminals otherwise. Older
-    /// bridges list no mode.
+    /// `chat` for a chat agent, which opens as a conversation; terminals otherwise.
     var mode: String? = nil
+    /// The folder it works in: its worktree's, or the project's.
+    var cwd: String? = nil
     var isChat: Bool { mode == "chat" }
 
     func signalPresentation(available: Bool = true, now: Date = Date()) -> AgentSignalPresentation {
@@ -223,7 +225,6 @@ nonisolated enum AgentQuickKey: String, CaseIterable, Identifiable, Sendable {
         default: return rawValue
         }
     }
-    // Specification of the bridge's fixed mapping, never sent as arbitrary IPC.
     var bytes: [UInt8] {
         switch self {
         case .escape: return [27]
@@ -241,7 +242,7 @@ nonisolated enum AgentQuickKey: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// Line editing for text already in an agent's input box. Sent as literal
-/// control characters through `terminal.raw`, which every bridge accepts.
+/// control characters.
 nonisolated enum AgentEditKey: String, CaseIterable, Identifiable, Sendable {
     case backspace = "Backspace", clearLine = "Clear line"
     var id: String { rawValue }
@@ -251,49 +252,16 @@ nonisolated enum AgentEditKey: String, CaseIterable, Identifiable, Sendable {
         case .clearLine: return [21]  // Ctrl-U: delete to the start of the line
         }
     }
-    var text: String { String(decoding: bytes, as: UTF8.self) }
 }
 
-nonisolated struct AgentTerminalOpen: Decodable, Sendable {
-    let streamId: String
-    let machine: String
-    let agentId: String
-    let screenMayBeInexact: Bool
-}
-
-nonisolated struct AgentTerminalEvent: Decodable, Sendable {
-    let type: String
-    let streamId: String
-    var data: String?
-    var cols: Int?
-    var rows: Int?
-    var reason: String?
-    var byteCount: Int { (data?.utf8.count ?? 0) + (reason?.utf8.count ?? 0) + streamId.utf8.count + 128 }
-}
-
-// Only alive while one open RPC is outstanding. Discarded on every screen,
-// host, connection or permission change; never reused by a later open.
-nonisolated struct AgentPendingOpen: Sendable {
-    private(set) var events: [AgentTerminalEvent] = []
-    private(set) var bytes = 0
-    private(set) var overflowed = false
-    mutating func append(_ event: AgentTerminalEvent) {
-        guard !overflowed else { return }
-        guard events.count < 1024, bytes + event.byteCount <= 512 * 1024 else {
-            events = []; bytes = 0; overflowed = true; return
-        }
-        events.append(event); bytes += event.byteCount
-    }
-}
-
-/// A photo or file sent to the agent's machine (bridge `agent.attach`), which the agent
+/// A photo or file sent to the agent's machine (`AttachFile`), which the agent
 /// then reads by the path the phone puts in its draft, as Claude Code and Codex take images.
 nonisolated struct AgentAttachment: Sendable {
-    /// Raw bytes per `agent.attach` request; matches the bridge's chunk limit.
+    /// Raw bytes per request, which fits a line of the daemon's protocol once encoded.
     static let chunkBytes = 128 * 1024
     /// Keeps a single attachment reasonable over a phone connection.
     static let maxBytes = 20 * 1024 * 1024
-    /// The bridge refuses a longer name, counted in UTF-8 bytes (`agent.attach`).
+    /// The longest name sent, in UTF-8 bytes.
     static let maxNameBytes = 200
     /// Longest extension kept whole when a name is cut short.
     private static let maxExtensionBytes = 16
@@ -301,7 +269,7 @@ nonisolated struct AgentAttachment: Sendable {
     let data: Data
 
     /// `name` cut to at most `maxBytes` UTF-8 bytes between whole characters, keeping a short
-    /// extension, so a long name in a multibyte script still reaches the bridge.
+    /// extension, so a long name in a multibyte script still names a file.
     static func fittedName(_ name: String, maxBytes: Int = maxNameBytes) -> String {
         guard name.utf8.count > maxBytes else { return name }
         var stem = Substring(name)
@@ -315,7 +283,7 @@ nonisolated struct AgentAttachment: Sendable {
         return (stem.isEmpty ? "Attachment" : String(stem)) + String(suffix)
     }
 
-    /// The `agent.attach` chunks that carry `data`, in order. An empty file is one empty last chunk.
+    /// The chunks that carry `data`, in order. An empty file is one empty last chunk.
     var chunks: [(offset: Int, data: Data, done: Bool)] {
         guard !data.isEmpty else { return [(0, Data(), true)] }
         return stride(from: 0, to: data.count, by: Self.chunkBytes).map { offset in
@@ -346,13 +314,15 @@ nonisolated enum AgentAttachState: Equatable, Sendable {
 
 nonisolated struct AgentControlFailure: LocalizedError, Sendable {
     let message: String
+    /// The daemon's code, when it answered with an error.
+    var code: String? = nil
     var errorDescription: String? { message }
 }
 
 nonisolated enum AgentTerminalUpdate: Sendable {
-    case output(String)
+    case output(Data)
     case size(Int, Int)
-    var text: String? { if case .output(let text) = self { return text }; return nil }
+    var text: String? { if case .output(let data) = self { return String(decoding: data, as: UTF8.self) }; return nil }
 }
 
 nonisolated struct AgentPromptRecovery: Codable, Identifiable, Equatable, Sendable {
@@ -402,7 +372,7 @@ nonisolated extension WorkspaceProject {
         return projects.map { project in
             guard let before = known[project.id] else { return project }
             var kept = project
-            kept.identity = PhoneProjectIdentity.merged(project.identity, previous: before)
+            kept.identity = ProjectIdentity.merged(project.identity, keeping: before)
             return kept
         }
     }
@@ -413,21 +383,21 @@ nonisolated struct WorkspaceProject: Codable, Identifiable, Sendable {
     let name: String
     let available: Bool
     let error: String?
-    /// The machine's saved workspaces in sidebar order. Older bridges, and a layout that
-    /// couldn't be read, send none: the sidebar then lists agents.
+    /// The machine's saved workspaces in sidebar order. Nil when the layout couldn't be
+    /// read: the sidebar then lists agents.
     var workspaces: [SavedWorkspace]? = nil
-    /// The checkout's git identity (protocol 23, MESH-PROJ.1). Daemons below 23 and older
-    /// bridges send none, and the checkout then groups by its machine and root.
-    var identity: PhoneProjectIdentity? = nil
+    /// The checkout's git identity (MESH-PROJ.1). A folder that isn't a repository
+    /// has none, and the checkout then groups by its machine and root.
+    var identity: ProjectIdentity? = nil
 }
 
-/// One saved workspace as the bridge summarizes it: each pane's tabs in order, as an agent
+/// One saved workspace, summarized: each pane's tabs in order, as an agent
 /// ID, `nil` for an empty tab, or `""` for any other tab (a file, a browser).
 nonisolated struct SavedWorkspace: Codable, Equatable, Sendable {
     let id: String
     let worktreeId: String?
     let panes: [[String?]]
-    /// The daemon browser tabs its browser tabs show (PHBR-12). Older bridges send none.
+    /// The daemon browser tabs its browser tabs show (PHBR-12).
     var browserTabs: [String]? = nil
 }
 
@@ -606,7 +576,7 @@ nonisolated struct WorkspaceOperation: Codable, Sendable {
     struct Detail: Codable, Sendable {
         let agentId: String?; let worktreeId: String?; var projectIds: [String]?
         var fetchFailed: FetchFailure? = nil
-        /// `workspace.migrateWorktrees`: the daemon's conversion report.
+        /// The daemon's conversion report.
         var migration: WorktreeMigration? = nil
     }
     /// One project's worktree manifest conversion (`pu migrate-worktrees`), previewed or applied.
@@ -717,15 +687,11 @@ nonisolated extension AgentInventory {
         return AgentInventory(machines: machines.compactMap { machine in
             guard seenMachines.insert(machine.id).inserted else { return nil }
             var seenAgents = Set<String>(), seenProjects = Set<String>(), seenWorktrees = Set<String>()
-            return AgentMachine(
-                id: machine.id, name: machine.name, online: machine.online,
-                protocolVersion: machine.protocolVersion, screenMayBeInexact: machine.screenMayBeInexact,
-                error: machine.error, complete: machine.complete,
-                agents: machine.agents.filter { seenAgents.insert($0.id).inserted },
-                registeredProjects: machine.registeredProjects?.filter { seenProjects.insert($0.id).inserted },
-                worktrees: machine.worktrees?.filter { seenWorktrees.insert(WorkspaceLocation.key([$0.projectId, $0.id])).inserted },
-                metadataStatus: machine.metadataStatus, metadataError: machine.metadataError,
-                projectListAuthoritative: machine.projectListAuthoritative)
+            var machine = machine
+            machine.agents = machine.agents.filter { seenAgents.insert($0.id).inserted }
+            machine.registeredProjects = machine.registeredProjects?.filter { seenProjects.insert($0.id).inserted }
+            machine.worktrees = machine.worktrees?.filter { seenWorktrees.insert(WorkspaceLocation.key([$0.projectId, $0.id])).inserted }
+            return machine
         })
     }
 }
@@ -758,15 +724,11 @@ nonisolated struct AgentDestinationContext: Equatable, Sendable {
     }
 }
 
-
-
-
-
 // AgentSignalPresentation and AgentSignalSnapshot are the desktop's (purepoint-macos/Models/AgentSignalSnapshot.swift).
 
 nonisolated extension ControlledAgent {
     enum CodingKeys: String, CodingKey {
-        case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode
+        case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode, cwd
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -782,11 +744,12 @@ nonisolated extension ControlledAgent {
         startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
         signal = try? c.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
         mode = try? c.decodeIfPresent(String.self, forKey: .mode)
+        cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
     }
 }
 
-/// What the person types into the phone's address field, as the http or https URL the bridge
-/// accepts: `localhost:3000` and `example.com/docs` get a scheme; anything else is refused.
+/// What the person types into the phone's address field, as the http or https URL a page
+/// opens: `localhost:3000` and `example.com/docs` get a scheme; anything else is refused.
 nonisolated enum PhoneBrowserAddress {
     static func normalized(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -821,18 +784,17 @@ nonisolated enum PhoneBrowserDriver {
         return mine ? "You are driving" : "A person is driving"
     }
     static let viewOnlyReason = "View only on this iPhone. Taking control needs Agents and terminals: Control."
-    static let updateNeeded = "Update PurePoint on that machine to view its browser from iPhone."
 }
 
 /// Pasting into a page the phone drives: there is no edit menu on the canvas, so passwords
 /// and codes copied from another app arrive through the driving bar's Paste button.
 nonisolated enum PhoneBrowserPaste {
-    /// The bridge's limit on one text input (UTF-8 bytes).
+    /// The limit on one text input (UTF-8 bytes).
     static let maxBytes = 64 * 1024
 
     /// What to type for pasted text: the first string, without the line break a copied
     /// password or code often ends with (it could submit a form), or nil when there is
-    /// nothing to type or it is over the bridge's limit.
+    /// nothing to type or it is over the limit.
     static func text(from strings: [String]) -> String? {
         guard var text = strings.first else { return nil }
         while let last = text.last, last.isNewline { text.removeLast() }
@@ -843,161 +805,12 @@ nonisolated enum PhoneBrowserPaste {
     static let tooLong = "That's too much text to paste into the page."
 }
 
-/// One `browser.*` event from the bridge, for the browser stream it names.
-nonisolated struct PhoneBrowserEvent: Sendable {
-    enum Kind: Sendable {
-        case frame(seq: Int, data: String, width: Double, height: Double)
-        case state(JSONValue)
-        case error(code: String, message: String)
-        case closed(reason: String)
-    }
-    let streamId: String
-    let kind: Kind
-
-    init?(_ envelope: WireEnvelope) {
-        guard let streamId = envelope.streamId else { return nil }
-        self.streamId = streamId
-        switch envelope.type {
-        case "browser.frame":
-            guard let seq = envelope.seq, seq >= 0, let data = envelope.data?.text,
-                  let width = envelope.width, let height = envelope.height,
-                  width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
-            kind = .frame(seq: seq, data: data, width: width, height: height)
-        case "browser.state":
-            guard let tab = envelope.tab else { return nil }
-            kind = .state(tab)
-        case "browser.error":
-            kind = .error(code: envelope.code ?? "BROWSER_ERROR", message: envelope.message ?? "Browser error")
-        case "browser.closed":
-            kind = .closed(reason: envelope.reason ?? "Browser closed")
-        default:
-            return nil
-        }
-    }
-}
-
-/// A browser view's live stream, as the agent model routes events to it. The model holds it
-/// weakly and tells it when the bridge connection changes.
-@MainActor protocol PhoneBrowserStream: AnyObject {
-    func receive(_ event: PhoneBrowserEvent)
-    func transportChanged()
-}
-
 // MARK: - Projects by project ID (MESH-TREE.3)
 
 // The iPhone groups checkouts the way the desktop does (macOS ProjectGroup.swift, MESH-PROJ.2): every
 // checkout whose daemon reports the same project ID is one project, whichever computer it is on.
 // Each checkout keeps its machine and project root as the address its actions use. A phone has
 // no local checkout, so every badge names its computer (D-H12).
-
-/// A checkout's git identity, relayed by the bridge in camelCase (plan §9 C1). Every field is
-/// optional and read leniently: a field of the wrong type reads as absent.
-nonisolated struct PhoneProjectIdentity: Codable, Equatable, Sendable {
-    var projectId: String?
-    var remoteKey: String?
-    /// The repository name in its original case (C1 Rev 2.1.2). Older daemons send none.
-    var repoName: String?
-    var remoteUrl: String?
-    var defaultBranch: String?
-    /// Nil when HEAD is detached.
-    var currentBranch: String?
-    /// HEAD's full SHA.
-    var head: String?
-    /// Why the identity could not be read; the checkout stays available.
-    var gitIdentityError: String?
-    /// Ahead/behind against the branch's upstream (C16). Nil with no upstream, on a detached
-    /// or unborn HEAD, and from a daemon or bridge that predates it.
-    var upstream: PhoneUpstreamStatus?
-
-    init(projectId: String? = nil, remoteKey: String? = nil, repoName: String? = nil, remoteUrl: String? = nil,
-         defaultBranch: String? = nil, currentBranch: String? = nil, head: String? = nil, gitIdentityError: String? = nil,
-         upstream: PhoneUpstreamStatus? = nil) {
-        self.projectId = projectId; self.remoteKey = remoteKey; self.repoName = repoName; self.remoteUrl = remoteUrl
-        self.defaultBranch = defaultBranch; self.currentBranch = currentBranch; self.head = head
-        self.gitIdentityError = gitIdentityError; self.upstream = upstream
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case projectId, remoteKey, repoName, remoteUrl, defaultBranch, currentBranch, head, gitIdentityError, upstream
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
-        self.init(projectId: field(.projectId), remoteKey: field(.remoteKey), repoName: field(.repoName), remoteUrl: field(.remoteUrl),
-                  defaultBranch: field(.defaultBranch), currentBranch: field(.currentBranch), head: field(.head),
-                  gitIdentityError: field(.gitIdentityError),
-                  upstream: (try? c.decodeIfPresent(PhoneUpstreamStatus.self, forKey: .upstream)) ?? nil)
-    }
-
-    /// `next` for one checkout, or the identity known before it when `next` names no project ID
-    /// (a failed read, or an entry with no identity fields): the checkout stays in its project,
-    /// carrying the new reason (nil when there is none). Only removing the checkout forgets it
-    /// (the previous project list no longer holds it). The desktops apply the same rule
-    /// (docs/reference/fixtures/project-grouping, MESH-ISSUE.17).
-    static func merged(_ next: Self?, previous: Self?) -> Self? {
-        guard (next?.projectId ?? "").isEmpty, var kept = previous, !(kept.projectId ?? "").isEmpty else { return next }
-        kept.gitIdentityError = next?.gitIdentityError
-        // The kept counts may be stale (the read that failed would have refreshed them): no ↑n ↓m.
-        kept.upstream = nil
-        return kept
-    }
-
-    /// The project's title: the repository name in its original case (C1 Rev 2.1.2), else the
-    /// remote key's last path component, which some hosts lowercase (D-H15).
-    var repositoryName: String? {
-        if let repoName, !repoName.isEmpty { return repoName }
-        guard let remoteKey, let name = remoteKey.split(separator: "/").last, !name.isEmpty else { return nil }
-        return String(name)
-    }
-
-    /// What a checkout row is titled: its branch, or the short head when detached.
-    var branchTitle: String? {
-        if let currentBranch, !currentBranch.isEmpty { return currentBranch }
-        if let head, !head.isEmpty { return "detached at " + String(head.prefix(7)) }
-        return nil
-    }
-}
-
-/// A checkout's branch against its upstream (C16), computed by its daemon from local refs only.
-nonisolated struct PhoneUpstreamStatus: Codable, Equatable, Sendable {
-    /// e.g. `origin/main`.
-    let upstreamRef: String
-    let ahead: Int
-    let behind: Int
-    /// When the computer last fetched (FETCH_HEAD's mtime): how fresh `behind` is. Nil if never.
-    var fetchedAtMs: Double? = nil
-    /// The configured upstream no longer exists (MESH-ISSUE.26): the counts are 0 and mean nothing.
-    var gone = false
-
-
-    enum CodingKeys: String, CodingKey { case upstreamRef, ahead, behind, fetchedAtMs, gone }
-
-    init(upstreamRef: String, ahead: Int, behind: Int, fetchedAtMs: Double? = nil, gone: Bool = false) {
-        self.upstreamRef = upstreamRef
-        self.ahead = ahead
-        self.behind = behind
-        self.fetchedAtMs = fetchedAtMs
-        self.gone = gone
-    }
-
-    /// As the desktops decode it (C16 Rev 2.3.1, docs/reference/fixtures/project-grouping): an
-    /// empty ref or a missing, negative or out-of-range count is no upstream at all (the
-    /// identity keeps the rest); a bad `fetchedAtMs` reads as never fetched; anything but `true`
-    /// in `gone` as not gone.
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let ref = try c.decode(String.self, forKey: .upstreamRef)
-        let ahead = try c.decode(Int.self, forKey: .ahead), behind = try c.decode(Int.self, forKey: .behind)
-        let counts = 0...Int(UInt32.max)
-        guard !ref.isEmpty, counts.contains(ahead), counts.contains(behind) else {
-            throw DecodingError.dataCorruptedError(forKey: .upstreamRef, in: c, debugDescription: "invalid upstream")
-        }
-        let fetched = (try? c.decodeIfPresent(Double.self, forKey: .fetchedAtMs)) ?? nil
-        let gone = ((try? c.decodeIfPresent(Bool.self, forKey: .gone)) ?? nil) ?? false
-        self.init(upstreamRef: ref, ahead: ahead, behind: behind, fetchedAtMs: fetched.flatMap { $0 >= 0 ? $0 : nil }, gone: gone)
-    }
-}
 
 /// Where a checkout lives. On a phone every location is a named computer (D-H12).
 nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
@@ -1020,11 +833,11 @@ nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
         return nil
     }
 
-    /// A machine's checkouts as the phone sees it now: reachable only while the bridge is
+    /// A machine's checkouts as the phone sees it now: reachable only while this device is
     /// connected and the machine answered with usable metadata.
     static func machine(_ machine: AgentMachine, connected: Bool) -> Self {
         let health: Health
-        if !connected { health = .offline("Bridge disconnected") }
+        if !connected { health = .offline("Not connected") }
         else if !machine.online { health = .offline(machine.error ?? "\(machine.name) is offline") }
         else if machine.metadataStatus == "error" { health = .offline(machine.metadataError ?? "Inventory unavailable") }
         else { health = .online }
@@ -1106,7 +919,7 @@ nonisolated enum PhoneProjectGrouping {
 
     /// The key a checkout groups by: its project ID, else its (machine, root) key, which is
     /// how a daemon below protocol 23 is grouped (one project per root, as before).
-    static func groupKey(identity: PhoneProjectIdentity?, machine: String, root: String) -> String {
+    static func groupKey(identity: ProjectIdentity?, machine: String, root: String) -> String {
         if let id = identity?.projectId, !id.isEmpty { return id }
         return WorkspaceLocation.key([machine, root])
     }

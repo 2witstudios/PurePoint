@@ -4,13 +4,11 @@ import SwiftUI
 #endif
 @testable import PurePoint
 
-/// The iPhone's chat agent client (CHAT-5.2) against fixture bridge replies.
+/// The iPhone's chat agent client (CHAT-5.2) against a machine's daemon answering from a script.
 @MainActor
 final class PhoneConversationTests: XCTestCase {
-    /// Replies the bridge relays, in the daemon's own shape (README, Chat agents).
-    static let snapshotFixture = #"""
-    {"type":"conversation","snapshot":{
-      "agent_id":"ag-chat","revision":3,
+    static let snapshot = #"""
+    {"agent_id":"ag-chat","revision":3,
       "thread":{"driver":"claude","model":"opus"},
       "capabilities":{"streaming":true,"interrupt":true,"approvals":true,"set_model":true,"attachments":true,"steer":true,"compact":true},
       "turn":{"id":"t1","status":"completed","started_at_ms":1000,"ended_at_ms":2000},
@@ -20,87 +18,77 @@ final class PhoneConversationTests: XCTestCase {
       ],
       "requests":[],
       "queued":[],
-      "omitted_items":4
-    }}
+      "omitted_items":4}
     """#
-    static let updatesFixture = #"""
-    {"type":"conversation_updates","agent_id":"ag-chat","revision":7,"events":[
-      {"type":"turn_started","turn_id":"t2"},
-      {"type":"item","item":{"id":"i3","turn_id":"t2","status":"running","type":"assistant_message","text":"Look"}},
-      {"type":"text_delta","item_id":"i3","text":"ing now"},
-      {"type":"request","request":{"id":"r1","turn_id":"t2","kind":"command","title":"Run cargo test?","options":[{"id":"allow","label":"Allow","kind":"allow_once"},{"id":"deny","label":"Deny","kind":"reject_once"}],"status":"pending"}}
-    ]}
-    """#
+    static let events = [
+        #"{"type":"turn_started","turn_id":"t2"}"#,
+        #"{"type":"item","item":{"id":"i3","turn_id":"t2","status":"running","type":"assistant_message","text":"Look"}}"#,
+        #"{"type":"text_delta","item_id":"i3","text":"ing now"}"#,
+        #"{"type":"request","request":{"id":"r1","turn_id":"t2","kind":"command","title":"Run cargo test?","options":[{"id":"allow","label":"Allow","kind":"allow_once"},{"id":"deny","label":"Deny","kind":"reject_once"}],"status":"pending"}}"#,
+    ]
+    static let subscribe = "conversation_subscribe"
 
-    static func json(_ text: String) throws -> JSONValue {
-        try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+    static func subscribed(_ snapshot: String = snapshot) -> String { #"{"type":"conversation_subscribed","snapshot":\#(snapshot)}"# }
+    static func health(signedIn: Bool) -> String {
+        #"{"type":"agent_health_report","agents":[{"agent":"claude","installed":true,"signed_in":\#(signedIn),"chat":"supported"}]}"#
     }
 
-    /// A bridge that records each request and answers from a queue of replies or errors.
-    @MainActor
-    final class Bridge {
-        private let lock = NSLock()
-        private var recordedCalls: [(op: String, fields: [String: Any])] = []
-        private var replies: [String: [Result<JSONValue, Error>]] = [:]
-        var calls: [(op: String, fields: [String: Any])] { lock.withLock { recordedCalls } }
-
-        func resetCalls() { lock.withLock { recordedCalls.removeAll() } }
-        func answer(_ op: String, _ reply: JSONValue) {
-            lock.withLock { replies[op, default: []].append(.success(reply)) }
-        }
-        func fail(_ op: String, _ message: String) {
-            lock.withLock { replies[op, default: []].append(.failure(AgentControlFailure(message: message))) }
-        }
-        func request(_ op: String, _ fields: [String: Any]) async throws -> JSONValue {
-            let next: Result<JSONValue, Error>? = lock.withLock {
-                recordedCalls.append((op, fields))
-                guard var queue = replies[op], !queue.isEmpty else { return nil }
-                let next = queue.removeFirst()
-                replies[op] = queue
-                return next
+    /// A machine whose chat answers with `snapshot` and takes whatever it is sent.
+    func machine(_ snapshot: String = snapshot) -> ScriptedMachine {
+        let machine = ScriptedMachine()
+        machine.always(Self.subscribe, Self.subscribed(snapshot))
+        machine.always("agent_health", Self.health(signedIn: true))
+        for kind in ["conversation_submit", "conversation_submit_steered", "conversation_steer_tracked"] {
+            machine.always(kind) { request in
+                [["type": "conversation_receipt", "agent_id": "ag-chat", "delivery": [
+                    "request_id": request["request_id"] ?? "req", "message_id": request["queued_id"] ?? "message",
+                    "turn_id": "reserved", "state": "queued", "steer_outcome": "queued_for_next_turn",
+                ]]]
             }
-            guard let next else {
-                // Nothing changed: an empty poll at the revision asked about.
-                if op == "conversation_poll" {
-                    return .object([
-                        "type": .string("conversation_updates"), "agent_id": .string(fields["agent_id"] as? String ?? ""),
-                        "revision": .number(Double(fields["after_revision"] as? Int ?? 0)), "events": .array([]),
-                    ])
-                }
-                if op == "conversation_send" {
-                    return .object(["type": .string("conversation_sent"),
-                                    "agent_id": .string(fields["agent_id"] as? String ?? "")])
-                }
-                if op == "conversation_steer_tracked" || op == "conversation_submit_steered" {
-                    return .object([
-                        "type": .string("conversation_receipt"), "agent_id": .string(fields["agent_id"] as? String ?? ""),
-                        "delivery": .object([
-                            "request_id": .string(fields["request_id"] as? String ?? "req"),
-                            "message_id": .string(fields["queued_id"] as? String ?? "message"),
-                            "turn_id": .string("reserved"), "state": .string("queued"),
-                            "steer_outcome": .string("queued_for_next_turn"),
-                        ]),
-                    ])
-                }
-                return .object(["type": .string("ok")])
-            }
-            return try next.get()
         }
-        func ops() -> [String] { calls.map(\.op) }
+        for kind in ["interrupt", "respond", "set_model", "set_mode", "unqueue", "compact", "retry"] {
+            machine.always("conversation_" + kind, #"{"type":"ok"}"#)
+        }
+        return machine
     }
 
     let scope = AgentScope(host: "host", machine: "studio", agent: "ag-chat")
 
-    func conversation(_ bridge: Bridge, access: PhoneConversationAccess = .act, draft: String = "") -> PhoneConversation {
-        PhoneConversation(
-            scope: scope, access: access, draft: draft, request: { try await bridge.request($0, $1) },
-            sleep: { _ in try await Task.sleep(nanoseconds: 60_000_000_000) })
+    func conversation(_ machine: ScriptedMachine, access: PhoneConversationAccess = .act, draft: String = "") -> PhoneConversation {
+        let agent = ControlledAgent(
+            id: "ag-chat", name: "Chat", agentType: "claude", state: "running", projectRoot: "/w", worktreeId: nil, screenAware: false,
+            phase: nil, idleSeconds: nil, startedAt: nil, mode: "chat", cwd: "/w/src")
+        return PhoneConversation(scope: scope, agent: agent, access: access, draft: draft, client: machine.daemon.client("studio"))
     }
 
-    /// Lets the tasks the client started run to their next suspension.
-    func settle() async {
-        for _ in 0..<20 { await Task.yield() }
+    /// A conversation on screen with its first snapshot, and nothing asked since.
+    func open(_ machine: ScriptedMachine, access: PhoneConversationAccess = .act, draft: String = "") async throws -> PhoneConversation {
+        let conversation = conversation(machine, access: access, draft: draft)
+        conversation.start()
+        addTeardownBlock { @MainActor in conversation.stop() }
+        try await until("the first snapshot") { conversation.snapshot != nil && conversation.signedIn != nil }
+        machine.forget()
+        return conversation
     }
+
+    func push(_ machine: ScriptedMachine, _ events: [String], revision: Int) {
+        for (index, event) in events.enumerated() {
+            machine.push(Self.subscribe, #"""
+                {"type":"conversation_update","agent_id":"ag-chat","revision":\#(revision - events.count + index + 1),"event":\#(event)}
+                """#)
+        }
+    }
+
+    func until(_ what: String, _ condition: @escaping () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Waited for \(what)") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Long enough for anything already under way to have been sent.
+    func settle() async throws { try await Task.sleep(for: .milliseconds(80)) }
 
     #if os(iOS)
     func testGivenASwiftFenceShouldHighlightTheWholeNestedCommentWithTreeSitter() throws {
@@ -121,178 +109,215 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertEqual(PhoneConversationAccess(.off), .off)
     }
 
-    func testGivenAWorkingOrWaitingAgentShouldPollEverySecondAndOtherwiseEveryThreeSeconds() throws {
-        guard case .snapshot(var snapshot) = try PhoneConversationRules.reply(Self.json(Self.snapshotFixture)) else {
-            return XCTFail("expected a snapshot")
-        }
-        XCTAssertEqual(PhoneConversationRules.pollNanoseconds(snapshot), 3_000_000_000)
-        XCTAssertEqual(PhoneConversationRules.pollNanoseconds(nil), 1_000_000_000)
-        snapshot.apply(.turnStarted(turnId: "t2"))
-        XCTAssertEqual(PhoneConversationRules.pollNanoseconds(snapshot), 1_000_000_000)
-        guard case .updates(_, _, let events) = try PhoneConversationRules.reply(Self.json(Self.updatesFixture)),
-            case .request(let request)? = events.last
-        else { return XCTFail("expected a request event") }
-        snapshot.apply(.turnEnded(turnId: "t2", status: "completed", error: nil, failure: nil, retryAtMs: nil))
-        snapshot.requests = [request]
-        XCTAssertEqual(PhoneConversationRules.pollNanoseconds(snapshot), 1_000_000_000)
-    }
-
-    func testGivenUpdatesShouldFoldThemWithTheSharedReducerAndTakeTheReplyRevision() throws {
-        let held = PhoneConversationRules.fold(nil, try PhoneConversationRules.reply(Self.json(Self.snapshotFixture)), agentId: "ag-chat")
-        let next = PhoneConversationRules.fold(
-            held, try PhoneConversationRules.reply(Self.json(Self.updatesFixture)), agentId: "ag-chat")
-        XCTAssertEqual(next?.revision, 7)
-        XCTAssertEqual(next?.items.map(\.id), ["i1", "i2", "i3"])
-        XCTAssertEqual(next?.items.last?.body, .assistantMessage(text: "Looking now"))
-        XCTAssertEqual(next?.requests.map(\.id), ["r1"])
-        XCTAssertEqual(next?.isRunning, true)
-        XCTAssertEqual(next?.omittedItems, 4)
-    }
-
-    func testGivenChangesForAnotherAgentOrWithoutAHeldSnapshotShouldNotInventState() throws {
-        let updates = try PhoneConversationRules.reply(Self.json(Self.updatesFixture))
-        XCTAssertNil(PhoneConversationRules.fold(nil, updates, agentId: "ag-chat"))
-        let held = PhoneConversationRules.fold(nil, try PhoneConversationRules.reply(Self.json(Self.snapshotFixture)), agentId: "ag-chat")
-        XCTAssertEqual(PhoneConversationRules.fold(held, updates, agentId: "ag-other"), held)
-        XCTAssertThrowsError(try PhoneConversationRules.reply(Self.json(#"{"type":"ok"}"#)))
-    }
-
-    func testGivenASendShouldCarryAttachmentsAsPathAndMimeAndMentionsOnlyWhenPresent() throws {
-        let plain = try PhoneConversationRules.sendFields(text: "hi", attachments: [], mentions: [])
-        XCTAssertEqual(plain.keys.sorted(), ["text"])
-        let full = try PhoneConversationRules.sendFields(
-            text: "Look at @src/main.rs",
-            attachments: [ConversationAttachment(path: "/u/.pu/attachments/a/shot.png", mime: "image/png", name: "shot.png")],
-            mentions: [ConversationMention(path: "src/main.rs")])
-        let attachments = try XCTUnwrap(full["attachments"] as? [[String: String]])
-        XCTAssertEqual(attachments, [["path": "/u/.pu/attachments/a/shot.png", "mime": "image/png"]])
-        XCTAssertEqual(full["mentions"] as? [[String: String]], [["path": "src/main.rs"]])
+    func testGivenAFileNameShouldTellTheDaemonItsMediaType() {
         XCTAssertEqual(PhoneConversationRules.mime(forName: "Shot.PNG"), "image/png")
         XCTAssertEqual(PhoneConversationRules.mime(forName: "photo.jpeg"), "image/jpeg")
         XCTAssertEqual(PhoneConversationRules.mime(forName: "notes"), "application/octet-stream")
     }
 
-    // MARK: - Client
-
-    func testGivenTheScreenOpensShouldGetThenPollWithTheHeldRevisionOnTheAgentsMachine() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        bridge.answer("conversation_poll", try Self.json(Self.updatesFixture))
-        let conversation = conversation(bridge)
-        await conversation.pollOnce()
-        XCTAssertEqual(conversation.snapshot?.revision, 3)
-        await conversation.pollOnce()
-        XCTAssertEqual(bridge.ops(), ["conversation_get", "conversation_poll"])
-        XCTAssertEqual(bridge.calls[0].fields["machine"] as? String, "studio")
-        XCTAssertEqual(bridge.calls[0].fields["agent_id"] as? String, "ag-chat")
-        XCTAssertNil(bridge.calls[0].fields["after_revision"])
-        XCTAssertEqual(bridge.calls[1].fields["after_revision"] as? Int, 3)
-        XCTAssertEqual(conversation.snapshot?.revision, 7)
-        XCTAssertEqual(conversation.requests.map(\.id), ["r1"])
+    func testGivenAFolderListingShouldIndexItsFilesByPathAndSkipNoise() {
+        func entry(_ path: String, folder: Bool = false) -> FsEntryPayload {
+            FsEntryPayload(
+                name: String(path.split(whereSeparator: { "/\\".contains($0) }).last ?? ""), path: path, isDir: folder, isSymlink: false,
+                size: 1, modifiedMs: 0, ignored: false)
+        }
+        let unix = [entry("/w/src", folder: true), entry("/w/src/main.rs"), entry("/w/node_modules/x.js"), entry("/w/.git/HEAD"), entry("/other/a")]
+        XCTAssertEqual(PhoneConversationRules.files(unix, under: "/w").map(\.relativePath), ["src/main.rs"])
+        XCTAssertEqual(PhoneConversationRules.files([entry("C:\\w\\src\\main.rs")], under: "C:\\w").map(\.relativePath), ["src/main.rs"])
+        XCTAssertEqual(PhoneConversationRules.files([entry("/w/a\\b")], under: "/w").map(\.relativePath), ["a\\b"], "a POSIX name may hold a backslash")
     }
 
-    func testGivenStartShouldPollOnceAndStopInTheBackgroundAndResumeInTheForeground() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        let conversation = conversation(bridge)
+    // MARK: - Following
+
+    func testGivenTheScreenOpensShouldFollowTheNewestItemsAndFoldEachChange() async throws {
+        let machine = machine()
+        let conversation = conversation(machine)
         conversation.start()
-        await settle()
-        XCTAssertEqual(bridge.ops(), ["conversation_get"])
-        conversation.setForeground(false)
-        await settle()
-        XCTAssertEqual(bridge.ops(), ["conversation_get"])
-        conversation.setForeground(true)
-        await settle()
-        XCTAssertEqual(bridge.ops(), ["conversation_get", "conversation_poll"])
-        conversation.stop()
-        conversation.refresh()
-        await settle()
-        XCTAssertEqual(bridge.ops().count, 2)
+        defer { conversation.stop() }
+        try await until("the snapshot") { conversation.snapshot?.revision == 3 }
+        let subscribe = try XCTUnwrap(machine.requests(Self.subscribe).first)
+        XCTAssertEqual(subscribe["agent_id"] as? String, "ag-chat")
+        XCTAssertEqual(subscribe["limit"] as? Int, 200)
+        push(machine, Self.events, revision: 7)
+        try await until("the changes") { conversation.snapshot?.revision == 7 }
+        XCTAssertEqual(conversation.items.map(\.id), ["i1", "i2", "i3"])
+        XCTAssertEqual(conversation.items.last?.body, .assistantMessage(text: "Looking now"))
+        XCTAssertEqual(conversation.requests.map(\.id), ["r1"])
+        XCTAssertTrue(conversation.isRunning)
+        XCTAssertEqual(conversation.snapshot?.omittedItems, 4)
+        XCTAssertEqual(machine.requests(Self.subscribe).count, 1)
     }
 
-    func testGivenAProjectedQueueShouldKeepTheCountAndUseItsOriginalActionIDs() async throws {
-        let bridge = Bridge()
-        let projected = Self.snapshotFixture.replacingOccurrences(
-            of: #""queued":[]"#,
-            with: #""queued_total":64,"queued":[{"id":"original-id","text":"preview…","state":"held"}]"#)
-        let reply = try Self.json(projected)
-        let conversation = conversation(bridge, access: .read)
-        bridge.answer("conversation_get", reply)
-        await conversation.pollOnce()
-        XCTAssertEqual(conversation.snapshot?.queueCount, 64)
-        XCTAssertEqual(conversation.snapshot?.queued.map(\.id), ["original-id"])
-        conversation.sendNow(queuedId: "original-id")
-        conversation.unqueue(queuedId: "original-id")
-        await settle()
-        XCTAssertEqual(bridge.ops(), ["conversation_get"])
+    func testGivenTheBackgroundShouldStopFollowingAndTheForegroundShouldReadAfresh() async throws {
+        let machine = machine()
+        let conversation = try await open(machine)
+        XCTAssertEqual(machine.streams(Self.subscribe).count, 1)
+        conversation.setForeground(false)
+        try await until("the stream to close") { machine.streams(Self.subscribe).isEmpty }
+        XCTAssertNotNil(conversation.snapshot, "what was read stays on screen")
+        conversation.setForeground(true)
+        try await until("a fresh stream") { machine.streams(Self.subscribe).count == 1 }
+        conversation.stop()
+        try await until("the stream to close") { machine.streams(Self.subscribe).isEmpty }
+        conversation.refresh()
+        try await settle()
+        XCTAssertEqual(machine.requests(Self.subscribe).count, 1, "a closed conversation reads nothing")
+    }
 
-        conversation.setAccess(.act)
-        let queuedId = try XCTUnwrap(conversation.snapshot?.queued.first?.id)
-        bridge.answer("conversation_unqueue", try Self.json(#"{"type":"ok"}"#))
-        conversation.sendNow(queuedId: queuedId)
-        conversation.unqueue(queuedId: queuedId)
-        let expectedActions = ["conversation_steer_tracked", "conversation_unqueue"]
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !Set(expectedActions).isSubset(of: bridge.ops()), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+    func testGivenADroppedStreamShouldFollowAgainFromAFreshSnapshot() async throws {
+        let machine = machine()
+        let conversation = try await open(machine)
+        machine.always(Self.subscribe, Self.subscribed(Self.snapshot.replacingOccurrences(of: #""revision":3"#, with: #""revision":9"#)))
+        machine.streams(Self.subscribe).forEach { $0.close() }
+        try await until("the next snapshot") { conversation.snapshot?.revision == 9 }
+        XCTAssertNil(conversation.error)
+    }
+
+    func testGivenARefusalShouldSayWhyAndNotAskAgain() async throws {
+        let machine = machine()
+        machine.fail(Self.subscribe, "That agent is not a chat agent")
+        let conversation = conversation(machine)
+        conversation.start()
+        defer { conversation.stop() }
+        try await until("the reason") { conversation.error != nil }
+        XCTAssertEqual(conversation.error, "That agent is not a chat agent")
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(machine.requests(Self.subscribe).count, 1)
+    }
+
+    func testGivenChangesInOneBatchShouldKeepTheirDistinctDaemonTimes() async throws {
+        let machine = machine()
+        let conversation = try await open(machine)
+        push(machine, [
+            #"{"type":"turn_started","turn_id":"t2","started_at_ms":3000}"#,
+            #"{"type":"item","item":{"id":"i3","turn_id":"t2","status":"running","type":"reasoning","text":"Think","started_at_ms":3100}}"#,
+            #"{"type":"turn_ended","turn_id":"t2","status":"completed","ended_at_ms":5500}"#,
+        ], revision: 6)
+        try await until("the turn") { conversation.snapshot?.revision == 6 }
+        XCTAssertEqual(conversation.snapshot?.turn?.startedAtMs, 3000)
+        XCTAssertEqual(conversation.snapshot?.turn?.endedAtMs, 5500)
+        XCTAssertEqual(conversation.items.last?.endedAtMs, 5500)
+    }
+
+    func testGivenAnotherAgentsSnapshotOrChangesBeforeOneShouldNotInventState() throws {
+        let conversation = conversation(machine())
+        let event = try JSONDecoder().decode(ConversationEvent.self, from: Data(Self.events[0].utf8))
+        conversation.receive([event], revision: 7)
+        XCTAssertNil(conversation.snapshot)
+        let other = Self.snapshot.replacingOccurrences(of: "ag-chat", with: "ag-other")
+        conversation.receive(try JSONDecoder().decode(ConversationSnapshot.self, from: Data(other.utf8)))
+        XCTAssertNil(conversation.snapshot)
+    }
+
+    func testGivenRevokedAccessShouldStopFollowingAndDropTheTranscript() async throws {
+        let machine = machine()
+        let conversation = try await open(machine)
+        conversation.setAccess(.off)
+        XCTAssertNil(conversation.snapshot)
+        try await until("the stream to close") { machine.streams(Self.subscribe).isEmpty }
+        conversation.refresh()
+        try await settle()
+        XCTAssertEqual(machine.kinds, [])
+        let files = await conversation.listFiles()
+        XCTAssertTrue(files.isEmpty)
+    }
+
+    func testGivenOlderHistoryShouldPrependItAndKeepTheLiveRevisionAndTurn() async throws {
+        let machine = machine()
+        let phone = try await open(machine, access: .read)
+        machine.next("conversation_get", #"""
+            {"type":"conversation","snapshot":{"agent_id":"ag-chat","revision":2,"thread":{"driver":"claude"},"capabilities":{},"items":[
+              {"id":"older","status":"completed","type":"user_message","text":"Earlier"}],"requests":[],"omitted_items":0}}
+            """#)
+        let grew = await phone.loadOlder(before: "i1")
+        XCTAssertTrue(grew)
+        XCTAssertEqual(machine.requests.last?["before_item_id"] as? String, "i1")
+        XCTAssertEqual(phone.items.map(\.id), ["older", "i1", "i2"])
+        XCTAssertEqual(phone.snapshot?.revision, 3)
+        XCTAssertEqual(phone.snapshot?.turn?.id, "t1")
+        let again = await phone.loadOlder(before: "i1")
+        XCTAssertFalse(again)
+        XCTAssertEqual(machine.kinds, ["conversation_get"])
+    }
+
+    // MARK: - Sending
+
+    func testGivenASendShouldCarryAttachmentsAndMentionsAndOneRequestIdUntilItIsReceived() async throws {
+        let machine = machine()
+        let phone = try await open(machine, draft: "Look at @README.md")
+        let attachment = ConversationAttachment(path: "/uploads/shot.png", mime: "image/png", name: "shot.png")
+        let mention = ConversationMention(path: "README.md")
+        machine.fail("conversation_submit", "Agent is not running")
+        let sent = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
+        XCTAssertFalse(sent)
+        XCTAssertEqual(phone.draft, "Look at @README.md")
+        XCTAssertEqual(phone.error, "Agent is not running")
+        push(machine, [Self.events[0]], revision: 4)
+        try await until("the change") { phone.snapshot?.revision == 4 }
+        XCTAssertEqual(phone.error, "Agent is not running", "a change on the agent does not hide the failure")
+
+        let retried = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
+        XCTAssertTrue(retried)
+        XCTAssertNil(phone.error)
+        let sends = machine.requests("conversation_submit")
+        XCTAssertEqual(sends.count, 2)
+        XCTAssertNotNil(sends[0]["request_id"])
+        XCTAssertEqual(sends[0]["request_id"] as? String, sends[1]["request_id"] as? String, "asked after, never sent twice")
+        for send in sends {
+            XCTAssertEqual(send["expected_session_id"] as? String, "")
+            XCTAssertEqual((send["attachments"] as? [[String: String]])?.first?["path"], attachment.path)
+            XCTAssertEqual((send["attachments"] as? [[String: String]])?.first?["mime"], attachment.mime)
+            XCTAssertEqual(send["mentions"] as? [[String: String]], [["path": mention.path]])
         }
-        let calls = bridge.calls
-        for op in expectedActions {
-            XCTAssertEqual(calls.first { $0.op == op }?.fields["queued_id"] as? String, "original-id")
-        }
+        _ = await phone.send(text: "Next", attachments: [], mentions: [])
+        XCTAssertNotEqual(machine.requests("conversation_submit").last?["request_id"] as? String, sends[0]["request_id"] as? String)
     }
 
     func testSteeringRespectsTheGrantAndReconcilesTheOriginalDraftAfterBootstrap() async throws {
-        let bridge = Bridge()
-        let chat = conversation(bridge, access: .read)
+        let machine = machine()
+        let chat = try await open(machine, access: .read)
         let readOnly = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
         XCTAssertFalse(readOnly)
-        XCTAssertTrue(bridge.calls.isEmpty)
+        XCTAssertEqual(machine.kinds, [])
 
         chat.setAccess(.act)
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        await chat.pollOnce()
         XCTAssertNil(chat.snapshot?.thread.nativeSessionId)
-        bridge.fail("conversation_submit_steered", "Connection lost")
+        machine.fail("conversation_submit_steered", "Connection lost")
         let lost = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
         XCTAssertFalse(lost)
-        let bootstrapped = Self.snapshotFixture
+        machine.push(Self.subscribe, Self.subscribed(Self.snapshot
             .replacingOccurrences(of: #""driver":"claude""#, with: #""driver":"claude","native_session_id":"native-A""#)
-            .replacingOccurrences(of: #""revision":3"#, with: #""revision":4"#)
-        bridge.answer("conversation_poll", try Self.json(bootstrapped))
-        await chat.pollOnce()
-        XCTAssertEqual(chat.snapshot?.thread.nativeSessionId, "native-A")
+            .replacingOccurrences(of: #""revision":3"#, with: #""revision":4"#)))
+        try await until("the session") { chat.snapshot?.thread.nativeSessionId == "native-A" }
         let retried = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "newer")
         XCTAssertTrue(retried)
-        let attempts = bridge.calls.filter { $0.op == "conversation_submit_steered" }
+        let attempts = machine.requests("conversation_submit_steered")
         XCTAssertEqual(attempts.count, 2)
-        XCTAssertNotNil(attempts.first?.fields["request_id"] as? String)
-        XCTAssertEqual(attempts.first?.fields["request_id"] as? String, attempts.last?.fields["request_id"] as? String)
-        XCTAssertEqual(attempts.map { $0.fields["expected_session_id"] as? String }, ["", ""])
-        XCTAssertEqual(attempts.last?.fields["expected_turn_id"] as? String, "active")
+        XCTAssertNotNil(attempts.first?["request_id"])
+        XCTAssertEqual(attempts.first?["request_id"] as? String, attempts.last?["request_id"] as? String)
+        XCTAssertEqual(attempts.map { $0["expected_session_id"] as? String }, ["", ""])
+        XCTAssertEqual(attempts.last?["expected_turn_id"] as? String, "active")
         XCTAssertEqual(chat.steeringFeedback, "Queued for next turn")
     }
 
     func testGivenPendingSteeringShouldClearComposerFeedbackOnJoinedDelivery() async throws {
-        let bridge = Bridge()
-        let chat = conversation(bridge)
-        let pending = #"{"request_id":"req","message_id":"q1","turn_id":"reserved","state":"starting","steer_outcome":"pending"}"#
-        let joined = #"{"request_id":"req","message_id":"q1","turn_id":"reserved","accepted_turn_id":"t1","state":"accepted","steer_outcome":"joined_running_turn"}"#
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        await chat.pollOnce()
-        bridge.answer("conversation_steer_tracked", try Self.json(
-            #"{"type":"conversation_receipt","agent_id":"ag-chat","delivery":\#(pending)}"#))
+        let machine = machine()
+        let chat = try await open(machine)
+        machine.next("conversation_steer_tracked", #"""
+            {"type":"conversation_receipt","agent_id":"ag-chat","delivery":
+              {"request_id":"req","message_id":"q1","turn_id":"reserved","state":"starting","steer_outcome":"pending"}}
+            """#)
         chat.sendNow(queuedId: "q1")
-        await settle()
+        try await until("the receipt") { chat.steeringFeedback != nil }
         XCTAssertEqual(chat.steeringFeedback, "Awaiting steering acknowledgement")
+        XCTAssertEqual(machine.requests.last?["queued_id"] as? String, "q1")
+        XCTAssertEqual(machine.requests.last?["expected_turn_id"] as? String, "t1")
 
-        bridge.answer("conversation_poll", try Self.json(#"""
-        {"type":"conversation_updates","agent_id":"ag-chat","revision":4,"events":[
-          {"type":"item","item":{"id":"q1","turn_id":"t1","status":"completed","type":"user_message","text":"Follow up"}},
-          {"type":"delivery","delivery":\#(joined)}
-        ]}
-        """#))
-        await chat.pollOnce()
+        push(machine, [
+            #"{"type":"item","item":{"id":"q1","turn_id":"t1","status":"completed","type":"user_message","text":"Follow up"}}"#,
+            #"{"type":"delivery","delivery":{"request_id":"req","message_id":"q1","turn_id":"reserved","accepted_turn_id":"t1","state":"accepted","steer_outcome":"joined_running_turn"}}"#,
+        ], revision: 5)
+        try await until("the delivery") { chat.snapshot?.revision == 5 }
         XCTAssertNil(chat.steeringFeedback)
         XCTAssertEqual(chat.snapshot?.items.last?.id, "q1")
         let delivery = try XCTUnwrap(chat.snapshot?.deliveries["req"])
@@ -300,205 +325,84 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertEqual(delivery.effectiveTurnId, "t1")
     }
 
-    func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        bridge.answer("conversation_send", try Self.json(#"{"type":"conversation_sent","agent_id":"ag-chat","turn_id":"t1"}"#))
-        let conversation = conversation(bridge)
-        await conversation.pollOnce()
-        conversation.start()
-        await settle()
-        let request = try XCTUnwrap(
-            try PhoneConversationRules.reply(Self.json(Self.updatesFixture)).requestForTest)
-        let actions: [(String, () async -> Void)] = [
-            ("conversation_interrupt", { conversation.interrupt() }),
-            ("conversation_respond", { conversation.respond(to: request, decision: ConversationDecision(optionId: "allow")) }),
-            ("conversation_set_model", { conversation.setModel("sonnet") }),
-            ("conversation_set_mode", { _ = await conversation.setMode("plan") }),
-            ("conversation_steer_tracked", { conversation.sendNow(queuedId: "q1") }),
-            ("conversation_unqueue", { conversation.unqueue(queuedId: "q1") }),
-            ("conversation_compact", { conversation.compact() }),
-            ("conversation_retry", { conversation.retry() }),
-            ("conversation_send", {
+    func testGivenAProjectedQueueShouldKeepTheCountAndUseItsOriginalActionIDs() async throws {
+        let machine = machine(Self.snapshot.replacingOccurrences(
+            of: #""queued":[]"#, with: #""queued_total":64,"queued":[{"id":"original-id","text":"preview…","state":"held"}]"#))
+        let conversation = try await open(machine, access: .read)
+        XCTAssertEqual(conversation.snapshot?.queueCount, 64)
+        XCTAssertEqual(conversation.snapshot?.queued.map(\.id), ["original-id"])
+        conversation.sendNow(queuedId: "original-id")
+        conversation.unqueue(queuedId: "original-id")
+        try await settle()
+        XCTAssertEqual(machine.kinds, [], "View only changes nothing")
+
+        conversation.setAccess(.act)
+        conversation.sendNow(queuedId: "original-id")
+        conversation.unqueue(queuedId: "original-id")
+        try await until("both actions") { machine.requests.count == 2 }
+        XCTAssertEqual(Set(machine.kinds), ["conversation_steer_tracked", "conversation_unqueue"])
+        XCTAssertEqual(machine.requests.map { $0["queued_id"] as? String }, ["original-id", "original-id"])
+    }
+
+    func testGivenEachControlShouldAskTheDaemonForItByName() async throws {
+        let machine = machine()
+        let conversation = try await open(machine)
+        push(machine, Self.events, revision: 7)
+        try await until("the request") { !conversation.requests.isEmpty }
+        let request = try XCTUnwrap(conversation.requests.first)
+        let actions: [(String, [String: String], () async -> Void)] = [
+            ("conversation_interrupt", [:], { conversation.interrupt() }),
+            ("conversation_respond", ["request_id": "r1"], { conversation.respond(to: request, decision: ConversationDecision(optionId: "deny")) }),
+            ("conversation_set_model", ["model": "sonnet"], { conversation.setModel("sonnet") }),
+            ("conversation_set_mode", ["mode": "plan"], { _ = await conversation.setMode("plan") }),
+            ("conversation_steer_tracked", ["queued_id": "q1"], { conversation.sendNow(queuedId: "q1") }),
+            ("conversation_unqueue", ["queued_id": "q1"], { conversation.unqueue(queuedId: "q1") }),
+            ("conversation_compact", [:], { conversation.compact() }),
+            ("conversation_retry", [:], { conversation.retry() }),
+            ("conversation_submit", ["text": "Ship it"], {
                 let accepted = await conversation.send(text: " Ship it ", attachments: [], mentions: [])
                 XCTAssertTrue(accepted)
             }),
         ]
-        for (op, act) in actions {
-            bridge.resetCalls()
+        for (kind, fields, act) in actions {
+            machine.forget()
             await act()
-            await settle()
-            XCTAssertEqual(bridge.ops().first, op)
-            XCTAssertEqual(bridge.ops().dropFirst().first, "conversation_poll", "\(op) polls at once")
-            XCTAssertEqual(bridge.calls[0].fields["machine"] as? String, "studio")
-            XCTAssertEqual(bridge.calls[0].fields["agent_id"] as? String, "ag-chat")
+            try await until(kind) { !machine.requests.isEmpty }
+            XCTAssertEqual(machine.kinds, [kind])
+            XCTAssertEqual(machine.requests[0]["agent_id"] as? String, "ag-chat")
+            for (name, value) in fields { XCTAssertEqual(machine.requests[0][name] as? String, value, "\(kind) \(name)") }
+            if kind == "conversation_respond" {
+                XCTAssertEqual((machine.requests[0]["decision"] as? [String: Any])?["option_id"] as? String, "deny")
+            }
         }
-        bridge.resetCalls()
-        conversation.setModel("opus")
-        await settle()
-        XCTAssertEqual(bridge.calls[0].fields["model"] as? String, "opus")
-        conversation.sendNow(queuedId: "q9")
-        await settle()
-        XCTAssertEqual(bridge.calls.first { $0.op == "conversation_steer_tracked" }?.fields["queued_id"] as? String, "q9")
-        conversation.respond(to: request, decision: ConversationDecision(optionId: "deny"))
-        await settle()
-        let decision = bridge.calls.first { $0.op == "conversation_respond" }?.fields["decision"] as? [String: Any]
-        XCTAssertEqual(decision?["option_id"] as? String, "deny")
-        XCTAssertEqual(bridge.calls.first { $0.op == "conversation_respond" }?.fields["request_id"] as? String, "r1")
-        conversation.stop()
     }
 
-    func testGivenAFailedSendShouldKeepTheTextAndErrorAcrossPolls() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        let conversation = conversation(bridge, draft: "Ship it")
-        await conversation.pollOnce()
-        bridge.fail("conversation_send", "Agent is not running")
-        let accepted = await conversation.send(text: conversation.draft, attachments: [], mentions: [])
-        XCTAssertFalse(accepted)
-        XCTAssertEqual(conversation.draft, "Ship it")
-        XCTAssertEqual(conversation.error, "Agent is not running")
-        await conversation.pollOnce()
-        XCTAssertEqual(conversation.error, "Agent is not running")
-        conversation.compact()
-        await settle()
-        XCTAssertNil(conversation.error)
-    }
-
-    func testGivenTurnEventsInOnePollShouldKeepTheirDistinctDaemonTimes() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        bridge.answer("conversation_poll", try Self.json(#"""
-        {"type":"conversation_updates","agent_id":"ag-chat","revision":6,"events":[
-          {"type":"turn_started","turn_id":"t2","started_at_ms":3000},
-          {"type":"item","item":{"id":"i3","turn_id":"t2","status":"running","type":"reasoning","text":"Think","started_at_ms":3100}},
-          {"type":"turn_ended","turn_id":"t2","status":"completed","ended_at_ms":5500}
-        ]}
-        """#))
-        let conversation = conversation(bridge)
-        await conversation.pollOnce()
-        await conversation.pollOnce()
-        XCTAssertEqual(conversation.snapshot?.turn?.startedAtMs, 3000)
-        XCTAssertEqual(conversation.snapshot?.turn?.endedAtMs, 5500)
-        XCTAssertEqual(conversation.items.last?.endedAtMs, 5500)
-    }
-
-    func testGivenFailedSendShouldReportFailureSoTheDraftKeepsImagesAndMentions() async throws {
-        let bridge = Bridge()
-        bridge.fail("conversation_send", "Disconnected")
-        let phone = conversation(bridge, draft: "Look at @README.md")
-        let attachment = ConversationAttachment(path: "/uploads/shot.png", mime: "image/png", name: "shot.png")
-        let mention = ConversationMention(path: "README.md")
-        let sent = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
-        XCTAssertFalse(sent)
-        XCTAssertEqual(phone.draft, "Look at @README.md")
-        let retried = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
-        XCTAssertTrue(retried)
-        let payloads = bridge.calls.filter { $0.op == "conversation_send" }.map(\.fields)
-        XCTAssertEqual(payloads.map { $0["expected_session_id"] as? String }, ["", ""])
-        XCTAssertEqual(payloads.map { $0["attachments"] as? [[String: String]] }, [
-            [["path": attachment.path, "mime": attachment.mime]], [["path": attachment.path, "mime": attachment.mime]],
-        ])
-        XCTAssertEqual(payloads.map { $0["mentions"] as? [[String: String]] }, [
-            [["path": mention.path]], [["path": mention.path]],
-        ])
-    }
-
-    func testGivenOlderHistoryShouldPrependItAndKeepTheLiveRevisionAndTurn() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        let phone = conversation(bridge, access: .read)
-        await phone.pollOnce()
-        bridge.answer("conversation_get", try Self.json(#"""
-        {"type":"conversation","snapshot":{"agent_id":"ag-chat","revision":2,"thread":{"driver":"claude"},"capabilities":{},"items":[
-          {"id":"older","status":"completed","type":"user_message","text":"Earlier"}],"requests":[],"omitted_items":0}}
-        """#))
-        await phone.loadOlder(before: "i1")
-        XCTAssertEqual(bridge.calls.last?.fields["before_item_id"] as? String, "i1")
-        XCTAssertEqual(phone.items.map(\.id), ["older", "i1", "i2"])
-        XCTAssertEqual(phone.snapshot?.revision, 3)
-        XCTAssertEqual(phone.snapshot?.turn?.id, "t1")
-        await phone.loadOlder(before: "i1")
-        XCTAssertEqual(bridge.ops().count, 2)
-    }
-
-    func testGivenAnImageInTheTranscriptShouldReadItsBytesInOrder() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_attachment_read", try Self.json(#"{"type":"conversation_attachment_data","data_base64":"AQI=","done":false}"#))
-        bridge.answer("conversation_attachment_read", try Self.json(#"{"type":"conversation_attachment_data","data_base64":"Aw==","done":true}"#))
-        let phone = conversation(bridge, access: .read)
-        let data = await phone.fetchAttachment(itemId: "image", index: 0)
-        XCTAssertEqual(data, Data([1, 2, 3]))
-        XCTAssertEqual(bridge.calls.map { $0.fields["offset"] as? Int }, [0, 2])
-    }
-
-    /// CX-D: Review… on iPhone asks the daemon through the bridge (`conversation_review_sources`
-    /// with machine and agent, Control only) and offers what it lists.
-    func testGivenReviewShouldAskTheDaemonForItsSourcesOnlyWithControl() async throws {
-        let bridge = Bridge()
-        let phone = conversation(bridge, access: .read)
-        let blocked = await phone.reviewSource()
-        XCTAssertNil(blocked)
-        XCTAssertEqual(bridge.ops(), [], "View only asks nothing")
-        phone.setAccess(.act)
-        bridge.answer("conversation_review_sources", try Self.json(#"""
-        {"type":"conversation_review_sources","agent_id":"ag-chat","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
-         "base_branch":"main","branches":["main","origin/main"],
-         "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
-        """#))
-        let found = await phone.reviewSource()
-        let source = try XCTUnwrap(found)
-        XCTAssertEqual(bridge.ops(), ["conversation_review_sources"])
-        XCTAssertEqual(bridge.calls.last?.fields["machine"] as? String, "studio")
-        XCTAssertEqual(bridge.calls.last?.fields["agent_id"] as? String, "ag-chat")
-        XCTAssertEqual(source.recordedBase, "main")
-        XCTAssertEqual(source.branches, ["main", "origin/main"])
-        XCTAssertEqual(source.commits.map(\.shortSha), ["fb71e83"])
-        XCTAssertEqual(source.uncommitted, .init(files: 2, added: 10, removed: 3))
-        // A daemon before protocol 20: the bridge refuses, and Review… offers Uncommitted and Custom.
-        bridge.fail("conversation_review_sources", "This machine's daemon is too old for review sources.")
-        let refused = await phone.reviewSource()
-        XCTAssertNil(refused)
-    }
-
-    func testGivenHealthOnOpenShouldOfferSignInOnlyWithControl() async throws {
-        let bridge = Bridge()
-        let frame = Self.snapshotFixture.replacingOccurrences(of: #"{"type":"conversation","#,
-            with: #"{"type":"conversation","signed_in":false,"can_sign_in":true,"#)
-        bridge.answer("conversation_get", try Self.json(frame))
-        let phone = conversation(bridge, access: .read)
-        await phone.pollOnce()
-        XCTAssertEqual(phone.signedIn, false)
-        XCTAssertFalse(phone.canSignIn)
-        let blocked = await phone.signIn()
-        XCTAssertNil(blocked)
-        phone.setAccess(.act)
-        XCTAssertTrue(phone.canSignIn)
-        bridge.answer("conversation_sign_in", try Self.json(#"{"agent_id":"ag-login"}"#))
-        let launched = await phone.signIn()
-        XCTAssertEqual(launched, "ag-login")
-    }
-
-    func testGivenSavedPromptsShouldLoadThemOnlyWithControl() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_templates", try Self.json(#"""
-        {"type":"conversation_templates","prompts":[{"name":"review","description":"Review changes","body":"Review this diff","file":"review.md"}]}
-        """#))
-        let phone = conversation(bridge, access: .read)
-        let blocked = await phone.listSavedPrompts()
-        XCTAssertTrue(blocked.isEmpty)
-        phone.setAccess(.act)
-        let prompts = await phone.listSavedPrompts()
-        XCTAssertEqual(prompts.map(\.body), ["Review this diff"])
-        XCTAssertEqual(bridge.ops(), ["conversation_templates"])
+    func testGivenAnAnsweredRequestShouldStopShowingItAsBeingAnsweredOnceItIsResolved() async throws {
+        let machine = machine()
+        let conversation = try await open(machine)
+        push(machine, Self.events, revision: 7)
+        try await until("the request") { !conversation.requests.isEmpty }
+        let request = try XCTUnwrap(conversation.requests.first)
+        machine.fail("conversation_respond", "Agent is not running")
+        conversation.respond(to: request, decision: ConversationDecision(optionId: "allow"))
+        XCTAssertEqual(conversation.answering, ["r1"])
+        try await until("the refusal") { conversation.answering.isEmpty }
+        conversation.respond(to: request, decision: ConversationDecision(optionId: "allow"))
+        try await until("the answer to arrive") { machine.requests("conversation_respond").count == 2 }
+        try await settle()
+        XCTAssertEqual(conversation.answering, ["r1"], "still pending on the agent")
+        push(machine, [
+            #"{"type":"request","request":{"id":"r1","kind":"command","title":"Run cargo test?","options":[],"status":"resolved"}}"#,
+        ], revision: 9)
+        try await until("the resolution") { conversation.snapshot?.revision == 9 }
+        XCTAssertEqual(conversation.answering, [])
+        XCTAssertTrue(conversation.requests.isEmpty)
     }
 
     func testGivenViewOnlyShouldReadButSendNoActionAndRefuseUploads() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        let conversation = conversation(bridge, access: .read, draft: "Hello")
+        let machine = machine()
+        let conversation = try await open(machine, access: .read, draft: "Hello")
         XCTAssertFalse(conversation.canAct)
-        await conversation.pollOnce()
         XCTAssertEqual(conversation.snapshot?.revision, 3)
         let accepted = await conversation.send(text: "Hello", attachments: [], mentions: [])
         XCTAssertFalse(accepted)
@@ -506,119 +410,154 @@ final class PhoneConversationTests: XCTestCase {
         conversation.setModel("x")
         conversation.compact()
         conversation.retry()
-        await settle()
-        XCTAssertEqual(bridge.ops(), ["conversation_get"])
-        XCTAssertEqual(conversation.draft, "Hello")
         do {
             _ = try await conversation.upload(name: "a.png", mime: "image/png", data: Data([1]))
             XCTFail("a View only phone must not upload")
         } catch {}
-        XCTAssertEqual(bridge.ops(), ["conversation_get"])
-    }
-
-    func testGivenRevokedAccessShouldStopPollingAndDropTheTranscript() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        let conversation = conversation(bridge)
-        conversation.start()
-        await settle()
-        XCTAssertNotNil(conversation.snapshot)
-        conversation.setAccess(.off)
-        XCTAssertNil(conversation.snapshot)
-        conversation.refresh()
-        await settle()
-        XCTAssertEqual(bridge.ops(), ["conversation_get"])
-        let files = await conversation.listFiles()
-        XCTAssertTrue(files.isEmpty)
+        try await settle()
+        XCTAssertEqual(machine.kinds, [])
+        XCTAssertEqual(conversation.draft, "Hello")
     }
 
     func testGivenADowngradeBeforeDispatchShouldKeepTheDraftAndSkipTheAction() async {
-        let bridge = Bridge()
-        let conversation = conversation(bridge, draft: "Ship it")
+        let machine = machine()
+        let conversation = conversation(machine, draft: "Ship it")
         let submission = Task { await conversation.send(text: "Ship it", attachments: [], mentions: []) }
         conversation.setAccess(.read)
-
         let accepted = await submission.value
-
         XCTAssertFalse(accepted)
-        XCTAssertTrue(bridge.ops().isEmpty)
+        XCTAssertEqual(machine.kinds, [])
         XCTAssertEqual(conversation.draft, "Ship it")
     }
 
-    func testGivenAPollThatOutlivesARestartShouldNotOverwriteNewerState() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        let conversation = conversation(bridge)
-        conversation.setAccess(.off)
-        await conversation.pollOnce(token: -1)
-        XCTAssertNil(conversation.snapshot)
-    }
+    // MARK: - The composer's files, prompts, review and sign-in
 
-    func testGivenAnUploadShouldSendChunksToTheAgentsMachineAndReturnThePathToSend() async throws {
-        let bridge = Bridge()
+    func testGivenAnUploadShouldSendChunksAndReturnThePathToSend() async throws {
+        let machine = machine()
         let data = Data(repeating: 7, count: AgentAttachment.chunkBytes + 10)
-        bridge.answer("conversation_attach", try Self.json(#"{"received":131072}"#))
-        bridge.answer("conversation_attach", try Self.json(#"{"received":131082,"path":"/u/.pu/attachments/x/shot.png"}"#))
-        let conversation = conversation(bridge)
+        machine.next("attach_file", #"{"type":"attach_file_result","received":131072}"#)
+        machine.next("attach_file", #"{"type":"attach_file_result","received":131082,"path":"/u/.pu/attachments/x/shot.png"}"#)
+        let conversation = conversation(machine)
         let attachment = try await conversation.upload(name: "shot.png", mime: "image/png", data: data)
         XCTAssertEqual(attachment, ConversationAttachment(path: "/u/.pu/attachments/x/shot.png", mime: "image/png", name: "shot.png"))
-        XCTAssertEqual(bridge.ops(), ["conversation_attach", "conversation_attach"])
-        XCTAssertEqual(bridge.calls.map { $0.fields["offset"] as? Int }, [0, AgentAttachment.chunkBytes])
-        XCTAssertEqual(bridge.calls.map { $0.fields["done"] as? Bool }, [false, true])
-        XCTAssertEqual(bridge.calls[0].fields["agentId"] as? String, "ag-chat")
-        XCTAssertEqual(bridge.calls[0].fields["machine"] as? String, "studio")
-        XCTAssertEqual(Set(bridge.calls.map { $0.fields["uploadId"] as? String }).count, 1)
+        let chunks = machine.requests("attach_file")
+        XCTAssertEqual(chunks.map { $0["offset"] as? Int }, [0, AgentAttachment.chunkBytes])
+        XCTAssertEqual(chunks.map { $0["done"] as? Bool }, [false, true])
+        XCTAssertEqual(Set(chunks.map { $0["upload_id"] as? String }).count, 1)
+        XCTAssertEqual(chunks.compactMap { Data(base64Encoded: $0["data_base64"] as? String ?? "") }.reduce(Data(), +), data)
         do {
             _ = try await conversation.upload(name: "big.mov", mime: "video/quicktime", data: Data(count: AgentAttachment.maxBytes + 1))
             XCTFail("oversized uploads are refused before sending")
         } catch {}
-        XCTAssertEqual(bridge.ops().count, 2)
+        XCTAssertEqual(machine.requests.count, 2)
     }
 
-    func testGivenTheBridgeFileIndexShouldListFilesOnceAndHideTheMenuWhenTheBridgeHasNone() async throws {
-        let bridge = Bridge()
-        bridge.answer(
-            "conversation_files",
-            try Self.json(#"{"type":"conversation_files","root":"/w","files":["src/main.rs","README.md"],"truncated":false}"#))
-        let conversation = conversation(bridge)
+    func testGivenAnImageInTheTranscriptShouldReadItsBytesInOrder() async throws {
+        let machine = machine()
+        machine.next("conversation_attachment_read", #"{"type":"conversation_attachment_data","data_base64":"AQI=","done":false}"#)
+        machine.next("conversation_attachment_read", #"{"type":"conversation_attachment_data","data_base64":"Aw==","done":true}"#)
+        let data = await conversation(machine, access: .read).fetchAttachment(itemId: "image", index: 0)
+        XCTAssertEqual(data, Data([1, 2, 3]))
+        XCTAssertEqual(machine.requests.map { $0["offset"] as? Int }, [0, 2])
+    }
+
+    func testGivenTheAgentsFolderShouldListItsFilesOnceAndHideTheMenuWhenItCannot() async throws {
+        let machine = machine()
+        func entry(_ path: String) -> String {
+            #"{"name":"x","path":"\#(path)","is_dir":false,"is_symlink":false,"size":1,"modified_ms":0,"ignored":false}"#
+        }
+        machine.next("fs_list", #"{"type":"fs_list_result","path":"/w/src","entries":[\#(entry("/w/src/bin/main.rs")),\#(entry("/w/src/README.md"))],"truncated":false}"#)
+        let conversation = conversation(machine)
         let files = await conversation.listFiles()
-        XCTAssertEqual(files.map(\.relativePath), ["src/main.rs", "README.md"])
+        XCTAssertEqual(files.map(\.relativePath), ["bin/main.rs", "README.md"])
         XCTAssertEqual(files.first?.name, "main.rs")
-        XCTAssertEqual(files.first?.directory, "src")
+        XCTAssertEqual(files.first?.directory, "bin")
         XCTAssertEqual(files.last?.directory, "")
         _ = await conversation.listFiles()
-        XCTAssertEqual(bridge.ops(), ["conversation_files"])
-        XCTAssertEqual(bridge.calls[0].fields["agent_id"] as? String, "ag-chat")
+        XCTAssertEqual(machine.kinds, ["fs_list"])
+        XCTAssertEqual(machine.requests[0]["path"] as? String, "/w/src")
 
-        let older = Bridge()
-        older.fail("conversation_files", "Unsupported terminal operation")
-        let legacy = self.conversation(older)
-        let none = await legacy.listFiles()
+        machine.fail("fs_list", "No such folder", code: "not_found")
+        let none = await self.conversation(machine).listFiles()
         XCTAssertTrue(none.isEmpty)
-        let prompts = await legacy.listSavedPrompts()
-        XCTAssertTrue(prompts.isEmpty)
     }
 
-    func testGivenAnAnsweredRequestShouldStopShowingItAsBeingAnswered() async throws {
-        let bridge = Bridge()
-        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
-        bridge.answer("conversation_poll", try Self.json(Self.updatesFixture))
-        let conversation = conversation(bridge)
-        await conversation.pollOnce()
-        await conversation.pollOnce()
-        let request = try XCTUnwrap(conversation.requests.first)
-        conversation.respond(to: request, decision: ConversationDecision(optionId: "allow"))
-        XCTAssertEqual(conversation.answering, ["r1"])
-        await settle()
-        XCTAssertEqual(conversation.answering, ["r1"], "still pending on the agent")
-        bridge.answer("conversation_poll", try Self.json(#"""
-        {"type":"conversation_updates","agent_id":"ag-chat","revision":9,"events":[
-          {"type":"request","request":{"id":"r1","kind":"command","title":"Run cargo test?","options":[],"status":"resolved"}}
-        ]}
-        """#))
-        await conversation.pollOnce()
-        XCTAssertEqual(conversation.answering, [])
-        XCTAssertTrue(conversation.requests.isEmpty)
+    func testGivenSavedPromptsShouldLoadThemWithTheirTextOnlyWithControl() async throws {
+        let machine = machine()
+        machine.always("list_templates", #"""
+            {"type":"template_list","templates":[{"name":"review","description":"Review changes","agent":"claude","source":"local","variables":[]}]}
+            """#)
+        machine.always("get_template", #"""
+            {"type":"template_detail","name":"review","description":"Review changes","agent":"claude","body":"Review this diff","source":"local","variables":[]}
+            """#)
+        let phone = conversation(machine, access: .read)
+        let blocked = await phone.listSavedPrompts()
+        XCTAssertTrue(blocked.isEmpty)
+        XCTAssertEqual(machine.kinds, [])
+        phone.setAccess(.act)
+        let prompts = await phone.listSavedPrompts()
+        XCTAssertEqual(prompts.map(\.body), ["Review this diff"])
+        XCTAssertEqual(prompts.map(\.file), ["review.md"])
+        XCTAssertEqual(machine.requests.map { $0["project_root"] as? String }, ["/w", "/w"])
+    }
+
+    /// CX-D: Review… on iPhone asks the daemon (`conversation_review_sources`, Control only) and
+    /// offers what it lists.
+    func testGivenReviewShouldAskTheDaemonForItsSourcesOnlyWithControl() async throws {
+        let machine = machine()
+        let phone = conversation(machine, access: .read)
+        let blocked = await phone.reviewSource()
+        XCTAssertNil(blocked)
+        XCTAssertEqual(machine.kinds, [], "View only asks nothing")
+        phone.setAccess(.act)
+        machine.next("conversation_review_sources", #"""
+            {"type":"conversation_review_sources","agent_id":"ag-chat","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
+             "base_branch":"main","branches":["main","origin/main"],
+             "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
+            """#)
+        let found = await phone.reviewSource()
+        let source = try XCTUnwrap(found)
+        XCTAssertEqual(machine.requests.last?["agent_id"] as? String, "ag-chat")
+        XCTAssertEqual(source.recordedBase, "main")
+        XCTAssertEqual(source.branches, ["main", "origin/main"])
+        XCTAssertEqual(source.commits.map(\.shortSha), ["fb71e83"])
+        XCTAssertEqual(source.uncommitted, .init(files: 2, added: 10, removed: 3))
+        // Refused, Review… offers Uncommitted and Custom.
+        machine.fail("conversation_review_sources", "Not a repository")
+        let refused = await phone.reviewSource()
+        XCTAssertNil(refused)
+    }
+
+    func testGivenASignedOutAgentShouldOfferItsOwnSignInOnlyWithControl() async throws {
+        let machine = machine()
+        machine.always("agent_health", Self.health(signedIn: false))
+        let phone = try await open(machine, access: .read)
+        XCTAssertEqual(phone.signedIn, false)
+        XCTAssertFalse(phone.canSignIn)
+        let blocked = await phone.signIn()
+        XCTAssertNil(blocked)
+        XCTAssertEqual(machine.kinds, [])
+        phone.setAccess(.act)
+        XCTAssertTrue(phone.canSignIn)
+        machine.next("spawn", #"{"type":"spawn_result","agent_id":"ag-login","status":"running"}"#)
+        let launched = await phone.signIn()
+        XCTAssertEqual(launched, "ag-login")
+        XCTAssertEqual(machine.requests.last?["command"] as? String, "claude auth login")
+        XCTAssertEqual(machine.requests.last?["no_auto"] as? Bool, true)
+        XCTAssertEqual(machine.requests.last?["project_root"] as? String, "/w")
+    }
+
+    func testGivenATurnThatFailedToSignInShouldLookAtTheSignInAgain() async throws {
+        let machine = machine()
+        let phone = try await open(machine)
+        XCTAssertEqual(phone.signedIn, true)
+        machine.always("agent_health", Self.health(signedIn: false))
+        push(machine, [
+            #"{"type":"turn_started","turn_id":"t2"}"#,
+            #"{"type":"turn_ended","turn_id":"t2","status":"failed","failure":"auth"}"#,
+        ], revision: 5)
+        try await until("the sign-in to be read again") { phone.signedIn == false }
+        XCTAssertEqual(machine.kinds, ["agent_health"])
     }
 
     func testGivenTheAgentListShouldOpenChatAgentsAsConversationsAndOthersAsTerminals() throws {
@@ -626,15 +565,6 @@ final class PhoneConversationTests: XCTestCase {
         let base = #""id":"a","name":"A","agentType":"claude","state":"running","screenAware":false"#
         XCTAssertTrue(try decode("{\(base),\"mode\":\"chat\"}").isChat)
         XCTAssertFalse(try decode("{\(base),\"mode\":\"terminal\"}").isChat)
-        XCTAssertFalse(try decode("{\(base)}").isChat, "an older bridge lists terminals only")
-    }
-}
-
-extension PhoneConversationRules.Reply {
-    /// The first pending request an updates fixture carries.
-    var requestForTest: ConversationRequest? {
-        guard case .updates(_, _, let events) = self else { return nil }
-        for case .request(let request) in events { return request }
-        return nil
+        XCTAssertFalse(try decode("{\(base)}").isChat)
     }
 }

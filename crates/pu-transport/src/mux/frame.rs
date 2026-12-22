@@ -355,6 +355,44 @@ mod tests {
         assert_eq!(decoded, all_types());
     }
 
+    /// docs/reference/fixtures/mux/frames.txt, also read by the Swift client's tests.
+    #[tokio::test]
+    async fn given_the_shared_frames_should_decode_and_encode_them_alike() {
+        // given
+        let shared = include_str!("../../../../docs/reference/fixtures/mux/frames.txt");
+        let mut decoded = Vec::new();
+
+        for line in shared.lines().filter(|line| !line.starts_with('#')) {
+            let (sample, name) = line.split_once(" # ").unwrap();
+            let (kind, hex) = sample.split_once(' ').unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect();
+
+            // when
+            let result = read_one(&bytes).await;
+
+            // then
+            if kind == "bad" {
+                assert!(
+                    matches!(result, Err(FrameError::Protocol(_))),
+                    "{name}: {result:?}"
+                );
+                continue;
+            }
+            let frame = result.unwrap().unwrap();
+            assert_eq!(frame.to_bytes(), bytes, "{name}");
+            decoded.push(frame);
+        }
+        let mut expected = all_types();
+        expected[3] = Frame::Data {
+            id: u32::MAX,
+            bytes: vec![7; 8],
+        };
+        assert_eq!(decoded, expected);
+    }
+
     #[test]
     fn given_frame_should_encode_big_endian_header() {
         // given

@@ -3,7 +3,7 @@ import Foundation
 
 // The iPhone's and the iPad's mesh membership (C45, C46; MESH-PHONE): joining from an invite,
 // waiting for an admin with the fingerprint on screen, resuming that wait after a relaunch,
-// leaving, and opening `pu-device/1` sessions to the mesh's computers. Both apps compile this.
+// leaving, and opening `pu-device/2` sessions to the mesh's machines. Both apps compile this.
 
 @MainActor final class MeshMembershipModel: ObservableObject {
     enum Phase: Equatable {
@@ -20,12 +20,12 @@ import Foundation
         case ended(String)
     }
 
-    @Published private(set) var membership: MeshMembership?
+    @Published private(set) var membership: MeshMembership? { didSet { nameMembers() } }
     @Published private(set) var phase: Phase = .idle
     /// The roster name of the computer the current join is with.
     @Published private(set) var joiningComputer: String?
     @Published private(set) var error: String?
-    /// Each computer's direct addresses as the hub last reported them (`mesh.presence`), checked
+    /// Each machine's direct addresses as the hub last reported them (`mesh_presence`), checked
     /// against the address rule. Asked again each session, so kept for this run only.
     @Published private(set) var presence: [String: [String]] = [:]
 
@@ -56,6 +56,12 @@ import Foundation
         self.transport = transport
         self.clock = clock
         do { membership = try store.load() } catch { self.error = "Couldn't read this device's mesh membership: \(error)" }
+        nameMembers()
+    }
+
+    /// A refusal then names the machine it is about.
+    private func nameMembers() {
+        for computer in membership?.computers ?? [] { MeshNames.register(computer.name, memberId: computer.id) }
     }
 
     /// The key mode a new join would use (ruling 20's setting); a member shows its certificate's.
@@ -135,7 +141,7 @@ import Foundation
 
     /// Opens a session to `computer` over the first route to answer.
     func open(_ computer: MeshComputer) async throws -> MeshDeviceSession {
-        guard let membership else { throw MeshDeviceRequestError(message: "This device isn't in a mesh.", code: nil) }
+        guard let membership else { throw MeshDeviceDialer.Failure.notInMesh }
         let routes = membership.routes(to: computer.id, learned: presence[computer.id] ?? [])
         let credentials = try keychain.credentials(certificateDER: membership.memberCertDER)
         let session = try await dialer.open(computer: computer.id, direct: routes.direct, hub: routes.hub,
@@ -159,16 +165,15 @@ import Foundation
         }
     }
 
-    /// Learns where the hub hears each member (`mesh.presence`'s `members`): every `addresses`
-    /// entry the address rule allows, never `observed`, which is only where the hub saw the link from.
-    func learnPresence(_ members: [[String: Any]]) {
+    /// Learns where the hub hears each machine (`mesh_presence`): every address the address rule
+    /// allows.
+    func learnPresence(_ members: [MeshPresenceEntry]) {
         var next: [String: [String]] = [:]
         for member in members {
-            guard let id = member["member_id"] as? String else { continue }
-            let addresses = (member["addresses"] as? [String] ?? []).filter {
+            let addresses = member.addresses.filter {
                 MeshInvite.host(of: $0).map { MeshAddressRule.hostClass($0.host) != nil } ?? false
             }
-            if !addresses.isEmpty { next[id] = addresses }
+            if !addresses.isEmpty { next[member.memberID] = addresses }
         }
         presence = next
     }

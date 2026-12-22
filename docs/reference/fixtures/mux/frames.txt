@@ -1,0 +1,26 @@
+# The multiplexed relay's frames (MACH-013), as bytes in hex. Loaded by the Rust tests
+# (crates/pu-transport/src/mux/frame.rs) and the Swift tests (DeviceMuxTests), so the daemon and
+# the phone cannot drift apart. `ok` frames decode, and encode to the same bytes; each `bad` one is a
+# protocol error. What follows `#` says what the frame is.
+ok 000000050100000001 # open 1
+ok 000000050200000002 # open_ok 2
+ok 0000001c0300000003016e6f206461656d6f6e206174202f7820e2809420c3a9 # open_fail 3, no daemon, "no daemon at /x — é"
+ok 0000000d04ffffffff0707070707070707 # data on the last channel ID
+ok 00000006040000000400 # data 4
+ok 000000050500000005 # eof 5
+ok 000000050600000006 # close 6
+ok 00000009070000000700040000 # window 7, 256 KiB
+ok 0000000d08000000000102030405060708 # ping 1 to 8
+ok 0000000d09000000000909090909090909 # pong of nines
+bad 0000000401000000 # no type or channel
+bad 000100060400000001 # longer than 64 KiB of payload
+bad 000000050a00000001 # unknown type
+bad 000000050000000001 # type 0
+bad 000000050100000000 # open of channel 0
+bad 00000006010000000178 # open with a payload
+bad 000000050300000003 # open_fail without a reason
+bad 000000050400000004 # data of nothing
+bad 00000006040000000078 # data on channel 0
+bad 000000080700000007000001 # window of 3 bytes
+bad 0000000d08000000010000000000000000 # ping on a channel
+bad 0000000c080000000000000000000000 # ping of 7 bytes

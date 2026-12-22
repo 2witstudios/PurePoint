@@ -81,7 +81,8 @@ nonisolated enum DaemonClientError: Error, LocalizedError {
 }
 
 /// A failed `DaemonClient.sendTracked`, saying whether the daemon could have acted on the request.
-nonisolated struct DaemonSendFailure: Error {
+nonisolated struct DaemonSendFailure: LocalizedError {
+    var errorDescription: String? { underlying.localizedDescription }
     let underlying: Error
     /// False only when the connection failed before any byte of the request was written, so
     /// the daemon cannot have seen it and sending it again cannot repeat it.

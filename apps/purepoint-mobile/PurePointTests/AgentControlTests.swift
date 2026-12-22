@@ -35,17 +35,17 @@ final class AgentControlTests: XCTestCase {
 
     @MainActor
     func testGivenALocalBranchRemainsShouldDisplayTheRemovalWarning() async throws {
-        let (model, bridge, defaults, suite) = try await AgentControlScenarios.setup()
+        let (model, mesh, defaults, suite) = try await AgentControlScenarios.setup()
         defer {
             model.transport(host: "", connected: false)
             defaults.removePersistentDomain(forName: suite)
         }
         let message = "The worktree directory was removed, but its local branch remains."
-        bridge.worktreeRemovalReceipt = try AgentControlScenarios.json(
-            #"{"operationId":"remove-fixture","state":"succeeded","message":"\#(message)"}"#)
+        mesh.receipts["remove-fixture"] = WorkspaceOperation(
+            operationId: "remove-fixture", state: "succeeded", message: message, detail: nil)
         let actions = WorkspaceActions(defaults: defaults)
         let launch = QuickLaunch(
-            id: "remove-fixture", host: model.bridgeIdentity, machine: "local", machineName: "Mac",
+            id: "remove-fixture", host: model.hostIdentity, machine: "studio", machineName: "Mac",
             project: "/repo", projectName: "Repo", worktree: "wt-one", branch: "pu/one",
             kind: "removeWorktreeLocal", label: "pu/one")
 
@@ -53,7 +53,7 @@ final class AgentControlTests: XCTestCase {
         try await AgentControlScenarios.wait { actions.launches.isEmpty }
         XCTAssertEqual(actions.failure, message)
         XCTAssertNil(actions.review)
-        XCTAssertEqual(bridge.operations.filter { $0.0 == "workspace.removeWorktreeLocal" }.count, 1)
+        XCTAssertEqual(mesh.requests.map(\.action), [.removeWorktreeLocal(worktree: "wt-one")])
     }
 
     @MainActor
@@ -75,15 +75,12 @@ final class AgentControlTests: XCTestCase {
             id: "form-001", host: "bridge", machine: "machine", machineName: "Mac",
             project: "/repo", projectName: "Repo", worktree: "wt-one", branch: "fixture",
             kind: "spawn", label: "Codex", agentType: "codex")
-        XCTAssertNil(separately.fields["workspaceId"])
+        guard case .spawn("codex", nil, "wt-one", nil)? = separately.request?.action else { return XCTFail("An ordinary launch has no place") }
         var placed = separately
         placed.placement = AgentWorkspacePlacement(workspaceId: "ws-anchor", anchorAgentId: "ag-anchor",
                                                    leafId: 3, action: .splitBelow)
         let restored = try JSONDecoder().decode(QuickLaunch.self, from: JSONEncoder().encode(placed))
-        XCTAssertEqual(restored.fields["workspaceId"] as? String, "ws-anchor")
-        XCTAssertEqual(restored.fields["anchorAgentId"] as? String, "ag-anchor")
-        XCTAssertEqual(restored.fields["leafId"] as? Int, 3)
-        XCTAssertEqual(restored.fields["placementAction"] as? String, "splitBelow")
+        XCTAssertEqual(restored.request?.action, .spawn(agentType: "codex", preset: nil, worktree: "wt-one", placement: placed.placement))
     }
 
     func testGivenUnknownScreenAwarePhaseShouldBlockPromptWhileLegacyStaysUnconfirmed() throws {
@@ -99,7 +96,7 @@ final class AgentControlTests: XCTestCase {
         }
     }
 
-    func testGivenQuickKeysShouldUseFixedBridgeNamesAndExactTerminalBytes() {
+    func testGivenQuickKeysShouldKeepTheirNamesAndSendExactTerminalBytes() {
         XCTAssertEqual(
             AgentQuickKey.allCases.map(\.rawValue),
             ["Esc", "Ctrl-C", "Tab", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "y", "n"])
@@ -110,7 +107,6 @@ final class AgentControlTests: XCTestCase {
 
     func testGivenEditKeysShouldSendBackspaceAndLineClearAsLiteralControlCharacters() {
         XCTAssertEqual(AgentEditKey.allCases.map(\.bytes), [[127], [21]])
-        XCTAssertEqual(AgentEditKey.allCases.map(\.text), ["\u{7f}", "\u{15}"])
     }
 
     func testGivenFailedSendShouldRequireConfirmationOnlyToResendThatSameText() {
@@ -181,28 +177,17 @@ final class AgentControlTests: XCTestCase {
         XCTAssertNotEqual(a.storageKey, AgentScope(host: "host-a", machine: "local", agent: "other").storageKey)
     }
 
-    func testGivenWireInventoryShouldDecodeOfflineLegacyAndDialogPriority() throws {
+    func testGivenACachedInventoryShouldDecodeOfflineAndDialogPriority() throws {
         let data = Data(
-            #"{"machines":[{"id":"local","name":"Mac","online":true,"protocolVersion":10,"screenMayBeInexact":false,"error":null,"complete":true,"agents":[{"id":"a","name":"A","agentType":"claude","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":12,"startedAt":"2026-10-16T00:00:00Z"},{"id":"b","name":"B","agentType":"codex","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"dialog","idleSeconds":null,"startedAt":""}]},{"id":"old","name":"Offline","online":false,"protocolVersion":null,"screenMayBeInexact":true,"error":"Unavailable","complete":false,"agents":[]}]}"#
+            #"{"machines":[{"id":"local","name":"Mac","online":true,"protocolVersion":10,"error":null,"complete":true,"agents":[{"id":"a","name":"A","agentType":"claude","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":12,"startedAt":"2026-10-16T00:00:00Z"},{"id":"b","name":"B","agentType":"codex","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"dialog","idleSeconds":null,"startedAt":""}]},{"id":"old","name":"Offline","online":false,"protocolVersion":null,"error":"Unavailable","complete":false,"agents":[]}]}"#
                 .utf8)
         let inventory = try JSONDecoder().decode(AgentInventory.self, from: data)
         XCTAssertEqual(inventory.machines[0].projects[0].agents.map(\.id), ["b", "a"])
         XCTAssertEqual(inventory.machines[0].agents[0].idleSeconds, 12)
         XCTAssertFalse(inventory.machines[1].online)
-        XCTAssertTrue(inventory.machines[1].screenMayBeInexact)
         XCTAssertNotNil(inventory.machines[0].agents[1].promptBlockReason)
     }
 
-    func testGivenTerminalEventsShouldDecodeResetSizeAndUnknownFields() throws {
-        let reset = try JSONDecoder().decode(
-            AgentTerminalEvent.self, from: Data(#"{"type":"terminal.reset","streamId":"s","reason":"gap"}"#.utf8))
-        XCTAssertEqual(reset.type, "terminal.reset")
-        let size = try JSONDecoder().decode(
-            AgentTerminalEvent.self,
-            from: Data(#"{"type":"terminal.size","streamId":"s","cols":140,"rows":42,"future":true}"#.utf8))
-        XCTAssertEqual(size.cols, 140)
-        XCTAssertEqual(size.rows, 42)
-    }
 }
 
 extension AgentControlTests {
@@ -210,7 +195,7 @@ extension AgentControlTests {
         try await AgentControlScenarios.attachmentsUploadInChunksAndAddPathsToTheDraft()
     }
 
-    func testGivenLongMultibyteNameShouldFitTheBridgeLimitBetweenCharactersAndKeepItsExtension() {
+    func testGivenLongMultibyteNameShouldFitTheUploadLimitBetweenCharactersAndKeepItsExtension() {
         let wide = String(repeating: "\u{6587}", count: 70) + ".txt"
         XCTAssertEqual(wide.utf8.count, 214)
         let fitted = AgentAttachment.fittedName(wide)
@@ -245,8 +230,8 @@ extension AgentControlTests {
     @MainActor func testGivenDroppedAgentMissingAfterReconnectShouldStayClosed() async throws {
         try await AgentControlScenarios.reconnectSkipsDroppedAgentMissingFromInventory()
     }
-    @MainActor func testGivenEventsBeforeOpenReceiptAndResetShouldRenderOnlyCurrentSnapshot() async throws {
-        try await AgentControlScenarios.eventsBeforeReceiptAndReset()
+    @MainActor func testGivenTerminalEventsShouldKeepTheirOrderAndAResetShouldRenderOnlyTheCurrentScreen() async throws {
+        try await AgentControlScenarios.terminalEventsKeepOrderAndReset()
     }
     @MainActor func testGivenHostSwitchShouldFenceLateOpenAndOldTextBindings() async throws {
         try await AgentControlScenarios.hostSwitchFencesLateOpenAndDraftCallbacks()
@@ -339,31 +324,8 @@ extension AgentControlTests {
 }
 
 extension AgentControlTests {
-    func testGivenMaximumFleetScheduleShouldKeepAgentsDeadlineBeyondEveryBoundedBatch() {
-        let maximumMachines = 32, concurrentMachines = 4
-        let batches = (maximumMachines + concurrentMachines - 1) / concurrentMachines
-        let seconds = batches * (5 + 5 + max(5, 5))
-        XCTAssertEqual(seconds, 120)
-        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "agents"), UInt64(seconds + 30) * 1_000_000_000)
-        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "agent.prompt"), 390_000_000_000)
-        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "sync"), 35_000_000_000)
-    }
-}
-
-extension AgentControlTests {
     @MainActor func testGivenHeldWorkspaceLaunchShouldKeepReceiptAndDurableUncertainFormWithoutReplay() async throws {
         try await AgentControlScenarios.heldWorkspaceSpawnReceiptPreservesDurableRecoveryAndNeverReplays()
-    }
-    func testGivenWorkspaceOperationsShouldUseOnlyTheirExplicitReceiptBudgets() {
-        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.spawn"), 440_000_000_000)
-        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.terminal"), 145_000_000_000)
-        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.selectTab"), 50_000_000_000)
-        for operation in ["workspace.createWorktree", "workspace.rename", "workspace.stop"] {
-            XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: operation), 100_000_000_000)
-        }
-        for operation in ["workspace.catalog", "workspace.layout", "workspace.operation", "workspace.unrecognized", "sync"] {
-            XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: operation), 35_000_000_000)
-        }
     }
 }
 
@@ -489,9 +451,9 @@ final class PhoneProjectGroupingTests: XCTestCase {
     }
 
     private func identity(_ id: String, key: String? = nil, branch: String? = nil, head: String? = nil) -> String {
-        var fields = [#""projectId":"\#(id)""#]
-        if let key { fields.append(#""remoteKey":"\#(key)""#) }
-        if let branch { fields.append(#""currentBranch":"\#(branch)""#) }
+        var fields = [#""project_id":"\#(id)""#]
+        if let key { fields.append(#""remote_key":"\#(key)""#) }
+        if let branch { fields.append(#""current_branch":"\#(branch)""#) }
         if let head { fields.append(#""head":"\#(head)""#) }
         return "{" + fields.joined(separator: ",") + "}"
     }
@@ -501,7 +463,7 @@ final class PhoneProjectGroupingTests: XCTestCase {
         home: String? = nil, agents: String = "[]", metadataStatus: String = "complete"
     ) throws -> AgentMachine {
         let homeField = home.map { #","machineHome":{"id":"\#($0)","name":"Home","available":true,"error":null}"# } ?? ""
-        let json = #"{"id":"\#(id)","name":"\#(name)","online":\#(online),"protocolVersion":23,"screenMayBeInexact":false,"error":\#(online ? "null" : "\"Machine unavailable\""),"complete":true,"agents":\#(agents),"projects":[\#(projects.joined(separator: ","))],"worktrees":\#(worktrees),"metadataStatus":"\#(metadataStatus)"\#(homeField)}"#
+        let json = #"{"id":"\#(id)","name":"\#(name)","online":\#(online),"protocolVersion":23,"error":\#(online ? "null" : "\"Machine unavailable\""),"complete":true,"agents":\#(agents),"projects":[\#(projects.joined(separator: ","))],"worktrees":\#(worktrees),"metadataStatus":"\#(metadataStatus)"\#(homeField)}"#
         return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
     }
 
@@ -562,7 +524,7 @@ final class PhoneProjectGroupingTests: XCTestCase {
 
         let online = try machine("on", name: "On", projects: [project("/q", name: "q")])
         let disconnected = PhoneProjectGrouping.groups([online], connected: false)
-        XCTAssertEqual(disconnected[0].checkouts[0].location.unreachableReason, "Bridge disconnected")
+        XCTAssertEqual(disconnected[0].checkouts[0].location.unreachableReason, "Not connected")
     }
 
     func testGivenTheProjectRowShouldActOnTheFirstReachableCheckout() throws {
@@ -617,7 +579,7 @@ final class PhoneProjectGroupingTests: XCTestCase {
     }
 
     func testGivenARepoNameShouldTitleTheProjectInItsOriginalCaseElseTheRemoteKeyTail() throws {
-        let named = try machine("a", name: "A", projects: [project("/a", name: "a", identity: #"{"projectId":"p-aaaaaaaaaaaaaaaa","remoteKey":"github.com/2witstudios/purepoint","repoName":"PurePoint"}"#)])
+        let named = try machine("a", name: "A", projects: [project("/a", name: "a", identity: #"{"project_id":"p-aaaaaaaaaaaaaaaa","remote_key":"github.com/2witstudios/purepoint","repo_name":"PurePoint"}"#)])
         let unnamed = try machine("b", name: "B", projects: [project("/b", name: "b", identity: identity("p-bbbbbbbbbbbbbbbb", key: "github.com/2witstudios/purepoint"))])
         let groups = PhoneProjectGrouping.groups([named, unnamed], connected: true)
         XCTAssertEqual(groups.map(\.name), ["PurePoint", "purepoint"])
@@ -629,7 +591,7 @@ final class PhoneProjectGroupingTests: XCTestCase {
     func testGivenAGoodReadThenATimedOutReadShouldKeepTheCheckoutInItsProject() throws {
         let key = "github.com/2witstudios/purepoint"
         let good = identity("p-abcdefghijklmnop", key: key, branch: "main")
-        let timedOut = #"{"gitIdentityError":"git identity read timed out"}"#
+        let timedOut = #"{"git_identity_error":"git identity read timed out"}"#
         let other = try machine("b", name: "B", projects: [project("/b", name: "pp", identity: good)])
         let first = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: good)])
         let second = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: timedOut)])
@@ -651,13 +613,13 @@ final class PhoneProjectGroupingTests: XCTestCase {
         let fresh = WorkspaceProject.keepingIdentities(second.registeredProjects ?? [], previous: [])
         XCTAssertNil(fresh.first?.identity?.projectId)
         // A good read replaces what was kept; a local-only ID is a real answer, not a failure.
-        let local = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: #"{"projectId":"l-llllllllllllllll","gitIdentityError":"no remote"}"#)])
+        let local = try machine("a", name: "A", projects: [project("/a", name: "purepoint", identity: #"{"project_id":"l-llllllllllllllll","git_identity_error":"no remote"}"#)])
         let replaced = WorkspaceProject.keepingIdentities(local.registeredProjects ?? [], previous: merged.registeredProjects)
         XCTAssertEqual(replaced.first?.identity?.projectId, "l-llllllllllllllll")
     }
 
     func testGivenAMalformedIdentityFieldShouldReadItAsAbsentAndKeepTheProject() throws {
-        let m = try machine("m", name: "M", projects: [project("/p", name: "p", identity: #"{"projectId":7,"remoteKey":"h/o/p","currentBranch":"main"}"#)])
+        let m = try machine("m", name: "M", projects: [project("/p", name: "p", identity: #"{"project_id":7,"remote_key":"h/o/p","current_branch":"main"}"#)])
         let identity = try XCTUnwrap(m.registeredProjects?.first?.identity)
         XCTAssertNil(identity.projectId)
         XCTAssertEqual(identity.remoteKey, "h/o/p")
@@ -672,9 +634,9 @@ final class PhoneWorktreeLocationTests: XCTestCase {
     private func group(_ specs: [(id: String, name: String, online: Bool, version: Int, remote: Bool)]) throws -> PhoneProjectGroup {
         let machines = try specs.map { spec -> AgentMachine in
             let identity = spec.remote
-                ? #"{"projectId":"p-abcdefghijklmnop","remoteKey":"github.com/o/repo","currentBranch":"main"}"#
-                : #"{"projectId":"p-abcdefghijklmnop"}"#
-            let json = #"{"id":"\#(spec.id)","name":"\#(spec.name)","online":\#(spec.online),"protocolVersion":\#(spec.version),"screenMayBeInexact":false,"error":\#(spec.online ? "null" : "\"Machine unavailable\""),"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":\#(identity)}],"worktrees":[],"metadataStatus":"complete"}"#
+                ? #"{"project_id":"p-abcdefghijklmnop","remote_key":"github.com/o/repo","current_branch":"main"}"#
+                : #"{"project_id":"p-abcdefghijklmnop"}"#
+            let json = #"{"id":"\#(spec.id)","name":"\#(spec.name)","online":\#(spec.online),"protocolVersion":\#(spec.version),"error":\#(spec.online ? "null" : "\"Machine unavailable\""),"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":\#(identity)}],"worktrees":[],"metadataStatus":"complete"}"#
             return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
         }
         return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
@@ -721,24 +683,19 @@ final class PhoneWorktreeLocationTests: XCTestCase {
     func testGivenANewWorktreeLaunchShouldSendTheFetchFlagsAndTheLocalRetryAsANewRequest() {
         let launch = QuickLaunch(id: "op-1", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
                                  worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature", fetchBase: true)
-        XCTAssertEqual(launch.fields["fetchBase"] as? Bool, true)
-        XCTAssertNil(launch.fields["allowLocalBase"])
+        XCTAssertEqual(launch.request?.action, .createWorktree(name: "feature", parent: nil, base: .fetched))
         // "Use local <base> at <sha>": the tip shown, without fetching (C6 Rev 2.1).
         let retry = launch.usingLocalBase(id: "op-2")
-        XCTAssertEqual(retry.id, "op-2")
-        XCTAssertEqual(retry.fields["fetchBase"] as? Bool, false)
-        XCTAssertEqual(retry.fields["allowLocalBase"] as? Bool, true)
-        XCTAssertEqual(retry.fields["name"] as? String, "feature")
+        XCTAssertEqual(retry.request?.id, "op-2")
+        XCTAssertEqual(retry.request?.action, .createWorktree(name: "feature", parent: nil, base: .localTip))
         // A child worktree never fetches.
         let child = QuickLaunch(id: "op-4", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
                                 worktree: "wt-parent", branch: "pu/parent", kind: "createWorktree", label: "Worktree",
                                 name: "child", fetchBase: true)
-        XCTAssertNil(child.fields["fetchBase"])
-        XCTAssertNil(child.fields["allowLocalBase"])
-        XCTAssertEqual(child.fields["parentWorktreeId"] as? String, "wt-parent")
+        XCTAssertEqual(child.request?.action, .createWorktree(name: "child", parent: "wt-parent", base: .local))
         let plain = QuickLaunch(id: "op-3", host: "h", machine: "m", machineName: "M", project: "/r", projectName: "r",
                                 worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: "feature")
-        XCTAssertNil(plain.fields["fetchBase"])
+        XCTAssertEqual(plain.request?.action, .createWorktree(name: "feature", parent: nil, base: .local))
     }
 
     @MainActor
@@ -754,8 +711,7 @@ final class PhoneWorktreeLocationTests: XCTestCase {
 
         let preview = QuickLaunch(id: "op-1", host: "h", machine: "m", machineName: "Studio", project: "/r", projectName: "repo",
                                   worktree: nil, branch: nil, kind: "migrateWorktrees", label: "repo")
-        XCTAssertEqual(preview.fields["apply"] as? Bool, false)
-        XCTAssertNil(preview.fields["confirm"])
+        XCTAssertEqual(preview.request?.action, .migrateWorktrees(apply: false))
         let receipt = { (count: Int) throws -> WorkspaceOperation.WorktreeMigration in
             let worktrees = (0..<count).map { #"{"worktreeId":"wt-\#($0)","branch":"pu/\#($0)","previousBase":null,"parentWorktreeId":null,"disposition":"kept"}"# }
             return try XCTUnwrap(JSONDecoder().decode(WorkspaceOperation.self, from: Data(#"{"operationId":"op-1","state":"succeeded","message":null,"detail":{"migration":{"applied":false,"alreadyMigrated":false,"backup":"/r/.pu/manifest.v1.json","worktrees":[\#(worktrees.joined(separator: ","))],"recoveryNeeded":false}}}"#.utf8)).detail?.migration)
@@ -769,10 +725,7 @@ final class PhoneWorktreeLocationTests: XCTestCase {
         XCTAssertEqual(WorkspaceActions.Conversion(launch: preview, migration: try receipt(0)).message,
                        "PurePoint will convert this project's manifest on Studio to the current format. " + backup)
         let apply = one.applying(id: "op-2")
-        XCTAssertEqual(apply.id, "op-2")
-        XCTAssertEqual(apply.fields["apply"] as? Bool, true)
-        XCTAssertEqual(apply.fields["confirm"] as? Bool, true)
-        XCTAssertEqual(apply.fields["projectId"] as? String, "/r")
+        XCTAssertEqual(apply.request, WorkspaceRequest(id: "op-2", machine: "m", project: "/r", action: .migrateWorktrees(apply: true)))
     }
 }
 
@@ -781,17 +734,17 @@ final class PhoneWorktreeLocationTests: XCTestCase {
 final class PhoneUpstreamDecodingTests: XCTestCase {
     private func group(_ specs: [(id: String, branch: String?, upstream: String?)]) throws -> PhoneProjectGroup {
         let machines = try specs.map { spec -> AgentMachine in
-            var fields = [#""projectId":"p-abcdefghijklmnop""#, #""remoteKey":"github.com/o/repo""#]
-            if let branch = spec.branch { fields.append(#""currentBranch":"\#(branch)""#) }
+            var fields = [#""project_id":"p-abcdefghijklmnop""#, #""remote_key":"github.com/o/repo""#]
+            if let branch = spec.branch { fields.append(#""current_branch":"\#(branch)""#) }
             if let upstream = spec.upstream { fields.append(#""upstream":\#(upstream)"#) }
-            let json = #"{"id":"\#(spec.id)","name":"\#(spec.id.uppercased())","online":true,"protocolVersion":24,"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":{\#(fields.joined(separator: ","))}}],"worktrees":[],"metadataStatus":"complete"}"#
+            let json = #"{"id":"\#(spec.id)","name":"\#(spec.id.uppercased())","online":true,"protocolVersion":24,"error":null,"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":{\#(fields.joined(separator: ","))}}],"worktrees":[],"metadataStatus":"complete"}"#
             return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
         }
         return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)
     }
 
     func testGivenAMalformedUpstreamShouldDropOnlyItAndKeepTheIdentity() throws {
-        let g = try group([("a", "main", #"{"upstreamRef":"origin/main","ahead":"two"}"#)])
+        let g = try group([("a", "main", #"{"upstream_ref":"origin/main","ahead":"two"}"#)])
         XCTAssertNil(g.checkouts[0].project.identity?.upstream)
         XCTAssertEqual(g.checkouts[0].project.identity?.currentBranch, "main")
         XCTAssertEqual(g.id, "p-abcdefghijklmnop")
@@ -801,10 +754,9 @@ final class PhoneUpstreamDecodingTests: XCTestCase {
 // MARK: - MESH-ISSUE.17: the shared project grouping table
 
 /// docs/reference/fixtures/project-grouping, also loaded by the macOS/iPad tests
-/// (ProjectGroupingFixtureTests), the Windows vitest (projectGroupingFixture.test.ts) and the
-/// bridge tests (project-grouping-fixture.test.js), so the three groupings cannot drift apart.
-/// Each report reaches the phone as the bridge relays it: non-empty fields, in camelCase (the
-/// bridge test holds the bridge to that).
+/// (ProjectGroupingFixtureTests) and the Windows vitest (projectGroupingFixture.test.ts), so the
+/// three groupings cannot drift apart.
+/// Each report reaches the phone as its daemon wrote it.
 final class PhoneProjectGroupingFixtureTests: XCTestCase {
     private static let fixtureURL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // PurePointTests
@@ -813,32 +765,16 @@ final class PhoneProjectGroupingFixtureTests: XCTestCase {
         .deletingLastPathComponent()  // repository root
         .appendingPathComponent("docs/reference/fixtures/project-grouping/grouping.json")
 
-    /// A wire report as the bridge relays it, or nil for an entry with no identity fields.
-    private func relayed(_ report: Any) throws -> String? {
-        guard let fields = report as? [String: Any] else { return nil }
-        var camel: [String: Any] = [:]
-        for (name, value) in fields {
-            if let text = value as? String, text.isEmpty { continue }
-            // The bridge relays C16 `upstream` in camelCase too, `fetchedAtMs` null when absent.
-            if name == "upstream", let upstream = value as? [String: Any] {
-                camel["upstream"] = [
-                    "upstreamRef": upstream["upstream_ref"] ?? NSNull(), "ahead": upstream["ahead"] ?? NSNull(),
-                    "behind": upstream["behind"] ?? NSNull(), "fetchedAtMs": upstream["fetched_at_ms"] ?? NSNull(),
-                ]
-                continue
-            }
-            let parts = name.split(separator: "_")
-            let key = parts.enumerated().map { $0.offset == 0 ? String($0.element) : $0.element.prefix(1).uppercased() + $0.element.dropFirst() }.joined()
-            camel[key] = value
-        }
-        guard !camel.isEmpty else { return nil }
-        return String(decoding: try JSONSerialization.data(withJSONObject: camel, options: [.sortedKeys]), as: UTF8.self)
+    /// A report as text, or nil for an entry with no identity fields.
+    private func text(_ report: Any) throws -> String? {
+        guard let fields = report as? [String: Any], !fields.isEmpty else { return nil }
+        return String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
     }
 
     private func machine(_ computer: [String: Any], projects: [String]) throws -> AgentMachine {
         let id = try XCTUnwrap(computer["id"] as? String), name = try XCTUnwrap(computer["name"] as? String)
         let version = (computer["protocol"] as? Int).map(String.init) ?? "null"
-        let json = #"{"id":"\#(id)","name":"\#(name)","online":true,"protocolVersion":\#(version),"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[\#(projects.joined(separator: ","))],"worktrees":[],"metadataStatus":"complete"}"#
+        let json = #"{"id":"\#(id)","name":"\#(name)","online":true,"protocolVersion":\#(version),"error":null,"complete":true,"agents":[],"projects":[\#(projects.joined(separator: ","))],"worktrees":[],"metadataStatus":"complete"}"#
         return try JSONDecoder().decode(AgentMachine.self, from: Data(json.utf8))
     }
 
@@ -865,7 +801,7 @@ final class PhoneProjectGroupingFixtureTests: XCTestCase {
                     let projects = try mine.map { checkout -> String in
                         let root = try XCTUnwrap(checkout["root"] as? String)
                         let reports = checkout["reports"] as? [Any] ?? []
-                        let report = try reports.isEmpty ? nil : relayed(reports[min(step, reports.count - 1)])
+                        let report = try reports.isEmpty ? nil : text(reports[min(step, reports.count - 1)])
                         let folder = (root as NSString).lastPathComponent
                         let identity = report.map { #","identity":\#($0)"# } ?? ""
                         return #"{"id":"\#(root)","name":"\#(folder)","available":true,"error":null\#(identity)}"#
@@ -905,8 +841,6 @@ final class PhoneProjectGroupingFixtureTests: XCTestCase {
 }
 
 /// C16 (Rev 2.3.1): the shared fixture's `upstream` table, as the iPhone decodes it.
-/// Each wire value reaches the decoder in camelCase as is (not filtered by the bridge first), so
-/// the phone's own decoder must reject what the desktops reject.
 final class PhoneUpstreamFixtureTests: XCTestCase {
     private static let fixtureURL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // PurePointTests
@@ -924,14 +858,10 @@ final class PhoneUpstreamFixtureTests: XCTestCase {
         let specs: [(id: String, branch: String?, upstream: Any?)] =
             [("a", branch, upstream)] + others.enumerated().map { ("b\($0.offset)", $0.element, nil) }
         let machines = try specs.map { spec -> AgentMachine in
-            var identity: [String: Any] = ["projectId": "p-abcdefghijklmnop", "remoteKey": "github.com/o/repo"]
-            if let branch = spec.branch { identity["currentBranch"] = branch }
-            if let wire = spec.upstream as? [String: Any] {
-                identity["upstream"] = Dictionary(uniqueKeysWithValues: wire.map { key, value in
-                    (["upstream_ref": "upstreamRef", "fetched_at_ms": "fetchedAtMs"][key] ?? key, value)
-                })
-            }
-            let machineJSON = #"{"id":"\#(spec.id)","name":"\#(spec.id)","online":true,"protocolVersion":24,"screenMayBeInexact":false,"error":null,"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":\#(try self.json(identity))}],"worktrees":[],"metadataStatus":"complete"}"#
+            var identity: [String: Any] = ["project_id": "p-abcdefghijklmnop", "remote_key": "github.com/o/repo"]
+            if let branch = spec.branch { identity["current_branch"] = branch }
+            if let wire = spec.upstream { identity["upstream"] = wire }
+            let machineJSON = #"{"id":"\#(spec.id)","name":"\#(spec.id)","online":true,"protocolVersion":24,"error":null,"complete":true,"agents":[],"projects":[{"id":"/\#(spec.id)/repo","name":"repo","available":true,"error":null,"identity":\#(try self.json(identity))}],"worktrees":[],"metadataStatus":"complete"}"#
             return try JSONDecoder().decode(AgentMachine.self, from: Data(machineJSON.utf8))
         }
         return try XCTUnwrap(PhoneProjectGrouping.groups(machines, connected: true).first)

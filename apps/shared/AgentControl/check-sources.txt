@@ -1,0 +1,32 @@
+# The AgentControl model and what it is made of, for the checks that compile it with swiftc alone:
+# check-agent-control.sh, check-navigation.sh and the macOS check-signals.sh. Paths from apps/.
+purepoint-macos/purepoint-macos/Services/DaemonTransport.swift
+purepoint-macos/purepoint-macos/Services/DaemonClient.swift
+purepoint-macos/purepoint-macos/Services/DaemonConnection.swift
+purepoint-macos/purepoint-macos/Services/DaemonProtocol.swift
+purepoint-macos/purepoint-macos/Services/DaemonProtocol+Browser.swift
+purepoint-macos/purepoint-macos/Services/DaemonProtocol+Workspace.swift
+purepoint-macos/purepoint-macos/Services/DaemonConversationSubscription.swift
+purepoint-macos/purepoint-macos/Services/ConversationEventCoalescer.swift
+purepoint-macos/purepoint-macos/Models/MeshErrors.swift
+purepoint-macos/purepoint-macos/Models/Conversation.swift
+purepoint-macos/purepoint-macos/Models/ManifestModel.swift
+purepoint-macos/purepoint-macos/Models/ProjectIdentity.swift
+purepoint-macos/purepoint-macos/Models/ProjectSettings.swift
+purepoint-macos/purepoint-macos/Models/MeshGrants.swift
+purepoint-macos/purepoint-macos/Models/WorktreePlacement.swift
+purepoint-macos/purepoint-macos/Models/AgentSignalSnapshot.swift
+shared/Browser/BrowserInput.swift
+shared/AgentChat/AgentConversationControls.swift
+shared/AgentChat/AgentChatReviewModel.swift
+purepoint-macos/purepoint-macos/Models/UpstreamStatus.swift
+purepoint-macos/purepoint-macos/Models/AgentStatus.swift
+shared/AgentControl/AgentControlDomain.swift
+shared/AgentControl/AgentService.swift
+shared/AgentControl/WorkspaceLayoutFile.swift
+shared/AgentControl/AgentControlModel.swift
+shared/AgentControl/PhoneConversation.swift
+shared/AgentControl/AgentStateMigration.swift
+purepoint-mobile/PurePoint/ScriptedDaemon.swift
+shared/Notifications/PushDevice.swift
+purepoint-macos/purepoint-macos/Models/MeshRefusals.swift

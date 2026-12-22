@@ -29,6 +29,6 @@ struct MeshEndpointTests {
     @Test func givenADeviceMemberShouldGiveItNoEndpoint() {
         MeshMachines.register([MeshDeviceCatalog.RosterMember(id: "d-phone", kind: "device", name: "phone", admin: false)])
         #expect(MeshMachines.memberId(for: MeshMachines.uuid(memberId: "d-phone")) == nil)
-        #expect(MeshMachines.name(memberId: "d-phone") == "phone")
+        #expect(MeshNames.name(memberId: "d-phone") == "phone")
     }
 }
