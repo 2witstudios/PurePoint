@@ -776,7 +776,8 @@ async fn given_a_sign_in_browser_that_has_to_be_killed_should_tell_done_and_keep
 }
 
 // Chromium exits in time, but none of its cookies are on disk: every start here finds them
-// gone. They are carried from the headless browser to the window and back.
+// gone. They are carried from the headless browser to the window and back, and what is on
+// disk meanwhile (each start here copies it) holds only the session cookie.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_in() {
@@ -785,8 +786,11 @@ async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_i
     let tmp = TempDir::new().unwrap();
     let forgets = format!(
         "for arg in \"$@\"; do case \"$arg\" in --user-data-dir=*) \
-         rm -f \"${{arg#*=}}\"/Default/Cookies* \"${{arg#*=}}\"/Default/Network/Cookies*;; esac; done\n\
+         rm -f \"${{arg#*=}}\"/Default/Cookies* \"${{arg#*=}}\"/Default/Network/Cookies*; \
+         cp \"${{arg#*=}}/{}\" '{}'/on-disk.$$ 2>/dev/null;; esac; done\n\
          exec '{}' \"$@\"",
+        pu_engine::browser::session_cookies::FILE,
+        tmp.path().display(),
         installed_browser().display()
     );
     let manager = manager(&tmp).with_executable(wrapper(tmp.path(), &forgets));
@@ -797,6 +801,8 @@ async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_i
         async move { value(eval(manager, (A, caller), Some(tab), &script).await) }
     };
     set(Caller::Agent, "before").await;
+    let session = "document.cookie = 'pu_sid=1; path=/'; 'ok'";
+    value(eval(&manager, (A, Caller::Agent), Some(&a.tab_id), session).await);
     let started = manager
         .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
         .await;
@@ -817,9 +823,27 @@ async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_i
     );
     let kept = value(kept.await).to_string();
     assert!(
-        kept.contains("before=1") && kept.contains("in_window=1"),
+        ["before=1", "in_window=1", "pu_sid=1"]
+            .iter()
+            .all(|cookie| kept.contains(cookie)),
         "{kept}"
     );
+    let on_disk: Vec<String> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("on-disk."))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
+    assert_eq!(on_disk.len(), 2, "one for each hand-over: {on_disk:?}");
+    for file in on_disk {
+        assert!(file.contains("pu_sid"), "{file}");
+        assert!(
+            !["before", "in_window", "expires"]
+                .iter()
+                .any(|p| file.contains(p)),
+            "{file}"
+        );
+    }
     manager.shutdown().await;
 }
 

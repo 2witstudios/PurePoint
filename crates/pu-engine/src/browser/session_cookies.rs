@@ -175,10 +175,20 @@ pub async fn restore(cdp: &Cdp, profile: &Path) -> Result<(), NotKept> {
     let consumed = || {
         let _ = std::fs::remove_file(&file);
     };
-    let cookies: Vec<Value> = serde_json::from_slice(&bytes).map_err(|error| {
+    let mut cookies: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| {
         consumed(); // no later browser could read it either
-        NotKept::Saved(error.to_string())
+        NotKept::Saved("not a list of cookies".into())
     })?;
+    // A development build before v0.18 wrote persistent cookies here too. Off the disk first.
+    let all = cookies.len();
+    cookies.retain(|cookie| cookie.get("expires").is_none());
+    if cookies.len() < all {
+        save(profile, &cookies)?;
+    }
+    if cookies.is_empty() {
+        consumed();
+        return Ok(());
+    }
     let set = set(cdp, cookies).await;
     match &set {
         // It did not answer. One that refuses a cookie would do so each time.
@@ -457,6 +467,16 @@ mod tests {
             matches!(kept, Err(NotKept::Restore { lost: 1, of: 1, .. })),
             "{kept:?}"
         );
+        assert_eq!(saved(dir.path()), ["sid"]);
+    }
+
+    #[tokio::test]
+    async fn given_a_file_with_persistent_cookies_should_take_them_off_the_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cookies = json!([{ "name": "sid" }, { "name": "token", "expires": LATER }]);
+        std::fs::write(path(dir.path()), cookies.to_string()).unwrap();
+        // This browser never takes the file, which stays for the next one.
+        assert!(restore(&browser(|_| Err(EXIT)), dir.path()).await.is_err());
         assert_eq!(saved(dir.path()), ["sid"]);
     }
 
