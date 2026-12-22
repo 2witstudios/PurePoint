@@ -12,9 +12,10 @@
 //! profile's private DACL). It is consumed on restore, so a browser that is
 //! killed rather than closed does not bring back an older session.
 //!
-//! Around a sign-in the persistent cookies go the same way ([`Kept::All`]). Chromium writes
-//! those only every ~30 s and as it exits, and Windows CI saw one lost across a hand-over.
-//! They are in the file only until the next browser has started.
+//! Persistent cookies are Chromium's to keep, but it writes them only every ~30 s and as it
+//! exits, and Windows CI saw one lost across a sign-in's hand-over. So around a sign-in the
+//! daemon also holds those in memory, never on disk (Chromium encrypts its own store), and
+//! sets back the ones the next browser does not have ([`put_back`]).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -42,13 +43,12 @@ const SETTLE: &str = "(function settle(w) { \
     for (let i = 0; i < w.length; i++) { try { settle(w[i]); } catch {} } \
 })(window)";
 
-/// Which cookies are saved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kept {
+/// A browser's cookies, as `Storage.setCookies` parameters.
+#[derive(Debug, Default)]
+pub struct Cookies {
     /// Those Chromium drops as it exits.
-    Session,
-    /// The persistent ones too, for a browser that starts right after.
-    All,
+    pub session: Vec<Value>,
+    pub persistent: Vec<Value>,
 }
 
 /// Why sign-ins may not have made it to the next browser.
@@ -72,9 +72,8 @@ pub enum NotKept {
     },
 }
 
-/// The `kept` cookies among `Storage.getCookies` results, as `Storage.setCookies`
-/// parameters.
-pub fn params(cookies: &[Value], kept: Kept) -> Vec<Value> {
+/// `Storage.getCookies` results as `Storage.setCookies` parameters.
+fn params(cookies: &[Value]) -> Cookies {
     const KEPT: [&str; 11] = [
         "name",
         "value",
@@ -88,50 +87,42 @@ pub fn params(cookies: &[Value], kept: Kept) -> Vec<Value> {
         "sourcePort",
         "partitionKey",
     ];
-    cookies
-        .iter()
-        .filter(|cookie| kept == Kept::All || is_session(cookie))
-        .filter(|cookie| cookie.get("name").and_then(Value::as_str).is_some())
-        .map(|cookie| {
-            let mut param = serde_json::Map::new();
-            for key in KEPT {
-                let Some(value) = cookie.get(key).filter(|v| !v.is_null()) else {
-                    continue;
-                };
-                // `partitionKey` is an object in current Chromium; older ones sent a
-                // string that `setCookies` does not accept.
-                if key == "partitionKey" && !value.is_object() {
-                    continue;
-                }
-                // `setCookies` refuses a Secure cookie from an insecure origin, which
-                // `http://localhost` may set. Left out, it counts as set over https.
-                if key == "sourceScheme" && value == "NonSecure" && cookie["secure"] == true {
-                    continue;
-                }
-                param.insert(key.to_string(), value.clone());
+    let named = |cookie: &&Value| cookie.get("name").is_some_and(Value::is_string);
+    let mut all = Cookies::default();
+    for cookie in cookies.iter().filter(named) {
+        let mut param = serde_json::Map::new();
+        for key in KEPT {
+            let Some(value) = cookie.get(key).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            // `partitionKey` is an object in current Chromium; older ones sent a
+            // string that `setCookies` does not accept.
+            if key == "partitionKey" && !value.is_object() {
+                continue;
             }
-            if !is_session(cookie)
-                && let Some(expires) = cookie.get("expires")
-            {
-                param.insert("expires".into(), expires.clone());
+            // `setCookies` refuses a Secure cookie from an insecure origin, which
+            // `http://localhost` may set. Left out, it counts as set over https.
+            if key == "sourceScheme" && value == "NonSecure" && cookie["secure"] == true {
+                continue;
             }
-            Value::Object(param)
-        })
-        .collect()
-}
-
-fn is_session(cookie: &Value) -> bool {
-    cookie.get("session").and_then(Value::as_bool) == Some(true)
+            param.insert(key.to_string(), value.clone());
+        }
+        if cookie.get("session").and_then(Value::as_bool) == Some(true) {
+            all.session.push(Value::Object(param));
+        } else if let Some(expires) = cookie.get("expires") {
+            param.insert("expires".into(), expires.clone());
+            all.persistent.push(Value::Object(param));
+        }
+    }
+    all
 }
 
 fn path(profile: &Path) -> PathBuf {
     profile.join(FILE)
 }
 
-/// Saves the browser's `kept` cookies to the profile, replacing earlier ones, including
-/// what `pages` (their DevTools sessions) set last. The browser closes even if
-/// this fails.
-pub async fn save(cdp: &Cdp, profile: &Path, pages: &[String], kept: Kept) -> Result<(), NotKept> {
+/// The browser's cookies, including what `pages` (their DevTools sessions) set last.
+pub async fn read(cdp: &Cdp, pages: &[String]) -> Result<Cookies, NotKept> {
     let settled = pages.iter().map(|session| async move {
         let params = json!({ "expression": SETTLE, "silent": true });
         let read = cdp.call_within(SETTLE_TIMEOUT, Some(session), "Runtime.evaluate", params);
@@ -146,21 +137,26 @@ pub async fn save(cdp: &Cdp, profile: &Path, pages: &[String], kept: Kept) -> Re
         }
     });
     futures_util::future::join_all(settled).await;
-    let cookies = cdp
+    stored(cdp).await
+}
+
+async fn stored(cdp: &Cdp) -> Result<Cookies, NotKept> {
+    let reply = cdp
         .call_within(CALL_TIMEOUT, None, "Storage.getCookies", json!({}))
         .await
         .map_err(NotKept::Read)?;
-    let cookies = cookies
-        .get("cookies")
-        .and_then(Value::as_array)
-        .map(|c| params(c, kept))
-        .unwrap_or_default();
+    let cookies = reply.get("cookies").and_then(Value::as_array);
+    Ok(cookies.map(|c| params(c)).unwrap_or_default())
+}
+
+/// Saves session cookies to the profile, replacing earlier ones.
+pub fn save(profile: &Path, cookies: &[Value]) -> Result<(), NotKept> {
     let file = path(profile);
     if cookies.is_empty() {
         let _ = std::fs::remove_file(&file);
         return Ok(());
     }
-    let bytes = serde_json::to_vec(&cookies).expect("JSON values always serialize");
+    let bytes = serde_json::to_vec(cookies).expect("JSON values always serialize");
     if std::fs::read(&file).is_ok_and(|saved| saved == bytes) {
         return Ok(()); // an open sign-in window saves every second
     }
@@ -183,6 +179,45 @@ pub async fn restore(cdp: &Cdp, profile: &Path) -> Result<(), NotKept> {
         consumed(); // no later browser could read it either
         NotKept::Saved(error.to_string())
     })?;
+    let set = set(cdp, cookies).await;
+    match &set {
+        // It did not answer. One that refuses a cookie would do so each time.
+        Err(NotKept::Restore { error, .. }) if !matches!(error, CdpError::Protocol { .. }) => {}
+        _ => consumed(),
+    }
+    set
+}
+
+/// Sets back the persistent `cookies` of the last browser that this one does not have, and
+/// that have not expired. One it has stays as it is: its value may be newer. Called before
+/// any tab opens.
+pub async fn put_back(cdp: &Cdp, mut cookies: Vec<Value>) -> Result<(), NotKept> {
+    const SAME: [&str; 4] = ["name", "domain", "path", "partitionKey"];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |now| now.as_secs_f64());
+    let live = |cookie: &Value| cookie["expires"].as_f64().is_some_and(|at| at > now);
+    cookies.retain(live);
+    if cookies.is_empty() {
+        return Ok(());
+    }
+    let there = stored(cdp).await?;
+    cookies.retain(|cookie| {
+        let same = |found: &Value| SAME.iter().all(|key| found.get(key) == cookie.get(key));
+        !there.persistent.iter().chain(&there.session).any(same)
+    });
+    if cookies.is_empty() {
+        return Ok(());
+    }
+    tracing::info!(
+        "setting back {} cookies Chromium had not kept",
+        cookies.len()
+    );
+    set(cdp, cookies).await
+}
+
+/// Sets `cookies`, one by one if the browser refuses them together.
+async fn set(cdp: &Cdp, cookies: Vec<Value>) -> Result<(), NotKept> {
     let of = cookies.len();
     let set = |cookies: Vec<Value>| {
         cdp.call_within(
@@ -193,10 +228,7 @@ pub async fn restore(cdp: &Cdp, profile: &Path) -> Result<(), NotKept> {
         )
     };
     match set(cookies.clone()).await {
-        Ok(_) => {
-            consumed();
-            return Ok(());
-        }
+        Ok(_) => return Ok(()),
         // One cookie it does not accept makes Chromium refuse them all.
         Err(CdpError::Protocol { .. }) => {}
         Err(error) => {
@@ -207,30 +239,11 @@ pub async fn restore(cdp: &Cdp, profile: &Path) -> Result<(), NotKept> {
             });
         }
     }
-    let each = cookies.into_iter().map(|cookie| {
-        let answer = set(vec![cookie.clone()]);
-        async move { answer.await.err().map(|error| (cookie, error)) }
-    });
-    let each = futures_util::future::join_all(each).await;
-    let mut refused: Vec<(Value, CdpError)> = each.into_iter().flatten().collect();
-    // A persistent one that Chromium had written itself is there all the same.
-    if !refused.is_empty()
-        && let Ok(there) = cdp
-            .call_within(CALL_TIMEOUT, None, "Storage.getCookies", json!({}))
-            .await
-        && let Some(there) = there.get("cookies").and_then(Value::as_array)
-    {
-        const SAME: [&str; 5] = ["name", "value", "domain", "path", "partitionKey"];
-        refused.retain(|(cookie, _)| {
-            !there
-                .iter()
-                .any(|found| SAME.iter().all(|key| found.get(key) == cookie.get(key)))
-        });
-    }
-    consumed();
+    let each = futures_util::future::join_all(cookies.into_iter().map(|c| set(vec![c]))).await;
+    let refused: Vec<CdpError> = each.into_iter().filter_map(Result::err).collect();
     let lost = refused.len();
     match refused.into_iter().next() {
-        Some((_, error)) => Err(NotKept::Restore { lost, of, error }),
+        Some(error) => Err(NotKept::Restore { lost, of, error }),
         None => Ok(()),
     }
 }
@@ -301,6 +314,12 @@ mod tests {
     const EXIT: &str = "exit";
     const SILENT: &str = "silent";
 
+    async fn read_and_save(cdp: &Cdp, dir: &Path, pages: &[&str]) {
+        let pages: Vec<String> = pages.iter().map(|page| page.to_string()).collect();
+        let cookies = read(cdp, &pages).await.unwrap();
+        save(dir, &cookies.session).unwrap();
+    }
+
     fn saved(profile: &Path) -> Vec<String> {
         let bytes = std::fs::read(path(profile)).unwrap_or_else(|_| b"[]".to_vec());
         let cookies: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
@@ -328,9 +347,7 @@ mod tests {
             Some("Storage.getCookies") => Ok(json!({ "cookies": [session_cookie("early")] })),
             other => panic!("{other:?}"),
         });
-        save(&cdp, dir.path(), &["S1".into()], Kept::Session)
-            .await
-            .unwrap();
+        read_and_save(&cdp, dir.path(), &["S1"]).await;
         assert_eq!(saved(dir.path()), ["early", "pu_sid"]);
     }
 
@@ -341,9 +358,7 @@ mod tests {
             Some("Storage.getCookies") => Ok(json!({ "cookies": [session_cookie("sid")] })),
             _ => Err("Session with given id not found."),
         });
-        save(&cdp, dir.path(), &["gone".into()], Kept::Session)
-            .await
-            .unwrap();
+        read_and_save(&cdp, dir.path(), &["gone"]).await;
         assert_eq!(saved(dir.path()), ["sid"]);
     }
 
@@ -356,62 +371,80 @@ mod tests {
             _ => Err(SILENT),
         });
         let started = tokio::time::Instant::now();
-        save(&cdp, dir.path(), &["S1".into(), "S2".into()], Kept::Session)
-            .await
-            .unwrap();
+        read_and_save(&cdp, dir.path(), &["S1", "S2"]).await;
         assert!(started.elapsed() < SETTLE_TIMEOUT * 2);
         assert_eq!(saved(dir.path()), ["sid"]);
     }
 
+    fn persistent(name: &str, value: &str, expires: f64) -> Value {
+        json!({ "name": name, "value": value, "domain": "a.b", "path": "/", "secure": true,
+                "httpOnly": true, "sameSite": "Lax", "expires": expires, "session": false })
+    }
+
+    const LATER: f64 = 32_503_680_000.5; // the year 3000
+
     #[tokio::test]
-    async fn given_a_sign_in_ending_should_carry_persistent_cookies_over_too() {
+    async fn given_persistent_cookies_should_read_them_but_not_write_them_to_the_file() {
         let dir = tempfile::TempDir::new().unwrap();
-        let old = browser(|_| {
-            let token = json!({ "name": "token", "value": "1", "domain": "a.b", "path": "/",
-                                "expires": 1_900_000_000.5, "session": false });
-            Ok(json!({ "cookies": [session_cookie("sid"), token] }))
+        let cdp = browser(|_| {
+            Ok(json!({ "cookies": [session_cookie("sid"), persistent("token", "1", LATER)] }))
         });
-        save(&old, dir.path(), &[], Kept::Session).await.unwrap();
-        assert_eq!(
-            saved(dir.path()),
-            ["sid"],
-            "Chromium keeps the other itself"
-        );
-        save(&old, dir.path(), &[], Kept::All).await.unwrap();
-        let set = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
-        let new = browser({
+        let cookies = read(&cdp, &[]).await.unwrap();
+        save(dir.path(), &cookies.session).unwrap();
+        assert_eq!(saved(dir.path()), ["sid"]);
+        assert_eq!(cookies.persistent[0]["name"], "token");
+        assert_eq!(cookies.persistent[0]["expires"], LATER);
+        assert_eq!(cookies.persistent[0]["httpOnly"], true);
+        assert_eq!(cookies.persistent[0]["sameSite"], "Lax");
+    }
+
+    // Chromium exited in time but had not written "lost". It has a newer "token", and "old"
+    // ran out meanwhile.
+    #[tokio::test]
+    async fn given_a_cookie_chromium_did_not_write_should_set_back_only_that_one() {
+        let set = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cdp = browser({
             let set = set.clone();
             move |command| {
-                *set.lock().unwrap() = command["params"]["cookies"].clone();
+                if command["method"] == "Storage.getCookies" {
+                    return Ok(json!({ "cookies": [persistent("token", "newer", LATER)] }));
+                }
+                let cookies = command["params"]["cookies"].as_array().unwrap();
+                set.lock().unwrap().extend(cookies.clone());
                 Ok(json!({}))
             }
         });
-        restore(&new, dir.path()).await.unwrap();
+        let carried = params(&[
+            persistent("token", "older", LATER),
+            persistent("lost", "1", LATER),
+            persistent("old", "1", 1.0),
+        ]);
+        put_back(&cdp, carried.persistent).await.unwrap();
         let set = set.lock().unwrap().clone();
-        assert_eq!(set[0]["name"], "sid");
-        assert!(set[0].get("expires").is_none());
-        assert_eq!(set[1]["name"], "token");
-        assert_eq!(set[1]["expires"], 1_900_000_000.5);
-        assert!(!path(dir.path()).exists());
+        assert_eq!(set.len(), 1, "{set:?}");
+        assert_eq!(set[0]["name"], "lost");
+        assert_eq!(set[0]["expires"], LATER);
     }
 
     #[tokio::test]
-    async fn given_a_refused_cookie_the_browser_already_has_should_not_call_it_lost() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let token = json!({ "name": "token", "value": "1", "domain": "a.b", "path": "/" });
-        std::fs::write(path(dir.path()), json!([token]).to_string()).unwrap();
-        let cdp = browser(move |command| match command["method"].as_str() {
-            Some("Storage.getCookies") => Ok(json!({ "cookies": [token] })),
+    async fn given_a_cookie_that_cannot_be_put_back_or_checked_should_say_so() {
+        let refusing = browser(|command| match command["method"].as_str() {
+            Some("Storage.getCookies") => Ok(json!({ "cookies": [] })),
             _ => Err("Sanitizing cookie failed"),
         });
-        assert_eq!(restore(&cdp, dir.path()).await, Ok(()));
+        let carried = || params(&[persistent("token", "1", LATER)]).persistent;
+        let kept = put_back(&refusing, carried()).await;
+        assert!(
+            matches!(kept, Err(NotKept::Restore { lost: 1, of: 1, .. })),
+            "{kept:?}"
+        );
+        let kept = put_back(&browser(|_| Err("no")), carried()).await;
+        assert!(matches!(kept, Err(NotKept::Read(_))), "{kept:?}");
     }
 
     #[tokio::test]
     async fn given_cookies_that_cannot_be_read_should_say_so() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let cdp = browser(|_| Err("no"));
-        let kept = save(&cdp, dir.path(), &[], Kept::Session).await;
+        let kept = read(&browser(|_| Err("no")), &[]).await;
         assert!(matches!(kept, Err(NotKept::Read(_))), "{kept:?}");
     }
 
@@ -436,9 +469,6 @@ mod tests {
         let cdp = browser({
             let set = set.clone();
             move |command| {
-                if command["method"] == "Storage.getCookies" {
-                    return Ok(json!({ "cookies": [] }));
-                }
                 let cookies = command["params"]["cookies"].as_array().unwrap();
                 if cookies.iter().any(|c| c["name"] == "bad") {
                     return Err("Invalid cookie fields");
@@ -474,7 +504,7 @@ mod tests {
             json!({ "name": "old", "value": "1", "domain": "a.b", "path": "/", "session": true,
                     "partitionKey": "https://a.b" }),
         ];
-        let params = params(&cookies, Kept::Session);
+        let params = params(&cookies).session;
         assert_eq!(params.len(), 2);
         assert_eq!(
             params[0],
@@ -493,11 +523,8 @@ mod tests {
     fn given_a_secure_cookie_from_localhost_over_http_should_leave_out_the_scheme() {
         let cookie = json!({ "name": "a", "secure": true, "sourceScheme": "NonSecure",
                              "session": true });
-        assert!(
-            params(&[cookie], Kept::Session)[0]
-                .get("sourceScheme")
-                .is_none()
-        );
+        let params = params(&[cookie]).session;
+        assert!(params[0].get("sourceScheme").is_none());
     }
 
     #[cfg(unix)]

@@ -38,7 +38,7 @@ use tokio::sync::Mutex;
 
 use cdp::{Cdp, CdpError, CdpEvent};
 use launch::platform;
-use session_cookies::{Kept, NotKept};
+use session_cookies::NotKept;
 use tab::{Page, Tab, Viewport};
 
 /// How long `open`, `navigate` and history moves wait for the page to load.
@@ -261,18 +261,28 @@ impl Instance {
     /// Returns whether the exit is confirmed; if not, this instance keeps owning
     /// the process (and its profile), so the caller must not start another on it.
     async fn stop_and_wait(&self, wait: Duration) -> bool {
-        self.stop_pages_and_wait(&self.page_sessions(), wait, Kept::Session)
+        self.stop_pages_and_wait(&self.page_sessions(), wait, None)
             .await
     }
 
     /// [`Instance::stop_and_wait`] for a caller that has already taken its tabs off `pages`,
-    /// or keeps more cookies.
-    async fn stop_pages_and_wait(&self, pages: &[String], wait: Duration, kept: Kept) -> bool {
+    /// or wants its persistent cookies `carried` to the next browser.
+    async fn stop_pages_and_wait(
+        &self,
+        pages: &[String],
+        wait: Duration,
+        carried: Option<&std::sync::Mutex<Vec<Value>>>,
+    ) -> bool {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.release_tabs();
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let save = self.save_cookies(pages, kept);
+        let save = async {
+            let persistent = self.save_cookies(pages).await;
+            if let Some(carried) = carried {
+                *carried.lock().unwrap_or_else(|e| e.into_inner()) = persistent;
+            }
+        };
         match close_child(&self.cdp, child, wait, self.graceful_exit, save).await {
             Ok(Exit::Closed) => true,
             Ok(Exit::Killed) => {
@@ -295,10 +305,19 @@ impl Instance {
         pages.map(|page| page.session_id.clone()).collect()
     }
 
-    /// Saves its cookies (see `session_cookies`), noting a failure.
-    async fn save_cookies(&self, pages: &[String], kept: Kept) {
-        let saved = session_cookies::save(&self.cdp, &self.profile, pages, kept).await;
-        self.note_kept(saved);
+    /// Saves its session cookies (see `session_cookies`), noting a failure. Returns the
+    /// persistent ones.
+    async fn save_cookies(&self, pages: &[String]) -> Vec<Value> {
+        match session_cookies::read(&self.cdp, pages).await {
+            Ok(cookies) => {
+                self.note_kept(session_cookies::save(&self.profile, &cookies.session));
+                cookies.persistent
+            }
+            Err(error) => {
+                self.note_kept(Err(error));
+                Vec::new()
+            }
+        }
     }
 
     fn note_kept(&self, kept: std::result::Result<(), NotKept>) {
@@ -809,6 +828,9 @@ struct Shared {
     sign_in_failure: std::sync::Mutex<Option<(String, BrowserError)>>,
     /// Session cookies lost since this sign-in began: as it switched to the window or back.
     sign_in_lost: std::sync::Mutex<Option<NotKept>>,
+    /// The persistent cookies of the browser a sign-in just closed, for the next one to
+    /// start. Never on disk.
+    carried: std::sync::Mutex<Vec<Value>>,
     /// Set once shutdown starts: no startup may publish a browser after it.
     closing: std::sync::atomic::AtomicBool,
     base_dir: Option<PathBuf>,
@@ -850,6 +872,7 @@ impl BrowserManager {
                 signing_in: std::sync::Mutex::new(None),
                 sign_in_failure: std::sync::Mutex::new(None),
                 sign_in_lost: std::sync::Mutex::new(None),
+                carried: std::sync::Mutex::default(),
                 lingering: Mutex::new(None),
                 profile_lock: std::sync::Mutex::new(None),
                 closing: std::sync::atomic::AtomicBool::new(false),
@@ -1188,10 +1211,13 @@ impl Shared {
             .running()
             .await
             .filter(|browser| browser.sign_in.is_some());
+        let opened = open.is_none();
         let window = match open {
             Some(window) => window,
             None => self.open_window(project).await?,
         };
+        // Every project's: the headless browser had to close for the window.
+        let lost = if opened { self.sign_in_lost() } else { None };
         window.touch();
         if moved.as_ref().is_some_and(|tab| tab.page().is_some()) {
             // Already in the window, where the person may be typing: never reload it. A
@@ -1226,6 +1252,14 @@ impl Shared {
                 tracing::debug!("sign-in page did not load: {}", error.message);
             }
             let _ = page.call("Page.bringToFront", json!({})).await;
+        }
+        if let Some(lost) = lost {
+            return Err(BrowserError::new(
+                "BROWSER_SIGN_IN_NOT_KEPT",
+                format!(
+                    "the sign-in window is open, but some sites, in any project, may ask to sign in again: {lost}"
+                ),
+            ));
         }
         Ok(Response::BrowserTab {
             tab: tab.info(),
@@ -1267,7 +1301,11 @@ impl Shared {
         }
         if let Some(current) = current {
             let exited = current
-                .stop_pages_and_wait(&pages.unwrap_or_default(), self.exit_wait, Kept::All)
+                .stop_pages_and_wait(
+                    &pages.unwrap_or_default(),
+                    self.exit_wait,
+                    Some(&self.carried),
+                )
                 .await;
             self.note_lost(&current);
             if !exited {
@@ -1305,7 +1343,7 @@ impl Shared {
         if let Ok(_starting) = self.startup.try_lock()
             && window.is_usable()
         {
-            window.save_cookies(&[], Kept::Session).await;
+            window.save_cookies(&[]).await;
         }
     }
 
@@ -1340,7 +1378,7 @@ impl Shared {
         }
         let pages = window.page_sessions();
         if !window
-            .stop_pages_and_wait(&pages, self.exit_wait, Kept::All)
+            .stop_pages_and_wait(&pages, self.exit_wait, Some(&self.carried))
             .await
         {
             *self.browser.lock().await = Some(window.clone());
@@ -1351,6 +1389,14 @@ impl Shared {
         }
         self.note_lost(window);
         self.reopen_tabs().await
+    }
+
+    /// What the sign-in has lost so far.
+    fn sign_in_lost(&self) -> Option<NotKept> {
+        self.sign_in_lost
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Whether the sign-ins all made it through.
@@ -1567,6 +1613,8 @@ impl Shared {
         };
         // Before any tab opens, so the first page already has them.
         let restored = session_cookies::restore(&cdp, &profile).await;
+        let carried = std::mem::take(&mut *self.carried.lock().unwrap_or_else(|e| e.into_inner()));
+        let put_back = session_cookies::put_back(&cdp, carried).await;
         tracing::info!(pid, sign_in = sign_in.is_some(), browser = %executable.display(), "browser started");
         let instance = Arc::new(Instance {
             cdp: cdp.clone(),
@@ -1584,7 +1632,7 @@ impl Shared {
             not_kept: std::sync::Mutex::new(None),
             sign_in: sign_in.map(str::to_string),
         });
-        instance.note_kept(restored);
+        instance.note_kept(restored.and(put_back));
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
         tokio::spawn(stop_when_idle(
             Arc::downgrade(&instance),
@@ -2206,7 +2254,7 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration, rest_after: Du
                 .as_ref()
                 .is_some_and(track_exit);
             if tracked {
-                instance.save_cookies(&pages, Kept::Session).await;
+                instance.save_cookies(&pages).await;
                 let _ = instance
                     .cdp
                     .call_within(CLOSE_CALL, None, "Browser.close", json!({}))

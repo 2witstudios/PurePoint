@@ -749,9 +749,11 @@ async fn given_a_sign_in_browser_that_has_to_be_killed_should_tell_done_and_keep
     let tmp = TempDir::new().unwrap();
     let manager = manager(&tmp).with_graceful_exit(Duration::ZERO);
     let a = open_in(&manager, A, &url).await;
-    manager
+    // The headless browser had to be killed too: that is said as the window opens.
+    let started = manager
         .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
         .await;
+    assert_eq!(code(&started), "BROWSER_SIGN_IN_NOT_KEPT", "{started:?}");
     let set = "document.cookie = 'pu_kept=1; max-age=86400; path=/'; \
                document.cookie = 'pu_sid=1; path=/'; 'ok'";
     value(eval(&manager, (A, Caller::Viewer), Some(&a.tab_id), set).await);
@@ -768,6 +770,54 @@ async fn given_a_sign_in_browser_that_has_to_be_killed_should_tell_done_and_keep
     let kept = value(kept.await).to_string();
     assert!(
         kept.contains("pu_kept=1") && kept.contains("pu_sid=1"),
+        "{kept}"
+    );
+    manager.shutdown().await;
+}
+
+// Chromium exits in time, but none of its cookies are on disk: every start here finds them
+// gone. They are carried from the headless browser to the window and back.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_that_did_not_write_its_cookies_should_still_be_signed_in() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let forgets = format!(
+        "for arg in \"$@\"; do case \"$arg\" in --user-data-dir=*) \
+         rm -f \"${{arg#*=}}\"/Default/Cookies* \"${{arg#*=}}\"/Default/Network/Cookies*;; esac; done\n\
+         exec '{}' \"$@\"",
+        installed_browser().display()
+    );
+    let manager = manager(&tmp).with_executable(wrapper(tmp.path(), &forgets));
+    let a = open_in(&manager, A, &url).await;
+    let set = |caller, name: &str| {
+        let script = format!("document.cookie = '{name}=1; max-age=86400; path=/'; 'ok'");
+        let (manager, tab) = (&manager, &a.tab_id);
+        async move { value(eval(manager, (A, caller), Some(tab), &script).await) }
+    };
+    set(Caller::Agent, "before").await;
+    let started = manager
+        .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
+        .await;
+    assert!(
+        matches!(started, Response::BrowserTab { .. }),
+        "{started:?}"
+    );
+    set(Caller::Viewer, "in_window").await;
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert!(matches!(done, Response::Ok), "{done:?}");
+    let kept = eval(
+        &manager,
+        (A, Caller::Agent),
+        Some(&a.tab_id),
+        "document.cookie",
+    );
+    let kept = value(kept.await).to_string();
+    assert!(
+        kept.contains("before=1") && kept.contains("in_window=1"),
         "{kept}"
     );
     manager.shutdown().await;
