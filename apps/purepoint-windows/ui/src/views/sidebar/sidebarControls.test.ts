@@ -14,8 +14,8 @@ const showing = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
   .map(([, selector = '']) => selector);
 
 describe("a sidebar row's +", () => {
-  it('given a touchscreen, should not show on every row (C7.2)', () => {
-    expect(css).not.toMatch(/any-pointer|any-hover|hover:\s*none|pointer:\s*coarse/);
+  it('given a touchscreen beside a mouse, should follow the primary pointer', () => {
+    expect(css).not.toMatch(/any-pointer|any-hover/);
   });
 
   it('should show only on the hovered, focused or selected row', () => {
@@ -23,5 +23,20 @@ describe("a sidebar row's +", () => {
     for (const selector of showing) {
       expect(selector).toContain(":is(:hover, :focus-within, [aria-selected='true'])");
     }
+  });
+});
+
+describe('touch only (C7.3)', () => {
+  const touch = /@media \(hover: none\) \{\n([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+
+  it("should keep every row's chevron, in place of its glyph", () => {
+    expect(touch).toMatch(
+      /\.sidebar-row \.sidebar-disclosure \{\s*opacity: 1;\s*pointer-events: auto;/,
+    );
+    expect(touch).toMatch(/\[data-disclosure='true'\] \.sidebar-row-glyph \{\s*opacity: 0;/);
+  });
+
+  it('should not show the +', () => {
+    expect(touch).not.toContain('sidebar-add-button');
   });
 });

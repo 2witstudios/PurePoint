@@ -237,7 +237,17 @@
   opacity: 0;
 }
 
-/* No hover on the primary pointer: the selected row alone shows its controls (above). */
+/* Touch only (C7.3): every row keeps its chevron; the + still waits for focus or selection. */
+@media (hover: none) {
+  .sidebar-row .sidebar-disclosure {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .sidebar-row .sidebar-glyph-slot[data-disclosure='true'] .sidebar-row-glyph {
+    opacity: 0;
+  }
+}
 
 .sidebar-row-name {
   min-width: 0;
