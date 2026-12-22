@@ -249,6 +249,12 @@ async fn daemon(home: &Path, socket: &Path) -> (tokio::process::Child, Client) {
         home,
     ))
     .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    // Chrome doesn't start under a profile folder that isn't a user's. The
+    // daemon and Git go by HOME, which stays the test's.
+    .env(
+        "USERPROFILE",
+        std::env::var_os("USERPROFILE").expect("a user profile"),
+    )
     .arg("--socket")
     .arg(socket)
     .stdin(Stdio::null())
