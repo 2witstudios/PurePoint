@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MeshComputerRow } from './meshDeviceCatalog.ts';
 import { MESH_PRESETS, type MeshPolicyGrant } from './meshGrants.ts';
 import {
+  accessInForce,
   capabilities,
   countLine,
   customizeGroups,
@@ -164,6 +165,18 @@ describe("a device's access", () => {
       uniform: true,
     });
     expect(deviceAccess([grant(['read'], { from: 'd-2' })], 'd-1', 0).level).toBe('none');
+  });
+
+  it('should say what is still in force, and where', () => {
+    const held = (...grants: MeshPolicyGrant[]) =>
+      accessInForce('phone', deviceAccess(grants, 'd-1', 0), (id) => id.slice(2));
+    expect(held(grant(MESH_PRESETS.manage), grant(MESH_PRESETS.view))).toBe(
+      'phone still has Full access on every machine.',
+    );
+    expect(held(grant(['fs_read', 'diff'], { to: 'm-studio' }))).toBe(
+      'phone still has custom access (read files and changes) on studio.',
+    );
+    expect(held()).toBe('phone has no access now.');
   });
 
   it('should put what is allowed in plain words', () => {

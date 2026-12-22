@@ -285,6 +285,28 @@ const LEVEL_WORDS: Readonly<Record<DeviceAccess['level'], string>> = {
   none: 'No access',
 };
 
+/** What a device still has when changing it failed: "phone still has Full access on every machine." */
+export function accessInForce(
+  name: string,
+  access: DeviceAccess,
+  machineName: (id: string) => string,
+): string {
+  if (access.level === 'none') return `${name} has no access now.`;
+  const what =
+    access.level === 'custom'
+      ? `custom access (${capabilities(access.ops)
+          .filter(({ allowed }) => allowed)
+          .map(({ text }) => text.toLowerCase())
+          .join('; ')})`
+      : access.level === 'manage'
+        ? PRESET_NAMES.manage
+        : `${PRESET_NAMES[access.level]} access`;
+  const where = access.targets.includes(EVERY_MACHINE)
+    ? 'every machine'
+    : access.targets.map(machineName).join(', ');
+  return `${name} still has ${what} on ${where}.`;
+}
+
 /** The list's line under a device's name: "Can control · active now". */
 export function deviceLine(access: DeviceAccess, active: boolean): string {
   const words = LEVEL_WORDS[access.level];

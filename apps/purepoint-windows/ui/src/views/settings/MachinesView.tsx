@@ -43,6 +43,7 @@ import {
   type StatusTone,
   EVERY_MACHINE,
   PRESET_NAMES,
+  accessInForce,
   countLine,
   deviceAccess,
   deviceLine,
@@ -189,7 +190,18 @@ export function MachinesView({
   };
 
   const setAccess = (row: MeshDeviceRow, ops: readonly string[], targets: readonly string[]) => {
-    void perform(() => mesh.setAccess(row.id, ops, targets), undefined, row.name);
+    const change = async () => {
+      const refusal = await mesh.setAccess(row.id, ops, targets);
+      if (refusal === null) return null;
+      // Say what it can still do: a wider access than the one chosen may be in force.
+      const held = deviceAccess(mesh.roster?.grants ?? [], row.id, now());
+      const nameOf = (id: string) => rosterName(mesh.roster, id) ?? id;
+      return {
+        code: '',
+        message: `${accessInForce(row.name, held, nameOf)} ${refusalMessage(refusal, row.name, mesh.roster)}`,
+      };
+    };
+    void perform(change, undefined, row.name);
   };
 
   /** A join decision's refusal names the machine holding the join, never the one joining. */

@@ -639,9 +639,50 @@ describe('a phone or tablet', () => {
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
     expect(await screen.findByTestId('machines-error')).toHaveTextContent(
-      'Its old access may still be in place.',
+      'phone still has Control access on every machine. The old access could not be removed.',
     );
     expect(sent(mesh).map((request) => request.type)).toEqual(['mesh_grant']);
+  });
+
+  it('given the old, wider access is not removed, should say it is still in force', async () => {
+    const mesh = grantingDaemon([grant(MESH_PRESETS.manage)]);
+    const answer = mesh.request.getMockImplementation();
+    mesh.request.mockImplementation((request) =>
+      request.type === 'mesh_ungrant'
+        ? Promise.resolve({ type: 'error', code: 'MESH', message: 'the disk is full' } as Response)
+        : (answer?.(request) ?? Promise.resolve({ type: 'ok' } as Response)),
+    );
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('d-phone');
+    fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
+    expect(await screen.findByTestId('machines-error')).toHaveTextContent(
+      'phone still has Full access on every machine. the disk is full',
+    );
+    expect(within(detail).getByRole('radio', { name: 'Full access' })).toBeChecked();
+  });
+
+  it('given another admin changed its access meanwhile, should remove what is there now', async () => {
+    const mesh = grantingDaemon([grant(MESH_PRESETS.manage)]);
+    const answer = mesh.request.getMockImplementation();
+    let changed = false;
+    mesh.request.mockImplementation((request) => {
+      if (request.type === 'mesh_ungrant' && !changed) {
+        changed = true;
+        return Promise.resolve({
+          type: 'error',
+          code: 'MESH_GRANT_NOT_FOUND',
+          message: 'that grant is not in the policy',
+        } as Response);
+      }
+      return answer?.(request) ?? Promise.resolve({ type: 'ok' } as Response);
+    });
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('d-phone');
+    fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
+    await waitFor(() => {
+      expect(mesh.grants()).toEqual([grant(MESH_PRESETS.view)]);
+    });
+    expect(screen.queryByTestId('machines-error')).toBeNull();
   });
 
   it('given access every device has, should say it stays', async () => {

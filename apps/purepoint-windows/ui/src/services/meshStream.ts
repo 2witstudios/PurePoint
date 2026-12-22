@@ -65,7 +65,7 @@ import {
   refuseRequest,
   sessionsFromFrame,
 } from '../model/meshDeviceJoin';
-import type { MeshPreset } from '../model/meshGrants';
+import { MESH_GRANT_NOT_FOUND, type MeshPreset } from '../model/meshGrants';
 import { setAccessRequests } from '../model/machinesPage';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
@@ -269,12 +269,13 @@ export class MeshFollower {
       if (request.type !== 'mesh_ungrant' || left === 0) {
         return {
           code: '',
-          message: 'Its old access may still be in place. Choose its access again.',
+          message: 'The old access could not be removed.',
         };
       }
       left -= 1;
       const refusal = await this.adminRequests([request]);
-      if (refusal !== null) return refusal;
+      // Changed meanwhile (another admin's policy landed): the roster was just read again.
+      if (refusal !== null && refusal.code !== MESH_GRANT_NOT_FOUND) return refusal;
     }
   }
 
