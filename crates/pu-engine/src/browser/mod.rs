@@ -1567,34 +1567,32 @@ impl Shared {
                         "a person is signing in to a site in this machine's browser window; this tab closes when they finish, unless it is used again before",
                     ))
                 };
-                let (page, instance) = {
-                    // Not while a sign-in starts or ends: a close is either remembered before
-                    // the tabs are put back, or waits until they are and then goes through.
-                    let _starting = self.startup.lock().await;
-                    if self.signing_in().is_some() {
-                        return refuse();
-                    }
-                    match tab.page() {
-                        Some(page) if page.window => return refuse(),
-                        Some(page) => (page, self.running().await),
-                        None => {
-                            self.tabs.close(&tab);
-                            return Ok(Response::Ok);
-                        }
+                // No sign-in starts or ends until this returns: a close is either remembered
+                // before the tabs are put back, or waits until they are and then goes through.
+                let _starting = self.startup.lock().await;
+                if self.signing_in().is_some() {
+                    return refuse();
+                }
+                let page = match tab.page() {
+                    Some(page) if page.window => return refuse(),
+                    Some(page) => page,
+                    None => {
+                        self.tabs.close(&tab);
+                        return Ok(Response::Ok);
                     }
                 };
-                let Some(instance) = instance else {
+                let Some(instance) = self.running().await else {
                     self.tabs.close(&tab);
                     return Ok(Response::Ok);
                 };
-                if self.retire(&instance, Some(&tab.id)).await {
+                if self.retire_locked(&instance, Some(&tab.id)).await {
                     return Ok(Response::Ok);
                 }
                 // The tab is forgotten only once Chromium has closed it: a close that
                 // did not get through leaves it listed, so it can be closed again.
                 instance.close_target(&page.target_id).await?;
                 self.tabs.close(&tab);
-                self.retire(&instance, None).await;
+                self.retire_locked(&instance, None).await;
                 return Ok(Response::Ok);
             }
             _ => {}

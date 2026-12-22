@@ -22,12 +22,16 @@ const OLD_LOCK: &str = ".pu-daemon.lock";
 /// The profile a daemon on `socket` uses. Only the one on the default socket gets the
 /// shared profile: a development daemon has its own, and never blocks the real one.
 pub fn name_for_socket(socket: &Path, default_socket: Option<&Path>) -> String {
-    if default_socket.is_some_and(|default| pu_core::canon::same_path(socket, default)) {
+    // `--socket` may be relative: two folders' `dev.sock` are two daemons.
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let socket = absolute(socket);
+    if default_socket.is_some_and(|default| pu_core::canon::same_path(&socket, &absolute(default)))
+    {
         return SHARED.into();
     }
     // FNV-1a: `DefaultHasher` may change between releases.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in pu_core::canon::normalize(socket)
+    for byte in pu_core::canon::normalize(&socket)
         .as_os_str()
         .as_encoded_bytes()
     {
@@ -96,11 +100,12 @@ fn adopt_in_steps(
         })?;
         #[cfg(unix)]
         drop(hold);
-        // On disk before anything is deleted, so a power cut cannot lose both.
-        pu_core::private_fs::sync_dir(base).map_err(io_error(base))?;
         let _ = std::fs::remove_file(shared.join(OLD_LOCK));
         tracing::info!(profile = %newest.display(), "this project's browser logins are now shared by every project");
     }
+    // The rename is on disk before anything is deleted, so a power cut cannot lose both. An
+    // earlier run may have stopped between the two, so this one does not take it for granted.
+    pu_core::private_fs::sync_dir(base).map_err(io_error(base))?;
     for entry in std::fs::read_dir(&old).map_err(io_error(&old))? {
         let path = entry.map_err(io_error(&old))?.path();
         step("delete").map_err(io_error(&path))?;
@@ -441,6 +446,14 @@ mod tests {
         assert_ne!(
             dev,
             name_for_socket(Path::new("/tmp/two.sock"), Some(default))
+        );
+        // However the path is spelled, it is the same daemon.
+        let here = std::env::current_dir().unwrap().join("dev.sock");
+        let relative = Path::new("dev.sock");
+        assert_eq!(name_for_socket(relative, Some(&here)), "profile");
+        assert_eq!(
+            name_for_socket(relative, Some(default)),
+            name_for_socket(&here, Some(default))
         );
     }
 }

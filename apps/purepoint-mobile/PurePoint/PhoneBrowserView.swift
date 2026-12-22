@@ -262,7 +262,7 @@ struct PhoneBrowserView: View {
 
     private var canControl: Bool { model.permission(on: session.machine) == .control }
     /// The machine whose browser this is, for the sign-in banners.
-    private var host: BrowserHost { .machine(model.machines.first { $0.id == session.machine }?.name) }
+    private var signInHost: BrowserHost { .machine(model.machines.first { $0.id == session.machine }?.name) }
     private var drives: Bool { canControl && session.drivingMine && session.tab?.isHumanDriving == true }
 
     var body: some View {
@@ -279,9 +279,9 @@ struct PhoneBrowserView: View {
                 default:
                     canvas
                 }
-                if let signingIn = session.tab?.signingIn(on: host) {
+                if let signingIn = session.tab?.signingIn(on: signInHost) {
                     signInBanner(signingIn.text)
-                } else if let tab = session.tab, let text = tab.signInNotice(on: host, dismissed: dismissedSignIn) {
+                } else if let tab = session.tab, let text = tab.signInNotice(on: signInHost, dismissed: dismissedSignIn) {
                     signInBanner(text) { dismissedSignIn = tab.signInNeeded?.dismissalKey }
                 }
                 if let notice = session.notice {

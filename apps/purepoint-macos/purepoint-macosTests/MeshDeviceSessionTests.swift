@@ -516,7 +516,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         XCTAssertEqual(server.clientCertificate, F.deviceCert, "the device presents its member certificate")
         XCTAssertNil(server.proofSignature)
         let answer = try await bounded { try await session.client(for: F.computer).send(.health) }
-        guard case .healthReport(_, _, 24, 3) = answer else { return XCTFail("\(answer)") }
+        guard case .healthReport(_, _, DaemonProtocol.version, 3) = answer else { return XCTFail("\(answer)") }
         XCTAssertEqual(server.asked, ["device_hello", "health"])
     }
 
