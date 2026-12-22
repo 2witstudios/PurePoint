@@ -11,7 +11,8 @@ export type MeshMemberState = {
   member_id: string;
   /**
    * A C31 state: `ok`, `unreachable`, `timeout`, `not_granted`,
-   * `revoked`, `identity`, `version`, `expired` or `error`.
+   * `revoked`, `identity`, `version`, `expired`, `not_listed` (it doesn't
+   * know this computer yet) or `error`.
    */
   state: string | null;
   /**
