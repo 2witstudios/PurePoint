@@ -1440,8 +1440,13 @@ impl Shared {
         }
         let tabs = self.tabs.all();
         // With no tab to show, a browser still starts to take the cookies.
-        let nothing_to_do = tabs.is_empty() && self.carried().is_empty();
-        if nothing_to_do || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+        let unchecked = !self.carried().is_empty();
+        let closing = self.closing.load(std::sync::atomic::Ordering::SeqCst);
+        if closing || (tabs.is_empty() && !unchecked) {
+            if unchecked {
+                let mut lost = self.sign_in_lost.lock().unwrap_or_else(|e| e.into_inner());
+                lost.get_or_insert(NotKept::Unchecked);
+            }
             return self.finish_sign_in(self.sign_ins_kept());
         }
         let not_reopened = |error: BrowserError| {
@@ -3124,6 +3129,26 @@ mod tests {
         let files = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(files, 0, "nothing persistent on disk");
         assert!(shared.finish_sign_in(Ok(())).is_ok());
+        assert!(shared.carried().is_empty());
+    }
+
+    // No browser starts any more to see whether Chromium kept the cookies.
+    #[tokio::test]
+    async fn given_a_sign_in_ending_as_the_daemon_stops_should_not_say_ok() {
+        let manager = BrowserManager::new(None);
+        let shared = &manager.shared;
+        let (out, _) = tokio::io::duplex(64);
+        let (_, input) = tokio::io::duplex(64);
+        let window = sign_in_window(shared, Cdp::start(input, out), PathBuf::new());
+        window.cdp.closed().await;
+        *shared.browser.lock().await = Some(window.clone());
+        shared.set_signing_in(Some("/a"));
+        *shared.carried() = vec![json!({ "name": "token" })];
+        shared
+            .closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ended = shared.close_window(&window).await;
+        assert_eq!(ended.unwrap_err().code, "BROWSER_SIGN_IN_NOT_KEPT");
         assert!(shared.carried().is_empty());
     }
 

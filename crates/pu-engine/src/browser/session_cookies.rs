@@ -64,6 +64,8 @@ pub enum NotKept {
         "the browser did not close in time and was stopped, so what it had not saved may be gone"
     )]
     Killed,
+    #[error("the daemon is shutting down, so nothing checked that cookies were kept")]
+    Unchecked,
     #[error("the browser did not take {lost} of {of} cookies: {error}")]
     Restore {
         lost: usize,
