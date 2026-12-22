@@ -9,9 +9,9 @@ The Windows app is the macOS app on Windows. It has the Mac app's full feature s
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and menus;
-- Agents hub, Triggers and Settings;
+- Settings, with the Agents hub and Triggers in Settings › Agents;
 - remote machines over SSH;
-- Point Guard, notifications, CLI install and in-place updates.
+- notifications, CLI install and in-place updates.
 
 It also covers everything the app depends on in the engine and CLI: ConPTY agent hosting, a private named-pipe daemon endpoint, Windows shells and environments, owner-only files, autostart, the install layout, Windows path rules and worktree removal while files are open.
 
@@ -133,7 +133,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 
 - REQ-WINAPP-001: Given Windows 11 22H2 or later on x64 or arm64, should install and run the app, `pu.exe` and `pu-engine.exe` with no WSL, Git Bash or admin rights. Given Windows 10, should refuse to install with a message naming the minimum version.
 - REQ-WINAPP-002: Given the parity matrix, should give every non-excluded macOS source file a Windows counterpart, and the release gate should pass with no `todo` rows (`check-parity-matrix.mjs --no-todo`).
-- REQ-WINAPP-003: Given the app, should present the Mac shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers, Settings and Point Guard, driven by stores that mirror the Mac state classes.
+- REQ-WINAPP-003: Given the app, should present the Mac shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, and Settings with the Agents hub and Triggers in Settings › Agents, driven by stores that mirror the Mac state classes.
 
 ### IPC endpoint
 
@@ -221,11 +221,10 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 - REQ-WINAPP-055: Given `pu --machine <name>` on Windows, should use the same relay, with no forward socket, `forward.lock` or stale-forward sweep compiled in.
 - REQ-WINAPP-088: Given the sidebar, should show the project-first tree of desktop-app APP-020 (MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2) with Mac parity:
   - projects merge by `project_id` only when a daemon reported one; otherwise each checkout groups by its own `ProjectKey`;
-  - machine rows by name lead the tree, the project rows name no machine and have no main row, worktree and session rows on another machine end in its icon (its name on hover; `--pp-computer-*` colors, by `computerHues`), the machine rows' icons take the same colors, and a location filter narrows the tree;
+  - machine rows by name lead the tree with nothing above them, the project rows name no machine and have no main row, worktree and session rows on another machine end in its icon (its name on hover; `--pp-computer-*` colors, by `computerHues`), the machine rows' icons take the same colors, and a row's + shows only on hover, focus or the selected row;
   - a machine that is offline, stopped, outdated, disconnected or not yet connected keeps its checkouts greyed with the reason, never hidden;
   - each machine's last report is kept in localStorage (`purepoint.machineCheckouts`, versioned and bounded, without the remote URL) to seed those rows at launch;
   - a project-row selection is pinned to the checkout it acts on.
-  The Windows app has one main window, so the location filter is stored once (`purepoint.sidebarLocationFilter.v1`).
 - REQ-WINAPP-089: Given a checkout with no remote, should offer Publish… as desktop-app APP-021 describes (MESH-PROJ.3, contract C4), with Mac parity: the same menu entries (disabled while its machine cannot be reached), the same sheet, request, refusal wording and the regroup on success, and the same move of the project's saved order, closed row and selected row from its old project ID to its new one. The C4 request and result types are hand-written in `ui/src/services/subscriptions.ts` until the daemon lane generates them (protocol 24). The Windows sidebar has no provisional rows, so there is no awaiting-the-daemon state to disable it for.
 - REQ-WINAPP-090: Given a project with a remote and a machine with no checkout of it, should offer Open at <machine>… as desktop-app APP-022 describes (MESH-PROJ.4, contract C5), with Mac parity: the same machines (this PC while its daemon is up, then by name each machine connected with its daemon running and its projects read), the same dialog, suggested folder, phase text, progress bar, cancel by request ID, refusal wording, and on success the same refresh, identity, join and pinned selection, with the project's order and expansion unchanged. The C5 request and reply types are hand-written in `ui/src/services/subscriptions.ts` and decoded in `ui/src/services/daemonConnection.ts` until the daemon lane generates them (protocol 24). The clone's frames come through the backend's streamed request (`daemon_stream_request` / `machine_stream_request`, `backendStreamRequester` in `ui/src/services/daemonStream.ts`, the default `cloneStreams` for this PC and every machine); a stream that ends before the result says "<machine> stopped answering before the clone finished." Cancel follows C5 Rev 2.1: the `ok` to `cancel_clone` only means the cancel was sent, so the dialog says "Cancelling…" and stays until the clone's `CANCELLED` (closes silently) or its result (applied as a success). Only a daemon at protocol `PROJECT_PLACEMENT_PROTOCOL` (24, `ui/src/model/openAtComputer.ts`) or later is sent `suggest_clone_dir`, `clone_project` or `cancel_clone`, and Open at… is offered for no other machine; the protocol is the one its daemon reports to a `health` request each time it comes up (per machine, and for this PC), and an unknown one is not offered.
 - REQ-WINAPP-091: Given a project with checkouts at several locations, New worktree should offer the location picker as desktop-app APP-023 describes (MESH-PROJ.5, contract C6), with Mac parity: one option per checkout, keyed by the checkout rather than its location (so two clones on one machine are both offered, each with its folder), Local first then by machine name, unreachable ones disabled with their reason, no picker for a single checkout, starting on `lastLocation.<project_id>` (stored per client in `localStorage`; a machine ID or `local`) while that location is reachable, else the project row's pinned checkout, else the first reachable. New worktree and an agent spawned into a new top-level worktree both open the picker first (Mac APP-023). The chosen checkout's daemon gets `create_worktree` (or a new-worktree `spawn`) with `fetch_base` when the checkout has an identifying remote and that daemon speaks protocol 24 or later (`speaksProjectPlacement`); below 24, or with the protocol unknown, no flag is sent and the picker labels the location "(base is local)"; `worktree_fetch_failed` creates nothing and keeps the dialog open with Retry and, when the daemon reports the local tip, "Use local <base> at <sha>", which resends with `allow_local_base` alone: it means "create from the local tip, do not fetch" and overrides `fetch_base`, which is left out (C6 Rev 2.1). Child Worktree keeps creating under the selected worktree without the picker, and nested worktrees never carry either flag. The C6 fields are hand-written in `ui/src/services/subscriptions.ts` until the daemon lane generates them (protocol 24); until then the backend may refuse the new fields, which shows as a plain error.
@@ -259,7 +258,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 ### Platform services
 
 - REQ-WINAPP-074: Given Open Project, should use the Tauri dialog plugin's folder picker. Reveal and open-in-default-app should use the opener plugin (Explorer, `ShellExecute`).
-- REQ-WINAPP-075: Given the Point Guard pairing secret, should store it in Windows Credential Manager through the `keyring` crate, under service `PurePoint.PointGuard.Pairing` with the endpoint as account, and never in a file.
+- REQ-WINAPP-093: Given state left by Point Guard, which the app no longer has, should delete what only the app used when it starts: `<app data>\PurePoint.PointGuard\`, the Credential Manager items ending `.PurePoint.PointGuard.Pairing`, and its `localStorage` keys. A saved layout drops `ws-point-guard:*` workspaces and `point_guard` tabs as it loads and is written back once; a layout from a newer build is left as it is. `~\.pi\agent` and what `pu phone` uses are never touched.
 - REQ-WINAPP-076: Given a new release, should check the signed `latest.json` feed with `tauri-plugin-updater`, verify the update signature with the public key in the app config, and offer the Mac's Check for Updates menu item and About status.
 - REQ-WINAPP-077: Given the installer, should be an NSIS per-user install (no admin) that bundles `pu.exe`, `pu-engine.exe`, the Point Guard runtime and the WebView2 bootstrapper. Uninstall removes the app and the Run value, and leaves `%USERPROFILE%\.pu` intact.
 - REQ-WINAPP-078: Given a waiting or broken agent while the window is unfocused, should post a Windows toast that focuses the agent's pane when clicked, and show the unseen count as a taskbar overlay badge.
@@ -269,12 +268,6 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 - REQ-WINAPP-081: Given `pu phone install|start|stop|restart|status|run|login|model|cwd|uninstall` on Windows, should behave as on Linux, with the Run value `PurePoint Point Guard` (`"<pu.exe>" phone start`) in place of the systemd unit, state in `%LOCALAPPDATA%\PurePoint\point-guard` and the owner pipe as the admin channel. The token is sent only after the pipe's server runs as this user; the state directory and token must pass `check_private`.
 - REQ-WINAPP-082: Given `pu-point-guard-lock` on Windows, should take `LockFileEx` on the lock handle its parent passed by inheritance (`--handle` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, or libuv's CRT descriptor 3), after the same checks as on Unix: owner SID and owner-only DACL on the file and its directory, no reparse point, one link, and the path naming the same file. The bridge opens the lock without sharing (`UV_FS_O_EXLOCK`), so a second owner fails with `lock_busy` until the first releases, as the shared Unix OFD does after a helper crash.
 - REQ-WINAPP-083: Given a headless Windows bridge started by `pu phone`, should listen on no network address: mesh devices reach its Point Guard chat through the mesh, and the launch environment carries no listener setting (`PI_MOBILE_*`).
-
-### App-managed Point Guard runtime (WIN-9.3)
-
-- REQ-WINAPP-084: Given app launch, should start the bundled runtime as an app-owned child, `node.exe bridge\main.js --managed`, with no window, the user's home as working directory and the app's environment minus every `PU_*`, `PI_*`, `POINT_GUARD_*` and `NODE_*` variable (except `NODE_EXTRA_CA_CERTS`) and `PATH`, plus the launch variables in Interfaces. It is ready only when the private `admin.json` names this child's pid, this launch's `POINT_GUARD_INSTANCE_ID` and the owner pipe of the state directory; it fails with the bridge's `error.json` when the child exits first, and after 30 seconds otherwise. A debug build starts it only with `PUREPOINT_POINTGUARD_DEV=1`.
-- REQ-WINAPP-085: Given a bundled runtime, should verify its seal before every launch: `runtime-manifest.json` lists the SHA-256 of every file in the runtime directory, and a missing, changed or unlisted file, or a link or reparse point, refuses the launch with "PurePoint's files were modified after it was installed, so Point Guard won't start. Reinstall PurePoint." A build that sets `PUREPOINT_POINTGUARD_MANIFEST_SHA256` also refuses a manifest whose own digest differs.
-- REQ-WINAPP-086: Given Quit (closing the main window) while Point Guard runs, should ask it to stop while idle (`runtime.stop`) and wait for the exact owned child to exit; when that fails, offer the Mac's "Point Guard is still running" choice, where Stop Point Guard and Quit closes the lifetime pipe and waits, and Cancel keeps the app open. A bridge that was ready and exits unexpectedly is restarted after 1, 2, 4, 8 and 16 seconds, then left for Retry; a failed start is never retried automatically.
 
 ### Unix unchanged and exclusions
 
@@ -386,8 +379,7 @@ Owner: the current user. `check_private` accepts the user, SYSTEM or Administrat
 | `%USERPROFILE%\.pu\` | `daemon.sock.{pid,lock,projects.json}`, `daemon.log`, `machines.json`, `attachments\`, the same files as on Unix |
 | `<project>\.pu\` | manifest, `workspaces.json` v4 (byte-compatible with the Mac), worktrees |
 | Tauri app data dir | window geometry, sidebar width, selection, open projects, preferences, custom key bindings |
-| Credential Manager | `PurePoint.PointGuard.Pairing` / `<endpoint>` |
-| `%LOCALAPPDATA%\PurePoint\point-guard` | Point Guard bridge state (WIN-9.1) |
+| `%LOCALAPPDATA%\PurePoint\point-guard` | `pu phone` bridge state (WIN-9.1) |
 | `%USERPROFILE%\.pu\pointguard\<version>\` | `pu phone` payload: `runtime-manifest.json` (`layout: "windows"`), `bin\node.exe`, `bin\point-guard-lock.exe`, `bridge\main.js`; `phone-host.json` (pid and creation time) and `phone-host.log` beside the versions |
 | app install dir (NSIS per-user) | app exe, `pu.exe`/`pu-engine.exe` sidecars, Point Guard runtime in the resource dir's `PointGuard\` (WIN-9.3) |
 
@@ -417,13 +409,13 @@ Release (WIN-10.4): on a `v<version>` tag, `release.yml`'s `windows` job builds 
 - **Feed.** `plugins.updater.endpoints` is `https://github.com/2witstudios/PurePoint/releases/download/appcast/latest-windows.json`: an asset of the same fixed `appcast` release as the Mac's `appcast.xml`, so each platform's release replaces only its own feed asset and neither depends on which release GitHub marks latest. The feed is Tauri's static `latest.json` format; its `platforms` (`windows-<x86_64|aarch64>-nsis` and `windows-<arch>`) point at the setup exe on the versioned `v<version>` release.
 - **Signature.** The setup exe is verified against `plugins.updater.pubkey` (minisign) after download and before it runs, and `requireSignedVersion` makes the signature's trusted comment name the version the feed announces, so a tampered feed cannot pair a new version with an older signed installer. There is no release key yet (WIN-10.6): `tauri.conf.json` carries a placeholder starting with `PLACEHOLDER`, and a build with it never fetches the feed and shows "Updates not configured". `npm run bundle` merges `TAURI_UPDATER_PUBKEY` over it; with `TAURI_SIGNING_PRIVATE_KEY` (or `_PATH`, plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` when encrypted) it signs each installer with `tauri signer sign --app-version <version>` (`<setup>.exe.sig`) and writes `latest-windows.json` beside it in `bundle/nsis/` (notes from `PUREPOINT_RELEASE_NOTES`); without the private key it skips both with a warning, and a private key without `TAURI_UPDATER_PUBKEY` fails the build. The signing key reaches only the signer, not cargo or the bundler. One run writes the feed for its `--arch`.
 - **States** (the `updater-state` event, commands `updater_status`, `updater_check`, `updater_download`, `updater_install`): `idle`, `notConfigured`, `checking`, `upToDate`, `available` (version, notes, date), `downloading` (bytes, total), `readyToRestart`, `installing`, `error`. Help → Check for Updates… opens the update dialog with Sparkle's texts and buttons (Install Update / Remind Me Later, then Install and Relaunch) and is disabled while a check, download or install runs, as Sparkle's `canCheckForUpdates` disables it on the Mac. Settings › About shows the status line and Check for Updates… button (WIN-8.11). There is no background check: Sparkle asks before checking automatically, and that prompt is not ported.
-- **Install.** Install and Relaunch first takes Point Guard through the quit path (stop, or the "still running" prompt for the owned run; declining keeps the update ready), then shuts the daemon down (`Shutdown`, terminate after 3 s), then the plugin writes the setup exe to a temp file and runs it passive (`/P /R /UPDATE`, relaunching the app) and the app exits. The installer hooks (Installer, above) still stop anything left running from the install dir.
+- **Install.** Install and Relaunch first shuts the daemon down (`Shutdown`, terminate after 3 s), then the plugin writes the setup exe to a temp file and runs it passive (`/P /R /UPDATE`, relaunching the app) and the app exits. The installer hooks (Installer, above) still stop anything left running from the install dir.
 - **Permissions.** The window is granted none of the plugin's own commands; the app's `updater_*` commands are the only way to install, so an install always passes the release-key check and the shutdown above.
 - **Tests.** `src-tauri/tests/updater.rs` runs the plugin in a mock app against a feed served on 127.0.0.1, with a public key and signatures made by throwaway `tauri signer generate` keys (no private key is kept): newer version → available, then downloaded and verified; same version → up to date; a signature from another key, or for another version → error; the placeholder key → not configured with no request made; an unreachable feed → error. Nothing is installed. It is an integration test because the mock app links `TaskDialogIndirect`, and `build.rs` embeds the app manifest (Common Controls 6) in test executables only. `scripts/updater-feed.test.mjs` (in `npm test`) checks the feed and key handling and signs a file with a throwaway key.
 
-### Point Guard runtime (app, WIN-9.3)
+### Phone bridge payload (WIN-9.3)
 
-`src-tauri/src/pointguard/` (front end `ui/src/services/pointguard.ts`, `ui/src/state/pointGuardService.ts`). The staged payload is the `pu phone` layout, so one staging serves both:
+The installer still ships the `pu phone` bridge payload. The app does not run it:
 
 | Path in `<resource dir>\PointGuard\` | Contents |
 |---|---|
@@ -432,37 +424,11 @@ Release (WIN-10.4): on a `v<version>` tag, `release.yml`'s `windows` job builds 
 | `bin\point-guard-lock.exe` | `pu-point-guard-lock.exe` |
 | `bridge\`, `node_modules\`, `docs\`, `support\`, `package.json` | the bridge without tests, production dependencies (`npm ci --omit=dev --ignore-scripts`, other platforms' `pi-tui` natives removed) |
 
-`apps/purepoint-windows/scripts/stage-pointguard-runtime.mjs --out <dir> --lock-helper <exe>` stages it and prints the manifest's SHA-256; `--seal <dir>` rewrites only the seal. `npm run bundle` (WIN-10.2, see Installer) adds the directory to the Tauri resources and passes the digest as `PUREPOINT_POINTGUARD_MANIFEST_SHA256`. `pu.exe` is not in the payload: the app uses its sidecar (beside the exe, then the resource dir), else `%USERPROFILE%\.pu\bin\pu.exe`, each passing `check_trusted_binary`; `node.exe` and the lock helper must pass `check_trusted_file`.
+`apps/purepoint-windows/scripts/stage-pointguard-runtime.mjs --out <dir> --lock-helper <exe>` stages it and prints the manifest's SHA-256; `--seal <dir>` rewrites only the seal. `npm run bundle` (WIN-10.2, see Installer) adds the directory to the Tauri resources and passes the digest as `PUREPOINT_POINTGUARD_MANIFEST_SHA256`. `pu.exe` is not in the payload.
 
-Seal: the Mac's `BundleSeal` checks the code signature; Windows signing is not provisioned, so WIN-9.3 seals with the manifest hashes. Before each launch every listed file is hashed and compared, and the directory is walked for unlisted files, links and reparse points. The manifest can be rewritten by whoever can write the install dir; the compile-time pin closes that once the exe itself is signed. Development runs (`PUREPOINT_POINTGUARD_DEV=1`, debug builds only) use the system `node`, the repo's `apps/purepoint-mobile/bridge/main.js` and `target\debug\{pu,pu-point-guard-lock}.exe`, unsealed, as the Mac skips its seal in Debug.
+### Chat attachments (WIN-9.7)
 
-Launch environment, added to the scrubbed copy of the app's:
-
-| Variable | Value |
-|---|---|
-| `PATH` | `<pu dir>;%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0` |
-| `POINT_GUARD_STATE_DIR` | `%LOCALAPPDATA%\PurePoint\point-guard` (shared with `pu phone`; the state lock admits one owner) |
-| `POINT_GUARD_PU_PATH`, `POINT_GUARD_PU_HOME` | the `pu.exe` above, `%USERPROFILE%\.pu` |
-| `POINT_GUARD_LOCK_HELPER_PATH` | `bin\point-guard-lock.exe` |
-| `POINT_GUARD_INSTANCE_ID` | a fresh UUID per launch |
-| `POINT_GUARD_APP_LIFETIME` | `stdin`: the app holds the pipe; EOF (Stop for Quit, app exit or crash) makes the bridge drain and exit, in place of the Mac's SIGTERM |
-| `PI_MOBILE_CWD` | only for a recovery folder chosen while stopped |
-| `PI_MOBILE_HOST` | the tailnet IPv4 when an up, non-loopback adapter holds it and `%ProgramFiles%\Tailscale\tailscale.exe ip -4` (run with `CREATE_NO_WINDOW`, 3 s deadline) reports exactly it; absent otherwise |
-
-Admin requests go over the owner pipe as `POST /admin/v1` with the bearer token from the private `admin-token`, sent only after the pipe's server is confirmed to be the owned child's pid running as this user. Tauri: commands `pointguard_status`, `pointguard_start`, `pointguard_stop`, `pointguard_restart`, `pointguard_request`, `pointguard_chat_connection`, `pointguard_validate_folder`, `pointguard_home` (the home folder as the daemon and Pi resolve it, which Point Guard treats as too broad to be a project, WIN-8.13); event `pointguard-state`.
-
-### Point Guard chat (WIN-9.4)
-
-`ui/src/state/piChat.ts` ports `PiChatModel` (macOS side) over the bridge's WebSocket v1 contract: `sync`/`send` (Send, Steer, After reply)/`stop`/`sessions`/`history`/`new`/`resume`/`answer` requests with `receipt`s, authoritative `snapshot`s ordered by epoch and revision, `editor` offers, Stop-cancelled queue items offered back for restore, and the private per-endpoint, per-session draft. Every send is saved as a submission (confirmed write) before it leaves; a lost connection, a missing receipt (35 s) or a rejected send keeps it recoverable, and a saved `Sending` receipt becomes `Delivery uncertain` after a restart.
-
-- The bridge authenticates the chat socket only by the upgrade's `Authorization: Bearer <desktop-chat-token>` and `X-PointGuard-Client-ID: <desktopClientId>` headers and refuses any `Origin`; it has no query or subprotocol credential. A page can set neither, so the backend holds the socket (`src-tauri/src/pointguard/chat.rs`, `tokio-tungstenite`, 4 MiB messages) and relays text records over a Tauri `Channel`. It connects only to `ws://127.0.0.1:<port>/v1`, the descriptor's `nativeChatURL`, which `pointGuardChatBinding` binds from WIN-9.3's `onConnection` and drops on `onDisconnect`.
-- Preferences (client ID, endpoint, drafts, cancelled IDs) are in `localStorage` as the Mac keeps them in UserDefaults; attachment drafts and submissions are owner-only files in `<app data>\PurePoint.PointGuard\{attachment-drafts,submissions}.json` (40 MiB bound).
-- Tauri: commands `pointguard_chat_open(endpoint, secret, clientId, onEvent)` → socket id, `pointguard_chat_send(socketId, text)`, `pointguard_chat_close(socketId)` (1001), `pointguard_recovery_load(name)`, `pointguard_recovery_save(name, json)`. Channel events: `{type: "message", text}`, `{type: "closed", code, reason}`.
-
-### Point Guard pairing secret and attachments (WIN-9.7)
-
-- Point Guard's local chat credential is a Credential Manager generic credential written by the `keyring` crate (3.x, `windows-native`) with service `PurePoint.PointGuard.Pairing` and the endpoint as account (target name `<endpoint>.PurePoint.PointGuard.Pairing`), in `src-tauri/src/secrets/chat.rs`. The secret never enters the page: `pointguard_chat_connection` saves the managed bridge's secret under its endpoint on every bind and returns only `{endpoint, clientId}`, and `pointguard_chat_open(endpoint, clientId)` reads the secret by endpoint itself. The only endpoint accepted is the bridge's loopback `ws://127.0.0.1:<port>/v1`; phones reach Point Guard through their mesh device session (C47), so there is no pairing import. Tauri: `pointguard_chat_secret_has(endpoint)` (whether a usable secret is saved).
-- Composer attachments (`ui/src/services/attachmentImport.ts`) come from the file picker, a drop (`dragDropEnabled` is off, so the page receives `File`s) or a paste (an image with no text): images are re-encoded to JPEG within 256 KiB, text must be UTF-8 within 32 KiB, at most four files and 512 KiB in all. PDFs are refused: the Mac extracts their text with PDFKit and WebView2 has no equivalent.
+- Composer images (`ui/src/services/attachmentImport.ts`) come from the file picker, a drop (`dragDropEnabled` is off, so the page receives `File`s) or a paste: they are re-encoded to JPEG within 256 KiB.
 - Agent uploads (`ui/src/services/attachmentUpload.ts`) send `attach_file` in 512 KiB chunks (base64) up to 64 MB and return the daemon's path once the last chunk lands; a folder or an oversized drop is refused before reading.
 
 ### Remote relay (Windows client)
@@ -491,7 +457,7 @@ ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAl
 
 ```
 src-tauri/   Cargo workspace (excluded from root), deps: pu-core (feature ts), pu-transport, tauri 2,
-             tauri-plugin-{dialog,opener,notification,updater}, notify, keyring
+             tauri-plugin-{dialog,opener,notification,updater}, notify
   src/daemon         one-shot client + lifecycle (DaemonClient, DaemonLifecycle)
   src/attach         per-pane attach connections → Tauri Channel (raw bytes)
   src/subscriptions  status, workspace, projects, fs streams → typed events
@@ -520,8 +486,7 @@ Chords match on `KeyboardEvent.code`. Every binding can be remapped.
 | navigation | focusContent | ⌘] | Ctrl+Shift+] |
 | navigation | toggleSidebar | ⌘\ | Ctrl+Shift+\ |
 | navigation | toggleWorkspaceSidebar | ⌥⌘\ | Alt+Shift+\ |
-| navigation | navDashboard | ⌃1 | Alt+Shift+1 |
-| navigation | navAgents | ⌃2 | Alt+Shift+2 |
+| navigation | navAgents (Settings › Agents) | ⌃2 | Alt+Shift+2 |
 | panes | splitBelow | ⌘D | Alt+Shift+- |
 | panes | splitRight | ⇧⌘D | Alt+Shift+= |
 | panes | closePane | ⇧⌘W | Alt+Shift+W |
@@ -536,7 +501,6 @@ Chords match on `KeyboardEvent.code`. Every binding can be remapped.
 | tabs | selectTab1 … selectTab8 | ⌘1 … ⌘8 | Ctrl+Shift+1 … Ctrl+Shift+8 |
 | tabs | selectLastTab | ⌘9 | Ctrl+Shift+9 |
 | tabs | breakTab | ⌥⌘D | Alt+Shift+D |
-| chat | toggleChatSidebar | ⇧⌘S | Ctrl+Shift+S |
 
 Terminal clipboard: Ctrl+Shift+C copies, and Ctrl+V and Ctrl+Shift+V paste. Ctrl+C copies when text is selected, and is otherwise sent to the PTY. Ctrl+V with no text on the clipboard is sent to the PTY as ^V. Right-click copies the selection, or pastes when nothing is selected; in a mouse-mode program, Shift+right-click does it.
 
@@ -574,15 +538,15 @@ These Mac and iPad items are not ported. Each one's Windows replacement is liste
 
 | Not ported | Windows replacement |
 |---|---|
-| Legacy chat: `Views/Chat/ConversationSidebarView.swift` (`State/ChatState.swift`, `ChatAreaView`, `ChatInputView`, `CodeBlockView`, `ContentBlockView`, `MarkdownTextView`, `MessageStreamView`, `ToolCallCardView` and `ChatStateTests` were deleted from the Mac app in CHAT-3.1) | None needed: unused in the Mac app (iPad DEC-9). Point Guard chat is ported separately (WIN-9.4 – 9.6), and session lists and stream accumulation are ported (WIN-8.16) |
+| Legacy chat: `Views/Chat/ConversationSidebarView.swift` (`State/ChatState.swift`, `ChatAreaView`, `ChatInputView`, `CodeBlockView`, `ContentBlockView`, `MarkdownTextView`, `MessageStreamView`, `ToolCallCardView` and `ChatStateTests` were deleted from the Mac app in CHAT-3.1) | None needed: unused in the Mac app (iPad DEC-9). Session lists and stream accumulation are ported (WIN-8.16) |
 | `Views/MockUI/*`, `Views/PresentedControlDefaults.swift` | None: unreferenced on the Mac |
 | The `+iOS` files, `PurePointiPadApp.swift`, and the iOS-only tests | None: iPad build only. The Mac originals they twin are ported |
 | Sparkle (`CheckForUpdatesViewModel` and its feed) | `tauri-plugin-updater` with a signed `latest.json` (REQ-WINAPP-076) |
-| Keychain (`PiPairingSecret` and other Keychain items) | Windows Credential Manager through `keyring` (REQ-WINAPP-075) |
+| Keychain (`PiPairingSecret`) | None: the app stores no secrets |
 | `NSOpenPanel`, `NSWorkspace.open`, Reveal in Finder | Tauri dialog plugin folder picker, opener plugin (default app, Reveal in Explorer) (REQ-WINAPP-074) |
 | Citadel SSH (`Services/SSH/*`: transport, identity store, host-key pins, key format, sessions) | system `ssh.exe` running `pu daemon proxy` (REQ-WINAPP-053). Keys, agent and `known_hosts` are the user's own OpenSSH setup, as on the Mac |
 | `ssh -L` Unix-socket forward, `forward.lock`, stale-forward sweep | the multiplexed exec relay, one `ssh.exe` per machine (WINAPP-013a; per connection for an older `pu`) |
 | `HotkeyMonitor` (`NSEvent` monitor) | a WebView `keydown` handler on `KeyboardEvent.code` (REQ-WINAPP-067) |
 | Dock tile badge, `NSUserNotification`/`UNUserNotificationCenter` | taskbar overlay badge and toasts through `tauri-plugin-notification` (REQ-WINAPP-078) |
-| `BundleSeal` (`SecStaticCodeCheckValidity`) | the runtime manifest's SHA-256 seal over every file of the installed Point Guard runtime, checked before each launch (WIN-9.3, REQ-WINAPP-085; Authenticode is not provisioned) |
+| `BundleSeal` (`SecStaticCodeCheckValidity`) | None: the app runs no bundled runtime |
 | launchd agent / systemd unit (`pu daemon install`) | HKCU `Run` value (WINAPP-011) |

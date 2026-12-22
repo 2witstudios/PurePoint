@@ -19,7 +19,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 404 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
-| `Models/DeviceCatalog.swift` | 167 | `ui/src/state/deviceCatalog.ts` (machines only: this PC and SSH machines; LANP phones are gone, C47), `ui/src/model/meshAddressRule.ts` (`hostClass`, the shared address rule) | WIN-9.5 | ported | — |
+| `Models/DeviceCatalog.swift` | 167 | `ui/src/state/deviceCatalog.ts` (machines only: this PC and SSH machines; LANP phones are gone, C47) | WIN-9.5 | ported | — |
 | `Services/ConversationEventCoalescer.swift` | 83 | — | — | excluded | macOS main-actor throttle for the conversation subscription stream (chat-lag Fix 1). Windows has no subscription transport: it polls `conversation_poll`, whose replies are already batches. |
 | `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 750 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 492 | `ui/src/views/chat/AgentChatApprovals.tsx`, `ui/src/model/conversation.ts` | WIN-8.16 | ported | — |
@@ -87,7 +87,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/MeshDeviceCatalog.swift` | 220 | `ui/src/model/meshDeviceCatalog.ts` | WIN-9.5 | ported | MESH-APP (C44): the deviceCatalog's mesh rows, pure until `SubscribeMesh` lands; the shared `docs/reference/fixtures/mesh-devices` table |
 | `Models/MeshDeviceJoin.swift` | 127 | `ui/src/model/meshDeviceJoin.ts` | WIN-9.5 | ported | MESH-APP (C46, rulings 28 and 31): the invite, the pending joins from `SubscribeMesh`, the fingerprint and the words; the shared `docs/reference/fixtures/mesh-device-join` table |
 | `Models/MeshDeviceText.swift` | 95 | `ui/src/model/meshDeviceText.ts` | WIN-9.5 | ported | MESH-APP (C44): Settings › Devices' words for a mesh row, the same strings |
-| `Models/MeshAddressRule.swift` | 108 | `ui/src/model/meshAddressRule.ts` | WIN-9.5 | ported | The shared mesh address rule (LANP-1), out of `PiChatDomain.swift`; the iPhone holds an identical copy in `purepoint-mobile/PurePoint/MeshAddressRule.swift`. |
+| `Models/MeshAddressRule.swift` | 108 | — | — | excluded | The phones' and iPads' mesh address rule (LANP-1). Nothing in the Windows app connects to such an address. |
 | `Models/MeshDeviceKeys.swift` | 71 | — | — | excluded | The device's key arrangement (C45, ruling 20): outcome A or B2 and B2's `device_proof` line (ruling 34). Windows is a machine and never holds a `d-` device key (C45/C46). |
 | `Models/MeshDeviceWire.swift` | 268 | — | — | excluded | The phone's side of pu-device/1 above TLS (C45): the machine checked against the pinned root and cached policy, the v1 WebSocket upgrade and frames, `device_hello`. Windows is a machine; it serves device sessions in the daemon and bridge, never dials them. |
 | `Models/MeshMembership.swift` | 180 | — | — | excluded | What an enrolled phone or tablet keeps of its mesh (C45, C46): the approval, the invite's routes, the roster's machines and the key mode read from its certificate. Windows is a machine and never joins as a `d-` device (C45/C46). |
@@ -170,7 +170,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/NSView+Constraints+iOS.swift` | 18 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/NSView+Constraints.swift` | 18 | `ui/src/views/shell/layout.css` (CSS layout replaces Auto Layout pinning) | WIN-7.1 | ported | — |
 | `Services/OpenCodeConversationIndex.swift` | 116 | `src-tauri/src/conversations/opencode.rs` | WIN-8.12 | ported | — |
-| `Services/PiAttachmentImport.swift` | 72 | `ui/src/services/attachmentImport.ts` (canvas JPEG pipeline; PDFs refused, no PDFKit text extraction) | WIN-9.7 | ported | — |
+| `Services/PiAttachmentImport.swift` | 72 | `ui/src/services/attachmentImport.ts` (images only, canvas JPEG pipeline) | WIN-9.7 | ported | — |
 | `Services/PiPairingSecret.swift` | 41 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Services/PointGuardApplicationDelegate.swift` | 51 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Services/ProjectHost.swift` | 719 | `src-tauri/src/git/host.rs` (`GitExec` daemon client wired by WIN-5.3; directory watchers live with `watchers/` and `subscriptions/`) | WIN-8.1 | ported | — |
@@ -252,7 +252,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Chat/AgentChatPane.swift` | 106 | — | — | excluded | CHAT-3.1: the Mac/iPad host of the shared `apps/shared/AgentChat/AgentChatView.swift`; Windows has its own port, `ui/src/views/chat/AgentChatView.tsx`, under the CHAT epic (CHAT-4.x), not a WIN leaf |
 | `Views/Chat/ConversationSidebarView.swift` | 200 | — | — | excluded | DEC-11: legacy chat (iPad DEC-9) |
 | `Views/Chat/PiPointGuardChatView.swift` | 776 | — | — | excluded | Point Guard is removed from the Windows app. |
-| `Views/Chat/PiTranscriptScrollCoordinator.swift` | 65 | `ui/src/views/chat/piTranscriptScrollCoordinator.ts` | WIN-9.5 | ported | — |
+| `Views/Chat/PiTranscriptScrollCoordinator.swift` | 65 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Views/Chat/PointGuardConversationLayout.swift` | 165 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Views/Chat/PointGuardCourtView.swift` | 481 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Views/Chat/PointGuardPaneControls.swift` | 86 | — | — | excluded | Point Guard is removed from the Windows app. |

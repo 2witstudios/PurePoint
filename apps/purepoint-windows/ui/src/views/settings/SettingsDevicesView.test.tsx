@@ -1034,7 +1034,8 @@ describe('SettingsDevicesView', () => {
     const { removeMachine } = renderDevices();
     const computers = screen.getByTestId('devices-computers');
     const thisPc = within(computers).getByTestId('devices-this-pc');
-    expect(thisPc).toHaveTextContent('This PC');
+    // Outside a mesh its name says it already, so there is no caption.
+    expect(within(thisPc).getAllByText('This PC')).toHaveLength(1);
     expect(within(thisPc).queryByRole('img', { name: /^Reached over/ })).toBeNull();
     const box = within(computers).getByTestId('devices-computer-m-1');
     expect(box).toHaveTextContent('linux-box');

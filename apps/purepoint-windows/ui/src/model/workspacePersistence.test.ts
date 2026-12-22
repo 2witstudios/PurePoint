@@ -13,12 +13,7 @@ import v3 from '../../../../../docs/reference/fixtures/workspaces/v3.json?raw';
 import v3Expected from '../../../../../docs/reference/fixtures/workspaces/v3.expected.json?raw';
 import v4 from '../../../../../docs/reference/fixtures/workspaces/v4.json?raw';
 import v4Expected from '../../../../../docs/reference/fixtures/workspaces/v4.expected.json?raw';
-import {
-  compareSwiftKeys,
-  encodeSwiftJson,
-  swiftNumber,
-  swiftString,
-} from './swiftJson';
+import { compareSwiftKeys, encodeSwiftJson, swiftNumber, swiftString } from './swiftJson';
 import { PROJECT_ROOT, adoptingWorkspace, browserContent, type Workspace } from './workspace';
 import {
   LayoutWriteConflictError,

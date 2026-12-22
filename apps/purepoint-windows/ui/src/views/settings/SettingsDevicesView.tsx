@@ -72,6 +72,9 @@ import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.
 import { Icon } from '../../theme/Icon.tsx';
 import './settings.css';
 
+/** This PC's row without a mesh name; its caption with one. */
+const THIS_PC = 'This PC';
+
 export function SettingsDevicesView({
   app,
   mesh = sharedMeshFollower(),
@@ -133,7 +136,7 @@ export function SettingsDevicesView({
       .map((member) => ({ id: member.id, name: member.name }));
   // The roster names this computer in a mesh; outside one it has no other name to go by.
   const thisName =
-    roster?.members.find((member) => member.id === roster.thisMember)?.name ?? 'This PC';
+    roster?.members.find((member) => member.id === roster.thisMember)?.name ?? THIS_PC;
   // A computer's failed action, with Dismiss Error and, on an admin, Grant… on its refusal.
   const machineError = (machine: MachineState | undefined) => {
     if (machine === undefined) return null;
@@ -350,7 +353,11 @@ export function SettingsDevicesView({
           entry.kind === 'thisComputer' ? (
             <div key={entry.id} className="devices-row" data-testid="devices-this-pc">
               <div className="settings-row devices-row-top">
-                <DeviceRowLabel entry={entry} caption="This PC" highlighted />
+                <DeviceRowLabel
+                  entry={entry}
+                  {...(entry.name === THIS_PC ? {} : { caption: THIS_PC })}
+                  highlighted
+                />
                 <span className="settings-spacer" />
                 <HomeButton app={app} machineId="local" name={entry.name} />
               </div>

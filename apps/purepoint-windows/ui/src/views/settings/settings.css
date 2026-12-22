@@ -535,16 +535,6 @@
   min-width: 0;
 }
 
-.settings-field-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.settings-field-row .settings-text-field {
-  flex: 1;
-}
-
 .settings-unavailable {
   display: flex;
   flex-direction: column;
@@ -572,21 +562,6 @@
   to {
     transform: rotate(360deg);
   }
-}
-
-.settings-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--secondary-text);
-}
-
-.settings-status-dot[data-state='ready'] {
-  background: var(--settings-ok);
-}
-
-.settings-status-dot[data-state='starting'] {
-  background: var(--settings-warning);
 }
 
 /* About */
