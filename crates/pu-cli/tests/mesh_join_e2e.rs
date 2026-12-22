@@ -142,6 +142,21 @@ impl Daemon {
         (text("code"), text("message"))
     }
 
+    /// Tell this machine where to dial `other`, as discovery would.
+    async fn can_dial(&self, other: &Daemon) {
+        let there = ask_until(&other.socket, json!({"type": "mesh_status"}), |status| {
+            status["listening"][0].is_string()
+        })
+        .await;
+        let added = ask(
+            &self.socket,
+            json!({"type": "mesh_peer_add", "member": there["mesh"]["member_id"],
+                   "address": there["listening"][0]}),
+        )
+        .await;
+        assert_ne!(added["type"], "error", "{added}");
+    }
+
     fn audit(&self) -> String {
         std::fs::read_to_string(self.home.join(".pu/mesh/audit.log")).unwrap_or_default()
     }
@@ -187,12 +202,8 @@ async fn given_a_code_from_behind_the_hub_should_join_once_an_admin_approves() {
     ])
     .await
     .unwrap();
-    let policy = ask(&h.socket, json!({"type": "mesh_policy_get"})).await;
-    ask(
-        &a.socket,
-        json!({"type": "mesh_policy_apply", "envelope": policy["envelope"]}),
-    )
-    .await;
+    // A hears of the hub from H itself (V9), then links to it.
+    a.can_dial(&h).await;
     ask_until(&a.socket, json!({"type": "mesh_status"}), |status| {
         status["hub"]["linked"] == true
     })
@@ -364,18 +375,19 @@ async fn given_a_code_that_does_not_work_should_say_why() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_removed_machine_should_join_again_with_a_new_key() {
     let a = Daemon::start("alpha", 0, true).await;
-    let b = Daemon::start("bravo", 0, true).await;
+    let mut b = Daemon::start("bravo", 0, true).await;
     ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
     let first = join(&a.socket, &b.socket).await;
 
-    // B hears it was removed: `pu mesh join` leaves the old membership
-    // itself.
+    // B holds the policy that removed it: `pu mesh join` leaves the old
+    // membership itself. Stored while B is stopped, since the others refuse
+    // a machine they removed and don't hand it the policy.
     let revoked = ask(&a.socket, json!({"type": "mesh_revoke", "member": first})).await;
-    ask(
-        &b.socket,
-        json!({"type": "mesh_policy_apply", "envelope": revoked["envelope"]}),
-    )
-    .await;
+    b.kill().await;
+    pu_core::mesh::store::MeshStore::new(&b.home.join(".pu"))
+        .apply(&serde_json::from_value(revoked["envelope"].clone()).unwrap())
+        .unwrap();
+    b.launch().await;
     let second = join(&a.socket, &b.socket).await;
     assert_ne!(second, first, "a new key");
 
@@ -397,6 +409,44 @@ async fn given_a_removed_machine_should_join_again_with_a_new_key() {
         .collect();
     assert_eq!(members.len(), 1, "{policy}");
     assert_eq!(members[0]["id"], third.as_str());
+}
+
+/// V9: a machine that has not heard of a new one yet says so, as a state of
+/// its own, until the policy that added the new one reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_machine_that_has_not_heard_of_the_new_one_should_say_so_until_it_has() {
+    let a = Daemon::start("alpha", 0, true).await;
+    let b = Daemon::start("bravo", 0, true).await;
+    let c = Daemon::start("charlie", 0, true).await;
+    ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    let b_id = join(&a.socket, &b.socket).await;
+    join(&a.socket, &c.socket).await;
+    // C reaches B, but nothing has told B of C.
+    c.can_dial(&b).await;
+    let row = async || {
+        let shown = c.pu(&["status", "--mesh", "--json"]).await.unwrap();
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        shown["computers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["machine"]["name"] == "bravo")
+            .cloned()
+            .unwrap_or_else(|| panic!("no bravo ({b_id}): {shown}"))
+    };
+    let before = row().await;
+    assert_eq!(before["state"], "not_listed", "{before}");
+
+    b.can_dial(&a).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let after = row().await;
+        if after["state"] == "ok" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "still {after}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Whether the TLS records in `sent` have reached an encrypted one (type 23,

@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[path = "../../pu-engine/tests/support/mesh_join.rs"]
+mod mesh_join;
+
 struct Daemon {
     name: String,
     home: TempDir,
@@ -99,12 +102,7 @@ impl Daemon {
 
     /// Join `admin`'s mesh, with no address for anyone.
     async fn join(&self, admin: &Daemon) {
-        let request = self.ok(json!({"type": "mesh_join"})).await["request"].clone();
-        let signed = admin
-            .ok(json!({"type": "mesh_sign", "request": request}))
-            .await;
-        self.ok(json!({"type": "mesh_join", "bundle": signed["bundle"]}))
-            .await;
+        mesh_join::join(&admin.socket(), &self.socket()).await;
     }
 
     /// Know where to dial `other`.
