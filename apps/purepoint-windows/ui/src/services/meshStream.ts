@@ -65,7 +65,7 @@ import {
   refuseRequest,
   sessionsFromFrame,
 } from '../model/meshDeviceJoin';
-import { MESH_GRANT_NOT_FOUND, type MeshPreset } from '../model/meshGrants';
+import { MESH_GRANT_NOT_FOUND, type MeshPolicyGrant, type MeshPreset } from '../model/meshGrants';
 import { setAccessRequests } from '../model/machinesPage';
 import { daemonRequest } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
@@ -177,13 +177,25 @@ function machineIds(roster: MeshRoster | null): string {
     .join('\n');
 }
 
+/** Why a device's access could not be changed, and the old access it was to lose. */
+export interface AccessRefusal extends DaemonRefusal {
+  readonly stale: readonly MeshPolicyGrant[];
+  /** False when the roster could not be read after asking, so `stale` may be gone already. */
+  readonly certain: boolean;
+}
+
+const DAEMON_SILENT: DaemonRefusal = {
+  code: '',
+  message: "This machine's PurePoint daemon didn't answer.",
+};
+
 export class MeshFollower {
   readonly store: StoreApi<MeshFollowState>;
   private readonly backend: MeshBackend;
   private readonly rosterListeners = new Set<() => void>();
   private readonly policyListeners = new Set<() => void>();
   private stopListening: (() => void) | null = null;
-  private reading: Promise<void> | null = null;
+  private reading: Promise<boolean> | null = null;
 
   constructor(backend: MeshBackend = tauriMeshBackend) {
     this.backend = backend;
@@ -248,35 +260,57 @@ export class MeshFollower {
    * Leave `member` with exactly `ops` on `targets`: the new grants first, so it is never cut off in
    * between, then the ones it no longer needs. Each signature can rewrite the grants it carries
    * over (v0.17's presets become today's), so what to remove is read again before each removal.
+   * Null when the roster says so, else why not and which old access is left.
    */
   async setAccess(
     member: string,
     ops: readonly string[],
     targets: readonly string[],
-  ): Promise<DaemonRefusal | null> {
-    const next = () => setAccessRequests(this.roster?.grants ?? [], member, ops, targets);
-    const grants = next().filter((request) => request.type === 'mesh_grant');
-    if (grants.length > 0) {
-      const refusal = await this.adminRequests(grants);
-      if (refusal !== null) return refusal;
+  ): Promise<AccessRefusal | null> {
+    const plan = () => {
+      const requests = setAccessRequests(this.roster?.grants ?? [], member, ops, targets);
+      return {
+        missing: requests.filter((request) => request.type === 'mesh_grant'),
+        stale: requests.filter((request) => request.type === 'mesh_ungrant'),
+      };
+    };
+    let { missing, stale } = plan();
+    // Every grant it has: two equal ones are one request, so `stale` alone can't show one went.
+    const held = () =>
+      JSON.stringify((this.roster?.grants ?? []).filter((grant) => grant.from === member));
+    const kept = (why: DaemonRefusal, certain = true): AccessRefusal => ({
+      ...why,
+      stale: stale.flatMap(({ exact }) => (exact == null ? [] : [exact])),
+      certain,
+    });
+
+    if (missing.length > 0) {
+      const { refusal, read } = await this.sendAll(missing);
+      // Nothing was taken away yet, so there is nothing to add.
+      if (refusal !== null) return { ...refusal, stale: [], certain: true };
+      if (!read) return kept(DAEMON_SILENT);
+      ({ missing, stale } = plan());
     }
-    let left = (this.roster?.grants ?? []).filter((grant) => grant.from === member).length;
-    for (;;) {
-      const [request] = next();
-      if (request === undefined) return null;
-      // The new access isn't in the roster (it couldn't be read), or removing changed nothing:
-      // stop rather than take away what was just given.
-      if (request.type !== 'mesh_ungrant' || left === 0) {
-        return {
-          code: '',
-          message: 'The old access could not be removed.',
-        };
+    while (missing.length === 0) {
+      const [next] = stale;
+      if (next === undefined) return null;
+      const before = held();
+      const reply = await this.sendAll([next]);
+      // Gone, or rewritten since the roster was read: reading it again says which.
+      const refusal = reply.refusal?.code === MESH_GRANT_NOT_FOUND ? null : reply.refusal;
+      if (!reply.read) return kept(refusal ?? DAEMON_SILENT, false);
+      ({ missing, stale } = plan());
+      if (stale.length === 0) continue;
+      if (refusal !== null) return kept(refusal);
+      if (held() === before) {
+        return kept({ code: '', message: 'The old access could not be removed.' });
       }
-      left -= 1;
-      const refusal = await this.adminRequests([request]);
-      // Changed meanwhile (another admin's policy landed): the roster was just read again.
-      if (refusal !== null && refusal.code !== MESH_GRANT_NOT_FOUND) return refusal;
     }
+    // Another admin's change took the new access away meanwhile: the old one stays.
+    return kept({
+      code: '',
+      message: 'The access changed on another machine at the same time. Try again.',
+    });
   }
 
   /** Join a mesh with a code (V8); the daemon then waits for an admin (`joining`). */
@@ -355,35 +389,25 @@ export class MeshFollower {
    * the roster again. Returns that refusal (a failed send reads as one with no code), or null.
    */
   async adminRequests(requests: readonly MeshAdminRequest[]): Promise<DaemonRefusal | null> {
-    const send = this.backend.request?.bind(this.backend);
+    return (await this.sendAll(requests)).refusal;
+  }
+
+  /** `adminRequests`, and whether the roster could be read afterwards. */
+  private async sendAll(
+    requests: readonly MeshAdminRequest[],
+  ): Promise<{ refusal: DaemonRefusal | null; read: boolean }> {
     let refusal: DaemonRefusal | null = null;
-    if (send === undefined) {
-      refusal = { code: '', message: 'This machine cannot change the mesh.' };
-    } else {
-      for (const request of requests) {
-        try {
-          const response = await send(request);
-          if (response.type === 'error') {
-            refusal = {
-              code: response.code,
-              message: response.message,
-              ...(response.detail == null ? {} : { detail: response.detail }),
-            };
-          }
-        } catch (error) {
-          refusal = { code: '', message: error instanceof Error ? error.message : String(error) };
-        }
-        if (refusal !== null) break;
-      }
+    for (const request of requests) {
+      ({ refusal } = await this.send(request));
+      if (refusal !== null) break;
     }
-    await this.rereadRoster();
-    return refusal;
+    return { refusal, read: await this.rereadRoster() };
   }
 
   /** Read the roster after a change: a read already under way may predate it, so wait for it first. */
-  private async rereadRoster(): Promise<void> {
+  private async rereadRoster(): Promise<boolean> {
     await this.reading;
-    await this.refreshRoster();
+    return await this.refreshRoster();
   }
 
   get roster(): MeshRoster | null {
@@ -456,27 +480,30 @@ export class MeshFollower {
     };
   }
 
-  /** Read the roster again (one read at a time; a call during a read waits for it). */
-  refreshRoster(): Promise<void> {
+  /**
+   * Read the roster again (one read at a time; a call during a read waits for it). False when the
+   * daemon didn't give it: the last one stays.
+   */
+  refreshRoster(): Promise<boolean> {
     this.reading ??= this.readRoster().finally(() => {
       this.reading = null;
     });
     return this.reading;
   }
 
-  private async readRoster(): Promise<void> {
+  private async readRoster(): Promise<boolean> {
     let response: Response;
     try {
       response = await this.backend.status();
     } catch (error) {
       // Keep the last roster: a busy or restarting daemon must not drop a computer.
       console.warn('PurePoint: could not read the mesh roster', error);
-      return;
+      return false;
     }
     const before = this.store.getState();
     // BUSY and other transient refusals keep the last roster too; an answer naming no mesh, or
     // NOT_IN_MESH (this computer left: every mesh row goes, C43), clears it.
-    if (response.type === 'error' && response.code !== 'NOT_IN_MESH' && before.loaded) return;
+    if (response.type === 'error' && response.code !== 'NOT_IN_MESH' && before.loaded) return false;
     const roster = meshRosterFrom(response);
     this.store.setState({ roster, loaded: true });
     const computersChanged = !before.loaded || machineIds(before.roster) !== machineIds(roster);
@@ -494,6 +521,7 @@ export class MeshFollower {
       this.store.setState({ grants: kept });
       void this.refreshGrants();
     }
+    return true;
   }
 
   /**

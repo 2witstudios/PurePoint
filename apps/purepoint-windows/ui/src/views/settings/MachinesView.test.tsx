@@ -638,7 +638,7 @@ describe('a phone or tablet', () => {
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
     expect(await screen.findByTestId('machines-error')).toHaveTextContent(
-      'phone still has Control access on every machine. The old access could not be removed.',
+      'The access changed on another machine at the same time. Try again. Still in force: Control access on every machine.',
     );
     expect(sent(mesh).map((request) => request.type)).toEqual(['mesh_grant']);
   });
@@ -655,25 +655,56 @@ describe('a phone or tablet', () => {
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
     expect(await screen.findByTestId('machines-error')).toHaveTextContent(
-      'phone still has Full access on every machine. the disk is full',
+      'the disk is full. Still in force: Full access on every machine.',
     );
     expect(within(detail).getByRole('radio', { name: 'Full access' })).toBeChecked();
+  });
+
+  it('given the daemon answers nothing after a removal, should say only what may be in force', async () => {
+    const mesh = grantingDaemon([grant(MESH_PRESETS.manage)]);
+    const answer = mesh.request.getMockImplementation();
+    mesh.request.mockImplementation((request) => {
+      if (request.type === 'mesh_ungrant') mesh.status.mockRejectedValue(new Error('gone'));
+      return answer?.(request) ?? Promise.resolve({ type: 'ok' } as Response);
+    });
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('d-phone');
+    fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
+    expect(await screen.findByTestId('machines-error')).toHaveTextContent(
+      "This machine's PurePoint daemon didn't answer. This may still be in force: Full access on every machine.",
+    );
+  });
+
+  it('given a removal that changes nothing, should stop and say so', async () => {
+    const mesh = grantingDaemon([grant(MESH_PRESETS.manage)]);
+    const answer = mesh.request.getMockImplementation();
+    mesh.request.mockImplementation((request) =>
+      request.type === 'mesh_ungrant'
+        ? Promise.resolve({ type: 'ok' } as Response)
+        : (answer?.(request) ?? Promise.resolve({ type: 'ok' } as Response)),
+    );
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('d-phone');
+    fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
+    expect(await screen.findByTestId('machines-error')).toHaveTextContent(
+      'The old access could not be removed. Still in force: Full access on every machine.',
+    );
   });
 
   it('given another admin changed its access meanwhile, should remove what is there now', async () => {
     const mesh = grantingDaemon([grant(MESH_PRESETS.manage)]);
     const answer = mesh.request.getMockImplementation();
+    const send = (request: MeshAdminRequest) =>
+      answer?.(request) ?? Promise.resolve({ type: 'ok' } as Response);
     let changed = false;
-    mesh.request.mockImplementation((request) => {
+    mesh.request.mockImplementation(async (request) => {
       if (request.type === 'mesh_ungrant' && !changed) {
+        // The other admin's policy lands first: the grant asked about is gone, another is there.
         changed = true;
-        return Promise.resolve({
-          type: 'error',
-          code: 'MESH_GRANT_NOT_FOUND',
-          message: 'that grant is not in the policy',
-        } as Response);
+        await send(request);
+        await send({ type: 'mesh_grant', grant: grant(MESH_PRESETS.control) });
       }
-      return answer?.(request) ?? Promise.resolve({ type: 'ok' } as Response);
+      return send(request);
     });
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('d-phone');

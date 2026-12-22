@@ -304,26 +304,27 @@ const LEVEL_WORDS: Readonly<Record<DeviceAccess['level'], string>> = {
   none: 'No access',
 };
 
-/** What a device still has when changing it failed: "phone still has Full access on every machine." */
+/** Each of `grants` in words: "Full access on every machine; View access on studio". Expired ones aren't. */
 export function accessInForce(
-  name: string,
-  access: DeviceAccess,
+  grants: readonly MeshPolicyGrant[],
+  nowSeconds: number,
   machineName: (id: string) => string,
 ): string {
-  if (access.level === 'none') return `${name} has no access now.`;
-  const what =
-    access.level === 'custom'
-      ? `custom access (${capabilities(access.ops)
-          .filter(({ allowed }) => allowed)
-          .map(({ text }) => text.toLowerCase())
-          .join('; ')})`
-      : access.level === 'manage'
-        ? PRESET_NAMES.manage
-        : `${PRESET_NAMES[access.level]} access`;
-  const where = access.targets.includes(EVERY_MACHINE)
-    ? 'every machine'
-    : access.targets.map(machineName).join(', ');
-  return `${name} still has ${what} on ${where}.`;
+  const lines = grants.map((grant) => {
+    const access = deviceAccess([grant], grant.from, nowSeconds);
+    if (access.level === 'none') return null;
+    const what =
+      access.level === 'custom'
+        ? `Custom access (${capabilities(access.ops)
+            .filter(({ allowed }) => allowed)
+            .map(({ text }) => text.toLowerCase())
+            .join('; ')})`
+        : access.level === 'manage'
+          ? PRESET_NAMES.manage
+          : `${PRESET_NAMES[access.level]} access`;
+    return `${what} on ${grant.to === EVERY_MACHINE ? 'every machine' : machineName(grant.to)}`;
+  });
+  return [...new Set(lines.filter((line) => line !== null))].join('; ');
 }
 
 // MARK: - Words

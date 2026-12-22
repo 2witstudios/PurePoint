@@ -195,12 +195,12 @@ export function MachinesView({
       const refusal = await mesh.setAccess(row.id, ops, targets);
       if (refusal === null) return null;
       // Say what it can still do: a wider access than the one chosen may be in force.
-      const held = deviceAccess(mesh.roster?.grants ?? [], row.id, now());
       const nameOf = (id: string) => rosterName(mesh.roster, id) ?? id;
-      return {
-        code: '',
-        message: `${accessInForce(row.name, held, nameOf)} ${refusalMessage(refusal, row.name, mesh.roster)}`,
-      };
+      const held = accessInForce(refusal.stale, now(), nameOf);
+      if (held === '') return refusal;
+      const why = refusalMessage(refusal, row.name, mesh.roster).replace(/[^.!?]$/, '$&.');
+      const still = refusal.certain ? 'Still in force' : 'This may still be in force';
+      return { code: '', message: `${why} ${still}: ${held}.` };
     };
     void perform(change, undefined, row.name);
   };

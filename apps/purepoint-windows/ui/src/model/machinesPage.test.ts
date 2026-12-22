@@ -179,15 +179,14 @@ describe("a device's access", () => {
   });
 
   it('should say what is still in force, and where', () => {
-    const held = (...grants: MeshPolicyGrant[]) =>
-      accessInForce('phone', deviceAccess(grants, 'd-1', 0), (id) => id.slice(2));
-    expect(held(grant(MESH_PRESETS.manage), grant(MESH_PRESETS.view))).toBe(
-      'phone still has Full access on every machine.',
+    const held = (...grants: MeshPolicyGrant[]) => accessInForce(grants, 0, (id) => id.slice(2));
+    expect(held(grant(MESH_PRESETS.manage), grant(MESH_PRESETS.view, { to: 'm-studio' }))).toBe(
+      'Full access on every machine; View access on studio',
     );
     expect(held(grant(['fs_read', 'diff'], { to: 'm-studio' }))).toBe(
-      'phone still has custom access (read files and changes) on studio.',
+      'Custom access (read files and changes) on studio',
     );
-    expect(held()).toBe('phone has no access now.');
+    expect(held()).toBe('');
   });
 
   it('should put what is allowed in plain words', () => {

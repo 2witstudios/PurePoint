@@ -215,7 +215,7 @@ describe('ContentView', () => {
     /** Settings › Machines & devices in no mesh; `answer` sends the daemon's reply to making one. */
     function creating() {
       vi.spyOn(mesh, 'start').mockReturnValue();
-      vi.spyOn(mesh, 'refreshRoster').mockResolvedValue();
+      vi.spyOn(mesh, 'refreshRoster').mockResolvedValue(true);
       let answer = () => {};
       vi.spyOn(mesh as unknown as { send: () => Promise<unknown> }, 'send').mockReturnValue(
         new Promise((resolve) => {
