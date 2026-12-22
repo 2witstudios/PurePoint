@@ -1177,18 +1177,6 @@ async fn given_an_ungranted_owner_should_unregister_itself_directly_or_through_a
     assert_eq!(left, ["local-0001"]);
 }
 
-/// v0.17's View, as an admin signed it then: `point_guard`, and no
-/// machine-stats reads.
-fn v017_view() -> Vec<String> {
-    let mut ops: Vec<String> = pu_core::mesh::policy::presets::ops("view")
-        .unwrap()
-        .into_iter()
-        .filter(|op| op != "machine_stats" && op != "subscribe_machine_stats")
-        .collect();
-    ops.push("point_guard".into());
-    ops
-}
-
 fn grant_of(from: &str, to: &str, ops: Vec<String>) -> pu_core::mesh::policy::Grant {
     pu_core::mesh::policy::Grant {
         from: from.into(),
@@ -1199,10 +1187,11 @@ fn grant_of(from: &str, to: &str, ops: Vec<String>) -> pu_core::mesh::policy::Gr
     }
 }
 
-/// MESH-LOAD: an admin in a mesh with no hub signs v0.17's preset grants
-/// once at start as today's presets; the next start signs nothing.
+/// MESH-LOAD: an admin with no other machine to hear from signs v0.17's
+/// preset grants as today's presets once; the next start signs nothing.
 #[tokio::test]
 async fn given_a_v017_view_grant_on_an_admin_should_sign_it_as_todays_view_once() {
+    use crate::test_helpers::v017_view;
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("admin");
     let key = pu_core::identity::MemoryKey::generate();
@@ -1228,36 +1217,37 @@ async fn given_a_v017_view_grant_on_an_admin_should_sign_it_as_todays_view_once(
         .collect();
     assert!(expected.contains(&custom));
 
-    let start = || {
+    let start = async || {
         let engine = Engine::new();
         engine.set_machine_identity_for_test(key.clone());
         engine.init_mesh(&home);
+        assert!(engine.mesh_spread().caught_up(&engine));
+        engine.upgrade_v017_grants().await;
     };
-    start();
+    start().await;
     let policy = admin.policy().unwrap().unwrap();
     assert_eq!(policy.version, before.version + 1);
     assert_eq!(policy.grants, expected);
     assert_ne!(policy.grants, before.grants);
 
-    start();
+    start().await;
     assert_eq!(admin.policy().unwrap().unwrap(), policy);
 }
 
-/// MESH-LOAD: a computer that isn't an admin signs nothing at start, even
-/// with v0.17 preset grants in force.
+/// MESH-LOAD: a computer that isn't an admin signs nothing, even with
+/// v0.17 preset grants in force.
 #[tokio::test]
 async fn given_a_v017_view_grant_on_a_member_should_leave_the_policy_alone() {
-    use crate::test_helpers::MeshComputer;
+    use crate::test_helpers::{MeshComputer, v017_view};
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
     a.store
         .grant(grant_of("d-phone", &b.member_id, v017_view()), now())
         .unwrap();
-    // Signed with the v0.17 grant before `a` restarts.
     let envelope = a.store.envelope().unwrap().unwrap();
     b.store.apply(&envelope).unwrap();
 
-    // `b`'s start, with its own machine key.
-    b.engine.init_mesh(&b.home);
+    b.engine.invalidate_mesh_edge();
+    b.engine.upgrade_v017_grants().await;
     assert_eq!(b.store.envelope().unwrap().unwrap(), envelope);
 }

@@ -1227,9 +1227,15 @@ impl MeshStore {
     /// On an admin holding the newest policy (the daemon decides when): the
     /// next policy with v0.17's preset grants signed as today's presets
     /// ([`super::policy::upgrade_v017_grants`]), audited by grant and
-    /// applied here; the hub link hands it on like any newer policy. `None`
-    /// on a computer that isn't an admin, holds no mesh, or has no v0.17
-    /// preset grant: nothing is signed, so running it again changes nothing.
+    /// applied here; it spreads like any newer policy. `None` on a computer
+    /// that isn't an admin, holds no mesh, or has no v0.17 preset grant:
+    /// nothing is signed, so running it again changes nothing.
+    ///
+    /// Two admins may do this at the same time, so it depends on nothing but
+    /// the policy it starts from: it keeps that policy's `issued_at`, and
+    /// both sign the same policy, not two in conflict. While a conflict is
+    /// noted here (V9) the two start from different ones, so this waits for
+    /// the signature that settles it.
     pub fn upgrade_v017_grants(&self, now: i64) -> Result<Option<Envelope>, MeshError> {
         let Some(me) = self.own_member_id() else {
             return Ok(None);
@@ -1239,6 +1245,9 @@ impl MeshStore {
             return Ok(None);
         };
         if !envelope.admins.unverified()?.contains(&me) {
+            return Ok(None);
+        }
+        if self.conflict()?.is_some() {
             return Ok(None);
         }
         let current = self.current_policy()?;
@@ -1251,7 +1260,7 @@ impl MeshStore {
             .filter(|(new, old)| new != old)
             .map(|(grant, _)| format!("{}->{}", grant.from, grant.to))
             .collect();
-        let mut policy = current.next(now);
+        let mut policy = current.next(current.issued_at);
         policy.grants = grants;
         self.audit(now, &format!("upgrade v0.17 preset grants {upgraded:?}"));
         self.publish(&policy).map(Some)

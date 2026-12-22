@@ -110,7 +110,7 @@ Check daemon liveness and protocol version.
 
 ### MachineStats / SubscribeMachineStats
 
-This machine's load, so an agent can choose where to run work (MESH-LOAD). Facts about the machine only, never a project: the answer has no project roots. Sampled on demand and cached for 2 s; nothing samples while nobody asks. Between mesh machines both are default reads like `health`: a peer needs no grant (`machine_stats`, `subscribe_machine_stats`), and `MeshPeerCall` routes either to a member. A device reads them through the View preset, which holds both; an admin signs v0.17's View, Control and Manage grants once as today's presets, on top of the newest policy (at start when it is the hub or the mesh has none, else once its hub link has caught up), so a device granted one then gets them too.
+This machine's load, so an agent can choose where to run work (MESH-LOAD). Facts about the machine only, never a project: the answer has no project roots. Sampled on demand and cached for 2 s; nothing samples while nobody asks. Between mesh machines both are default reads like `health`: a peer needs no grant (`machine_stats`, `subscribe_machine_stats`), and `MeshPeerCall` routes either to a member. A device reads them through the View preset, which holds both; an admin signs v0.17's View, Control and Manage grants once as today's presets, on top of the newest policy (once it has heard from the other machines after it starts and has caught up with them), so a device granted one then gets them too.
 
 **Request**: `{"type": "machine_stats"}`
 

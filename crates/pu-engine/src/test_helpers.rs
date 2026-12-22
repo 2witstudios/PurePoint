@@ -204,6 +204,18 @@ fn unix_now() -> i64 {
         .as_secs() as i64
 }
 
+/// v0.17's View, as an admin signed it then: `point_guard`, and no
+/// machine-stats reads.
+pub(crate) fn v017_view() -> Vec<String> {
+    let mut ops: Vec<String> = pu_core::mesh::policy::presets::ops("view")
+        .unwrap()
+        .into_iter()
+        .filter(|op| op != "machine_stats" && op != "subscribe_machine_stats")
+        .collect();
+    ops.push("point_guard".into());
+    ops
+}
+
 /// Narrow a new mesh's default (full use between computers) to the reads, for
 /// tests of what a grant allows and refuses.
 fn restrict_to_reads(store: &pu_core::mesh::store::MeshStore) {

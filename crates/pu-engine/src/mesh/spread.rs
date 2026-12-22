@@ -11,6 +11,8 @@
 //!   daemon starts. It retries with a growing wait, and at once after a
 //!   wake, new interface addresses or a new peer address. Nothing is dialled
 //!   once every machine is known to be current.
+//! - **An admin signs v0.17's preset grants again** (MESH-LOAD) only after
+//!   such a round, once it has caught up ([`Spread::caught_up`]).
 //! - The receiver's checks decide (C19): a machine can withhold a policy but
 //!   never forge one, roll one back or drop a revocation.
 //! - Two admins who sign at the same time make two policies of which neither
@@ -110,6 +112,37 @@ impl Spread {
             })
             .map(|m| m.id.clone())
             .collect()
+    }
+
+    /// Whether this machine holds the newest policy it can find out about:
+    /// another machine has said where its policy stands, the hub too if
+    /// there is one, and none holds one to ask for. True with no other
+    /// machine in the mesh. [`run`] asks after each round of dials, so every
+    /// machine has had its chance to answer.
+    pub(crate) fn caught_up(&self, engine: &Engine) -> bool {
+        let (Some(policy), Ok(identity)) = (engine.mesh_policy(), engine.mesh_identity()) else {
+            return false;
+        };
+        let me = &identity.me.member_id;
+        let others: Vec<&str> = policy
+            .members
+            .iter()
+            .filter(|m| m.kind == MemberKind::Computer && m.id != *me)
+            .filter(|m| !policy.is_revoked(&m.id, &m.cert_serial))
+            .map(|m| m.id.as_str())
+            .collect();
+        if others.is_empty() {
+            return true;
+        }
+        let known = self.known();
+        if let Some(hub) = &policy.hub
+            && hub != me
+            && !known.contains_key(hub)
+        {
+            return false;
+        }
+        let heard: Vec<&Standing> = others.iter().filter_map(|id| known.get(*id)).collect();
+        !heard.is_empty() && !heard.iter().any(|theirs| wanted(engine, theirs))
     }
 }
 
@@ -380,6 +413,11 @@ pub(crate) async fn run(engine: Weak<Engine>) {
             attempt = attempt.saturating_add(1);
             Some(wait)
         };
+        // Not caught up: a newer policy ends the wait below as it applies,
+        // and a round nobody answered is tried again.
+        if strong.mesh_spread().caught_up(&strong) {
+            strong.upgrade_v017_grants().await;
+        }
         drop(strong);
         let woken = tokio::select! {
             woken = super::link::wait_to_retry(&mut changes, wait) => woken,
