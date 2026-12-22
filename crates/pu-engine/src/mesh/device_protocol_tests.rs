@@ -455,6 +455,63 @@ async fn given_push_registration_should_take_only_the_devices_own_id() {
     );
 }
 
+/// C2.3: with its grant withdrawn, a device can't register but still
+/// removes its own registration, again when it is already gone, and hears of
+/// no one else's.
+#[tokio::test]
+async fn given_a_withdrawn_push_grant_should_still_let_the_device_unregister() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    grant(&a, &device, &["push_register"]);
+    let phone = Phone::dial(&a, address, &device).await;
+    let own = crate::principal::device_push_id(&device.member_id);
+    let register = Request::PushRegister {
+        device: push_registration(own.clone()),
+    };
+    let unregister = |device_id: &str| Request::PushUnregister {
+        device_id: device_id.into(),
+    };
+    let local = a
+        .engine
+        .handle_request(Request::PushRegister {
+            device: push_registration("local-0001".into()),
+        })
+        .await;
+    let registered = phone.call(&register).await;
+    a.store
+        .ungrant(&device.member_id, &a.member_id, None, None, unix_now())
+        .unwrap();
+    a.engine.invalidate_mesh_edge();
+
+    let again = phone.call(&register).await;
+    let other = phone.call(&unregister("local-0001")).await;
+    let removed = phone.call(&unregister(&own)).await;
+    let already = phone.call(&unregister(&own)).await;
+
+    assert!(matches!(local, Response::PushDevices { .. }), "{local:?}");
+    // Registering names no one else's either.
+    let Response::PushDevices { devices } = registered else {
+        panic!("{registered:?}")
+    };
+    let told: Vec<_> = devices.iter().map(|d| d.device_id.as_str()).collect();
+    assert_eq!(told, [own.as_str()]);
+    assert_eq!(code(&again), Some(NOT_GRANTED), "{again:?}");
+    assert_eq!(code(&other), Some(NOT_GRANTED), "{other:?}");
+    for answer in [removed, already] {
+        assert!(
+            matches!(&answer, Response::PushDevices { devices } if devices.is_empty()),
+            "{answer:?}"
+        );
+    }
+    let Response::PushDevices { devices } = a.engine.handle_request(Request::PushDevices).await
+    else {
+        panic!("no devices")
+    };
+    let left: Vec<_> = devices.iter().map(|d| d.device_id.as_str()).collect();
+    assert_eq!(left, ["local-0001"]);
+}
+
 /// MESH-AGG on `pu-device/2`: a device reaches another machine with
 /// `MeshPeerCall`, relayed as `AsDevice`, so that machine authorizes the
 /// device (and this machine) itself. One hop, operations only.

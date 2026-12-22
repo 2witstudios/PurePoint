@@ -85,6 +85,32 @@ fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "computer".into())
 }
 
+/// Whether `grants` still give `member` `push_register`: by the roster's
+/// certificate for it, in time, and no local deny ([`Engine::push_grant`]).
+fn push_grant_by(grants: &Grants, member: &str) -> crate::push::OwnerGrant {
+    use crate::push::OwnerGrant;
+    use pu_core::mesh::policy::{Decision, OP_PUSH_REGISTER, ProjectScope, authorize};
+    let Some(entry) = grants.policy.member(member) else {
+        return OwnerGrant::Withdrawn;
+    };
+    let expires_at = entry.cert_not_after.unwrap_or(i64::MAX);
+    if grants.now >= expires_at {
+        return OwnerGrant::Withdrawn;
+    }
+    match authorize(
+        &grants.policy,
+        &grants.local,
+        &entry.as_cert(&grants.policy.mesh_id, expires_at),
+        &grants.me,
+        OP_PUSH_REGISTER,
+        ProjectScope::None,
+        grants.now,
+    ) {
+        Decision::Allowed => OwnerGrant::Granted,
+        Decision::Revoked | Decision::NotGranted => OwnerGrant::Withdrawn,
+    }
+}
+
 impl Engine {
     /// Where this daemon keeps its mesh state; loads the revocations already
     /// in force. Called once, at startup; [`Self::replay_mesh_revocations`]
@@ -144,6 +170,41 @@ impl Engine {
                 "dropped push devices of members no longer in the mesh"
             );
         }
+    }
+
+    /// Whether `member`, which registered a push device here, has the
+    /// `push_register` grant now (C2.3), by the signed policy in force and
+    /// this computer's local denies, as its own request would be decided.
+    pub(super) fn push_grant(&self, member: &str) -> crate::push::OwnerGrant {
+        use crate::push::OwnerGrant;
+        // In no mesh, no member has a grant (as `prune_mesh_push`).
+        if matches!(
+            self.mesh.get().map(MeshStore::policy),
+            None | Some(Ok(None))
+        ) {
+            return OwnerGrant::Withdrawn;
+        }
+        let Some(grants) = self.peer_grants() else {
+            return OwnerGrant::Unknown;
+        };
+        if is_revoked(&self.revocations, &peer_key(member)) {
+            return OwnerGrant::Withdrawn;
+        }
+        push_grant_by(&grants, member)
+    }
+
+    /// Whether `request` is `peer` removing its own push registration, which
+    /// needs no grant (C2.3): one it made, or, for a device, its own push ID
+    /// even when nothing is registered under it any more (a send without the
+    /// grant drops it, and the device still has to hear that it is gone).
+    fn removes_own_push(&self, peer: &crate::principal::PeerContext, request: &Request) -> bool {
+        let Request::PushUnregister { device_id } = request else {
+            return false;
+        };
+        let member = peer.member_id();
+        self.push.registered_by(device_id, member)
+            || (peer.cert.kind == pu_core::mesh::root::MemberKind::Device
+                && *device_id == crate::principal::device_push_id(member))
     }
 
     fn refuse_members(&self, members: &[String]) {
@@ -1324,6 +1385,14 @@ impl Engine {
         if let Err(refusal) = self.refuse_revoked(principal) {
             let me = self.mesh_identity().ok().map(|id| id.me.member_id);
             return Err(Box::new(refusal.with_detail(detail(None, me, None, None))));
+        }
+        if self.removes_own_push(peer, request) {
+            // A computer relaying it for the device still needs its own grant.
+            let Some(relay) = &peer.relay else {
+                return Ok(());
+            };
+            let relay = Principal::Peer(crate::principal::PeerContext::new((**relay).clone()));
+            return Box::pin(self.authorize_request(&relay, request)).await;
         }
         let grants = self.peer_grants();
         // The project matters only to a grant or deny that names projects;

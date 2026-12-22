@@ -54,7 +54,9 @@ daemon ──signal change──► event ──sealed preview──► relay /v
 ### Delivery
 
 - REQ-PUSH-008: Given a retry answer (Apple throttled or failed, or the relay was unreachable), should try again after 5 s, 30 s and 120 s, then give up.
-- REQ-PUSH-009: Given a gone answer (an unregistered or invalid token, or a ticket the relay no longer accepts), should drop the device until it registers again.
+- REQ-PUSH-009: Given a gone answer (an unregistered or invalid token, or a ticket the relay no longer accepts), should drop the device until it registers again. Each attempt uses the registration held then, and an answer about one replaced meanwhile doesn't drop the new one.
+- REQ-PUSH-018: Given a registration a mesh member made, should check that member's `push_register` grant before every attempt to send, retries included. Without it (withdrawn, denied here, certificate expired, off the roster) should send nothing and drop the registration. While the mesh policy can't be read, should send nothing and keep it.
+- REQ-PUSH-019: Given a member removing its own registration, should allow it without the grant, and answer with that member's registrations only. A device may always remove its own push ID, registered or not. A machine relaying it for the device needs the grant itself.
 - REQ-PUSH-010: Given `~/.pu/push/sender.yaml` with `sender: direct`, should open each ticket with the configured ticket secret and push to APNs over HTTP/2 with the owner's key. It should send the same payload, collapse id and expiry, with `apns-push-type: alert` and priority 10, and classify Apple's answers as the relay does.
 - REQ-PUSH-011: Given no `sender.yaml`, or `sender: relay`, should send through the relay named in each registration.
 
@@ -74,8 +76,8 @@ daemon ──signal change──► event ──sealed preview──► relay /v
 
 | Daemon request | Fields | Answer |
 | --- | --- | --- |
-| `push_register` | `device`: `{device_id, label, relay, ticket, preview_key, host_tag, kinds: {question, permission, finished, error}, previews}` | ok. Re-registering the same id replaces it |
-| `push_unregister` | `device_id` | whether it was registered |
+| `push_register` | `device`: `{device_id, label, relay, ticket, preview_key, host_tag, kinds: {question, permission, finished, error}, previews}` | the devices registered: every one for a local client, its own for a mesh member. Re-registering the same id replaces it |
+| `push_unregister` | `device_id` | the devices left: every one for a local client, its own for a mesh member |
 | `push_devices` | — | devices without their tickets |
 | `push_test` | `device_id` | the outcome: `sent`, `gone`, `retry` or `failed`, with a reason |
 

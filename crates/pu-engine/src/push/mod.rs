@@ -33,6 +33,17 @@ struct State {
     primed: bool,
 }
 
+/// Whether a mesh member that registered a device may still get pushes here
+/// (its `push_register` grant, C2.3), asked at every send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnerGrant {
+    Granted,
+    /// Its grant is gone, or it is: the registration goes too.
+    Withdrawn,
+    /// The policy can't be read: nothing is sent, the registration stays.
+    Unknown,
+}
+
 pub(crate) struct PushService {
     /// `~/.pu/push`; `None` when there is no home directory (push is off).
     dir: Option<PathBuf>,
@@ -112,13 +123,32 @@ impl PushService {
             .unwrap_or_else(|| Err("push notifications need a home directory".into()))
     }
 
-    pub fn unregister(&self, device_id: &str) -> Result<bool, String> {
-        self.unregister_as(device_id, None)
-    }
-
     pub fn unregister_as(&self, device_id: &str, member: Option<&str>) -> Result<bool, String> {
         self.with_state(|s| s.registry.remove_as(device_id, member))
             .unwrap_or(Ok(false))
+    }
+
+    /// Whether `member` made the registration `device_id`.
+    pub fn registered_by(&self, device_id: &str, member: &str) -> bool {
+        self.with_state(|s| {
+            s.registry
+                .get(device_id)
+                .is_some_and(|device| device.mesh_member.as_deref() == Some(member))
+        })
+        .unwrap_or(false)
+    }
+
+    /// The registrations `member` made.
+    pub fn devices_of(&self, member: &str) -> Vec<PushDeviceSummary> {
+        self.with_state(|s| {
+            s.registry
+                .devices()
+                .iter()
+                .filter(|device| device.mesh_member.as_deref() == Some(member))
+                .map(Device::summary)
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     /// Drop the registrations of every mesh member `keep` rejects.
@@ -140,12 +170,14 @@ impl PushService {
 
     /// One tick: record what the observations show and push what is new.
     /// `name` looks up an agent's name (agent id, project root) when the
-    /// observation lacks one; it runs only for events that go out.
+    /// observation lacks one; it runs only for events that go out. `grant`
+    /// is asked about a device's mesh member before every send.
     pub fn tick(
         self: &Arc<Self>,
         observed: &[Observed],
         now_ms: i64,
         name: impl Fn(&str, &str) -> Option<String>,
+        grant: impl Fn(&str) -> OwnerGrant + Clone + Send + Sync + 'static,
     ) {
         let current = events::current(observed, now_ms);
         let Some(deliveries) = self.with_state(|s| {
@@ -169,30 +201,37 @@ impl PushService {
                     devices
                         .iter()
                         .filter(|d| event.kind.wanted_by(d))
-                        .map(|d| (event.clone(), d.clone()))
+                        .map(|d| (event.clone(), d.device_id.clone()))
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>()
         }) else {
             return;
         };
-        for (mut event, device) in deliveries {
+        for (mut event, device_id) in deliveries {
             if event.name.is_none()
                 && let Some(root) = &event.project_root
             {
                 event.name = name(&event.agent_id, root);
             }
             let service = Arc::clone(self);
+            let grant = grant.clone();
             tokio::spawn(async move {
-                service.deliver(&event, &device, now_ms, true).await;
+                service
+                    .deliver(&event, &device_id, now_ms, true, &grant)
+                    .await;
             });
         }
     }
 
     /// Push one test notification to a device now, without retries.
-    pub async fn test(&self, device_id: &str, now_ms: i64) -> Option<Outcome> {
-        let device =
-            self.with_state(|s| s.registry.get(device_id).map(|d| d.registration.clone()))??;
+    pub async fn test(
+        &self,
+        device_id: &str,
+        now_ms: i64,
+        grant: impl Fn(&str) -> OwnerGrant + Sync,
+    ) -> Option<Outcome> {
+        self.with_state(|s| s.registry.get(device_id).map(|_| ()))??;
         let event = Event {
             key: format!("test:{device_id}:{now_ms}"),
             kind: Kind::Test,
@@ -202,56 +241,81 @@ impl PushService {
             worktree_id: None,
             preview: None,
         };
-        Some(self.deliver(&event, &device, now_ms, false).await)
+        Some(self.deliver(&event, device_id, now_ms, false, &grant).await)
     }
 
-    /// Send, retrying when the relay says to; drop the device when it is gone.
+    /// Send to the registration `device_id` has at each attempt, retrying
+    /// when the relay says to, and drop it when it is gone or the mesh member
+    /// that made it has lost its grant (C2.3; this computer's own need none).
+    /// An answer counts only for the registration it was about: one replaced
+    /// meanwhile (a new ticket) is kept and tried instead.
     async fn deliver(
         &self,
         event: &Event,
-        device: &PushDeviceRegistration,
+        device_id: &str,
         now_ms: i64,
         retry: bool,
+        grant: &(impl Fn(&str) -> OwnerGrant + Sync),
     ) -> Outcome {
-        let push = Push {
-            relay: device.relay.clone(),
-            ticket: device.ticket.clone(),
-            payload: events::payload(event, device),
-            collapse_id: events::collapse_id(event),
-            expiration: now_ms / 1000 + EXPIRY_S,
-        };
         let delays = if retry {
             self.retry_delays.as_slice()
         } else {
             &[]
         };
         let mut attempt = 0;
-        let outcome = loop {
-            let outcome = self.transport.send(push.clone()).await;
-            match (&outcome, delays.get(attempt)) {
-                (Outcome::Retry(_), Some(delay)) => {
-                    attempt += 1;
-                    tokio::time::sleep(*delay).await;
+        loop {
+            let device = self
+                .with_state(|s| s.registry.get(device_id).cloned())
+                .flatten();
+            let Some(device) = device else {
+                return Outcome::Gone(Some("unregistered".into()));
+            };
+            let registration = &device.registration;
+            if !event.kind.wanted_by(registration) {
+                return Outcome::Failed(Some("no longer wanted".into()));
+            }
+            let outcome = match device.mesh_member.as_deref().map(grant) {
+                None | Some(OwnerGrant::Granted) => {
+                    self.transport
+                        .send(Push {
+                            relay: registration.relay.clone(),
+                            ticket: registration.ticket.clone(),
+                            payload: events::payload(event, registration),
+                            collapse_id: events::collapse_id(event),
+                            expiration: now_ms / 1000 + EXPIRY_S,
+                        })
+                        .await
                 }
-                _ => break outcome,
+                Some(OwnerGrant::Withdrawn) => {
+                    Outcome::Gone(Some("push_register not granted".into()))
+                }
+                Some(OwnerGrant::Unknown) => {
+                    Outcome::Retry(Some("the mesh policy can't be read".into()))
+                }
+            };
+            if let (Outcome::Retry(_), Some(delay)) = (&outcome, delays.get(attempt)) {
+                attempt += 1;
+                tokio::time::sleep(*delay).await;
+                continue;
             }
-        };
-        let id = &device.device_id;
-        if let Outcome::Gone(reason) = &outcome {
-            tracing::info!(device = %id, reason = ?reason, "push device gone; removed");
-            let _ = self.unregister(id);
-        } else {
-            self.with_state(|s| s.registry.set_result(id, outcome.label()));
-            if !matches!(outcome, Outcome::Sent) {
-                tracing::warn!(device = %id, result = outcome.label(), reason = ?outcome.reason(), "push not sent");
+            if let Outcome::Gone(reason) = &outcome {
+                if self.with_state(|s| s.registry.remove_same(&device)) == Some(false) {
+                    continue;
+                }
+                tracing::info!(device = %device_id, reason = ?reason, "push device gone; removed");
+            } else {
+                self.with_state(|s| s.registry.set_result(&device, outcome.label()));
+                if !matches!(outcome, Outcome::Sent) {
+                    tracing::warn!(device = %device_id, result = outcome.label(), reason = ?outcome.reason(), "push not sent");
+                }
             }
+            return outcome;
         }
-        outcome
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pu_core::signals::*;
     use std::collections::HashMap;
@@ -259,9 +323,9 @@ mod tests {
 
     /// Records pushes and answers from a script (then `Sent`).
     #[derive(Default)]
-    struct Script {
-        answers: Mutex<Vec<Outcome>>,
-        sent: Mutex<Vec<Push>>,
+    pub(crate) struct Script {
+        pub answers: Mutex<Vec<Outcome>>,
+        pub sent: Mutex<Vec<Push>>,
     }
     impl Transport for Script {
         fn send(&self, push: Push) -> SendFuture<'_> {
@@ -278,7 +342,7 @@ mod tests {
         }
     }
 
-    fn service(dir: &std::path::Path, script: Arc<Script>) -> Arc<PushService> {
+    pub(crate) fn service(dir: &std::path::Path, script: Arc<Script>) -> Arc<PushService> {
         Arc::new(PushService::with_transport(
             Some(dir.to_path_buf()),
             script,
@@ -286,7 +350,12 @@ mod tests {
         ))
     }
 
-    fn question(now: i64, agent: &str, request: &str) -> Observed {
+    /// Every member keeps its grant.
+    fn all(_: &str) -> OwnerGrant {
+        OwnerGrant::Granted
+    }
+
+    pub(crate) fn question(now: i64, agent: &str, request: &str) -> Observed {
         Observed {
             agent_id: agent.into(),
             name: None,
@@ -322,7 +391,7 @@ mod tests {
         }
     }
 
-    async fn settle() {
+    pub(crate) async fn settle() {
         for _ in 0..20 {
             tokio::task::yield_now().await;
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -340,8 +409,8 @@ mod tests {
             .unwrap();
         let now = 1_000_000;
         let named = |agent: &str, root: &str| Some(format!("{agent}@{root}"));
-        push.tick(&[question(now, "ag-1", "q1")], now, named);
-        push.tick(&[question(now, "ag-1", "q1")], now + 1000, named);
+        push.tick(&[question(now, "ag-1", "q1")], now, named, all);
+        push.tick(&[question(now, "ag-1", "q1")], now + 1000, named, all);
         settle().await;
         assert_eq!(script.sent.lock().unwrap().len(), 2, "one per device, once");
         let first = script.sent.lock().unwrap()[0].clone();
@@ -368,6 +437,7 @@ mod tests {
             &[question(now, "ag-1", "q1"), question(now, "ag-2", "q2")],
             now + 2000,
             |_, _| None,
+            all,
         );
         settle().await;
         let sent = script.sent.lock().unwrap();
@@ -386,7 +456,7 @@ mod tests {
         *script.answers.lock().unwrap() =
             vec![Outcome::Retry(None), Outcome::Retry(None), Outcome::Sent];
         let now = 1_000_000;
-        push.tick(&[question(now, "ag-1", "q1")], now, |_, _| None);
+        push.tick(&[question(now, "ag-1", "q1")], now, |_, _| None, all);
         settle().await;
         assert_eq!(
             script.sent.lock().unwrap().len(),
@@ -396,7 +466,7 @@ mod tests {
         assert_eq!(push.devices()[0].last_result.as_deref(), Some("sent"));
 
         *script.answers.lock().unwrap() = vec![Outcome::Gone(Some("Unregistered".into()))];
-        push.tick(&[question(now, "ag-1", "q2")], now, |_, _| None);
+        push.tick(&[question(now, "ag-1", "q2")], now, |_, _| None, all);
         settle().await;
         assert!(push.devices().is_empty(), "gone device removed");
         assert!(
@@ -412,12 +482,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let script = Arc::new(Script::default());
         let push = service(dir.path(), script.clone());
-        assert_eq!(push.test("device-0001", 5).await, None, "unknown device");
+        assert_eq!(
+            push.test("device-0001", 5, all).await,
+            None,
+            "unknown device"
+        );
         push.register(registry::tests::registration("device-0001"), 1)
             .unwrap();
         *script.answers.lock().unwrap() = vec![Outcome::Retry(Some("TooManyRequests".into()))];
         assert_eq!(
-            push.test("device-0001", 5).await,
+            push.test("device-0001", 5, all).await,
             Some(Outcome::Retry(Some("TooManyRequests".into())))
         );
         assert_eq!(
@@ -436,6 +510,141 @@ mod tests {
                 .is_err()
         );
         assert!(push.devices().is_empty());
-        assert_eq!(push.unregister("device-0001"), Ok(false));
+        assert_eq!(push.unregister_as("device-0001", None), Ok(false));
+    }
+
+    /// A service with a device a member registered and one of this
+    /// computer's own.
+    fn with_member(dir: &std::path::Path, script: Arc<Script>) -> Arc<PushService> {
+        let push = service(dir, script);
+        push.register_as(registry::tests::registration("member-0001"), 1, Some("d-1"))
+            .unwrap();
+        push.register(registry::tests::registration("local-0001"), 1)
+            .unwrap();
+        push
+    }
+
+    fn ids(push: &PushService) -> Vec<String> {
+        push.devices().into_iter().map(|d| d.device_id).collect()
+    }
+
+    /// C2.3: no grant at send time, no push, and the registration goes (from
+    /// disk too). This computer's own needs none.
+    #[tokio::test]
+    async fn given_a_withdrawn_grant_should_send_nothing_and_drop_the_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Arc::new(Script::default());
+        let push = with_member(dir.path(), script.clone());
+
+        push.tick(
+            &[question(1_000_000, "ag-1", "q1")],
+            1_000_000,
+            |_, _| None,
+            |member| {
+                assert_eq!(member, "d-1");
+                OwnerGrant::Withdrawn
+            },
+        );
+        settle().await;
+
+        assert_eq!(script.sent.lock().unwrap().len(), 1, "the local one only");
+        assert_eq!(ids(&push), ["local-0001"]);
+        let saved = PushService::new(Some(dir.path().to_path_buf()));
+        assert_eq!(ids(&saved), ["local-0001"]);
+    }
+
+    /// C2.3: a grant withdrawn between retries stops them.
+    #[tokio::test]
+    async fn given_a_grant_withdrawn_between_retries_should_stop_and_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Arc::new(Script::default());
+        let push = service(dir.path(), script.clone());
+        push.register_as(registry::tests::registration("member-0001"), 1, Some("d-1"))
+            .unwrap();
+        *script.answers.lock().unwrap() = vec![Outcome::Retry(None)];
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        push.tick(
+            &[question(1_000_000, "ag-1", "q1")],
+            1_000_000,
+            |_, _| None,
+            move |_| match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => OwnerGrant::Granted,
+                _ => OwnerGrant::Withdrawn,
+            },
+        );
+        settle().await;
+
+        assert_eq!(script.sent.lock().unwrap().len(), 1);
+        assert!(push.devices().is_empty());
+    }
+
+    /// C2.3: a policy that can't be read sends nothing and drops nothing.
+    #[tokio::test]
+    async fn given_an_unreadable_policy_should_send_nothing_and_keep_the_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Arc::new(Script::default());
+        let push = with_member(dir.path(), script.clone());
+
+        let outcome = push.test("member-0001", 5, |_| OwnerGrant::Unknown).await;
+
+        assert!(
+            matches!(outcome, Some(Outcome::Retry(Some(_)))),
+            "{outcome:?}"
+        );
+        assert!(script.sent.lock().unwrap().is_empty());
+        assert_eq!(ids(&push), ["member-0001", "local-0001"]);
+    }
+
+    /// #656 review: a phone that registers again while a push to it is being
+    /// tried gets the next attempt on its new ticket, and a `gone` about the
+    /// old ticket doesn't drop the new registration.
+    #[tokio::test]
+    async fn given_a_registration_replaced_while_trying_should_use_and_keep_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Arc::new(Script::default());
+        let push = service(dir.path(), script.clone());
+        let ticket = |ticket: &str| PushDeviceRegistration {
+            ticket: ticket.into(),
+            ..registry::tests::registration("member-0001")
+        };
+        push.register_as(ticket("pt1.a"), 1, Some("d-1")).unwrap();
+        *script.answers.lock().unwrap() =
+            vec![Outcome::Retry(None), Outcome::Gone(None), Outcome::Sent];
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        // The grant is asked after an attempt reads the registration and
+        // before it sends: the phone registers again right there.
+        let again = {
+            let push = push.clone();
+            let (b, c) = (ticket("pt1.b"), ticket("pt1.c"));
+            Arc::new(move |_: &str| {
+                match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                    0 => push.register_as(b.clone(), 2, Some("d-1")).unwrap(),
+                    1 => push.register_as(c.clone(), 3, Some("d-1")).unwrap(),
+                    _ => {}
+                }
+                OwnerGrant::Granted
+            })
+        };
+
+        push.tick(
+            &[question(1_000_000, "ag-1", "q1")],
+            1_000_000,
+            |_, _| None,
+            move |member: &str| again(member),
+        );
+        settle().await;
+
+        let sent: Vec<_> = script
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.ticket.clone())
+            .collect();
+        assert_eq!(sent, ["pt1.a", "pt1.b", "pt1.c"]);
+        assert_eq!(ids(&push), ["member-0001"]);
+        assert_eq!(push.devices()[0].registered_at_ms, 3);
+        assert_eq!(push.devices()[0].last_result.as_deref(), Some("sent"));
     }
 }
