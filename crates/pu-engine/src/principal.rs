@@ -285,7 +285,8 @@ pub fn operation_name(request: &Request) -> String {
 }
 
 /// Starting or ending a browser sign-in opens or closes a window on this machine's
-/// screen, so only a client on it may, whatever a grant says.
+/// screen, so only a local client may, whatever a grant says. That includes anyone with a
+/// shell here as this user, over SSH too.
 fn is_browser_sign_in(request: &Request) -> bool {
     matches!(
         request,

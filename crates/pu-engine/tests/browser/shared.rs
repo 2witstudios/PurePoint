@@ -648,6 +648,68 @@ async fn given_done_before_the_window_is_open_should_still_end_the_sign_in() {
     manager.shutdown().await;
 }
 
+// Done says so when the browser does not go away, rather than answering OK with no tabs left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_sign_in_browser_that_does_not_exit_should_tell_done() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    // A zero exit wait never confirms an exit.
+    let manager = manager(&tmp).with_exit_wait(Duration::ZERO);
+    let window = manager
+        .handle(A, sign_in_op(None, Some(&url), false), Caller::Viewer)
+        .await;
+    assert!(matches!(window, Response::BrowserTab { .. }), "{window:?}");
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    match &done {
+        Response::Error { code, message, .. } => {
+            assert_eq!(code, "BROWSER_LAUNCH_FAILED");
+            assert!(message.contains("has not exited"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(tabs(&manager, A).await.is_empty());
+    manager.shutdown().await;
+}
+
+// The same when the headless browser does not start again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_browser_that_does_not_start_after_a_sign_in_should_tell_done() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let browser = wrapper(
+        tmp.path(),
+        &format!("exec '{}' \"$@\"", installed_browser().display()),
+    );
+    let manager = manager(&tmp).with_executable(browser.clone());
+    open_in(&manager, B, &url).await;
+    let window = manager
+        .handle(A, sign_in_op(None, Some(&url), false), Caller::Viewer)
+        .await;
+    assert!(matches!(window, Response::BrowserTab { .. }), "{window:?}");
+    std::fs::remove_file(&browser).unwrap();
+    let done = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    match &done {
+        Response::Error { message, .. } => {
+            assert!(message.contains("did not start again"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(tabs(&manager, B).await.is_empty());
+    // Nobody is signing in any more: a second Done has nothing to end.
+    let again = manager
+        .handle(A, sign_in_op(None, None, true), Caller::Viewer)
+        .await;
+    assert!(matches!(again, Response::Ok), "{again:?}");
+    manager.shutdown().await;
+}
+
 /// A page that loads once, and never answers again.
 async fn serve_once() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -738,6 +738,8 @@ struct Shared {
     /// The exclusive file lock on the profile, taken before the first launch and held
     /// until shutdown, so a second daemon can never start a browser on it.
     profile_lock: std::sync::Mutex<Option<std::fs::File>>,
+    /// Why the last sign-in's end lost the tabs, for a Done that waited while it ended.
+    sign_in_failure: std::sync::Mutex<Option<BrowserError>>,
     /// Set once shutdown starts: no startup may publish a browser after it.
     closing: std::sync::atomic::AtomicBool,
     base_dir: Option<PathBuf>,
@@ -775,6 +777,7 @@ impl BrowserManager {
                 browser: Mutex::new(None),
                 startup: Mutex::new(()),
                 signing_in: std::sync::Mutex::new(None),
+                sign_in_failure: std::sync::Mutex::new(None),
                 lingering: Mutex::new(None),
                 profile_lock: std::sync::Mutex::new(None),
                 closing: std::sync::atomic::AtomicBool::new(false),
@@ -953,6 +956,13 @@ impl Shared {
         *self.signing_in.lock().unwrap_or_else(|e| e.into_inner()) = project.map(str::to_string);
     }
 
+    fn set_sign_in_failure(&self, error: Option<BrowserError>) {
+        *self
+            .sign_in_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = error;
+    }
+
     /// The running browser. A dead one stays in its slot: only `get_or_launch` and a
     /// sign-in take it out, after stopping it and waiting for it to exit, so its profile is
     /// never reused while the old process lives.
@@ -1102,7 +1112,7 @@ impl Shared {
         {
             // A window with no page of its own would never be closed by hand.
             if window.own_tabs().is_empty() {
-                self.close_window(&window).await;
+                self.close_window(&window).await?;
             }
             return Err(error);
         }
@@ -1136,6 +1146,7 @@ impl Shared {
             ));
         }
         self.set_signing_in(Some(project));
+        self.set_sign_in_failure(None);
         let current = self.browser.lock().await.take();
         if let Some(current) = &current {
             // No op may land on it from here on.
@@ -1152,8 +1163,10 @@ impl Shared {
             && !current.stop_and_wait(self.exit_wait).await
         {
             *self.browser.lock().await = Some(current);
-            self.abandon_tabs();
-            return Err(still_exiting_error());
+            return Err(self.abandon_tabs(BrowserError::new(
+                "BROWSER_LAUNCH_FAILED",
+                "the sign-in did not start, because the browser has not exited, and every project's tabs are closed; open them again shortly",
+            )));
         }
         match self.launch(Some(project)).await {
             Ok(window) => {
@@ -1162,7 +1175,7 @@ impl Shared {
                 Ok(window)
             }
             Err(error) => {
-                self.reopen_tabs().await;
+                self.reopen_tabs().await?;
                 Err(error)
             }
         }
@@ -1172,18 +1185,21 @@ impl Shared {
     /// project's tabs back in the headless browser.
     async fn end_sign_in(self: &Arc<Self>, window: &Arc<Instance>) {
         let _starting = self.startup.lock().await;
-        self.close_window(window).await;
+        if let Err(error) = self.close_window(window).await {
+            tracing::warn!("{}", error.message);
+        }
     }
 
-    /// `end_sign_in` for a caller that holds the startup lock.
-    async fn close_window(&self, window: &Arc<Instance>) {
+    /// `end_sign_in` for a caller that holds the startup lock. Fails when the tabs did not
+    /// come back.
+    async fn close_window(&self, window: &Arc<Instance>) -> Result<()> {
         {
             let mut browser = self.browser.lock().await;
             if !browser
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, window))
             {
-                return; // already ended
+                return Ok(()); // already ended
             }
             browser.take();
         }
@@ -1196,16 +1212,17 @@ impl Shared {
         }
         if !window.stop_and_wait(self.exit_wait).await {
             *self.browser.lock().await = Some(window.clone());
-            tracing::warn!("the sign-in window has not exited; its browser's tabs are closed");
-            self.abandon_tabs();
-            return;
+            return Err(self.abandon_tabs(BrowserError::new(
+                "BROWSER_LAUNCH_FAILED",
+                "the sign-in ended, but its browser has not exited, and every project's tabs are closed; open them again shortly",
+            )));
         }
-        self.reopen_tabs().await;
+        self.reopen_tabs().await
     }
 
     /// Shows the waiting tabs in a new headless browser, each at its last address and with
-    /// the id it had. The caller holds the startup lock.
-    async fn reopen_tabs(&self) {
+    /// the id it had. Fails when none came back. The caller holds the startup lock.
+    async fn reopen_tabs(&self) -> Result<()> {
         for tab in self.tabs.all() {
             if tab.take_close_due() {
                 self.tabs.close(&tab);
@@ -1214,21 +1231,24 @@ impl Shared {
         let tabs = self.tabs.all();
         if tabs.is_empty() || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             self.set_signing_in(None);
-            return;
+            return Ok(());
         }
+        let not_reopened = |error: BrowserError| {
+            self.abandon_tabs(BrowserError::new(
+                error.code,
+                format!(
+                    "the sign-in ended, but the browser did not start again, and every project's tabs are closed: {}",
+                    error.message
+                ),
+            ))
+        };
         let instance = match self.launch(None).await {
             Ok(instance) => instance,
-            Err(error) => {
-                tracing::warn!(
-                    "could not reopen the browser after a sign-in: {}",
-                    error.message
-                );
-                self.abandon_tabs();
-                return;
-            }
+            Err(error) => return Err(not_reopened(error)),
         };
         *self.browser.lock().await = Some(instance.clone());
         let mut loading = tokio::task::JoinSet::new();
+        let (mut shown, mut failure) = (false, None);
         for tab in tabs {
             let address = tab.address();
             if tab.is_closed() {
@@ -1236,8 +1256,10 @@ impl Shared {
             }
             if let Err(error) = instance.show(&tab).await {
                 tracing::warn!("could not reopen a tab after a sign-in: {}", error.message);
+                failure = Some(error);
                 continue;
             }
+            shown = true;
             tab.end_sign_in();
             if let Some(url) = address
                 && let Some(page) = tab.page()
@@ -1256,15 +1278,21 @@ impl Shared {
         self.set_signing_in(None);
         // None may be left, if none could be shown.
         self.retire_locked(&instance, None).await;
+        match failure {
+            Some(error) if !shown => Err(not_reopened(error)),
+            _ => Ok(()),
+        }
     }
 
     /// There is no browser to put the waiting tabs in: close them, so panes offer to
-    /// reopen their page.
-    fn abandon_tabs(&self) {
+    /// reopen their page. `error` says why, to whoever ends the sign-in.
+    fn abandon_tabs(&self, error: BrowserError) -> BrowserError {
         for tab in self.tabs.all() {
             self.tabs.close(&tab);
         }
+        self.set_sign_in_failure(Some(error.clone()));
         self.set_signing_in(None);
+        error
     }
 
     /// A tab a person opens while someone is signing in: it waits with the others, and
@@ -1544,7 +1572,15 @@ impl Shared {
                         if let Some(window) =
                             window.filter(|browser| browser.sign_in.as_deref() == Some(project))
                         {
-                            self.close_window(&window).await;
+                            self.close_window(&window).await?;
+                        } else if let Some(error) = self
+                            .sign_in_failure
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
+                        {
+                            // The window was closed by hand first, and its end failed.
+                            return Err(error);
                         }
                     }
                     None => {}

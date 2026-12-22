@@ -25,8 +25,7 @@ pub fn name_for_socket(socket: &Path, default_socket: Option<&Path>) -> String {
     // `--socket` may be relative: two folders' `dev.sock` are two daemons.
     let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let socket = absolute(socket);
-    if default_socket.is_some_and(|default| pu_core::canon::same_path(&socket, &absolute(default)))
-    {
+    if default_socket.is_some_and(|default| pu_core::canon::same_path(&socket, absolute(default))) {
         return SHARED.into();
     }
     // FNV-1a: `DefaultHasher` may change between releases.
