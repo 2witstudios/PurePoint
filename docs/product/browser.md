@@ -88,6 +88,7 @@ Alternatives considered:
 - REQ-BROWSER-044: Given a Google sign-in page, in a tab or a popup, should set `sign_in_needed` with reason `google` as it loads.
 - REQ-BROWSER-045: Given a tab of another project, should not list it, default to it, reuse it, attach to it, act on it or close it, and should answer as for a tab that doesn't exist.
 - REQ-BROWSER-046: Given `sign_in_needed` on a page an agent opens, shows or reads, `pu browser` should tell it to ask the person to use Sign In… in the pane.
+- REQ-BROWSER-047: Given tabs of several projects in the one browser, should keep every page visible and drawing, whichever tab is in front, so a pane or an agent in one project never freezes because another opened a tab.
 - REQ-BROWSER-027: Given `pu browser open URL` or `show URL` from an agent that already has a page open at that URL, should reload and return that page (`reused: true`) instead of opening another. Opens without an agent (`opener` unset) always open a new page.
 
 ### Panes

@@ -219,7 +219,8 @@ struct Instance {
     tabs: Arc<Tabs>,
     /// The `about:blank` tab Chromium starts with, closed once a real tab exists.
     initial_targets: Vec<String>,
-    initial_closed: std::sync::atomic::AtomicBool,
+    /// Set once a real tab was shown.
+    shown: std::sync::atomic::AtomicBool,
     /// Held while the daemon creates a page, so the browser's report of it is not taken
     /// for one the person opened.
     creating: Mutex<()>,
@@ -357,10 +358,7 @@ impl Instance {
         self.adopt(&target_id, tab).await?;
         drop(creating);
         // Chromium's own startup tab is not one of ours.
-        if !self
-            .initial_closed
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        if !self.shown.swap(true, std::sync::atomic::Ordering::SeqCst) {
             for target in &self.initial_targets {
                 self.cdp
                     .send(None, "Target.closeTarget", json!({ "targetId": target }));
@@ -423,6 +421,14 @@ impl Instance {
             return Ok(());
         }
         refuse_passkeys(page).await;
+        // Chromium hides, and stops drawing, every tab but the front one. All projects'
+        // tabs share one window here, so a pane or an agent in one would freeze whenever
+        // another opened a tab. With this each page behaves as the one in front.
+        page.call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({ "enabled": true }),
+        )
+        .await?;
         let _resizing = tab.lock_resize().await;
         let viewport = tab.viewport();
         apply_viewport(page, viewport).await?;
@@ -1363,7 +1369,7 @@ impl Shared {
             child: std::sync::Mutex::new(child),
             tabs: self.tabs.clone(),
             initial_targets: initial,
-            initial_closed: std::sync::atomic::AtomicBool::new(false),
+            shown: std::sync::atomic::AtomicBool::new(false),
             creating: Mutex::new(()),
             last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
             pending_opens: std::sync::atomic::AtomicUsize::new(0),
@@ -1888,7 +1894,6 @@ const SIGN_IN_SAVE: Duration = Duration::from_secs(5);
 /// Ends the sign-in once the person has closed the window's last tab, or its browser has
 /// gone, saving its session cookies until then.
 async fn watch_sign_in(shared: Weak<Shared>, window: Weak<Instance>) {
-    let mut had_tab = false;
     let mut since_save = Duration::ZERO;
     let tick = Duration::from_millis(500);
     loop {
@@ -1896,9 +1901,9 @@ async fn watch_sign_in(shared: Weak<Shared>, window: Weak<Instance>) {
         let (Some(shared), Some(window)) = (shared.upgrade(), window.upgrade()) else {
             return;
         };
-        let empty = window.own_tabs().is_empty();
-        had_tab |= !empty;
-        if !window.is_usable() || (had_tab && empty) {
+        // Its first tab may have come and gone between two looks.
+        let had_tab = window.shown.load(std::sync::atomic::Ordering::SeqCst);
+        if !window.is_usable() || (had_tab && window.own_tabs().is_empty()) {
             tracing::info!(pid = window.pid, "sign-in window closed; back to headless");
             shared.end_sign_in(&window).await;
             return;

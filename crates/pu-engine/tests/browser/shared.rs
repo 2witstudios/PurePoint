@@ -152,6 +152,43 @@ async fn given_two_projects_should_share_one_browser_and_its_logins() {
     manager.shutdown().await;
 }
 
+// BSI-1: Chromium draws only the tab in front, unless told otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_panes_in_two_projects_should_both_stay_live() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    let mut panes = Vec::new();
+    for project in [A, B] {
+        let tab = open_in(&manager, project, &url).await;
+        let pane = manager.attach(project, Some(&tab.tab_id)).await.unwrap();
+        pane.add_viewer();
+        panes.push((project, pane));
+    }
+    for (project, pane) in &panes {
+        eventually("a first frame", async || newest(pane).is_some()).await;
+        let seen = newest(pane);
+        // Repeated, as the first change may be in a frame already on its way.
+        eventually("a frame of the changed page", async || {
+            let changed = eval(
+                &manager,
+                (*project, Caller::Agent),
+                None,
+                "document.body.append(' more'); document.visibilityState",
+            )
+            .await;
+            assert_eq!(value(changed), "visible", "{project}");
+            newest(pane) > seen
+        })
+        .await;
+    }
+    for (_, pane) in &panes {
+        pane.remove_viewer();
+    }
+    manager.shutdown().await;
+}
+
 // BSI-3
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_another_projects_tab_should_answer_as_if_it_did_not_exist() {
