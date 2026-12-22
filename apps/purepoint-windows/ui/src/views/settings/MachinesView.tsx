@@ -209,12 +209,47 @@ export function MachinesView({
     if (refusal !== null) setFailure(refusalMessage(refusal, row.via ?? thisName, mesh.roster));
   };
 
+  const waitingJoins = (): PendingRow[] =>
+    pendingRows(
+      state.pending ?? [],
+      roster?.thisMember ?? null,
+      new Map((roster?.members ?? []).map((member) => [member.id, member.name])),
+    );
+
+  /** Each waiting join, with Approve… and Refuse…: in the list, and in the invite sheet over it. */
+  const joinBanners = (rows: readonly PendingRow[]): ReactNode =>
+    rows.map((row) => (
+      <PendingBanner
+        key={row.memberId}
+        row={row}
+        admin={admin}
+        nowSeconds={nowSeconds}
+        onApprove={() => {
+          open({ kind: 'approve', row });
+        }}
+        onRefuse={() => {
+          open({ kind: 'refuse', row });
+        }}
+      />
+    ));
+
   const sheets = (): ReactNode => {
     // A new mesh's recovery key is up, above this page: the first invite waits for it.
     if (sheet === null || state.recoveryKey !== null) return null;
     switch (sheet.kind) {
       case 'invite':
-        return <MeshInviteSheet kind={sheet.of} invite={invite} onDone={close} />;
+        return (
+          <MeshInviteSheet
+            kind={sheet.of}
+            invite={invite}
+            waiting={joinBanners(
+              waitingJoins().filter(
+                (row) => isMachineJoin(row.memberId) === (sheet.of === 'computer'),
+              ),
+            )}
+            onDone={close}
+          />
+        );
       case 'create':
         return (
           <CreateMeshSheet
@@ -496,8 +531,7 @@ export function MachinesView({
     roster: roster.members.filter((member) => !roster.revoked.has(member.id)),
     entries: state.entries,
   });
-  const names = new Map(roster.members.map((member) => [member.id, member.name]));
-  const joins = pendingRows(state.pending ?? [], roster.thisMember, names);
+  const joins = waitingJoins();
   const machineOf = (row: MeshComputerRow) =>
     machines.find((machine) => machine.machine.id === row.memberId?.toLowerCase());
   const isDisconnected = (row: MeshComputerRow) =>
@@ -666,7 +700,7 @@ export function MachinesView({
         confirm(
           {
             title: 'Leave the mesh?',
-            message: `This PC stops reaching your other machines, and they stop reaching it. Its projects and agents stay.${onlyAdmin ? ' It is the only admin: without your recovery key, nobody can manage this mesh again.' : ''}`,
+            message: `This PC stops reaching your other machines, and they stop reaching it. Its projects and agents stay.${onlyAdmin ? ' It is the only admin: without your recovery key, nobody can manage this mesh again.' : ''}${roster.hub?.isHub === true ? ' It is the hub: machines and phones that go through it lose that path until you choose another.' : ''}`,
             confirmTitle: 'Leave',
           },
           // The daemon refuses to leave with the mesh's root key on disk unless told to forget it,
@@ -709,20 +743,7 @@ export function MachinesView({
       <div className="machines-body">
         <div className="machines-list">
           <QuietScrollLayer axis="y" />
-          {joins.map((row) => (
-            <PendingBanner
-              key={row.memberId}
-              row={row}
-              admin={admin}
-              nowSeconds={nowSeconds}
-              onApprove={() => {
-                open({ kind: 'approve', row });
-              }}
-              onRefuse={() => {
-                open({ kind: 'refuse', row });
-              }}
-            />
-          ))}
+          {joinBanners(joins)}
           <ListGroup title="Machines" count={catalog.computers.length}>
             {thisPc !== undefined && (
               <ListRow

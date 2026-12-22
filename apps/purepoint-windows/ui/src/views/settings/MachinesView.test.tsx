@@ -810,6 +810,17 @@ describe('this PC', () => {
     });
   });
 
+  it.each([true, false])('given Leave… with hub %s, should warn only the hub', async (isHub) => {
+    const mesh = meshFollower(
+      rosterReply({ status: { hub: { member_id: isHub ? 'm-this' : 'm-studio', is_hub: isHub } } }),
+    );
+    renderPage({ mesh: mesh.follower });
+    const detail = await screen.findByTestId('machines-this-pc');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Leave…' }));
+    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh?' });
+    expect(asked.textContent.includes('It is the hub')).toBe(isHub);
+  });
+
   it('given Use This PC…, should make it the hub after asking', async () => {
     const mesh = meshFollower(rosterReply());
     renderPage({ mesh: mesh.follower });
@@ -915,6 +926,18 @@ describe('adding and approving (C46, V8)', () => {
     mesh.send(meshSnapshot({ pending: [SERVER, PHONE, TABLET] }));
     expect(await shown()).toBeVisible();
     expect(sent(mesh)).toHaveLength(1);
+  });
+
+  it('given a machine asks to join while its code is up, should let it be approved there', async () => {
+    const mesh = await withJoins([PHONE]);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a machine…' }));
+    const sheet = await screen.findByTestId('machines-invite');
+    expect(await within(sheet).findByText('CODE-computer')).toBeVisible();
+    // A phone's request is not what this sheet is for.
+    expect(within(sheet).queryByRole('button', { name: /^Approve/ })).toBeNull();
+    mesh.send(meshSnapshot({ pending: [PHONE, SERVER] }));
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'Approve… server' }));
+    expect(screen.getByRole('dialog', { name: 'Add server to the mesh?' })).toBeVisible();
   });
 
   it('given an invite past its expiry, should say so until New code', async () => {

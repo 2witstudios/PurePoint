@@ -5,7 +5,7 @@
 // is a full member, so its sheet has none (V5.1). With no mesh yet, the first invite makes one and
 // shows its recovery key once. "Join a mesh" is the other side: this PC takes a code.
 // The device words are the shared fixture's (`docs/reference/fixtures/mesh-device-join`).
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   MESH_DEVICE_JOIN_TEXTS as TEXTS,
   type MeshDeviceInvite,
@@ -39,6 +39,7 @@ const wallClock = () => Date.now() / 1000;
 export function MeshInviteSheet({
   kind,
   invite,
+  waiting,
   onDone,
   now = wallClock,
   tickMs = 1000,
@@ -46,6 +47,8 @@ export function MeshInviteSheet({
   kind: MemberKind;
   /** Ask this computer's daemon for a new invite. */
   invite: (kind: MemberKind) => Promise<MeshDeviceInvite | DaemonRefusal>;
+  /** The joins waiting for an answer, above the code, which stays for the next one. */
+  waiting?: ReactNode;
   onDone: () => void;
   /** Unix seconds. */
   now?: () => number;
@@ -102,6 +105,7 @@ export function MeshInviteSheet({
       testId="machines-invite"
     >
       <div className="machines-invite">
+        {waiting}
         {kind === 'device' ? (
           <p className="settings-caption">{TEXTS.inviteHelp}</p>
         ) : (
