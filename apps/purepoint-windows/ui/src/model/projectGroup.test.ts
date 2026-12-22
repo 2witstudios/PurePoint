@@ -392,13 +392,13 @@ describe('ProjectGroupTests', () => {
   it('given a machine that is reachable, should place its checkout in the same project', () => {
     const machine = computer('studio');
     expect(machineLocation(machine).health).toEqual({ kind: 'online' });
-    const stopped = computer('studio', [], {
-      state: { kind: 'connected', daemon: { kind: 'stopped' } },
-      statusText: 'Daemon stopped',
+    const outdated = computer('studio', [], {
+      state: { kind: 'connected', daemon: { kind: 'incompatible', version: 1 } },
+      statusText: 'Incompatible (protocol 1)',
     });
-    expect(machineLocation(stopped).health).toEqual({
+    expect(machineLocation(outdated).health).toEqual({
       kind: 'unavailable',
-      reason: 'Daemon stopped',
+      reason: 'Needs update',
     });
   });
 });
@@ -522,18 +522,13 @@ describe('Offline is never hidden (#449 ruling)', () => {
     return row;
   }
 
-  it('given a stopped or outdated daemon, should grey its computer row with the reason', () => {
-    for (const [daemon, reason] of [
-      [{ kind: 'stopped' }, 'Daemon stopped'],
-      [{ kind: 'incompatible', version: 1 }, 'Needs update'],
-    ] as const) {
-      const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))], {
-        state: { kind: 'connected', daemon },
-      });
-      const shown = sidebarRowPresentation(remoteRow(studio), true);
-      expect(shown.isDimmed).toBe(true);
-      expect(shown.accessibilityLabel).toContain(`studio: ${reason}`);
-    }
+  it('given an outdated daemon, should grey its computer row with the reason', () => {
+    const studio = computer('studio', [remote('x', '/srv/repo', identity('p-repo'))], {
+      state: { kind: 'connected', daemon: { kind: 'incompatible', version: 1 } },
+    });
+    const shown = sidebarRowPresentation(remoteRow(studio), true);
+    expect(shown.isDimmed).toBe(true);
+    expect(shown.accessibilityLabel).toContain('studio: Needs update');
   });
 
   it('given a computer the user disconnected, should grey its computer row with a Connect action', () => {
@@ -614,7 +609,7 @@ describe('Offline is never hidden (#449 ruling)', () => {
     const states: [MachineSnapshot['state'], string | null, string][] = [
       [{ kind: 'connecting' }, 'studio is connecting', 'studio: Not connected yet'],
       [
-        { kind: 'offline', reason: 'ssh', waitingForNetwork: true },
+        { kind: 'offline', reason: 'network', waitingForNetwork: true },
         'studio is connecting',
         'studio: Not connected yet',
       ],
@@ -624,11 +619,6 @@ describe('Offline is never hidden (#449 ruling)', () => {
         'studio: Not connected yet',
       ],
       [RUNNING, null, 'studio: Not connected yet'],
-      [
-        { kind: 'connected', daemon: { kind: 'stopped' } },
-        'studio: Daemon stopped',
-        'studio: Daemon stopped',
-      ],
       [
         { kind: 'connected', daemon: { kind: 'incompatible', version: 1 } },
         'studio: Needs update',

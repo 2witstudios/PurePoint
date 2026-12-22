@@ -1,15 +1,11 @@
 // A machine's connection log (machines.md MACH-018): the last 50 drops this app saw, newest first,
-// each with its time, cause, ssh's message and how long the machine took to come back. The
+// each with its time, cause, message and how long the machine took to come back. The
 // machine's context menu opens it (Connection Log…). The log is in memory only (`LiveMachineState`)
 // and starts empty at launch.
 
 import { useEffect, useId, useRef } from 'react';
 import { useStore } from 'zustand';
-import {
-  type ConnectionLogEntry,
-  causeLabel,
-  formatRecovery,
-} from '../../model/machineConnectionPolicy.ts';
+import { type ConnectionLogEntry, formatRecovery } from '../../model/machineConnectionPolicy.ts';
 import type { MachineState } from '../../state/appState.ts';
 import { useAppState } from '../shell/appContext.ts';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
@@ -79,7 +75,7 @@ export function ConnectionLogDialog({
             {entries.map((entry, index) => (
               <li key={`${String(entry.at)}-${String(index)}`} className="connection-log-entry">
                 <div className="connection-log-heading">
-                  <span className="connection-log-cause">{causeLabel(entry.cause)}</span>
+                  <span className="connection-log-cause">{entry.cause}</span>
                   <time className="connection-log-time" dateTime={new Date(entry.at).toISOString()}>
                     {when(entry.at)}
                   </time>

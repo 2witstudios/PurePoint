@@ -1,6 +1,6 @@
 # Run PurePoint on a Linux server
 
-The PurePoint daemon (`pu-engine`) can run on any Linux machine you can reach over SSH: a cloud VM, a home server, a build box. It owns that machine's projects, worktrees and agents, and keeps running when you disconnect. You drive it from another machine with `pu --machine` or the PurePoint app's Machines section (see [Machines over SSH](../product/machines.md)), or with `pu` in an SSH session on the server.
+The PurePoint daemon (`pu-engine`) can run on any Linux machine: a cloud VM, a home server, a build box. It owns that machine's projects, worktrees and agents, and keeps running when you disconnect. You drive it from another machine in your mesh, with the PurePoint app or `pu --machine`, or with `pu` in a shell on the server.
 
 ## 1. Install
 
@@ -44,17 +44,16 @@ Each project is registered with the server's daemon, so every client of that dae
 
 ## 4. Connect from your machine
 
-On your Mac (or any machine with `pu` and SSH access to the server):
+The server and the machine you work on have to be in the same [mesh](../product/machines.md). From then on, on your machine:
 
 ```sh
-pu machine add server me@server.example.com   # or an ~/.ssh/config alias
-pu machine status server
+pu status --mesh                              # each machine, and whether it answers
 pu --machine server --project ~/src/my-repo status
 ```
 
-The client forwards its connection over SSH to `~/.pu/daemon.sock` on the server, using your own `~/.ssh/config`, keys and agent. It never starts the remote daemon on its own; if the daemon is stopped, run `pu machine start server`. In the PurePoint app, add the same machine from the sidebar footer; its projects then appear under MACHINES.
+In the PurePoint app the server's projects appear in the sidebar next to your own.
 
-Run `pu doctor --machine server` once to check the server for settings that drop connections: sshd's `MaxStartups` and `ClientAliveInterval`, fail2ban, sshguard, `ufw limit` and sleep. It names the fix for each and changes nothing. If you connect from more than one network, give the server a stable address with Tailscale or WireGuard. See [Reliable machine connections](reliable-machine-connections.md).
+Machines talk to each other on TCP port 47950. If the server is behind a firewall, open that port, or put a [hub](mesh-hub.md) between them. Nothing starts the server's daemon from outside, so keep it running as a service (step 2). If you connect from more than one network, give the server a stable address with Tailscale or WireGuard. See [Reliable machine connections](reliable-machine-connections.md).
 
 ## 5. Phones and iPads (optional)
 
@@ -68,7 +67,7 @@ Re-run the installer, then restart the daemon so it uses the new binary. Restart
 pu daemon stop && pu daemon start
 ```
 
-Client and server must speak the same protocol version. `pu daemon status` on the server shows the daemon's, and `pu machine status` on a client reports a mismatch as `incompatible`. Upgrade PurePoint on both sides together.
+Client and server must speak the same protocol version. `pu daemon status` on the server shows the daemon's, and the app shows a mismatch as an incompatible machine. Upgrade PurePoint on both sides together.
 
 ## Troubleshooting
 

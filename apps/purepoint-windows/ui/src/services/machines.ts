@@ -1,26 +1,14 @@
 // Port of apps/purepoint-macos/purepoint-macos/Services/MachineConnection.swift (WIN-8.14): the
 // front end of `src-tauri/src/daemon/machine.rs`.
 //
-// The Mac's `MachineConnection` keeps an `ssh -L` forward up and probes the daemon through it.
-// Windows has no forward (WINAPP-013): the backend reaches a machine through one `ssh.exe … pu
-// daemon proxy --mux` session per machine (MACH-013, `src-tauri/src/daemon/mux.rs`; one `ssh.exe`
-// per connection for an older `pu`), so `MachineConnection` here only supervises — it probes the
-// daemon with a relayed `health` (never starting it, MACH-003), which also re-establishes a dropped
-// session, and reports the machine's state.
-//
-// Differences from Swift:
-// - No forward, `forward.lock`, pid file or stale-forward sweep (REQ-WINAPP-055). Several app
-//   instances each probe on their own.
-// - A probe's relay exit status is definitive where the Mac has to infer: exit 69 reports the
-//   daemon stopped at once, and ssh failing (or no `pu` on the machine) reports offline with the
-//   reason, its cause and the cause's summary (MACH-018). Other failures still count toward
-//   `HealthProbeTracker`'s verdict.
-// - A mesh computer (C41) is probed on its virtual socket, and every verdict comes from the shared
-//   table (`meshProbeVerdict`, docs/reference/fixtures/mesh-errors `probe`): connected, a strike
-//   (probed again in 2 s), offline (the table's title and message), or keep. When to probe next is
-//   the verdict's `retry`: `reconnect` and `backoff` use the reconnect backoff below, and
-//   `policy_apply` and `none` probe no more until the roster's policy version changes or the user
-//   connects. It is never reported stopped: nothing here starts its daemon (MACH-003).
+// Every other machine of the mesh (C41) is reached through this machine's daemon, on its virtual
+// socket. `MachineConnection` supervises one: it probes the machine's daemon with `health` and
+// reports the machine's state. Every verdict comes from the shared table (`meshProbeVerdict`,
+// docs/reference/fixtures/mesh-errors `probe`): connected, a strike (probed again in 2 s), offline
+// (the table's title and message), or keep. When to probe next is the verdict's `retry`:
+// `reconnect` and `backoff` use the reconnect backoff below, and `policy_apply` and `none` probe no
+// more until the roster's policy version changes or the user connects. Nothing here starts another
+// machine's daemon (MACH-003).
 //
 // Connection hardening (machines.md MACH-014, MACH-016):
 // - Offline retries wait 1, 2, 4, 8, then 15 s, each scaled by a random factor in [0.5, 1].
@@ -36,15 +24,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Request, Response } from '../protocol';
-import type { DaemonAvailability, MachineConnectionState } from '../model/sidebarItem';
-import {
-  type HealthProbe,
-  HealthProbeTracker,
-  type Machine,
-  NOT_IN_MESH_STATE,
-  connectionStatesEqual,
-  relaysOverSsh,
-} from '../model/machine';
+import type { MachineConnectionState } from '../model/sidebarItem';
+import { type HealthProbe, type Machine, connectionStatesEqual } from '../model/machine';
 import {
   NETWORK_RECHECK_MS,
   isReachable,
@@ -62,71 +43,10 @@ import {
 import { sharedMeshFollower } from './meshStream';
 import type { DaemonRequester } from './daemonConnection';
 import { type NetworkMonitor, sharedNetworkMonitor } from './networkMonitor';
-import { onMachinesChanged, unwatch, watchMachines } from './watchers';
 
 // MARK: - Backend commands
 
-interface WireMachine {
-  readonly id: string;
-  readonly name: string;
-  readonly ssh_host: string;
-  readonly member_id?: string | null;
-  readonly trusted?: boolean;
-}
-
-function fromWire(machine: WireMachine): Machine {
-  return {
-    id: machine.id.toLowerCase(),
-    name: machine.name,
-    sshHost: machine.ssh_host,
-    memberId: machine.member_id?.toLowerCase() ?? null,
-    trusted: machine.trusted === true,
-  };
-}
-
-/** The registered machines (`machines_load`). */
-export async function loadMachineRegistry(): Promise<Machine[]> {
-  return (await invoke<WireMachine[]>('machines_load')).map(fromWire);
-}
-
-/** Register a machine under the registry lock (`machines_add`); rejects with its message. */
-export async function addMachineToRegistry(
-  name: string,
-  sshHost: string,
-  id?: string,
-): Promise<Machine> {
-  return fromWire(await invoke<WireMachine>('machines_add', { name, sshHost, id: id ?? null }));
-}
-
-/** Forget a machine (`machines_remove`); its daemon is untouched. */
-export function removeMachineFromRegistry(id: string): Promise<boolean> {
-  return invoke<boolean>('machines_remove', { id });
-}
-
-/** Turn trusted SSH on or off (`machines_set_trusted`, D-H5); rejects with its message. */
-export async function setMachineTrusted(id: string, trusted: boolean): Promise<Machine> {
-  return fromWire(await invoke<WireMachine>('machines_set_trusted', { id, trusted }));
-}
-
-/**
- * Record the mesh member a trusted machine's daemon reports it is (`machines_set_member`, R14):
- * the registry keeps it, shared with the CLI.
- */
-export async function setMachineMember(id: string, memberId: string): Promise<Machine> {
-  return fromWire(await invoke<WireMachine>('machines_set_member', { id, memberId }));
-}
-
-/** `%USERPROFILE%\.ssh\config`, empty when there is none. */
-export function readSshConfig(): Promise<string> {
-  return invoke<string>('machines_ssh_config');
-}
-
-/** Add Machine's Test Connection: resolves what it found, rejects with ssh's reason. */
-export function testMachineConnection(sshHost: string): Promise<string> {
-  return invoke<string>('machine_test_connection', { sshHost });
-}
-
-/** A machine's daemon, through the backend's relay (`machine_request`). */
+/** A machine's daemon, through the backend (`machine_request`). */
 export function machineDaemonClient(machineId: string): DaemonRequester {
   return {
     send: (request: Request) => invoke<Response>('machine_request', { machineId, json: request }),
@@ -136,8 +56,6 @@ export function machineDaemonClient(machineId: string): DaemonRequester {
 /** What `MachineConnection` asks of the backend. */
 export interface MachineBackend {
   probe(machineId: string): Promise<HealthProbe>;
-  /** The error Start daemon met, or null. */
-  startDaemon(machineId: string): Promise<string | null>;
   /** Open or close the machine's gate (MACH-014). */
   setReachable?(machineId: string, reachable: boolean): Promise<void>;
   /** Call `listener` when a remote stream failed while the machine looked up; returns unlisten. */
@@ -149,7 +67,6 @@ export const MACHINE_SUSPECT_EVENT = 'machine-suspect';
 
 export const tauriMachineBackend: MachineBackend = {
   probe: (machineId) => invoke<HealthProbe>('machine_probe', { machineId }),
-  startDaemon: (machineId) => invoke<string | null>('machine_start_daemon', { machineId }),
   setReachable: (machineId, reachable) =>
     invoke<null>('machine_set_reachable', { machineId, reachable }).then(() => undefined),
   onSuspect: (machineId, listener) => {
@@ -171,24 +88,9 @@ export const tauriMachineBackend: MachineBackend = {
   },
 };
 
-/** Watch `machines.json`; resolves the function that stops watching. */
-export async function watchMachineRegistry(onChange: () => void): Promise<() => void> {
-  const stopListening = await onMachinesChanged(onChange);
-  let id: Awaited<ReturnType<typeof watchMachines>> | null = null;
-  try {
-    id = await watchMachines();
-  } catch (error) {
-    console.warn('PurePoint: could not watch the machine registry', error);
-  }
-  return () => {
-    stopListening();
-    if (id !== null) void unwatch(id).catch(() => false);
-  };
-}
-
 // MARK: - MachineConnection
 
-/** What a mesh computer's probe got, for the table (a backend failure is no answer). */
+/** What a probe got, for the table. */
 function meshOutcome(probe: HealthProbe): MeshProbeOutcome {
   switch (probe.kind) {
     case 'mesh':
@@ -197,12 +99,10 @@ function meshOutcome(probe: HealthProbe): MeshProbeOutcome {
       return { kind: 'answered' };
     case 'incompatible':
       return { kind: 'answered', protocolVersion: probe.version };
-    default:
-      return { kind: 'no_answer' };
   }
 }
 
-/** What a mesh computer's row showed before a probe. */
+/** What the machine's row showed before a probe. */
 function meshPrevious(state: MachineConnectionState): MeshProbePrevious {
   if (state.kind === 'connected') return 'connected';
   if (state.kind === 'offline') return 'offline';
@@ -218,11 +118,11 @@ export interface MachineConnectionOptions {
   /** A uniform sample in [0, 1) for the backoff's jitter. */
   readonly random?: () => number;
   readonly now?: () => number;
-  /** A mesh computer's policy applies (default: the app's mesh follower). */
+  /** When a policy applies (default: the app's mesh follower). */
   readonly meshPolicy?: MeshPolicySource;
 }
 
-/** Tells a mesh computer's connection that a policy applied (the roster's policy version moved). */
+/** Tells a machine's connection that a policy applied (the roster's policy version moved). */
 export interface MeshPolicySource {
   onPolicyChange(listener: () => void): () => void;
 }
@@ -235,7 +135,6 @@ export const INCONCLUSIVE_PROBE_INTERVAL_MS = 2_000;
 export const WAITING_FOR_NETWORK: MachineConnectionState = {
   kind: 'offline',
   reason: 'This PC has no network connection.',
-  cause: 'network',
   waitingForNetwork: true,
 };
 
@@ -256,14 +155,6 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
     }
     signal.addEventListener('abort', done);
   });
-}
-
-function reason(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    return String(error.message);
-  }
-  return String(error);
 }
 
 /**
@@ -321,13 +212,8 @@ export class MachineConnection {
   }
 
   connect(): void {
-    // D-H5: an SSH machine is relayed only with trusted SSH on; nothing is tried otherwise.
-    if (this.machine.kind !== 'mesh' && !relaysOverSsh(this.machine)) {
-      this.report(NOT_IN_MESH_STATE);
-      return;
-    }
     if (this.running) {
-      // The user's Connect probes a parked mesh computer again.
+      // The user's Connect probes a parked machine again.
       this.unpark();
       return;
     }
@@ -360,16 +246,13 @@ export class MachineConnection {
       // Only while it looks up: offline, the backoff already decides when to try.
       if (this.lastReported.kind === 'connected' && !this.parked) this.refreshNow();
     });
-    const stopPolicy =
-      this.machine.kind === 'mesh'
-        ? (this.meshPolicy ?? sharedMeshFollower()).onPolicyChange(() => {
-            this.unpark();
-          })
-        : undefined;
+    const stopPolicy = (this.meshPolicy ?? sharedMeshFollower()).onPolicyChange(() => {
+      this.unpark();
+    });
     this.stopListening = () => {
       stopNetwork();
       stopSuspect?.();
-      stopPolicy?.();
+      stopPolicy();
     };
   }
 
@@ -398,7 +281,7 @@ export class MachineConnection {
     if (triggerProbesNow(event.trigger, this.lastProbeStartedMs, this.now())) this.requestWake();
   }
 
-  /** Probe now rather than at the next interval — after Start daemon, for instance. */
+  /** Probe now rather than at the next interval. */
   refreshNow(): void {
     this.requestWake();
   }
@@ -412,18 +295,6 @@ export class MachineConnection {
     else this.wake.abort();
   }
 
-  /** Start the remote daemon over ssh (an explicit user action); the error, or null. */
-  async startDaemon(): Promise<string | null> {
-    let error: string | null;
-    try {
-      error = await this.backend.startDaemon(this.machine.id);
-    } catch (thrown) {
-      error = reason(thrown);
-    }
-    this.refreshNow();
-    return error;
-  }
-
   /** A supervisor stays in charge only while it is the latest one. */
   private isCurrent(generation: number): boolean {
     return this.running && generation === this.generation;
@@ -432,13 +303,11 @@ export class MachineConnection {
   private async supervise(generation: number): Promise<void> {
     let failures = 0;
     let strikes = 0;
-    let tracker = new HealthProbeTracker();
     this.report({ kind: 'connecting' });
     while (this.isCurrent(generation)) {
       if (this.takeBackoffReset()) failures = 0;
       if (!this.network.isOnline) {
         // No network: nothing to try until it is back (an `online` event wakes this early).
-        tracker = new HealthProbeTracker();
         this.report(WAITING_FOR_NETWORK);
         await this.pause(NETWORK_RECHECK_MS);
         continue;
@@ -448,61 +317,34 @@ export class MachineConnection {
       let probe: HealthProbe;
       try {
         probe = await this.backend.probe(this.machine.id);
-      } catch (error) {
-        probe = { kind: 'failed', reason: reason(error) };
+      } catch {
+        probe = { kind: 'mesh', outcome: { kind: 'no_answer' } };
       }
       if (!this.isCurrent(generation)) return;
       // A device event during the probe resets the backoff this probe's verdict is paced by.
       if (this.takeBackoffReset()) failures = 0;
-      let delay: number;
-      if (this.machine.kind === 'mesh') {
-        const outcome = meshOutcome(probe);
-        const verdict = meshProbeVerdict(outcome, {
-          computerName: this.machine.name,
-          memberId: this.machine.id,
-          previous: meshPrevious(this.lastReported),
-          strikes,
-        });
-        strikes = verdict.verdict === 'strike' ? strikes + 1 : 0;
-        if (verdict.verdict === 'connected') {
-          failures = 0;
-          this.report({
-            kind: 'connected',
-            daemon:
-              probe.kind === 'incompatible'
-                ? { kind: 'incompatible', version: probe.version }
-                : { kind: 'running' },
-          });
-        } else if (verdict.verdict === 'offline') {
-          this.report(meshOfflineState(verdict, outcome));
-        }
-        delay = this.meshDelay(verdict.retry, failures);
-        if (verdict.retry === 'reconnect' || verdict.retry === 'backoff') failures += 1;
-      } else if (probe.kind === 'offline') {
-        tracker = new HealthProbeTracker();
-        this.report({
-          kind: 'offline',
-          reason: probe.reason,
-          ...(probe.cause === undefined ? {} : { cause: probe.cause }),
-          ...(probe.summary === undefined ? {} : { summary: probe.summary }),
-        });
-        failures += 1;
-        delay = reconnectDelayMs(failures, this.random);
-      } else {
+      const outcome = meshOutcome(probe);
+      const verdict = meshProbeVerdict(outcome, {
+        computerName: this.machine.name,
+        memberId: this.machine.id,
+        previous: meshPrevious(this.lastReported),
+        strikes,
+      });
+      strikes = verdict.verdict === 'strike' ? strikes + 1 : 0;
+      if (verdict.verdict === 'connected') {
         failures = 0;
-        let availability: DaemonAvailability | null;
-        if (probe.kind === 'stopped') {
-          tracker = new HealthProbeTracker();
-          availability = { kind: 'stopped' };
-        } else {
-          availability = tracker.record(
-            probe.kind === 'failed' || probe.kind === 'mesh' ? { kind: 'failed' } : probe,
-          );
-        }
-        if (availability !== null) this.report({ kind: 'connected', daemon: availability });
-        // An inconclusive probe (BUSY, or a failure short of the limit) retries soon.
-        delay = availability === null ? INCONCLUSIVE_PROBE_INTERVAL_MS : PROBE_INTERVAL_MS;
+        this.report({
+          kind: 'connected',
+          daemon:
+            probe.kind === 'incompatible'
+              ? { kind: 'incompatible', version: probe.version }
+              : { kind: 'running' },
+        });
+      } else if (verdict.verdict === 'offline') {
+        this.report(meshOfflineState(verdict, outcome));
       }
+      const delay = this.meshDelay(verdict.retry, failures);
+      if (verdict.retry === 'reconnect' || verdict.retry === 'backoff') failures += 1;
       await this.pause(delay);
     }
   }

@@ -257,10 +257,12 @@ async fn daemon_run() {
     server.engine().start_chat_recovery();
     // Delete the removed project channel's files
     server.engine().start_channel_removal();
-    // Delete what Point Guard and its bridge left. Only the daemon that owns
-    // this home does: a development daemon on its own socket leaves it alone.
+    // Delete what Point Guard, its bridge and SSH machines left. Only the
+    // daemon that owns this home does: a development daemon on its own socket
+    // leaves it alone.
     if let Some(dir) = global_dir.filter(|dir| socket.parent() == Some(dir.as_path())) {
-        server.engine().start_point_guard_removal(dir);
+        server.engine().start_point_guard_removal(dir.clone());
+        server.engine().start_ssh_removal(dir);
     }
     // The first spawn should not wait on the login shell or agent probes.
     server.engine().start_probe_warmup();

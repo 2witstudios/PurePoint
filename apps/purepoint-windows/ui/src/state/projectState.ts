@@ -139,7 +139,7 @@ export interface ProjectStateOwner {
   speaksProjectPlacement?(machineId: string | null): boolean;
   /**
    * The exact commit a new top-level worktree in checkout `projectId` starts at when that checkout
-   * is on a mesh computer (MESH-BRIDGE R2); null on this computer or an SSH one.
+   * is on a mesh computer (MESH-BRIDGE R2); null on this computer.
    */
   pinnedBaseCommit?(projectId: string): string | null;
   /**

@@ -26,7 +26,6 @@ import {
   worktreeContainer,
 } from './workspace.ts';
 import { lastPathComponent, parseProjectKey } from './projectKey.ts';
-import type { SshFailureCause } from './machineConnectionPolicy.ts';
 import type {
   CheckoutHealth,
   CheckoutLocation,
@@ -95,7 +94,7 @@ export function selectionsEqual(a: SidebarSelection | null, b: SidebarSelection 
 
 /** What the sidebar reads from one `ProjectState`. */
 export interface ProjectSnapshot {
-  /** `ProjectKey` id: the bare root locally, `machine:<uuid>:<root>` on a machine. */
+  /** `ProjectKey` id: the bare root locally, `machine:m-…:<root>` on a machine. */
   readonly projectId: string;
   /** The root path on the machine that owns the project. */
   readonly projectRoot: string;
@@ -194,9 +193,7 @@ export function workspaceRenderState(
 
 /** Swift `DaemonAvailability`. */
 export type DaemonAvailability =
-  /** `legacyRelay`: the machine's `pu` lacks `--mux` (MACH-013); see `HealthProbe`. */
-  | { readonly kind: 'running'; readonly legacyRelay?: boolean }
-  | { readonly kind: 'stopped' }
+  | { readonly kind: 'running' }
   /** The daemon speaks another protocol version; no other requests are made. */
   | { readonly kind: 'incompatible'; readonly version: number };
 
@@ -207,14 +204,13 @@ export type MachineConnectionState =
   | { readonly kind: 'connected'; readonly daemon: DaemonAvailability }
   | {
       readonly kind: 'offline';
-      /** ssh's own message, or what the app saw. */
+      /** What the app saw. */
       readonly reason: string;
-      /** Why the last attempt failed (MACH-018), and what that means for the user. */
-      readonly cause?: SshFailureCause;
+      /** What that means for the user. */
       readonly summary?: string;
       /** A mesh computer's refusal code (C43), when the mesh refused it. */
       readonly meshCode?: string;
-      /** What the machine row says instead of the cause: the mesh table's title (C43). */
+      /** What the machine row says instead of "Offline": the mesh table's title (C43). */
       readonly label?: string;
       /** This PC has no network: nothing is tried until it has (MACH-016). */
       readonly waitingForNetwork?: boolean;
@@ -226,22 +222,18 @@ export function isDaemonRunning(state: MachineConnectionState): boolean {
 
 /** What the sidebar reads from one `MachineState`. */
 export interface MachineSnapshot {
-  /** Lowercase UUID. */
+  /** Its member ID, or `local`. */
   readonly id: string;
   readonly name: string;
-  readonly sshHost: string;
   readonly isLocal?: boolean;
-  /** A mesh computer (C41): nothing to start or remove here. */
-  readonly isMesh?: boolean;
   /** This computer's daemon as its Local checkouts show it (only with `isLocal`); online if absent. */
   readonly localHealth?: CheckoutHealth;
   /** The computer's Home project, whose sessions sit in the Home group (MESH-ONE). */
   readonly home?: ProjectSnapshot | null;
   readonly state: MachineConnectionState;
   readonly statusText: string;
-  /** The latest failure of an explicit action (start daemon, project discovery). */
+  /** The latest failure of an explicit action (project discovery, say). */
   readonly actionError: string | null;
-  readonly isStartingDaemon: boolean;
   readonly hiddenProjectCount: number;
   /** Bumped when the hidden set changes, so the render state notices. */
   readonly hiddenCountRevision: number;

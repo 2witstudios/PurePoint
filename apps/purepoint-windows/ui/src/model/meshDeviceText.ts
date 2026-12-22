@@ -14,7 +14,7 @@ export function meshLabel(name: string, memberId: string): string {
 
 /**
  * The row's state in a few words: "Checking…" before the first probe, the C43 table's title when a
- * refusal names a listed code, else the C31 state. Null for an SSH-only row.
+ * refusal names a listed code, else the C31 state.
  */
 export function meshRowState(row: MeshComputerRow): string | null {
   if (row.source === 'this') return 'This machine';

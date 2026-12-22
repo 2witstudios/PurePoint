@@ -3,23 +3,22 @@
 //! For every roster computer but this one, the local daemon serves a virtual machine socket,
 //! `%USERPROFILE%\.pu\mesh\machines\<member-id>\daemon.sock` (on Windows the pipe
 //! `Endpoint::for_socket` derives from that path). It speaks today's IPC, so a mesh computer is
-//! a machine whose connector opens that endpoint instead of `ssh.exe`. Its id is the member ID
-//! (`m-…`), never a machines.json UUID, so the two can never collide (decision R13).
+//! a machine whose connector opens that endpoint. Its id is the member ID (`m-…`).
 //!
-//! - The connector is gated like an SSH machine's ([`super::gate`], MACH-014), so streams on a
+//! - The connector is gated ([`super::gate`], MACH-014), so streams on a
 //!   mesh computer wait while it is down, and the projects stream treats it as remote.
 //! - Its probe is one `health` on the virtual socket ([`probe`]): an answer is running or
 //!   incompatible; anything else is a [`HealthProbe::Mesh`] outcome (`refused` with its code,
 //!   `local` when the socket can't be opened, with whether this computer's own daemon answers, or
 //!   `no_answer`), which the app turns into a verdict from the shared mesh-errors table
 //!   (`docs/reference/fixtures/mesh-errors`, its `probe` block). A virtual socket never starts a
-//!   daemon, so a mesh probe is never [`HealthProbe::Stopped`] (MACH-003).
+//!   daemon, so a probe never does (MACH-003).
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pu_core::protocol::{ErrorDetail, Request, Response};
+use pu_core::protocol::{ErrorDetail, PROTOCOL_VERSION, Request, Response};
 use serde::Serialize;
 
 use super::client::{
@@ -27,10 +26,10 @@ use super::client::{
     write_request,
 };
 use super::gate::{self, MachineGate};
-use super::machine::{HealthProbe, PROBE_TIMEOUT, classify, reached_daemon};
+use super::machine::{HealthProbe, PROBE_TIMEOUT, reached_daemon};
 
 /// Whether `machine_id` names a mesh computer (a member ID: `m-` and 1 to 64 lowercase letters
-/// or digits, the TS `isMemberId` grammar) rather than an SSH machine (a UUID).
+/// or digits, the TS `isMemberId` grammar).
 pub fn is_member_id(machine_id: &str) -> bool {
     machine_id.strip_prefix("m-").is_some_and(|rest| {
         (1..=64).contains(&rest.len())
@@ -65,9 +64,13 @@ pub struct MeshConnector {
 impl MeshConnector {
     /// A connector for `member` behind its gate in the process-wide registry.
     pub fn new(member: &str) -> Self {
-        let inner = socket_path(member)
-            .and_then(|socket| LocalConnector::new(&socket))
-            .map_err(|e| format!("No mesh endpoint for {member}: {e}"));
+        let inner = if is_member_id(member) {
+            socket_path(member)
+                .and_then(|socket| LocalConnector::new(&socket))
+                .map_err(|e| format!("No mesh endpoint for {member}: {e}"))
+        } else {
+            Err(format!("{member} is not a machine in the mesh"))
+        };
         Self {
             member: member.to_ascii_lowercase(),
             inner,
@@ -188,7 +191,13 @@ pub fn outcome_of(member: &str, response: &Result<Response, DaemonError>) -> Mes
 /// other outcome is left to the app's table.
 pub fn classify_mesh(member: &str, response: Result<Response, DaemonError>) -> HealthProbe {
     match outcome_of(member, &response) {
-        MeshOutcome::Answered { .. } => classify(response),
+        // Swift `DaemonProtocol.supportsRemote`: 17 through this protocol.
+        MeshOutcome::Answered {
+            protocol_version: 17..=PROTOCOL_VERSION,
+        } => HealthProbe::Running,
+        MeshOutcome::Answered { protocol_version } => HealthProbe::Incompatible {
+            version: protocol_version,
+        },
         outcome => HealthProbe::Mesh { outcome },
     }
 }
@@ -259,7 +268,6 @@ async fn probe_within(connector: &MeshConnector, timeout: Duration) -> HealthPro
 mod tests {
     use super::*;
     use crate::daemon::client::tests::{Reply, fake_daemon};
-    use pu_core::protocol::PROTOCOL_VERSION;
 
     const MEMBER: &str = "m-abcdefghijklmnop";
 
@@ -278,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn given_member_ids_and_uuids_should_tell_them_apart() {
+    fn given_ids_should_accept_only_member_ids() {
         assert!(is_member_id(MEMBER));
         assert!(is_member_id("m-studio"));
         assert!(is_member_id(&format!("m-{}", "a".repeat(64))));
@@ -390,20 +398,26 @@ mod tests {
     fn given_health_replies_should_classify_running_or_incompatible() {
         assert_eq!(
             classify_mesh(MEMBER, Ok(health(Some(MEMBER), PROTOCOL_VERSION))),
-            HealthProbe::Running {
-                legacy_relay: false
-            }
+            HealthProbe::Running
         );
         // An older target names no machine: its answer still counts.
         assert_eq!(
             classify_mesh(MEMBER, Ok(health(None, PROTOCOL_VERSION))),
-            HealthProbe::Running {
-                legacy_relay: false
-            }
+            HealthProbe::Running
         );
         assert_eq!(
             classify_mesh(MEMBER, Ok(health(Some(MEMBER), 2))),
             HealthProbe::Incompatible { version: 2 }
+        );
+        assert_eq!(
+            classify_mesh(MEMBER, Ok(health(Some(MEMBER), 17))),
+            HealthProbe::Running
+        );
+        assert_eq!(
+            classify_mesh(MEMBER, Ok(health(Some(MEMBER), PROTOCOL_VERSION + 1))),
+            HealthProbe::Incompatible {
+                version: PROTOCOL_VERSION + 1
+            }
         );
     }
 
@@ -449,12 +463,7 @@ mod tests {
             Some(DaemonError::NotRunning(_))
         ));
         let before = gate.state().confirmed;
-        assert_eq!(
-            probe(&connector).await,
-            HealthProbe::Running {
-                legacy_relay: false
-            }
-        );
+        assert_eq!(probe(&connector).await, HealthProbe::Running);
         assert!(gate.state().confirmed > before);
         server.abort();
     }

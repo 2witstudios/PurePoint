@@ -74,11 +74,9 @@ describe('the hub-side project settings (MESH-PROJ.6)', () => {
     expect(pickerLocation('m-laptop', 'm-laptop')).toBe('local');
     expect(pickerLocation('m-desk', 'm-laptop')).toBe('m-desk');
     expect(storedLocation('m-desk', 'm-laptop')).toBe('m-desk');
-    // Outside a mesh, `local`; an SSH computer is its machine ID, known only to this client.
+    // Outside a mesh, `local`.
     expect(storedLocation('local', null)).toBe('local');
-    expect(storedLocation('6f1c0d2e-0000-4000-8000-000000000001', null)).toBe(
-      '6f1c0d2e-0000-4000-8000-000000000001',
-    );
+    expect(storedLocation('m-studio', null)).toBe('m-studio');
     expect(pickerLocation(null, null)).toBeNull();
   });
 

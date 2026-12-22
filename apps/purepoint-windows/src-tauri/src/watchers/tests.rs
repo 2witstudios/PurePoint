@@ -104,11 +104,6 @@ fn events_serialize_to_the_tauri_names_and_payloads() {
             "file-tree-changed",
             serde_json::json!({ "root": r"C:\p", "paths": [r"C:\p\a"] }),
         ),
-        (
-            WatchEvent::MachinesChanged {},
-            "machines-changed",
-            serde_json::json!({}),
-        ),
     ];
     for (event, name, json) in cases {
         assert_eq!(event.name(), name);
@@ -183,32 +178,6 @@ fn manifest_ignores_other_files_and_waits_for_the_pu_dir() {
     assert!(wait_until(Duration::from_secs(2), || count(
         &events,
         is_manifest
-    ) > before));
-}
-
-#[test]
-fn machine_registry_replace_raises_machines_changed() {
-    let temp = TempDir::new();
-    let registry = temp.path().join(".pu").join("machines.json");
-    let (watchers, events) = recording();
-    watchers.watch(WatchSpec::Machines {
-        registry_path: registry.clone(),
-    });
-    settle(&events);
-    let is_machines = |e: &WatchEvent| matches!(e, WatchEvent::MachinesChanged {});
-
-    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    std::fs::write(&registry, "{\"machines\":[]}").unwrap();
-    assert!(wait_until(Duration::from_secs(2), || count(
-        &events,
-        is_machines
-    ) >= 1));
-    std::thread::sleep(Duration::from_millis(300));
-    let before = count(&events, is_machines);
-    atomic_write(&registry, "{\"machines\":[{}]}");
-    assert!(wait_until(Duration::from_secs(2), || count(
-        &events,
-        is_machines
     ) > before));
 }
 

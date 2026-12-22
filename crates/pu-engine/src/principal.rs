@@ -335,8 +335,6 @@ request_classes! {
         MeshStatus,
         MeshSign,
         MeshJoin,
-        // Runs ssh as this computer's user and signs (MESH-SSH).
-        MeshJoinSsh,
         MeshLeave,
         MeshPolicyApply,
         MeshGrant,
@@ -350,9 +348,6 @@ request_classes! {
         MeshPeerRemove,
         MeshPeers,
         MeshPeerCall,
-        // The SSH route's far end (MESH-SSH): only the owner's own
-        // connection (its SSH login) hands bytes to the edge.
-        MeshRelay,
         // The hub (C33, C36, P4).
         MeshHubSet,
         MeshPresence,

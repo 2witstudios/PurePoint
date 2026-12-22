@@ -35,9 +35,8 @@
 | [`pu browser`](#browser) | Drive the project's browser |
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
-| [`pu machine`](#machine) | Manage machines reachable over SSH (`--machine`) |
 | [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
-| [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project; or a machine for settings that drop connections |
+| [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project |
 
 ## init
 
@@ -77,7 +76,7 @@ manifest format. If recovery from an earlier conversion is still pending, finish
 it with that same one-time relaunch after the batch. If it already ran, you're done.
 See [Nested worktrees and pull requests](workflows/nested-worktrees.md#upgrade-projects-from-before-v0140).
 
-For a project on another machine in your mesh, or a trusted SSH machine, name
+For a project on another machine in your mesh, name
 it and its root there. That machine's daemon (v0.14 or newer) runs the same
 conversion, and says when its startup recovery skipped any of the project's
 agents. `--all` and `--parent` run on the owning host only.
@@ -119,7 +118,7 @@ pu spawn [prompt] [options]
 | `--plan` | Launch in the agent’s plan/architect mode |
 | `--no-trigger` | Disable event triggers for this agent |
 | `--trigger <name>` | Bind an idle trigger to this agent (conflicts with `--no-trigger`) |
-| `--at <machine>` | Where to run: `local`, a machine in the mesh (its name or ID), or a registered SSH machine (conflicts with `--machine`) |
+| `--at <machine>` | Where to run: `local`, or a machine in the mesh (its name or ID) (conflicts with `--machine`) |
 | `--op-id <id>` | Repeat an earlier `--at` spawn by its operation ID: its answer comes back and nothing launches twice |
 | `--no-publish` | With `--at <machine>`: don't put a base commit no remote branch contains into the hub's mirror first |
 | `--json` | Machine-readable output |
@@ -293,14 +292,12 @@ A mesh is your machines and devices, admitted by one root key. `pu mesh create` 
 ```sh
 pu mesh create [--name <mesh name>] [--json]
 pu mesh status [--json]
-pu mesh join --ssh <machine> [--json]    # on an admin: enrol a registered SSH machine (`pu machine add`)
 pu mesh join --request > req.json        # offline: on the admin, `pu mesh sign req.json > bundle.json`
 pu mesh join --bundle bundle.json
 pu mesh leave [--forget-root]
 pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
-pu mesh revoke <member> [--reason <text>] [--push-ssh <host>…] [--json]
+pu mesh revoke <member> [--reason <text>] [--json]
 pu mesh rename <member> <name> [--json]   # on an admin: the name every machine shows
-pu mesh policy push --ssh <host>… [--json]
 pu mesh policy apply <file> | --stdin
 pu mesh recover                          # make this machine an admin; reads the paper key, not echoed
 pu mesh restart <member> [--json]        # restart its daemon (an admin)
@@ -308,9 +305,16 @@ pu mesh update <member> [--version <v>] [--json]
 pu mesh wake <member> [--via <member>] [--json]
 ```
 
-`pu mesh join --ssh <machine>` runs on an admin. Your SSH login to the machine is the proof that you control it, so there is no prompt: the machine sends a join request signed by its own key, the admin signs it (the audit log records it), and the machine joins. The machine then records the member ID it joined as, and `--machine <name>` reaches it through mesh sessions, with SSH as one of their routes: when no direct or hub route answers, the session runs over `ssh <host> pu mesh relay`, still end-to-end TLS with that machine, under the mesh policy. `pu status --mesh` shows a session's route as `direct`, `hub` or `ssh`.
+`pu status --mesh` shows a session's route as `direct` or `hub`.
 
-Machines may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every machine that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin also takes it out of the admins, which needs the paper recovery key: `pu mesh revoke` asks for it. The last admin can't be revoked. `pu mesh rename` gives a member (by ID or name) a new name: one word, without `:`, not `local`, and no other member's in any case. Every machine shows it once the new policy reaches it, and `<name>:<id>` addresses that use the old name stop resolving. To add an admin, run `pu mesh recover` on that machine. A machine refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the machine that created it unless `--name` is given. With `--json`, the per-member push lines go to stderr.
+A change you sign on an admin (a grant, a new name, a revocation) reaches the other machines through the [hub](mesh-hub.md), at once or when they next link to it. Without a hub, carry it to each of them yourself:
+
+```sh
+pu mesh revoke <member> --json | jq .envelope > policy.json   # on the admin; any signing command works
+pu mesh policy apply policy.json                              # on each other machine
+```
+
+Machines may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every machine that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin also takes it out of the admins, which needs the paper recovery key: `pu mesh revoke` asks for it. The last admin can't be revoked. `pu mesh rename` gives a member (by ID or name) a new name: one word, without `:`, not `local`, and no other member's in any case. Every machine shows it once the new policy reaches it, and `<name>:<id>` addresses that use the old name stop resolving. To add an admin, run `pu mesh recover` on that machine. A machine refuses a policy that drops a revocation it already has, so an admin that signed from an old copy must pull the newest policy first. The mesh is named after the machine that created it unless `--name` is given.
 
 ## daemon
 
@@ -322,12 +326,9 @@ pu daemon stop           # stop; running agents are suspended and resume on next
 pu daemon status         # health and service state
 pu daemon install [--now]  # run as a user service (systemd on Linux, launchd on macOS); --now also starts it
 pu daemon uninstall      # remove that service
-pu daemon proxy [--mux]  # relay stdin/stdout to the daemon for SSH clients (used by the apps)
 ```
 
 `install` supervises the default socket (`~/.pu/daemon.sock`) only, so it can't be combined with `--socket`. The service restarts the daemon after a crash, but not after `pu daemon stop`. On Linux, also run `sudo loginctl enable-linger $USER` so it runs without a login session. See [Run PurePoint on a Linux server](linux-server.md).
-
-`proxy` is what the iPad and Windows apps run over SSH; you don't run it yourself. It never starts the daemon. Plain `proxy` carries one daemon connection; `--mux` carries all of an app's connections to the machine over one SSH session, so a network blip doesn't make every pane log in again at once.
 
 ## pulse
 
@@ -535,25 +536,9 @@ pu gate <event> [--project-root <path>]
 
 Events: `pre-commit`, `pre-push`.
 
-## machine
+## Working on another machine
 
-Work with PurePoint daemons on other machines you can reach over SSH. Machines are stored in `~/.pu/machines.json`.
-
-```sh
-pu machine list [--json]
-pu machine add <name> <ssh_host> [--json]   # ssh_host: ~/.ssh/config alias or user@host[:port]
-pu machine remove <name> [--json]           # the machine's daemon and agents keep running
-pu machine status [<name>] [--json]         # running, busy, stopped, incompatible or unreachable; a running daemon's machine_id
-pu machine start <name>                     # runs `pu health` on the machine over ssh
-pu machine trust <name> [--off] [--json]    # trusted SSH: a raw forward of its daemon socket, full authority
-```
-
-Run any daemon command on a machine with the global `--machine <name>` flag (not combinable with `--socket`). `--machine` takes the same names as a `<machine>:<id>` address: `local`, a machine in your mesh, or a registered SSH machine. An SSH machine is reached one of two ways:
-
-- **Enrolled into the mesh** (`pu mesh join --ssh <name>`): it is that mesh machine, and its requests run under the mesh policy, with SSH as one route.
-- **Trusted SSH** (`pu machine trust <name>`): the CLI forwards the machine's own daemon socket over SSH, so every request runs with full authority, as if typed on that machine.
-
-A machine that is neither is refused with `NOT_ENROLLED`, naming both commands. The name `local` always means this machine and cannot name an SSH machine.
+Run any daemon command on another machine in your mesh with the global `--machine <name>` flag (not combinable with `--socket`). It takes the same names as a `<machine>:<id>` address: `local` for this machine, or a mesh machine's name or member ID.
 
 ```sh
 pu --machine studio agents list --global --json
@@ -561,12 +546,12 @@ pu --machine studio --project /Users/me/code/app spawn "fix the build" --name fi
 pu --machine studio attach ag-xxx
 ```
 
-- For a trusted machine, the CLI uses the app's SSH forward if it is live, otherwise opens its own for the command and closes it afterwards.
-- It never starts a daemon automatically, on the machine or locally. If the machine's daemon is stopped, run `pu machine start <name>`.
-- Project commands need `--project` with the project's path on that machine; your current directory is not used. Agent commands find the agent by id on that machine.
-- `init`, `gate`, `machine` and `mesh` work on local files and cannot be used with `--machine`.
-- `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`).
-- Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`. When one fails, the error gives ssh's message and what it means, e.g. "The server refused the login (rate limit or MaxStartups)". See [what the connection errors mean](reliable-machine-connections.md#what-the-connection-errors-mean).
+- Your own daemon carries the request to that machine, and that machine decides whether the mesh policy allows it.
+- It never starts a daemon on the other machine.
+- Project commands need `--project` with the project's path on that machine; your current directory is not used. Agent commands find the agent by ID on that machine.
+- Commands that work with files on this machine, such as `init`, `gate` and `mesh`, cannot be used with `--machine`.
+
+See [Reliable machine connections](reliable-machine-connections.md) if a machine keeps going offline.
 
 ## push
 
@@ -582,7 +567,7 @@ To send with your own APNs key instead of the relay, see [Send with your own APN
 
 ## doctor
 
-With no `--machine`, list each configured agent: whether it is installed, its version, whether it is signed in, and whether it can open as a chat. It runs only quick, passive commands such as `--version`, and never a command set in the project's own `.pu/config.yaml`, which it only looks up on `PATH`. See [Chat agents](chat-agents.md).
+List each configured agent: whether it is installed, its version, whether it is signed in, and whether it can open as a chat. It runs only quick, passive commands such as `--version`, and never a command set in the project's own `.pu/config.yaml`, which it only looks up on `PATH`. See [Chat agents](chat-agents.md).
 
 ```sh
 pu doctor [--json]
@@ -593,17 +578,3 @@ It then looks for a JS lockfile (`pnpm-lock.yaml`, `package-lock.json`, `yarn.lo
 - A lockfile above the project is a `warn` naming the folder and file, reported once. Fix: remove it, or pin `turbopack.root` (and `outputFileTracingRoot`) to the app folder in `next.config`.
 - Worktrees live outside the project (`~/.pu/worktrees/<project>-<hash>/<id>`), so no lockfile of the main checkout is above them. When `worktrees.dir` puts them inside the checkout, the main checkout's lockfile is above every worktree; that is reported once as a `note`: set `worktrees.dir` to a folder outside the checkout, or pin `turbopack.root` in each Next.js app you run from a worktree.
 - `--json` adds `lockfiles: [{ check, status, detail, fix? }]` with `status` one of `ok`, `warn`, `note`. It does not run with `--machine`, since it reads this machine's folders.
-
-With `--machine`, check a registered machine for settings that make connections drop, and print the exact fix for each. It changes nothing on either machine.
-
-```sh
-pu doctor --machine <name> [--json]
-```
-
-- On this machine: the options your ssh config sets for the host (`ssh -G`), and how long a `BatchMode=yes` login takes (a warning above 3 s).
-- On the machine, in one login: sshd's `MaxStartups`, `MaxSessions`, `ClientAliveInterval`/`ClientAliveCountMax` and `TCPKeepAlive` (from `sshd -T`), whether fail2ban or sshguard is running, any `ufw limit` rule on ssh, whether the machine can sleep (macOS `pmset`, Linux sleep targets), whether `pu` is installed and supports `pu daemon proxy --mux`, and whether the daemon answers. It never starts the daemon.
-- Each line is `ok`, `warn` with a `fix:` line, or `skip` with the reason. `sshd -T` and `ufw status` need root; when `sudo -n` needs a password they are reported as `skipped (needs sudo)`, never as passing.
-- A Windows machine has no `/bin/sh`, so only the checks on this machine and the login run.
-- Exits 1 only when the login fails, after reporting why. `--json` prints `{ machine, ssh_host, reachable, findings: [{ check, status, detail, fix? }] }` with `status` one of `ok`, `warn`, `skipped`, `fail`.
-
-See [Reliable machine connections](reliable-machine-connections.md).

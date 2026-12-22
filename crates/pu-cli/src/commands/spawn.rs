@@ -67,7 +67,6 @@ pub async fn run(
         && worktree.is_none()
         && !top_level
         && base.is_none()
-        && !crate::machine_target::is_remote()
         && at_member.is_none();
     let mesh = at_member.is_some();
     let (project_root, inferred_parent) = tokio::task::spawn_blocking(move || {
@@ -110,11 +109,9 @@ pub async fn run(
     // Parse --var KEY=VALUE pairs
     let var_map = commands::parse_vars(&vars)?;
 
-    // A machine's templates live on that machine, so ask its daemon.
+    // A machine's Home templates live on that machine, so ask its daemon.
     let remote_template = match &template_name {
-        Some(name) if home || crate::machine_target::is_remote() => {
-            Some(fetch_template(socket, &project_root, name).await?)
-        }
+        Some(name) if home => Some(fetch_template(socket, &project_root, name).await?),
         _ => None,
     };
     let find_template = |name: &str| match remote_template {

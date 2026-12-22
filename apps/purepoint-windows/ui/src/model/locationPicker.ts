@@ -245,7 +245,7 @@ export function tccWarning(name: string): string {
  * `options` with the local daemon's `ProjectLocations` report laid over them: a computer whose C31
  * state is not `self`/`ok` is disabled with that reason, as is one whose policy doesn't grant
  * `spawn`; a TCC-protected checkout keeps its option with a warning. A computer the report doesn't
- * name (an SSH computer) is left as it was. Report keys are `local` or a member ID, which is a mesh
+ * name is left as it was. Report keys are `local` or a member ID, which is a mesh
  * machine's ID lowercased.
  */
 export function withProjectLocations(

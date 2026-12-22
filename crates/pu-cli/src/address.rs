@@ -4,7 +4,7 @@
 //! invocation took, its labels, and where the mesh is read from.
 
 pub use pu_core::mesh::machine_address::{
-    IdKind, LOCAL, MeshView, Places, Target, check_machine_flag, parse, resolve,
+    IdKind, LOCAL, MeshView, Target, check_machine_flag, parse, resolve,
 };
 use pu_core::mesh::policy::RosterEntry;
 
@@ -23,11 +23,15 @@ pub fn set_routed(target: Target) {
 /// The mesh machine this invocation addresses, if any: `(member_id, name)`.
 pub fn routed_member() -> Option<(&'static str, &'static str)> {
     match ROUTED.get()? {
-        Target::Mesh {
-            member_id, name, ..
-        } => Some((member_id, name)),
-        _ => None,
+        Target::Mesh { member_id, name } => Some((member_id, name)),
+        Target::Local => None,
     }
+}
+
+/// Whether this invocation runs on another machine, where this machine's
+/// paths, files and folder mean nothing.
+pub fn is_remote() -> bool {
+    routed_member().is_some()
 }
 
 /// The route a label is made for: `(member_id, name)` of a mesh machine.
@@ -111,7 +115,7 @@ fn label_text_for(
 
 /// Whether the daemon behind `socket` keeps a mesh membership: its mesh
 /// folder has `root.pem`, the marker a create or join moves into place
-/// last. Read from disk so an SSH address never starts the local daemon.
+/// last. Read from disk so an address outside a mesh never starts the local daemon.
 pub fn has_membership(socket: &std::path::Path) -> bool {
     socket.parent().is_some_and(|pu_dir| {
         pu_core::mesh::store::mesh_dir(pu_dir)
@@ -123,7 +127,7 @@ pub fn has_membership(socket: &std::path::Path) -> bool {
 /// The mesh as the local daemon reports it (`MeshStatus`): this machine's
 /// member ID and the roster, or `None` when it is in no mesh. Only that
 /// answer means "no mesh" (ruling 12.4): any other failure is an error, so
-/// a mesh name never falls back to SSH because the daemon hiccupped.
+/// a hiccup never reads as "no machine is called that".
 pub async fn local_mesh(
     socket: &std::path::Path,
 ) -> Result<Option<(String, Vec<RosterEntry>)>, crate::error::CliError> {

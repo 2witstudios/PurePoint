@@ -266,7 +266,7 @@ pub async fn run(
             "give an address to show, or the page with --tab <id> (from `pu browser tabs`)".into(),
         ));
     }
-    let cwd = if crate::machine_target::remote_machine().is_some() {
+    let cwd = if crate::address::is_remote() {
         None
     } else {
         std::env::current_dir().ok()

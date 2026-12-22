@@ -348,7 +348,7 @@ async fn grant_on(w: &World, from: &str, to: &str, ops: &[&str]) {
     hand_on_policy(w).await;
 }
 
-/// bravo gets alpha's newest policy (as `pu mesh policy push` would).
+/// bravo gets alpha's newest policy (as `pu mesh policy apply` would).
 async fn hand_on_policy(w: &World) {
     let policy = w.a.send(json!({"type": "mesh_policy_get"})).await;
     let applied =

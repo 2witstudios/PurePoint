@@ -13,7 +13,7 @@ export function makeAgent(id: string, status: AgentStatus = 'running'): AgentMod
 }
 
 /** The machine every test project lives on, so a root names the same project each time. */
-export const TEST_MACHINE_ID = '6f1c2b0e-3d4a-4b5c-9e8f-0a1b2c3d4e5f';
+export const TEST_MACHINE_ID = 'm-testmachine';
 
 export interface ProjectFixture {
   readonly worktreeCount?: number;
@@ -57,13 +57,11 @@ export function makeMachine(
 ): MachineSnapshot {
   machineCounter += 1;
   return {
-    id: `00000000-0000-4000-8000-${machineCounter.toString(16).padStart(12, '0')}`,
+    id: `m-${machineCounter.toString(16).padStart(12, '0')}`,
     name,
-    sshHost: name,
     state: { kind: 'disconnected' },
     statusText: 'Disconnected',
     actionError: null,
-    isStartingDaemon: false,
     hiddenProjectCount: 0,
     hiddenCountRevision: 0,
     hasLoadedProjects: false,

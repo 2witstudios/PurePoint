@@ -566,7 +566,7 @@ async fn given_a_hub_should_meet_c40() {
 /// whole move, past `HANDOVER_GRACE` (2 s), so the old hub's handover never
 /// reaches it. When it comes back, the first refusal teaches it the move
 /// (from a member that has it, or from the old hub, which hands it on), and
-/// every member links to it within 5 s, with no `pu mesh policy push`.
+/// every member links to it within 5 s, with nobody applying it by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_new_hub_down_for_the_move_should_take_every_link_when_it_returns() {
     let port = free_port();

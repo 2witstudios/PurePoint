@@ -1,5 +1,5 @@
 // Front end of the project watchers (WIN-5.6): `src-tauri/src/watchers/`, ported from
-// Services/{ManifestWatcher,WorktreeWatcher,FileTreeWatcher,MachineRegistryWatcher}.swift.
+// Services/{ManifestWatcher,WorktreeWatcher,FileTreeWatcher}.swift.
 // Each `watch*` call starts a debounced backend watcher and resolves to its id; the backend
 // raises one Tauri event per write burst, which the `on*` listeners receive.
 import { invoke } from '@tauri-apps/api/core';
@@ -12,7 +12,6 @@ export const WATCHER_EVENTS = {
   manifest: 'manifest-changed',
   worktrees: 'worktrees-changed',
   fileTree: 'file-tree-changed',
-  machines: 'machines-changed',
 } as const;
 
 export interface ManifestChanged {
@@ -51,11 +50,6 @@ export function watchFileTree(root: string): Promise<WatchId> {
   return invoke<WatchId>('watch_file_tree', { root });
 }
 
-/** Watches `%USERPROFILE%\.pu\machines.json` (AppState reloads machines). */
-export function watchMachines(): Promise<WatchId> {
-  return invoke<WatchId>('watch_machines');
-}
-
 /** Stops a watcher; resolves false for an unknown id. */
 export function unwatch(id: WatchId): Promise<boolean> {
   return invoke<boolean>('unwatch', { id });
@@ -78,12 +72,6 @@ export function onWorktreesChanged(
 export function onFileTreeChanged(handler: (event: FileTreeChanged) => void): Promise<UnlistenFn> {
   return listen<FileTreeChanged>(WATCHER_EVENTS.fileTree, (event) => {
     handler(event.payload);
-  });
-}
-
-export function onMachinesChanged(handler: () => void): Promise<UnlistenFn> {
-  return listen(WATCHER_EVENTS.machines, () => {
-    handler();
   });
 }
 

@@ -59,7 +59,7 @@ describe('SidebarOutlineModelTests', () => {
   // MARK: - Tree
 
   it('givenAMachineShouldListItByNameAboveAddProject', () => {
-    const machine = makeMachine('studio', { sshHost: 'me@studio' });
+    const machine = makeMachine('studio');
     const nodes = buildSidebarTree([], [machine], {});
 
     expect(nodes.map((node) => node.id)).toEqual([

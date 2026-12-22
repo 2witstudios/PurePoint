@@ -95,9 +95,7 @@ function follower(replies: (Response | Error)[]) {
 describe('MeshFollower (C41, C44)', () => {
   it('given a roster, should list its other computers as machines', async () => {
     const f = follower([roster('m-studio')]);
-    expect(await f.subject.machines()).toEqual([
-      { id: 'm-studio', name: 'studio', sshHost: '', kind: 'mesh' },
-    ]);
+    expect(await f.subject.machines()).toEqual([{ id: 'm-studio', name: 'studio' }]);
     expect(f.changes).toHaveBeenCalledTimes(1);
   });
 

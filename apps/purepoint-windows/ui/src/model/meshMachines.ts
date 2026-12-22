@@ -1,7 +1,7 @@
 // Mesh computers as machines (C41, C43, plan §9 P5 step 3). Every roster computer but this one,
 // not revoked, is a machine the app reaches through this computer's daemon (its virtual machine
-// socket, `src-tauri/src/daemon/mesh.rs`). Its id is the member ID (`m-…`), never a machines.json
-// UUID (decision R13). Pure: the roster comes from the local daemon's `mesh_status`.
+// socket, `src-tauri/src/daemon/mesh.rs`). Its id is the member ID (`m-…`).
+// Pure: the roster comes from the local daemon's `mesh_status`.
 
 import type { Response } from '../protocol';
 import type { Machine } from './machine.ts';
@@ -14,10 +14,6 @@ import type { MeshProbeOutcome, MeshProbeVerdict } from './meshProbe.ts';
 import type { MachineConnectionState } from './sidebarItem.ts';
 
 export { isMemberId } from './projectKey.ts';
-
-export function isMeshMachine(machine: Pick<Machine, 'kind'>): boolean {
-  return machine.kind === 'mesh';
-}
 
 /** This computer's mesh as the local daemon's `mesh_status` reports it. */
 export interface MeshRoster {
@@ -83,63 +79,7 @@ export function meshMachinesFrom(roster: MeshRoster | null): Machine[] {
     .map((member) => ({
       id: member.id.toLowerCase(),
       name: member.name,
-      sshHost: '',
-      kind: 'mesh',
     }));
-}
-
-/**
- * machines.json's machines, then the mesh computers. An id never appears twice (a member ID can't
- * be a UUID, so the two lists never share one).
- */
-export function mergeMachineLists(
-  registered: readonly Machine[],
-  mesh: readonly Machine[],
-): Machine[] {
-  const seen = new Set<string>();
-  return [...registered, ...mesh].filter((machine) => {
-    if (seen.has(machine.id)) return false;
-    seen.add(machine.id);
-    return true;
-  });
-}
-
-/** What the merge rule needs of a machine. */
-export type MergeCandidate = Pick<Machine, 'id' | 'kind' | 'memberId'>;
-
-/**
- * SSH machines that are a listed mesh computer (decision R14): the registry names that member as
- * the one the machine is (enrolled with `pu mesh join --ssh`, or its trusted daemon reported it).
- * The mesh endpoint is used, so the SSH entry is hidden while the mesh computer is listed.
- */
-export function sshMachinesMergedIntoMesh(machines: readonly MergeCandidate[]): Set<string> {
-  const mesh = new Set(
-    machines.filter((machine) => machine.kind === 'mesh').map((m) => m.id.toLowerCase()),
-  );
-  return new Set(
-    machines
-      .filter(
-        (machine) =>
-          machine.kind !== 'mesh' &&
-          machine.memberId != null &&
-          mesh.has(machine.memberId.toLowerCase()),
-      )
-      .map((machine) => machine.id),
-  );
-}
-
-/** What the sidebar's machine selector needs of a machine state. */
-export interface SidebarMachineCandidate {
-  readonly machine: MergeCandidate;
-}
-
-/**
- * The machines the sidebar shows, in the outline: every machine
- * but an SSH machine merged into a listed mesh computer (R14), which shows once, as that computer.
- */
-export function sidebarMachines<T extends SidebarMachineCandidate>(machines: readonly T[]): T[] {
-  const merged = sshMachinesMergedIntoMesh(machines.map((machine) => machine.machine));
-  return machines.filter((machine) => !merged.has(machine.machine.id));
 }
 
 /**

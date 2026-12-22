@@ -13,20 +13,10 @@
 //!      member ID or roster name;
 //!   2. a computer in the mesh roster, by member ID or roster name (exact,
 //!      no case folding);
-//!   3. an SSH machine registered under that name, in any case (`pu
-//!      machine list`)
-//!      (MESH-SSH, D-H5, R14): one marked trusted is reached by its raw
-//!      forward; one enrolled into the mesh is the roster computer it was
-//!      enrolled as; any other is `NOT_ENROLLED`, saying how to enrol it;
-//!   4. otherwise `UNKNOWN_MACHINE`, naming where it looked.
-//!
-//!   A name that is both a roster computer and an SSH machine goes to the
-//!   mesh (ruling 2); when the SSH machine is another computer, the caller
-//!   says so once on stderr ([`Target::note`]).
+//!   3. otherwise `UNKNOWN_MACHINE`, naming where it looked.
 //!
 //! `--machine <name>` resolves the same way.
 
-use crate::machines::Machine;
 use crate::mesh::policy::RosterEntry;
 use crate::mesh::root::MemberKind;
 
@@ -35,10 +25,6 @@ pub use crate::mesh::join::RESERVED_MEMBER_NAME as LOCAL;
 
 /// The error code for a machine that resolves nowhere.
 pub const UNKNOWN_MACHINE: &str = "UNKNOWN_MACHINE";
-
-/// The error code for an SSH machine that is neither in the mesh nor
-/// trusted (MESH-SSH).
-pub const NOT_ENROLLED: &str = "NOT_ENROLLED";
 
 /// What an address's ID names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,46 +69,13 @@ pub struct MeshView<'a> {
     pub roster: &'a [RosterEntry],
 }
 
-/// Where an address can lead: the mesh, when this computer is in one, and
-/// the registered SSH machines.
-#[derive(Debug, Clone, Copy)]
-pub struct Places<'a> {
-    pub mesh: Option<MeshView<'a>>,
-    pub ssh: &'a [Machine],
-}
-
 /// The computer an address resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// This computer: the request runs on the local daemon, with no session.
     Local,
     /// A roster computer, reached through the local daemon's router.
-    Mesh {
-        member_id: String,
-        name: String,
-        /// An SSH machine that is another computer has the same name; the
-        /// mesh won.
-        shadows_ssh: bool,
-    },
-    /// A registered SSH machine marked trusted: its raw forward.
-    Ssh { name: String },
-}
-
-impl Target {
-    /// The one stderr line a mesh-over-SSH tie gets.
-    pub fn note(&self) -> Option<String> {
-        match self {
-            Self::Mesh {
-                member_id,
-                name,
-                shadows_ssh: true,
-            } => Some(format!(
-                "note: {name} is both a mesh machine ({member_id}) and an SSH machine that is \
-                 another machine; using the mesh machine"
-            )),
-            _ => None,
-        }
-    }
+    Mesh { member_id: String, name: String },
 }
 
 /// Why an address resolved nowhere.
@@ -132,17 +85,13 @@ pub struct Unresolved {
     pub message: String,
 }
 
-/// Resolve `machine` (C28's order).
-pub fn resolve(machine: &str, places: Places<'_>) -> Result<Target, Unresolved> {
+/// Resolve `machine` (C28's order) in `mesh`, `None` when this computer is
+/// in none.
+pub fn resolve(machine: &str, mesh: Option<MeshView<'_>>) -> Result<Target, Unresolved> {
     if machine == LOCAL {
         return Ok(Target::Local);
     }
-    // SSH machine names match as the registry keeps them: case-insensitive.
-    let ssh = places
-        .ssh
-        .iter()
-        .find(|m| m.name.eq_ignore_ascii_case(machine));
-    if let Some(mesh) = places.mesh {
+    if let Some(mesh) = mesh {
         let by_id = computers(mesh).find(|entry| entry.id == machine);
         let by_name: Vec<_> = computers(mesh)
             .filter(|entry| entry.name == machine)
@@ -166,18 +115,19 @@ pub fn resolve(machine: &str, places: Places<'_>) -> Result<Target, Unresolved> 
             }
         };
         if let Some(entry) = entry {
-            // The same computer under both names is one computer (R14).
-            let shadows_ssh = ssh.is_some_and(|m| m.member_id.as_deref() != Some(&entry.id));
-            return Ok(member(mesh, entry, shadows_ssh));
+            if entry.id == mesh.me {
+                return Ok(Target::Local);
+            }
+            return Ok(Target::Mesh {
+                member_id: entry.id.clone(),
+                name: entry.name.clone(),
+            });
         }
     }
-    match ssh {
-        Some(machine) => ssh_target(machine, places.mesh),
-        None => Err(Unresolved {
-            code: UNKNOWN_MACHINE,
-            message: unknown_message(machine, places),
-        }),
-    }
+    Err(Unresolved {
+        code: UNKNOWN_MACHINE,
+        message: unknown_message(machine, mesh),
+    })
 }
 
 fn computers<'a>(mesh: MeshView<'a>) -> impl Iterator<Item = &'a RosterEntry> {
@@ -186,72 +136,18 @@ fn computers<'a>(mesh: MeshView<'a>) -> impl Iterator<Item = &'a RosterEntry> {
         .filter(|entry| entry.kind == MemberKind::Computer)
 }
 
-fn member(mesh: MeshView<'_>, entry: &RosterEntry, shadows_ssh: bool) -> Target {
-    if entry.id == mesh.me {
-        return Target::Local;
-    }
-    Target::Mesh {
-        member_id: entry.id.clone(),
-        name: entry.name.clone(),
-        shadows_ssh,
-    }
-}
-
-/// An SSH machine (MESH-SSH): trusted, its raw forward; enrolled, the
-/// roster computer it is; otherwise not reachable until it is one of them.
-fn ssh_target(machine: &Machine, mesh: Option<MeshView<'_>>) -> Result<Target, Unresolved> {
-    let name = &machine.name;
-    if machine.trusted {
-        return Ok(Target::Ssh { name: name.clone() });
-    }
-    let choices = format!(
-        "enrol it with `pu mesh join --ssh {name}` (its requests then run under the mesh policy), \
-         or turn on trusted SSH with `pu machine trust {name}` (a raw forward with full authority)"
-    );
-    let Some(member_id) = &machine.member_id else {
-        return Err(Unresolved {
-            code: NOT_ENROLLED,
-            message: format!("SSH machine {name} is not in the mesh: {choices}"),
-        });
-    };
-    if let Some(mesh) = mesh
-        && let Some(entry) = computers(mesh).find(|entry| &entry.id == member_id)
-    {
-        return Ok(member(mesh, entry, false));
-    }
-    Err(Unresolved {
-        code: NOT_ENROLLED,
-        message: format!(
-            "SSH machine {name} was enrolled as {member_id}, which is not in this machine's mesh roster: {choices}"
-        ),
-    })
-}
-
-fn unknown_message(machine: &str, places: Places<'_>) -> String {
-    let list = |names: Vec<&str>| {
-        if names.is_empty() {
-            "none".to_string()
-        } else {
-            names.join(", ")
-        }
-    };
-    let mesh = match places.mesh {
+fn unknown_message(machine: &str, mesh: Option<MeshView<'_>>) -> String {
+    let looked = match mesh {
         Some(mesh) => format!(
             "the mesh roster ({})",
-            list(
-                mesh.roster
-                    .iter()
-                    .filter(|e| e.kind == MemberKind::Computer)
-                    .map(|e| e.name.as_str())
-                    .collect()
-            )
+            computers(mesh)
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         None => "no mesh (this machine is not in one)".to_string(),
     };
-    let ssh = list(places.ssh.iter().map(|m| m.name.as_str()).collect());
-    format!(
-        "no machine is called {machine:?}: looked in {mesh} and the SSH machines ({ssh}); `{LOCAL}` means this machine"
-    )
+    format!("no machine is called {machine:?}: looked in {looked}; `{LOCAL}` means this machine")
 }
 
 /// `--machine <flag>` beside an address is allowed only when both name the

@@ -565,10 +565,6 @@ impl IpcServer {
                 .await
                 .is_ok();
         }
-        if matches!(request, Request::MeshRelay) {
-            streams::handle_mesh_relay(reader, pending, writer, engine).await;
-            return false;
-        }
         if let Request::CloneProject {
             request_id,
             remote_url,

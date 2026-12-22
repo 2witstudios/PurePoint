@@ -1,12 +1,12 @@
 //! Project watchers (WIN-5.6), ported from the Swift GCD `DispatchSource` watchers:
-//! `ManifestWatcher`, `WorktreeWatcher`, `FileTreeWatcher` and `MachineRegistryWatcher`.
+//! `ManifestWatcher`, `WorktreeWatcher` and `FileTreeWatcher`.
 //!
 //! Each watcher is a `notify` watcher owned by one thread that debounces its events
 //! (trailing edge: every relevant event restarts the quiet period, as the Swift
 //! `DispatchWorkItem` debounce does) and then raises one [`WatchEvent`]. After every
 //! burst the thread recomputes the directories it should watch and re-arms if they
 //! changed, which covers the Swift re-open-after-atomic-replace and retry paths; with
-//! nothing to watch it polls once a second, like `MachineRegistryWatcher`'s retry timer.
+//! nothing to watch it polls once a second.
 //!
 //! The WIN-3.13 release contract (REQ-WINAPP-043): [`Watchers::release_under`] drops
 //! every watcher whose root is at or under a path, waits until `notify` has closed its
@@ -14,7 +14,6 @@
 
 pub mod commands;
 pub mod file_tree;
-pub mod machine_registry;
 pub mod manifest;
 pub mod worktree;
 
@@ -46,8 +45,6 @@ pub enum WatchEvent {
     WorktreesChanged { worktree_path: String },
     /// Entries under a file-tree root changed (FileTreeState refreshes).
     FileTreeChanged { root: String, paths: Vec<String> },
-    /// `~/.pu/machines.json` changed (AppState reloads machines).
-    MachinesChanged {},
 }
 
 impl WatchEvent {
@@ -56,7 +53,6 @@ impl WatchEvent {
             Self::ManifestChanged { .. } => "manifest-changed",
             Self::WorktreesChanged { .. } => "worktrees-changed",
             Self::FileTreeChanged { .. } => "file-tree-changed",
-            Self::MachinesChanged {} => "machines-changed",
         }
     }
 }
@@ -67,7 +63,6 @@ pub enum WatchSpec {
     Manifest { project_root: PathBuf },
     Worktree { worktree_path: PathBuf },
     FileTree { root: PathBuf },
-    Machines { registry_path: PathBuf },
 }
 
 impl WatchSpec {
@@ -76,7 +71,6 @@ impl WatchSpec {
             Self::Manifest { project_root } => project_root,
             Self::Worktree { worktree_path } => worktree_path,
             Self::FileTree { root } => root,
-            Self::Machines { registry_path } => registry_path,
         }
     }
 
@@ -89,9 +83,6 @@ impl WatchSpec {
                 Box::new(worktree::WorktreeSource::new(worktree_path))
             }
             Self::FileTree { root } => Box::new(file_tree::FileTreeSource::new(root)),
-            Self::Machines { registry_path } => {
-                Box::new(machine_registry::MachineRegistrySource::new(registry_path))
-            }
         }
     }
 }

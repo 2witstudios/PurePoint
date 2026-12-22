@@ -79,7 +79,7 @@ function machineWith(
   for (const root of roots) add(root);
   let pending: string[] = [];
   const state: MachineState = {
-    machine: { id, name, sshHost: name },
+    machine: { id, name },
     daemonProtocol,
     get projects() {
       return projects;
@@ -87,11 +87,9 @@ function machineWith(
     snapshot: () => ({
       id,
       name,
-      sshHost: name,
       state: { kind: 'connected', daemon: { kind: 'running' } },
       statusText: '',
       actionError: null,
-      isStartingDaemon: false,
       hiddenProjectCount: 0,
       hiddenCountRevision: 0,
       hasLoadedProjects,
@@ -117,7 +115,6 @@ function machineWith(
     hideProject: () => {},
     removeProject: () => Promise.resolve(),
     client: { send },
-    startDaemon: () => {},
     showHiddenProjects: () => {},
     dismissError: () => {},
     openProject: () => Promise.resolve(),

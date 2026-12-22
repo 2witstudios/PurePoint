@@ -1,7 +1,7 @@
 //! Tauri commands over [`Watchers`] (front end: `ui/src/services/watchers.ts`).
 //!
-//! Events go to every window as `manifest-changed`, `worktrees-changed`,
-//! `file-tree-changed` and `machines-changed`. `watchers_release` holds the
+//! Events go to every window as `manifest-changed`, `worktrees-changed` and
+//! `file-tree-changed`. `watchers_release` holds the
 //! [`ReleaseGuard`] under a token until the UI restores it (the request failed) or
 //! discards it (the worktree is gone). Stopping a watcher waits for its handles to
 //! close, so the calls run on the blocking pool.
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-use super::{ReleaseGuard, WatchId, WatchSpec, Watchers, machine_registry};
+use super::{ReleaseGuard, WatchId, WatchSpec, Watchers};
 
 /// The app's watchers and the releases awaiting restore or discard.
 #[derive(Clone)]
@@ -149,14 +149,6 @@ pub async fn watch_file_tree(
     let spec = WatchSpec::FileTree {
         root: PathBuf::from(root),
     };
-    blocking(state, move |state| state.watchers().watch(spec)).await
-}
-
-/// Watches `%USERPROFILE%\.pu\machines.json`; raises `machines-changed`.
-#[tauri::command]
-pub async fn watch_machines(state: State<'_, WatcherState>) -> Result<WatchId, String> {
-    let registry_path = machine_registry::default_registry_path().map_err(|e| e.to_string())?;
-    let spec = WatchSpec::Machines { registry_path };
     blocking(state, move |state| state.watchers().watch(spec)).await
 }
 

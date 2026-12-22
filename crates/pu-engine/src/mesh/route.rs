@@ -15,10 +15,6 @@
 //!   session on the hub route is replaced by a direct one when a direct
 //!   candidate answers later (tried at most once a minute); open channels
 //!   stay where they are.
-//! - MESH-SSH (§3.4, C38 candidate 5): a member that is a registered SSH
-//!   machine has the SSH route too, `ssh <host> pu mesh relay`, carrying
-//!   the same end-to-end handshake to that computer's edge. It starts with
-//!   the hub route and, like it, gives way to a direct one later.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -28,7 +24,6 @@ use std::time::{Duration, Instant};
 
 use pu_core::mesh::root::MemberCert;
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
@@ -60,18 +55,14 @@ pub struct DialLimits {
     pub hub_delay: Duration,
     /// How often a session on the hub route tries a direct one (60 s).
     pub upgrade_every: Duration,
-    /// The SSH route's handshake, which includes ssh's own (20 s).
-    pub ssh_handshake: Duration,
 }
 
-/// Where a member may be reached (C38): its direct addresses, in order,
-/// the hub's addresses, for a spliced session, and the SSH host of the
-/// registered SSH machine it is (MESH-SSH).
+/// Where a member may be reached (C38): its direct addresses, in order, and
+/// the hub's addresses, for a spliced session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Candidates {
     pub direct: Vec<SocketAddr>,
     pub hub: Vec<SocketAddr>,
-    pub ssh: Option<String>,
 }
 
 impl From<&[SocketAddr]> for Candidates {
@@ -91,7 +82,7 @@ impl<const N: usize> From<&[SocketAddr; N]> for Candidates {
 
 impl Candidates {
     pub fn is_empty(&self) -> bool {
-        self.direct.is_empty() && self.hub.is_empty() && self.ssh.is_none()
+        self.direct.is_empty() && self.hub.is_empty()
     }
 }
 
@@ -105,75 +96,37 @@ impl Default for DialLimits {
             idle: Duration::from_secs(10 * 60),
             hub_delay: Duration::from_millis(750),
             upgrade_every: Duration::from_secs(60),
-            ssh_handshake: Duration::from_secs(20),
-        }
-    }
-}
-
-/// A byte stream a session runs over: TCP, or the SSH route's relay.
-pub(crate) trait Carrier: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Carrier for T {}
-
-/// One candidate: an address (direct or the hub's), or an SSH host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
-    Tcp(SocketAddr),
-    Ssh(String),
-}
-
-impl std::fmt::Display for Target {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Tcp(address) => address.fmt(f),
-            Self::Ssh(host) => write!(f, "ssh:{host}"),
         }
     }
 }
 
 /// One established TLS connection to the expected member.
 struct Reached {
-    tls: TlsStream<Box<dyn Carrier>>,
+    tls: TlsStream<TcpStream>,
     cert: MemberCert,
     address: String,
 }
 
-/// Open `target`'s byte stream.
-async fn carry(target: &Target) -> Result<Box<dyn Carrier>, PeerError> {
-    match target {
-        Target::Tcp(address) => {
-            let tcp = TcpStream::connect(address)
-                .await
-                .map_err(|e| PeerError::new(PEER_UNREACHABLE, format!("{address}: {e}")))?;
-            let _ = tcp.set_nodelay(true);
-            Ok(Box::new(tcp))
-        }
-        Target::Ssh(host) => super::ssh_route::open(host)
-            .await
-            .map(|relay| Box::new(relay) as Box<dyn Carrier>)
-            .map_err(|e| PeerError::new(PEER_UNREACHABLE, format!("ssh:{host}: {e}"))),
-    }
-}
-
-/// Dial one candidate: its stream, then TLS expecting `member_id`.
+/// Dial one candidate: TCP, then TLS expecting `member_id`.
 async fn attempt(
     identity: Identity,
     member_id: String,
-    target: Target,
+    target: SocketAddr,
     limits: DialLimits,
 ) -> Result<Reached, PeerError> {
     let address = target.to_string();
-    let deadline = match target {
-        Target::Tcp(_) => limits.handshake,
-        Target::Ssh(_) => limits.ssh_handshake,
-    };
+    let deadline = limits.handshake;
     let connect = async {
-        let stream = carry(&target).await?;
+        let tcp = TcpStream::connect(target)
+            .await
+            .map_err(|e| PeerError::new(PEER_UNREACHABLE, format!("{address}: {e}")))?;
+        let _ = tcp.set_nodelay(true);
         let config = client_config(&identity.trust, &identity.me, &member_id, system_clock())
             .map_err(|e| PeerError::new(PEER_UNREACHABLE, e.to_string()))?;
         let name = ServerName::try_from(super::server_name(&member_id))
             .map_err(|e| PeerError::new(PEER_IDENTITY, e.to_string()))?;
         TlsConnector::from(Arc::new(config))
-            .connect(name, stream)
+            .connect(name, tcp)
             .await
             .map_err(|e| classify(&address, &e))
     };
@@ -274,7 +227,7 @@ async fn open_session(
     engine: Arc<Engine>,
     identity: Identity,
     member_id: String,
-    target: Target,
+    target: SocketAddr,
     route: RouteKind,
     ticket: super::sessions::Ticket,
     limits: DialLimits,
@@ -284,7 +237,7 @@ async fn open_session(
             message: format!("hub route: {}", error.message),
             ..error
         },
-        RouteKind::Direct | RouteKind::Ssh => error,
+        RouteKind::Direct => error,
     };
     let reached = attempt(identity.clone(), member_id.clone(), target, limits)
         .await
@@ -327,8 +280,7 @@ async fn open_session(
 /// dropped, closing their sessions. Direct candidates go `race` at a time,
 /// `stagger` apart; hub candidates one at a time, from `hub_delay` after
 /// the first direct start (at once with none), outside the direct cap so
-/// a hung direct address never holds the hub route back. The SSH route
-/// starts with the hub route, in a slot of its own (MESH-SSH).
+/// a hung direct address never holds the hub route back.
 async fn race(
     engine: &Arc<Engine>,
     identity: &Identity,
@@ -347,11 +299,10 @@ async fn race(
     let mut running = JoinSet::new();
     let (mut next, mut next_hub) = (0, 0);
     let mut hub_running = 0usize;
-    let mut ssh_pending = candidates.ssh.clone();
     let mut errors = Vec::new();
     let mut started_last: Option<Instant> = None;
     // The whole path is bounded per candidate: handshake plus hello.
-    let open = |target: Target, route: RouteKind| {
+    let open = |target: SocketAddr, route: RouteKind| {
         let label = target.to_string();
         let task = open_session(
             engine.clone(),
@@ -374,27 +325,19 @@ async fn race(
         };
         let hub_wait = (next_hub < candidates.hub.len() && hub_running == 0)
             .then(|| hub_from.saturating_sub(started.elapsed()));
-        let ssh_wait = ssh_pending
-            .is_some()
-            .then(|| hub_from.saturating_sub(started.elapsed()));
-        if running.is_empty() && wait.is_none() && hub_wait.is_none() && ssh_wait.is_none() {
+        if running.is_empty() && wait.is_none() && hub_wait.is_none() {
             return Err(most_telling(errors, !candidates.hub.is_empty()));
         }
         tokio::select! {
             () = tokio::time::sleep(wait.unwrap_or(Duration::ZERO)), if wait.is_some() => {
-                running.spawn(open(Target::Tcp(candidates.direct[next]), RouteKind::Direct));
+                running.spawn(open(candidates.direct[next], RouteKind::Direct));
                 next += 1;
                 started_last = Some(Instant::now());
             }
             () = tokio::time::sleep(hub_wait.unwrap_or(Duration::ZERO)), if hub_wait.is_some() => {
-                running.spawn(open(Target::Tcp(candidates.hub[next_hub]), RouteKind::Hub));
+                running.spawn(open(candidates.hub[next_hub], RouteKind::Hub));
                 next_hub += 1;
                 hub_running += 1;
-            }
-            () = tokio::time::sleep(ssh_wait.unwrap_or(Duration::ZERO)), if ssh_wait.is_some() => {
-                if let Some(host) = ssh_pending.take() {
-                    running.spawn(open(Target::Ssh(host), RouteKind::Ssh));
-                }
             }
             Some(done) = running.join_next(), if !running.is_empty() => match done {
                 Ok((_, _, Ok(won))) => return Ok(won),
@@ -419,7 +362,7 @@ async fn race(
 /// An outbound session and how much it is used.
 pub struct Route {
     pub session: Outbound,
-    /// Direct, spliced by the hub (C38), or over SSH (MESH-SSH).
+    /// Direct, or spliced by the hub (C38).
     pub kind: RouteKind,
     open: AtomicUsize,
     idle_since: std::sync::Mutex<Instant>,

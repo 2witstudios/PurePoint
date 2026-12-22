@@ -4,7 +4,6 @@ use clap::Subcommand;
 use pu_core::protocol::{Request, Response};
 
 use crate::client;
-use crate::commands::daemon_proxy;
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::service::{self, Manager};
@@ -41,14 +40,6 @@ pub enum DaemonAction {
         /// The socket it serves
         #[arg(long)]
         socket: std::path::PathBuf,
-    },
-    /// Relay stdin/stdout to the daemon socket for SSH clients; never starts
-    /// the daemon
-    Proxy {
-        /// Carry many daemon connections as channels of one multiplexed
-        /// session (`PUMUX 1` handshake, then frames), for the Windows app
-        #[arg(long)]
-        mux: bool,
     },
 }
 
@@ -87,8 +78,6 @@ pub async fn run(socket: &Path, custom_socket: bool, action: DaemonAction) -> Re
             Ok(())
         }
         DaemonAction::Supervise { engine, socket } => supervise(&engine, &socket).await,
-        DaemonAction::Proxy { mux: false } => daemon_proxy::run(socket).await,
-        DaemonAction::Proxy { mux: true } => daemon_proxy::run_mux(socket).await,
     }
 }
 

@@ -36,8 +36,6 @@ describe('watcher service', () => {
     expect(invoke).toHaveBeenLastCalledWith('watch_worktree', { worktreePath: 'C:\\p\\wt' });
     await watchers.watchFileTree('C:\\p');
     expect(invoke).toHaveBeenLastCalledWith('watch_file_tree', { root: 'C:\\p' });
-    await watchers.watchMachines();
-    expect(invoke).toHaveBeenLastCalledWith('watch_machines', undefined);
     await watchers.unwatch(3);
     expect(invoke).toHaveBeenLastCalledWith('unwatch', { id: 3 });
   });
@@ -45,19 +43,15 @@ describe('watcher service', () => {
   it('delivers event payloads to listeners', async () => {
     const manifest = vi.fn();
     const tree = vi.fn();
-    const machines = vi.fn();
     const worktrees = vi.fn();
     const unlisten = await watchers.onManifestChanged(manifest);
     await watchers.onFileTreeChanged(tree);
-    await watchers.onMachinesChanged(machines);
     await watchers.onWorktreesChanged(worktrees);
     listeners.get('manifest-changed')?.({ payload: { projectRoot: 'C:\\p' } });
     listeners.get('file-tree-changed')?.({ payload: { root: 'C:\\p', paths: ['C:\\p\\a'] } });
-    listeners.get('machines-changed')?.({ payload: {} });
     listeners.get('worktrees-changed')?.({ payload: { worktreePath: 'C:\\p\\wt' } });
     expect(manifest).toHaveBeenCalledWith({ projectRoot: 'C:\\p' });
     expect(tree).toHaveBeenCalledWith({ root: 'C:\\p', paths: ['C:\\p\\a'] });
-    expect(machines).toHaveBeenCalledOnce();
     expect(worktrees).toHaveBeenCalledWith({ worktreePath: 'C:\\p\\wt' });
     unlisten();
     expect(listeners.has('manifest-changed')).toBe(false);

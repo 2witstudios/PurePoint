@@ -82,13 +82,11 @@ export interface ProjectRenderState {
 export interface MachineRenderState {
   readonly home: ProjectRenderState | null;
   readonly isLocal: boolean;
-  readonly sshHost: string;
   readonly id: string;
   readonly name: string;
   readonly state: MachineConnectionState;
   readonly statusText: string;
   readonly actionError: string | null;
-  readonly isStartingDaemon: boolean;
   readonly hiddenRevision: number;
   readonly projects: readonly ProjectRenderState[];
   readonly hasLoadedProjects: boolean;
@@ -162,11 +160,9 @@ export function makeSidebarRenderState(
       name: machine.name,
       isLocal: machine.isLocal === true,
       home: machine.home == null ? null : render(machine.home),
-      sshHost: machine.sshHost,
       state: machine.state,
       statusText: machine.statusText,
       actionError: machine.actionError,
-      isStartingDaemon: machine.isStartingDaemon,
       hiddenRevision: machine.hiddenCountRevision,
       projects: machine.projects.map(render),
       hasLoadedProjects: machine.hasLoadedProjects,

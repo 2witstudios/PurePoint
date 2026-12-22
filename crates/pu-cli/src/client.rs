@@ -125,13 +125,6 @@ async fn send_raw_request(socket: &Path, request: &Request) -> Result<Response, 
 async fn exchange(socket: &Path, request: &Request, json: String) -> Result<Response, CliError> {
     let timeout = timeout_for(request);
     let result = tokio::time::timeout(timeout, async {
-        // A machine connection on Windows: one ssh exec relay per request.
-        #[cfg(windows)]
-        if let Some(relay) = crate::machine_target::relay_for(socket) {
-            // Boxed: every command's future embeds this one, and the main
-            // thread's 1 MiB Windows stack has no room for it inline.
-            return Box::pin(exchange_over_relay(&relay, request)).await;
-        }
         let stream = connect(socket).await.map_err(|e| match e.kind() {
             std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
                 CliError::DaemonNotRunning
@@ -171,27 +164,6 @@ pub async fn send_streaming(
     mut on_update: impl FnMut(&Response),
 ) -> Result<Response, CliError> {
     let json = request_line(request)?;
-    #[cfg(windows)]
-    if let Some(relay) = crate::machine_target::relay_for(socket) {
-        let crate::machine_target::RelayConnection {
-            reader,
-            mut writer,
-            exit,
-        } = relay.open()?;
-        let sent = async {
-            writer.write_all(json.as_bytes()).await?;
-            writer.write_all(b"\n").await?;
-            writer.flush().await
-        }
-        .await;
-        if sent.is_err() {
-            return Err(exit.failure().await);
-        }
-        return match read_until_final(BufReader::new(reader), &is_update, &mut on_update).await {
-            Ok(Some(response)) => Ok(response),
-            Ok(None) | Err(_) => Err(exit.failure().await),
-        };
-    }
     let stream = connect(socket).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
             CliError::DaemonNotRunning
@@ -234,38 +206,6 @@ async fn read_until_final<R: tokio::io::AsyncBufRead + Unpin>(
         } else {
             return Ok(Some(response));
         }
-    }
-}
-
-/// Send one request through a fresh relay and read its reply line. A relay
-/// that closes first is explained by its exit status (69: no daemon).
-#[cfg(windows)]
-async fn exchange_over_relay(
-    relay: &crate::machine_target::Relay,
-    request: &Request,
-) -> Result<Response, CliError> {
-    let crate::machine_target::RelayConnection {
-        reader,
-        mut writer,
-        exit,
-    } = relay.open()?;
-    let json = serde_json::to_string(request)?;
-    // A write error means the relay already exited; its status says why.
-    let sent = async {
-        writer.write_all(json.as_bytes()).await?;
-        writer.write_all(b"\n").await?;
-        writer.flush().await
-    }
-    .await;
-    let mut line = String::new();
-    let read = match sent {
-        Ok(()) => BufReader::new(reader).read_line(&mut line).await,
-        Err(e) => Err(e),
-    };
-    drop(writer);
-    match read {
-        Ok(n) if n > 0 && !line.trim().is_empty() => Ok(serde_json::from_str(line.trim())?),
-        _ => Err(exit.failure().await),
     }
 }
 

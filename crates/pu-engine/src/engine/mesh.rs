@@ -512,11 +512,7 @@ impl Engine {
                 .iter()
                 .filter_map(|address| address.parse().ok())
                 .collect();
-            return crate::mesh::route::Candidates {
-                direct,
-                hub,
-                ssh: ssh_route_host(member_id),
-            };
+            return crate::mesh::route::Candidates { direct, hub };
         }
         let me = self
             .mesh_identity()
@@ -549,11 +545,7 @@ impl Engine {
                 hub = resolved;
             }
         }
-        crate::mesh::route::Candidates {
-            direct,
-            hub,
-            ssh: ssh_route_host(member_id),
-        }
+        crate::mesh::route::Candidates { direct, hub }
     }
 
     /// The addresses to dial `member_id` at (C23): the kept ones first, each
@@ -1746,7 +1738,7 @@ impl Engine {
                         return Err(Box::new(Response::Error {
                             code: crate::engine_state::codes::HUB_UNREACHABLE.into(),
                             message: format!(
-                                "the new hub policy (version {}) is signed and applied here, but this machine has no link to the hub {} to hand it on; push it with `pu mesh policy push`",
+                                "the new hub policy (version {}) is signed and applied here, but this machine has no link to the hub {} to hand it on; the other machines get it once this one links to a hub again, or apply it there with `pu mesh policy apply`",
                                 policy_version_of(&envelope),
                                 old_hub.as_deref().unwrap_or("-")
                             ),
@@ -2172,27 +2164,6 @@ pub(crate) fn configured_hub_addresses() -> Vec<String> {
     pu_core::config::load_global_agent_settings()
         .map(|config| config.hub_addresses)
         .unwrap_or_default()
-}
-
-impl Engine {
-    /// This daemon's edge admission state, for a session that does not
-    /// arrive on the listener: a dial-back (C34) or the SSH route.
-    pub(crate) fn mesh_accepting(self: &Arc<Self>) -> Arc<crate::mesh::edge::Accepting> {
-        self_accepting(self)
-    }
-}
-
-/// The SSH host of the registered SSH machine enrolled as `member_id`: its
-/// SSH route (MESH-SSH, R14). Read on each dial, so `pu machine` and the
-/// apps' edits apply at once.
-fn ssh_route_host(member_id: &str) -> Option<String> {
-    let path = pu_core::paths::machines_registry_path().ok()?;
-    let registry = pu_core::machines::load(&path)
-        .inspect_err(|error| tracing::debug!(%error, "could not read the SSH machines"))
-        .ok()?;
-    registry
-        .find_member(member_id)
-        .map(|machine| machine.ssh_host.clone())
 }
 
 /// This daemon's listener admission state, for a dial-back (ruling 7);

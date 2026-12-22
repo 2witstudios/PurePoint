@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Browser/BrowserPaneView.swift and
 // BrowserCanvas.swift: a browser pane, a live view of a tab of the project's browser, which runs
-// headless on the project's machine (this PC, or a remote machine over the ssh relay). Agents
+// headless on the project's machine (this PC, or a mesh machine). Agents
 // drive the same tab with `pu browser`; Take Control stops them until the person hands it back.
 //
 // The toolbar (back, forward, reload, address, Take Control / Hand Back) sits over a canvas that

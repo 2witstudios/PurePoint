@@ -1,6 +1,6 @@
 // The remote folder picker (WIN-8.14): choose a folder on a machine and open it as a project. A
 // machine row's add button opens it. Folders come from the machine's daemon (`fs_list`,
-// directories only, through the ssh relay); Open registers the folder there (`init`), and the
+// directories only); Open registers the folder there (`init`), and the
 // project joins the sidebar under the machine.
 //
 // The iPad's RemoteFolderPicker+iOS.swift is the model (its tests' platform-neutral part is

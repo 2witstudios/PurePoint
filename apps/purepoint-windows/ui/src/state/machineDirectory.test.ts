@@ -1,15 +1,10 @@
-// The machine directory with mesh computers (C41): machines.json plus the roster's computers, so a
-// registry reload never drops a mesh computer, and a mesh computer is never removed from the file.
+// The machine directory (C41): the other machines in the mesh roster.
 import { describe, expect, it, vi } from 'vitest';
 import type { Machine } from '../model/machine';
 import { TauriMachineDirectory } from './machineState';
 import { MachineCheckoutSnapshotStore } from './machineCheckoutSnapshotStore';
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn(() => Promise.resolve(true)) }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
-
-const SSH: Machine = { id: '6f1c2b3a-1111-4222-8333-944455556666', name: 'box', sshHost: 'b' };
-const MESH: Machine = { id: 'm-studio', name: 'studio', sshHost: '', kind: 'mesh' };
+const MESH: Machine = { id: 'm-studio', name: 'studio' };
 
 function directory({
   loaded = true,
@@ -30,18 +25,17 @@ function directory({
   const subject = new TauriMachineDirectory({
     storage: null,
     mesh,
-    loadRegistry: () => Promise.resolve([SSH]),
     ...(snapshots === undefined ? {} : { snapshots }),
   });
   return { subject, mesh, rosterChanged: () => rosterChanged };
 }
 
-describe('TauriMachineDirectory with a mesh', () => {
-  it('given machines.json and a roster, should load both, SSH first', async () => {
-    expect(await directory().subject.load()).toEqual([SSH, MESH]);
+describe('TauriMachineDirectory', () => {
+  it('given a roster, should load its machines', async () => {
+    expect(await directory().subject.load()).toEqual([MESH]);
   });
 
-  it('given a roster change, should reload like a machines.json change', () => {
+  it('given a roster change, should reload the machines', () => {
     const d = directory();
     const onChange = vi.fn();
     const stop = d.subject.watch(onChange);
@@ -52,39 +46,14 @@ describe('TauriMachineDirectory with a mesh', () => {
     expect(d.rosterChanged()).toBeNull();
   });
 
-  it('given a mesh computer, should never remove it from machines.json', async () => {
-    invoke.mockClear();
-    await directory().subject.remove('m-studio');
-    expect(invoke).not.toHaveBeenCalledWith('machines_remove', expect.anything());
-    await directory().subject.remove(SSH.id);
-    expect(invoke).toHaveBeenCalledWith('machines_remove', { id: SSH.id });
-  });
-
-  it('given trusted SSH set, should write it to machines.json and keep the member it names (MESH-SSH)', async () => {
-    invoke.mockClear();
-    invoke.mockImplementationOnce((() =>
-      Promise.resolve({
-        id: SSH.id,
-        name: 'box',
-        ssh_host: 'b',
-        member_id: 'M-STUDIO',
-        trusted: true,
-      })) as unknown as () => Promise<boolean>);
-    const machine = await directory().subject.setTrusted(SSH.id, true);
-    expect(invoke).toHaveBeenCalledWith('machines_set_trusted', { id: SSH.id, trusted: true });
-    expect(machine).toMatchObject({ id: SSH.id, memberId: 'm-studio', trusted: true });
-  });
-
-  it('given no roster read yet, should keep every mesh computer snapshot, and prune once it is', () => {
+  it('given no roster read yet, should keep every snapshot, and prune once it is', () => {
     const snapshots = MachineCheckoutSnapshotStore.inMemory();
-    const gone = '7f1c2b3a-1111-4222-8333-944455556666';
-    for (const id of [SSH.id, gone, 'm-studio', 'm-left']) snapshots.save(id, { checkouts: [] });
-    directory({ loaded: false, snapshots }).subject.retainSnapshots(new Set([SSH.id]));
-    // The removed SSH machine goes; the mesh computers are unknown, not gone.
-    expect(snapshots.snapshot(gone)).toBeNull();
+    for (const id of ['m-studio', 'm-left']) snapshots.save(id, { checkouts: [] });
+    // Not read yet: the machines are unknown, not gone.
+    directory({ loaded: false, snapshots }).subject.retainSnapshots(new Set());
     expect(snapshots.snapshot('m-studio')).not.toBeNull();
     expect(snapshots.snapshot('m-left')).not.toBeNull();
-    directory({ snapshots }).subject.retainSnapshots(new Set([SSH.id, 'm-studio']));
+    directory({ snapshots }).subject.retainSnapshots(new Set(['m-studio']));
     expect(snapshots.snapshot('m-studio')).not.toBeNull();
     expect(snapshots.snapshot('m-left')).toBeNull();
   });

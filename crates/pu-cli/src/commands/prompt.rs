@@ -11,7 +11,7 @@ use pu_core::template;
 /// List templates via daemon. Falls back to local-only read if daemon is unavailable.
 pub async fn run_list(socket: &Path, json: bool) -> Result<(), CliError> {
     // Try daemon first. A machine's templates live only on that machine.
-    let daemon_up = if crate::machine_target::is_remote() {
+    let daemon_up = if crate::address::is_remote() {
         daemon_ctrl::ensure_daemon(socket).await?;
         true
     } else {

@@ -3,7 +3,7 @@
 //! - `session`: the stream half of `State/BrowserSession.swift`, one daemon connection per pane.
 //!
 //! The browser runs on the project's daemon's machine. A local project's pane talks to this
-//! user's daemon; a remote project's pane to its machine's daemon through the same ssh relay
+//! user's daemon; a remote project's pane to its machine's daemon through the same virtual socket
 //! client its terminals use ([`MachineClients`]), so a remote browser works exactly like a
 //! remote terminal.
 //!

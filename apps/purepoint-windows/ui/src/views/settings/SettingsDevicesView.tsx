@@ -1,18 +1,15 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Settings/SettingsDevicesView.swift: the one
-// place that lists, adds and gives access to devices. Computers (this PC, SSH-added computers, the
-// mesh's) run agents; phones and tablets are mesh devices only, joined with a device invite (C46)
+// place that lists and gives access to devices. Machines (this PC and the mesh's) run agents; phones and tablets are mesh devices only, joined with a device invite (C46)
 // and given access by mesh grants. LANP phone pairing is gone (C47).
 //
 // In a mesh (C44) the computers are the roster's, each with its state from the local daemon's
-// `SubscribeMesh` stream (`services/meshStream.ts`, `model/meshDeviceCatalog.ts`); SSH machines
-// that are a mesh computer show once, as it; the roster's devices are listed under Mesh devices.
+// `SubscribeMesh` stream (`services/meshStream.ts`, `model/meshDeviceCatalog.ts`); the roster's devices are listed under Mesh devices.
 // On an admin computer each member (not this one) has the admin actions (`MeshMemberAdmin.tsx`):
 // Grant…, its grants with Revoke…, and Remove from Mesh…; anywhere else Devices says only an admin
 // can.
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import type { AppState, MachineState } from '../../state/appState.ts';
-import { buildDeviceCatalog, type DeviceEntry } from '../../state/deviceCatalog.ts';
 import {
   buildMeshDeviceCatalog,
   type MeshComputerRow,
@@ -48,7 +45,7 @@ import {
   meshGrantRequests,
   meshMemberGrants,
 } from '../../model/meshGrants.ts';
-import { type SidebarConfirmation, sidebarConfirmation } from '../../model/sidebarMenu.ts';
+import type { SidebarConfirmation } from '../../model/sidebarMenu.ts';
 import { isDaemonRunning } from '../../model/sidebarItem.ts';
 import { showMachinePalette } from '../palette/openPalette.ts';
 import type { MeshAdminRequest } from '../../services/meshStream.ts';
@@ -74,8 +71,7 @@ import {
 import { presentMeshError } from '../../model/meshErrors.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { ConnectionLogDialog } from '../sidebar/ConnectionLogDialog.tsx';
-import { DeviceRowLabel, machineDeviceStatus } from './DeviceRows.tsx';
-import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
+import { SettingsCaption, SettingsGroup } from './SettingsGroup.tsx';
 import { Icon } from '../../theme/Icon.tsx';
 import './settings.css';
 
@@ -94,7 +90,6 @@ export function SettingsDevicesView({
   const machines = useStore(app.store, (state) => state.machines);
   // A machine's own state changing (connected, offline) re-renders its row.
   useStore(app.store, (state) => state.projectRevision);
-  const [removing, setRemoving] = useState<MachineState | null>(null);
   // A computer's Connection Log…, and Grant… on its refusal waiting for confirmation (ruling 17).
   const [logMachine, setLogMachine] = useState<MachineState | null>(null);
   const [drafting, setDrafting] = useState<{
@@ -127,7 +122,6 @@ export function SettingsDevicesView({
     mesh.start();
   }, [mesh]);
 
-  const sshMachines = machines.filter((machine) => machine.machine.kind !== 'mesh');
   const roster = meshState.roster;
   const admin = meshIsAdmin(roster);
   const names = new Map((roster?.members ?? []).map((member) => [member.id, member.name]));
@@ -142,6 +136,8 @@ export function SettingsDevicesView({
       )
       .map((member) => ({ id: member.id, name: member.name }));
   const thisName = localMachineName(roster, hostName);
+  const machineOf = (row: MeshComputerRow) =>
+    machines.find((machine) => machine.machine.id === row.memberId?.toLowerCase());
   // A computer's failed action, with Dismiss Error and, on an admin, Grant… on its refusal.
   const machineError = (machine: MachineState | undefined) => {
     if (machine === undefined) return null;
@@ -305,46 +301,9 @@ export function SettingsDevicesView({
           thisMember: roster.thisMember,
           thisName,
           roster: roster.members,
-          ssh: sshMachines.map((machine) => ({
-            id: machine.machine.id,
-            name: machine.machine.name,
-            host: machine.machine.sshHost,
-            machineId: machine.machine.memberId ?? null,
-          })),
-          // LANP phones are gone (C47); the shared catalog's input stays empty.
           entries: meshState.entries,
         });
   const nowSeconds = now();
-  // Enrol… (MESH-SSH): the machine joins the mesh, then the registry (now naming its member) is
-  // read again, so it merges into its mesh computer row. A refusal reads as the admin actions'.
-  const enrolSsh = async (machine: MachineState): Promise<string | null> => {
-    const name = machine.machine.name;
-    const result = await mesh.enrolSsh(name);
-    if (!('memberId' in result)) return refusalMessage(result, name, mesh.roster);
-    await app.reloadMachines();
-    return null;
-  };
-  // SSH machines that are a listed mesh computer (R14): shown as it, each still removable there.
-  const mergedSsh = (memberId: string | null): MachineState[] =>
-    meshCatalog === null || memberId === null
-      ? []
-      : sshMachines.filter(
-          (machine) =>
-            machine.machine.memberId?.toLowerCase() === memberId.toLowerCase() &&
-            !meshCatalog.computers.some(
-              (row) => row.source === 'ssh' && row.id === machine.machine.id,
-            ),
-        );
-
-  const catalog = buildDeviceCatalog({
-    thisComputer: { name: thisName },
-    sshComputers: sshMachines.map((machine) => ({
-      id: machine.machine.id,
-      name: machine.machine.name,
-      sshHost: machine.machine.sshHost,
-    })),
-  });
-
   return (
     <div className="settings-pane" data-testid="settings-devices">
       <div className="settings-title-row">
@@ -361,58 +320,46 @@ export function SettingsDevicesView({
           </span>
         }
       >
-        {catalog.computers.map((entry) =>
-          entry.kind === 'thisComputer' ? (
-            <div key={entry.id} className="devices-row" data-testid="devices-this-pc">
-              <div className="settings-row devices-row-top">
-                <DeviceRowLabel
-                  entry={entry}
-                  {...(entry.name === THIS_PC ? {} : { caption: THIS_PC })}
-                  highlighted
-                />
-                <span className="settings-spacer" />
-                <HomeButton app={app} machineId="local" name={entry.name} />
-                {admin && roster !== null && (
-                  <button
-                    type="button"
-                    className="settings-button"
-                    data-testid="devices-this-pc-rename"
-                    onClick={() => {
-                      setRenaming({ id: roster.thisMember, name: entry.name });
-                    }}
-                  >
-                    {MESH_ADMIN_TEXTS.rename}
-                  </button>
-                )}
+        <div className="devices-row" data-testid="devices-this-pc">
+          <div className="settings-row devices-row-top">
+            <div className="devices-label">
+              <span className="devices-icon" data-highlighted="true">
+                <Icon name="desktopcomputer" size={16} />
+              </span>
+              <div className="devices-label-text">
+                <div className="devices-name-row">
+                  <span className="devices-name">{thisName}</span>
+                </div>
+                {thisName !== THIS_PC && <p className="settings-caption">{THIS_PC}</p>}
               </div>
             </div>
-          ) : meshCatalog === null ||
-            meshCatalog.computers.some((row) => row.source === 'ssh' && row.id === entry.id) ? (
-            <SshComputerRow
-              key={entry.id}
-              entry={entry}
-              machine={machines.find((machine) => machine.machine.id === entry.id)}
-              onRemove={setRemoving}
-              onShowLog={setLogMachine}
-              app={app}
-              enrol={admin ? enrolSsh : null}
-              error={machineError(machines.find((machine) => machine.machine.id === entry.id))}
-            />
-          ) : null,
-        )}
+            <span className="settings-spacer" />
+            <HomeButton app={app} machineId="local" name={thisName} />
+            {admin && roster !== null && (
+              <button
+                type="button"
+                className="settings-button"
+                data-testid="devices-this-pc-rename"
+                onClick={() => {
+                  setRenaming({ id: roster.thisMember, name: thisName });
+                }}
+              >
+                {MESH_ADMIN_TEXTS.rename}
+              </button>
+            )}
+          </div>
+        </div>
         {meshCatalog?.computers.map((row) =>
           row.source === 'mesh' ? (
             <MeshComputerRowView
               key={row.id}
               row={row}
               nowSeconds={nowSeconds}
-              merged={mergedSsh(row.memberId)}
-              onRemove={setRemoving}
+              machine={machineOf(row)}
+              onShowLog={setLogMachine}
               app={app}
               admin={memberAdmin(row.memberId, row.name, row.offline)}
-              error={machineError(
-                machines.find((machine) => machine.machine.id === row.memberId?.toLowerCase()),
-              )}
+              error={machineError(machineOf(row))}
             />
           ) : null,
         )}
@@ -644,21 +591,6 @@ export function SettingsDevicesView({
           }}
         />
       )}
-      {removing !== null && (
-        <SidebarConfirmationDialog
-          confirmation={sidebarConfirmation.removeMachine(
-            removing.snapshot(),
-            removing.unsavedFileNames ?? [],
-          )}
-          onConfirm={() => {
-            app.removeMachine(removing);
-            setRemoving(null);
-          }}
-          onCancel={() => {
-            setRemoving(null);
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -679,17 +611,17 @@ export function unboundSocketWarning(
 function MeshComputerRowView({
   row,
   nowSeconds,
-  merged,
-  onRemove,
+  machine,
+  onShowLog,
   app,
   admin,
   error,
 }: {
   row: MeshComputerRow;
   nowSeconds: number;
-  /** SSH machines that are this computer (R14): each can still be removed or trusted here. */
-  merged: readonly MachineState[];
-  onRemove: (machine: MachineState) => void;
+  /** The app's connection to it, once the machines list has it. */
+  machine: MachineState | undefined;
+  onShowLog: (machine: MachineState) => void;
   app: AppState;
   /** The admin actions, on an admin computer. */
   admin: ReactNode;
@@ -731,28 +663,8 @@ function MeshComputerRowView({
         {row.memberId !== null && (
           <HomeButton app={app} machineId={row.memberId.toLowerCase()} name={row.name} />
         )}
-        {merged.map((machine) => (
-          <button
-            key={machine.machine.id}
-            type="button"
-            className="settings-button settings-button-destructive"
-            title={`Remove the SSH entry ${machine.machine.name} (${machine.machine.sshHost})`}
-            onClick={() => {
-              onRemove(machine);
-            }}
-          >
-            Remove SSH entry…
-          </button>
-        ))}
       </div>
-      {merged.map((machine) => (
-        <TrustedSshToggle
-          key={machine.machine.id}
-          app={app}
-          machine={machine}
-          label={`Trusted SSH (${machine.machine.name})`}
-        />
-      ))}
+      {machine !== undefined && <MachineControls machine={machine} onShowLog={onShowLog} />}
       {error}
       {admin}
     </div>
@@ -788,11 +700,10 @@ function HomeButton({ app, machineId, name }: { app: AppState; machineId: string
 }
 
 /**
- * An SSH computer's connection controls, moved here from the sidebar's computer row (MESH-ONE):
- * Connect or Disconnect, Start Daemon while its daemon is stopped, Show Hidden Projects and
+ * A machine's connection controls: Connect or Disconnect, Show Hidden Projects and
  * Connection Log….
  */
-function SshMachineControls({
+function MachineControls({
   machine,
   onShowLog,
 }: {
@@ -801,7 +712,6 @@ function SshMachineControls({
 }) {
   const snapshot = machine.snapshot();
   const connected = snapshot.state.kind !== 'disconnected';
-  const stopped = snapshot.state.kind === 'connected' && snapshot.state.daemon.kind === 'stopped';
   const id = machine.machine.id;
   return (
     <div className="settings-row" data-testid={`devices-machine-actions-${id}`}>
@@ -817,18 +727,6 @@ function SshMachineControls({
       >
         {connected ? 'Disconnect' : 'Connect'}
       </button>
-      {stopped && (
-        <button
-          type="button"
-          className="settings-button"
-          disabled={snapshot.isStartingDaemon}
-          onClick={() => {
-            machine.startDaemon();
-          }}
-        >
-          {snapshot.isStartingDaemon ? 'Starting Daemon…' : 'Start Daemon'}
-        </button>
-      )}
       {snapshot.hiddenProjectCount > 0 && (
         <button
           type="button"
@@ -854,7 +752,7 @@ function SshMachineControls({
 }
 
 /**
- * A computer's failed action (start daemon, project discovery, a refusal): Devices had no place
+ * A computer's failed action (project discovery, a refusal): Devices had no place
  * for it, so it shows on the row with Dismiss Error and, when an admin can grant past the
  * refusal, Grant… (ruling 17).
  */
@@ -936,133 +834,6 @@ function MeshDeviceRowView({
         </div>
       </div>
       {admin}
-    </div>
-  );
-}
-
-/** The caption under Trusted SSH: what turning it on gives the machine. */
-export const TRUSTED_SSH_CAPTION =
-  'Reach it by forwarding its daemon over SSH, with full authority (no mesh grants apply).';
-
-/** Enrol…'s progress and outcome, under an SSH machine's row. */
-type EnrolState =
-  | { kind: 'idle' }
-  | { kind: 'enrolling' }
-  | { kind: 'enrolled' }
-  | { kind: 'failed'; message: string };
-
-/** Trusted SSH (MESH-SSH, D-H5) for one SSH machine: the switch and what it means. */
-function TrustedSshToggle({
-  app,
-  machine,
-  label = 'Trusted SSH',
-}: {
-  app: AppState;
-  machine: MachineState;
-  label?: string;
-}) {
-  const [saving, setSaving] = useState(false);
-  return (
-    <div data-testid={`devices-trusted-${machine.machine.id}`}>
-      <SettingsToggle
-        label={label}
-        checked={machine.machine.trusted === true}
-        disabled={saving}
-        onChange={(trusted) => {
-          setSaving(true);
-          void app.setMachineTrusted(machine, trusted).finally(() => {
-            setSaving(false);
-          });
-        }}
-      />
-      <SettingsCaption>{TRUSTED_SSH_CAPTION}</SettingsCaption>
-    </div>
-  );
-}
-
-function SshComputerRow({
-  entry,
-  machine,
-  onRemove,
-  onShowLog,
-  app,
-  enrol,
-  error,
-}: {
-  entry: DeviceEntry;
-  machine: MachineState | undefined;
-  onRemove: (machine: MachineState) => void;
-  onShowLog: (machine: MachineState) => void;
-  app: AppState;
-  /** Its failed action, with Dismiss Error and Grant…, if any. */
-  error: ReactNode;
-  /** Enrol… into the mesh; null when this computer is not a mesh admin. Resolves to the error, or null. */
-  enrol: ((machine: MachineState) => Promise<string | null>) | null;
-}) {
-  const [enrolState, setEnrolState] = useState<EnrolState>({ kind: 'idle' });
-  if (machine === undefined) return null;
-  const name = machine.machine.name;
-  return (
-    <div className="devices-row" data-testid={`devices-computer-${entry.id}`}>
-      <div className="settings-row devices-row-top">
-        <DeviceRowLabel entry={entry} caption={machineDeviceStatus(machine.snapshot().state)} />
-        <span className="settings-spacer" />
-        <HomeButton app={app} machineId={machine.machine.id} name={name} />
-        {enrol !== null && (
-          <button
-            type="button"
-            className="settings-button"
-            data-testid={`devices-enrol-${entry.id}`}
-            disabled={enrolState.kind === 'enrolling'}
-            title={`Sign ${name} into the mesh over SSH`}
-            onClick={() => {
-              setEnrolState({ kind: 'enrolling' });
-              void enrol(machine).then(
-                (error) => {
-                  setEnrolState(
-                    error === null ? { kind: 'enrolled' } : { kind: 'failed', message: error },
-                  );
-                },
-                (error: unknown) => {
-                  setEnrolState({
-                    kind: 'failed',
-                    message: error instanceof Error ? error.message : String(error),
-                  });
-                },
-              );
-            }}
-          >
-            {enrolState.kind === 'enrolling' ? 'Enrolling…' : 'Enrol…'}
-          </button>
-        )}
-        <button
-          type="button"
-          className="settings-button settings-button-destructive"
-          onClick={() => {
-            onRemove(machine);
-          }}
-        >
-          Remove…
-        </button>
-      </div>
-      <SshMachineControls machine={machine} onShowLog={onShowLog} />
-      {error}
-      {enrolState.kind === 'enrolling' && (
-        <p className="settings-caption" data-testid={`devices-enrol-progress-${entry.id}`}>
-          Enrolling {name} into the mesh over SSH…
-        </p>
-      )}
-      {enrolState.kind === 'enrolled' && (
-        <p className="settings-caption" data-testid={`devices-enrol-done-${entry.id}`}>
-          {name} joined the mesh.
-        </p>
-      )}
-      {enrolState.kind === 'failed' && (
-        <p className="settings-error" role="alert" data-testid={`devices-enrol-error-${entry.id}`}>
-          {enrolState.message}
-        </p>
-      )}
-      <TrustedSshToggle app={app} machine={machine} />
     </div>
   );
 }

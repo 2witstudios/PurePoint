@@ -42,7 +42,7 @@ export interface MeshErrorRow {
   readonly messageUngrantable?: string;
   /** Logged as a security event. */
   readonly securityEvent?: boolean;
-  /** This computer left: every mesh row goes, SSH machines stay. */
+  /** This computer left: every mesh row goes. */
   readonly removesMeshRows?: boolean;
   /** `CERT_EXPIRED`: the message by detail.whose; any other or none keeps `message`. */
   readonly messageWhose?: { readonly self: string; readonly peer: string };

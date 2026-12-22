@@ -6,8 +6,8 @@
 //! `machine_set_reachable` (open while the machine is connected with its daemon running). While a
 //! machine's gate is closed:
 //!
-//! - [`super::relay::SshRelayConnector::open`] refuses at once with
-//!   [`DaemonError::NotRunning`], starting no `ssh.exe`, so one-shot requests (`machine_request`,
+//! - [`super::mesh::MeshConnector`] refuses at once with
+//!   [`DaemonError::NotRunning`], so one-shot requests (`machine_request`,
 //!   file and git host calls) fail fast instead of logging in;
 //! - the remote retry loops (status and grid subscriptions, attach sessions) wait in
 //!   [`MachineGate::resume`] and start again a uniformly random 0–1 s after it opens, so a

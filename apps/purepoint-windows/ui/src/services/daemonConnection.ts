@@ -45,8 +45,8 @@ export interface DaemonRequester {
 /** The local daemon, through the backend (`daemon_request`), which starts it if needed. */
 export const localDaemonClient: DaemonRequester = { send: daemonRequest };
 
-// A machine's daemon is `machineDaemonClient` (services/machines.ts, WIN-8.14): the backend's
-// ssh relay carries every request to it.
+// A machine's daemon is `machineDaemonClient` (services/machines.ts, WIN-8.14): this
+// machine's daemon carries every request to it.
 
 /**
  * A request whose reply is a stream of frames (a C5 `clone_project`): `onFrame` gets each reply,
@@ -756,8 +756,6 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   mesh_result: passthrough(),
   mesh_join_request_result: passthrough(),
   mesh_signed: passthrough(),
-  // MESH-SSH: Enrol… in Devices.
-  mesh_enrolled: passthrough(),
   mesh_policy_result: passthrough(),
   mesh_peers_result: passthrough(),
   mesh_presence_result: passthrough(),

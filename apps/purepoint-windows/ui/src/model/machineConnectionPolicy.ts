@@ -5,30 +5,6 @@
 
 import type { MachineConnectionState } from './sidebarItem.ts';
 
-/** Why a connection attempt failed: `pu_core::ssh_failure::SshFailureCause`, snake_case. */
-export type SshFailureCause =
-  'server_refused' | 'network' | 'auth' | 'host_key' | 'pu_missing' | 'daemon_stopped' | 'other';
-
-/** A short name for the cause, for the machine row and the connection log. */
-export function causeLabel(cause: SshFailureCause): string {
-  switch (cause) {
-    case 'server_refused':
-      return 'Login refused';
-    case 'network':
-      return 'Network';
-    case 'auth':
-      return 'SSH key rejected';
-    case 'host_key':
-      return 'Host key changed';
-    case 'pu_missing':
-      return 'PurePoint not installed';
-    case 'daemon_stopped':
-      return 'Daemon stopped';
-    case 'other':
-      return 'Connection failed';
-  }
-}
-
 // MARK: - Reconnect backoff (MACH-016)
 
 /** The reconnect steps: 1, 2, 4, 8, then every 15 s. */
@@ -124,7 +100,7 @@ export function triggerProbesNow(
 
 /**
  * Whether the backend may open connections to the machine (`machine_set_reachable`): while it is
- * connected and its daemon runs. A stopped or incompatible daemon gets no requests, and an
+ * connected and its daemon runs. An incompatible daemon gets no requests, and an
  * offline machine only the supervisor's probe may try.
  */
 export function isReachable(state: MachineConnectionState): boolean {
@@ -137,8 +113,9 @@ export function isReachable(state: MachineConnectionState): boolean {
 export interface ConnectionLogEntry {
   /** When the drop was seen (ms since the epoch). */
   readonly at: number;
-  readonly cause: SshFailureCause;
-  /** ssh's own message, or what the app saw. */
+  /** Its short name: the mesh table's title (C43), "Offline" or "Network". */
+  readonly cause: string;
+  /** What the app saw. */
   readonly message: string;
   /** Set once the machine is back. */
   readonly recoveredAfterMs?: number;
@@ -149,15 +126,12 @@ export const CONNECTION_LOG_LIMIT = 50;
 /** The cause and message of a state that counts as a drop, or null for a healthy one. */
 export function dropOf(
   state: MachineConnectionState,
-): { readonly cause: SshFailureCause; readonly message: string } | null {
+): { readonly cause: string; readonly message: string } | null {
   if (state.kind === 'offline') {
     if (state.waitingForNetwork === true) {
-      return { cause: 'network', message: 'This PC has no network connection.' };
+      return { cause: 'Network', message: 'This PC has no network connection.' };
     }
-    return { cause: state.cause ?? 'other', message: state.reason };
-  }
-  if (state.kind === 'connected' && state.daemon.kind === 'stopped') {
-    return { cause: 'daemon_stopped', message: 'The daemon on the machine is not running.' };
+    return { cause: state.label ?? 'Offline', message: state.reason };
   }
   return null;
 }

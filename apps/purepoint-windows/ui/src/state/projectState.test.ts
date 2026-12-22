@@ -733,7 +733,7 @@ describe('ProjectState', () => {
 });
 
 describe('ProjectState remote projects', () => {
-  const machineId = '6f1c2b3a-1111-4222-8333-944455556666';
+  const machineId = 'm-studio';
 
   it.each(['timed out', 'failed', 'saved'])(
     'only spawns into a remote tab after its layout write is confirmed (%s)',
@@ -817,7 +817,7 @@ describe('ProjectState remote projects', () => {
       stat: () => Promise.resolve(null),
       read: () => {
         reads += 1;
-        return reads === 1 ? Promise.reject(new Error('ssh dropped')) : Promise.resolve(null);
+        return reads === 1 ? Promise.reject(new Error('link dropped')) : Promise.resolve(null);
       },
       write: () => Promise.resolve(5),
     };
@@ -838,7 +838,7 @@ describe('ProjectState remote projects', () => {
       },
     });
     expect(delays).toEqual([2000]);
-    expect(errorSeen).toBe("Could not restore this project's layout: ssh dropped");
+    expect(errorSeen).toBe("Could not restore this project's layout: link dropped");
     expect(registry.layoutErrorsByProject[projectId]).toBeUndefined();
     expect(registry.workspaces(projectId)).toEqual([]);
   });

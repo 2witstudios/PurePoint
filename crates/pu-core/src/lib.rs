@@ -21,7 +21,6 @@ pub mod guidance;
 pub mod id;
 pub mod identity;
 pub mod install_id;
-pub mod machines;
 pub mod manifest;
 pub mod mesh;
 pub mod opencode_server;
@@ -42,8 +41,6 @@ pub mod conversation;
 pub mod read;
 
 pub mod signals;
-pub mod ssh;
-pub mod ssh_failure;
 
 #[cfg(all(test, feature = "ts"))]
 mod ts_export;

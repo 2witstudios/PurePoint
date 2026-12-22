@@ -25,7 +25,7 @@ tauri = { version = "~2.11", features = [] }
 pu-core = { path = "../../../crates/pu-core" }
 # Daemon endpoints: the private named pipe and its server check (WIN-5.3).
 pu-transport = { path = "../../../crates/pu-transport" }
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `git_exec` and `fs_read` replies carry bytes as base64 (WIN-8.1).

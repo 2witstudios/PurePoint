@@ -450,7 +450,6 @@ export type Response =
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
   | { type: 'mesh_join_request_result'; request: SignedJoinRequest }
-  | { type: 'mesh_enrolled'; machine: string; member_id: string; name: string }
   | { type: 'mesh_signed'; bundle: JoinBundle; member_id: string; name: string }
   | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }

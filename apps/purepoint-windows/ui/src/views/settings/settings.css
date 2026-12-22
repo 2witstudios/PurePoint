@@ -673,23 +673,6 @@
   user-select: text;
 }
 
-.devices-badges {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.devices-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--settings-fill-strong);
-  color: var(--secondary-text);
-  font-size: 10px;
-  font-weight: 500;
-}
-
 .devices-add {
   display: flex;
   flex-direction: column;

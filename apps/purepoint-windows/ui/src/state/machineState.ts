@@ -1,9 +1,9 @@
 // Port of apps/purepoint-macos/purepoint-macos/State/MachineState.swift (WIN-8.14).
 //
 // One machine in the sidebar: its connection state and the projects its daemon has registered,
-// each a full `ProjectState` whose daemon, files and git are on that machine (reached through the
-// backend's ssh relay). `TauriMachineDirectory` is AppState's `MachineDirectory`: the registry in
-// `%USERPROFILE%\.pu\machines.json` and how a machine's state is made.
+// each a full `ProjectState` whose daemon, files and git are on that machine (reached through
+// this machine's daemon). `TauriMachineDirectory` is AppState's `MachineDirectory`: the mesh roster's
+// machines and how a machine's state is made.
 //
 // Shape (DEC-14): what Swift's `@Observable` publishes lives in `machine.store`; every change also
 // tells the owner (`machineChanged`), whose `projectRevision` re-renders the sidebar. Remote
@@ -28,24 +28,13 @@
 //   which the sidebar's Connection Log dialog lists.
 
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import {
-  MACHINE_REGISTRY_DISPLAY_PATH,
-  type Machine,
-  connectionStatesEqual,
-  machineStatusText,
-  relaysOverSsh,
-} from '../model/machine';
+import { type Machine, connectionStatesEqual, machineStatusText } from '../model/machine';
 import {
   type ConnectionLogEntry,
   nextConnectionLog,
   resumeDelayMs,
 } from '../model/machineConnectionPolicy';
-import {
-  type DaemonRefusal,
-  actionErrorMessage,
-  isMemberId,
-  mergeMachineLists,
-} from '../model/meshMachines';
+import { type DaemonRefusal, actionErrorMessage } from '../model/meshMachines';
 import type { MeshMemberEntry } from '../model/meshDeviceCatalog';
 import { type MeshFollower, sharedMeshFollower } from '../services/meshStream';
 import { type ProjectIdentity, identitiesByRoot } from '../model/projectGroup';
@@ -55,16 +44,7 @@ import {
   isDaemonRunning,
 } from '../model/sidebarItem';
 import type { DaemonRequester } from '../services/daemonConnection';
-import {
-  MachineConnection,
-  addMachineToRegistry,
-  loadMachineRegistry,
-  machineDaemonClient,
-  removeMachineFromRegistry,
-  setMachineMember,
-  setMachineTrusted,
-  watchMachineRegistry,
-} from '../services/machines';
+import { MachineConnection, machineDaemonClient } from '../services/machines';
 import {
   type ProjectsChanged,
   startMachineProjectsSubscription,
@@ -106,17 +86,14 @@ export interface MachineConnectionLike {
   connect(): void;
   /** Stop supervising; the backend gate closes once `closeGateAfter` settles. */
   disconnect(options?: { readonly closeGateAfter?: Promise<unknown> }): void;
-  refreshNow(): void;
-  startDaemon(): Promise<string | null>;
 }
 
 export interface MachineStateFields {
   readonly machine: Machine;
   readonly state: MachineConnectionState;
   readonly projects: readonly ProjectState[];
-  /** The latest failure of an explicit action (start daemon, project discovery). */
+  /** The latest failure of an explicit action (project discovery, say). */
   readonly actionError: string | null;
-  readonly isStartingDaemon: boolean;
   /** Bumped when the hidden set changes so the sidebar menu re-reads the count. */
   readonly hiddenCountRevision: number;
   /**
@@ -164,11 +141,6 @@ export interface LiveMachineStateOptions {
   readonly meshGrants?: Pick<MeshFollower, 'refreshGrants'>;
   /** A mesh computer's last `SubscribeMesh` entry (default: the follower's). */
   readonly meshEntry?: (member: string) => MeshMemberEntry | undefined;
-  /**
-   * Records in the registry the mesh member a trusted machine's daemon reports it is (R14;
-   * default: `machines_set_member`).
-   */
-  readonly recordMember?: (machineId: string, memberId: string) => Promise<unknown>;
 }
 
 /** Starts and stops a machine's `subscribe_projects` stream; its pushes reach `handleProjectsChanged`. */
@@ -273,7 +245,6 @@ export class LiveMachineState implements MachineState {
   private pendingDisconnect: Promise<void> = Promise.resolve();
   private readonly meshGrants: Pick<MeshFollower, 'refreshGrants'> | null;
   private readonly meshEntry: (member: string) => MeshMemberEntry | undefined;
-  private readonly recordMember: (machineId: string, memberId: string) => Promise<unknown>;
 
   constructor(options: LiveMachineStateOptions) {
     this.owner = options.owner;
@@ -291,7 +262,6 @@ export class LiveMachineState implements MachineState {
     this.meshGrants = options.meshGrants ?? null;
     this.meshEntry =
       options.meshEntry ?? ((member) => sharedMeshFollower().store.getState().entries.get(member));
-    this.recordMember = options.recordMember ?? setMachineMember;
     this.client = this.makeClient(options.machine.id);
     this.hiddenRoots = new Set(readList(this.storage, hiddenKey(options.machine.id)));
     this.store = createStore<MachineStateFields>()(() => ({
@@ -299,7 +269,6 @@ export class LiveMachineState implements MachineState {
       state: { kind: 'disconnected' },
       projects: [],
       actionError: null,
-      isStartingDaemon: false,
       hiddenCountRevision: 0,
       hasLoadedProjects: false,
       showsSnapshot: false,
@@ -400,10 +369,6 @@ export class LiveMachineState implements MachineState {
     this.refusal = refusal;
   }
 
-  get isStartingDaemon(): boolean {
-    return this.s.isStartingDaemon;
-  }
-
   get daemonProtocol(): number | null {
     return this.s.daemonProtocol;
   }
@@ -440,12 +405,9 @@ export class LiveMachineState implements MachineState {
     return {
       id: s.machine.id,
       name: s.machine.name,
-      sshHost: s.machine.sshHost,
-      ...(s.machine.kind === 'mesh' ? { isMesh: true } : {}),
       state: s.state,
       statusText: this.statusText,
       actionError: s.actionError,
-      isStartingDaemon: s.isStartingDaemon,
       hiddenProjectCount: this.hiddenProjectCount,
       hiddenCountRevision: s.hiddenCountRevision,
       hasLoadedProjects: s.hasLoadedProjects,
@@ -464,24 +426,10 @@ export class LiveMachineState implements MachineState {
     });
   }
 
-  /**
-   * Update from a fresh registry read: refresh the name, and when the SSH host changed,
-   * reconnect on the new host. Called by `AppState.reloadMachines()`.
-   */
+  /** Update from a fresh roster read: the name. Called by `AppState.reloadMachines()`. */
   update(from: Machine): void {
     if (from.id !== this.machine.id) return;
-    // Trusted SSH turned on or off changes whether the machine is relayed at all (D-H5).
-    const hostChanged =
-      from.sshHost !== this.machine.sshHost ||
-      (from.kind ?? 'ssh') !== (this.machine.kind ?? 'ssh') ||
-      (from.trusted === true) !== (this.machine.trusted === true);
     this.set({ machine: from });
-    if (!hostChanged) return;
-    const wasActive = this.state.kind !== 'disconnected';
-    // Preserve unsaved projects across the host change — the user didn't initiate this.
-    this.disconnect({ keepUnsaved: true });
-    this.connection = this.newConnection();
-    if (wasActive && !isUserDisconnected(this.id, this.storage)) this.connect();
   }
 
   // MARK: Connection
@@ -544,21 +492,6 @@ export class LiveMachineState implements MachineState {
     if (isDaemonRunning(this.state)) void this.refreshProjects();
   }
 
-  /** Explicit user action: start the daemon on the machine over ssh (MACH-003). */
-  startDaemon(): void {
-    // A mesh computer's daemon is started on that computer, never from here (C41).
-    if (this.isStartingDaemon || this.machine.kind === 'mesh') return;
-    this.set({ isStartingDaemon: true, actionError: null });
-    void this.connection.startDaemon().then((error) => {
-      this.set({
-        isStartingDaemon: false,
-        ...(error === null
-          ? {}
-          : { actionError: `Could not start the daemon on ${this.machine.name}: ${error}` }),
-      });
-    });
-  }
-
   /** Clear the action error (the sidebar's Dismiss Error). */
   dismissError(): void {
     this.actionError = null;
@@ -575,16 +508,13 @@ export class LiveMachineState implements MachineState {
       if (!wasRunning) {
         this.startRefreshing();
         // What this computer may do there (C43 greying): read again whenever it comes up.
-        if (this.machine.kind === 'mesh') {
-          void (this.meshGrants ?? sharedMeshFollower()).refreshGrants([this.id]).catch(() => {});
-        }
+        void (this.meshGrants ?? sharedMeshFollower()).refreshGrants([this.id]).catch(() => {});
       }
       return;
     }
     this.stopRefreshing();
-    // An incompatible daemon gets no further requests; a stopped one has nothing to stream; a
-    // disconnected computer is not asked. Its checkouts stay, greyed with the reason, until it
-    // answers again (MESH-TREE.1: never hidden). While only the SSH link is down
+    // An incompatible daemon gets no further requests; a disconnected computer is not asked. Its checkouts stay, greyed with the reason, until it
+    // answers again (MESH-TREE.1: never hidden). While only the link is down
     // (connecting/offline) they stay as they are.
     if (next.kind === 'connected' || next.kind === 'disconnected') this.retainAllProjects();
   }
@@ -612,7 +542,6 @@ export class LiveMachineState implements MachineState {
     this.daemonRunRevision += 1;
     // A daemon that comes back may be another version: ask it again then.
     if (this.s.daemonProtocol !== null) this.set({ daemonProtocol: null });
-    // The daemon's identity is kept: the merge rule (R14) must not flap while a link drops.
     if (this.refreshStart !== null) clearTimeout(this.refreshStart);
     this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
@@ -669,19 +598,7 @@ export class LiveMachineState implements MachineState {
     const health = await this.client.send({ type: 'health' }).catch(() => null);
     if (!isDaemonRunning(this.state) || revision !== this.daemonRunRevision) return;
     const protocol = health?.type === 'health_report' ? health.protocol_version : null;
-    const machineId = health?.type === 'health_report' ? (health.machine_id ?? null) : null;
     this.set({ daemonProtocol: protocol });
-    // R14: the registry, shared with the CLI, keeps which mesh member this machine is.
-    const memberId = machineId?.toLowerCase() ?? null;
-    if (
-      memberId !== null &&
-      this.machine.kind !== 'mesh' &&
-      memberId !== (this.machine.memberId ?? null)
-    ) {
-      void this.recordMember(this.id, memberId).catch((error: unknown) => {
-        console.warn("PurePoint: could not record the machine's mesh member", error);
-      });
-    }
     this.followProjectsStream(protocol);
   }
 
@@ -867,13 +784,12 @@ export class LiveMachineState implements MachineState {
 
   /**
    * Whether a worktree missing from this machine's status is known to be gone: it is online, its
-   * projects are loaded, and it is reached directly (trusted SSH, or the mesh's direct route).
+   * projects are loaded, and it is reached directly (the mesh's direct route).
    * Through the hub, or by a route not known yet, nothing is.
    */
   private reportsLiveInventory(): boolean {
     const s = this.store.getState();
     if (!isDaemonRunning(s.state) || !s.hasLoadedProjects || s.showsSnapshot) return false;
-    if (relaysOverSsh(s.machine)) return true;
     const entry = this.meshEntry(this.id);
     return entry?.state === 'ok' && entry.route === 'direct';
   }
@@ -998,8 +914,6 @@ export interface TauriMachineDirectoryOptions {
   readonly projectEnvironment?: Partial<ProjectEnvironment>;
   /** Where the mesh computers come from (default: the app's follower). */
   readonly mesh?: DirectoryMesh;
-  /** machines.json (default: through the backend). */
-  readonly loadRegistry?: () => Promise<Machine[]>;
   /** The checkout snapshots (default: the app's store). */
   readonly snapshots?: MachineCheckoutSnapshotStore;
 }
@@ -1007,43 +921,22 @@ export interface TauriMachineDirectoryOptions {
 /** What the machine directory reads of the mesh follower. */
 export type DirectoryMesh = Pick<MeshFollower, 'machines' | 'onRosterChange' | 'start' | 'loaded'>;
 
-/**
- * AppState's machines: `machines.json` through the backend, then the mesh computers from the
- * roster (C41), and live machine states. A mesh computer is never written to machines.json.
- */
+/** AppState's machines: the other machines in the mesh roster (C41), and live machine states. */
 export class TauriMachineDirectory implements MachineDirectory {
-  readonly displayPath = MACHINE_REGISTRY_DISPLAY_PATH;
   private readonly storage: AppStorage | null;
   private readonly projectEnvironment: Partial<ProjectEnvironment> | undefined;
   private readonly mesh: DirectoryMesh;
-  private readonly loadRegistry: () => Promise<Machine[]>;
   private readonly snapshots: MachineCheckoutSnapshotStore | undefined;
 
   constructor(options: TauriMachineDirectoryOptions = {}) {
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.projectEnvironment = options.projectEnvironment;
     this.mesh = options.mesh ?? sharedMeshFollower();
-    this.loadRegistry = options.loadRegistry ?? loadMachineRegistry;
     this.snapshots = options.snapshots;
   }
 
-  async load(): Promise<Machine[]> {
-    const [registered, mesh] = await Promise.all([this.loadRegistry(), this.mesh.machines()]);
-    return mergeMachineLists(registered, mesh);
-  }
-
-  add(name: string, sshHost: string, id?: string): Promise<Machine> {
-    return addMachineToRegistry(name, sshHost, id);
-  }
-
-  async remove(id: string): Promise<void> {
-    // A mesh computer leaves with the roster (C41 ruling 6: never in machines.json).
-    if (isMemberId(id)) return;
-    await removeMachineFromRegistry(id);
-  }
-
-  setTrusted(id: string, trusted: boolean): Promise<Machine> {
-    return setMachineTrusted(id, trusted);
+  load(): Promise<Machine[]> {
+    return this.mesh.machines();
   }
 
   isUserDisconnected(id: string): boolean {
@@ -1062,32 +955,15 @@ export class TauriMachineDirectory implements MachineDirectory {
   }
 
   retainSnapshots(ids: ReadonlySet<string>): void {
-    // Before the roster is read (a launch, a daemon that doesn't answer yet) the mesh computers are
-    // unknown, not gone: their snapshots stay.
-    (this.snapshots ?? sharedMachineCheckoutSnapshots()).retain(ids, {
-      keepMeshComputers: !this.mesh.loaded,
-    });
+    // Before the roster is read (a launch, a daemon that doesn't answer yet) no machine is known
+    // gone: every snapshot stays.
+    if (!this.mesh.loaded) return;
+    (this.snapshots ?? sharedMachineCheckoutSnapshots()).retain(ids);
   }
 
   watch(onChange: () => void): () => void {
-    // The roster changing (a policy apply, leaving the mesh) reloads the machines too.
+    // The roster changing (a policy apply, leaving the mesh) reloads the machines.
     this.mesh.start();
-    const stopMesh = this.mesh.onRosterChange(onChange);
-    let stopped = false;
-    let stop: (() => void) | null = null;
-    void watchMachineRegistry(onChange).then(
-      (unwatch) => {
-        if (stopped) unwatch();
-        else stop = unwatch;
-      },
-      (error: unknown) => {
-        console.warn('PurePoint: could not watch the machine registry', error);
-      },
-    );
-    return () => {
-      stopped = true;
-      stop?.();
-      stopMesh();
-    };
+    return this.mesh.onRosterChange(onChange);
   }
 }

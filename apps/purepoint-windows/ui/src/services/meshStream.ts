@@ -71,12 +71,6 @@ import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscription
 /** What Devices' admin actions send. */
 export type MeshAdminRequest = Request;
 
-/** An SSH machine enrolled into the mesh: the member it joined as, and that member's name. */
-export interface MeshSshEnrolment {
-  readonly memberId: string;
-  readonly name: string;
-}
-
 /** Raised by the backend with each `SubscribeMesh` frame. */
 export const MESH_EVENT = 'mesh-changed';
 
@@ -227,22 +221,6 @@ export class MeshFollower {
   /** Refuse… : the phone is told; the stream then drops it from the list. */
   async refuseDevice(member: string): Promise<DaemonRefusal | null> {
     return (await this.send(refuseRequest(member))).refusal;
-  }
-
-  /**
-   * Enrol… (MESH-SSH): this admin computer signs SSH machine `machine` (its registry name) into
-   * the mesh over SSH, and the daemon records the member in machines.json. The member it joined
-   * as, or why not; the roster is read again either way.
-   */
-  async enrolSsh(machine: string): Promise<MeshSshEnrolment | DaemonRefusal> {
-    const reply = await this.send({ type: 'mesh_join_ssh', machine });
-    await this.reading;
-    await this.refreshRoster();
-    if (reply.refusal !== null) return reply.refusal;
-    if (reply.response.type !== 'mesh_enrolled') {
-      return { code: '', message: 'The daemon did not enrol it.' };
-    }
-    return { memberId: reply.response.member_id, name: reply.response.name };
   }
 
   /** One request to the local daemon: its reply, or a refusal (a failed send has no code). */

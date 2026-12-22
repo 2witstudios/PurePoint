@@ -98,7 +98,7 @@ PurePoint uses PTY-based terminal emulation. If output looks wrong:
 
 ## Remote machine keeps disconnecting
 
-Run `pu doctor --machine <name>`. It checks the machine's SSH server, firewall and sleep settings and names the fix for each, without changing anything. An error such as "The server refused the login (rate limit or MaxStartups)" names the cause; [Reliable machine connections](reliable-machine-connections.md#what-the-connection-errors-mean) explains each one.
+Run `pu status --mesh`. It shows each machine, whether it answers, and whether the session is direct or through the hub. The usual causes are sleep, a changed address and a firewall; [Reliable machine connections](reliable-machine-connections.md) covers each one.
 
 ## Getting help
 

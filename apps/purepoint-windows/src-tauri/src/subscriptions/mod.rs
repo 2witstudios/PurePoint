@@ -17,7 +17,7 @@
 //! `failed`). Stopping a stream aborts its task, which closes its connection.
 //!
 //! A remote project's status and workspace streams (WIN-8.14) run on its machine's daemon, through
-//! the ssh relay; their events carry the machine's id (`machineId`) beside the project root,
+//! its virtual machine socket; their events carry the machine's id (`machineId`) beside the project root,
 //! and the running streams are keyed by both. They follow the machine's connection gate
 //! (MACH-014, `crate::daemon::gate`): no attempt while the machine is down, a uniformly random
 //! 0–1 s after it is back, and a failure while it is down does not count against the stream's

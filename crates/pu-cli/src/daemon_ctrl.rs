@@ -235,16 +235,7 @@ pub async fn probe_daemon_health(socket: &Path) -> HealthProbe {
 async fn probe_daemon_health_classified(socket: &Path) -> (HealthProbe, bool) {
     // The local daemon itself, even when the command addresses a mesh member.
     let probe = crate::client::send_local_request(socket, &Request::Health);
-    // A relayed probe pays for an ssh handshake first.
-    #[cfg(windows)]
-    let limit = if crate::machine_target::relay_for(socket).is_some() {
-        crate::machine_target::RELAY_HEALTH_TIMEOUT
-    } else {
-        HEALTH_PROBE_TIMEOUT
-    };
-    #[cfg(unix)]
-    let limit = HEALTH_PROBE_TIMEOUT;
-    let probe = match tokio::time::timeout(limit, probe).await {
+    let probe = match tokio::time::timeout(HEALTH_PROBE_TIMEOUT, probe).await {
         Ok(Ok(Response::HealthReport {
             protocol_version, ..
         })) if protocol_version == PROTOCOL_VERSION => HealthProbe::Healthy,
@@ -356,39 +347,6 @@ pub async fn probe_daemon_health_with_retries(socket: &Path) -> HealthProbe {
     probe
 }
 
-/// A machine's daemon is never auto-started (MACH-003): only check it.
-pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), CliError> {
-    match probe_daemon_health_with_retries(socket).await {
-        // A v19 to v23 daemon serves all but the requests added since, which
-        // `ensure_protocol` checks for (v23 only adds git identity fields,
-        // which an older daemon leaves out).
-        HealthProbe::Healthy
-        | HealthProbe::Incompatible {
-            protocol_version: 19..PROJECT_PLACEMENT_PROTOCOL,
-        } => Ok(()),
-        HealthProbe::NotAnswering => Err(CliError::Other(format!(
-            "daemon not running on {machine}; start it with `pu machine start {machine}`"
-        ))),
-        HealthProbe::Incompatible { protocol_version } => Err(CliError::Other(format!(
-            "daemon on {machine} speaks protocol v{protocol_version}, but this CLI speaks v{PROTOCOL_VERSION} — update PurePoint on both machines"
-        ))),
-        HealthProbe::Busy { message } => Err(CliError::DaemonError {
-            code: "BUSY".into(),
-            message: format!("daemon on {machine}: {message}"),
-            detail: None,
-        }),
-        HealthProbe::Refused {
-            code,
-            message,
-            detail,
-        } => Err(CliError::DaemonError {
-            code,
-            message: format!("daemon on {machine}: {message}"),
-            detail,
-        }),
-    }
-}
-
 /// Whether `socket` is one of this machine's virtual machine sockets
 /// (C41): `~/.pu/mesh/machines/<member-id>/daemon.sock`.
 pub fn is_virtual_machine_socket(socket: &Path) -> bool {
@@ -398,9 +356,6 @@ pub fn is_virtual_machine_socket(socket: &Path) -> bool {
 }
 
 pub async fn ensure_daemon(socket: &Path) -> Result<(), CliError> {
-    if let Some(machine) = crate::machine_target::remote_machine() {
-        return ensure_remote_daemon(socket, machine).await;
-    }
     // A virtual machine socket never starts a daemon (C41 ruling 6): this
     // machine's daemon serves it, and its member answers through it.
     if is_virtual_machine_socket(socket) {
@@ -1188,54 +1143,6 @@ mod tests {
         server.abort();
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn given_remote_endpoint_without_daemon_should_fail_without_starting_one() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let sock = tmp.path().join("forward.sock");
-        let error = ensure_remote_daemon(&sock, "studio")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("daemon not running on studio"), "{error}");
-        assert!(error.contains("pu machine start studio"), "{error}");
-        assert!(!sock.exists(), "nothing may bind the forwarded socket path");
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn given_remote_daemon_with_other_protocol_should_report_incompatible() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let sock = tmp.path().join("old.sock");
-        let reply = serde_json::to_string(&Response::HealthReport {
-            daemon_version: None,
-            home_scope: None,
-            pid: 1,
-            uptime_seconds: 0,
-            protocol_version: PROTOCOL_VERSION + 1,
-            projects: vec![],
-            agent_count: 0,
-            machine_id: None,
-            machine_identity_error: None,
-        })
-        .unwrap()
-            + "\n";
-        let server = fake_daemon(&sock, Some(reply));
-        let error = ensure_remote_daemon(&sock, "studio")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("studio") && error.contains("protocol"),
-            "{error}"
-        );
-        assert_eq!(
-            probe_daemon_health(&sock).await,
-            HealthProbe::Incompatible {
-                protocol_version: PROTOCOL_VERSION + 1
-            }
-        );
-        server.abort();
-    }
-
     fn health_reply(protocol_version: u32) -> String {
         serde_json::to_string(&Response::HealthReport {
             daemon_version: None,
@@ -1255,8 +1162,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn given_a_daemon_from_before_chat_controls_should_report_it_incompatible() {
         // given: a v19 daemon, which cannot parse effort, setting or action
-        // requests. Locally it is refused outright; a remote one still
-        // serves everything else.
+        // requests, and is refused outright.
         let old = CHAT_CONTROLS_PROTOCOL - 1;
         assert_eq!(old, 19);
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1265,7 +1171,6 @@ mod tests {
 
         // when
         let local = ensure_daemon(&sock).await.unwrap_err().to_string();
-        let remote = ensure_remote_daemon(&sock, "studio").await;
         let action = crate::commands::chat_controls::action(
             &sock,
             "ag-1",
@@ -1295,7 +1200,6 @@ mod tests {
             local.contains("v19") && local.contains("incompatible"),
             "{local}"
         );
-        assert!(remote.is_ok(), "{remote:?}");
         for error in [action, effort, setting] {
             assert!(
                 error.contains("v19") && error.contains("v20") && error.contains("incompatible"),
@@ -1308,7 +1212,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn given_a_daemon_from_before_workspace_commands_should_report_it_incompatible() {
         // given: a v20 daemon, which serves the chat controls but cannot
-        // parse workspace requests. A remote one is still accepted.
+        // parse workspace requests.
         let old = WORKSPACE_PROTOCOL - 1;
         assert_eq!(old, 20);
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1316,7 +1220,6 @@ mod tests {
         let server = fake_daemon(&sock, Some(health_reply(old)));
 
         // when
-        let remote = ensure_remote_daemon(&sock, "studio").await;
         let chat = ensure_protocol(&sock, CHAT_CONTROLS_PROTOCOL, "chat controls").await;
         let workspace = ensure_protocol(&sock, WORKSPACE_PROTOCOL, "workspace commands")
             .await
@@ -1324,7 +1227,6 @@ mod tests {
             .to_string();
 
         // then
-        assert!(remote.is_ok(), "{remote:?}");
         assert!(chat.is_ok(), "{chat:?}");
         assert!(
             workspace.contains("v20")
@@ -1338,8 +1240,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn given_a_daemon_from_before_push_devices_should_report_it_incompatible() {
         // given: a v21 daemon (the release before push), which serves the
-        // workspace commands but cannot parse push requests. A remote one is
-        // still accepted.
+        // workspace commands but cannot parse push requests.
         let old = PUSH_PROTOCOL - 1;
         assert_eq!(old, 21);
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1347,7 +1248,6 @@ mod tests {
         let server = fake_daemon(&sock, Some(health_reply(old)));
 
         // when
-        let remote = ensure_remote_daemon(&sock, "studio").await;
         let workspace = ensure_protocol(&sock, WORKSPACE_PROTOCOL, "workspace commands").await;
         let push = ensure_protocol(&sock, PUSH_PROTOCOL, "push notification devices")
             .await
@@ -1355,39 +1255,15 @@ mod tests {
             .to_string();
 
         // then
-        assert!(remote.is_ok(), "{remote:?}");
         assert!(workspace.is_ok(), "{workspace:?}");
         assert!(push.contains("v21") && push.contains("v22"), "{push}");
         server.abort();
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn given_a_daemon_from_before_project_identity_should_still_serve_a_remote_machine() {
-        // given: a v22 daemon, which serves everything, push included, but
-        // reports no git identity. `pu projects list` on that machine still
-        // works, without remote keys.
-        let old = PROJECT_IDENTITY_PROTOCOL - 1;
-        assert_eq!(old, PUSH_PROTOCOL);
-        let tmp = tempfile::TempDir::new().unwrap();
-        let sock = tmp.path().join("old.sock");
-        let server = fake_daemon(&sock, Some(health_reply(old)));
-
-        // when
-        let remote = ensure_remote_daemon(&sock, "studio").await;
-        let workspace = ensure_protocol(&sock, WORKSPACE_PROTOCOL, "workspace commands").await;
-        let push = ensure_protocol(&sock, PUSH_PROTOCOL, "push notification devices").await;
-
-        // then
-        assert!(remote.is_ok(), "{remote:?}");
-        assert!(workspace.is_ok(), "{workspace:?}");
-        assert!(push.is_ok(), "{push:?}");
-        server.abort();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn given_a_daemon_from_before_project_placement_should_refuse_only_placement() {
         // given: a v23 daemon, which reports git identity but cannot parse
-        // publish, clone or fetch-first requests. A remote one is accepted.
+        // publish, clone or fetch-first requests.
         let old = PROJECT_PLACEMENT_PROTOCOL - 1;
         assert_eq!(old, PROJECT_IDENTITY_PROTOCOL);
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1395,7 +1271,6 @@ mod tests {
         let server = fake_daemon(&sock, Some(health_reply(old)));
 
         // when
-        let remote = ensure_remote_daemon(&sock, "studio").await;
         let push = ensure_protocol(&sock, PUSH_PROTOCOL, "push notification devices").await;
         let placement = ensure_protocol(&sock, PROJECT_PLACEMENT_PROTOCOL, "project placement")
             .await
@@ -1403,7 +1278,6 @@ mod tests {
             .to_string();
 
         // then
-        assert!(remote.is_ok(), "{remote:?}");
         assert!(push.is_ok(), "{push:?}");
         assert!(
             placement.contains("v23") && placement.contains("v24"),

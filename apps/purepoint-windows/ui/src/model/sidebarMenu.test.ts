@@ -211,8 +211,8 @@ describe('mesh grant greying in the menus (C43 "Before acting")', () => {
     expect(asked.map(([, action]) => action)).not.toContain('hideProject');
   });
 
-  it('given no gate (an SSH machine, or grants not known), should leave every entry as it was', () => {
-    const project = makeProject('/tmp/menus-ssh', { worktreeCount: 1 });
+  it('given no gate (grants not known), should leave every entry as it was', () => {
+    const project = makeProject('/tmp/menus-no-gate', { worktreeCount: 1 });
     const single = adoptingWorkspace('agent-0', worktreeContainer('wt-0'));
     const nodes = buildSidebarTree([project], [makeMachine('m')], {
       [project.projectId]: [single],

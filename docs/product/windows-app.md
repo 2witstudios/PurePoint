@@ -10,7 +10,7 @@ The Windows app is the macOS app on Windows. It has the Mac app's full feature s
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and menus;
 - Settings, with the Agents hub and Triggers in Settings › Agents;
-- remote machines over SSH;
+- the other machines of the mesh, through this PC's daemon;
 - notifications, CLI install and in-place updates.
 
 It also covers everything the app depends on in the engine and CLI: ConPTY agent hosting, a private named-pipe daemon endpoint, Windows shells and environments, owner-only files, autostart, the install layout, Windows path rules and worktree removal while files are open.
@@ -27,7 +27,7 @@ PurePoint for Windows (apps/purepoint-windows)
   src-tauri/ (Rust)      daemon client, attach and subscription streams, watchers,
                          git, conversation indexes, secrets, CLI installer
     └─ pu-transport ──→ \\.\pipe\purepoint-<hash16>-daemon ──→ pu-engine.exe (local)
-    └─ ssh.exe <host> pu daemon proxy --mux  (one process per machine; every daemon connection a channel) ──→ remote daemon
+    └─ \\.\pipe\… for ~\.pu\mesh\machines\<member id>\daemon.sock ──→ this PC's daemon ══ mesh session ══→ remote daemon
 
 pu-engine.exe (native Windows daemon, %USERPROFILE%\.pu\bin)
   IPC server             private named pipe, same NDJSON protocol as the Unix socket
@@ -100,8 +100,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 
 ! [WINAPP-012] `~/.pu` is `%USERPROFILE%\.pu`, and `pu.exe` and `pu-engine.exe` install to `%USERPROFILE%\.pu\bin`. App-private state (windows, selection, preferences) lives in the Tauri app data directory — this matches the README and the Unix layout, so docs, scripts and the remote start command stay the same (plan DEC-3).
 
-! [WINAPP-013] Remote machines are reached by system `ssh.exe` running `pu daemon proxy` on the machine, one `ssh.exe` process per daemon connection — Win32-OpenSSH has no `ControlMaster`, and the Unix-socket `ssh -L` forward has no Windows endpoint to bind. The exec relay is the transport the iPad already uses (plan DEC-5, IPAD-004).
-! [WINAPP-013a] The app carries a machine's daemon connections as channels of one multiplexed relay per machine (`pu daemon proxy --mux` over one long-lived `ssh.exe`), falling back to one `ssh.exe` per connection when the machine's `pu` predates `--mux` — one login per connection tripped servers' login rate limits (`machines.md` MACH-013).
+! [WINAPP-013] Another machine is reached through this PC's daemon, which serves a pipe per mesh machine (DAEMON-017) speaking the same protocol as its own. The app holds no key and opens no connection to another machine ([machines.md](machines.md)).
 
 ! [WINAPP-014] Paths are stored without `\\?\` prefixes. They are canonicalized through `dunce`, with `\` separators, an uppercase drive letter and no trailing separator. Paths are compared case-insensitively — manifests, `.projects.json` and protocol payloads are shared with other clients and must not drift. NTFS directories are case-insensitive by default.
 
@@ -123,7 +122,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 
 ! [WINAPP-023] SF Symbols map to Lucide icons through one table, the SF Symbols table in the parity matrix, generated into `ui/src/theme/icons.ts`, and a test fails on any unmapped name — one auditable mapping, and no symbol silently renders blank (plan DEC-13).
 
-! [WINAPP-024] Mac-only technology is replaced, not emulated: Sparkle by the Tauri updater, Keychain by Credential Manager, `NSOpenPanel`/`NSWorkspace` by the Tauri dialog and opener plugins, and Citadel SSH by `ssh.exe`. The legacy chat files and the iOS-only files are not ported (Exclusions) — each Mac API has a maintained Windows counterpart, and the excluded files are unused on the Mac or iPad-only (plan DEC-11).
+! [WINAPP-024] Mac-only technology is replaced, not emulated: Sparkle by the Tauri updater, Keychain by Credential Manager, and `NSOpenPanel`/`NSWorkspace` by the Tauri dialog and opener plugins. The legacy chat files and the iOS-only files are not ported (Exclusions) — each Mac API has a maintained Windows counterpart, and the excluded files are unused on the Mac or iPad-only (plan DEC-11).
 
 ! [WINAPP-025] Unix behaviour and the wire format are unchanged. Every Windows change is `cfg`-gated, and `PROTOCOL_VERSION` stays 14 — the port must not regress the Mac or Linux servers, and a Windows daemon must be a drop-in peer for every existing client.
 
@@ -163,7 +162,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 - REQ-WINAPP-021: Given a resolved `.cmd`/`.bat` whose only command line is a forwarder (`@"<exe>" %*`, with `%~dp0` and `%LOCALAPPDATA%`-style variables expanded) to an existing exe, should launch that exe directly with the agent's arguments. Given any other shim, should launch `cmd.exe /d /s /c "<quoted line>"` with the WIN-1.1 quoting, and reject an argument containing a newline or NUL.
 - REQ-WINAPP-022: Given an agent environment, should apply WINAPP-007: merge `HKCU\Environment` and the system `PATH`, prepend the Windows tool directories (Interfaces), remove `NO_COLOR`, `CLAUDECODE`, `CLAUDE_CODE_*` and `WT_*`, and set `TERM` and `COLORTERM`. It should never run a login shell.
 - REQ-WINAPP-023: Given an empty `HKCU\Environment` PATH, a PATH entry with spaces, or a `.cmd`-only agent, should still resolve and launch (unit tests).
-- REQ-WINAPP-024: Given helper processes the daemon or the app spawns (git, gh, ssh, gates), should create them with `CREATE_NO_WINDOW`, so no console window flashes.
+- REQ-WINAPP-024: Given helper processes the daemon or the app spawns (git, gh, gates), should create them with `CREATE_NO_WINDOW`, so no console window flashes.
 
 ### Private files
 
@@ -214,11 +213,9 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 
 ### Remote machines
 
-- REQ-WINAPP-053: Given a daemon connection to a machine, should start `ssh.exe` (found with `which` under `System32\OpenSSH`, or `PU_SSH`) per the relay command in Interfaces, and frame NDJSON over its stdio exactly as over the pipe.
-- REQ-WINAPP-054: Given a relay that exits 69, should show the machine as daemon-stopped and offer Start daemon. Given exit 127 or 9009 (`pu` not found), should report that PurePoint must be installed on that machine. It should never start a daemon automatically (MACH-003).
-- REQ-WINAPP-053a: Given a machine whose `pu` supports `--mux`, the app should carry every daemon connection to it as a channel of one `ssh.exe` running the multiplexed relay (`machines.md`, Multiplexed relay), and fall back to REQ-WINAPP-053 otherwise.
-- REQ-WINAPP-053b: Given a registered SSH machine that is not trusted (`machines.json` `trusted`, MESH-SSH D-H5), should start no `ssh.exe` for it: enrolled (`member_id` set), it is reached only as its mesh machine; otherwise its row reads "Not in the mesh". Settings › Devices offers, per SSH machine, Enrol… on a mesh admin machine (`mesh_join_ssh` to the local daemon) and a Trusted SSH switch (`machines_set_trusted`). An SSH machine whose registry `member_id` is a listed mesh machine is shown once, as it (R14); a trusted machine's daemon reporting another `machine_id` is written to the registry (`machines_set_member`).
-- REQ-WINAPP-055: Given `pu --machine <name>` on Windows, should use the same relay, with no forward socket, `forward.lock` or stale-forward sweep compiled in.
+- REQ-WINAPP-053: Given the mesh roster, should show every other machine in it, each reached at its virtual machine socket, and a machine leaving the roster should go with its cached checkouts. Settings › Devices is the list of machines; there is no other registry.
+- REQ-WINAPP-054: Given a machine that cannot be reached, should show why in the words of the shared mesh error table (`docs/reference/fixtures/mesh-errors`), and tell this PC's own daemon being stopped apart from the other machine being offline. It should never start a daemon on another machine (MACH-003).
+- REQ-WINAPP-055: Given `pu --machine <name>` on Windows, should reach the machine through the local daemon, as on Unix.
 - REQ-WINAPP-088: Given the sidebar, should show the project-first tree of desktop-app APP-020 (MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2) with Mac parity:
   - projects merge by `project_id` only when a daemon reported one; otherwise each checkout groups by its own `ProjectKey`;
   - machine rows by name lead the tree with nothing above them, the project rows name no machine and have no main row, worktree and session rows on another machine end in its icon (its name on hover; `--pp-computer-*` colors, by `computerHues`), the machine rows' icons take the same colors, and a row's + shows only on hover, focus or the selected row, and its disclosure chevron does too except when the primary pointer cannot hover, where it always shows;
@@ -229,18 +226,18 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 - REQ-WINAPP-090: Given a project with a remote and a machine with no checkout of it, should offer Open at <machine>… as desktop-app APP-022 describes (MESH-PROJ.4, contract C5), with Mac parity: the same machines (this PC while its daemon is up, then by name each machine connected with its daemon running and its projects read), the same dialog, suggested folder, phase text, progress bar, cancel by request ID, refusal wording, and on success the same refresh, identity, join and pinned selection, with the project's order and expansion unchanged. The C5 request and reply types are hand-written in `ui/src/services/subscriptions.ts` and decoded in `ui/src/services/daemonConnection.ts` until the daemon lane generates them (protocol 24). The clone's frames come through the backend's streamed request (`daemon_stream_request` / `machine_stream_request`, `backendStreamRequester` in `ui/src/services/daemonStream.ts`, the default `cloneStreams` for this PC and every machine); a stream that ends before the result says "<machine> stopped answering before the clone finished." Cancel follows C5 Rev 2.1: the `ok` to `cancel_clone` only means the cancel was sent, so the dialog says "Cancelling…" and stays until the clone's `CANCELLED` (closes silently) or its result (applied as a success). Only a daemon at protocol `PROJECT_PLACEMENT_PROTOCOL` (24, `ui/src/model/openAtComputer.ts`) or later is sent `suggest_clone_dir`, `clone_project` or `cancel_clone`, and Open at… is offered for no other machine; the protocol is the one its daemon reports to a `health` request each time it comes up (per machine, and for this PC), and an unknown one is not offered.
 - REQ-WINAPP-091: Given a project with checkouts at several locations, New worktree should offer the location picker as desktop-app APP-023 describes (MESH-PROJ.5, contract C6), with Mac parity: one option per checkout, keyed by the checkout rather than its location (so two clones on one machine are both offered, each with its folder), Local first then by machine name, unreachable ones disabled with their reason, no picker for a single checkout, starting on `lastLocation.<project_id>` (stored per client in `localStorage`; a machine ID or `local`) while that location is reachable, else the project row's pinned checkout, else the first reachable. New worktree and an agent spawned into a new top-level worktree both open the picker first (Mac APP-023). The chosen checkout's daemon gets `create_worktree` (or a new-worktree `spawn`) with `fetch_base` when the checkout has an identifying remote and that daemon speaks protocol 24 or later (`speaksProjectPlacement`); below 24, or with the protocol unknown, no flag is sent and the picker labels the location "(base is local)"; `worktree_fetch_failed` creates nothing and keeps the dialog open with Retry and, when the daemon reports the local tip, "Use local <base> at <sha>", which resends with `allow_local_base` alone: it means "create from the local tip, do not fetch" and overrides `fetch_base`, which is left out (C6 Rev 2.1). Child Worktree keeps creating under the selected worktree without the picker, and nested worktrees never carry either flag. The C6 fields are hand-written in `ui/src/services/subscriptions.ts` until the daemon lane generates them (protocol 24); until then the backend may refuse the new fields, which shows as a plain error.
 - REQ-WINAPP-092: Given a checkout whose daemon reports `upstream` on its identity (MESH-DIVERGE, contract C16), should decode it as desktop-app APP-024 describes, with Mac parity, and show no divergence note in the sidebar. The generated `UpstreamStatus` (on `ProjectGitIdentity`, carried through the Tauri backend's typed push) is read leniently in `ui/src/model/upstreamStatus.ts`: an empty ref or a bad count reads as no upstream.
-- REQ-WINAPP-056: Given the machine registry, should read and write `%USERPROFILE%\.pu\machines.json` with the `machines.md` schema, shared by the app and the CLI. Writes are private atomic replaces under an `fs4` lock on `machines.json.lock`.
+- REQ-WINAPP-056: Given webview storage left by a version with SSH machines (entries keyed by a registry UUID), should delete it once at launch and keep mesh machines' entries (`ui/src/state/sshMachineStorageRemoval.ts`).
 
 ### App architecture
 
 - REQ-WINAPP-057: Given `apps/purepoint-windows`, should hold `src-tauri` (its own Cargo workspace, excluded from the root `Cargo.toml`) and `ui` (Vite, React 19, TypeScript strict, ESLint, Prettier, Vitest), laid out as in Interfaces.
 - REQ-WINAPP-058: Given `npm run gen:protocol`, should regenerate `ui/src/protocol/generated/*.ts` from `pu-core` with the `ts` feature. CI should fail when the committed files differ. Hex byte fields are typed `string`.
-- REQ-WINAPP-059: Given the backend, should talk to the daemon only through `pu-transport` (local) or the ssh relay (remote). One-shot requests use their own connection with a 30 s timeout. Attach, status, workspace, projects and fs streams each hold a dedicated connection, as the Swift services do.
+- REQ-WINAPP-059: Given the backend, should talk to the daemon only through `pu-transport`: its own socket's pipe, or a mesh machine's. One-shot requests use their own connection with a 30 s timeout. Attach, status, workspace, projects and fs streams each hold a dedicated connection, as the Swift services do.
 - REQ-WINAPP-060: Given attach output, should send raw bytes to the UI over a Tauri `Channel` (`InvokeResponseBody::Raw`), never as JSON number arrays. A 50 MB stream should produce no main-thread task over 50 ms, and a byte-exact checksum.
 - REQ-WINAPP-061: Given a terminal pane, should render xterm.js with the WebGL renderer (canvas fallback), the theme tokens, bracketed paste, SGR mouse, OSC 8 links, IME composition, `resize` on pane resize and `claim_size` on focus. Hidden panes are evicted 30 s after hiding.
 - REQ-WINAPP-062: Given each Swift `@Observable` state class the parity matrix maps, should have exactly one Zustand store with the same fields and actions, and the platform-neutral Swift tests ported to Vitest.
 - REQ-WINAPP-063: Given the app launching, should finish the CLI install before checking or starting the local daemon. Given a healthy daemon, should reuse it if the protocol matches and the running image is the bundled engine or a byte-identical copy. Compare executable identity when the app provides an engine and the running image can be inspected. Given a protocol or confirmed image mismatch and a trusted replacement, should shut down the verified daemon and start the replacement with `--managed --parent-pid <app pid>`. Given `BUSY`, should keep the daemon running. Given a protocol mismatch without a trusted replacement, should show which daemon and app protocols differ.
-- REQ-WINAPP-064: Given project files, should watch the manifest, worktrees, file trees and the machine registry with debounced `notify` watchers raising the same triggers as the Swift watchers. An atomic-rename write burst should fire exactly one refresh.
+- REQ-WINAPP-064: Given project files, should watch the manifest, worktrees and file trees with debounced `notify` watchers raising the same triggers as the Swift watchers. An atomic-rename write burst should fire exactly one refresh.
 - REQ-WINAPP-065: Given WebView2, should disable browser accelerator keys and, in release builds, the default context menu and devtools. Ctrl+R, F5, Ctrl+P, Ctrl+F, Ctrl+W, Ctrl+N, Ctrl+Plus/Minus, Ctrl+wheel, F12 and Ctrl+Shift+I never reload, print, find, zoom or open devtools.
 - REQ-WINAPP-066: Given the Tauri window, should set `dragDropEnabled: false`, so HTML5 drag and drop works for tabs, panes and the sidebar.
 
@@ -274,7 +271,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 
 ## Sum Sheet
 
-Windows app = Mac app on Windows 11 22H2+, with a native daemon. Endpoint = private pipe named by hash(normalized socket path). Client trusts server ⇐ SID match ∧ PID = live `<socket>.pid`. Agent = ConPTY + suspended spawn + kill-on-close job, with the desktop-app policy set. Stop = agent keystrokes → `ClosePseudoConsole` → `TerminateJobObject`. Shim forwarder ⇒ launch the target exe, else `cmd /d /s /c`. Environment = daemon env + HKCU/system PATH − `NO_COLOR`. Private = protected DACL (user and SYSTEM full, Administrators read), reparse points refused. Single instance = `fs4` lock. Autostart = HKCU Run. Install = `%USERPROFILE%\.pu\bin`. Paths: no `\\?\`, case-insensitive compare. Worktree delete = watchers released → job empty → retried remove → locked path named. Remote = one `ssh.exe … pu daemon proxy --mux` per machine (per connection for an older `pu`). UI = Tauri 2 + React/TS + xterm.js + Zustand + ts-rs types. Unix and protocol 14 unchanged.
+Windows app = Mac app on Windows 11 22H2+, with a native daemon. Endpoint = private pipe named by hash(normalized socket path). Client trusts server ⇐ SID match ∧ PID = live `<socket>.pid`. Agent = ConPTY + suspended spawn + kill-on-close job, with the desktop-app policy set. Stop = agent keystrokes → `ClosePseudoConsole` → `TerminateJobObject`. Shim forwarder ⇒ launch the target exe, else `cmd /d /s /c`. Environment = daemon env + HKCU/system PATH − `NO_COLOR`. Private = protected DACL (user and SYSTEM full, Administrators read), reparse points refused. Single instance = `fs4` lock. Autostart = HKCU Run. Install = `%USERPROFILE%\.pu\bin`. Paths: no `\\?\`, case-insensitive compare. Worktree delete = watchers released → job empty → retried remove → locked path named. Remote = the local daemon's pipe for a mesh machine. UI = Tauri 2 + React/TS + xterm.js + Zustand + ts-rs types. Unix and protocol 14 unchanged.
 
 ## Interfaces
 
@@ -368,7 +365,7 @@ Owner: the current user. `check_private` accepts the user, SYSTEM or Administrat
 | Path | Contents |
 |---|---|
 | `%USERPROFILE%\.pu\bin\pu.exe`, `pu-engine.exe` | CLI and daemon (installer, `install.ps1`, app first launch) |
-| `%USERPROFILE%\.pu\` | `daemon.sock.{pid,lock,projects.json}`, `daemon.log`, `machines.json`, `attachments\`, the same files as on Unix |
+| `%USERPROFILE%\.pu\` | `daemon.sock.{pid,lock,projects.json}`, `daemon.log`, `mesh\`, `attachments\`, the same files as on Unix |
 | `<project>\.pu\` | manifest, `workspaces.json` v4 (byte-compatible with the Mac), worktrees |
 | Tauri app data dir | window geometry, sidebar width, selection, open projects, preferences, custom key bindings |
 | app install dir (NSIS per-user) | app exe, `pu.exe`/`pu-engine.exe` sidecars |
@@ -407,26 +404,14 @@ Release (WIN-10.4): on a `v<version>` tag, `release.yml`'s `windows` job builds 
 - Composer images (`ui/src/services/attachmentImport.ts`) come from the file picker, a drop (`dragDropEnabled` is off, so the page receives `File`s) or a paste: they are re-encoded to JPEG within 256 KiB.
 - Agent uploads (`ui/src/services/attachmentUpload.ts`) send `attach_file` in 512 KiB chunks (base64) up to 64 MB and return the daemon's path once the last chunk lands; a folder or an oversized drop is refused before reading.
 
-### Remote relay (Windows client)
+### Mesh machines (Windows client)
 
-```
-ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 <ssh_host> <relay>
-```
-
-- The app runs this per connection only when the machine's `pu` lacks `--mux`. Otherwise it holds one multiplexed session per machine (`machines.md`, Multiplexed relay, MACH-013): `<relay>` is the same command with `pu daemon proxy --mux`, every probe, request, stream and attach is a channel of it, and the machine's probe is what establishes it. A relay that exits 2, or ends before its hello with exit 0 or 1, is an older `pu`: the app uses one `ssh.exe` per connection for that machine for 10 minutes before trying `--mux` again, and its tooltip suggests upgrading PurePoint there. Exit 255, 127 or 9009 before the hello are classified like a per-connection relay's.
-
-- `pu --machine` also passes `-o ControlMaster=no -o ControlPath=none` before `<ssh_host>`, as on its other ssh commands: Win32-OpenSSH ignores connection sharing, but `PU_SSH` or `PATH` may name an ssh (Git for Windows, MSYS2) that honours a user's ControlMaster config.
-
-- Unix machine: `<relay>` is `/bin/sh -c 'PATH="$HOME/.pu/bin:$HOME/.cargo/bin:$PATH"; export PATH; exec pu daemon proxy'`, the same as the iPad.
-- Windows machine (detected once per connection by the start probe: `uname -s` exits non-zero or prints nothing): `<relay>` is `pu daemon proxy`. Windows sshd builds the session environment from the user's registry `PATH`, which includes `%USERPROFILE%\.pu\bin`.
-- Exit 0 means a normal close, 69 means no daemon, and 127 or 9009 means `pu` is missing.
-- Start daemon runs the machine's start command (`machines.md`, or `pu health` on a Windows machine) with a 60 s limit.
-- The probe and the start command pass `-o ConnectTimeout=10 -o TCPKeepAlive=yes` too (MACH-017). A relay whose stdout closes while ssh exits 255 is a dropped link, reported as an error, not as the daemon closing the stream, so an attach reattaches instead of ending as exited.
+- Endpoint: `Endpoint::for_socket` of `%USERPROFILE%\.pu\mesh\machines\<member id>\daemon.sock`. The machine's ID is its member ID. Its probe is one `health` there (`src-tauri/src/daemon/mesh.rs`).
 - Connection resilience (MACH-014 – MACH-018), per machine:
   - The front end's supervisor (`MachineConnection`, `ui/src/services/machines.ts`) is the only thing that decides reachability. It reports every change with the `machine_set_reachable { machineId, reachable }` command: reachable while the machine is connected with its daemon running. A connected state reaches the rest of the app only after that call returns.
-  - The backend keeps one gate per machine (`src-tauri/src/daemon/gate.rs`, a process-wide registry of `tokio::sync::watch` states, closed until first reported). While it is closed, opening a relay connection fails at once with no `ssh.exe`, so requests, file and git calls fail fast, and status and workspace subscriptions and attach sessions wait without spending retries. Once it opens each resumes after a uniformly random 0–1 s, and the project refresh likewise.
+  - The backend keeps one gate per machine (`src-tauri/src/daemon/gate.rs`, a process-wide registry of `tokio::sync::watch` states, closed until first reported). While it is closed, opening a connection fails at once, so requests, file and git calls fail fast, and status and workspace subscriptions and attach sessions wait without spending retries. Once it opens each resumes after a uniformly random 0–1 s, and the project refresh likewise.
   - A remote stream that fails while the gate is still open waits for a probe that reached the daemon after its failure, and raises `machine-suspect` (the machine's id; at most once per 5 s per machine), on which the supervisor probes at once.
-  - Offline verdicts carry `cause` (`pu_core::ssh_failure::SshFailureCause`) and its `summary`. The machine row names causes the user can act on, and its context menu's Connection Log… lists the last 50 drops in memory, newest first.
+  - Offline verdicts carry a `cause` (the mesh error table's label, "Offline" or "Network") and its message. The machine's context menu's Connection Log… lists the last 50 drops in memory, newest first.
   - Offline backoff is 1, 2, 4, 8, then 15 s, each scaled by a random factor in [0.5, 1]. Coming online, `navigator.connection` changes, the window returning to the foreground or gaining focus (at most one probe per 2 s), and a wake from sleep (a 5 s timer seen more than 20 s late) reset it and probe at once. While `navigator.onLine` is false the machine shows "Waiting for network" and nothing is tried.
 
 ### App layout (`apps/purepoint-windows`)
@@ -505,8 +490,7 @@ Terminal clipboard: Ctrl+Shift+C copies, and Ctrl+V and Ctrl+Shift+V paste. Ctrl
 - **`HOME` set by Git Bash or MSYS.** `home_dir` prefers `HOME` for test isolation. Git Bash sets it to the same profile directory in MSYS form, which `dunce` normalizes to the same pipe name.
 - **Keyboard layouts.** Chords match physical `code`s, so AZERTY's digit row and AltGr characters do not change app chords. A bare Alt+Shift press, which is the input-language switch, is not an app chord.
 - **Replacing a running `pu-engine.exe`.** The image is locked, so the installer renames it aside (REQ-WINAPP-037). `install.ps1` and the updater do the same.
-- **Remote Windows machine whose sshd job ends the session's processes.** A daemon started by Start daemon may die with the SSH session. The start probe reports it as stopped, and the guide recommends `pu daemon install` on that machine.
-- **Many panes on a remote machine.** Each daemon connection is its own `ssh.exe` and SSH handshake. Startup latency grows with pane count, but Win32-OpenSSH has no `MaxSessions` overflow problem because no connection is shared.
+- **Many panes on a remote machine.** Each daemon connection is a channel of the one mesh session this PC's daemon holds to that machine, so another pane costs no new handshake.
 
 ## Exclusions
 
@@ -520,8 +504,6 @@ These Mac and iPad items are not ported. Each one's Windows replacement is liste
 | Sparkle (`CheckForUpdatesViewModel` and its feed) | `tauri-plugin-updater` with a signed `latest.json` (REQ-WINAPP-076) |
 | Keychain (`PiPairingSecret`) | None: the app stores no secrets |
 | `NSOpenPanel`, `NSWorkspace.open`, Reveal in Finder | Tauri dialog plugin folder picker, opener plugin (default app, Reveal in Explorer) (REQ-WINAPP-074) |
-| Citadel SSH (`Services/SSH/*`: transport, identity store, host-key pins, key format, sessions) | system `ssh.exe` running `pu daemon proxy` (REQ-WINAPP-053). Keys, agent and `known_hosts` are the user's own OpenSSH setup, as on the Mac |
-| `ssh -L` Unix-socket forward, `forward.lock`, stale-forward sweep | the multiplexed exec relay, one `ssh.exe` per machine (WINAPP-013a; per connection for an older `pu`) |
 | `HotkeyMonitor` (`NSEvent` monitor) | a WebView `keydown` handler on `KeyboardEvent.code` (REQ-WINAPP-067) |
 | Dock tile badge, `NSUserNotification`/`UNUserNotificationCenter` | taskbar overlay badge and toasts through `tauri-plugin-notification` (REQ-WINAPP-078) |
 | launchd agent / systemd unit (`pu daemon install`) | HKCU `Run` value (WINAPP-011) |

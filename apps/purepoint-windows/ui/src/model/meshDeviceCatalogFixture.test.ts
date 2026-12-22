@@ -15,7 +15,10 @@ import { meshRowDetails, meshRowProblem, meshRowState, meshRowTried } from './me
 type FixtureCase = Omit<MeshDeviceInputs, 'entries'> & {
   readonly name: string;
   readonly stream: readonly MeshStreamMessage[];
-  readonly expect: { readonly text: readonly unknown[] } & Record<string, unknown>;
+  readonly expect: {
+    readonly text: readonly unknown[];
+    readonly computers: readonly object[];
+  } & Record<string, unknown>;
 };
 
 const { cases, textNow } = JSON.parse(fixtureText) as {
@@ -35,7 +38,12 @@ describe('mesh devices (docs/reference/fixtures/mesh-devices)', () => {
         applyMeshStream,
         new Map(),
       );
-      const { text, ...catalog } = fixtureCase.expect;
+      const { text, ...expected } = fixtureCase.expect;
+      // `sshHost` is the Apple apps' (always null); this app has no SSH machines.
+      const computers = expected.computers.map((row) =>
+        Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'sshHost')),
+      );
+      const catalog = { ...expected, computers };
       const built = buildMeshDeviceCatalog({ ...fixtureCase, entries });
       expect(built).toEqual(catalog);
       // What each computer row says (Settings › Devices), from the same table.

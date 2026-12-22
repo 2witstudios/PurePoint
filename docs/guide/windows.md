@@ -57,9 +57,9 @@ Windows has no `launchd` or `systemd`. Autostart uses your user's Run key, and a
 
 ## Remote machines
 
-`pu machine add <name> <host>` and the app's **Machines** section reach other machines over SSH with Windows' built-in OpenSSH client (`ssh.exe`). Each daemon connection runs `pu daemon proxy` on the remote host. Linux, macOS and Windows hosts all work, and the remote host must have PurePoint installed. Your `~\.ssh\config`, keys and agent are used as they are. Set `PU_SSH` to point at a different `ssh.exe`.
+A Windows PC works with the other machines in its mesh, whether they run Linux, macOS or Windows. Their projects appear in the sidebar, and `pu --machine <name>` runs a command on one of them. Your PC's own daemon holds the connections, so it has to be running. Settings › Devices lists the machines and shows why one can't be reached.
 
-If a machine goes offline more often than your network does, run `pu doctor --machine <name>`. It checks the machine's SSH server for login limits (`MaxStartups`, fail2ban, `ufw limit`) and sleep settings that drop connections, and names the fix for each. See [Reliable machine connections](reliable-machine-connections.md), which also covers a Tailscale or WireGuard address for machines you reach from changing networks.
+If a machine goes offline more often than your network does, see [Reliable machine connections](reliable-machine-connections.md).
 
 ## Project browsers
 

@@ -746,18 +746,7 @@ describe('AppState machines', () => {
       pushes: ProjectsChanged[];
     }[] = [];
     const directory: MachineDirectory = {
-      displayPath: '%USERPROFILE%\\.pu\\machines.json',
       load: () => Promise.resolve([...machines]),
-      add: (name, sshHost, id) => Promise.resolve({ id: id ?? 'new', name, sshHost }),
-      remove: () => Promise.resolve(),
-      setTrusted: (id, trusted) => {
-        const index = machines.findIndex((machine) => machine.id === id);
-        const machine = machines[index];
-        if (machine === undefined) return Promise.reject(new Error(`no machine ${id}`));
-        const next = { ...machine, trusted };
-        machines.splice(index, 1, next);
-        return Promise.resolve(next);
-      },
       isUserDisconnected: (id) => id === 'off',
       makeState: (machine) => {
         const record = { connected: 0, disconnected: 0, machine, pushes: [] as ProjectsChanged[] };
@@ -770,11 +759,9 @@ describe('AppState machines', () => {
           snapshot: () => ({
             id: record.machine.id,
             name: record.machine.name,
-            sshHost: record.machine.sshHost,
             state: { kind: 'disconnected' },
             statusText: '',
             actionError: null,
-            isStartingDaemon: false,
             hiddenProjectCount: 0,
             hiddenCountRevision: 0,
             hasLoadedProjects: false,
@@ -792,7 +779,6 @@ describe('AppState machines', () => {
           hideProject: () => {},
           removeProject: () => Promise.resolve(),
           client: { send: () => Promise.reject(new Error('no daemon')) },
-          startDaemon: () => {},
           showHiddenProjects: () => {},
           dismissError: () => {},
           openProject: () => Promise.resolve(),
@@ -808,8 +794,8 @@ describe('AppState machines', () => {
 
   it('connects registered machines, updates changed ones and drops removed ones', async () => {
     const machines: Machine[] = [
-      { id: 'm1', name: 'Box', sshHost: 'box' },
-      { id: 'off', name: 'Off', sshHost: 'off' },
+      { id: 'm1', name: 'Box' },
+      { id: 'off', name: 'Off' },
     ];
     const { directory, states } = fakeDirectory(machines);
     const app = new AppState({
@@ -820,47 +806,15 @@ describe('AppState machines', () => {
     await app.loadMachines();
     expect(app.machines.map((m) => m.machine.id)).toEqual(['m1', 'off']);
     expect(states.map((s) => s.connected)).toEqual([1, 0]);
-    machines.splice(0, 2, { id: 'm1', name: 'Renamed', sshHost: 'box' });
+    machines.splice(0, 2, { id: 'm1', name: 'Renamed' });
     await app.reloadMachines();
     expect(app.machines.map((m) => m.machine.name)).toEqual(['Renamed']);
     expect(states[1]?.disconnected).toBe(1);
     expect(app.machineSnapshots()[0]?.name).toBe('Renamed');
   });
 
-  it('given trusted SSH turned on, should save it and update that machine (D-H5)', async () => {
-    const machines: Machine[] = [{ id: 'm1', name: 'Box', sshHost: 'box' }];
-    const { directory, states } = fakeDirectory(machines);
-    const app = new AppState({
-      machines: directory,
-      storage: memoryStorage(),
-      client: { send: () => Promise.resolve({ type: 'ok' }) },
-    });
-    await app.loadMachines();
-    const [box] = app.machines;
-    if (box === undefined) throw new Error('no machine');
-    await app.setMachineTrusted(box, true);
-    expect(machines[0]?.trusted).toBe(true);
-    expect(states[0]?.machine.trusted).toBe(true);
-    expect(app.store.getState().toast).toBeNull();
-  });
-
-  it('given trusted SSH cannot be saved, should say so and leave the machine as it was', async () => {
-    const { directory, states } = fakeDirectory([{ id: 'm1', name: 'Box', sshHost: 'box' }]);
-    const app = new AppState({
-      machines: { ...directory, setTrusted: () => Promise.reject(new Error('registry locked')) },
-      storage: memoryStorage(),
-      client: { send: () => Promise.resolve({ type: 'ok' }) },
-    });
-    await app.loadMachines();
-    const [box] = app.machines;
-    if (box === undefined) throw new Error('no machine');
-    await app.setMachineTrusted(box, true);
-    expect(states[0]?.machine.trusted).toBeUndefined();
-    expect(app.store.getState().toast).toBe('Could not trust Box for SSH: registry locked');
-  });
-
   it("hands a computer's projects push to that computer, not to this PC (C16)", async () => {
-    const { directory, states } = fakeDirectory([{ id: 'M1', name: 'Box', sshHost: 'box' }]);
+    const { directory, states } = fakeDirectory([{ id: 'M1', name: 'Box' }]);
     const app = new AppState({
       machines: directory,
       storage: memoryStorage(),
@@ -874,7 +828,7 @@ describe('AppState machines', () => {
   });
 
   it('ignores a projects push from a computer that is gone', async () => {
-    const machines: Machine[] = [{ id: 'm1', name: 'Box', sshHost: 'box' }];
+    const machines: Machine[] = [{ id: 'm1', name: 'Box' }];
     const { directory, states } = fakeDirectory(machines);
     const app = new AppState({
       machines: directory,
@@ -890,20 +844,18 @@ describe('AppState machines', () => {
     expect(app.projects).toEqual([]);
   });
 
-  it('logs a registry that cannot be read', async () => {
+  it('logs a roster that cannot be read', async () => {
     const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { directory } = fakeDirectory([]);
     const app = new AppState({
-      machines: { ...directory, load: () => Promise.reject(new Error('bad json')) },
+      machines: { ...directory, load: () => Promise.reject(new Error('no reply')) },
       storage: memoryStorage(),
       client: { send: () => Promise.resolve({ type: 'ok' }) },
     });
     try {
       await app.reloadMachines();
       expect(app.daemonError).toBeNull();
-      expect(log).toHaveBeenCalledWith(
-        '[Daemon] reading machines from %USERPROFILE%\\.pu\\machines.json: bad json',
-      );
+      expect(log).toHaveBeenCalledWith('[Daemon] reading the machines in the mesh: no reply');
     } finally {
       log.mockRestore();
     }
@@ -920,7 +872,7 @@ describe('AppState machines', () => {
       projectRoot: '/srv/app',
       client: { send: () => Promise.resolve({ type: 'ok' }) },
     });
-    const { directory } = fakeDirectory([{ id: 'm1', name: 'Box', sshHost: 'box' }]);
+    const { directory } = fakeDirectory([{ id: 'm1', name: 'Box' }]);
     const app = new AppState({
       machines: {
         ...directory,
@@ -960,7 +912,7 @@ describe('AppState machines', () => {
       machineId: 'm1',
       client: { send: () => Promise.resolve({ type: 'ok' }) },
     });
-    const { directory } = fakeDirectory([{ id: 'm1', name: 'Box', sshHost: 'box' }]);
+    const { directory } = fakeDirectory([{ id: 'm1', name: 'Box' }]);
     const app = new AppState({
       machines: {
         ...directory,
@@ -1171,11 +1123,9 @@ describe('AppState pinned project rows and Local health (#449)', () => {
       snapshot: () => ({
         id: machine.id,
         name: machine.name,
-        sshHost: machine.sshHost,
         state: live.state,
         statusText: '',
         actionError: null,
-        isStartingDaemon: false,
         hiddenProjectCount: 0,
         hiddenCountRevision: 0,
         hasLoadedProjects: true,
@@ -1187,7 +1137,6 @@ describe('AppState pinned project rows and Local health (#449)', () => {
       hideProject: () => {},
       removeProject: () => Promise.resolve(),
       client: { send: () => Promise.resolve({ type: 'ok' }) },
-      startDaemon: () => {},
       showHiddenProjects: () => {},
       dismissError: () => {},
       openProject: () => Promise.resolve(),
@@ -1211,8 +1160,8 @@ describe('AppState pinned project rows and Local health (#449)', () => {
     });
     alphaCheckout.applyIdentity(repo('p-pp', 'github.com/o/pp'));
     zetaCheckout.applyIdentity(repo('p-pp', 'github.com/o/pp'));
-    const alpha = liveMachine({ id: 'a1', name: 'alpha', sshHost: 'a' }, [alphaCheckout]);
-    const zeta = liveMachine({ id: 'z1', name: 'zeta', sshHost: 'z' }, [zetaCheckout]);
+    const alpha = liveMachine({ id: 'a1', name: 'alpha' }, [alphaCheckout]);
+    const zeta = liveMachine({ id: 'z1', name: 'zeta' }, [zetaCheckout]);
     const app = new AppState({
       storage: memoryStorage(),
       client: { send },
@@ -1266,13 +1215,11 @@ describe('AppState pinned project rows and Local health (#449)', () => {
       const machine = {
         id: 'local',
         name: app.localMachineName,
-        sshHost: '',
         isLocal: true,
         localHealth: health,
         state: RUNNING,
         statusText: 'This machine',
         actionError: null,
-        isStartingDaemon: false,
         hiddenProjectCount: 0,
         hiddenCountRevision: 0,
         hasLoadedProjects: true,
@@ -1318,19 +1265,15 @@ describe('AppState pinned project rows and Local health (#449)', () => {
     expect(app.localDaemonHealth).toEqual({ kind: 'unavailable', reason: 'Needs update' });
   });
 
-  it('given a machine removed from the registry, should forget its snapshot', async () => {
+  it('given a machine that left the mesh, should forget its snapshot', async () => {
     const machines: Machine[] = [
-      { id: 'm1', name: 'Box', sshHost: 'box' },
-      { id: 'm2', name: 'Gone', sshHost: 'gone' },
+      { id: 'm1', name: 'Box' },
+      { id: 'm2', name: 'Gone' },
     ];
     const retained: string[][] = [];
     const app = new AppState({
       machines: {
-        displayPath: 'machines.json',
         load: () => Promise.resolve([...machines]),
-        add: (name, sshHost, id) => Promise.resolve({ id: id ?? 'new', name, sshHost }),
-        remove: () => Promise.resolve(),
-        setTrusted: () => Promise.reject(new Error('unused')),
         isUserDisconnected: () => true,
         makeState: (machine) => liveMachine(machine, []).state,
         retainSnapshots: (ids) => retained.push([...ids]),

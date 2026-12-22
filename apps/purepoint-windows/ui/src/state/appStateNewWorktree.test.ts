@@ -43,7 +43,6 @@ function daemon(answers: unknown[] = []) {
 function studio(
   answers: unknown[] = [],
   daemonProtocol: number | null = PROJECT_PLACEMENT_PROTOCOL,
-  kind: 'ssh' | 'mesh' = 'ssh',
 ) {
   const remote = daemon(answers);
   const project = new ProjectState({
@@ -61,17 +60,15 @@ function studio(
     gitIdentityError: null,
   });
   const state: MachineState = {
-    machine: { id: 's1', name: 'studio', sshHost: 'studio', kind },
+    machine: { id: 's1', name: 'studio' },
     daemonProtocol,
     projects: [project],
     snapshot: () => ({
       id: 's1',
       name: 'studio',
-      sshHost: 'studio',
       state: { kind: 'connected', daemon: { kind: 'running' } },
       statusText: '',
       actionError: null,
-      isStartingDaemon: false,
       hiddenProjectCount: 0,
       hiddenCountRevision: 0,
       hasLoadedProjects: true,
@@ -83,7 +80,6 @@ function studio(
     hideProject: () => {},
     removeProject: () => Promise.resolve(),
     client: remote.client,
-    startDaemon: () => {},
     showHiddenProjects: () => {},
     dismissError: () => {},
     openProject: () => Promise.resolve(),
@@ -99,7 +95,8 @@ function setup(
     studioAnswers?: unknown[];
     studioProtocol?: number | null;
     locations?: (projectRoot: string) => Promise<Response | null>;
-    studioKind?: 'ssh' | 'mesh';
+    /** This PC's checkout HEAD; without one, a new worktree on studio is not pinned to it. */
+    localHead?: string;
     cloneStreams?: ConstructorParameters<typeof AppState>[0] extends infer O
       ? O extends { cloneStreams?: infer C }
         ? C
@@ -133,7 +130,7 @@ function setup(
           ? {}
           : { remote_key: 'github.com/me/notes', remote_url: 'git@github.com:me/notes.git' }),
         current_branch: 'main',
-        head: LOCAL_HEAD,
+        ...(options.localHead === undefined ? {} : { head: options.localHead }),
       },
     ],
   });
@@ -141,7 +138,6 @@ function setup(
   const remote = studio(
     options.studioAnswers,
     options.studioProtocol === undefined ? PROJECT_PLACEMENT_PROTOCOL : options.studioProtocol,
-    options.studioKind,
   );
   // As MachineState does for the projects it opens.
   remote.project.owner = app;
@@ -260,7 +256,7 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
     expect(app.spawnLocationChoice(project.projectId)?.selectedId).toBe('local');
   });
 
-  it('should create on the chosen computer with fetch_base, through its daemon, and remember it', async () => {
+  it('should create on the chosen computer with fetch_base when no HEAD is known, and remember it', async () => {
     const { app, project, remote, local, stored } = setup({ studioAnswers: [CREATED] });
     startAt(app, project, NEW_WORKTREE, 's1');
     await settle();
@@ -301,7 +297,10 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
   });
 
   it("should pin a mesh computer's new worktree to this computer's HEAD, with no C6 flags (MESH-BRIDGE R2)", async () => {
-    const { app, project, remote, local } = setup({ studioAnswers: [CREATED], studioKind: 'mesh' });
+    const { app, project, remote, local } = setup({
+      studioAnswers: [CREATED],
+      localHead: LOCAL_HEAD,
+    });
     startAt(app, project, NEW_WORKTREE, 's1');
     await settle();
     expect(remote.sent[0]).toEqual({
@@ -321,7 +320,7 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
   });
 
   it('should not publish a pinned commit whose branch is on its upstream', async () => {
-    const { app, project, local } = setup({ studioAnswers: [CREATED], studioKind: 'mesh' });
+    const { app, project, local } = setup({ studioAnswers: [CREATED], localHead: LOCAL_HEAD });
     app.handleProjectsChanged({
       projects: [ROOT],
       identities: [

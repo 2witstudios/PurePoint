@@ -526,7 +526,7 @@ describe('DaemonTransportTests', () => {
       seen.push(machineId);
       return new DaemonClient(inMemoryTransport(healthDaemon));
     };
-    const machineId = '6f1c2b3a-1111-4222-8333-944455556666';
+    const machineId = 'm-studio';
     const client = provider(machineId);
     expect(client.transport).toBeDefined();
     expect(seen).toEqual([machineId]);

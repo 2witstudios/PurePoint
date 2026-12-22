@@ -571,11 +571,6 @@ async fn given_a_virtual_socket_should_drive_another_computer_as_this_one() {
         "registered on A: {inventory}"
     );
 
-    // Driving A never made it one of B's registered machines (ruling 6).
-    assert!(
-        !b.home.join(".pu/machines.json").exists(),
-        "never registered as a machine (ruling 6)"
-    );
     drop((machine, status, attach, workspace));
 
     // Rev 2.8.2 ruling 11: Manage limited to a project signs its group

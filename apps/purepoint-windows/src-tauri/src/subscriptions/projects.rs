@@ -9,7 +9,7 @@
 //! On a machine's daemon (the Mac's per-machine `DaemonProjectsSubscription`) the loop follows
 //! the machine's gate (MACH-014): it waits while the machine is down. Every dropped stream backs
 //! off before the next attempt, also when the machine went down with it, and the backoff only
-//! starts over once a stream stayed subscribed for [`STABLE_AFTER`]: a flapping SSH link (each
+//! starts over once a stream stayed subscribed for [`STABLE_AFTER`]: a flapping link (each
 //! drop followed at once by a reconnect) waits longer each time instead of spinning.
 //!
 //! A machine's daemon that refuses the subscribe (an `error` reply other than `BUSY`, as an older

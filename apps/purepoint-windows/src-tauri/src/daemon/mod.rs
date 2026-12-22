@@ -2,11 +2,9 @@
 //!
 //! - `client`: NDJSON one-shot requests and long-lived connections (`DaemonClient.swift`).
 //! - `lifecycle`: find, reuse, start and restart the local daemon (`DaemonLifecycle.swift`).
-//! - `relay`: a machine's daemon over `ssh.exe … pu daemon proxy`, for remote projects.
-//! - `machine`: the machine registry, each machine's daemon client, its health probe and
-//!   Start daemon (WIN-8.14).
+//! - `machine`: each machine's daemon client and its health probe.
 //! - `gate`: each machine's connection gate, which remote retry loops wait on (MACH-014).
-//! - `mesh`: a mesh computer's daemon through this computer's virtual machine socket (C41).
+//! - `mesh`: a machine's daemon through this machine's virtual machine socket (C41).
 //!
 //! Tauri surface (front end: `ui/src/services/daemon.ts`): commands `daemon_request`,
 //! `daemon_health` and `daemon_status`, and the `daemon-state` event carrying a
@@ -18,8 +16,6 @@ pub mod gate;
 pub mod lifecycle;
 pub mod machine;
 pub mod mesh;
-pub mod mux;
-pub mod relay;
 pub mod stream;
 
 use std::sync::Arc;
@@ -171,11 +167,10 @@ impl DaemonGitExec {
         Self { client, runtime }
     }
 
-    /// A machine's daemon, reached through `ssh.exe` (or, for a mesh computer, its virtual
-    /// machine socket, C41) on Tauri's runtime.
+    /// A machine's daemon, reached through its virtual machine socket (C41) on Tauri's runtime.
     pub fn for_machine(machine_id: &str) -> Self {
         Self::new(
-            DaemonClient::new(machine::MachineLink::for_machine(machine_id).connector()),
+            DaemonClient::new(Arc::new(mesh::MeshConnector::new(machine_id))),
             tauri::async_runtime::handle().inner().clone(),
         )
     }

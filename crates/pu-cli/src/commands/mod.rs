@@ -6,16 +6,14 @@ pub mod chat_controls;
 pub mod clean;
 pub mod conversation;
 pub mod daemon;
-pub mod daemon_proxy;
 pub mod diff;
-pub mod doctor;
 pub mod gate;
 pub mod health;
 pub mod init;
 pub mod inventory;
 pub mod kill;
+pub mod lockfiles;
 pub mod logs;
-pub mod machine;
 pub mod machine_view;
 pub mod mesh;
 pub mod mesh_status;
@@ -92,9 +90,6 @@ pub fn project_root_string() -> Result<String, CliError> {
 pub fn local_project_root_string() -> Result<String, CliError> {
     if let Some(root) = explicit_project() {
         return Ok(root);
-    }
-    if let Some(machine) = crate::machine_target::remote_machine() {
-        return Err(remote_project_required(machine));
     }
     if let Ok(root) = std::env::var("PU_PROJECT_ROOT")
         && !root.is_empty()

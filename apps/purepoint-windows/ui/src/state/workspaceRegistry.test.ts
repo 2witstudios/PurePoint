@@ -76,7 +76,7 @@ function killedAgents(registry: WorkspaceRegistry): string[] {
   return killed;
 }
 
-/** Write `workspaces` as another Mac reaching this project over SSH would. */
+/** Write `workspaces` as another Mac working on this project would. */
 function writeLayoutFromAnotherMac(
   persistence: MemoryWorkspacePersistence,
   workspaces: Workspace[],
