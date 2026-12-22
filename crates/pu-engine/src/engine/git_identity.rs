@@ -6,7 +6,8 @@
 //! git processes are two local-ref reads for the upstream status (C16), and
 //! only on a branch that has a commit. A change that alters the identity is
 //! pushed to project-registry subscribers like any registry change, at most
-//! once per root per second. Inventory reads only the cache.
+//! once per root per second. Inventory reads only the cache. A read that ran
+//! out of time is tried again without waiting for a change.
 //!
 //! Raw remote URLs may carry credentials (D-H21): they never leave
 //! [`read_identity`], which keeps only the stripped URL and the key, and no
@@ -26,6 +27,9 @@ use super::Engine;
 /// How long a burst of `.git` changes (a checkout, a fetch) settles before
 /// the identity is read again.
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// The longest wait before a read that ran out of time is tried again.
+const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// Symbolic refs followed before giving up (a loop or a broken chain).
 const MAX_SYMREF_DEPTH: usize = 5;
@@ -58,9 +62,12 @@ struct GitDirs {
 }
 
 /// What the identity was read from, to watch.
-#[derive(Default, PartialEq, Clone)]
+#[derive(Default, Clone)]
 struct WatchSet {
     dirs: Vec<(PathBuf, notify::RecursiveMode)>,
+    /// The upstream count ran out of time: the identity has no `upstream`
+    /// only for that, so it is read again without waiting for a change.
+    upstream_late: bool,
 }
 
 /// Reads `root`'s identity from disk. Never fails: what cannot be read is
@@ -77,6 +84,7 @@ fn read_identity(
     // The root itself, so a `.git` that appears (git init) or changes is seen.
     let mut watch = WatchSet {
         dirs: vec![(root.to_path_buf(), notify::RecursiveMode::NonRecursive)],
+        upstream_late: false,
     };
     let mut errors: Vec<String> = Vec::new();
     match git_dirs(root) {
@@ -149,13 +157,10 @@ fn read_identity(
                     if identity.default_branch.is_none() {
                         identity.default_branch = local_default;
                     }
-                    identity.upstream = read_upstream(
-                        root,
-                        &dirs,
-                        &config,
-                        &identity,
-                        std::time::Instant::now() + UPSTREAM_READ_TIMEOUT,
-                    );
+                    let deadline = std::time::Instant::now() + UPSTREAM_READ_TIMEOUT;
+                    identity.upstream = read_upstream(root, &dirs, &config, &identity, deadline);
+                    watch.upstream_late =
+                        identity.upstream.is_none() && std::time::Instant::now() >= deadline;
                 }
             }
         }
@@ -419,7 +424,7 @@ const IDENTITY_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The upstream count's own deadline (C16 Rev 2.3.1): past it the identity
 /// is reported without `upstream`, well before the whole read would time out
-/// and lose the project ID.
+/// and lose the project ID. The watch then reads it again ([`retry_wait`]).
 const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The identity of a root whose read timed out or panicked: `reason` and no
@@ -434,8 +439,15 @@ fn fallback_identity(root: &str, reason: &str) -> (ProjectGitIdentity, WatchSet)
     };
     let watch = WatchSet {
         dirs: vec![(PathBuf::from(root), notify::RecursiveMode::NonRecursive)],
+        upstream_late: false,
     };
     (identity, watch)
+}
+
+/// How long until a root's read that ran out of time is tried again: 1 s,
+/// doubling to [`LONGEST_RETRY`].
+fn retry_wait(attempt: u32) -> Duration {
+    Duration::from_secs(1 << attempt.min(16)).min(LONGEST_RETRY)
 }
 
 /// Where reftable keeps `HEAD`, which `.git/HEAD` then only points at.
@@ -910,6 +922,10 @@ impl WatchContext {
 /// to watch (`git init`, a first fetch creating `refs/remotes`), the watch is
 /// re-armed. `None` when nothing could be watched.
 ///
+/// A read that ran out of time, or whose upstream count did, is tried again
+/// after [`retry_wait`]: nothing in `.git` need change again, so waiting for
+/// that would leave the root without its ahead and behind counts.
+///
 /// Runs on the blocking pool: FSEvents starts each stream on a thread of its
 /// own and waits for it, which under load takes seconds to minutes. On a
 /// runtime thread that stalls every task scheduled there (MESH-ISSUE.73).
@@ -967,10 +983,24 @@ fn arm_watch_blocking(context: WatchContext, root: String, watch: WatchSet) -> O
         }
     }
     tokio::spawn(async move {
+        let mut late = watch.upstream_late;
+        let mut attempt = 0;
         // Ends when the watcher (and with it `tx`) is dropped or replaced.
-        while rx.recv().await.is_some() {
-            tokio::time::sleep(REFRESH_DEBOUNCE).await;
-            while rx.try_recv().is_ok() {}
+        loop {
+            let changed = if late {
+                tokio::time::timeout(retry_wait(attempt), rx.recv()).await
+            } else {
+                Ok(rx.recv().await)
+            };
+            match changed {
+                Ok(None) => break,
+                Ok(Some(())) => {
+                    attempt = 0;
+                    tokio::time::sleep(REFRESH_DEBOUNCE).await;
+                    while rx.try_recv().is_ok() {}
+                }
+                Err(_) => attempt += 1,
+            }
             // The read's place in line: a newer read (a registration's)
             // that lands first is never overwritten by this one.
             let Some(read) = context.identities.upgrade().map(|ids| {
@@ -985,14 +1015,16 @@ fn arm_watch_blocking(context: WatchContext, root: String, watch: WatchSet) -> O
             )
             .await
             else {
+                late = true;
                 continue;
             };
+            late = next_watch.upstream_late;
             let Some(identities) = context.identities.upgrade() else {
                 break;
             };
             // A failed re-arm keeps the working watch and tries again on the
             // next change.
-            let replacement = if next_watch != watch {
+            let replacement = if next_watch.dirs != watch.dirs {
                 arm_watch(context.clone(), root.clone(), next_watch).await
             } else {
                 None
