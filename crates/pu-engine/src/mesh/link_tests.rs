@@ -751,6 +751,72 @@ async fn given_no_link_to_the_hub_should_still_change_it() {
     assert!(x.engine.mesh_policy().unwrap().hub.is_none());
 }
 
+/// V9: over a real hub link, the side whose policy conflicts at a lower
+/// version sends it even though it noted the conflict before the link
+/// opened, whether it is the hub or the member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_conflict_noted_before_the_link_should_still_tell_the_higher_side() {
+    let now = crate::mesh::unix_now;
+    for low_is_hub in [true, false] {
+        let low = MeshComputer::create();
+        let high = MeshComputer::join(&low, "high");
+        let x = MeshComputer::join(&low, "x");
+        let (hub, member) = if low_is_hub {
+            (&low, &high)
+        } else {
+            (&high, &low)
+        };
+        let address = listen(hub).await;
+        set_hub(&low, hub, address, &[&high]).await;
+        let both_admins = high
+            .store
+            .recover(low.paper.as_deref().unwrap(), now())
+            .unwrap();
+        high.engine.invalidate_mesh_edge();
+        low.engine.apply_mesh_policy(&both_admins).await.unwrap();
+
+        let revoked = low
+            .engine
+            .handle_request(Request::MeshRevoke {
+                member: x.member_id.clone(),
+                reason: Some("lost".into()),
+                recovery_key: None,
+            })
+            .await;
+        assert!(
+            matches!(revoked, Response::MeshPolicyResult { .. }),
+            "{revoked:?}"
+        );
+        for name in ["one", "two"] {
+            let renamed = high
+                .engine
+                .handle_request(Request::MeshRename {
+                    member: high.member_id.clone(),
+                    name: name.into(),
+                })
+                .await;
+            assert!(
+                matches!(renamed, Response::MeshPolicyResult { .. }),
+                "{renamed:?}"
+            );
+        }
+        assert!(version(&high) > version(&low));
+        let rival = high.engine.mesh_envelope().unwrap();
+        assert_eq!(
+            low.engine.learn_mesh_policy(&rival).await,
+            crate::mesh::spread::Learned::Conflict
+        );
+        let refuses_x = || {
+            let policy = high.engine.mesh_policy().unwrap();
+            policy.is_revoked(&x.member_id, "-")
+        };
+        assert!(!refuses_x());
+
+        start_link(member);
+        until("the higher side refuses the revoked machine", refuses_x).await;
+    }
+}
+
 /// C40 step 7, with real splices: 32 sessions spliced through the hub at
 /// once, and the hub's local status p99 within C15's 50 ms meanwhile.
 /// How many `status` calls the C15 p99 is taken over: with fewer than a
