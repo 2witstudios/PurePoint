@@ -116,6 +116,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_grant", "grant": {"from": "m-x", "to": "m-y", "ops": ["status"]}}),
         json!({"type": "mesh_ungrant", "from": "m-x", "to": "m-y"}),
         json!({"type": "mesh_revoke", "member": "m-x"}),
+        json!({"type": "mesh_rename", "member": "m-x", "name": "studio"}),
         json!({"type": "mesh_recover", "recovery_key": ""}),
         json!({"type": "mesh_policy_get"}),
         // Explicit peers and relayed calls (MESH-EDGE C23).

@@ -210,17 +210,22 @@ impl Monitor {
         dropped
     }
 
-    /// Remember the roster's names; whether any changed since last time
-    /// (never on the first look, nor outside a mesh).
+    /// Remember the roster's names; whether a member seen last time is now
+    /// called something else (never on the first look, nor outside a mesh).
+    /// Members joining or leaving are not renames: they have their own frames.
     fn follow_names(inner: &mut Inner, names: Option<Vec<(String, String)>>) -> bool {
         let Some(names) = names else {
             inner.names = None;
             return false;
         };
-        match inner.names.replace(names) {
-            Some(before) => inner.names.as_ref() != Some(&before),
-            None => false,
-        }
+        let Some(before) = inner.names.replace(names) else {
+            return false;
+        };
+        let now = inner.names.as_deref().unwrap_or_default();
+        before.iter().any(|(id, name)| {
+            now.iter()
+                .any(|(other, renamed)| other == id && renamed != name)
+        })
     }
 
     /// Subscribe, starting the prober if it isn't running. The snapshot
