@@ -98,7 +98,8 @@ pub const OP_PROJECTS: &str = "projects";
 /// shell with the target owner's authority outside any project.
 pub const OP_MACHINE_HOME: &str = "machine_home";
 /// `push_register`: `PushRegister` and `PushUnregister` of this client's
-/// notification token on the target.
+/// notification token on the target, and every push to it. A client removes
+/// a registration it made without it.
 pub const OP_PUSH_REGISTER: &str = "push_register";
 /// `point_guard`: this computer's Point Guard chat, served by its bridge (no
 /// daemon request names it; the bridge asks with `CheckGrant`). Reading
@@ -394,6 +395,22 @@ pub struct RosterEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub cert_not_after: Option<i64>,
+}
+
+impl RosterEntry {
+    /// The member's certificate as the roster has it (no keys), to decide
+    /// for a member that isn't connected as for its own session.
+    pub fn as_cert(&self, mesh_id: &str, expires_at: i64) -> MemberCert {
+        MemberCert {
+            member_id: self.id.clone(),
+            kind: self.kind,
+            mesh_id: mesh_id.to_string(),
+            serial: self.cert_serial.clone(),
+            spki: Vec::new(),
+            se_spki: None,
+            expires_at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

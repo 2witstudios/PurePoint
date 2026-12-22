@@ -1,6 +1,6 @@
 //! Push notification requests and the dispatcher that watches every agent.
 use super::Engine;
-use crate::push::events::Observed;
+use crate::push::{OwnerGrant, events::Observed};
 use pu_core::protocol::{PushDeviceRegistration, Response};
 use std::collections::HashMap;
 use std::path::Path;
@@ -34,8 +34,13 @@ impl Engine {
 
     pub(super) fn handle_push_unregister(&self, device_id: &str, member: Option<&str>) -> Response {
         match self.push.unregister_as(device_id, member) {
+            // A member needs no grant for this (C2.3), so it is told of its
+            // own registrations only.
             Ok(_) => Response::PushDevices {
-                devices: self.push.devices(),
+                devices: match member {
+                    Some(member) => self.push.devices_of(member),
+                    None => self.push.devices(),
+                },
             },
             Err(message) => invalid(message),
         }
@@ -50,7 +55,9 @@ impl Engine {
     pub(super) async fn handle_push_test(&self, device_id: &str) -> Response {
         match self
             .push
-            .test(device_id, chrono::Utc::now().timestamp_millis())
+            .test(device_id, chrono::Utc::now().timestamp_millis(), |member| {
+                self.push_grant(member)
+            })
             .await
         {
             Some(outcome) => Response::PushTestResult {
@@ -77,10 +84,19 @@ impl Engine {
                     return;
                 };
                 let observed = engine.push_observations().await;
-                engine
-                    .push
-                    .tick(&observed, chrono::Utc::now().timestamp_millis(), agent_name);
+                engine.push_tick(&observed, chrono::Utc::now().timestamp_millis());
             }
+        });
+    }
+
+    /// Push what is new in `observed`, each send checked against its
+    /// owner's grant then (C2.3).
+    pub(super) fn push_tick(self: &Arc<Self>, observed: &[Observed], now_ms: i64) {
+        let engine = Arc::downgrade(self);
+        self.push.tick(observed, now_ms, agent_name, move |member| {
+            engine
+                .upgrade()
+                .map_or(OwnerGrant::Unknown, |engine| engine.push_grant(member))
         });
     }
 
