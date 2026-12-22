@@ -1424,7 +1424,6 @@ mod dpapi {
     }
 }
 
-/// Whether `entry` revokes a member of `policy`'s admin set.
 /// The member other than `member_id` that already holds `name`, in any
 /// case: one name is one member, for joins and renames alike (MESH-NAME).
 fn name_holder<'a>(policy: &'a Policy, name: &str, member_id: &str) -> Option<&'a RosterEntry> {
@@ -1434,6 +1433,7 @@ fn name_holder<'a>(policy: &'a Policy, name: &str, member_id: &str) -> Option<&'
         .find(|m| m.id != member_id && m.name.eq_ignore_ascii_case(name))
 }
 
+/// Whether `entry` revokes a member of `policy`'s admin set.
 fn names_an_admin(policy: &Policy, entry: &Revoked) -> bool {
     policy.members.iter().filter(|m| m.admin).any(|admin| {
         entry.id.as_deref() == Some(admin.id.as_str())
