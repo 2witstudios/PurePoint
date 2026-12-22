@@ -180,9 +180,6 @@ export function makeSidebarRenderState(
 /** The name this computer goes by in the tree when no local machine snapshot names it. */
 const THIS_COMPUTER = 'This machine';
 
-/** The name this computer's machine row and Local checkouts go by on Windows. */
-export const LOCAL_COMPUTER_NAME = 'Windows';
-
 /**
  * Every checkout the sidebar shows, where it lives: local projects, then each computer's. The
  * local ones take the local machine snapshot's location when there is one, else `localHealth`.

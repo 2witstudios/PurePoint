@@ -3025,6 +3025,24 @@
       "expect": []
     }
   ],
+  "nameCases": {
+    "comment": "Rename…: m-laptop is renamed; the roster is m-studio \"studio\" and m-laptop \"laptop\". expect is a texts key, or null when the name is fine (its own name included); holder is the name nameTaken fills in.",
+    "member": "m-laptop",
+    "roster": [
+      { "id": "m-studio", "name": "studio" },
+      { "id": "m-laptop", "name": "laptop" }
+    ],
+    "cases": [
+      { "name": "studio-pc", "expect": null },
+      { "name": "  studio-pc  ", "expect": null },
+      { "name": "   ", "expect": "nameEmpty" },
+      { "name": "studio pc", "expect": "nameSpace" },
+      { "name": "a:b", "expect": "nameColon" },
+      { "name": "LOCAL", "expect": "nameReserved" },
+      { "name": "Studio", "expect": "nameTaken", "holder": "studio" },
+      { "name": "laptop", "expect": null }
+    ]
+  },
   "texts": {
     "grant": "Grant…",
     "grantTitle": "Grant <name> access",
@@ -3060,6 +3078,16 @@
     "updateMessage": "<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back.",
     "updateConfirm": "Update",
     "wake": "Wake",
+    "rename": "Rename…",
+    "renameTitle": "Rename <name>",
+    "renameMessage": "Every machine in the mesh shows the new name. Addresses that use the old one stop working.",
+    "renameField": "Name",
+    "renameConfirm": "Rename",
+    "nameEmpty": "Enter a name.",
+    "nameSpace": "A name is one word: no spaces.",
+    "nameColon": "A name can't contain “:”.",
+    "nameReserved": "“local” always means this machine. Choose another name.",
+    "nameTaken": "<name> already has this name.",
     "notAdmin": "Only an admin can change grants or remove members. Ask an admin."
   }
 }

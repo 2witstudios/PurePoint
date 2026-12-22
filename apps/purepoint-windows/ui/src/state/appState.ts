@@ -60,7 +60,9 @@ import {
   stepTarget,
   unreachableReason,
 } from '../model/projectGroup';
-import { LOCAL_COMPUTER_NAME, sidebarProjectGroups } from '../model/sidebarOutline';
+import { sidebarProjectGroups } from '../model/sidebarOutline';
+import { localMachineName } from '../model/meshName.ts';
+import { hostNameStore, loadHostName } from '../services/hostName.ts';
 import type {
   MachineSnapshot,
   ProjectSnapshot,
@@ -463,6 +465,7 @@ export class AppState implements ProjectStateOwner {
     this.mesh =
       options.mesh ??
       (this.followsLocalDaemon ? sharedMeshFollower() : new Follower(detachedMeshBackend));
+    if (this.followsLocalDaemon) loadHostName();
     this.showNewWorktreeDialog =
       options.showNewWorktreeDialog ??
       ((target) => {
@@ -515,6 +518,16 @@ export class AppState implements ProjectStateOwner {
   /** This computer's member ID in its mesh, or null outside one. */
   private get thisMember(): string | null {
     return this.mesh.roster?.thisMember ?? null;
+  }
+
+  /** This PC's mesh state, for views that show its name (`localMachineName`). */
+  get meshStore(): MeshFollower['store'] {
+    return this.mesh.store;
+  }
+
+  /** This PC's name (MESH-NAME): its roster name in a mesh, else its host name. */
+  get localMachineName(): string {
+    return localMachineName(this.mesh.roster, hostNameStore.getState().hostName);
   }
 
   // MARK: Observable accessors
@@ -1278,7 +1291,7 @@ export class AppState implements ProjectStateOwner {
     if (response.type === 'error') throw new PublishProjectError(response.code, response.message);
     const result = decodePublishProjectResult(response);
     if (result === null) {
-      const name = machine?.machine.name ?? LOCAL_COMPUTER_NAME;
+      const name = machine?.machine.name ?? this.localMachineName;
       throw new PublishProjectError(
         'UNEXPECTED',
         `${name} did not publish ${project.projectRoot}.`,
@@ -1325,7 +1338,7 @@ export class AppState implements ProjectStateOwner {
     return openAtTargets(group, [
       {
         machineId: null,
-        name: LOCAL_COMPUTER_NAME,
+        name: this.localMachineName,
         isRunning: this.s.localDaemonHealth.kind === 'online',
         protocol: this.s.localDaemonProtocol,
       },
@@ -1426,7 +1439,7 @@ export class AppState implements ProjectStateOwner {
         ? null
         : (this.machines.find((candidate) => candidate.machine.id === machineId) ?? null);
     const name =
-      machineId === null ? LOCAL_COMPUTER_NAME : (machine?.machine.name ?? 'That machine');
+      machineId === null ? this.localMachineName : (machine?.machine.name ?? 'That machine');
     if (machineId !== null && machine === null) {
       throw new CloneProjectError('UNAVAILABLE', 'That machine is no longer in the sidebar.');
     }
@@ -1779,7 +1792,7 @@ export class AppState implements ProjectStateOwner {
     const machineId = project.machineId?.toLowerCase() ?? null;
     let reason: string | null;
     if (machineId === null) {
-      reason = unreachableReason(localLocation(LOCAL_COMPUTER_NAME, this.s.localDaemonHealth));
+      reason = unreachableReason(localLocation(this.localMachineName, this.s.localDaemonHealth));
     } else {
       const machine = this.machines.find(
         (candidate) => candidate.machine.id.toLowerCase() === machineId,

@@ -134,6 +134,7 @@ pub fn run() {
             daemon::daemon_request,
             daemon::stream::daemon_stream_request,
             daemon::daemon_health,
+            daemon::host_name,
             daemon::daemon_status,
             daemon::home_folder,
             daemon::machine::machines_load,

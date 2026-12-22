@@ -9,7 +9,8 @@ import { useMemo } from 'react';
 import { createStore, useStore } from 'zustand';
 import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.ts';
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
-import { LOCAL_COMPUTER_NAME } from '../../model/sidebarOutline.ts';
+import { localMachineName } from '../../model/meshName.ts';
+import { hostNameStore } from '../../services/hostName.ts';
 import { sidebarMachines } from '../../model/meshMachines.ts';
 import { meshActionGate } from '../../model/meshGrants.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
@@ -54,6 +55,8 @@ export function SidebarOutlineView({
   const machines = useStore(app.store, (state) => state.machines);
   const order = useStore(app.store, (state) => state.projectGroupOrder);
   const localHealth = useStore(app.store, (state) => state.localDaemonHealth);
+  const meshRoster = useStore(app.meshStore, (state) => state.roster);
+  const hostName = useStore(hostNameStore, (state) => state.hostName);
   // Any project's own state (agents, worktrees) or a layout error changing re-renders the rows.
   useStore(app.store, (state) => state.projectRevision);
   const registryStore = app.registry?.store ?? NO_REGISTRY;
@@ -66,7 +69,7 @@ export function SidebarOutlineView({
   const projectSnapshots = projects.map((project) => project.snapshot());
   const local: MachineSnapshot = {
     id: 'local',
-    name: LOCAL_COMPUTER_NAME,
+    name: localMachineName(meshRoster, hostName),
     sshHost: '',
     isLocal: true,
     localHealth,

@@ -146,6 +146,16 @@ struct MeshGrantsFixtureTests {
         #expect(texts["updateMessage"] as? String == MeshGrants.Text.updateMessage)
         #expect(texts["updateConfirm"] as? String == MeshGrants.Text.updateConfirm)
         #expect(texts["wake"] as? String == MeshGrants.Text.wake)
+        #expect(texts["rename"] as? String == MeshGrants.Text.rename)
+        #expect(texts["renameTitle"] as? String == MeshGrants.Text.renameTitle)
+        #expect(texts["renameMessage"] as? String == MeshGrants.Text.renameMessage)
+        #expect(texts["renameField"] as? String == MeshGrants.Text.renameField)
+        #expect(texts["renameConfirm"] as? String == MeshGrants.Text.renameConfirm)
+        #expect(texts["nameEmpty"] as? String == MeshGrants.Text.nameEmpty)
+        #expect(texts["nameSpace"] as? String == MeshGrants.Text.nameSpace)
+        #expect(texts["nameColon"] as? String == MeshGrants.Text.nameColon)
+        #expect(texts["nameReserved"] as? String == MeshGrants.Text.nameReserved)
+        #expect(texts["nameTaken"] as? String == MeshGrants.Text.nameTaken)
         #expect(texts["notAdmin"] as? String == MeshGrants.Text.notAdmin)
     }
 

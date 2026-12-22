@@ -13,6 +13,7 @@ import {
   type MeshPreset,
   meshAdminText,
 } from '../../model/meshGrants.ts';
+import { meshNameProblem } from '../../model/meshName.ts';
 
 /** A computer a grant may name as its target. */
 export interface MeshGrantTarget {
@@ -40,6 +41,7 @@ export function MeshMemberAdmin({
   onGrant,
   onRevoke,
   onRemove,
+  onRename,
 }: {
   name: string;
   grants: readonly MeshMemberGrant[];
@@ -48,6 +50,8 @@ export function MeshMemberAdmin({
   onGrant?: (() => void) | undefined;
   onRevoke: (grant: MeshMemberGrant) => void;
   onRemove?: (() => void) | undefined;
+  /** Rename… (MESH-NAME), on an admin only, for a computer. */
+  onRename?: (() => void) | undefined;
 }) {
   return (
     <div className="devices-mesh-admin">
@@ -86,6 +90,11 @@ export function MeshMemberAdmin({
         {computer?.offline === false && computer.onUpdate !== undefined && (
           <button type="button" className="settings-button" onClick={computer.onUpdate}>
             {MESH_ADMIN_TEXTS.update}
+          </button>
+        )}
+        {onRename !== undefined && (
+          <button type="button" className="settings-button" onClick={onRename}>
+            {MESH_ADMIN_TEXTS.rename}
           </button>
         )}
         {onGrant !== undefined && (
@@ -199,6 +208,90 @@ export function MeshGrantSheet({
             }}
           >
             {MESH_ADMIN_TEXTS.draftConfirm}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Rename… (MESH-NAME): a new name for member `member`, checked as you type as the daemon will
+ * check it (`meshNameProblem`); Rename is off until it passes or while it is the same name.
+ */
+export function MeshRenameDialog({
+  name,
+  member,
+  roster,
+  onRename,
+  onCancel,
+}: {
+  name: string;
+  member: string;
+  roster: readonly { readonly id: string; readonly name: string }[];
+  onRename: (name: string) => void;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(name);
+  const title = meshAdminText(MESH_ADMIN_TEXTS.renameTitle, name);
+  const trimmed = draft.trim();
+  const problem = meshNameProblem(draft, member, roster);
+  const submit = () => {
+    if (problem === null && trimmed !== name) onRename(trimmed);
+  };
+  return (
+    <div
+      className="sidebar-confirm-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onCancel();
+      }}
+    >
+      <div
+        className="sidebar-confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-testid="devices-mesh-rename"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            onCancel();
+          }
+        }}
+      >
+        <h2 className="sidebar-confirm-title">{title}</h2>
+        <p className="sidebar-confirm-message">{MESH_ADMIN_TEXTS.renameMessage}</p>
+        <input
+          className="settings-text-field"
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+          aria-label={MESH_ADMIN_TEXTS.renameField}
+          placeholder={MESH_ADMIN_TEXTS.renameField}
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') submit();
+          }}
+        />
+        {problem !== null && trimmed !== '' && (
+          <p className="settings-error" role="alert" data-testid="devices-mesh-rename-problem">
+            {problem}
+          </p>
+        )}
+        <div className="sidebar-confirm-buttons">
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-default="true"
+            disabled={problem !== null || trimmed === name}
+            onClick={submit}
+          >
+            {MESH_ADMIN_TEXTS.renameConfirm}
           </button>
         </div>
       </div>

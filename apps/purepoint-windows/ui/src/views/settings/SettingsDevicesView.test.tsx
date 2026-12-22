@@ -19,6 +19,7 @@ import type { Response } from '../../protocol';
 import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
 import type { SubscriptionStateEvent } from '../../services/subscriptions.ts';
 import { meshSnapshot } from '../../test/meshSnapshot.ts';
+import { hostNameStore } from '../../services/hostName.ts';
 
 const palette = vi.hoisted(() => ({ showMachinePalette: vi.fn() }));
 vi.mock('../palette/openPalette.ts', async (importOriginal) => ({
@@ -108,6 +109,7 @@ function renderDevices({
 
 afterEach(() => {
   vi.restoreAllMocks();
+  hostNameStore.setState({ hostName: null });
 });
 
 describe('SettingsDevicesView in a mesh (C44)', () => {
@@ -563,6 +565,52 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
       meshGrantRequests('control', 'm-studio', 'm-attic', null),
     );
     expect(screen.queryByTestId('devices-mesh-admin-error')).toBeNull();
+  });
+
+  it('given Rename… on a computer, should check the name as typed and send mesh_rename', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    const studio = await studioRow(mesh);
+    // Phones and tablets have no Rename….
+    expect(
+      within(screen.getByTestId('devices-mesh-device-d-phone')).queryByRole('button', {
+        name: 'Rename…',
+      }),
+    ).toBeNull();
+    fireEvent.click(within(studio).getByRole('button', { name: 'Rename…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Rename studio' });
+    const field = within(dialog).getByRole('textbox', { name: 'Name' });
+    const rename = within(dialog).getByRole('button', { name: 'Rename' });
+    expect(rename).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'Laptop' } });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('laptop already has this name.');
+    expect(rename).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'big pc' } });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('no spaces');
+    fireEvent.change(field, { target: { value: ' studio-pc ' } });
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+    fireEvent.click(rename);
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({
+        type: 'mesh_rename',
+        member: 'm-studio',
+        name: 'studio-pc',
+      });
+    });
+  });
+
+  it('given an admin, should offer Rename… on this PC by its roster name', async () => {
+    const mesh = meshFollower(rosterReply(true));
+    await studioRow(mesh);
+    const thisPc = screen.getByTestId('devices-this-pc');
+    expect(thisPc).toHaveTextContent('laptop');
+    fireEvent.click(within(thisPc).getByRole('button', { name: 'Rename…' }));
+    expect(screen.getByRole('dialog', { name: 'Rename laptop' })).toBeVisible();
+  });
+
+  it('given a computer that is not an admin, should offer no Rename…', async () => {
+    const mesh = meshFollower(rosterReply(false));
+    await studioRow(mesh);
+    expect(screen.queryByRole('button', { name: 'Rename…' })).toBeNull();
   });
 
   it('given Remove from Mesh…, should ask first and send mesh_revoke only on confirm', async () => {
@@ -1030,6 +1078,15 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
 });
 
 describe('SettingsDevicesView', () => {
+  it('given no mesh, this PC should go by its host name, with This PC as its caption', () => {
+    hostNameStore.setState({ hostName: 'STUDIO-PC' });
+    renderDevices();
+    const thisPc = screen.getByTestId('devices-this-pc');
+    expect(thisPc).toHaveTextContent('STUDIO-PC');
+    expect(thisPc).toHaveTextContent('This PC');
+    expect(within(thisPc).queryByRole('button', { name: 'Rename…' })).toBeNull();
+  });
+
   it('given this PC and an SSH computer, should list this PC and SSH computers', () => {
     const { removeMachine } = renderDevices();
     const computers = screen.getByTestId('devices-computers');

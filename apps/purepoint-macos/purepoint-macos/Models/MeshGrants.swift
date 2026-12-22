@@ -303,6 +303,16 @@ nonisolated enum MeshGrants {
             "<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back."
         static let updateConfirm = "Update"
         static let wake = "Wake"
+        static let rename = "Rename…"
+        static let renameTitle = "Rename <name>"
+        static let renameMessage = "Every machine in the mesh shows the new name. Addresses that use the old one stop working."
+        static let renameField = "Name"
+        static let renameConfirm = "Rename"
+        static let nameEmpty = "Enter a name."
+        static let nameSpace = "A name is one word: no spaces."
+        static let nameColon = "A name can't contain “:”."
+        static let nameReserved = "“local” always means this machine. Choose another name."
+        static let nameTaken = "<name> already has this name."
         static let notAdmin = "Only an admin can change grants or remove members. Ask an admin."
 
         static func named(_ text: String, _ name: String) -> String {

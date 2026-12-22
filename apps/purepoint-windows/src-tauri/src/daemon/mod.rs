@@ -137,6 +137,17 @@ pub fn home_folder() -> Option<String> {
         .map(|h| h.display().to_string())
 }
 
+/// This PC's host name (`COMPUTERNAME`): the name the app shows for it outside
+/// a mesh (MESH-NAME). `None` when the system names none.
+#[tauri::command]
+pub fn host_name() -> Option<String> {
+    ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .map(|name| name.trim().to_string())
+        .find(|name| !name.is_empty())
+}
+
 /// The current connection state (the last `daemon-state` payload).
 #[tauri::command]
 pub fn daemon_status(state: State<'_, DaemonState>) -> ConnectionState {
