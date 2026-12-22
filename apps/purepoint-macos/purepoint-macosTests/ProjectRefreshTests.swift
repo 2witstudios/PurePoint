@@ -241,6 +241,42 @@ struct ManifestWriteRefreshTests {
         await waitUntil { !project.isRefreshing }
     }
 
+    /// Dropping a saved workspace can't be undone, so only its machine's live inventory may.
+    @Test(arguments: [true, false])
+    func aBrowserInAMissingWorktreeIsDroppedOnlyOnALiveInventory(live: Bool) {
+        let registry = WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        let project = ProjectState(
+            projectRoot: "/tmp/pu-gone", service: GatedWorkspaceService(), registry: registry, endpoint: .machine(UUID()),
+            host: UnavailableProjectHost())
+        project.reportsLiveInventory = { live }
+        var saved = Workspace.adopting(agentId: "ag-a", container: .worktree("wt-1"))
+        saved.setContent(.browser(tabId: "T-1", url: nil), forSurface: 0)
+        registry.registerRemoteProject(project.projectId, restored: [saved], save: { _, _ in })
+
+        project.applyStatusEvent(rootAgents: [], worktrees: [])
+
+        #expect(registry.workspaces(forProject: project.projectId).isEmpty == live)
+    }
+
+    #if os(macOS)
+    @Test func aMachineReportsALiveInventoryOnlyOnlineLoadedAndReachedDirectly() {
+        func known(online: Bool = true, loaded: Bool = true, ssh: Bool = false, state: String = "ok", route: String?) -> Bool {
+            MachineState.reportsLiveInventory(
+                online: online, loaded: loaded, overSSH: ssh,
+                entry: MeshDeviceCatalog.Entry(memberId: "m-a", state: state, route: route, since: 1))
+        }
+        #expect(known(route: "direct"))
+        #expect(known(ssh: true, route: nil))
+        #expect(!known(online: false, route: "direct"))
+        #expect(!known(loaded: false, route: "direct"))
+        #expect(!known(online: false, ssh: true, route: nil))
+        #expect(!known(state: "unreachable", route: "direct"))
+        #expect(!known(route: "hub"))
+        #expect(!known(route: nil))
+        #expect(!MachineState.reportsLiveInventory(online: true, loaded: true, overSSH: false, entry: nil))
+    }
+    #endif
+
     @Test func givenALiveStatusStreamAManifestWriteSendsNoSecondStatusRequest() async {
         let service = GatedWorkspaceService()
         let app = AppState(service: service, followsLocalDaemon: false)

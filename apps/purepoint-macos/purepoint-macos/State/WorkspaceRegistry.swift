@@ -68,8 +68,6 @@ final class WorkspaceRegistry {
     /// The latest live-agent list each project's manifest produced, kept so a pane binding
     /// can reconcile immediately instead of waiting for the next manifest change.
     @ObservationIgnored private var liveByProject: [String: [LiveAgent]] = [:]
-    /// The worktree IDs of the same manifest: what was open in one that is gone goes with it.
-    @ObservationIgnored private var worktreesByProject: [String: Set<String>] = [:]
     @ObservationIgnored private var loadedProjects = Set<String>()
     @ObservationIgnored private var saveWorkItems: [String: DispatchWorkItem] = [:]
     /// Projects with a layout change not yet written: only these are flushed at quit, so a
@@ -163,10 +161,7 @@ final class WorkspaceRegistry {
         let merged = WorkspaceLayoutMerge.merge(
             base: base, ours: decoded(workspacesByProject[projectId] ?? []), theirs: workspaces,
             oursBase: liveByProject[projectId].map {
-                decoded(
-                    WorkspaceReconciler.reconcile(
-                        stored: base, live: withUnconfirmed($0, projectRoot: projectId),
-                        worktrees: worktreesByProject[projectId]))
+                decoded(WorkspaceReconciler.reconcile(stored: base, live: withUnconfirmed($0, projectRoot: projectId)))
             })
         if let live = liveByProject[projectId] {
             let known = Set(live.map(\.id))
@@ -210,8 +205,9 @@ final class WorkspaceRegistry {
 
     /// Adopt a local project's layout document if something other than this app wrote it
     /// since this app last read or wrote it — a Mac that opened the project over SSH. Cheap
-    /// when nothing changed: one `stat`.
-    func adoptLocalLayoutIfChanged(projectRoot: String) {
+    /// when nothing changed: one `stat`. Returns whether it adopted one.
+    @discardableResult
+    func adoptLocalLayoutIfChanged(projectRoot: String) -> Bool {
         guard !ProjectKey(id: projectRoot).isRemote, loadedProjects.contains(projectRoot),
             let known = localLayoutStamps[projectRoot],
             WorkspacePersistence.localModifiedMs(projectRoot: projectRoot) != known,
@@ -219,10 +215,11 @@ final class WorkspaceRegistry {
                 path: WorkspacePersistence.filePath(projectRoot: projectRoot),
                 maxBytes: WorkspacePersistence.maxRemoteLayoutBytes),
             !read.truncated, !WorkspacePersistence.isNewerThanSupported(data: read.data)
-        else { return }
+        else { return false }
         localLayoutStamps[projectRoot] = read.modifiedMs
         adoptExternalLayout(
             projectRoot, workspaces: WorkspacePersistence.workspaces(from: read.data))
+        return true
     }
 
     /// Names of file tabs in this project's workspaces holding unsaved edits.
@@ -303,15 +300,20 @@ final class WorkspaceRegistry {
     /// `pending` are agents a spawn reply named that the manifest does not list yet
     /// (`OptimisticAgents.pendingLive`): they count as live, so the tab bound to one is kept
     /// until the manifest catches up.
+    ///
+    /// `worktreesConfirmed` says the owning machine reported `worktrees` just now
+    /// (`ProjectState.reportsLiveInventory`). Only then does a worktree missing from them count as
+    /// removed, and what was left open in it leave the saved layout for good. A snapshot, or any
+    /// other pass over the layout, drops nothing.
     func reconcile(
-        projectRoot: String, rootAgents: [AgentModel], worktrees: [WorktreeModel], pending: [LiveAgent] = []
+        projectRoot: String, rootAgents: [AgentModel], worktrees: [WorktreeModel], pending: [LiveAgent] = [],
+        worktreesConfirmed: Bool = false
     ) {
         var live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
         let listed = Set(live.map(\.id))
         live += pending.filter { !listed.contains($0.id) }
         // A failed restore must still retain the current manifest for a later Retry.
         liveByProject[projectRoot] = live
-        worktreesByProject[projectRoot] = Set(worktrees.map(\.id))
         if isAwaitingRemoteLayout(projectRoot) {
             // Show the agents now, in a default layout. Nothing is saved until the machine's
             // layout has been read (no saver is registered), and that layout then replaces it.
@@ -324,10 +326,13 @@ final class WorkspaceRegistry {
         do { _ = try loadProjectIfNeeded(projectRoot) } catch { return }
         // A Mac working on this project over SSH may have just written the tab this new agent
         // was spawned for; take its layout first so the agent lands there.
-        adoptLocalLayoutIfChanged(projectRoot: projectRoot)
+        let adopted = adoptLocalLayoutIfChanged(projectRoot: projectRoot)
         // This manifest is current: an agent a document names that it lacks has exited.
         unconfirmedAgents[projectRoot] = nil
-        publish(projectRoot: projectRoot, stored: workspacesByProject[projectRoot] ?? [], live: live)
+        // A layout another Mac just wrote may name a worktree newer than this manifest.
+        publish(
+            projectRoot: projectRoot, stored: workspacesByProject[projectRoot] ?? [], live: live,
+            worktrees: worktreesConfirmed && !adopted ? Set(worktrees.map(\.id)) : nil)
     }
 
     /// `live` plus the agents an adopted document placed before the manifest listed them.
@@ -336,13 +341,16 @@ final class WorkspaceRegistry {
         return live + (unconfirmedAgents[projectRoot] ?? []).filter { !known.contains($0.id) }
     }
 
-    /// Reconcile `stored` against `live` and publish the result if it changed.
-    private func publish(projectRoot: String, stored: [Workspace], live: [LiveAgent]) {
+    /// Reconcile `stored` against `live` and publish the result if it changed. `worktrees` are
+    /// the project's, when its machine has just reported them.
+    private func publish(
+        projectRoot: String, stored: [Workspace], live: [LiveAgent], worktrees: Set<String>? = nil
+    ) {
         let live = withUnconfirmed(live, projectRoot: projectRoot)
         let reconciled = WorkspaceReconciler.reconcile(
             stored: stored, live: deferringReservedAgents(projectRoot: projectRoot, stored: stored, live: live),
             reserved: reservedWorkspaceIds(projectRoot: projectRoot).union(unsavedWorkspaceIds(stored)),
-            worktrees: worktreesByProject[projectRoot])
+            worktrees: worktrees)
         guard reconciled != workspacesByProject[projectRoot] else { return }
 
         workspacesByProject[projectRoot] = reconciled
@@ -1105,7 +1113,6 @@ final class WorkspaceRegistry {
         workspacesByProject[projectRoot] = nil
         reservationsByProject[projectRoot] = nil
         liveByProject[projectRoot] = nil
-        worktreesByProject[projectRoot] = nil
         layoutErrorsByProject[projectRoot] = nil
         loadedProjects.remove(projectRoot)
         remoteSavers[projectRoot] = nil

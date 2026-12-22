@@ -301,8 +301,6 @@ export class WorkspaceRegistry {
    * reconcile immediately instead of waiting for the next manifest change.
    */
   private readonly liveByProject = new Map<string, LiveAgent[]>();
-  /** The worktree IDs of the same manifest: what was open in one that is gone goes with it. */
-  private readonly worktreesByProject = new Map<string, ReadonlySet<string>>();
   private readonly loadedProjects = new Set<string>();
   private readonly saveWorkItems = new Map<string, SaveWorkItem>();
   /**
@@ -446,14 +444,7 @@ export class WorkspaceRegistry {
       workspaces,
       live === undefined
         ? null
-        : this.decoded(
-            reconcileWorkspaces(
-              base,
-              this.withUnconfirmed(live, projectId),
-              undefined,
-              this.worktreesByProject.get(projectId),
-            ),
-          ),
+        : this.decoded(reconcileWorkspaces(base, this.withUnconfirmed(live, projectId))),
     );
     if (live !== undefined) {
       const known = new Set(live.map((agent) => agent.id));
@@ -511,13 +502,13 @@ export class WorkspaceRegistry {
   /**
    * Adopt a local project's layout document if something other than this app wrote it since this
    * app last read or wrote it: a machine that opened the project over SSH. Cheap when nothing
-   * changed: one stat.
+   * changed: one stat. Returns whether it adopted one.
    */
-  adoptLocalLayoutIfChanged(projectRoot: string): void {
-    if (isRemoteProjectKey(projectRoot) || !this.isLoaded(projectRoot)) return;
-    if (!this.localLayoutStamps.has(projectRoot)) return;
+  adoptLocalLayoutIfChanged(projectRoot: string): boolean {
+    if (isRemoteProjectKey(projectRoot) || !this.isLoaded(projectRoot)) return false;
+    if (!this.localLayoutStamps.has(projectRoot)) return false;
     const known = this.localLayoutStamps.get(projectRoot) ?? null;
-    if (this.persistence.localModifiedMs(projectRoot) === known) return;
+    if (this.persistence.localModifiedMs(projectRoot) === known) return false;
     let read;
     try {
       read = this.persistence.readLocal(
@@ -525,11 +516,12 @@ export class WorkspaceRegistry {
         this.persistence.maxRemoteLayoutBytes,
       );
     } catch {
-      return;
+      return false;
     }
-    if (read.truncated || this.persistence.isNewerThanSupported(read.data)) return;
+    if (read.truncated || this.persistence.isNewerThanSupported(read.data)) return false;
     this.localLayoutStamps.set(projectRoot, read.modifiedMs);
     this.adoptExternalLayout(projectRoot, this.persistence.workspaces(read.data));
+    return true;
   }
 
   /** Names of file tabs in this project's workspaces holding unsaved edits. */
@@ -614,6 +606,7 @@ export class WorkspaceRegistry {
     projectRoot: string,
     rootAgents: readonly AgentModel[],
     worktrees: readonly WorktreeModel[],
+    worktreesConfirmed = false,
   ): void {
     const live = liveAgents(rootAgents, worktrees);
     this.agentNames.set(
@@ -627,7 +620,6 @@ export class WorkspaceRegistry {
     );
     // A failed restore must still retain the current manifest for a later Retry.
     this.liveByProject.set(projectRoot, live);
-    this.worktreesByProject.set(projectRoot, new Set(worktrees.map((worktree) => worktree.id)));
     if (this.isAwaitingRemoteLayout(projectRoot)) {
       // Show the agents now, in a default layout. Nothing is saved until the machine's layout has
       // been read (no saver is registered), and that layout then replaces it.
@@ -641,28 +633,34 @@ export class WorkspaceRegistry {
     }
     // A machine working on this project over SSH may have just written the tab this new agent was
     // spawned for; take its layout first so the agent lands there.
-    this.adoptLocalLayoutIfChanged(projectRoot);
+    const adopted = this.adoptLocalLayoutIfChanged(projectRoot);
     // This manifest is current: an agent a document names that it lacks has exited.
     this.unconfirmedAgents.delete(projectRoot);
-    this.publish(projectRoot, this.workspaces(projectRoot), live);
+    // A layout another machine just wrote may name a worktree newer than this manifest.
+    const known = worktreesConfirmed && !adopted ? new Set(worktrees.map((w) => w.id)) : null;
+    this.publish(projectRoot, this.workspaces(projectRoot), live, known);
   }
 
   private withUnconfirmed(live: readonly LiveAgent[], projectRoot: string): LiveAgent[] {
     return withUnconfirmed(live, this.unconfirmedAgents.get(projectRoot) ?? []);
   }
 
-  /** Reconcile `stored` against `live` and publish the result if it changed. */
+  /**
+   * Reconcile `stored` against `live` and publish the result if it changed. `worktrees` are the
+   * project's, when its machine has just reported them.
+   */
   private publish(
     projectRoot: string,
     stored: readonly Workspace[],
     live: readonly LiveAgent[],
+    worktrees: ReadonlySet<string> | null = null,
   ): void {
     const withHeld = this.withUnconfirmed(live, projectRoot);
     const reconciled = reconcileWorkspaces(
       stored,
       deferringReservedAgents(this.reservationsByProject.get(projectRoot) ?? [], stored, withHeld),
       new Set([...this.reservedWorkspaceIds(projectRoot), ...this.unsavedWorkspaceIds(stored)]),
-      this.worktreesByProject.get(projectRoot),
+      worktrees,
     );
     const current = this.workspacesByProject[projectRoot];
     if (current !== undefined && structurallyEqual(reconciled, current)) return;
@@ -1195,7 +1193,6 @@ export class WorkspaceRegistry {
     this.setWorkspaces(projectRoot, null);
     this.reservationsByProject.delete(projectRoot);
     this.liveByProject.delete(projectRoot);
-    this.worktreesByProject.delete(projectRoot);
     this.setLayoutError(projectRoot, null);
     this.loadedProjects.delete(projectRoot);
     this.remoteSavers.delete(projectRoot);

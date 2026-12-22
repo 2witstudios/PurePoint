@@ -1,6 +1,7 @@
 // ProjectState (WIN-6.0): open sequence, status-event application, kill suppression, spawns and
 // the remote layout restore, with the daemon and backend events stood in for.
 import { describe, expect, it, vi } from 'vitest';
+import { browserContent } from '../model/workspace';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
@@ -267,6 +268,22 @@ describe('ProjectState', () => {
     await until(() => o.toasts.length > 0);
     expect(requests.map((request) => request.type)).toEqual(['reopen_project']);
     expect(o.toasts).toEqual([`Could not open ${root}: pipe closed`]);
+  });
+
+  it('drops a browser from a removed worktree on a status, never on the last-known worktrees', async () => {
+    const { project, registry, layout } = setup(() => ({ type: 'ok' }));
+    await layout.open(root);
+    project.applyStatusEvent([worktreeEntry('wt-1', ['ag-1'])], []);
+    await until(() => registry.workspace('ws-ag-1') !== null);
+    registry.newTab('ws-ag-1', 0, browserContent('T-1', null));
+
+    // The worktrees shown until the daemon answers, then a change made on them here.
+    project.restoreWorktrees([]);
+    project.removeAndKillAgent('ag-1');
+    expect(registry.workspaces(root).map((w) => w.id)).toEqual(['ws-ag-1']);
+
+    project.applyStatusEvent([], []);
+    await until(() => registry.workspaces(root).length === 0);
   });
 
   it('applies status events and drops a killed agent until the manifest catches up', async () => {

@@ -127,6 +127,11 @@ final class ProjectState: Identifiable {
         hasLoadedWorktrees = true
     }
 
+    /// Whether a status applied now is its machine's own live inventory, so a worktree missing
+    /// from it is known to be gone. Always for this Mac's daemon; `MachineState` answers for a
+    /// remote project, and until it does nothing is known gone.
+    @ObservationIgnored lazy var reportsLiveInventory: () -> Bool = { [isRemote] in !isRemote }
+
     @ObservationIgnored weak var registry: WorkspaceRegistry?
     @ObservationIgnored weak var appState: AppState?
 
@@ -1063,7 +1068,11 @@ final class ProjectState: Identifiable {
     ///
     /// Reconciling on the same edge that delivers the agents is what keeps panes and rows
     /// in step: there is no window in which an agent exists but its workspace does not.
-    private func apply(rootAgents incoming: [AgentModel], worktrees incomingWorktrees: [WorktreeModel]) {
+    ///
+    /// `confirmed`: the daemon reported it just now, rather than the last session's snapshot.
+    private func apply(
+        rootAgents incoming: [AgentModel], worktrees incomingWorktrees: [WorktreeModel], confirmed: Bool = false
+    ) {
         worktreeMigrationMessage = nil
         authoritativeRootAgents = incoming
         authoritativeWorktrees = incomingWorktrees
@@ -1074,7 +1083,7 @@ final class ProjectState: Identifiable {
         let settled = next.reconcile(live: live)
         if next != optimistic { optimistic = next }
 
-        publish()
+        publish(worktreesConfirmed: confirmed && reportsLiveInventory())
         // After the layout has placed their agents: releasing a reservation first would let
         // its now-empty tab go as a ghost.
         for spawn in settled { settleSpawn(spawn) }
@@ -1082,7 +1091,7 @@ final class ProjectState: Identifiable {
 
     /// Show `authoritative ⊕ pending`: the last snapshot without the agents being killed, laid
     /// out with the agents spawn replies named that the snapshot does not list yet.
-    private func publish() {
+    private func publish(worktreesConfirmed: Bool = false) {
         let (visibleRoot, visibleWorktrees) = optimistic.visible(
             rootAgents: authoritativeRootAgents, worktrees: authoritativeWorktrees)
         mergeWorktrees(visibleWorktrees)
@@ -1090,7 +1099,7 @@ final class ProjectState: Identifiable {
         let live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
         registry?.reconcile(
             projectRoot: projectId, rootAgents: rootAgents, worktrees: worktrees,
-            pending: optimistic.pendingLive(excluding: live))
+            pending: optimistic.pendingLive(excluding: live), worktreesConfirmed: worktreesConfirmed)
     }
 
     /// The pending spawn a sidebar row is a placeholder for: one holding nothing else.
@@ -1303,7 +1312,7 @@ final class ProjectState: Identifiable {
         if daemonWaitFailure != nil { daemonWaitFailure = nil }
         provisionalTimeout?.cancel()
         provisionalTimeout = nil
-        apply(rootAgents: rootAgents, worktrees: worktrees)
+        apply(rootAgents: rootAgents, worktrees: worktrees, confirmed: true)
         if !hasLoadedWorktrees { hasLoadedWorktrees = true }
     }
 

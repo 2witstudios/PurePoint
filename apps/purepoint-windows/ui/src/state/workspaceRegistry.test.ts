@@ -99,10 +99,14 @@ describe('WorkspaceRegistryTests', () => {
     const registry = newRegistry();
     registry.reconcile(root, [], [worktree([agent('ag-a')])]);
     registry.newTab('ws-ag-a', 0, browserContent('T-1', null));
-    registry.reconcile(root, [], [worktree([])]);
+    registry.reconcile(root, [], [worktree([])], true);
     expect(ids(registry)).toEqual(['ws-ag-a']);
 
+    // Not reported by its machine just now (offline, loading, a snapshot): nothing is dropped.
     registry.reconcile(root, [], []);
+    expect(ids(registry)).toEqual(['ws-ag-a']);
+
+    registry.reconcile(root, [], [], true);
 
     expect(ids(registry)).toEqual([]);
   });
@@ -114,7 +118,7 @@ describe('WorkspaceRegistryTests', () => {
     const session = registry.fileTabs.session('ws-ag-a', tab, '/tmp/wt-1/a.md');
     Object.defineProperty(session, 'hasUnsavedChanges', { value: true });
 
-    registry.reconcile(root, [], []);
+    registry.reconcile(root, [], [], true);
 
     expect(ids(registry)).toEqual(['ws-ag-a']);
   });

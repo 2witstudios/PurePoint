@@ -16,6 +16,14 @@ import {
   isUserDisconnected,
 } from './machineState';
 import type { ProjectState } from './projectState';
+import {
+  adoptingWorkspace,
+  browserContent,
+  setSurfaceContent,
+  worktreeContainer,
+} from '../model/workspace';
+import { WorkspaceRegistry } from './workspaceRegistry';
+import { ManualScheduler, MemoryWorkspacePersistence } from './workspaceRegistry.fixtures';
 
 const MACHINE: Machine = { id: 'm1', name: 'studio', sshHost: 'studio-mac' };
 /** Relayed over SSH: trusted (MESH-SSH, D-H5). */
@@ -1320,6 +1328,92 @@ describe('MachineConnection', () => {
     expect(states).toEqual([{ kind: 'connecting' }]);
     await expect(subject.startDaemon()).resolves.toBe('no ssh');
     subject.disconnect();
+  });
+});
+
+// Dropping a saved workspace can't be undone, so only its machine's live inventory may.
+describe('a browser left open in a worktree the status does not list', () => {
+  const MESH: Machine = { id: 'm-studio', name: 'studio', sshHost: '', kind: 'mesh' };
+  const OFFLINE: MachineConnectionState = { kind: 'offline', label: 'Offline', reason: '' };
+
+  async function keptAfterStatus(
+    options: {
+      machine?: Machine;
+      route?: string;
+      entryState?: string;
+      before?: (connection: FakeConnection) => void;
+    } = {},
+  ): Promise<boolean> {
+    const connection = new FakeConnection();
+    const storage = new MemoryStorage();
+    const daemon = new FakeDaemon();
+    daemon.roots = ['/srv/app'];
+    const registry = new WorkspaceRegistry({
+      persistence: new MemoryWorkspacePersistence(),
+      scheduler: new ManualScheduler(),
+    });
+    const machine = new LiveMachineState({
+      machine: options.machine ?? MESH,
+      owner: { ...owner(), registry },
+      storage,
+      snapshots: new MachineCheckoutSnapshotStore(storage),
+      makeClient: () => ({ send: daemon.send }),
+      makeConnection: (_machine, onState) => {
+        connection.onState = onState;
+        return connection;
+      },
+      projectEnvironment: {
+        startSubscriptions: () => Promise.resolve(),
+        stopSubscriptions: () => Promise.resolve(true),
+        sleep: () => new Promise(() => {}),
+        log: () => {},
+      },
+      resumeDelayMs: () => 0,
+      meshGrants: { refreshGrants: () => Promise.resolve() },
+      meshEntry: (member) => ({
+        member_id: member,
+        state: options.entryState ?? 'ok',
+        since: 1,
+        ...(options.route === undefined ? {} : { route: options.route }),
+      }),
+      projectsStream: { start: () => Promise.resolve(true), stop: () => Promise.resolve(true) },
+    });
+    live.push(machine);
+    connection.onState(RUNNING);
+    await settle();
+    const project = machine.projects[0];
+    if (project === undefined) throw new Error('no project');
+    const saved = setSurfaceContent(
+      adoptingWorkspace('ag-a', worktreeContainer('wt-1')),
+      browserContent('T-1', null),
+      0,
+    );
+    registry.forgetProject(project.projectId);
+    registry.registerRemoteProject(project.projectId, [saved], () => {});
+    options.before?.(connection);
+    project.applyStatusEvent([], []);
+    await settle();
+    return registry.workspaces(project.projectId).length === 1;
+  }
+
+  it('is dropped once its machine is online, loaded and reached directly', async () => {
+    expect(await keptAfterStatus({ route: 'direct' })).toBe(false);
+    expect(await keptAfterStatus({ machine: TRUSTED })).toBe(false);
+  });
+
+  it('is kept while its machine is offline or loading', async () => {
+    for (const state of [OFFLINE, STOPPED, { kind: 'connecting' } as const]) {
+      const before = (connection: FakeConnection) => {
+        connection.onState(state);
+      };
+      expect(await keptAfterStatus({ route: 'direct', before }), state.kind).toBe(true);
+    }
+  });
+
+  it('is kept while its machine is reached through the hub, or by a route not known', async () => {
+    expect(await keptAfterStatus({ route: 'hub' })).toBe(true);
+    expect(await keptAfterStatus({})).toBe(true);
+    expect(await keptAfterStatus({ route: 'direct', entryState: 'unreachable' })).toBe(true);
   });
 });
 

@@ -704,7 +704,27 @@ final class MachineState: Identifiable {
             projectRoot: root, service: DaemonWorkspaceService(client: client), registry: registry,
             endpoint: endpoint, host: DaemonProjectHost(client: client, machineId: machine.id))
         project.appState = appState
+        project.reportsLiveInventory = { [weak self, weak project] in
+            guard let self, let project, !project.isUnavailable, !self.showsSnapshot else { return false }
+            return Self.reportsLiveInventory(
+                online: self.state.isDaemonRunning, loaded: self.hasLoadedProjects, overSSH: self.machine.usesSSHConnection,
+                entry: self.machine.meshMemberId.flatMap { self.appState?.meshEntries[$0] })
+        }
         return project
+    }
+
+    /// Whether a worktree missing from this machine's status is known to be gone: it is online,
+    /// its projects are loaded, and it is reached directly (trusted SSH, or the mesh's direct
+    /// route). Through the hub, or by a route not known yet, nothing is. The iPad never knows: the
+    /// mesh's entries are another machine's routes, not its own.
+    nonisolated static func reportsLiveInventory(
+        online: Bool, loaded: Bool, overSSH: Bool, entry: MeshDeviceCatalog.Entry?
+    ) -> Bool {
+        #if os(macOS)
+        online && loaded && (overSSH || (entry?.state == "ok" && entry?.route == MeshDeviceCatalog.Route.direct.rawValue))
+        #else
+        false
+        #endif
     }
 
     /// Hide a project on this device only. Nothing on the machine is deleted or stopped, and
