@@ -2055,12 +2055,3 @@ nonisolated private struct MeshResultPayload: Decodable {
         memberNames = Dictionary(members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 }
-
-nonisolated extension DaemonRequest {
-    /// Approve… : a phone or tablet with `preset` on `to`; a machine is a full member, so neither
-    /// is sent for it (V5.1).
-    static func meshApproval(member: String, preset: MeshGrants.Preset, to: String) -> DaemonRequest {
-        MeshDeviceJoin.isMachine(member)
-            ? .meshApprove(member: member) : .meshApprove(member: member, preset: preset, to: to)
-    }
-}

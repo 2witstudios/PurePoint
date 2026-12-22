@@ -282,3 +282,13 @@ nonisolated enum MeshDeviceJoin {
         }
     }
 }
+
+// Here, not in DaemonProtocol.swift: the iPhone app compiles that file without this one.
+nonisolated extension DaemonRequest {
+    /// Approve… : a phone or tablet with `preset` on `to`; a machine is a full member, so neither
+    /// is sent for it (V5.1).
+    static func meshApproval(member: String, preset: MeshGrants.Preset, to: String) -> DaemonRequest {
+        MeshDeviceJoin.isMachine(member)
+            ? .meshApprove(member: member) : .meshApprove(member: member, preset: preset, to: to)
+    }
+}
