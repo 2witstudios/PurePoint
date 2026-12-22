@@ -200,7 +200,7 @@ describe('ContentView', () => {
   });
 
   it('given a new worktree to show, should close Settings and show it', () => {
-    const { app } = renderShell();
+    const app = renderShell();
     act(() => {
       app.setShowSettings(true);
       app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
