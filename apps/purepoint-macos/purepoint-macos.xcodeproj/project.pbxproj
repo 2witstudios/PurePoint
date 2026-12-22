@@ -217,7 +217,7 @@
 				GitReviewTests.swift,
 				MachinesTests.swift,
 				OptimisticAgentsTests.swift,
-				PointGuardRoutingTests.swift,
+				ProjectRestoreTests.swift,
 				SessionListStateTests.swift,
 				SidebarOutlineViewControllerTests.swift,
 				StreamAccumulatorTests.swift,

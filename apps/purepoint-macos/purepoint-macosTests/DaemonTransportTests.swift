@@ -210,7 +210,7 @@ struct DaemonTransportTests {
         #expect(registry.workspaces(forProject: root.path).map(\.id) == [id])
     }
 
-    /// A tab in the project root's workspace (Point Guard's included) spawns a root agent: the
+    /// A tab in the project root's workspace spawns a root agent: the
     /// request names the project, sets `root`, carries no worktree, and passes a custom command.
     @MainActor @Test(.timeLimit(.minutes(1)))
     func spawningFromARootTabSendsARootAgentWithItsCommand() async throws {

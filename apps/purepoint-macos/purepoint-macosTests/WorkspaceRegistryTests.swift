@@ -350,22 +350,6 @@ struct WorkspaceRegistryTests {
         #expect(!registry.hasPendingSave(projectRoot: project))
     }
 
-    @Test func givenAgentSpawnedIntoPointGuardOnAnotherMacShouldLandInThisMacsPointGuard() throws {
-        let project = root + "-pg"
-        defer { try? FileManager.default.removeItem(atPath: project) }
-        let registry = makeRegistry(root: project, agents: [])
-        let pointGuard = try registry.ensurePointGuardWorkspace(projectRoot: project)
-        registry.split(workspaceId: pointGuard, leafId: 0, axis: .vertical)
-        let tab = try #require(registry.workspace(id: pointGuard)?.focusedSurface).id
-
-        var spawned = agent("ag-new")
-        spawned.placement = SpawnPlacement(workspace: "ws-point-guard:machine:other:" + project, surface: tab)
-        registry.reconcile(projectRoot: project, rootAgents: [spawned], worktrees: [])
-
-        #expect(registry.workspace(id: pointGuard)?.surface(id: tab)?.content == .agent("ag-new"))
-        #expect(registry.workspaceId(forAgent: "ag-new") == pointGuard)
-    }
-
     @Test func givenOwnSavesShouldNotBeMistakenForAnotherMacs() throws {
         let project = root + "-own"
         defer { try? FileManager.default.removeItem(atPath: project) }

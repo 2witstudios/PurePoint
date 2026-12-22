@@ -194,45 +194,6 @@ extension CheckoutLocation {
     }
 }
 
-// MARK: - Location filter
-
-/// The sidebar header's location filter (D-H18): every location, this computer, or one other.
-nonisolated enum SidebarLocationFilter: Hashable, Sendable, RawRepresentable {
-    case all
-    case local
-    case machine(UUID)
-
-    init(rawValue: String) {
-        switch rawValue {
-        case "local": self = .local
-        default: self = UUID(uuidString: rawValue).map { .machine($0) } ?? .all
-        }
-    }
-
-    var rawValue: String {
-        switch self {
-        case .all: "all"
-        case .local: "local"
-        case .machine(let id): id.uuidString.lowercased()
-        }
-    }
-
-    func includes(_ location: CheckoutLocation) -> Bool {
-        switch self {
-        case .all: true
-        case .local: location.isLocal
-        case .machine(let id): location.machineId == id
-        }
-    }
-
-    /// The filter as it applies to the computers that exist: one naming a computer that was
-    /// removed shows everything rather than an empty tree.
-    func resolved(machineIds: [UUID]) -> SidebarLocationFilter {
-        if case .machine(let id) = self, !machineIds.contains(id) { return .all }
-        return self
-    }
-}
-
 // MARK: - Groups
 
 /// One checkout of a project: a registered root on one computer, with its worktrees.
@@ -359,16 +320,6 @@ enum ProjectGrouping {
             return l != r ? l < r : a.offset < b.offset
         }.map(\.element)
     }
-
-    /// The groups a location filter keeps, each with only its checkouts at that location.
-    static func filtered(_ groups: [ProjectGroup], by filter: SidebarLocationFilter) -> [ProjectGroup] {
-        guard filter != .all else { return groups }
-        return groups.compactMap { group in
-            let kept = group.checkouts.filter { filter.includes($0.location) }
-            guard !kept.isEmpty else { return nil }
-            return ProjectGroup(id: group.id, name: group.name, remoteKey: group.remoteKey, checkouts: kept)
-        }
-    }
 }
 
 // MARK: - Order
@@ -377,7 +328,7 @@ enum ProjectGrouping {
 /// or a project ID change asks the daemon for. Before the first move it is the one each daemon
 /// saved: local projects, then each computer's.
 enum ProjectGroupOrder {
-    /// The order with `groupId` moved to `index` among `groups` (as shown, unfiltered), written
+    /// The order with `groupId` moved to `index` among `groups` (as shown), written
     /// into `saved`; nil when nothing moved.
     static func moving(_ groupId: String, to index: Int, in groups: [ProjectGroup], saved: [String]) -> [String]? {
         guard let next = ProjectOrder.moving(groupId, to: index, in: groups.map(\.id), root: { $0 }) else {

@@ -159,11 +159,9 @@ final class WorkspaceRegistry {
         // `ours` was published with the unconfirmed agents, so the base is reconciled with them too.
         let base = layoutBases[projectId] ?? []
         let merged = WorkspaceLayoutMerge.merge(
-            base: base, ours: decoded(workspacesByProject[projectId] ?? [], projectId: projectId), theirs: workspaces,
+            base: base, ours: decoded(workspacesByProject[projectId] ?? []), theirs: workspaces,
             oursBase: liveByProject[projectId].map {
-                decoded(
-                    WorkspaceReconciler.reconcile(stored: base, live: withUnconfirmed($0, projectRoot: projectId)),
-                    projectId: projectId)
+                decoded(WorkspaceReconciler.reconcile(stored: base, live: withUnconfirmed($0, projectRoot: projectId)))
             })
         if let live = liveByProject[projectId] {
             let known = Set(live.map(\.id))
@@ -179,7 +177,7 @@ final class WorkspaceRegistry {
         if let live = liveByProject[projectId] {
             publish(projectRoot: projectId, stored: merged, live: live)
         }
-        if decoded(workspacesByProject[projectId] ?? [], projectId: projectId) != workspaces {
+        if decoded(workspacesByProject[projectId] ?? []) != workspaces {
             scheduleSave(projectRoot: projectId)
         }
     }
@@ -187,15 +185,15 @@ final class WorkspaceRegistry {
     /// A save of `workspaces` through the project's machine succeeded: it is now the base.
     func layoutWritten(_ projectId: String, workspaces: [Workspace]) {
         guard loadedProjects.contains(projectId) else { return }
-        layoutBases[projectId] = decoded(workspaces, projectId: projectId)
+        layoutBases[projectId] = decoded(workspaces)
     }
 
     /// `workspaces` as a document read back would give them, so they compare with one.
-    private func decoded(_ workspaces: [Workspace], projectId: String) -> [Workspace] {
+    private func decoded(_ workspaces: [Workspace]) -> [Workspace] {
         guard let data = WorkspacePersistence.documentData(workspaces, activeWorkspaceId: nil) else {
             return workspaces
         }
-        return WorkspacePersistence.workspaces(from: data, projectId: projectId)
+        return WorkspacePersistence.workspaces(from: data)
     }
 
     /// A remote layout read failed (anything but a missing file). Nothing is published or
@@ -219,7 +217,7 @@ final class WorkspaceRegistry {
         else { return }
         localLayoutStamps[projectRoot] = read.modifiedMs
         adoptExternalLayout(
-            projectRoot, workspaces: WorkspacePersistence.workspaces(from: read.data, projectId: projectRoot))
+            projectRoot, workspaces: WorkspacePersistence.workspaces(from: read.data))
     }
 
     /// Names of file tabs in this project's workspaces holding unsaved edits.
@@ -287,29 +285,6 @@ final class WorkspaceRegistry {
         activeWorkspaceId.flatMap { workspace(id: $0) }
     }
 
-    /// Uses the same registry and persistence as agent workspaces. The navigation item is
-    /// this workspace's sidebar entry, so it does not also appear under the project.
-    @discardableResult
-    func ensurePointGuardWorkspace(projectRoot: String) throws -> String {
-        let didLoad = try loadProjectIfNeeded(projectRoot)
-        // Restore/retry must apply the retained manifest. Ordinary visits must not replay
-        // a snapshot that can predate a spawn response already bound to one of these tabs.
-        if didLoad, let live = liveByProject[projectRoot] {
-            publish(projectRoot: projectRoot, stored: workspacesByProject[projectRoot] ?? [], live: live)
-        }
-        let id = Workspace.pointGuardId(projectRoot: projectRoot)
-        if let workspace = workspacesByProject[projectRoot]?.first(where: { $0.id == id }) {
-            if !workspace.surfaces.contains(where: { $0.surface.content == .pointGuard }) {
-                mutate(workspace.id) { $0.newTab(leafId: $0.focusedLeafId, content: .pointGuard) }
-            }
-            return workspace.id
-        }
-        let workspace = Workspace.pointGuard(projectRoot: projectRoot)
-        workspacesByProject[projectRoot, default: []].append(workspace)
-        scheduleSave(projectRoot: projectRoot)
-        return workspace.id
-    }
-
     // MARK: - Reconcile
 
     /// Fold a project's manifest into the stored layout and publish the canonical result.
@@ -327,7 +302,6 @@ final class WorkspaceRegistry {
         var live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
         let listed = Set(live.map(\.id))
         live += pending.filter { !listed.contains($0.id) }
-        live = live.map { $0.placementRekeyed(projectRoot: projectRoot) }
         // A failed restore must still retain the current manifest for a later Retry.
         liveByProject[projectRoot] = live
         if isAwaitingRemoteLayout(projectRoot) {
@@ -517,7 +491,7 @@ final class WorkspaceRegistry {
     func activate(workspaceId: String) {
         // An unchanged write would still invalidate every observer of the active workspace.
         if activeWorkspaceId != workspaceId { activeWorkspaceId = workspaceId }
-        guard let target = workspace(id: workspaceId), !target.isPointGuard, target.focusedAgentId == nil,
+        guard let target = workspace(id: workspaceId), target.focusedAgentId == nil,
             let leafId = target.root.allLeafIds.first(where: { target.panes[$0]?.activeTab?.content.agentId != nil })
         else { return }
         setFocus(workspaceId: workspaceId, leafId: leafId)
@@ -605,13 +579,6 @@ final class WorkspaceRegistry {
             target.leafId(ofSurface: surfaceId) != nil
         else { return }
 
-        if target.isPointGuard,
-            let liveAgent = liveByProject[projectRoot]?.first(where: { $0.id == agentId }),
-            liveAgent.container != .projectRoot
-        {
-            return
-        }
-
         var stored: [Workspace] = []
         for var workspace in list {
             if workspace.id == workspaceId {
@@ -660,9 +627,6 @@ final class WorkspaceRegistry {
         let killed = body(&list[index])
         for surfaceId in surfaceIds {
             dropReservation(projectRoot: projectRoot, workspaceId: workspaceId, surfaceId: surfaceId)
-        }
-        if list[index].isPointGuard && list[index].panes.isEmpty {
-            list[index].resetToPointGuard()
         }
         if list[index].isGhost, !reservedWorkspaceIds(projectRoot: projectRoot).contains(workspaceId) {
             list.remove(at: index)
@@ -1079,11 +1043,11 @@ final class WorkspaceRegistry {
         switch WorkspacePersistence.saveLocal(data, projectRoot: projectRoot, expectedModifiedMs: expected) {
         case .written(let modified):
             localLayoutStamps[projectRoot] = modified
-            layoutBases[projectRoot] = decoded(workspaces, projectId: projectRoot)
+            layoutBases[projectRoot] = decoded(workspaces)
         case .conflict(let document, let modified):
             localLayoutStamps[projectRoot] = modified
             adoptExternalLayout(
-                projectRoot, workspaces: WorkspacePersistence.workspaces(from: document, projectId: projectRoot))
+                projectRoot, workspaces: WorkspacePersistence.workspaces(from: document))
             // Write the merge now rather than after the debounce: the caller may be a spawn
             // that needs its tab on disk, or quit.
             guard retryAfterConflict, pendingSaves.remove(projectRoot) != nil else { return }

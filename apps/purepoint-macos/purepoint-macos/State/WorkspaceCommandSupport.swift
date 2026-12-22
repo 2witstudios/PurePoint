@@ -107,9 +107,6 @@ nonisolated enum WorkspaceCommandSupport {
         switch surface.content {
         case .empty:
             break
-        case .pointGuard:
-            tab.content = .pointGuard
-            tab.title = "Point Guard"
         case .agent(let agentId):
             tab.content = .agent
             tab.agentId = agentId

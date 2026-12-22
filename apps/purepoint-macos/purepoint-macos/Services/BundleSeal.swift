@@ -8,6 +8,11 @@ import Security
 enum BundleSeal {
     static let modifiedMessage = "PurePoint's files were modified after it was installed, so Point Guard won't start. Reinstall PurePoint."
 
+    /// The bundle on disk no longer carries the signature it was installed with.
+    struct ModifiedError: LocalizedError {
+        var errorDescription: String? { BundleSeal.modifiedMessage }
+    }
+
     static let flags = SecCSFlags(rawValue: SecCSFlags.RawValue(kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode))
 
     /// Validates `bundleURL` against `requirement`. Throws when the signature,
@@ -15,12 +20,12 @@ enum BundleSeal {
     static func verify(_ bundleURL: URL, requirement: SecRequirement?) throws {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &code) == errSecSuccess, let code else {
-            throw PiChatError(modifiedMessage)
+            throw ModifiedError()
         }
         let status = SecStaticCodeCheckValidity(code, flags, requirement)
         guard status == errSecSuccess else {
             NSLog("PurePoint bundle seal check failed (OSStatus %d) for %@", status, bundleURL.path)
-            throw PiChatError(modifiedMessage)
+            throw ModifiedError()
         }
     }
 
@@ -34,7 +39,7 @@ enum BundleSeal {
               SecCodeCopyStaticCode(running, [], &staticCode) == errSecSuccess, let staticCode,
               SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess,
               let requirement else {
-            throw PiChatError(modifiedMessage)
+            throw ModifiedError()
         }
         return requirement
     }
@@ -127,12 +132,12 @@ enum BundleSeal {
     static func verify(_ bundleURL: URL, requirement: SecRequirement?, flags: SecCSFlags) throws {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &code) == errSecSuccess, let code else {
-            throw PiChatError(modifiedMessage)
+            throw ModifiedError()
         }
         let status = SecStaticCodeCheckValidity(code, flags, requirement)
         guard status == errSecSuccess else {
             NSLog("PurePoint seal check failed (OSStatus %d) for %@", status, bundleURL.path)
-            throw PiChatError(modifiedMessage)
+            throw ModifiedError()
         }
     }
 }

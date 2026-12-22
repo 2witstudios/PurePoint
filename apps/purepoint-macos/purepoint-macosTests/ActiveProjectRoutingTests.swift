@@ -109,15 +109,6 @@ struct ActiveProjectRoutingTests {
         #expect(state.activeProjectRoot == "/b")
     }
 
-    @Test func navSelectionKeepsExistingActiveProject() {
-        let state = AppState(service: StubWorkspaceService())
-        state.activeProjectRoot = "/a"
-
-        state.updateActiveProject(for: .nav(.dashboard))
-
-        #expect(state.activeProjectRoot == "/a")
-    }
-
     @Test func nilSelectionKeepsExistingActiveProject() {
         let state = AppState(service: StubWorkspaceService())
         state.activeProjectRoot = "/a"

@@ -209,14 +209,11 @@ struct MeshMachinesTests {
         #expect(MeshMachines.mergedSSHMachines(sshMachineIds: [older: "m-b"], meshMemberIds: []).isEmpty)
     }
 
-    @Test func givenAMergedSSHMachineShouldBeRemovableFromItsMeshRowAndKeepItsHomeToggle() {
+    @Test func givenAMergedSSHMachineShouldBeRemovableFromItsMeshRow() {
         let same = UUID(), other = UUID()
         #expect(MeshMachines.mergedSSHMachinesByMember(
             sshMachineIds: [same: "m-b", other: "m-x"], meshMemberIds: ["m-b"]) == ["m-b": same])
-        let ssh = Machine(id: same, name: "box", sshHost: "me@box")
         let mesh = MeshMachines.machine(for: .init(id: "m-b", kind: "computer", name: "box", admin: false))
-        // The merged SSH machine keeps its "Home on" toggle (a phone's grant can still be removed).
-        #expect(MeshMachines.homeGrantMachines([ssh, mesh]).map(\.id) == [same])
         #expect(MeshMachines.isMachineId(mesh.id))
         #expect(!MeshMachines.isMachineId(same))
     }

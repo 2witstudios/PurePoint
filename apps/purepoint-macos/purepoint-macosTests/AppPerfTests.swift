@@ -25,7 +25,7 @@ final class AppPerfTests: XCTestCase {
             [
                 "nav.switch", "nav.terminal.firstPaint", "nav.terminal.content", "nav.terminal.spinner",
                 "nav.chat.content", "chat.keystroke", "nav.files.content", "nav.worktree.review",
-                "sidebar.reload", "launch.sidebar", "launch.firstTerminal", "launch.pointGuard",
+                "sidebar.reload", "launch.sidebar", "launch.firstTerminal",
                 "launch.daemonHealthy",
             ])
         for name in AppPerf.Name.allCases {
@@ -128,7 +128,6 @@ final class AppPerfTests: XCTestCase {
 
         recorder.abandonLaunchMilestones([.launchSidebar, .launchFirstTerminal])
         XCTAssertFalse(recorder.isLaunchMilestonePending(.launchFirstTerminal))
-        XCTAssertTrue(recorder.isLaunchMilestonePending(.launchPointGuard))
         clock.advance(milliseconds: 60_000)
         recorder.reachLaunchMilestone(.launchFirstTerminal)
 
@@ -138,7 +137,7 @@ final class AppPerfTests: XCTestCase {
     func testGivenNoLaunchShouldNotLogMilestones() throws {
         let (recorder, log) = makeRecorder(clock: ManualClock())
 
-        recorder.reachLaunchMilestone(.launchPointGuard)
+        recorder.reachLaunchMilestone(.launchSidebar)
 
         XCTAssertEqual(try read(log), [])
     }

@@ -4,8 +4,7 @@ import UIKit
 import Vision
 import VisionKit
 
-/// Scans a QR code with VisionKit, as the iPhone app does: a Mac's Point Guard enrollment code or a
-/// mesh invite. `read` takes each new payload and returns nil once it has taken one, or what to say.
+/// Scans a QR code with VisionKit, as the iPhone app does: a mesh invite. `read` takes each new payload and returns nil once it has taken one, or what to say.
 struct DeviceQRScanner: View {
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
@@ -14,7 +13,7 @@ struct DeviceQRScanner: View {
 
     var body: some View {
         NavigationStack {
-            PointGuardQRScanner(read: read, onError: { error = $0 })
+            QRScanner(read: read, onError: { error = $0 })
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .bottom) {
                     if let error {
@@ -31,7 +30,7 @@ struct DeviceQRScanner: View {
     }
 }
 
-private struct PointGuardQRScanner: UIViewControllerRepresentable {
+private struct QRScanner: UIViewControllerRepresentable {
     let read: (String) -> String?
     let onError: (String) -> Void
 

@@ -169,7 +169,7 @@ struct BrowserPaneTests {
         let page = try #require(opened)
         workspace.markOpened(page, by: "ag-a", at: 42)
         let data = try #require(WorkspacePersistence.documentData([workspace], activeWorkspaceId: nil))
-        let restored = WorkspacePersistence.workspaces(from: data, projectId: "/p")
+        let restored = WorkspacePersistence.workspaces(from: data)
         #expect(restored.first?.surface(id: page)?.openedBy == "ag-a")
         #expect(restored.first?.surface(id: page)?.openedAtMs == 42)
         #expect(restored == [workspace])

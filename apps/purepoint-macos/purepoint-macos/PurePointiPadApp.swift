@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// The iPad app: the Mac app's shell over remote machines only. It shares every state type
-/// with the Mac App, minus Sparkle updates and the Point Guard host (IPAD-001, IPAD-011).
+/// with the Mac App, minus Sparkle updates (IPAD-001).
 @main
 struct PurePointiPadApp: App {
     @State private var appState = AppState()
@@ -71,6 +71,7 @@ struct PurePointiPadApp: App {
                     hotkeyMonitor.start()
                     CommandPalettePanel.registerPresenter()
                     AppState.removeChannelDefaults()
+                    PointGuardCleanup.run()
                     appState.restoreSidebarSelection()
                     appState.loadMachines()
                     SSHMachineSupport.machinesLoaded(appState: appState)

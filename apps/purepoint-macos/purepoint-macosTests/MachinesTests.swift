@@ -22,8 +22,6 @@ struct ProjectKeyTests {
         let key = ProjectKey(root: "/Users/me/code/app")
         #expect(key.id == "/Users/me/code/app")
         #expect(!key.isRemote)
-        // Persisted Point Guard ids, channel defaults and registry keys keep their old strings.
-        #expect(Workspace.pointGuardId(projectRoot: key.id) == "ws-point-guard:/Users/me/code/app")
     }
 
     /// The sidebar reads project names on every rebuild, so they come from the string alone:
@@ -743,7 +741,7 @@ struct RemoteLayoutPersistenceTests {
     @Test func givenNoLayoutFileShouldLoadAnEmptyLayout() throws {
         let host = FakeHost(reads: [.failure(.notFound("gone"))])
         let layout = try WorkspacePersistence.loadRemote(
-            projectRoot: "/srv/app", projectId: "machine:x:/srv/app", host: host)
+            projectRoot: "/srv/app", host: host)
         #expect(layout.workspaces.isEmpty)
         #expect(layout.modifiedMs == nil)
     }
@@ -751,11 +749,11 @@ struct RemoteLayoutPersistenceTests {
     @Test func givenFailedReadShouldThrowRatherThanLoadAnEmptyLayout() {
         let host = FakeHost(reads: [.failure(.daemon(code: "io_error", message: "connection reset"))])
         #expect(throws: HostError.self) {
-            try WorkspacePersistence.loadRemote(projectRoot: "/srv/app", projectId: "p", host: host)
+            try WorkspacePersistence.loadRemote(projectRoot: "/srv/app", host: host)
         }
         let large = FakeHost(reads: [file("{", truncated: true)])
         #expect(throws: RemoteLayoutError.self) {
-            try WorkspacePersistence.loadRemote(projectRoot: "/srv/app", projectId: "p", host: large)
+            try WorkspacePersistence.loadRemote(projectRoot: "/srv/app", host: large)
         }
     }
 

@@ -73,9 +73,9 @@ import UIKit
     @Test func rebindingChangesTheCommand() {
         let state = freshState()
         defer { state.resetAllBindings() }
-        state.setBinding(KeyBinding(key: .character("j"), modifiers: [.control, .option]), for: .toggleChatSidebar)
+        state.setBinding(KeyBinding(key: .character("j"), modifiers: [.control, .option]), for: .toggleWorkspaceSidebar)
 
-        let command = HotkeyMonitor.keyCommands(for: state).first { HotkeyMonitor.action(for: $0) == .toggleChatSidebar }
+        let command = HotkeyMonitor.keyCommands(for: state).first { HotkeyMonitor.action(for: $0) == .toggleWorkspaceSidebar }
         #expect(command?.input == "j")
         #expect(command?.modifierFlags == [.control, .alternate])
     }
@@ -117,7 +117,7 @@ import UIKit
         // Combinations no default uses, so the host app's own monitor cannot account for them.
         let first = KeyBinding(key: .character("y"), modifiers: [.command, .control])
         let second = KeyBinding(key: .character("u"), modifiers: [.command, .control])
-        state.setBinding(first, for: .toggleChatSidebar)
+        state.setBinding(first, for: .toggleWorkspaceSidebar)
         let monitor = HotkeyMonitor()
         monitor.keyBindingState = state
         monitor.start()
@@ -126,7 +126,7 @@ import UIKit
         // The SwiftUI hosting controller keeps the added commands in its responder chain list.
         #expect(hasCommand(root, for: first))
 
-        state.setBinding(second, for: .toggleChatSidebar)
+        state.setBinding(second, for: .toggleWorkspaceSidebar)
         for _ in 0..<50 where !hasCommand(root, for: second) {
             try await Task.sleep(for: .milliseconds(10))
         }

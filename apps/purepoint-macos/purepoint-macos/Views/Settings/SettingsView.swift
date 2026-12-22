@@ -11,12 +11,10 @@ struct SettingsView: View {
             Divider()
             content
         }
-        .frame(
-            width: PurePointTheme.settingsWidth,
-            height: PurePointTheme.settingsHeight
-        )
+        // Never larger than the window it covers.
+        .frame(maxWidth: PurePointTheme.settingsWidth, maxHeight: PurePointTheme.settingsHeight)
         .background(.regularMaterial)
-        // Links such as Point Guard's "Open Devices" ask for a section, open or not.
+        // Shortcuts such as Agents (⌃2) ask for a section, open or not.
         .onChange(of: appState.requestedSettingsSection, initial: true) { _, section in
             guard let section else { return }
             selectedSection = section
@@ -86,30 +84,26 @@ struct SettingsView: View {
 
     // MARK: - Content
 
+    @ViewBuilder
     private var content: some View {
+        switch selectedSection {
+        // Lists beside editors, which scroll on their own.
+        case .agents: AgentsHubView()
+        case .general: form { SettingsGeneralView() }
+        case .devices: form { SettingsDevicesView() }
+        case .hotkeys: form { SettingsHotkeysView() }
+        case .display: form { SettingsDisplayView() }
+        #if os(macOS)
+        case .about: form { SettingsAboutView() }
+        #endif
+        }
+    }
+
+    private func form(@ViewBuilder _ section: () -> some View) -> some View {
         ScrollView {
-            Group {
-                switch selectedSection {
-                case .general:
-                    SettingsGeneralView()
-                case .devices:
-                    SettingsDevicesView()
-                case .pointGuard:
-                    SettingsPointGuardView()
-                case .agents:
-                    SettingsAgentsView()
-                case .hotkeys:
-                    SettingsHotkeysView()
-                case .display:
-                    SettingsDisplayView()
-                #if os(macOS)
-                case .about:
-                    SettingsAboutView()
-                #endif
-                }
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            section()
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

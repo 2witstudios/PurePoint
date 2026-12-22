@@ -41,7 +41,7 @@ nonisolated final class GridLayoutNode: Codable, Sendable {
     }
 }
 
-/// One tab as written to disk. `kind` is `agent`, `file`, `browser`, `point_guard` or `empty`; an unknown kind
+/// One tab as written to disk. `kind` is `agent`, `file`, `browser` or `empty`; an unknown kind
 /// (a newer app's file) loads as an empty tab rather than failing the whole document.
 nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
     let id: Int
@@ -61,7 +61,6 @@ nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
         openedAtMs = surface.openedAtMs
         switch surface.content {
         case .empty: (kind, agentId, path, browserTab, url) = ("empty", nil, nil, nil, nil)
-        case .pointGuard: (kind, agentId, path, browserTab, url) = ("point_guard", nil, nil, nil, nil)
         case .agent(let agentId): (kind, self.agentId, path, browserTab, url) = ("agent", agentId, nil, nil, nil)
         case .file(let path): (kind, agentId, self.path, browserTab, url) = ("file", nil, path, nil, nil)
         case .browser(let tabId, let url):
@@ -74,7 +73,6 @@ nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
             switch kind {
             case "agent": agentId.map { .agent($0) } ?? .empty
             case "file": .file(path: path)
-            case "point_guard": .pointGuard
             case "browser": .browser(tabId: browserTab, url: url)
             default: .empty
             }
@@ -105,7 +103,8 @@ nonisolated struct PersistedFilePane: Codable, Sendable, Equatable {
 /// The whole per-project layout document. This file is the only place pane grouping
 /// is stored — there is no second copy to drift from.
 nonisolated struct PersistedWorkspaceDocument: Codable, Sendable {
-    // Version 4 adds Point Guard tabs. Older version 3 builds must not overwrite them.
+    // Version 4 is kept from when a tab could hold the Point Guard chat (removed): builds that
+    // read version 3 must not overwrite a version 4 document.
     static let currentVersion = 4
 
     let version: Int
@@ -269,10 +268,90 @@ nonisolated enum WorkspacePersistence {
         return probe.version > PersistedWorkspaceDocument.currentVersion
     }
 
-    /// Decode a layout document read through a host. `projectId` keys Point Guard workspaces.
-    static func workspaces(from data: Data, projectId: String) -> [Workspace] {
-        guard let document = try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data) else { return [] }
-        return document.workspaces.map { workspace(from: $0, projectRoot: projectId) }
+    /// Decode a layout document, without anything Point Guard left in it.
+    static func workspaces(from data: Data) -> [Workspace] {
+        let current = droppingPointGuard(data) ?? data
+        guard let document = try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: current) else { return [] }
+        return document.workspaces.map(workspace(from:))
+    }
+
+    // MARK: - Point Guard removal
+
+    /// Point Guard was removed: `data` without its workspaces (`ws-point-guard:<project>`) and
+    /// its chat tabs, or nil when it holds none. A pane that held only the chat closes, and a
+    /// workspace with no pane left goes; agents that ran in either get a workspace of their own
+    /// from the reconciler. Edits the raw JSON, so the version and any field or tab kind this
+    /// build does not know are kept.
+    static func droppingPointGuard(_ data: Data) -> Data? {
+        // Every layout read passes here; only one naming Point Guard is worth parsing.
+        guard data.range(of: Data("point-guard".utf8)) != nil || data.range(of: Data("point_guard".utf8)) != nil,
+            var document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let stored = document["workspaces"] as? [[String: Any]]
+        else { return nil }
+        var changed = false
+        let kept = stored.compactMap { workspace -> [String: Any]? in
+            if (workspace["id"] as? String)?.hasPrefix("ws-point-guard:") == true {
+                changed = true
+                return nil
+            }
+            guard let tree = workspace["tree"] as? [String: Any] else { return workspace }
+            var dropped = false
+            guard let remaining = droppingPointGuardTabs(from: tree, dropped: &dropped) else {
+                changed = true
+                return nil
+            }
+            guard dropped else { return workspace }
+            changed = true
+            var workspace = workspace
+            workspace["tree"] = remaining
+            let leaves = leafIds(in: remaining)
+            if let focused = workspace["focusedLeafId"] as? Int, !leaves.contains(focused), let first = leaves.first {
+                workspace["focusedLeafId"] = first
+            }
+            return workspace
+        }
+        guard changed else { return nil }
+        document["workspaces"] = kept
+        if let active = document["activeWorkspaceId"] as? String, !kept.contains(where: { $0["id"] as? String == active }) {
+            document["activeWorkspaceId"] = nil
+        }
+        return try? JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// One layout node without its Point Guard tabs; nil when nothing else was in it. A split
+    /// with one side gone becomes the other side.
+    private static func droppingPointGuardTabs(from node: [String: Any], dropped: inout Bool) -> [String: Any]? {
+        if let first = node["first"] as? [String: Any], let second = node["second"] as? [String: Any] {
+            let kept = (
+                droppingPointGuardTabs(from: first, dropped: &dropped),
+                droppingPointGuardTabs(from: second, dropped: &dropped)
+            )
+            guard let first = kept.0, let second = kept.1 else { return kept.0 ?? kept.1 }
+            var node = node
+            node["first"] = first
+            node["second"] = second
+            return node
+        }
+        guard let tabs = node["tabs"] as? [[String: Any]] else { return node }
+        let isPointGuard = { (tab: [String: Any]) in tab["kind"] as? String == "point_guard" }
+        let kept = tabs.filter { !isPointGuard($0) }
+        guard kept.count < tabs.count else { return node }
+        dropped = true
+        guard !kept.isEmpty else { return nil }
+        var node = node
+        node["tabs"] = kept
+        if let active = tabs.firstIndex(where: { $0["id"] as? Int == node["activeTabId"] as? Int }), isPointGuard(tabs[active]) {
+            // The tab on its left becomes active, as when a tab is closed.
+            node["activeTabId"] = (tabs[..<active].last { !isPointGuard($0) } ?? kept[0])["id"]
+        }
+        return node
+    }
+
+    private static func leafIds(in node: [String: Any]) -> [Int] {
+        guard let first = node["first"] as? [String: Any], let second = node["second"] as? [String: Any] else {
+            return [node["leafId"] as? Int].compactMap { $0 }
+        }
+        return leafIds(in: first) + leafIds(in: second)
     }
 
     // MARK: - Remote hosts
@@ -280,7 +359,7 @@ nonisolated enum WorkspacePersistence {
     /// Load a remote project's layout through its host. Blocking: call off the main thread.
     /// Only a missing file is an empty layout. Any other failure throws, because an empty
     /// layout adopted after a failed read would be saved over the real one.
-    static func loadRemote(projectRoot: String, projectId: String, host: any ProjectHost) throws -> RemoteLayout {
+    static func loadRemote(projectRoot: String, host: any ProjectHost) throws -> RemoteLayout {
         let read: HostFileData
         do {
             read = try host.read(path: filePath(projectRoot: projectRoot), maxBytes: maxRemoteLayoutBytes)
@@ -288,7 +367,7 @@ nonisolated enum WorkspacePersistence {
             return RemoteLayout(workspaces: [], modifiedMs: nil)
         }
         guard !read.truncated else { throw RemoteLayoutError.tooLarge }
-        return RemoteLayout(workspaces: workspaces(from: read.data, projectId: projectId), modifiedMs: read.modifiedMs)
+        return RemoteLayout(workspaces: workspaces(from: read.data), modifiedMs: read.modifiedMs)
     }
 
     static let maxRemoteLayoutBytes = 4 * 1_048_576
@@ -343,82 +422,52 @@ nonisolated enum WorkspacePersistence {
         (try? loadForRegistry(projectRoot: projectRoot)) ?? []
     }
 
-    /// Registry loading must distinguish an unavailable identity migration from no layout.
-    /// Never publish a new identity until its atomic write has succeeded.
-    static func loadForRegistry(
-        projectRoot: String,
-        writeMigration: (Data, URL) throws -> Void = { _ = try writeLocalLayout($0, to: $1) }
-    ) throws -> [Workspace] {
+    /// A project's layout for the registry. The first load after Point Guard was removed writes
+    /// the document back without it. Throws when a legacy layout could not be migrated, which
+    /// must not be taken for a project with no layout.
+    static func loadForRegistry(projectRoot: String) throws -> [Workspace] {
         let url = URL(fileURLWithPath: filePath(projectRoot: projectRoot))
-        if let data = try? Data(contentsOf: url),
-            let document = try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data)
-        {
-            let restored = document.workspaces.map { workspace(from: $0, projectRoot: projectRoot) }
-            if zip(document.workspaces, restored).allSatisfy({ $0.id == $1.id }) { return restored }
+        if let data = try? Data(contentsOf: url), isDecodable(data) {
+            guard droppingPointGuard(data) != nil else { return workspaces(from: data) }
+            // Read again under the lock: another app may have written since. If it can't be
+            // written now, the next layout save drops Point Guard from the file.
+            let current = try? withLocalLayoutLock(projectRoot: projectRoot) { url in
+                let current = try Data(contentsOf: url)
+                if let migrated = droppingPointGuard(current) { _ = try writeLocalLayout(migrated, to: url) }
+                return current
+            }
+            return workspaces(from: current ?? data)
         } else if !FileManager.default.fileExists(atPath: legacyFilePath(projectRoot: projectRoot)) {
             return []
         }
         return try withLocalLayoutLock(projectRoot: projectRoot) { url in
-            try loadLocked(projectRoot: projectRoot, url: url, writeMigration: writeMigration)
+            if let data = try? Data(contentsOf: url) {
+                if isDecodable(data) { return workspaces(from: data) }
+                // Even a version whose schema we cannot decode owns this destination.
+                guard !isNewerThanSupported(data: data) else { return [] }
+            }
+            return try migrateLegacyLayout(projectRoot: projectRoot, layoutURL: url)
         }
     }
 
     /// `loadForRegistry` without its writes, for drawing the layout before the daemon
-    /// answers (PERF-LAUNCH-1). Nil when the layout needs a migration (a legacy file, or IDs
-    /// to rewrite), which only `loadForRegistry` may write; `[]` when there is no layout.
-    /// Blocking: call off the main thread.
+    /// answers (PERF-LAUNCH-1). Nil when the layout needs a migration (a legacy file, or
+    /// Point Guard to drop), which only `loadForRegistry` may write; `[]` when there is no
+    /// layout. Blocking: call off the main thread.
     static func readOnlyLayout(projectRoot: String) -> [Workspace]? {
         let url = URL(fileURLWithPath: filePath(projectRoot: projectRoot))
         guard let data = try? Data(contentsOf: url) else {
             return FileManager.default.fileExists(atPath: legacyFilePath(projectRoot: projectRoot)) ? nil : []
         }
-        guard let document = try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data) else { return nil }
-        let restored = document.workspaces.map { workspace(from: $0, projectRoot: projectRoot) }
-        return zip(document.workspaces, restored).allSatisfy({ $0.id == $1.id }) ? restored : nil
+        guard isDecodable(data), droppingPointGuard(data) == nil else { return nil }
+        return workspaces(from: data)
     }
 
-    private static func loadLocked(
-        projectRoot: String, url: URL, writeMigration: (Data, URL) throws -> Void
-    ) throws -> [Workspace] {
-        if let data = try? Data(contentsOf: url) {
-            if let document = try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data) {
-                let restored = document.workspaces.map { workspace(from: $0, projectRoot: projectRoot) }
-                // Copied/renamed project directories keep their layout, but must not publish an
-                // ID belonging to another open project. Persist the new ID for CLI routing too.
-                if zip(document.workspaces, restored).contains(where: { $0.id != $1.id }) {
-                    try migrateWorkspaceIds(in: data, to: restored, at: url, write: writeMigration)
-                }
-                return restored
-            }
-            // Even a version whose schema we cannot decode owns this destination.
-            guard !isNewerThanSupported(data: data) else { return [] }
-        }
-        return try migrateLegacyLayout(projectRoot: projectRoot, layoutURL: url)
+    private static func isDecodable(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data)) != nil
     }
 
-    /// Identity-only migration also works for decodable newer documents. Re-encoding the
-    /// typed model would drop unknown fields and surface kinds, so patch the raw JSON and
-    /// retain its version. Normal layout saves still refuse to overwrite a newer schema.
-    private static func migrateWorkspaceIds(
-        in data: Data, to restored: [Workspace], at url: URL, write: (Data, URL) throws -> Void
-    ) throws {
-        guard var document = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-            var workspaces = document["workspaces"] as? [[String: Any]],
-            workspaces.count == restored.count
-        else { throw CocoaError(.fileReadCorruptFile) }
-        let activeId = document["activeWorkspaceId"] as? String
-        for index in workspaces.indices {
-            if workspaces[index]["id"] as? String == activeId, activeId != nil {
-                document["activeWorkspaceId"] = restored[index].id
-            }
-            workspaces[index]["id"] = restored[index].id
-        }
-        document["workspaces"] = workspaces
-        let migrated = try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
-        try write(migrated, url)
-    }
-
-    private static func workspace(from persisted: PersistedWorkspace, projectRoot: String) -> Workspace {
+    private static func workspace(from persisted: PersistedWorkspace) -> Workspace {
         var nextLeafId = persisted.nextLeafId
         var nextSurfaceId = persisted.nextSurfaceId ?? 0
         let filePaths = Dictionary(
@@ -428,8 +477,7 @@ nonisolated enum WorkspacePersistence {
             from: persisted.tree, panes: &panes, legacyFilePaths: filePaths,
             nextLeafId: &nextLeafId, nextSurfaceId: &nextSurfaceId)
         return Workspace(
-            id: persisted.id.hasPrefix("ws-point-guard:")
-                ? Workspace.pointGuardId(projectRoot: projectRoot) : persisted.id,
+            id: persisted.id,
             container: persisted.worktreeId.map { .worktree($0) } ?? .projectRoot,
             root: root,
             panes: panes,

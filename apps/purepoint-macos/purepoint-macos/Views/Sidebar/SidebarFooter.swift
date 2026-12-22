@@ -191,10 +191,6 @@ struct SidebarFooter: View {
         #if os(macOS)
         if appState.showEnvironmentPaletteIfSelected(settings: settingsState) { return }
         #endif
-        if selection == .nav(.dashboard) || appState.registry?.activeWorkspace?.isPointGuard == true {
-            appState.newPointGuardTab()
-            return
-        }
         guard pinnedReason == nil, let project = activeProject else { return }
         let sel = selection
         let destination = project.worktreePaletteDestination(selection: sel)

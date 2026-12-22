@@ -74,7 +74,7 @@ struct SettingsDevicesView: View {
         switch entry.kind {
         case .thisComputer:
             VStack(alignment: .leading, spacing: 6) {
-                DeviceRowLabel(entry: entry, caption: "This Mac · runs Point Guard", highlighted: true)
+                DeviceRowLabel(entry: entry, caption: "This Mac", highlighted: true)
                 MachineHomeButton(machine: nil)
             }
         default:

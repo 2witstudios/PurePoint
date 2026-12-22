@@ -544,13 +544,13 @@ final class MeshDeviceConnectionTests: XCTestCase {
 
     /// A computer that serves no terminals still opens: the device uses only what the hello names (C47).
     func testGivenNoTerminalsFeatureTheSessionShouldOpenWithoutThem() async throws {
-        let connection = connection(model(), features: ["point_guard"])
+        let connection = connection(model(), features: ["push"])
         var served: Set<String>?
         connection.onOpen = { _, _, features in served = features }
         connection.open(computer)
         try await waitUntil { connection.status != .connecting }
         XCTAssertEqual(connection.status, .connected)
-        XCTAssertEqual(served, ["point_guard"])
+        XCTAssertEqual(served, ["push"])
         connection.close()
         XCTAssertEqual(connection.features, [], "a closed session serves nothing")
     }

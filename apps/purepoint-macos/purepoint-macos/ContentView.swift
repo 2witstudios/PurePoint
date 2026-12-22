@@ -10,7 +10,7 @@ struct ContentView: View {
     @AppStorage(SidebarWidth.expandedKey) private var expandedSidebarWidth = Double(SidebarWidth.ideal)
     @State private var sidebarDrag: CGFloat?
     @State private var sidebarCapacity = SidebarWidth.maximum
-    @State private var selection: SidebarSelection? = .nav(.dashboard)
+    @State private var selection: SidebarSelection?
     @AppStorage(SidebarVisibility.sidebarKey) private var sidebarVisible = true
     #if os(macOS)
     @State private var sidebarOutlineView: NSOutlineView?
@@ -215,17 +215,6 @@ struct ContentView: View {
             guard let action = notification.userInfo?["action"] as? HotkeyAction else { return }
             handleHotkeyAction(action)
         }
-        // The iPad never hosts Point Guard, so it has no hosted working directory (IPAD-011).
-        #if os(macOS)
-        .onReceive(appState.pointGuardService.$activeCwd.removeDuplicates()) { cwd in
-            let root = cwd.isEmpty ? nil : URL(fileURLWithPath: cwd).standardizedFileURL.path
-            guard root != appState.pointGuardRoot else { return }
-            appState.updatePointGuardRoot(cwd)
-            if selection == .nav(.dashboard) {
-                appState.activatePointGuardWorkspace()
-            }
-        }
-        #endif
         .onChange(of: appState.pendingSignalDestination) { _, _ in
             selectSignalDestination()
         }
@@ -234,10 +223,10 @@ struct ContentView: View {
             selectPendingAgentIfReady()
         }
         .onChange(of: registry.workspacesByProject) { _, _ in
-            // Closing a workspace's last tab removes the workspace; fall back to the dashboard
+            // Closing a workspace's last tab removes the workspace; select nothing
             // rather than leaving a dangling selection, whichever path closed it.
             if case .workspace(let id) = selection, registry.workspace(id: id) == nil {
-                selection = .nav(.dashboard)
+                selection = nil
             }
             // A spawn's workspace only exists once the manifest lands and reconcile runs.
             selectPendingAgentIfReady()
@@ -248,7 +237,7 @@ struct ContentView: View {
             selectPendingWorkspaceIfReady()
         }
         .onChange(of: appState.worktreeSelectionToRestore, initial: true) { _, worktreeSelection in
-            guard let worktreeSelection, selection == .nav(.dashboard) else { return }
+            guard let worktreeSelection, selection == nil else { return }
             selection = worktreeSelection
         }
         .onChange(of: appState.pendingSelectWorktree) { _, worktreeSelection in
@@ -281,8 +270,7 @@ struct ContentView: View {
     /// Restore the last session's workspace as soon as reconcile has produced it.
     private func selectPendingWorkspaceIfReady() {
         guard let workspaceId = appState.resolvePendingWorkspaceSelection() else { return }
-        selection =
-            registry.workspace(id: workspaceId)?.isPointGuard == true ? .nav(.dashboard) : .workspace(workspaceId)
+        selection = .workspace(workspaceId)
     }
 
     private func selectSignalDestination() {
@@ -297,8 +285,7 @@ struct ContentView: View {
         appState.activeProjectRoot = destination.projectID
         registry.selectTab(workspaceId: target.workspaceID, surfaceId: target.surfaceID)
         registry.setFocus(workspaceId: target.workspaceID, leafId: target.leafID)
-        selection = registry.workspace(id: target.workspaceID)?.isPointGuard == true
-            ? .nav(.dashboard) : .workspace(target.workspaceID)
+        selection = .workspace(target.workspaceID)
     }
 
     /// Resolve a just-spawned agent to the workspace that now holds it.
@@ -309,8 +296,7 @@ struct ContentView: View {
 
         appState.pendingSelectAgentId = nil
         appState.pendingFocusAgentId = agentId
-        selection =
-            registry.workspace(id: workspaceId)?.isPointGuard == true ? .nav(.dashboard) : .workspace(workspaceId)
+        selection = .workspace(workspaceId)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             appState.pendingFocusAgentId = nil
         }
@@ -373,26 +359,20 @@ struct ContentView: View {
             }
             #endif
 
-        case .navDashboard:
-            selection = .nav(.dashboard)
-
         case .navAgents:
-            selection = .nav(.agents)
+            appState.openSettings(.agents)
 
         case .closeAgent:
             // ⌘W closes the focused tab; its pane goes with its last tab, and the workspace
             // with its last pane.
-            // (A workspace left with nothing open is removed; the selection then falls back
-            // to the dashboard via the workspacesByProject observer.)
+            // (A workspace left with nothing open is removed; the workspacesByProject
+            // observer then clears the selection.)
             guard let workspace = registry.activeWorkspace, let surface = workspace.focusedSurface else { break }
             let workspaceId = workspace.id
             TabCloseConfirmation.close([surface], in: workspaceId, appState: appState, registry: registry) {
                 [registry] in
                 registry.closeTab(workspaceId: workspaceId, surfaceId: surface.id)
             }
-
-        case .toggleChatSidebar:
-            NotificationCenter.default.post(name: .toggleChatSidebar, object: nil)
 
         default:
             break

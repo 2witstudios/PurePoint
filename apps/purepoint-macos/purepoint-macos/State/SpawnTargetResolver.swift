@@ -13,7 +13,7 @@ enum SpawnTargetResolver {
         switch selection {
         case .worktree(let id, _): return id
         case .workspace(let id): return worktreeIdForWorkspace(id)
-        case nil, .nav, .project, .projectGroup, .environment: return nil
+        case nil, .project, .projectGroup, .environment: return nil
         }
     }
 
