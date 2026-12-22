@@ -341,6 +341,7 @@ request_classes! {
         MeshGrant,
         MeshUngrant,
         MeshRevoke,
+        MeshRename,
         MeshRecover,
         MeshPolicyGet,
         // Explicit peer addresses and relayed calls (C23, P2).

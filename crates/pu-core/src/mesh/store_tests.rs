@@ -1396,3 +1396,88 @@ fn given_the_same_request_with_a_new_token_should_take_its_redial_hint() {
     assert_eq!(held.redial_hint.as_deref(), Some("second"));
     assert_eq!(held.expires_at, first.expires_at);
 }
+
+/// MESH-NAME.1: a rename re-signs the next version with only that roster
+/// name changed, and reaches the member like any policy.
+#[test]
+fn given_a_rename_on_an_admin_should_re_sign_with_only_that_name_changed() {
+    let (admin, member, _) = mesh();
+    let member_id = member.store.own_member(now()).unwrap().unwrap().member_id;
+    let before = admin.store.policy().unwrap().unwrap();
+    let envelope = admin.store.rename("laptop", "studio-pc", now()).unwrap();
+    let after = admin.store.policy().unwrap().unwrap();
+    assert_eq!(after.version, before.version + 1);
+    assert_eq!(after.member(&member_id).unwrap().name, "studio-pc");
+    let mut expected = before.clone();
+    expected.members.iter_mut().for_each(|m| {
+        if m.id == member_id {
+            m.name = "studio-pc".into();
+        }
+    });
+    assert_eq!(after.members, expected.members);
+    assert_eq!(after.grants, before.grants);
+    assert_eq!(after.revoked, before.revoked);
+    // By ID too, and the member applies it.
+    member.store.apply(&envelope).unwrap();
+    assert_eq!(
+        member
+            .store
+            .policy()
+            .unwrap()
+            .unwrap()
+            .member(&member_id)
+            .unwrap()
+            .name,
+        "studio-pc"
+    );
+    admin.store.rename(&member_id, "pc", now()).unwrap();
+    assert_eq!(
+        admin
+            .store
+            .policy()
+            .unwrap()
+            .unwrap()
+            .member(&member_id)
+            .unwrap()
+            .name,
+        "pc"
+    );
+}
+
+#[test]
+fn given_a_rename_to_its_own_name_should_answer_the_current_policy() {
+    let (admin, _member, _) = mesh();
+    let before = admin.store.policy().unwrap().unwrap();
+    admin.store.rename("laptop", "laptop", now()).unwrap();
+    assert_eq!(
+        admin.store.policy().unwrap().unwrap().version,
+        before.version
+    );
+}
+
+#[test]
+fn given_a_taken_or_invalid_name_or_an_unknown_member_a_rename_should_refuse() {
+    let (admin, _member, _) = mesh();
+    let version = admin.store.policy().unwrap().unwrap().version;
+    for (member, name) in [
+        ("laptop", "ADMIN"),
+        ("laptop", "two words"),
+        ("laptop", "a:b"),
+        ("laptop", ""),
+        ("nobody", "fine"),
+    ] {
+        assert!(
+            admin.store.rename(member, name, now()).is_err(),
+            "{member} -> {name:?} should be refused"
+        );
+    }
+    assert_eq!(admin.store.policy().unwrap().unwrap().version, version);
+}
+
+#[test]
+fn given_a_rename_on_a_member_should_refuse_and_keep_the_policy() {
+    let (_admin, member, _) = mesh();
+    let version = member.store.policy().unwrap().unwrap().version;
+    assert!(member.store.rename("laptop", "pc", now()).is_err());
+    assert_eq!(member.store.policy().unwrap().unwrap().version, version);
+}

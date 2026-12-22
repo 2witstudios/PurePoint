@@ -977,6 +977,44 @@ impl MeshStore {
         self.publish(&policy)
     }
 
+    /// `pu mesh rename` on an admin (MESH-NAME.1): the next policy with
+    /// `member`'s (an ID, or a name one member alone has) roster name set
+    /// to `name`, applied here. The name follows the join rules and is one
+    /// member's: no other entry may hold it, in any case. Nothing else in
+    /// the policy changes; the same name answers the current policy, not
+    /// re-signed.
+    pub fn rename(&self, member: &str, name: &str, now: i64) -> Result<Envelope, MeshError> {
+        let name = name.trim();
+        super::join::check_member_name(name)?;
+        let _lock = self.lock()?;
+        let current = self.current_policy()?;
+        let entry = current.resolve_member(member, "rename")?;
+        let id = entry.id.clone();
+        if entry.name == name {
+            return self
+                .envelope()?
+                .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()));
+        }
+        if let Some(holder) = current
+            .members
+            .iter()
+            .find(|m| m.id != id && m.name.eq_ignore_ascii_case(name))
+        {
+            return Err(MeshError::Request(format!(
+                "the name {name:?} is taken by {} ({})",
+                holder.name, holder.id
+            )));
+        }
+        let mut policy = current.next(now);
+        self.audit(now, &format!("rename member={id} name={name}"));
+        for entry in &mut policy.members {
+            if entry.id == id {
+                entry.name = name.to_string();
+            }
+        }
+        self.publish(&policy)
+    }
+
     /// `pu mesh grant` on an admin.
     pub fn grant(&self, grant: Grant, now: i64) -> Result<Envelope, MeshError> {
         super::policy::check_grant(&grant)?;

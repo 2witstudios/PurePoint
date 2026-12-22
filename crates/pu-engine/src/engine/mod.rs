@@ -1063,6 +1063,7 @@ impl Engine {
             | Request::MeshGrant { .. }
             | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }
+            | Request::MeshRename { .. }
             | Request::MeshRecover { .. }
             | Request::MeshPolicyGet
             | Request::MeshPeerAdd { .. }

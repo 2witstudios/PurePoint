@@ -696,6 +696,44 @@ async fn given_an_ungrant_should_answer_the_policy_without_the_ops() {
     assert_eq!(again, version, "a no-op answers the current version");
 }
 
+/// MESH-NAME.1: `MeshRename` on an admin re-signs with the new roster name
+/// and answers `MeshPolicyResult`; on a member it is refused, nothing
+/// signed; a taken name is refused.
+#[tokio::test]
+async fn given_a_rename_should_re_sign_on_an_admin_and_refuse_on_a_member() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let rename = |member: &str, name: &str| Request::MeshRename {
+        member: member.into(),
+        name: name.into(),
+    };
+    let before = a.store.policy().unwrap().unwrap().version;
+
+    let reply = a
+        .engine
+        .handle_request(rename(&b.member_id, "studio-pc"))
+        .await;
+    let Response::MeshPolicyResult { version, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(version, before + 1);
+    let policy = a.store.policy().unwrap().unwrap();
+    assert_eq!(policy.member(&b.member_id).unwrap().name, "studio-pc");
+
+    let admin_name = policy.member(&a.member_id).unwrap().name.clone();
+    let reply = a
+        .engine
+        .handle_request(rename("studio-pc", &admin_name.to_uppercase()))
+        .await;
+    assert!(matches!(reply, Response::Error { .. }), "{reply:?}");
+
+    let member_version = b.store.policy().unwrap().unwrap().version;
+    let reply = b.engine.handle_request(rename(&b.member_id, "mine")).await;
+    assert!(matches!(reply, Response::Error { .. }), "{reply:?}");
+    assert_eq!(b.store.policy().unwrap().unwrap().version, member_version);
+}
+
 /// Rev 2.8.4 ruling 19: grants between a pair overlap (View, then
 /// Control); revoking Control exactly leaves View whole, and revoking it
 /// again is `MESH_GRANT_NOT_FOUND` with nothing signed.

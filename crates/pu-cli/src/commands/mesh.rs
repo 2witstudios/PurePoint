@@ -132,6 +132,14 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
+    /// On an admin: give a member (by ID or name) a new name, the one
+    /// every computer shows and addresses use
+    Rename {
+        member: String,
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Distribute or apply a signed policy
     Policy {
         #[command(subcommand)]
@@ -620,6 +628,20 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                 push(envelope, &push_ssh, json).await?;
             }
             Ok(())
+        }
+        MeshAction::Rename { member, name, json } => {
+            let request = Request::MeshRename {
+                member: member.clone(),
+                name: name.trim().to_string(),
+            };
+            let reply = send(socket, request, json).await?;
+            match &reply {
+                Response::MeshPolicyResult { version, .. } if !json => {
+                    println!("{member} is now {} (policy version {version})", name.trim());
+                    Ok(())
+                }
+                _ => print_policy(&reply, json),
+            }
         }
         MeshAction::Policy { action } => match action {
             PolicyAction::Push { hosts, json } => {
