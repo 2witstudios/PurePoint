@@ -231,9 +231,7 @@ async fn given_a_computer_certificate_on_pu_device_2_should_fail_the_handshake()
 
     let failed = match tls {
         Err(_) => true,
-        Ok(mut tls) => read_all(&mut tls)
-            .await
-            .map_or(true, |bytes| bytes.is_empty()),
+        Ok(mut tls) => received(&mut tls).await.is_empty(),
     };
     assert!(failed, "a computer got a device session");
 }
@@ -997,15 +995,101 @@ async fn given_a_refused_b2_device_should_tell_it_only_after_a_good_proof() {
         crate::mesh::device::PROOF_LABEL,
     );
     unproven.write_all(&bad).await.unwrap();
-    let received = read_all(&mut unproven).await.unwrap_or_default();
+    let received = received(&mut unproven).await;
+    let audit = audit_lines(&a, |text| text.contains("error:proof")).await;
     let mut proven = dial().await.unwrap();
     let good = proof_line(&proven, se.as_ref(), crate::mesh::device::PROOF_LABEL);
     proven.write_all(&good).await.unwrap();
 
     assert!(received.is_empty(), "{received:?}");
+    assert!(audit.contains("outcome=error:proof:signature"), "{audit}");
     assert_refused(
         &Phone::over(proven).await,
         crate::engine_state::codes::REVOKED,
     )
     .await;
+}
+
+/// C2.2: a second channel opened while the first is still unanswered is
+/// refused, and the first still gets its code.
+#[tokio::test]
+async fn given_a_second_channel_before_the_first_asks_should_refuse_only_the_second() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    a.engine.revoke_now(&device.member_id);
+    let phone = Phone::dial(&a, address, &device).await;
+
+    let mut first = phone.channel().await;
+    let second = phone.mux.open().await;
+    let answer = first.call(&hello()).await;
+
+    match second {
+        Err(pu_transport::mux::OpenError::Refused(message)) => {
+            // Refused as a second channel, not because the session is closing.
+            assert!(
+                message.contains(crate::engine_state::codes::REVOKED),
+                "{message}"
+            );
+        }
+        other => panic!("{:?}", other.err()),
+    }
+    assert_eq!(
+        code(&answer),
+        Some(crate::engine_state::codes::REVOKED),
+        "{answer:?}"
+    );
+    assert!(first.next().await.is_none());
+}
+
+/// C2.2: a refused device that floods `open` or `ping` and never reads can't
+/// grow the daemon's memory. Each frame it sends queues at most one small
+/// reply, so what the refusal takes from it bounds the queues: it takes no
+/// more than `REFUSAL_INPUT`, then ends at once.
+#[tokio::test]
+async fn given_a_refused_device_flooding_should_take_a_bounded_input_and_end() {
+    use pu_transport::mux::{HELLO, frame::Frame};
+    // What the pipe itself holds each way; the replies soon fill theirs.
+    const PIPE: usize = 1024;
+    let flood = |ping: bool| {
+        (1u32..).map(move |n| {
+            if ping {
+                Frame::Ping { data: [0; 8] }.to_bytes()
+            } else {
+                Frame::Open { id: n }.to_bytes()
+            }
+        })
+    };
+    for ping in [false, true] {
+        let (mut daemon, mut device) = tokio::io::duplex(PIPE);
+        let refusal = tokio::spawn(async move {
+            crate::mesh::device::refuse(
+                &mut daemon,
+                crate::mesh::device::Wire::Protocol,
+                crate::engine_state::codes::REVOKED,
+            )
+            .await;
+        });
+        let began = tokio::time::Instant::now();
+
+        let mut sent = HELLO.len();
+        device.write_all(HELLO).await.unwrap();
+        for bytes in flood(ping) {
+            if device.write_all(&bytes).await.is_err() {
+                break;
+            }
+            sent += bytes.len();
+        }
+        refusal.await.unwrap();
+
+        assert!(
+            sent <= crate::mesh::device::REFUSAL_INPUT as usize + PIPE,
+            "ping={ping}: the refusal took {sent} bytes"
+        );
+        assert!(
+            began.elapsed() < crate::mesh::device::REFUSAL_DEADLINE / 2,
+            "ping={ping}: ended only after {:?}",
+            began.elapsed()
+        );
+    }
 }

@@ -722,6 +722,13 @@ pub(crate) const REFUSAL_DEADLINE: Duration = if cfg!(test) {
     Duration::from_secs(3)
 };
 
+/// The most a refused device may send. The mux queues what it answers with
+/// no limit of its own (an `open` or a `ping` is at least 9 bytes and queues
+/// one small frame), so this is what bounds the memory a refused device that
+/// floods and never reads can take: at most ~900 small frames. A `DeviceHello`
+/// needs well under 200 bytes.
+pub(crate) const REFUSAL_INPUT: u64 = 8 * 1024;
+
 /// Whether `cert` has expired. The handshake checked it; the proof may have
 /// taken it past its end.
 pub(crate) fn expired(cert: &MemberCert) -> bool {
@@ -732,7 +739,8 @@ pub(crate) fn expired(cert: &MemberCert) -> bool {
 /// mux runs just long enough for the first channel: its first line is read
 /// and dropped unparsed, whatever it asks, and answered with one
 /// `Error{code}`; any other channel is refused; then the session closes. All
-/// of it within [`REFUSAL_DEADLINE`], and with no place in [`DeviceSessions`],
+/// of it within [`REFUSAL_DEADLINE`] and [`REFUSAL_INPUT`] (past which it
+/// ends at once), and with no place in [`DeviceSessions`],
 /// no channel permit and no task of its own: the caller's handshake permit is
 /// what bounds it. `pu-device/1` just closes, as before.
 pub(crate) async fn refuse<S>(tls: &mut S, wire: Wire, code: &str)
@@ -740,6 +748,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     use pu_transport::mux::{self, OpenRefusal, ServerConfig, frame};
+    use tokio::io::AsyncReadExt as _;
     if wire != Wire::Protocol {
         return;
     }
@@ -751,7 +760,7 @@ where
         std::future::ready(first.take().ok_or_else(|| {
             std::io::Error::other(OpenRefusal {
                 reason: frame::REASON_OTHER,
-                message: message.clone(),
+                message: code.into(),
             })
         }))
     };
@@ -769,7 +778,7 @@ where
     let told = async {
         let (read, write) = tokio::io::split(&mut *tls);
         let _ = mux::serve_until(
-            read,
+            read.take(REFUSAL_INPUT),
             write,
             connect,
             ServerConfig::default(),

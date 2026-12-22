@@ -138,16 +138,28 @@ async fn connect(
         .map_err(|error| error.to_string())
 }
 
+/// Every byte the server sends until the connection ends, and the error it
+/// ended with, if any (a close with no `close_notify` is one).
+async fn read_to_close(tls: &mut Tls) -> (Vec<u8>, Option<String>) {
+    let mut received = Vec::new();
+    let ended = tokio::time::timeout(Duration::from_secs(5), tls.read_to_end(&mut received))
+        .await
+        .expect("the server ended the connection");
+    (received, ended.err().map(|error| error.to_string()))
+}
+
 /// What the server sends until it closes, or the error that ended it.
 async fn read_all(tls: &mut Tls) -> Result<Vec<u8>, String> {
-    let mut received = Vec::new();
-    match tokio::time::timeout(Duration::from_secs(5), tls.read_to_end(&mut received))
-        .await
-        .expect("the server ended the connection")
-    {
-        Ok(_) => Ok(received),
-        Err(error) => Err(error.to_string()),
+    match read_to_close(tls).await {
+        (received, None) => Ok(received),
+        (_, Some(error)) => Err(error),
     }
+}
+
+/// Every byte the server sent, however the connection ended: what a test
+/// that nothing was sent checks.
+async fn received(tls: &mut Tls) -> Vec<u8> {
+    read_to_close(tls).await.0
 }
 
 /// The audit lines written so far (they are written off the request path).
@@ -447,7 +459,7 @@ async fn given_a_b2_device_without_a_good_proof_should_close_with_nothing_sent()
         if !bytes.is_empty() {
             tls.write_all(&bytes).await.unwrap();
         }
-        let received = read_all(&mut tls).await.unwrap_or_default();
+        let received = received(&mut tls).await;
 
         assert!(received.is_empty(), "{why}: {received:?}");
         let audit = audit_lines(&a, |text| text.matches(&outcome).count() > seen).await;
@@ -463,7 +475,7 @@ async fn given_a_b2_device_without_a_good_proof_should_close_with_nothing_sent()
         .await
         .unwrap();
     tls.write_all(&replayed).await.unwrap();
-    assert!(read_all(&mut tls).await.unwrap_or_default().is_empty());
+    assert!(received(&mut tls).await.is_empty());
     drop(other);
 
     assert!(lines.try_recv().is_err(), "nothing reached the bridge");
@@ -484,7 +496,7 @@ async fn given_no_bridge_taking_the_hand_off_should_answer_503_peer_busy() {
     let mut tls = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
         .await
         .unwrap();
-    let received = read_all(&mut tls).await.unwrap_or_default();
+    let received = received(&mut tls).await;
 
     assert_eq!(
         String::from_utf8_lossy(&received),
@@ -558,7 +570,7 @@ async fn given_four_sessions_should_tell_a_devices_fifth_peer_busy() {
     let mut fifth = connect(&a, address, &device, crate::mesh::ALPN_DEVICE)
         .await
         .unwrap();
-    let received = read_all(&mut fifth).await.unwrap_or_default();
+    let received = received(&mut fifth).await;
 
     assert!(received.is_empty(), "{received:?}");
     let audit = audit_lines(&a, |text| text.contains("error:PEER_BUSY")).await;
@@ -747,12 +759,12 @@ async fn given_a_failing_device_proof_should_refuse_before_admission_or_hand_off
     let ended = match connect(&a, address, &device, crate::mesh::ALPN_DEVICE).await {
         Ok(mut tls) => {
             let _ = tls.write_all(b"GET /v1").await;
-            read_all(&mut tls).await
+            received(&mut tls).await
         }
-        Err(error) => Err(error),
+        Err(_) => Vec::new(),
     };
 
-    assert!(ended.unwrap_or_default().is_empty());
+    assert!(ended.is_empty(), "{ended:?}");
     let audit = audit_lines(&a, |text| text.contains("error:proof")).await;
     assert!(audit.contains("outcome=error:proof:test"), "{audit}");
     let device_lines: Vec<&str> = audit
