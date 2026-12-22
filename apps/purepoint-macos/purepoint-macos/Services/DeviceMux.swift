@@ -123,6 +123,14 @@ nonisolated enum MuxError: Error, Equatable, LocalizedError {
 
 // MARK: - The session
 
+/// A session's bytes. `receive` gives nil at the end of the stream; after `cancel` a pending
+/// receive may end either way, nil or an error, depending on the transport.
+nonisolated protocol MeshByteStream: AnyObject, Sendable {
+    func send(_ data: Data) async throws
+    func receive() async throws -> Data?
+    func cancel()
+}
+
 /// One multiplexed session as its client. Every state change is under `lock`; one task writes, one
 /// reads and one pings. Continuations are resumed outside the lock.
 nonisolated final class DeviceMux: DaemonTransport, @unchecked Sendable {
@@ -221,7 +229,7 @@ nonisolated final class DeviceMux: DaemonTransport, @unchecked Sendable {
     }
 
     /// An `open` under way: its ID once it is asked for, and why it was given up before that.
-    private final class Opening {
+    private final class Opening: @unchecked Sendable {
         var id: UInt32?
         var refused: Error?
     }

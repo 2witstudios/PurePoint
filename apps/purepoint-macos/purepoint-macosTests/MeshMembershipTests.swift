@@ -363,6 +363,44 @@ final class MeshDeviceConnectionTests: XCTestCase {
         XCTAssertEqual(waits.asked, [])
     }
 
+    /// A machine hangs up on a removed device before its hello, without saying why.
+    func testGivenAMachineThatKeepsHangingUpTheDeviceShouldStopDiallingAndSayHowToComeBack() async throws {
+        let waits = Waits(passes: 50)
+        let connection = connection(model(), waits: waits, failure: MeshDeviceDialer.Failure.closed)
+        connection.open(computer)
+        let final = MeshDeviceConnection.Status.failed(MeshSessionEnd.turnedAway.message)
+        try await waitUntil { connection.status == final }
+        XCTAssertEqual(dials, MeshDeviceConnection.turnedAwayLimit)
+        XCTAssertTrue(MeshSessionEnd.turnedAway.message.contains("Leave mesh"))
+        XCTAssertTrue(MeshSessionEnd.turnedAway.message.contains("Add a phone or tablet"))
+        connection.setForeground(false)
+        connection.setForeground(true)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(dials, MeshDeviceConnection.turnedAwayLimit, "coming back to the app doesn't dial again")
+        XCTAssertEqual(connection.status, final)
+        connection.retry()
+        try await waitUntil { dials == MeshDeviceConnection.turnedAwayLimit + 1 }
+        try await waitUntil { connection.status == final }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(dials, MeshDeviceConnection.turnedAwayLimit + 1, "the person's own try is one dial")
+    }
+
+    func testGivenTheDeviceWasRemovedTheForegroundShouldKeepSayingSoAndNotDial() async throws {
+        let connection = connection(model(), waits: Waits(passes: 5))
+        var followed = false
+        connection.onGrants = { _ in followed = true }
+        connection.open(computer)
+        try await waitUntil { followed }
+        machines[0].daemon.end(code: "REVOKED", over: machines[0].pipe)
+        let removed = MeshDeviceConnection.Status.failed(MeshSessionEnd.removed.message)
+        try await waitUntil { connection.status == removed }
+        connection.setForeground(false)
+        connection.setForeground(true)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(connection.status, removed)
+        XCTAssertEqual(dials, 1)
+    }
+
     func testGivenADroppedSessionItShouldReopenByItself() async throws {
         let connection = connection(model(), waits: Waits(passes: 1))
         var ended: [String] = [], opened = 0

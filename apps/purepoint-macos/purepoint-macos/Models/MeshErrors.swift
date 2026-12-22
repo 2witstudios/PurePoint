@@ -4,6 +4,9 @@ import Foundation
 /// every client: docs/reference/fixtures/mesh-errors/errors.json. Windows:
 /// `ui/src/model/meshErrors.ts`.
 nonisolated enum MeshErrors {
+    /// The codes a daemon ends or refuses a whole session with.
+    static let sessionCodes: Set<String> = ["REVOKED", "CERT_EXPIRED", "SHUTDOWN", "PROTOCOL_MISMATCH", "NOT_IN_MESH"]
+
     /// The serde-optional `Error.detail` on a mesh refusal. Older daemons send none.
     struct Detail: Decodable, Equatable, Sendable {
         var op: String?

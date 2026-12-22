@@ -13,6 +13,8 @@ import UserNotifications
     weak var mesh: DeviceMesh?
     private let defaults: UserDefaults
     private let config: PushConfig?
+    /// Seconds a machine has to answer, so one that doesn't can't hold up the others.
+    private let replyLimit: Double
     private var token: Data?
     private var session: DeviceSessionLink?
     private var machines: AnyCancellable?
@@ -25,8 +27,9 @@ import UserNotifications
     private static let ticketKey = "PP_push_ticket"
     private static let ticketTokenKey = "PP_push_ticket_token"
 
-    init(defaults: UserDefaults = .standard, config: PushConfig? = .main) {
+    init(defaults: UserDefaults = .standard, config: PushConfig? = .main, replyLimit: Double = 10) {
         self.defaults = defaults
+        self.replyLimit = replyLimit
         self.config = config
         super.init()
     }
@@ -88,7 +91,8 @@ import UserNotifications
                 let device = registration?(machine)
                 if let last = told[machine], last.device == device, last.taken || last.at.timeIntervalSinceNow > -Self.retryAfter { continue }
                 let request: DaemonRequest = device.map { .pushRegister(device: $0) } ?? .pushUnregister(deviceId: Self.deviceID(member: member))
-                let reply = try? await session.service.client(for: machine).send(request)
+                let client = session.service.client(for: machine)
+                let reply = try? await Deadline.within(replyLimit) { try await client.send(request) }
                 guard self.session?.host == session.host else { return }
                 told[machine] = (device, reply.map { if case .error = $0 { false } else { true } } ?? false, Date())
             }

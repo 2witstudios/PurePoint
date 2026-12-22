@@ -139,6 +139,8 @@ final class PhoneConversation: AgentConversationControls {
     private var signingIn = false
 
     @ObservationIgnored private let client: DaemonClient
+    /// Seconds the daemon has to answer a request.
+    @ObservationIgnored private let replyLimit: Double
     @ObservationIgnored private let agentType: String
     @ObservationIgnored private let projectRoot: String?
     @ObservationIgnored private let cwd: String?
@@ -155,12 +157,14 @@ final class PhoneConversation: AgentConversationControls {
 
     init(
         scope: AgentScope, agent: ControlledAgent, access: PhoneConversationAccess, draft: String = "", client: DaemonClient,
+        replyLimit: Double = 35,
         onDraftChange: @escaping (String) -> Void = { _ in }
     ) {
         self.scope = scope
         self.access = access
         self.draft = draft
         self.client = client
+        self.replyLimit = replyLimit
         agentType = agent.agentType
         projectRoot = agent.projectRoot
         cwd = agent.cwd
@@ -270,8 +274,8 @@ final class PhoneConversation: AgentConversationControls {
     private func checkHealth() {
         guard let projectRoot else { return }
         healthTask?.cancel()
-        healthTask = Task { [weak self, client, agentType] in
-            guard case let .agentHealthReport(agents)? = try? await client.send(.agentHealth(projectRoot: projectRoot)),
+        healthTask = Task { [weak self, client, replyLimit, agentType] in
+            guard case let .agentHealthReport(agents)? = try? await Self.answer(client, replyLimit, .agentHealth(projectRoot: projectRoot)),
                   let self, !Task.isCancelled, self.access != .off
             else { return }
             self.healthSignedIn = agents.first { $0.agent == agentType }?.signedIn
@@ -382,7 +386,7 @@ final class PhoneConversation: AgentConversationControls {
         let task = UUID()
         historyTask = task
         defer { if historyTask == task { historyTask = nil } }
-        guard case let .conversation(page)? = try? await client.send(
+        guard case let .conversation(page)? = try? await answer(
             .conversationGet(agentId: scope.agent, limit: PhoneConversationRules.itemLimit, beforeItemId: cursor)),
             historyTask == task, access != .off, !Task.isCancelled, var current = snapshot
         else { return false }
@@ -395,7 +399,7 @@ final class PhoneConversation: AgentConversationControls {
     func fetchAttachment(itemId: String, index: Int) async -> Data? {
         await AgentChatAttachmentPreview.download { offset in
             guard access != .off,
-                case let .conversationAttachmentData(chunk)? = try? await client.send(
+                case let .conversationAttachmentData(chunk)? = try? await answer(
                     .conversationAttachmentRead(agentId: scope.agent, itemId: itemId, attachmentIndex: index, offset: offset)),
                 access != .off
             else { return nil }
@@ -463,7 +467,7 @@ final class PhoneConversation: AgentConversationControls {
         return await AgentChatReviewSource.resolve(
             nowMs: ConversationSnapshot.nowMs(),
             daemon: {
-                guard case let .conversationReviewSources(reply)? = try? await client.send(
+                guard case let .conversationReviewSources(reply)? = try? await answer(
                     .conversationReviewSources(agentId: scope.agent)) else { return nil }
                 return reply
             },
@@ -474,7 +478,7 @@ final class PhoneConversation: AgentConversationControls {
     func listFiles() async -> [ConversationFileEntry] {
         guard canAct, let cwd else { return [] }
         if let files { return files }
-        guard case let .fsListResult(path, entries, _)? = try? await client.send(.fsList(path: cwd, recursive: true)), canAct else { return [] }
+        guard case let .fsListResult(path, entries, _)? = try? await answer(.fsList(path: cwd, recursive: true)), canAct else { return [] }
         let loaded = await Task.detached { PhoneConversationRules.files(entries, under: path) }.value
         guard canAct else { return [] }
         files = loaded
@@ -484,12 +488,12 @@ final class PhoneConversation: AgentConversationControls {
     /// The project's saved prompts with their text.
     func listSavedPrompts() async -> [ConversationSavedPrompt] {
         guard canAct, let projectRoot,
-              case let .templateList(templates)? = try? await client.send(.listTemplates(projectRoot: projectRoot))
+              case let .templateList(templates)? = try? await answer(.listTemplates(projectRoot: projectRoot))
         else { return [] }
         var prompts: [ConversationSavedPrompt] = []
         for template in templates {
             guard canAct else { return [] }
-            guard case let .templateDetail(_, _, _, body, _, _, _)? = try? await client.send(
+            guard case let .templateDetail(_, _, _, body, _, _, _)? = try? await answer(
                 .getTemplate(projectRoot: projectRoot, name: template.name)) else { continue }
             prompts.append(ConversationSavedPrompt(
                 name: template.name, description: template.description, body: body, file: "\(template.name).md"))
@@ -501,9 +505,19 @@ final class PhoneConversation: AgentConversationControls {
 
     private var unexpected: AgentControlFailure { AgentControlFailure(message: "The machine sent an unexpected conversation reply.") }
 
+    /// The daemon's answer, in time. A submission that ran out of time is safe to send again: it
+    /// keeps its request ID.
+    private func answer(_ request: DaemonRequest) async throws -> DaemonResponse {
+        try await Self.answer(client, replyLimit, request)
+    }
+
+    private static func answer(_ client: DaemonClient, _ limit: Double, _ request: DaemonRequest) async throws -> DaemonResponse {
+        try await Deadline.within(limit) { try await client.send(request) }
+    }
+
     /// The daemon's answer; its refusal throws.
     private func ask(_ request: DaemonRequest) async throws -> DaemonResponse {
-        let reply = try await client.send(request)
+        let reply = try await answer(request)
         if case let .error(code, message, _) = reply { throw AgentControlFailure(message: message, code: code) }
         return reply
     }

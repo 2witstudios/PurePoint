@@ -26,6 +26,8 @@ nonisolated final class ScriptedMachine: @unchecked Sendable {
     func fail(_ kind: String, _ message: String, code: String = "INVALID_STATE") {
         lock.withLock { queued[kind, default: []].append([["type": "error", "code": code, "message": message]]) }
     }
+    /// Leaves the next request of `kind` unanswered.
+    func silence(_ kind: String) { lock.withLock { queued[kind, default: []].append([]) } }
     /// Answers every request of `kind`; nil leaves one unanswered.
     func always(_ kind: String, _ answer: @escaping (Frame) -> [Frame]?) { lock.withLock { standing[kind] = answer } }
     func always(_ kind: String, _ frame: String) {

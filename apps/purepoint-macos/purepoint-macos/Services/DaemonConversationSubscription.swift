@@ -15,6 +15,10 @@ actor DaemonConversationSubscription {
     private var coalescer: ConversationEventCoalescer?
     private var stopped = false
 
+    /// Codes that say nothing about the conversation. A chat on another machine ends with the code of
+    /// the session between the two machines, which they open again.
+    private static let passing: Set<String> = ["BUSY", "PEER_BUSY", "PEER_UNREACHABLE", "SHUTDOWN", "CERT_EXPIRED"]
+
     init(agentId: String, client: DaemonClient, limit: Int? = nil) {
         self.agentId = agentId
         self.client = client
@@ -85,8 +89,8 @@ actor DaemonConversationSubscription {
                 case .conversationUpdate(_, let revision, let event):
                     await coalescer.add(event, revision: revision)
                 case .error(let code, let message, _):
-                    // At its limit, or not answering for now: try again.
-                    if ["BUSY", "PEER_BUSY", "PEER_UNREACHABLE"].contains(code) { throw DaemonClientError.busy }
+                    // At its limit, not answering for now, or the session between two machines ended: try again.
+                    if Self.passing.contains(code) { throw DaemonClientError.busy }
                     throw ConversationSubscriptionError.refused(message)
                 default:
                     break

@@ -54,11 +54,12 @@ final class PhoneConversationTests: XCTestCase {
 
     let scope = AgentScope(host: "host", machine: "studio", agent: "ag-chat")
 
-    func conversation(_ machine: ScriptedMachine, access: PhoneConversationAccess = .act, draft: String = "") -> PhoneConversation {
+    func conversation(_ machine: ScriptedMachine, access: PhoneConversationAccess = .act, draft: String = "", replyLimit: Double = 35) -> PhoneConversation {
         let agent = ControlledAgent(
             id: "ag-chat", name: "Chat", agentType: "claude", state: "running", projectRoot: "/w", worktreeId: nil, screenAware: false,
             phase: nil, idleSeconds: nil, startedAt: nil, mode: "chat", cwd: "/w/src")
-        return PhoneConversation(scope: scope, agent: agent, access: access, draft: draft, client: machine.daemon.client("studio"))
+        return PhoneConversation(
+            scope: scope, agent: agent, access: access, draft: draft, client: machine.daemon.client("studio"), replyLimit: replyLimit)
     }
 
     /// A conversation on screen with its first snapshot, and nothing asked since.
@@ -171,6 +172,36 @@ final class PhoneConversationTests: XCTestCase {
         machine.streams(Self.subscribe).forEach { $0.close() }
         try await until("the next snapshot") { conversation.snapshot?.revision == 9 }
         XCTAssertNil(conversation.error)
+    }
+
+    /// A chat on another machine ends with the code of the session between the two machines.
+    func testGivenTheSessionToTheChatsMachineEndsItShouldFollowAgain() async throws {
+        let machine = machine()
+        let conversation = try await open(machine)
+        for (index, code) in ["SHUTDOWN", "CERT_EXPIRED"].enumerated() {
+            let revision = 9 + index
+            machine.always(Self.subscribe, Self.subscribed(Self.snapshot.replacingOccurrences(of: #""revision":3"#, with: #""revision":\#(revision)"#)))
+            machine.push(Self.subscribe, #"{"type":"error","code":"\#(code)","message":"the session to laptop closed: \#(code)"}"#)
+            try await until("the next snapshot after \(code)") { conversation.snapshot?.revision == revision }
+            XCTAssertNil(conversation.error, code)
+        }
+    }
+
+    func testGivenNoAnswerASendShouldGiveUpAndTheNextShouldAskAfterTheSameRequest() async throws {
+        let machine = machine()
+        let phone = conversation(machine, replyLimit: 0.3)
+        phone.start()
+        defer { phone.stop() }
+        try await until("the first snapshot") { phone.snapshot != nil }
+        machine.silence("conversation_submit")
+        let sent = await phone.send(text: "Hello", attachments: [], mentions: [])
+        XCTAssertFalse(sent)
+        XCTAssertEqual(phone.error, "The machine didn't answer in time.")
+        let again = await phone.send(text: "Hello", attachments: [], mentions: [])
+        XCTAssertTrue(again)
+        let ids = machine.requests("conversation_submit").map { $0["request_id"] as? String }
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertEqual(ids[0], ids[1])
     }
 
     func testGivenARefusalShouldSayWhyAndNotAskAgain() async throws {

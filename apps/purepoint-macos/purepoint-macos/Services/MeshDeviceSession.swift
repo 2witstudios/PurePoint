@@ -351,14 +351,6 @@ private nonisolated final class MeshPeerStream: DaemonByteStream, @unchecked Sen
 
 // MARK: - Bytes over a connection
 
-/// A session's bytes. `receive` gives nil at the end of the stream; after `cancel` a pending
-/// receive may end either way, nil or an error, depending on the transport.
-nonisolated protocol MeshByteStream: AnyObject, Sendable {
-    func send(_ data: Data) async throws
-    func receive() async throws -> Data?
-    func cancel()
-}
-
 /// An `NWConnection` read and written as bytes.
 nonisolated final class MeshByteConnection: MeshByteStream, @unchecked Sendable {
     private let connection: NWConnection

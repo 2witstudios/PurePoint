@@ -29,11 +29,15 @@ nonisolated final class DeviceMachines: AgentService {
     /// How many machines are asked for their inventory at once.
     private static let batch = 4
     private static let maxLayouts = 64
+    /// How many saved layouts are read at once, over all machines. A device has 32 connections on its
+    /// session, and terminals, prompts and launches need theirs while the tree refreshes.
+    static let layoutReads = 8
     static let maxInput = 65_536
 
     let sessionMachine: String
     private let roster: MachineRoster
     private let clients: @Sendable (String) -> DaemonClient
+    private let layoutSlots = Slots(layoutReads)
 
     init(sessionMachine: String, roster: MachineRoster, clients: @escaping @Sendable (String) -> DaemonClient) {
         self.sessionMachine = sessionMachine
@@ -50,27 +54,11 @@ nonisolated final class DeviceMachines: AgentService {
         let client = clients(machine)
         var busy = [0.25, 0.5, 1, 2]
         while true {
-            let reply = try await Self.within(seconds) { try await client.sendTracked(request) }
+            let reply = try await Deadline.within(seconds) { try await client.sendTracked(request) }
             guard case let .error(code, message, _) = reply else { return reply }
             // A machine at its limit ran nothing.
             guard code == "PEER_BUSY", !busy.isEmpty else { throw AgentControlFailure(message: message, code: code) }
             try await Task.sleep(for: .seconds(busy.removeFirst() * Double.random(in: 0.5...1)))
-        }
-    }
-
-    private struct NoAnswer: LocalizedError {
-        var errorDescription: String? { "The machine didn't answer in time." }
-    }
-
-    private static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
-                throw NoAnswer()
-            }
-            defer { group.cancelAll() }
-            return try await group.next()!
         }
     }
 
@@ -171,7 +159,10 @@ nonisolated final class DeviceMachines: AgentService {
         await withTaskGroup(of: (String, [SavedWorkspace])?.self) { group in
             for project in projects.filter(\.available).prefix(Self.maxLayouts) {
                 group.addTask {
-                    guard let layout = try? await self.layoutFile(machine, project.projectRoot) else { return nil }
+                    await self.layoutSlots.take()
+                    let layout = Task.isCancelled ? nil : try? await self.layoutFile(machine, project.projectRoot)
+                    await self.layoutSlots.give()
+                    guard let layout else { return nil }
                     return (project.projectRoot, layout.file.summaries)
                 }
             }
@@ -364,7 +355,7 @@ nonisolated final class DeviceMachines: AgentService {
         if let failure = error as? DaemonSendFailure { return !failure.mayHaveReachedDaemon }
         guard let code = (error as? AgentControlFailure)?.code else { return false }
         // A refused conversion changed nothing, and converting again is safe.
-        if case .migrateWorktrees = request.action { return !MeshSessionEnd.sessionCodes.contains(code) }
+        if case .migrateWorktrees = request.action { return !MeshErrors.sessionCodes.contains(code) }
         return refusals.contains(code)
     }
 
@@ -557,7 +548,7 @@ nonisolated final class DeviceMachines: AgentService {
             do {
                 // Closing the stream is what ends a read under way.
                 let first = try await withTaskCancellationHandler {
-                    try await Self.within(Limit.read) {
+                    try await Deadline.within(Limit.read) {
                         try await withTaskCancellationHandler {
                             try await DaemonClient.write(request, to: stream)
                             return DaemonClient.parse(try await reader.readLine())
@@ -574,6 +565,22 @@ nonisolated final class DeviceMachines: AgentService {
                 throw error
             }
         }
+    }
+}
+
+/// Lets a number of tasks run at once; the rest wait their turn.
+private actor Slots {
+    private var free: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(_ count: Int) { free = count }
+
+    func take() async {
+        if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
+    }
+
+    func give() {
+        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
     }
 }
 
@@ -681,7 +688,7 @@ private nonisolated final class DeviceBrowserStream: AgentBrowserStream, @unchec
             case let .browserFrame(frame): return .frame(frame)
             case let .browserTabState(tab): return .state(tab)
             case let .error(code, message, _):
-                guard MeshSessionEnd.sessionCodes.contains(code) else { return .error(message) }
+                guard MeshErrors.sessionCodes.contains(code) else { return .error(message) }
                 over = true
                 connection.close()
                 return .closed(message, lost: true)

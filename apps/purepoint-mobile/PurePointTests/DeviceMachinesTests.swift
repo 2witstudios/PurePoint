@@ -263,6 +263,40 @@ final class DeviceMachinesTests: XCTestCase {
         XCTAssertTrue(studio.streams("attach").isEmpty, "its connection closed")
     }
 
+    /// A device has 32 connections on its session; the tree's refresh must leave most of them free.
+    func testGivenManyProjectsTheirLayoutsShouldBeReadAFewAtATimeOverAllMachines() async throws {
+        let roots = (0..<30).map { "/repo\($0)" }
+        for machine in [studio, laptop] {
+            serve(machine)
+            machine.always("inventory") { request in
+                var report: Frame = ["type": "inventory", "complete": true]
+                report["project_root"] = request["project_root"]
+                report["projects"] = roots.map { ["project_root": $0, "name": $0, "available": true] as Frame }
+                return [report]
+            }
+            machine.always("fs_read") { _ in nil }
+        }
+        let service = machines
+        let reading = Task { try await service.inventory() }
+        func open() -> [ScriptedDaemon.Connection] { studio.streams("fs_read") + laptop.streams("fs_read") }
+        func asked() -> Int { studio.requests("fs_read").count + laptop.requests("fs_read").count }
+        var most = 0
+        for _ in 0..<2000 where asked() < 60 || !open().isEmpty {
+            // Long enough for more to be asked, were they allowed.
+            if most == 0, open().count == DeviceMachines.layoutReads { try await Task.sleep(for: .milliseconds(100)) }
+            let now = open()
+            most = max(most, now.count)
+            if now.count == DeviceMachines.layoutReads || asked() == 60 {
+                now.forEach { $0.reply(Self.error("not_found", "No such file")) }
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(asked(), 60, "every project's layout is still read")
+        XCTAssertEqual(most, DeviceMachines.layoutReads)
+        let inventory = try await reading.value
+        XCTAssertEqual(inventory.machines.map(\.online), [true, true])
+    }
+
     func testGivenARefusedTerminalItShouldSayWhyAndCloseItsConnection() async throws {
         studio.fail("attach", "Not granted", code: "not_granted")
         do {

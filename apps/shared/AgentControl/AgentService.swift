@@ -103,3 +103,22 @@ nonisolated struct WorkspaceRequest: Equatable, Sendable {
     var home = false
     let action: Action
 }
+
+/// Work that has to finish in time: past `seconds` it is cancelled, and this throws.
+nonisolated enum Deadline {
+    struct Passed: LocalizedError {
+        var errorDescription: String? { "The machine didn't answer in time." }
+    }
+
+    static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw Passed()
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+}

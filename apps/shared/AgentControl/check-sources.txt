@@ -7,6 +7,7 @@ purepoint-macos/purepoint-macos/Services/DaemonProtocol.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol+Browser.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol+Workspace.swift
 purepoint-macos/purepoint-macos/Services/DaemonConversationSubscription.swift
+purepoint-macos/purepoint-macos/Services/DeviceMux.swift
 purepoint-macos/purepoint-macos/Services/ConversationEventCoalescer.swift
 purepoint-macos/purepoint-macos/Models/MeshErrors.swift
 purepoint-macos/purepoint-macos/Models/Conversation.swift
@@ -24,6 +25,7 @@ purepoint-macos/purepoint-macos/Models/AgentStatus.swift
 shared/AgentControl/AgentControlDomain.swift
 shared/AgentControl/AgentService.swift
 shared/AgentControl/WorkspaceLayoutFile.swift
+shared/AgentControl/DeviceMachines.swift
 shared/AgentControl/AgentControlModel.swift
 shared/AgentControl/PhoneConversation.swift
 shared/AgentControl/AgentStateMigration.swift

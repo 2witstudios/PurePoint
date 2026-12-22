@@ -25,6 +25,29 @@ final class PhonePushTests: XCTestCase {
     }
 
     func testGivenPushTurnedOffEveryMachineThatAllowsItShouldForgetThisPhoneOnce() async throws {
+        try await turnOff(laptopPush: false) { studio, laptop, mesh in
+            for _ in 0..<500 where studio.requests("push_unregister").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(studio.requests("push_unregister").first?["device_id"] as? String, "phone-\(MeshEnrollmentFixtures.device)")
+            _ = await mesh.agentControl.refresh()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(studio.requests("push_unregister").count, 1, "it was told already")
+            XCTAssertTrue(laptop.requests("push_unregister").isEmpty, "that machine allows this phone no push")
+        }
+    }
+
+    func testGivenAMachineThatNeverAnswersTheNextShouldStillBeTold() async throws {
+        // The machines are told in order of name: Laptop, then Studio.
+        try await turnOff(laptopPush: true, silent: true) { studio, laptop, _ in
+            for _ in 0..<500 where studio.requests("push_unregister").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(laptop.requests("push_unregister").count, 1)
+            XCTAssertEqual(studio.requests("push_unregister").count, 1)
+        }
+    }
+
+    /// A mesh of Studio and Laptop, connected with push turned off on this phone.
+    private func turnOff(
+        laptopPush: Bool, silent: Bool = false, _ check: (ScriptedMachine, ScriptedMachine, DeviceMesh) async throws -> Void
+    ) async throws {
         typealias F = MeshEnrollmentFixtures
         let suite = "test.push.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -38,25 +61,21 @@ final class PhonePushTests: XCTestCase {
         let mesh = DeviceMesh(membership: MeshMembershipModel(store: store, enrollStore: store), agentControl: AgentControlModel(defaults: defaults))
 
         let studio = ScriptedMachine(), laptop = ScriptedMachine()
-        for (machine, push) in [(studio, true), (laptop, false)] {
+        for (machine, push) in [(studio, true), (laptop, laptopPush)] {
             machine.always("health", #"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":24,"agent_count":0}"#)
             machine.always("device_grants", #"{"type":"device_grants","terminals":"view","machine_terminals":"view","workspace_management":false,"machine_home":false,"push":\#(push)}"#)
             machine.always("inventory", #"{"type":"inventory","complete":true}"#)
             machine.always("push_unregister", #"{"type":"ok"}"#)
         }
+        if silent { laptop.always("push_unregister") { _ in nil } }
         let service = DeviceMachines(sessionMachine: "studio", roster: MachineRoster([.init(id: "studio", name: "Studio"), .init(id: "laptop", name: "Laptop")])) {
             ($0 == "laptop" ? laptop : studio).daemon.client($0)
         }
-        let push = PhonePush(defaults: defaults, config: PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "sandbox", keychainGroup: nil))
+        let push = PhonePush(defaults: defaults, config: PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "sandbox", keychainGroup: nil), replyLimit: 0.3)
         push.mesh = mesh
         push.connected(DeviceSessionLink(host: "mesh:\(F.meshId)", service: service))
         mesh.agentControl.transport(host: "mesh:\(F.meshId)", connected: true, service: service)
-        for _ in 0..<500 where studio.requests("push_unregister").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(studio.requests("push_unregister").first?["device_id"] as? String, "phone-\(F.device)")
-        _ = await mesh.agentControl.refresh()
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(studio.requests("push_unregister").count, 1, "it was told already")
-        XCTAssertTrue(laptop.requests("push_unregister").isEmpty, "that machine allows this phone no push")
+        try await check(studio, laptop, mesh)
         push.connected(nil)
     }
 }
